@@ -7,6 +7,8 @@
 
 #[path = "end_to_end/adoption_and_notes.rs"]
 mod adoption_and_notes;
+#[path = "end_to_end/branch_findings.rs"]
+mod branch_findings;
 #[path = "end_to_end/cache_suspect.rs"]
 mod cache_suspect;
 #[path = "end_to_end/ceilings_clamp.rs"]
@@ -101,7 +103,7 @@ use merge_lock::{
 };
 use merge_repairs::{EditAtPick, file_world};
 use models_and_titles::{
-    conflict_in_widget, conflict_on, conflicting_at_ci_wait, entry, from_repair,
+    conflict_in_widget, conflict_on, conflicting_at_ci_wait, entry, from_repair, verify_files,
 };
 use nodes_and_second_review::{drive_on, second_review_conductor, second_review_world};
 use publish_first::PUBLISH_FIRST;

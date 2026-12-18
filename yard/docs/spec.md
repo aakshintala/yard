@@ -108,7 +108,7 @@ Rules:
 Leaving the common path:
 - The conductor stops and writes a short park report: the step, what it saw, where the logs are.
 - A park that waits on an edge (another PR, a deploy, a decision) holds no slot and no agent. `yardd` relaunches it when the edge clears.
-- Every other park has one taker, a role, named in the park's `for` and asked on the board in a `park` topic (`docs/design/parks.md`). A condition that clears by itself is a wait, not a park.
+- Every other park has one taker, a role, named in the park's `for` and asked on the board by a `park` notice (`docs/design/parks.md`). A condition that clears by itself is a wait, not a park.
 - A park reason moves into the conductor only when it recurs and its repair is mechanical. Each such behaviour is listed in this spec with its incident.
 
 Alerts and brakes:
@@ -140,18 +140,18 @@ Alerts and brakes:
 
 ### 4.7 Board
 
-- Posts with a sender, an addressee and a kind: question, answer, decision, alert, report, note, reply, closed. A post is written on purpose; the board holds no transcript of a role's session.
-- A question or a note opens a topic: it and every reply to it, so one subject stays together from opening to close. A reply goes to the other party of the topic, and only the two parties may write in it; a topic for `all` takes a reply from anyone, and only its author closes it. An answer replies to a question and closes it; `yard close` closes a topic of either kind and leaves a `closed` post saying who closed it and when. Nothing more may be written in a closed topic. While a topic is open, the party that did not write the last post owes the next one.
+- Posts with a sender, an addressee and a kind: question, answer, decision, alert, post, and `yardd`'s event. A post is written on purpose; the board holds no transcript of a role's session.
+- A question or a post that replies to nothing opens a thread: it and every post in it, so one subject stays together. Anyone may post in any thread, each post goes to every name subscribed to the thread but its writer, and threads never close. An answer replies to a question and answers it.
 - A question carries a full body: its context, the options argued at full strength and a recommendation. One question per message.
-- One CLI for every agent on any harness: `yard post`, `yard read`, `yard wait`, `yard close`. Waiting is how a role or lane sleeps until an event. It replaces inbox files and harness-specific session messages.
+- One CLI for every agent on any harness: `yard post`, `yard read`, `yard wait`. Waiting is how a role or lane sleeps until an event. It replaces inbox files and harness-specific session messages.
 - Roles are event-driven, with no timers.
 
 ### 4.8 Console
 
 - Served by `yardd` on the tailnet, built for the phone first.
-- Shows the open topics in which the owner owes the next post, a status sheet for each role, tickets, lanes, merges and quota.
-- The console is not a chat. A role's sheet shows what the role is doing in one line the role sets, what it waits on, its open topics with the owner and who owes each, and its posts of the day. A ticket's page shows its topics. Events such as merges, parks and CI results come from `yardd`'s record, not from a role.
-- The owner writes in topics: a note to a role opens one; in an open topic the owner replies, closes it, or answers a question with one of its options. A topic view is its posts in order and one reply box. A topic waiting on the owner stays listed until the owner writes; closed topics stay readable.
+- Shows the questions, alerts and parks waiting on the owner, a status sheet for each role, tickets, lanes, merges and quota.
+- The console is not a chat. A role's sheet shows what the role is doing in one line the role sets, what it waits on, its threads with the owner, and its posts of the day. A ticket's page shows its threads. Events such as merges, parks and CI results come from `yardd`'s record, not from a role.
+- The owner writes in threads: a post to a role opens one; in a thread the owner posts or answers a question with one of its options. A thread view is its posts in order and one reply box. A question waiting on the owner stays listed until the owner answers it; every thread stays readable.
 - A fixed set of action buttons and nothing free-form: restart a role, restart `yardd`'s workers, pause and resume launching, stop a lane. Each press needs the owner's passkey and is recorded on the board. SSH stays as the fallback when `yardd` is down.
 - No role writes the owner a narrative summary; the console's lists replace it for now.
 - This shape was settled on a mock-up, 2026-12-02.
