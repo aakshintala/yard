@@ -360,20 +360,29 @@ fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option<String>) {
 }
 
 pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
-    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
+    let mut bar = super::card::bar(device);
     if back {
-        bar = bar.child(
-            super::icons::back(k),
-        );
+        bar = bar.child(super::icons::back(k));
     }
-    bar = bar.child(
-        text(t.id.clone())
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .grow(1.0)
-            .min_w(0.0)
-            .key("ticket-id"),
-    );
+    // In a card the id is the title, at the card's size.
+    let id = if super::card::on(device) {
+        super::card::title(t.id.clone(), device, k)
+    } else {
+        text(t.id.clone()).font(k.ty.small).color(k.c.text_muted)
+    };
+    let id = id.min_w(0.0).key("ticket-id");
+    if super::card::on(device) {
+        // The ticket's own title is the quiet line after its id.
+        let quiet = match &t.read {
+            Read::Ready(d) => super::card::quiet(d.title.clone(), device, k),
+            Read::Loading => super::card::waiting(false, device, k),
+            Read::Failed => super::card::waiting(true, device, k),
+            Read::Missing => None,
+        };
+        bar = bar.child(super::card::words(id, quiet));
+    } else {
+        bar = bar.child(id.grow(1.0));
+    }
     if t.card && !back {
         let at = t.at;
         bar = bar
@@ -426,13 +435,17 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
             .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
             .scroll(ScrollSpec::default())
             .children(facts(t, d, false, k));
-        let scroller = col()
-            .key("ticket-main")
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full()
-            .scroll(ScrollSpec::default())
-            .child(main);
+        let rail = super::card::follow_beside(rail, device);
+        let scroller = super::card::follow(
+            col()
+                .key("ticket-main")
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .scroll(ScrollSpec::default())
+                .child(main),
+            device,
+        );
         // The ticket is 680 points wide with its rail beside it, the two centred together, so the
         // rail stays by the text on a wide window (console-api.md, "The Mac's shell, from 900px").
         let pair = row()
@@ -441,7 +454,7 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
             .h_full()
             .child(scroller)
             .child(rail);
-        page.child(
+        page.children(super::card::on(device).then(|| super::card::rule(device, k))).child(
             row()
                 .w_full()
                 .grow(1.0)
@@ -466,7 +479,7 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
             .child(head)
             .child(panel)
             .child(body);
-        page.child(
+        page.children(super::card::on(device).then(|| super::card::rule(device, k))).child(super::card::follow(
             col()
                 .key("ticket-main")
                 .w_full()
@@ -474,7 +487,8 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(main),
-        )
+            device,
+        ))
     }
 }
 

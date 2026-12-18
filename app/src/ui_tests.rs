@@ -56,6 +56,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         // Drawn at the device's own size: the Mac's 115% is drawn by `text_size`'s tests and by
         // the access check (`access_tests::check`).
         text_size: 100,
+        card: None,
     }
 }
 
@@ -542,6 +543,12 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         .iter()
         .position(|e| e.key.as_deref() == Some("system-list"))
         .map(|at| (at, all[at].rect[1]));
+    // On the Mac, Settings' card clips its list's rows at the list's foot, above the window's.
+    // The phone's drawings stay as kept (D-1016-3).
+    let held = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some("settings-list") && screen[2] != PHONE.0)
+        .map(|at| (at, all[at].rect[1] + all[at].rect[3]));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k) || is_tick(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
@@ -575,8 +582,11 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         // rasteriser (macOS and Linux sample different ones there): it is marked, with the colour the
         // text is set in, not sampled.
         let foot = screen[1] + screen[3];
+        let clip = held
+            .filter(|&(at, _)| i > at)
+            .map_or(foot, |(_, end)| end.min(foot));
         let sliver = text.is_some()
-            && seen.is_some_and(|[_, y, _, h]| y < foot && (foot - y) < h * 0.5 - 0.5);
+            && seen.is_some_and(|[_, y, _, h]| y < clip && (clip - y) < h * 0.5 - 0.5);
         let seen = seen.map(|[x, y, w, h]| {
             if text.is_some() && y + h > foot + 0.5 {
                 [x, y, w, (foot - y).max(0.0)]
@@ -1456,7 +1466,7 @@ fn the_mac_keeps_the_list_beside_the_thread() {
         rt.frame(1.0 / 60.0);
     }
     assert!(has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
-    assert_eq!(rect(&rt, "rail")[2], 440.0);
+    assert_eq!(rect(&rt, "side-card")[2], 560.0);
     compare(&mut rt, "home-1200-rail");
 
     // Another place picked on the left closes the thread (app.md, On the Mac).
