@@ -62,6 +62,7 @@ mod amend;
 mod checks;
 mod ci_fix;
 mod ci_verdict;
+pub(crate) use ci_verdict::{Decider, Posted};
 mod close;
 mod conditions;
 mod dispatch;

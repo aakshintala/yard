@@ -555,6 +555,17 @@ pub trait Lanes: Send + Sync {
         Ok(Vec::new())
     }
 
+    /// Post `yard/ci` on `repo`'s open PRs no ticket owns
+    /// (`crate::conductor::hand_verdicts`). Lanes with no GitHub post none.
+    fn hand_verdicts(
+        &self,
+        _store: &Store,
+        _settings: &crate::conductor::settings::Settings<'_>,
+        _repo: &str,
+    ) -> Result<Vec<crate::conductor::HandVerdict>, ConductorError> {
+        Ok(Vec::new())
+    }
+
     /// The newest runs of `workflow` on `branch`, for the release hold
     /// (order.md, Amendment 2026-12-09). Lanes with no GitHub cannot read
     /// them.

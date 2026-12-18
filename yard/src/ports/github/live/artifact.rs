@@ -1,12 +1,12 @@
 //! What the CI verdict reads and writes (ci-throughput.md section 1): the
-//! runs a commit started, a run's artifact, unzipped, and the `yard/ci`
-//! status.
+//! open PRs against main, the runs a commit started, a run's artifact,
+//! unzipped, and the `yard/ci` status.
 
 use std::collections::BTreeMap;
 use std::io::Read;
 
 use super::*;
-use crate::ports::github::{ArtifactFiles, CommitRun, RunAttempt};
+use crate::ports::github::{ArtifactFiles, CommitRun, OpenPull, RunAttempt};
 
 /// The commit status context the verdict is posted under.
 pub const CI_CONTEXT: &str = "yard/ci";
@@ -61,6 +61,50 @@ impl LiveGitHub {
                 event: run.event,
                 status: run.status,
                 conclusion: run.conclusion,
+            })
+            .collect())
+    }
+
+    /// Every open PR against `base`, every page. A head whose repo is not
+    /// `repo` (a fork's, or one deleted) is marked `fork`.
+    pub(super) fn list_open_prs(&self, repo: &str, base: &str) -> Result<Vec<OpenPull>, PortError> {
+        #[derive(Deserialize)]
+        struct HeadRepo {
+            full_name: String,
+        }
+        #[derive(Deserialize)]
+        struct ListedHead {
+            sha: String,
+            #[serde(rename = "ref")]
+            branch: String,
+            #[serde(default)]
+            repo: Option<HeadRepo>,
+        }
+        #[derive(Deserialize)]
+        struct Listed {
+            number: i64,
+            head: ListedHead,
+        }
+        let pulls = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/pulls",
+            &format!(
+                "/repos/{repo}/pulls?{}",
+                query(&[("state", "open"), ("base", base)])
+            ),
+            &format!("list the open PRs against {base}"),
+            |pulls: Vec<Listed>| pulls,
+        )?;
+        Ok(pulls
+            .into_iter()
+            .map(|pull| OpenPull {
+                number: PrNumber(pull.number),
+                fork: !pull
+                    .head
+                    .repo
+                    .is_some_and(|head| head.full_name.eq_ignore_ascii_case(repo)),
+                head: CommitSha(pull.head.sha),
+                branch: pull.head.branch,
             })
             .collect())
     }
