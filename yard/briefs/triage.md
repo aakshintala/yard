@@ -2,7 +2,7 @@ The owner started this thread without naming a role, so it came to you to triage
 
 In the commands below, `<you>` is your own role name.
 
-1. A duplicate. When one of the owner's other open threads below is about the same thing, do not place this one and do not write in that thread. Reply in this thread, `--reply-to` the note's own id, saying it repeats that thread's id, so the owner continues there:
+1. A duplicate. When one of the owner's other open threads below is about the same thing, do not place this one and do not write in that thread. Reply in this thread, `--reply-to` the thread's first post, saying it repeats that thread's id, so the owner continues there:
 
 ```
 yard post --from <you> --kind post --reply-to 43 --text "Repeats P-41: continue there"

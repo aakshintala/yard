@@ -74,7 +74,7 @@ Rejected: sandboxed HTML from the role (MCP Apps and the like). The page loads n
 
 ### Who may post one
 
-- A configured role, on a `question` addressed to `owner`, as a thread's root or inside a thread: `yard post --kind question --to owner ... --card <file>`. With a card the question's `options` may be empty. The title, context and recommendation stay as they are, and the title is still the headline.
+- A configured role, on a `question` addressed to `owner`, as a thread's root: `yard post --kind question --to owner ... --card <file>`. With a card the question's `options` may be empty. The title, context and recommendation stay as they are, and the title is still the headline.
 - A lane's post with `--card` is refused. A lane reads text from repositories; its questions reach the owner through a park, which a role turns into a question.
 - A card on any other kind, or to any other addressee, is refused. A role reads text; a card to a role would be drawn by nobody.
 - `yard card check <file>` runs the same checks without posting and prints the card's text form.
@@ -93,9 +93,9 @@ Not every reader draws cards: `yard read`, a role's session, the summary job, a 
 3. Checks `values`: exactly the card's keys, each valid for its field by the table above. The request body as sent is at most 24 KB. A `keep_list` answer sends that body again as a JSON string inside the challenge request (console-api.md, Sign-in), where escaping can at most double it, so the challenge request stays under the 64 KiB limit. The page counts the body before a press and says when the answers are too long. Anything else is 400 and writes nothing.
 4. Writes one `answer` from `owner` to the asker. Its text is the button's `says`, then one line per field that differs from its starting value: the field's label and the value. `posts.card_answer` holds `{"source": "<the button's id>", "values": {...}, "changed": ["<key>", ...], "signed": <bool>}`. `changed` lists the keys whose value differs from the starting value, so a role can tell a default the owner left from one the owner chose. `signed` is true when the answer met the signed tier (identities.md section 4). A role cites the answer by its post id.
 
-Everything after that is the board as it stands. The answer closes the question (and the thread, when the question is its root), the asker owes, and an activation starts for it. `yard read --topic <id> --json` gives the role `card_answer`. A second answer is refused. A `keep_list` question's challenge already covers the request body, so the passkey signs which button and which values.
+Everything after that is the board as it stands. The answer answers the question, and an activation starts for the asker. `yard read --topic <id> --json` gives the role `card_answer`. A second answer is refused. A `keep_list` question's challenge already covers the request body, so the passkey signs which button and which values.
 
-The owner may still answer in words: a reply in the thread, as now. The question stays open until it is answered or the thread is closed. The self-improvement run reads "answered a card's question in words" per role as a sign the card did not fit.
+The owner may still answer in words: a reply in the thread, as now. The question stays open until it is answered. The self-improvement run reads "answered a card's question in words" per role as a sign the card did not fit.
 
 After an answer the card is drawn read-only with the submitted values and the button named by `source` marked. A card adds no command for answering. The one other way a question to the owner is answered stays as it is: a role records what the owner said in a session, with `yard answer --owner-said` on a ticket's question or `yard decision record --owner-said` with the question as subject (identities.md section 4a). Such an answer carries no `card_answer`; the card is then drawn read-only with its starting values and no button marked.
 
