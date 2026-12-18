@@ -2364,8 +2364,8 @@
 # t-697: the merge of main: the park row's test opens the Inbox, where Needs you now lives
 2050 app/src/ui_tests.rs
 # t-697: the merge of main with t-697's park tests
-# t-447: grew 2633 -> 2686 lines
-2686 yard/src/cli/tests/parks.rs
+# t-447: grew 2633 -> 2667 lines
+2667 yard/src/cli/tests/parks.rs
 # t-697: the merge of main with t-697's unparked fields
 1737 yard/src/conductor/event.rs
 # t-697: the merge of main with t-697's unparked initializers
@@ -2374,8 +2374,8 @@
 # t-697: a held close's hand push records its sha on the unpark
 # t-697: grew 1507 -> 1527 lines
 # t-447: grew 1527 -> 1528 lines
-# t-447: grew 1528 -> 1592 lines
-1592 yard/src/store/decisions.rs
+# t-447: grew 1528 -> 1576 lines
+1576 yard/src/store/decisions.rs
 # t-998: a message's thread in a Direct conversation reads as a thread (direct_in, per-post thread) and the Direct read carries threads[] (D-998-1); the rules are in topics/dm.rs
 1946 yard/src/service/console/topics.rs
 # t-998: a Direct conversation keeps its message threads and draws each with a fold at its place (D-998-1); the drawing is in channel/direct.rs
