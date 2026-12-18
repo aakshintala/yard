@@ -102,6 +102,28 @@ mod tests {
         assert!(!check.applies("mac", &["app/src/ui.rs".to_string()]));
     }
 
+    /// The check INSTALL.md tells the operator to enable for yard's own repo
+    /// is the example's, and enabled it loads and applies to an app change,
+    /// the Rune pin and the lockfile built elsewhere, not to the rest.
+    #[test]
+    fn the_install_guide_enables_yards_own_host_check() {
+        let guide = include_str!("../../deploy/INSTALL.md")
+            .lines()
+            .find(|line| line.starts_with("host_checks = [{ name = \"macos\""))
+            .expect("the guide's host_checks line");
+        let example = include_str!("../../yard.example.toml")
+            .lines()
+            .find_map(|line| line.strip_prefix("#   host_checks = "))
+            .expect("the example's host_checks line");
+        assert_eq!(guide.strip_prefix("host_checks = "), Some(example));
+        let config = Config::parse(&with(example), Path::new("")).unwrap();
+        let check = &config.repos["example/widgets"].host_checks[0];
+        for path in ["app/src/ui.rs", "app/Cargo.toml", "Cargo.lock"] {
+            assert!(check.applies("linux-a", &[path.to_string()]), "{path}");
+        }
+        assert!(!check.applies("linux-a", &["yard/src/lib.rs".to_string()]));
+    }
+
     /// A repo's `host_checks` load from yard.toml, none by default, and a
     /// check applies to a ticket built elsewhere whose diff a glob matches.
     #[test]
