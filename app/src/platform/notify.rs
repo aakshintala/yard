@@ -224,7 +224,15 @@ mod system {
         drop(pressed);
     }
 
+    /// The device's name: `UIDevice.name` on the iPhone, the computer's name on the Mac; none
+    /// elsewhere (`objc2` is an Apple-only dependency).
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub(super) fn name() -> String {
+        String::new()
+    }
+
     /// The device's name: `UIDevice.name` on the iPhone, the computer's name on the Mac.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub(super) fn name() -> String {
         use objc2::msg_send;
         use objc2::rc::Retained;
