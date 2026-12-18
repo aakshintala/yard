@@ -200,6 +200,8 @@ impl Conductor<'_> {
             command: Some(crate::ports::job_runner::CheckCommand::new(&check.command)),
             lane: Default::default(),
             token_limit: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         let (job, state, result, _) = self.run_job(step, run, &spec, Some(pushed), false)?;
         // The job's end is written with the pass's next fenced write, and a

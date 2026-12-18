@@ -5,6 +5,7 @@ use std::fs;
 
 use super::{LiveJobRunner, base_key, rerun_key, supervise};
 use crate::ports::job_runner::BuildMeasure;
+use crate::ports::job_runner::split;
 
 impl LiveJobRunner {
     /// What the check `key` measured (repos.md section 6): the peak memory
@@ -19,7 +20,11 @@ impl LiveJobRunner {
                 .unwrap_or_default()
         };
         let (check, rerun, base) = (read(key), read(&rerun_key(key)), read(&base_key(key)));
+        let test_key = split::test_key(key);
+        let test = read(&test_key);
         BuildMeasure {
+            test_peak_mem_mb: test.peak_mem_mb,
+            test_disk_mb: test.test_disk_mb,
             peak_mem_mb: check.peak_mem_mb,
             rerun_peak_mem_mb: rerun.peak_mem_mb,
             base_peak_mem_mb: base.peak_mem_mb,
