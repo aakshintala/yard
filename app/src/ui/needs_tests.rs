@@ -666,3 +666,32 @@ fn the_head_counts_what_the_nav_says_needs_you_beyond_the_rows() {
     let mut rt = over_console(&console);
     assert!(count_line(&mut rt).starts_with("11 need you,"), "{}", count_line(&mut rt));
 }
+
+#[test]
+fn a_dismissed_thread_shows_in_unread_after_a_failed_needs_you_refresh() {
+    let fake = Arc::new(Fake::console());
+    let mut inbox: Value = serde_json::from_str(crate::fixtures::inbox::INBOX).unwrap();
+    let mut more = inbox["unread"][0].clone();
+    more["id"] = 215.into();
+    inbox["unread"].as_array_mut().unwrap().push(more);
+    fake.serve("/api/inbox", inbox.to_string());
+    let mut rt = needs(&fake, PHONE);
+    assert!(has(&rt, "owed-215") && !has(&rt, "unread-215"), "{:?}", texts(&rt));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("3 unread"));
+    swipe_left(&mut rt, 215);
+    fake.answer_writes(200, OK);
+    click(&mut rt, "swipe-215-action-dismiss");
+    landed(&mut rt, &fake, 1);
+    // The next Needs you read fails: the last one, which still holds 215, is kept.
+    fake.serve("/api/needs-you", "not json");
+    reread_home(&mut rt);
+    // While the Dismissed notice shows, the thread is already back in Unread.
+    assert!(has(&rt, "dismissed-215") && has(&rt, "unread-215"), "{:?}", texts(&rt));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
+    rt.frame(1.1);
+    until(&mut rt, |st| !sending(st));
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "owed-215") && !has(&rt, "dismissed-215"), "{:?}", texts(&rt));
+    assert!(has(&rt, "unread-215"), "{:?}", texts(&rt));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
+}
