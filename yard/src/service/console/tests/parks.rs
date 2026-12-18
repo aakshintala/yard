@@ -3,8 +3,8 @@
 
 use super::passkey::{Authenticator, enrolled, request, sign};
 use super::*;
+use crate::store::DecisionKind;
 use crate::store::testing::ticket;
-use crate::store::{DecisionKind, NewPost, PostKind};
 
 /// A ticket parked on `ci_failed`, blocked on `blocked_by`.
 fn parked(world: &World, blocked_by: &[TicketId]) -> TicketId {
@@ -40,10 +40,10 @@ fn sent(
 }
 
 #[test]
-fn a_signed_unpark_unparks_by_the_owner_and_closes_the_park_topic() {
+fn a_signed_unpark_unparks_by_the_owner_and_ends_the_park() {
     let (world, phone) = enrolled("p-unpark");
     let id = parked(&world, &[]);
-    let topic = world.store.open_park(id).unwrap().unwrap();
+    assert!(world.store.open_park(id).unwrap().is_some());
     let (status, value) = signed(&world, &phone, &format!("/api/tickets/{id}/unpark"), "{}");
     assert_eq!(status, "200", "{value}");
     let events = world.store.events(id).unwrap();
@@ -52,7 +52,7 @@ fn a_signed_unpark_unparks_by_the_owner_and_closes_the_park_topic() {
         (last.name.as_str(), &last.payload["by"]),
         ("unparked", &json!("owner"))
     );
-    assert!(!world.store.topic(topic.id).unwrap().open);
+    assert!(world.store.open_park(id).unwrap().is_none());
     assert!(world.store.decisions(id).unwrap().is_empty());
 }
 
@@ -273,22 +273,29 @@ fn a_role_taken_ci_failed_park_shows_the_owner_nothing() {
     assert!(system.contains(&id.to_string()), "{system}");
 }
 
-/// A park thread says what the owner's park bar offers (t-618): `plain`
-/// for most parks, `push` for a `workflow_edit` park on a held push.
+/// A park thread of old says what the owner's park bar offers (t-618):
+/// `plain` for most parks, `push` for a `workflow_edit` park on a held
+/// push. A park opens no thread now (t-697), so only those threads have it.
 #[test]
 fn a_park_thread_says_what_the_owners_park_bar_offers() {
     let world = world("park-offer", Duration::from_secs(5));
     let read =
         |path: &str| -> Value { serde_json::from_str(body(&get(world.addr, path))).unwrap() };
+    let old = |id| {
+        world
+            .store
+            .old_park_thread(id, "owner", &[], "stopped")
+            .unwrap()
+    };
     let plain = parked(&world, &[]);
-    let root = world.store.open_park(plain).unwrap().unwrap().id;
+    let root = old(plain);
     assert_eq!(read(&format!("/api/topics/{root}"))["park_offer"], "plain");
     let held = ticket(&world.store, "two", &[]).id;
     let push = json!({"commit": "c1", "branch": "b", "remote": "c0"});
     world.store.append_event(held, "push.held", &push).unwrap();
     let payload = json!({"step": "push", "reason": "workflow_edit", "seen": "ci.yml", "logs": []});
     world.store.append_event(held, "parked", &payload).unwrap();
-    let root = world.store.open_park(held).unwrap().unwrap().id;
+    let root = old(held);
     assert_eq!(read(&format!("/api/topics/{root}"))["park_offer"], "push");
 }
 
@@ -356,17 +363,81 @@ fn a_takers_event_resolves_the_stale_alert_in_needs_you() {
     });
 }
 
+/// A park opens no thread (t-697): one the owner takes is in Needs you as
+/// a park, counted once in `nav.needs_you`, and in no open thread.
 #[test]
-fn a_takers_post_in_the_park_topic_resolves_the_stale_alert_in_needs_you() {
-    stale_alert_leaves_needs_you("stale-posted", |world, id, topic| {
-        let post = NewPost {
-            sender: "flywheel".into(),
-            addressee: None,
-            kind: PostKind::Post,
-            ticket: Some(id),
-            reply_to: Some(topic),
-            body: "looking at the log".into(),
-        };
-        world.store.new_post(&post).unwrap();
-    });
+fn a_park_the_owner_takes_is_in_needs_you_with_no_thread() {
+    let world = world("owner-park", Duration::from_secs(5));
+    let read =
+        |path: &str| -> Value { serde_json::from_str(body(&get(world.addr, path))).unwrap() };
+    let id = parked(&world, &[]);
+    let taker = world.store.open_park(id).unwrap().unwrap().addressee;
+    let moved = world.store.move_park(
+        id,
+        crate::store::OWNER,
+        &taker,
+        "the owner rules",
+        || Ok(()),
+    );
+    moved.unwrap();
+    let park = world.store.open_park(id).unwrap().unwrap();
+    assert_eq!(park.addressee, crate::store::OWNER);
+    assert!(
+        world.store.topic(park.id).is_err(),
+        "a park opens no thread"
+    );
+    assert!(
+        world
+            .store
+            .open_topics(crate::store::OWNER)
+            .unwrap()
+            .is_empty()
+    );
+    let needs = read("/api/needs-you");
+    assert_eq!(needs["topics"][0]["kind"], "park", "{needs}");
+    assert_eq!(needs["topics"][0]["ticket"], id.to_string(), "{needs}");
+    assert_eq!(read("/api/nav")["needs_you"], 1);
+    world.store.unpark(id, "owner", || Ok(())).unwrap();
+    assert_eq!(read("/api/needs-you")["topics"], json!([]));
+    assert_eq!(read("/api/nav")["needs_you"], 0);
+}
+
+/// `yard unpark --why` puts its text on the unpark's Activity entry.
+#[test]
+fn an_unparks_why_is_on_its_activity_entry() {
+    let world = world("unpark-why", Duration::from_secs(5));
+    let id = parked(&world, &[]);
+    world
+        .store
+        .unpark_why(id, "flywheel", false, Some(" the flake is fixed "), || {
+            Ok(())
+        })
+        .unwrap();
+    let unparked = world.store.events(id).unwrap().pop().unwrap();
+    assert_eq!(unparked.payload["why"], "the flake is fixed");
+    // A held workflow commit pushed by hand: its sha is on the entry too
+    // (identities.md section 5).
+    let hand = parked(&world, &[]);
+    let pushed = json!({"by": "switchyard", "pushed": "c1", "why": "pushed by the grant holder"});
+    world.store.append_event(hand, "unparked", &pushed).unwrap();
+    let activity: Value = serde_json::from_str(body(&get(world.addr, "/api/activity"))).unwrap();
+    let texts: Vec<&str> = activity["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|item| item["text"].as_str())
+        .collect();
+    assert!(
+        texts.contains(&format!("{id} unparked by flywheel: the flake is fixed").as_str()),
+        "{texts:?}"
+    );
+    let line =
+        format!("{hand} unparked by switchyard, c1 pushed by hand: pushed by the grant holder");
+    assert!(texts.contains(&line.as_str()), "{texts:?}");
+    assert!(matches!(
+        world
+            .store
+            .unpark_why(id, "flywheel", false, Some("  "), || Ok(())),
+        Err(crate::store::StoreError::BlankWhy)
+    ));
 }

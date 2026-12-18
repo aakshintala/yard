@@ -108,11 +108,29 @@ pub(super) fn hold_passed(world: &World, ticket: TicketId) -> Vec<String> {
         .collect()
 }
 
-/// The bodies of `yardd`'s reports to the owner.
+/// The reports of marked fixes that passed a hold. Since t-697 the record is the report: Activity shows it, and `yardd`
+/// writes no post for it. Each report as its record gives it.
 pub(super) fn reports(world: &World) -> Vec<String> {
     let mut posts = world.store.posts_since(Timestamp(0)).unwrap();
     posts.retain(|post| post.kind == yard::store::PostKind::Post && post.sender == "yardd");
-    posts.into_iter().map(|post| post.body).collect()
+    assert!(posts.is_empty(), "{posts:?}");
+    let events = world.store.events_since(Timestamp(0)).unwrap();
+    events
+        .into_iter()
+        .filter(|row| row.name == "main.hold_passed")
+        .map(|row| {
+            let hold = match row.payload["cause"].as_str() {
+                Some("release") => "the release run is red",
+                _ => "main is red",
+            };
+            format!(
+                "{} merged while {hold}, as its fix (marked by {}: {})",
+                row.ticket,
+                row.payload["by"].as_str().unwrap(),
+                row.payload["why"].as_str().unwrap()
+            )
+        })
+        .collect()
 }
 
 #[test]

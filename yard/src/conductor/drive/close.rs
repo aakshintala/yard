@@ -127,9 +127,10 @@ impl Conductor<'_> {
         // Last, so the PR closed above can no longer reopen onto a deleted branch.
         // The branch's delete removes its wip ref too. A save in it that the
         // pushed head does not hold was never laid over for a job (parks.md
-        // section 3): the note says so, recorded with `after_merge.save_unused`
-        // before the delete, so a retry after the ref is gone still has it and
-        // posts it once. A failed look is an error: the ref stays until a
+        // section 3): `after_merge.save_unused` records it before the delete,
+        // so a retry after the ref is gone still has it, and Activity shows
+        // it once; it asks nothing, so it is no post (console-api.md, What
+        // `yardd` posts). A failed look is an error: the ref stays until a
         // retry reads it.
         if !facts.branch_deleted {
             if !facts.save_unused
@@ -142,9 +143,7 @@ impl Conductor<'_> {
                 }
                 .to_record()
                 .map_err(StoreError::Json)?;
-                let note = format!("Saved work {} was not used", save.0);
-                self.store
-                    .append_held_noting(self.held(ticket.id), &[row], Some(&note))?;
+                self.store.append_held_all(self.held(ticket.id), &[row])?;
             }
             let imported = ticket.branch.as_deref();
             let branch = self.git.delete_branch(&ticket.repo, ticket.id, imported)?;

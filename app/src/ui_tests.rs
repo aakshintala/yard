@@ -1971,6 +1971,31 @@ fn placed_and_hidden(path: &str, body: &mut serde_json::Value) {
     }
 }
 
+/// A park the owner takes sits first in Needs you, with no thread.
+fn with_an_owner_park(path: &str, body: &mut serde_json::Value) {
+    if path.ends_with("/api/needs-you") {
+        body["topics"].as_array_mut().unwrap().insert(
+            0,
+            serde_json::json!({"kind": "park", "ticket": "t-49", "title": "A parked ticket",
+                "reason": "ci_failed", "since": 1_796_300_000_000_i64}),
+        );
+    }
+}
+
+#[test]
+fn a_park_the_owner_takes_is_a_row_and_does_not_hide_the_other_owed_threads() {
+    let mut rt = home_over(&Console::new(with_an_owner_park), PHONE);
+    inbox(&mut rt);
+    let shown = texts(&rt);
+    assert!(has(&rt, "owed-park-t-49"), "{shown:?}");
+    assert!(
+        shown.contains(&"t-49 parked: ci_failed".to_owned()),
+        "{shown:?}"
+    );
+    // The threads read beside it still list.
+    assert!(has(&rt, "owed-2"), "{shown:?}");
+}
+
 #[test]
 fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
     let mut rt = home_over(&Console::new(placed_and_hidden), PHONE);

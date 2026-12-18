@@ -14,6 +14,8 @@ pub(super) fn unpark(world: &World, ticket: TicketId) {
             ci_job: None,
             waive_proof: false,
             recheck: false,
+            why: None,
+            pushed: None,
         },
     );
 }

@@ -1154,15 +1154,52 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
         Event::SecondReviewApproved { role, .. } => format!("Approved by {role}"),
         Event::Parked(report) => format!("Parked: {}", park_reason(report.reason)),
         Event::RoundsAcknowledged { by } => format!("Rounds acknowledged by {by}"),
-        Event::Unparked { by, .. } => match by.is_empty() {
-            true => "Unparked".to_string(),
-            false => format!("Unparked by {by}"),
-        },
+        Event::Unparked {
+            by, why, pushed, ..
+        } => {
+            let mut text = match by.is_empty() {
+                true => "Unparked".to_string(),
+                false => format!("Unparked by {by}"),
+            };
+            if let Some(sha) = pushed {
+                text += &format!(
+                    ", {} pushed by hand",
+                    short(&crate::types::CommitSha(sha.clone()))
+                );
+            }
+            if let Some(why) = why {
+                text += &format!(": {why}");
+            }
+            text
+        }
+        Event::SaveUnused { commit } => {
+            format!("Saved work {} was not used", short(commit))
+        }
         Event::Other { name, payload } => match name.as_str() {
             SPEND_STOPPED => "Stopped by the spend brake".to_string(),
+            "notice.sent" => {
+                // The whole notice, not its headline alone: the repairs and
+                // files, or the outside comments, are the point of it.
+                let body = payload["body"].as_str().unwrap_or("");
+                let rest = body.split_once('\n').map_or("", |(_, rest)| rest.trim());
+                let mut text = format!(
+                    "Notice to {}: {}",
+                    payload["to"].as_str().unwrap_or("?"),
+                    payload["headline"].as_str().unwrap_or("")
+                );
+                if !rest.is_empty() {
+                    text += &format!("\n\n{rest}");
+                }
+                text
+            }
             "tier.set" => format!(
                 "Review tier set to {}",
                 payload["tier"].as_str().unwrap_or("?")
+            ),
+            "placement.moved" => format!(
+                "Moved from {} to {}",
+                payload["from"].as_str().unwrap_or("?"),
+                payload["to"].as_str().unwrap_or("?")
             ),
             _ => return None,
         },
@@ -1170,7 +1207,6 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
         | Event::ResolutionNoted { .. }
         | Event::IssueClosed { .. }
         | Event::WorktreeRemoved { .. }
-        | Event::SaveUnused { .. }
         | Event::BranchDeleted { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
@@ -1314,6 +1350,52 @@ mod tests {
             "Verified. finding 3 not found on main as cited; no ticket filed; \
              elsewhere:0 not found on main as cited; no ticket filed: src/gone.rs:3: leaks"
         );
+    }
+
+    /// t-697: the ticket's Activity shows an unpark's reason and a hand
+    /// push's sha, a saved commit not used, and a placement move.
+    #[test]
+    fn the_ticket_activity_shows_unpark_detail_unused_saves_and_moves() {
+        let row = |name: &str, payload: Value| {
+            let row = crate::store::EventRow {
+                seq: 1,
+                ticket: crate::types::TicketId(1),
+                name: name.to_string(),
+                payload,
+                at: crate::types::Timestamp(0),
+            };
+            Event::from_row(&row).unwrap()
+        };
+        let unparked = row(
+            "unparked",
+            json!({"by": "flywheel", "why": "CI was down", "pushed": "0123456789abcdef"}),
+        );
+        assert_eq!(
+            step_text(&unparked).unwrap(),
+            "Unparked by flywheel, 0123456 pushed by hand: CI was down"
+        );
+        let notice = row(
+            "notice.sent",
+            json!({"to": "coordinator", "post": 3, "headline": "t-1 has had 3 conflicts",
+                   "body": "t-1 has had 3 conflicts\n\n1. main abc: a.rs, b.rs"}),
+        );
+        assert_eq!(
+            step_text(&notice).unwrap(),
+            "Notice to coordinator: t-1 has had 3 conflicts\n\n1. main abc: a.rs, b.rs"
+        );
+        let unused = row(
+            "after_merge.save_unused",
+            json!({"commit": "fedcba9876543210"}),
+        );
+        assert_eq!(
+            step_text(&unused).unwrap(),
+            "Saved work fedcba9 was not used"
+        );
+        let moved = row(
+            "placement.moved",
+            json!({"from": "a", "to": "b", "by": "yardd"}),
+        );
+        assert_eq!(step_text(&moved).unwrap(), "Moved from a to b");
     }
 
     /// t-639: a rewritten adoption names the new head and the commit it

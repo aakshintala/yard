@@ -866,6 +866,35 @@ fn a_merge_of_main_that_conflicts_three_times_gets_three_repairs_and_no_park() {
         .map(|job| job.conflict.as_ref().unwrap().main.clone())
         .collect();
     assert_eq!(mains, [sha("main1"), sha("main2"), sha("main3")]);
+    // The third repair passes the threshold: a notice to the taker of a
+    // conflict park, in no thread, like a stop's, listing each repair and
+    // the files it touched (t-697).
+    let taker = world.store.park_taker("merge_conflict", ticket).unwrap();
+    let notices: Vec<_> = world
+        .store
+        .posts_since(Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| {
+            post.ticket == Some(ticket) && post.body.contains("conflicts with main repaired")
+        })
+        .collect();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    let notice = &notices[0];
+    assert_eq!(
+        (notice.sender.as_str(), notice.addressee.as_str()),
+        ("yardd", taker.as_str())
+    );
+    assert_eq!(notice.topic, None);
+    assert!(
+        world.store.topic(notice.id).is_err(),
+        "a notice opens no thread"
+    );
+    assert!(world.store.open_topics(&taker).unwrap().is_empty());
+    for (n, main) in ["main1", "main2", "main3"].iter().enumerate() {
+        let line = format!("{}. main {}: src/widget.rs", n + 1, sha(main));
+        assert!(notice.body.contains(&line), "{line} in {}", notice.body);
+    }
 }
 
 #[test]

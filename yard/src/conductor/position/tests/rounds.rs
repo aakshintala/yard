@@ -538,6 +538,8 @@ fn after_an_unpark_a_stuck_finding_parks_again_after_two_more_verifies() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(at(&events, None), Position::Run(Step::Fix));
     events.extend(round_open(3, &[1], &[]));
@@ -1192,6 +1194,8 @@ fn an_unpark_with_every_finding_settled_and_a_green_head_goes_on_to_merge() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));

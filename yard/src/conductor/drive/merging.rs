@@ -404,7 +404,7 @@ impl Conductor<'_> {
         match report {
             Some(post) => self
                 .store
-                .append_held_all_posting(self.held(ticket), &rows, &post)?,
+                .append_held_all_noticing(self.held(ticket), &rows, &post)?,
             None => self.store.append_held_all(self.held(ticket), &rows)?,
         }
         Ok(())
