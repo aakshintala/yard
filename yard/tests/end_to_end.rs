@@ -17,6 +17,8 @@ mod ceilings_raise;
 mod check_failures;
 #[path = "end_to_end/ci_fix.rs"]
 mod ci_fix;
+#[path = "end_to_end/ci_mac.rs"]
+mod ci_mac;
 #[path = "end_to_end/ci_verdict.rs"]
 mod ci_verdict;
 #[path = "end_to_end/ci_wait.rs"]

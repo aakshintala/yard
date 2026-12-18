@@ -55,6 +55,17 @@ impl Store {
         self
     }
 
+    /// [`Store::while_held`] for a caller outside the store: `write`, under
+    /// the claim, in one transaction (a conductor's mark and move of a
+    /// ticket, review-rounds.md section 2c).
+    pub fn write_held<T>(
+        &self,
+        held: Held<'_>,
+        write: impl FnOnce() -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.while_held(held, write)
+    }
+
     /// Run `write` under the claim, as one transaction: renew `held`, then
     /// write. When the holder has no live claim the transaction fails with
     /// [`StoreError::ClaimLost`] before `write` runs, and nothing is written.
