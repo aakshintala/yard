@@ -13,7 +13,7 @@ use crate::ui_tests::{
 };
 
 /// Reports' list at `size`, read.
-fn list(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+pub(crate) fn list(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| super::super::home::refresh(st));
     until(&mut rt, home_settled);
@@ -42,7 +42,7 @@ fn report_read(st: &State) -> bool {
 }
 
 /// Presses the row `key` and waits for the report it opens to be read.
-fn open(rt: &mut Runtime<State>, key: &str) {
+pub(crate) fn open(rt: &mut Runtime<State>, key: &str) {
     assert!(has(rt, key), "no {key} in {:?}", texts(rt));
     rt.click(key);
     until(rt, report_read);
@@ -589,6 +589,28 @@ fn assert_over_own_bars(
         if above {
             // On a line of its own over the bars, not squeezed inside the narrow bar.
             assert!(label[1] + label[3] <= day[1] + 1.0, "{chart} day {d} {at}: {label:?} in the bars {day:?}");
+        } else {
+            // On its day's bars as the 560-point card lays it out: the label's foot sits on the
+            // top of the bars, which are the day's unkeyed boxes below the one that holds label
+            // and bars together. A label under the bars, or over them, is off by their height.
+            let day_foot = day[1] + day[3];
+            let mut tops: Vec<f32> = rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.text.is_none() && e.key.is_none())
+                .map(|e| e.rect)
+                .filter(|r| r[0] >= day[0] - 0.5 && r[0] + r[2] <= day[0] + day[2] + 0.5)
+                .filter(|r| (r[1] + r[3] - day_foot).abs() <= 0.5)
+                .map(|r| r[1])
+                .collect();
+            tops.sort_by(f32::total_cmp);
+            tops.dedup_by(|a, b| (*a - *b).abs() <= 0.5);
+            let bars = *tops.get(1).unwrap_or_else(|| panic!("{chart} day {d} {at}: no bars in {day:?}"));
+            let foot = label[1] + label[3];
+            assert!(
+                (foot - bars).abs() <= 1.0,
+                "{chart} day {d} series {j} {at}: label {label:?} not on the bars' top {bars}"
+            );
         }
         assert!(
             label[0] >= left - 1.0 && label[0] + label[2] <= right + 1.0,
@@ -609,8 +631,9 @@ fn this_weeks_values_sit_over_their_own_bars_at_text_sizes_1_and_1_5() {
                 rt.frame(1.0 / 60.0);
             }
             let at = format!("at {size:?}, text {scale}");
-            // A flow value, two bars to a day, fits inside its bar at 1.0 and none does at 1.5.
-            let above = scale > 1.0;
+            // A flow value, two bars to a day, fits inside its bar at 1.0 and none does at 1.5 on
+            // the phone; the Mac's thread card is 560 wide (D-735-1), wide enough for it at 1.5.
+            let above = scale > 1.0 && size == PHONE;
             assert_over_own_bars(&rt, "flow", 7, 2, above, &at);
             assert_over_own_bars(&rt, "parks", 7, 1, false, &at);
             assert_over_own_bars(&rt, "spend", 7, 1, false, &at);
@@ -671,7 +694,93 @@ fn this_weeks_values_sit_over_their_bars_in_a_pane_wider_than_the_body() {
             rt.frame(1.0 / 60.0);
         }
         let at = format!("at 1700 wide, text {scale}");
-        assert_over_own_bars(&rt, "flow", 7, 2, scale > 1.0, &at);
+        // The card is 560 wide, so a flow value fits inside its bar at 1.5 too.
+        assert_over_own_bars(&rt, "flow", 7, 2, false, &at);
         assert_over_own_bars(&rt, "parks", 7, 1, false, &at);
     }
+}
+
+/// The texts of the card `card` drawn between its top and `rule` at `size`.
+fn header_texts(rt: &Runtime<State>, card: &str, rule: &str, size: f32) -> Vec<String> {
+    // 17 is the title; 0 is the quiet line, which is smaller and not the controls' 10.
+    let is = |s: f32| if size == 0.0 { (11.0..17.0).contains(&s) } else { s == size };
+    let find = |key: &str| {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+            .unwrap_or_else(|| panic!("no {key}"))
+            .rect
+    };
+    let (card, rule) = (find(card), find(rule));
+    assert_eq!(rule[1] - card[1], crate::ui::card::HEAD, "the header is 52 tall");
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.rect[1] >= card[1] && e.rect[1] < rule[1])
+        .filter(|e| e.rect[0] >= card[0] && e.rect[0] < card[0] + card[2])
+        .filter(|e| e.text_style.as_ref().is_some_and(|s| is(s.size)))
+        .filter_map(|e| e.text)
+        .collect()
+}
+
+fn line(rt: &Runtime<State>, key: &str) -> f32 {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .map(|e| e.opacity)
+        .unwrap_or_else(|| panic!("no {key}"))
+}
+
+fn wheel(rt: &mut Runtime<State>, card: &str, dy: f32) {
+    let [x, y, w, h] = rect(rt, card);
+    rt.wheel(x + w / 2.0, y + h / 2.0, dy);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// console-api.md, "A card": from 900 points Reports and an open report are cards whose header
+/// is 52 tall with the title at 17 and a quiet line after it (t-1016).
+#[test]
+fn from_900_points_reports_and_a_report_are_cards_with_a_title_and_a_quiet_line() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, WIDE);
+    let title = header_texts(&rt, "main-card", "main-rule", 17.0);
+    assert_eq!(title, ["Reports"]);
+    let quiet = header_texts(&rt, "main-card", "main-rule", 0.0);
+    assert!(
+        quiet.iter().any(|t| t.contains("standing")),
+        "Reports' quiet line: {quiet:?}"
+    );
+    open(&mut rt, "reports-week");
+    assert_eq!(header_texts(&rt, "side-card", "side-rule", 17.0), ["The week"]);
+    assert!(
+        header_texts(&rt, "side-card", "side-rule", 0.0)
+            .iter()
+            .any(|t| t == "Weekly report")
+    );
+    // Under 900 the heads are the 48-point ones, with no card.
+    let rt = list(&fake, (899.0, 800.0));
+    assert!(!has(&rt, "main-card") && !has(&rt, "main-rule"));
+}
+
+/// The header's line shows only while the list, or the open report, is scrolled.
+#[test]
+fn the_reports_and_report_headers_show_their_line_only_while_scrolled() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = list(&fake, (1200.0, 180.0));
+    wheel(&mut rt, "main-card", 5000.0);
+    assert_eq!(line(&rt, "main-rule"), 0.0, "Reports at its top");
+    wheel(&mut rt, "main-card", -40.0);
+    assert_eq!(line(&rt, "main-rule"), 1.0, "Reports scrolled");
+    wheel(&mut rt, "main-card", 5000.0);
+    assert_eq!(line(&rt, "main-rule"), 0.0, "Reports back at its top");
+
+    let mut rt = list(&fake, (1200.0, 420.0));
+    open(&mut rt, "reports-week");
+    wheel(&mut rt, "side-card", 5000.0);
+    assert_eq!(line(&rt, "side-rule"), 0.0, "the report at its top");
+    wheel(&mut rt, "side-card", -60.0);
+    assert_eq!(line(&rt, "side-rule"), 1.0, "the report scrolled");
+    wheel(&mut rt, "side-card", 5000.0);
+    assert_eq!(line(&rt, "side-rule"), 0.0, "the report back at its top");
 }

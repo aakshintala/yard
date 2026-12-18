@@ -79,6 +79,7 @@ screens! {
 pub mod answers;
 pub mod attach;
 pub mod bar;
+pub mod card;
 pub mod cards;
 pub mod compose;
 mod emoji;
@@ -150,6 +151,9 @@ pub struct Device {
     pub text_size: u32,
     /// The Mac box's formatting row is shown (`mac_box`). Set from the state when drawn.
     pub formatting: bool,
+    /// The pane is drawn as a card, with the line under its header (`card`). `None` under 900
+    /// points and on the iPhone, and on a screen drawn outside the Mac's shell. Set by `wide`.
+    pub card: Option<card::Card>,
 }
 
 impl Device {
@@ -168,6 +172,7 @@ impl Device {
             boxed: phone_box::Focus::default(),
             text_size: text_size::first(cfg!(target_os = "ios")),
             formatting: true,
+            card: None,
         }
     }
 }
@@ -258,6 +263,9 @@ pub struct State {
     width: Cell<f32>,
     /// The left column's and the thread's widths kept on the device (`split`).
     widths: split::Widths,
+    /// The line under the header of the main card and of the side card, kept here so each holds
+    /// across the views drawn between two frames (`card`).
+    cards: [card::Card; 2],
     /// The place in the main column and the thread each place keeps (`places`).
     places: places::Places,
     /// What the menu's commands could run on when it was last set (`mac::sync`).
@@ -347,6 +355,7 @@ impl State {
             tried: 0,
             fetch,
             widths: split::Widths::kept(&prefs),
+            cards: [card::Card::new("main-rule"), card::Card::new("side-rule")],
             places: places::Places::default(),
             text_size: text_size::kept(&prefs, device.text_size),
             prefs,
@@ -478,15 +487,18 @@ fn rail_covers(st: &State) -> bool {
 
 /// The second card's width beside the Tickets list, at first (console-api.md, "Two cards").
 const CARD: f32 = 560.0;
-/// The Tickets list keeps this much beside the card, and the card is never under `CARD_MIN`:
-/// from 900 points the card is always beside the list, so in a window too narrow for 560 it
-/// takes what the list leaves (app.md, Tickets in the app).
+/// The Tickets list keeps this much beside the card while the card is wider than `CARD_MIN`
+/// (console-api.md, "Two cards"); under that the card holds at `CARD_MIN` and the list takes
+/// what is left, as it folds by its own width. A ticket never covers its list from 900 points
+/// (Tickets, "A press"); only a thread covers its channel.
 const LIST_MIN: f32 = 320.0;
-const CARD_MIN: f32 = 240.0;
+const CARD_MIN: f32 = 460.0;
 
-/// The second card's width when the left column leaves `room` points for the list and the card.
+/// The second card's width when the left column leaves `room` points for the list's card, the
+/// second card and the room around both (`CARD_GAP` twice): `CARD` at first, narrowing as the
+/// window does so the list keeps `LIST_MIN`, and never under `CARD_MIN`.
 fn card_width(room: f32) -> f32 {
-    CARD.min(room - LIST_MIN).max(CARD_MIN)
+    CARD.min(room - LIST_MIN - 2.0 * CARD_GAP).max(CARD_MIN)
 }
 
 /// Whether `screen` is a ticket in the second card beside the Tickets list.
@@ -974,26 +986,42 @@ fn wide(
     let place = at.map(|i| above[i]);
     let side = rail.or(card);
     let left = st.widths.left();
-    let drawn_width = side.map_or(width - left, |s| {
+    // The side pane is its card and the room right of it (`CARD_GAP`); the widths are the cards'.
+    // A ticket's card is always beside its list; a thread's only while the window has room.
+    let side_card = side.map_or(0.0, |s| {
         if ticket_card(s) {
-            width - left - card_width(width - left)
-        } else if !st.widths.beside(width) {
-            width - left
+            card_width(width - left)
+        } else if st.widths.beside(width) {
+            st.widths.thread(width)
         } else {
-            width - left - st.widths.thread(width)
+            0.0
         }
     });
+    let drawn_width = if side_card > 0.0 {
+        width - left - side_card - 2.0 * CARD_GAP
+    } else {
+        width - left - CARD_GAP
+    };
+    // Each pane draws its own header and the line under it from its card (`card`).
+    let main_device = Device {
+        card: Some(st.cards[0].clone()),
+        ..device.clone()
+    };
+    let side_device = Device {
+        card: Some(st.cards[1].clone()),
+        ..device.clone()
+    };
     // A place opened over another, as Your picture over Settings, goes back to it.
     let main = match (place, at) {
         (Some(s @ Screen::Tickets(_)), Some(i)) => {
-            // The list folds by the column it is drawn in, not the window.
+            // The list folds by the card it is drawn in, not the window.
             let own = Device {
                 pane: [drawn_width, device.pane[1]],
-                ..device.clone()
+                ..main_device
             };
             draw(s, k, i > 0, &own)
         }
-        (Some(s), Some(i)) => draw(s, k, i > 0, device),
+        (Some(s), Some(i)) => draw(s, k, i > 0, &main_device),
         _ => needs::view_home(home, k),
     };
     // System, and Settings with the screens it opens, fill the main column; an open thread is
@@ -1013,7 +1041,7 @@ fn wide(
         .h_full()
         .min_h(0.0)
         .min_w(0.0)
-        .child(main);
+        .child(framed(k, "main-card", main));
     let mut out = row()
         .w_full()
         .h_full()
@@ -1021,17 +1049,10 @@ fn wide(
     let mut beside = None;
     if let (Some(t), false) = (side, system) {
         let is_card = ticket_card(t);
-        let w = if is_card {
-            card_width(width - left)
-        } else if !st.widths.beside(width) {
-            0.0
-        } else {
-            st.widths.thread(width)
-        };
         let inner = if is_card {
             let own = Device {
-                pane: [w, device.pane[1]],
-                ..device.clone()
+                pane: [side_card, device.pane[1]],
+                ..side_device
             };
             draw(t, k, false, &own)
         } else {
@@ -1039,12 +1060,19 @@ fn wide(
             // rail's, or the main column's when it covers it. A thread reads the window's pane.
             if matches!(t, Screen::Report(_)) {
                 let own = Device {
-                    pane: [if w > 0.0 { w } else { width - left }, device.pane[1]],
-                    ..device.clone()
+                    pane: [
+                        if side_card > 0.0 {
+                            side_card
+                        } else {
+                            drawn_width
+                        },
+                        device.pane[1],
+                    ],
+                    ..side_device
                 };
                 draw(t, k, true, &own)
             } else {
-                draw(t, k, true, device)
+                draw(t, k, true, &side_device)
             }
         };
         let drawn = el()
@@ -1052,15 +1080,18 @@ fn wide(
             .h_full()
             .min_h(0.0)
             .fill(k.c.bg_base)
-            .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
-            .child(inner);
-        if w > 0.0 {
-            beside = Some((drawn.w(w), width - w));
+            .child(framed(k, "side-card", inner));
+        if side_card > 0.0 {
+            let w = side_card + CARD_GAP;
+            beside = Some((drawn.w(w), width - w - CARD_GAP / 2.0));
         } else {
             middle = middle.child(drawn.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
         }
     }
     out = out.child(middle);
+    // Both panes are built: a scrolling area one did not draw no longer holds its line.
+    st.cards[0].settle();
+    st.cards[1].settle();
     let mut handles = vec![split::left_handle(k, &st.widths, width, left)];
     if let Some((drawn, x)) = beside {
         out = out.child(drawn);
@@ -1070,6 +1101,39 @@ fn wide(
     }
     // The handles come last, so they lie over the panes they divide.
     (out.children(handles), to)
+}
+
+/// The room between a card and the window's edge, and between two cards; the left column
+/// meets the first card with none, as it sits flat on the base.
+const CARD_GAP: f32 = 8.0;
+/// A card's corners (console-api.md, "A card").
+const CARD_RADIUS: f32 = 14.0;
+
+/// A content pane from 900 points, as a card on the window's base (console-api.md, The Mac's
+/// shell, "A card"): a hairline border and corners of 14, the pane clipped to them. The holder
+/// keeps the pane's own rect, so the widths that drag are the pane's, gap included.
+fn framed(k: &Kit, key: &str, pane: El) -> El {
+    col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .min_w(0.0)
+        .pt(CARD_GAP)
+        .pr(CARD_GAP)
+        .pb(CARD_GAP)
+        .child(
+            col()
+                .key(key)
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .min_w(0.0)
+                .fill(k.c.bg_base)
+                .radius(CARD_RADIUS)
+                .border(1.0, k.c.border_muted)
+                .clip_rounded(CARD_RADIUS)
+                .child(pane),
+        )
 }
 
 fn launch() -> State {
