@@ -2200,3 +2200,5 @@
 1650 yard/src/worker/protocol.rs
 # t-917: the worker's handler of the ScratchCheckout call
 1948 yard/src/worker/runner.rs
+# t-917: a validated scratch check launches past a removal tombstone
+1956 yard/src/worker/runner.rs

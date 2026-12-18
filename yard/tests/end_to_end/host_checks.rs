@@ -159,6 +159,57 @@ fn the_host_check_runs_during_the_ci_wait_and_the_merge_takes_its_receipt() {
     assert_eq!(mac.checks().len(), 1, "run again at the merge");
 }
 
+/// What the check applies to is the pushed head's diff, not the worktree's:
+/// a worktree that has moved off the push, with no app change at its head,
+/// still gets the check for a push that changed `app/` (F-4594).
+#[test]
+fn the_host_check_is_due_by_the_pushed_heads_diff_not_the_worktrees() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["yard/src/lib.rs"]);
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // Driven to the CI wait by a conductor that names no host check.
+    world.run(ticket);
+    assert_eq!(mac.reached.get(), 0);
+    let pushed = world.git.pushed().last().unwrap().clone();
+    world
+        .git
+        .set_pushed_paths_of(&pushed, &["app/Sources/View.swift"]);
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+        )
+        .unwrap();
+
+    let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
+
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(mac.checks().len(), 1);
+}
+
+/// A pass that finds its host check still running on the mac adopts it: the
+/// scratch checkout it uses is not put at the commit and cleaned again
+/// (F-4595).
+#[test]
+fn a_host_check_still_running_is_adopted_without_a_new_checkout() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = checked_on(&world, &mac, "test-host");
+    mac.jobs.fail_next_wait(|| {});
+
+    assert!(conductor.run(ticket).is_err());
+    assert_eq!(mac.git.scratched().len(), 1);
+
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(mac.git.scratched().len(), 1, "checked out again");
+    assert_eq!(mac.checks().len(), 1, "started again");
+}
+
 /// The mac as `[hosts]` lists it, so a ticket can be marked for it.
 fn mac_facts(why: Option<&str>) -> yard::conductor::HostFacts {
     yard::conductor::HostFacts {
@@ -373,8 +424,9 @@ fn the_host_check_leaves_the_mac_worktree_of_the_ticket_alone() {
     assert_eq!(outcome, Outcome::Done);
     assert_eq!(mac.git.scratched().len(), 1);
     assert!(mac.git.started_on().is_empty());
-    // The job's own wip save is of the scratch checkout, whose branch and
-    // wip ref are the check's (`-check`), never the ticket's.
+    // No wip save follows the check: a save resolves the ticket's own
+    // worktree and ref, which the scratch checkout is not (F-4591).
+    assert!(mac.git.wip_saves().is_empty());
     assert!(mac.git.discards().is_empty());
     assert_eq!(mac.checks().len(), 1);
 }

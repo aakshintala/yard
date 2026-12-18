@@ -46,7 +46,9 @@ impl Conductor<'_> {
         }
         let worktree = need(&facts.worktree, "a worktree")?;
         let pushed = need(&facts.pushed, "a pushed commit")?;
-        let changed = self.git.changed_paths(worktree)?;
+        // The pushed head's own diff, not the worktree's: the worktree may
+        // have moved off what was pushed, and the check judges the push.
+        let changed = self.git.pushed_paths(worktree, &pushed.0)?;
         let due: Vec<&HostCheck> = host_checks
             .iter()
             .filter(|check| check.applies(&self.host, &changed))
@@ -140,8 +142,25 @@ impl Conductor<'_> {
         check: &HostCheck,
         pushed: &CommitSha,
     ) -> Result<Option<Ran>, Halt> {
-        let Some(worktree) = self.git.scratch_checkout(&ticket.repo, ticket.id, pushed)? else {
-            return Ok(None);
+        // A check of this head still running there is adopted, not given a
+        // new checkout: putting the tree at the commit again would clean out
+        // files the live check is using (the adoption never reads the path).
+        let running = self
+            .store
+            .unfinished_job(ticket.id, JobKind::Check)?
+            .is_some_and(|job| job.handle.is_some() && job.commit.as_ref() == Some(pushed));
+        let worktree = match running {
+            true => Worktree {
+                path: PathBuf::new(),
+                branch: String::new(),
+            },
+            false => {
+                let Some(worktree) = self.git.scratch_checkout(&ticket.repo, ticket.id, pushed)?
+                else {
+                    return Ok(None);
+                };
+                worktree
+            }
         };
         let spec = JobSpec {
             models: None,
