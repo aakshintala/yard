@@ -1,0 +1,2 @@
+t-949
+Failed in t-1016 checks (and its rerun) and t-302 check 12-18 with "Home reads the nav again"; neither ticket changes picture.rs.
