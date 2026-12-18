@@ -2162,7 +2162,7 @@ pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
 }
 
 /// `yard approve`: record `second_review.approved` by `by` for `head`, when
-/// `by` is the ticket's repo's `second_review.role` and `head` the ticket's
+/// `by` is the ticket's repo's `second_review.role` or admin and `head` the ticket's
 /// current head, pushed, read in the transaction that writes.
 fn approve(
     store: &Store,
@@ -2181,7 +2181,9 @@ fn approve(
             "{repo} sets no second_review: no approval is asked for"
         )));
     };
-    if by != second.role {
+    // Admin passes every role check (identities.md, section 1): on the Mac
+    // every role session reaches yardd as admin.
+    if by != second.role && by != crate::store::ADMIN {
         return Err(CliError::Service(format!(
             "{by} is not {repo}'s second_review role: only {} approves",
             second.role
