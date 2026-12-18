@@ -176,7 +176,7 @@ Taken on 2026-12-18 by step 4 on the owner's Mac (t-826, raw numbers on issue #1
 
 Against `app.md`, Budget:
 
-- Hidden is over its line: 98 MB against 80 MB, up from 67 MB in t-739. Its IOSurface is 63 MB, the same as minimised, so a window hide now keeps two window-sized drawables, not one. t-1012 is trying to reproduce it, and t-1011 finds and fixes the cause. CPU, 0.16%, is within 0.5%.
+- Hidden is over its line: 98 MB against 80 MB, up from 67 MB in t-739. Its IOSurface is 63 MB, the same as minimised, so a window hide now keeps two window-sized drawables, not one. t-1012 found the second drawable is held inside Rune's hide path when the window hides during a redraw, so the app cannot release it; t-924 carries it to Rune. CPU, 0.16%, is within 0.5%.
 - Minimised is within its lines: 98 MB against 120 MB, CPU 0.08% against 0.5%. It matches t-739 (99 MB).
 - The 40 MB target for both states (Causes and targets, t-924): not yet met.
 - Scrolling is recorded only; `app.md` has no line for it yet. CPU stayed near idle across the `top` minute, so the copy scrolled once and then sat still: these are the footprint after a scroll, not during a sustained one. UNVERIFIED: what the 106 MB dropped between the series and the `heap` run was.

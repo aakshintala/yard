@@ -314,18 +314,13 @@ impl Topic {
         }
     }
 
-    /// The thread's title: the one a rename stored, else the root
-    /// question's title, else the first line of the root's text.
+    /// The thread's title: the one a rename stored, else the root's
+    /// headline ([`Post::headline`]).
     pub fn title(&self) -> String {
         if let Some(title) = &self.stored_title {
             return title.clone();
         }
-        let first_line = || self.root.body.lines().next().unwrap_or("").to_string();
-        match self.root.kind {
-            PostKind::Question => QuestionBody::parse(&self.root.body)
-                .map_or_else(|_| first_line(), |question| question.title),
-            _ => first_line(),
-        }
+        self.root.headline()
     }
 
     /// Whether `question`, the root or one inside the topic, has an answer.
@@ -566,14 +561,15 @@ pub fn replaced_text_headline(issue: crate::types::IssueNumber) -> String {
 
 impl Post {
     /// The post's headline: the first line of its body, or of a question's
-    /// title (console-api.md, Headlines).
+    /// title, fitted to 140 bytes as [`fit_headline`] does (console-api.md,
+    /// Headlines). Only the owner's may be longer as written (D-996-1).
     pub fn headline(&self) -> String {
         match self.kind {
             PostKind::Question => QuestionBody::parse(&self.body).map_or_else(
-                |_| first_line(&self.body).to_string(),
-                |question| first_line(&question.title).to_string(),
+                |_| fit_headline(first_line(&self.body)),
+                |question| fit_headline(first_line(&question.title)),
             ),
-            _ => first_line(&self.body).to_string(),
+            _ => fit_headline(first_line(&self.body)),
         }
     }
 

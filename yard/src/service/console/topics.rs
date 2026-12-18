@@ -36,17 +36,13 @@ fn question(topic: &Topic) -> Option<QuestionBody> {
         QuestionBody::parse(&root.body).unwrap_or_else(|_| QuestionBody {
             topic: String::new(),
             keep_list: false,
-            title: first_line(&root.body).to_string(),
+            title: root.headline(),
             context: Vec::new(),
             options: Vec::new(),
             recommendation: String::new(),
             diffs: Vec::new(),
         }),
     )
-}
-
-fn first_line(text: &str) -> &str {
-    text.lines().next().unwrap_or("")
 }
 
 /// The owner's topics as needs-you shows them: each without its `event`
@@ -87,7 +83,7 @@ fn summary(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
     };
     let title = topic.title();
     let last = match topic.replies.last() {
-        Some(post) => first_line(&post.body).to_string(),
+        Some(post) => post.headline(),
         None => title.clone(),
     };
     let closing = closing(topic);
@@ -319,7 +315,7 @@ fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
                 "at": post.at.0,
                 "kind": "alert",
                 "state": "open",
-                "text": first_line(&post.body),
+                "text": post.headline(),
                 "ticket": post.ticket.map(|ticket| ticket.to_string()),
                 "topic": null,
             })
@@ -665,7 +661,7 @@ fn question_of(post: &Post) -> Option<QuestionBody> {
         QuestionBody::parse(&post.body).unwrap_or_else(|_| QuestionBody {
             topic: String::new(),
             keep_list: false,
-            title: first_line(&post.body).to_string(),
+            title: post.headline(),
             context: Vec::new(),
             options: Vec::new(),
             recommendation: String::new(),
@@ -760,7 +756,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "last_at": last.at.0,
         "owes": owes,
         "replies": topic.replies.len(),
-        "last": first_line(&text_of(last)),
+        "last": last.headline(),
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
         "work": thread.work.as_ref().map(|work| work.slug.clone()),
@@ -899,16 +895,10 @@ fn quote_json(post: &Post, topic: &Topic, quotes: &HashMap<i64, i64>) -> Value {
     }) else {
         return Value::Null;
     };
-    let text = text_of(quoted);
-    let headline = quoted.headline();
-    let line = match headline.is_empty() {
-        true => first_line(&text),
-        false => headline.as_str(),
-    };
     json!({
         "id": quoted.id,
         "sender": quoted.sender,
-        "line": cut(line, QUOTE_LINE_MAX).0,
+        "line": cut(&quoted.headline(), QUOTE_LINE_MAX).0,
     })
 }
 
