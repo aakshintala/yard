@@ -2185,7 +2185,8 @@
 # t-955: grew 1742 -> 1745 lines
 # t-697: grew 1745 -> 1756 lines
 # t-447: grew 1756 -> 1760 lines
-1760 yard/src/conductor/event.rs
+# t-447: grew 1760 -> 1762 lines
+1762 yard/src/conductor/event.rs
 # t-860: merged with main again; the fix_ci node text and tests sit on top of main's growth
 1556 yard/src/conductor/pipeline_load.rs
 # t-860: merged with main again; the fix_ci end-to-end world sits on top of main's growth
