@@ -394,7 +394,7 @@ fn racing_pins_keep_the_one_first_pin() {
                 .map(|n| {
                     let (barrier, db, clock) = (&barrier, &db, &clock);
                     scope.spawn(move || {
-                        let store = handle(&db, &clock);
+                        let store = handle(db, clock);
                         barrier.wait();
                         store.pin_shelf_item(id, true, &format!("role{n}")).unwrap()
                     })
