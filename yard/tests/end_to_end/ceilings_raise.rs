@@ -452,6 +452,17 @@ fn a_check_with_no_failed_test_whose_log_has_another_failure_takes_the_repair() 
 /// CI, placed at `node` under a decision recorded on it, and run again.
 /// The decision's words.
 fn placed_after_push(world: &World, ticket: TicketId, node: &str) -> &'static str {
+    placed_after_push_with(world, ticket, node, None)
+}
+
+/// As `placed_after_push`, with main moving on before the placement: the
+/// merge of main the conductor owes first makes the head.
+fn placed_after_push_with(
+    world: &World,
+    ticket: TicketId,
+    node: &str,
+    merged: Option<&str>,
+) -> &'static str {
     use yard::store::DecisionKind;
     world.github.open_with(CheckState::Pending);
     let waits = Outcome::Wait {
@@ -479,6 +490,15 @@ fn placed_after_push(world: &World, ticket: TicketId, node: &str) -> &'static st
             decision: "D-1-1".to_string(),
         },
     );
+    if let Some(merged) = merged {
+        world.git.merge_main_by_hand(sha(merged));
+        world.append(
+            ticket,
+            &Event::MainMerged {
+                commit: sha(merged),
+            },
+        );
+    }
     world.run(ticket);
     ruling
 }
@@ -528,4 +548,19 @@ fn a_pushed_ticket_placed_at_repair_runs_the_repair_with_the_decision() {
         1,
         "{record:?}"
     );
+}
+
+/// t-1037: a pushed ticket placed at the repair, with main moved on, merges
+/// main first; the head that merge made has no job, and the repair still
+/// runs on the placing decision rather than parking.
+#[test]
+fn a_pushed_ticket_placed_at_repair_after_a_merge_of_main_runs_the_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let ruling = placed_after_push_with(&world, ticket, "repair", Some("m1"));
+    let record = world.record(ticket);
+    assert!(!record.contains(&"park.parked".to_string()), "{record:?}");
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1, "{record:?}");
+    assert!(fixes[0].brief.contains(ruling), "{}", fixes[0].brief);
 }

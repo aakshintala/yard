@@ -1096,3 +1096,19 @@ fn a_pushed_ticket_placed_at_repair_runs_the_repair_once() {
     });
     assert_eq!(placing_decision(&events, Step::Check), None);
 }
+
+/// t-1037: a placement at the fix is honoured while an earlier fix's claims
+/// are still to be verified: the placed fix runs, not the verify.
+#[test]
+fn a_placement_at_fix_runs_though_an_earlier_fix_is_unverified() {
+    let mut events = up_to_review(&[]);
+    events.push(fix_only(1));
+    assert!(Facts::fold(&events).fix_unverified);
+    events.push(placed_at("fix"));
+    let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Fix));
+    assert_eq!(
+        placing_decision(&events, Step::Fix).as_deref(),
+        Some("D-1-1")
+    );
+}

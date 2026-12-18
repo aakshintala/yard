@@ -681,6 +681,13 @@ impl Pipeline {
             // failure, or on the placement's decision once the head's check
             // passed (t-1037).
             NodeType::Job(Brief::Repair) => State::Run(Step::Check),
+            // A placement is honoured whatever an earlier fix's claims are
+            // yet to be verified: until a fix has ended since it, the fix
+            // runs, with no open finding too, and the placement's decision
+            // is what it answers (t-1037).
+            NodeType::Job(Brief::Fix) if self.placed_owed(node, facts, visit) => {
+                State::Run(Step::Fix)
+            }
             NodeType::Job(Brief::Fix) if facts.fix_unverified && runs("fix") => State::Done("done"),
             // The walk came round to a fix whose claims no verify has read
             // yet: the verify judges them, not another fix (D-921-1). A walk
@@ -696,11 +703,6 @@ impl Pipeline {
                     && facts.placed.as_deref() == Some(node.name.as_str()) =>
             {
                 State::Done("done")
-            }
-            // Until then it runs, with no open finding too: the placement's
-            // decision is what it answers (t-1037).
-            NodeType::Job(Brief::Fix) if self.placed_owed(node, facts, visit) => {
-                State::Run(Step::Fix)
             }
             // A fix answers open findings or a failing check (D-803-1): with
             // neither, on a head whose CI passed, it has nothing to answer
