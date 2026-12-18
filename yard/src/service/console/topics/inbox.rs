@@ -153,4 +153,15 @@ mod tests {
         post(&store, "flywheel", "", PostKind::Post, Some(asked));
         assert_eq!(ids(&inbox(&store, &ROLES).unwrap(), "unread"), vec![asked]);
     }
+
+    #[test]
+    fn a_thread_the_owner_is_not_subscribed_to_is_not_unread() {
+        let (store, _) = crate::store::testing::store();
+        // Between two roles: the owner is not tagged, so not subscribed.
+        let apart = post(&store, "flywheel", "switchyard", PostKind::Post, None);
+        let mine = post(&store, "flywheel", OWNER, PostKind::Post, None);
+        let found = inbox(&store, &ROLES).unwrap();
+        assert_eq!(ids(&found, "unread"), vec![mine]);
+        assert!(!ids(&found, "needs").contains(&apart));
+    }
 }
