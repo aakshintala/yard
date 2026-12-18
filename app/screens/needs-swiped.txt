@@ -1,29 +1,42 @@
 needs "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "Needs you" 68 14 235 21 bg=#e0e0e0 ink=#202020
+- "Inbox" 68 8 235 21 bg=#e0e0e0 ink=#202020
+inbox-count "6 need you, 3 unread" 68 29 235 12 bg=#e0e0e0 ink=#606060
 needs-select "" 311 12 63 24 bg=#e0e0e0 ink=#202020 label="Select"
 - "Select" 323 14 39 20 bg=#e0e0e0 ink=#202020
-needs-recorded "" 0 48 390 56 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 16 56 358 40 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 112 250 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 50 134 250 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 310 123 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 162 253 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 50 184 253 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 313 173 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 331 223 41 12 bg=#e0e0e0 ink=#a04040
-swipe-215-content "" -76 204 390 50 bg=#e0e0e0 ink=#202020
-- "t-38 parked twice on the same step: merge conflict after updating from main." -26 212 253 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" -26 234 253 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 237 223 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 331 273 41 12 bg=#e0e0e0 ink=#808080
-- "t-61 has waited 3 hours for a lane" 50 262 253 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 50 284 253 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 273 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 331 323 41 12 bg=#e0e0e0 ink=#808080
-- "Fiber's main is red" 50 312 253 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 50 334 253 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 323 61 12 bg=#e0e0e0 ink=#808080
+- "Needs you" 0 48 390 28 bg=#e0e0e0 ink=#808080
+needs-recorded "" 0 76 390 56 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 16 84 358 40 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 140 250 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 50 162 250 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 310 151 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 190 253 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 50 212 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 313 201 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 331 251 41 12 bg=#e0e0e0 ink=#a04040
+swipe-215-content "" -76 232 390 50 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." -26 240 253 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" -26 262 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 237 251 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 331 301 41 12 bg=#e0e0e0 ink=#808080
+- "t-61 has waited 3 hours for a lane" 50 290 253 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 50 312 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 313 301 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 331 351 41 12 bg=#e0e0e0 ink=#808080
+- "Fiber's main is red" 50 340 253 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 50 362 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 313 351 61 12 bg=#e0e0e0 ink=#808080
+inbox-unread "Unread" 0 382 390 28 bg=#e0e0e0 ink=#808080
+unread-50 "" 0 410 390 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 16 418 358 12 bg=#e0e0e0 ink=#808080
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 432 358 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 16 474 358 12 bg=#e0e0e0 ink=#606060
+- "General" 16 502 358 12 bg=#e0e0e0 ink=#808080
+- "Moving the merge queue to the box." 16 516 358 20 bg=#e0e0e0 ink=#202020
+- "Switchyard: The queue runs on the box from tonight." 16 538 358 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 16 566 358 12 bg=#e0e0e0 ink=#808080
+- "Should every answer ask for Touch ID?" 16 580 358 20 bg=#e0e0e0 ink=#202020
+- "You: Only for the signed writes." 16 602 358 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060

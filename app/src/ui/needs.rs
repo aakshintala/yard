@@ -1,6 +1,9 @@
-//! Needs you (Amendment D-297-1, option A): every thread the owner owes, one row each as on
-//! Home's card, with no limit of five. "<n> more" opens it on iPhone, and on the Mac it is the
-//! main column until a place is picked. An inbox replaces it later.
+//! Inbox (console-api.md, Screens, Inbox): its head "Inbox" with "<n> need you, <m> unread", then
+//! Needs you, every thread the owner owes, one row each as on Home's card (Amendment D-297-1,
+//! option A), and Unread, every other unread thread from `GET /api/inbox`: its place, its root
+//! cut at two lines and "<Name>: <first line>" of its latest post; a press opens the thread
+//! (D-1019-1). "<n> more" opens it on iPhone, and on the Mac it is the main column until a place
+//! is picked.
 //!
 //! An alert's row is dismissed by a swipe left, a touch's or the Mac trackpad's two fingers, or
 //! several at once in Select (app.md, Needs you; D-843-1). Each sends one write naming every
@@ -14,6 +17,8 @@ use rune_kit::{Button, ButtonVariant, Kit, SwipeAction, SwipeEvent, SwipeRow, Sw
 use super::home::{self, Home, Read};
 use super::owner_cards::{self, Land};
 use super::{Device, Screen, State};
+use crate::ui::Fit as _;
+use crate::client::inbox::Unread;
 use crate::client::nav::Nav;
 use crate::client::needs_you::Owed;
 
@@ -25,6 +30,8 @@ const REVEAL: f32 = 40.0;
 
 pub struct Needs {
     pub owed: Vec<Owed>,
+    /// `GET /api/inbox`'s unread threads, as Home last read them.
+    pub unread: Vec<Unread>,
     /// The nav read with them: the marks and the channels' names.
     nav: Nav,
     /// Its swipe, Select and their writes.
@@ -34,7 +41,17 @@ pub struct Needs {
 impl Needs {
     pub fn new(owed: Vec<Owed>, nav: Nav) -> Needs {
         let dismiss = Dismissing::default();
-        Needs { owed, nav, dismiss }
+        Needs {
+            owed,
+            unread: Vec::new(),
+            nav,
+            dismiss,
+        }
+    }
+
+    pub fn with_unread(mut self, unread: Vec<Unread>) -> Needs {
+        self.unread = unread;
+        self
     }
 }
 
@@ -90,7 +107,7 @@ pub(super) fn sync(st: &mut State) {
 }
 
 /// Home's read has landed: an open Needs you list shows it, and forgets the rows that left.
-pub(super) fn land(st: &mut State, owed: &[Owed], nav: &Nav) {
+pub(super) fn land(st: &mut State, owed: &[Owed], unread: &[Unread], nav: &Nav) {
     let held = |id: &u64| owed.iter().any(|t| t.id == *id);
     st.dismissals.left.retain(held);
     let sending = st.dismissals.sending.clone();
@@ -98,6 +115,7 @@ pub(super) fn land(st: &mut State, owed: &[Owed], nav: &Nav) {
         let d = match s {
             Screen::Needs(n) => {
                 n.owed = owed.to_vec();
+                n.unread = unread.to_vec();
                 n.nav = nav.clone();
                 &mut n.dismiss
             }
@@ -501,10 +519,75 @@ fn drawn(owed: &[Owed], held: &[(usize, Owed)]) -> Vec<Owed> {
     out
 }
 
-fn list(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit) -> El {
+/// A section's heading: "Needs you" or "Unread".
+fn heading(words: &str, key: &str, k: &Kit) -> El {
+    text(words.to_owned())
+        .font(k.ty.small_medium)
+        .color(k.c.text_faint)
+        .key(key.to_owned())
+        .px(16.0)
+        .pt(12.0)
+        .pb(4.0)
+}
+
+/// The unread threads Unread lists: those of `GET /api/inbox` that are not in Needs you.
+fn others<'a>(owed: &[Owed], unread: &'a [Unread]) -> Vec<&'a Unread> {
+    unread
+        .iter()
+        .filter(|u| !owed.iter().any(|t| t.id == u.id))
+        .collect()
+}
+
+/// The root's text at the device's own size: cut at two lines, and whole at a larger one, so
+/// large text loses no words.
+fn two_lines(t: El, k: &Kit) -> El {
+    if super::text_size::larger_than_plain(k) {
+        t.wrap()
+    } else {
+        t.max_lines(2)
+    }
+}
+
+/// One unread thread: its place, its root cut at two lines, and one quiet line of its latest
+/// post, "<Name>: <its first line>". A press opens the thread.
+fn unread_entry(u: &Unread, k: &Kit) -> El {
+    let (id, title) = (u.id, u.title.clone());
+    let open = move |st: &mut State| {
+        let Some(origin) = home::origin(st) else {
+            return;
+        };
+        super::thread::open(st, origin, id, title.clone())
+    };
+    let root = match u.root_text.trim() {
+        "" => u.title.clone(),
+        r => r.to_owned(),
+    };
+    let first = u.last.line.lines().next().unwrap_or_default();
+    let latest = format!("{}: {first}", home::name(&u.last.by));
+    home::press_row(format!("unread-{id}"), u.title.clone(), open).child(
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .children((!u.place.is_empty()).then(|| {
+                text(u.place.clone())
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_faint)
+                    .fit(k)
+            }))
+            .child(two_lines(text(root).font(k.ty.ui).color(k.c.text_base), k))
+            .child(text(latest).font(k.ty.small).color(k.c.text_muted).fit(k)),
+    )
+}
+
+fn list(owed: &[Owed], unread: &[Unread], nav: &Nav, d: &Dismissing, k: &Kit) -> El {
     let owed = &drawn(owed, &d.writes.held);
     // A list is at most 1000 points wide, centred (console-api.md, "The Mac's shell, from 900px").
-    let mut rows = col().w_full().max_w(1000.0).pb(16.0);
+    let mut rows = col()
+        .w_full()
+        .max_w(1000.0)
+        .pb(16.0)
+        .child(heading("Needs you", "inbox-needs", k));
     if let Some(line) = recorded(nav, k) {
         rows = rows.child(line);
     }
@@ -518,6 +601,19 @@ fn list(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit) -> El {
         );
     }
     rows = rows.children(owed.iter().filter_map(|t| entry(t, nav, d, k)));
+    rows = rows.child(heading("Unread", "inbox-unread", k));
+    let unread = others(owed, unread);
+    if unread.is_empty() {
+        rows = rows.child(
+            text("All read.")
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .key("all-read")
+                .px(16.0)
+                .py(8.0),
+        );
+    }
+    rows = rows.children(unread.into_iter().map(|u| unread_entry(u, k)));
     col()
         .key("needs-list")
         .w_full()
@@ -600,7 +696,24 @@ pub(super) fn phone_bar(st: &State, k: &Kit) -> Option<El> {
     (n.dismiss.selecting).then(|| bar(&n.owed, &n.dismiss, true, k))
 }
 
-fn screen(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit, back: bool, wide: bool) -> El {
+/// Inbox's count: "<n> need you, <m> unread", where `n` is every entry Needs you draws and `m`
+/// the unread threads not among them.
+fn counted(owed: &[Owed], unread: &[Unread], nav: &Nav, d: &Dismissing) -> String {
+    let needs = owed.iter().filter(|t| !gone(d, t.id)).count() + nav.pending_answers as usize;
+    let unread = others(owed, unread).len();
+    format!("{needs} need you, {unread} unread")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn screen(
+    owed: &[Owed],
+    unread: &[Unread],
+    nav: &Nav,
+    d: &Dismissing,
+    k: &Kit,
+    back: bool,
+    wide: bool,
+) -> El {
     let mut top = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         top = top.child(
@@ -608,12 +721,22 @@ fn screen(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit, back: bool, wide: b
         );
     }
     top = top.child(
-        text("Needs you")
-            .font(k.ty.body_medium)
-            .color(k.c.text_base)
-            .wrap()
+        col()
             .grow(1.0)
-            .min_w(0.0),
+            .min_w(0.0)
+            .child(
+                text("Inbox")
+                    .font(k.ty.body_medium)
+                    .color(k.c.text_base)
+                    .wrap(),
+            )
+            .child(
+                text(counted(owed, unread, nav, d))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted)
+                    .key("inbox-count")
+                    .wrap(),
+            ),
     );
     if d.selecting {
         top = top.child(
@@ -639,20 +762,23 @@ fn screen(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit, back: bool, wide: b
         .w_full()
         .h_full()
         .child(top)
-        .child(list(owed, nav, d, k))
+        .child(list(owed, unread, nav, d, k))
         .children((wide && d.selecting).then(|| bar(owed, d, false, k)))
 }
 
 pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
     let wide = device.pane[0] >= super::WIDE;
-    screen(&n.owed, &n.nav, &n.dismiss, k, back, wide)
+    screen(&n.owed, &n.unread, &n.nav, &n.dismiss, k, back, wide)
 }
 
 /// The main column on the Mac before a place is picked: Needs you, from Home's read.
 pub fn view_home(home: &Home, k: &Kit) -> El {
     match &home.read {
         Read::Ready(lists) => match &lists.needs {
-            Some(n) => screen(&n.topics, &lists.nav, &home.dismiss, k, false, true),
+            Some(n) => {
+                let unread = lists.unread.as_deref().unwrap_or_default();
+                screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true)
+            }
             None => col()
                 .key("needs")
                 .w_full()

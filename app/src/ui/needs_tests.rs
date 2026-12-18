@@ -54,13 +54,18 @@ fn needs(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
         rt.update(|st, _| {
             let owed = st.screens.iter().find_map(|(_, s)| match s {
                 Screen::Home(h) => match &h.read {
-                    Read::Ready(l) => Some((l.needs.clone()?.topics, l.nav.clone())),
+                    Read::Ready(l) => Some((
+                        l.needs.clone()?.topics,
+                        l.nav.clone(),
+                        l.unread.clone().unwrap_or_default(),
+                    )),
                     _ => None,
                 },
                 _ => None,
             });
-            let (owed, nav) = owed.unwrap();
-            super::super::open_place(st, Screen::Needs(Needs::new(owed, nav)));
+            let (owed, nav, unread) = owed.unwrap();
+            let screen = Needs::new(owed, nav).with_unread(unread);
+            super::super::open_place(st, Screen::Needs(screen));
         });
     } else {
         // The Mac opens the last place, General here: Needs you is opened from Inbox.
@@ -513,4 +518,75 @@ fn the_tick_that_ends_one_dismissed_second_asks_for_the_next() {
     rt.frame(1.0 / 60.0);
     let wake = rt.next_wake().expect("216's end is waited for");
     assert!(wake.as_millis() <= 130, "{wake:?}");
+}
+
+/// Inbox's count, "<n> need you, <m> unread", as the open screen draws it.
+fn count_line(rt: &mut Runtime<State>) -> String {
+    read(rt, |st| {
+        st.screens
+            .iter()
+            .find_map(|(_, s)| match s {
+                Screen::Needs(n) => Some(counted(&n.owed, &n.unread, &n.nav, &n.dismiss)),
+                Screen::Home(h) => match &h.read {
+                    Read::Ready(l) => {
+                        let unread = l.unread.as_deref().unwrap_or_default();
+                        Some(counted(&l.needs.as_ref()?.topics, unread, &l.nav, &h.dismiss))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap()
+    })
+}
+
+#[test]
+fn unread_lists_each_unread_thread_with_its_root_and_latest_post() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    assert!(fake.asked().iter().any(|u| u.ends_with("/api/inbox")));
+    assert!(has(&rt, "inbox-unread") && !has(&rt, "all-read"));
+    for id in [50, 30, 10] {
+        assert!(has(&rt, &format!("unread-{id}")), "{id}: {:?}", texts(&rt));
+    }
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|t| t.starts_with("The socket test passes on the Mac")));
+    assert!(shown.contains(&"Surveyor: Found it: the runner keeps /run between jobs.".to_owned()));
+    assert!(shown.contains(&"You: Only for the signed writes.".to_owned()));
+    assert!(shown.contains(&"#console".to_owned()));
+    // Five owed threads and the answer recorded in the owner's name.
+    assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
+    assert!(shown.contains(&"6 need you, 3 unread".to_owned()));
+    compare(&mut rt, "inbox-unread");
+}
+
+#[test]
+fn pressing_an_unread_thread_opens_that_thread() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    click(&mut rt, "unread-50");
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 50));
+}
+
+#[test]
+fn the_count_leaves_out_unread_threads_already_in_needs_you() {
+    let fake = Arc::new(Fake::console());
+    let mut inbox: Value = serde_json::from_str(crate::fixtures::inbox::INBOX).unwrap();
+    let mut owed = inbox["unread"][0].clone();
+    owed["id"] = 215.into();
+    inbox["unread"].as_array_mut().unwrap().push(owed);
+    fake.serve("/api/inbox", inbox.to_string());
+    let mut rt = needs(&fake, PHONE);
+    assert!(has(&rt, "owed-215") && !has(&rt, "unread-215"));
+    assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
+}
+
+#[test]
+fn unread_reads_all_read_with_none() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/inbox", r#"{"needs":[],"unread":[]}"#);
+    let mut rt = needs(&fake, WIDE);
+    assert!(has(&rt, "all-read") && !has(&rt, "unread-50"), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"All read.".to_owned()));
+    assert_eq!(count_line(&mut rt), "6 need you, 0 unread");
 }

@@ -43,22 +43,35 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 460 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 460 772 bg=#e0e0e0 ink=#202020
-- "Needs you" 316 42 357 21 bg=#e0e0e0 ink=#202020
+- "Inbox" 316 36 357 21 bg=#e0e0e0 ink=#202020
+inbox-count "4 need you, 3 unread" 316 57 357 12 bg=#e0e0e0 ink=#606060
 needs-select "" 681 40 63 24 bg=#e0e0e0 ink=#202020 label="Select"
 - "Select" 693 42 39 20 bg=#e0e0e0 ink=#202020
-needs-recorded "" 300 76 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 316 84 428 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 320 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 350 142 320 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 680 131 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 323 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 350 192 323 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 683 181 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 701 231 41 12 bg=#e0e0e0 ink=#808080
-swipe-215-content "" 300 212 460 50 bg=#e0e0e0 ink=#202020
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 323 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 242 323 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 683 231 61 12 bg=#e0e0e0 ink=#808080
+- "Needs you" 300 76 460 28 bg=#e0e0e0 ink=#808080
+needs-recorded "" 300 104 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 112 428 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 148 320 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 350 170 320 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 680 159 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 198 323 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 350 220 323 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 683 209 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 701 259 41 12 bg=#e0e0e0 ink=#808080
+swipe-215-content "" 300 240 460 50 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 248 323 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 270 323 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 683 259 61 12 bg=#e0e0e0 ink=#808080
+inbox-unread "Unread" 300 290 460 28 bg=#e0e0e0 ink=#808080
+unread-50 "" 300 318 460 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 316 326 428 12 bg=#e0e0e0 ink=#808080
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 340 428 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 316 382 428 12 bg=#e0e0e0 ink=#606060
+- "General" 316 410 428 12 bg=#e0e0e0 ink=#808080
+- "Moving the merge queue to the box." 316 424 428 20 bg=#e0e0e0 ink=#202020
+- "Switchyard: The queue runs on the box from tonight." 316 446 428 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 316 474 428 12 bg=#e0e0e0 ink=#808080
+- "Should every answer ask for Touch ID?" 316 488 428 20 bg=#e0e0e0 ink=#202020
+- "You: Only for the signed writes." 316 510 428 12 bg=#e0e0e0 ink=#606060
 rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020

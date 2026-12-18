@@ -35,6 +35,7 @@ macro_rules! reads {
 
 reads! {
     direct,
+    inbox,
     nav,
     needs_you,
     push,

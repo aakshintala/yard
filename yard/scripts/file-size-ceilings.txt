@@ -2332,3 +2332,5 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-1019: Home reads GET /api/inbox, so its read-count tests count four reads a batch, and the Inbox count, Unread heading, All read and an unread row join the drawings' keys
+2134 app/src/ui_tests.rs

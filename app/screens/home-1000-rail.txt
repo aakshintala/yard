@@ -43,9 +43,12 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 700 772 bg=#e0e0e0 ink=#202020
+inbox-count "4 need you, 3 unread" 316 57 597 12 bg=#e0e0e0 ink=#202020
 needs-select "" 921 40 63 24 bg=#e0e0e0 ink=#202020 label="Select"
-needs-recorded "" 300 76 700 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-swipe-215-content "" 300 212 700 50 bg=#e0e0e0 ink=#202020
+needs-recorded "" 300 104 700 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+swipe-215-content "" 300 240 700 50 bg=#e0e0e0 ink=#202020
+inbox-unread "Unread" 300 290 700 28 bg=#e0e0e0 ink=#202020
+unread-50 "" 300 318 700 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
 rail "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 300 28 700 48 bg=#e0e0e0 ink=#202020

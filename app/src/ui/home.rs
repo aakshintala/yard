@@ -16,6 +16,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 use super::channel::{self, Place};
 use super::stub::Stub;
 use super::{Device, Screen, State, field, mark, needs, open_about};
+use crate::client::inbox::{self, Unread};
 use crate::client::needs_you::{self, NeedsYou, Owed};
 use crate::client::nav::{self, Nav};
 use crate::client::topics::Channel;
@@ -68,6 +69,8 @@ pub struct Lists {
     pub needs: Option<NeedsYou>,
     /// The open tickets, counted from the tickets read; the last count stays when a read fails.
     pub tickets: Option<u32>,
+    /// Inbox's Unread: every other unread thread; the last list stays when a read fails.
+    pub unread: Option<Vec<Unread>>,
 }
 
 impl Home {
@@ -97,6 +100,7 @@ impl Home {
             nav,
             needs: None,
             tickets: None,
+            unread: None,
         };
         Home::new(origin, Read::Ready(lists))
     }
@@ -108,6 +112,11 @@ fn find(st: &mut State) -> Option<&mut Home> {
         Screen::Home(home) => Some(home),
         _ => None,
     })
+}
+
+/// The origin of the console Home reads.
+pub(super) fn origin(st: &mut State) -> Option<String> {
+    find(st).map(|h| h.origin.clone())
 }
 
 /// Whether Home's read is out.
@@ -252,6 +261,7 @@ fn reread(st: &mut State) {
             nav,
             needs: needs_you::get(fetch, origin).ok(),
             tickets: open_tickets(fetch, origin),
+            unread: inbox::get(fetch, origin).ok().map(|i| i.unread),
         })
     };
     super::read(st, origin, get, |st, _, answer| {
@@ -271,12 +281,14 @@ fn reread(st: &mut State) {
                 if let Read::Ready(last) = &home.read {
                     lists.needs = lists.needs.or_else(|| last.needs.clone());
                     lists.tickets = lists.tickets.or(last.tickets);
+                    lists.unread = lists.unread.or_else(|| last.unread.clone());
                 }
                 let count = super::mac::count(&lists.nav);
                 if let Some(n) = &lists.needs {
                     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
+                    let unread = lists.unread.clone().unwrap_or_default();
                     home.read = Read::Ready(lists);
-                    needs::land(st, &owed, &nav);
+                    needs::land(st, &owed, &unread, &nav);
                 } else {
                     home.read = Read::Ready(lists);
                 }
@@ -560,7 +572,9 @@ pub(crate) fn open_needs(st: &mut State) {
         return refresh(st);
     };
     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
-    super::open_place(st, Screen::Needs(needs::Needs::new(owed, nav)));
+    let unread = lists.unread.clone().unwrap_or_default();
+    let screen = needs::Needs::new(owed, nav).with_unread(unread);
+    super::open_place(st, Screen::Needs(screen));
 }
 
 /// Where the place last opened is kept between launches.

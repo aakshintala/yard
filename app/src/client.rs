@@ -9,6 +9,7 @@
 pub mod auth;
 pub mod direct;
 pub mod files;
+pub mod inbox;
 pub mod nav;
 pub mod needs_you;
 pub mod picture;
