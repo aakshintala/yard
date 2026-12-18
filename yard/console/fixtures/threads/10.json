@@ -48,6 +48,7 @@
       "card_answer": null,
       "headline": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
       "tags": [],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -77,6 +78,7 @@
       "card_answer": null,
       "headline": "Surveyor put this in Identities and added design.",
       "tags": [],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -101,6 +103,7 @@
       "card_answer": null,
       "headline": "The touch only stops an agent on your Mac from approving its own request, and those agents could write the record directly anyway. I'd drop it.",
       "tags": [],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -159,6 +162,7 @@
         "design",
         "switchyard"
       ],
+      "thread": null,
       "reply_to": 12,
       "repo": null,
       "quote": {
@@ -211,6 +215,7 @@
         "flywheel",
         "coordinator"
       ],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -235,6 +240,7 @@
       "card_answer": null,
       "headline": "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red.",
       "tags": [],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -259,6 +265,7 @@
       "card_answer": null,
       "headline": "That misses one case. An agent that drives a browser you're signed in to can click \"approve\", and nothing would stop it.",
       "tags": [],
+      "thread": null,
       "reply_to": 12,
       "repo": null,
       "quote": null,
@@ -283,6 +290,7 @@
       "card_answer": null,
       "headline": "Coordinator reviewed the change and is holding the merge for your answer.",
       "tags": [],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -307,6 +315,7 @@
       "card_answer": null,
       "headline": "Keep the touch off, given the browser gap?",
       "tags": [],
+      "thread": null,
       "reply_to": 10,
       "repo": null,
       "quote": null,
@@ -371,5 +380,6 @@
   ],
   "unread": true,
   "reactions": [],
-  "activity": []
+  "activity": [],
+  "direct_in": null
 }

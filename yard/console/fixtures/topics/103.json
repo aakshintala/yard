@@ -6,6 +6,7 @@
   "closed_by": null,
   "continued_in": [],
   "continues": null,
+  "direct_in": null,
   "from": "owner",
   "headline": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "id": 103,
@@ -41,6 +42,7 @@
       "sender": "owner",
       "tags": [],
       "text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
+      "thread": null,
       "to": null
     }
   ],

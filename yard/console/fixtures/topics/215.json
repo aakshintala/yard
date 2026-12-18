@@ -6,6 +6,7 @@
   "closed_by": null,
   "continued_in": [],
   "continues": null,
+  "direct_in": null,
   "from": "flywheel",
   "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "id": 215,
@@ -43,6 +44,7 @@
       "sender": "flywheel",
       "tags": [],
       "text": "t-38 parked twice on the same step: merge conflict after updating from main.",
+      "thread": null,
       "to": null
     }
   ],
