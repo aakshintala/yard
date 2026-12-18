@@ -1218,11 +1218,7 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
                         // Only a new width runs the view again, not a scroll that moves it. Any
                         // change counts: a word can cross a wrap boundary by a fraction of a point.
                         match cards(st, id) {
-                            Some(c)
-                                if c.widths
-                                    .get(&post)
-                                    .is_none_or(|&was| was != w) =>
-                            {
+                            Some(c) if c.widths.get(&post).is_none_or(|&was| was != w) => {
                                 c.widths.insert(post, w);
                             }
                             _ => tx.live_only(),
