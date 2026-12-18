@@ -2547,7 +2547,8 @@
 2008 yard/src/service/console/topics.rs
 # t-370: grew 1739 -> 1740 lines: re-exports BetweenPage and BETWEEN_PAGE
 # t-1045: grew 1740 -> 1742 lines
-1742 yard/src/store/mod.rs
+# t-1045: grew 1742 -> 1747 lines
+1747 yard/src/store/mod.rs
 # t-1023: grew 2554 -> 2604 lines: exact-width watch, and tests for the resize across a wrap boundary and the drawn height
 2604 app/src/ui/cards.rs
 # t-1031 cards measure fix: settled waits for the thread Send
