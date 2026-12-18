@@ -102,6 +102,32 @@ fn base_holds_reads_the_merge_base_and_the_branch_s_added_lines() {
     assert!(!holds("src/b.rs", &[1], &[]));
 }
 
+/// t-1024: `base_holds` reads main as it is now: a branch that merged a
+/// newer main while the lane's `origin/main` ref is stale has that main as
+/// its base, so main's new line is not the branch's.
+#[test]
+fn base_holds_fetches_main_before_it_finds_the_base() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("first", "src/a.rs", "one\ntwo\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let path = &worktree.path;
+    let stale = sandbox.run(path, &["rev-parse", "refs/remotes/origin/main"]);
+    sandbox.push_to_main("second", "src/a.rs", "one\ntwo\nthree\n");
+    sandbox.run(path, &["fetch", "--quiet", "origin", "main"]);
+    sandbox.run(path, &["merge", "--quiet", "--no-edit", "FETCH_HEAD"]);
+    sandbox.run(
+        path,
+        &["update-ref", "refs/remotes/origin/main", stale.trim()],
+    );
+    let head = CommitSha(sandbox.run(path, &["rev-parse", "HEAD"]).trim().to_string());
+    assert!(
+        sandbox
+            .git
+            .base_holds(&worktree, &head, "src/a.rs", &[3], &[])
+            .unwrap()
+    );
+}
+
 /// D-506-1: main is read as it is when asked, not as the lane last
 /// fetched it: code main removed since, or a file it added since, is
 /// judged on what main has now.

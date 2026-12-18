@@ -94,3 +94,47 @@ fn a_range_and_a_second_citation_are_checked_whole() {
     assert_eq!(bodies.len(), 1, "{bodies:?}");
     assert!(bodies[0].starts_with("src/old.rs:4: crashes"), "{bodies:?}");
 }
+
+/// t-1024: a branch-added finding the verify gave the cause `environment`
+/// takes `implementation`, so it goes to a fix and does not read as a verify
+/// on a broken host that defers the rest.
+#[test]
+fn a_branch_added_finding_with_cause_environment_takes_implementation() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_branch_adds(&["src/widget.rs:40"]);
+    let text = "src/widget.rs:40: the new loop never ends";
+    world.jobs.script(
+        JobKind::Behaviour,
+        JobState::Succeeded,
+        JobOutput::Review {
+            blocks_main: Vec::new(),
+            findings: vec![(text.to_string(), Cause::Implementation)],
+            notes: Vec::new(),
+        },
+    );
+    world.jobs.script(
+        JobKind::Verify,
+        JobState::Succeeded,
+        JobOutput::Verify {
+            quotes: Vec::new(),
+            reading: None,
+            open: Vec::new(),
+            blocks_main: Vec::new(),
+            new: Vec::new(),
+            surveyor: Vec::new(),
+            preexisting: vec![FindingId(1)],
+            causes: vec![(FindingId(1), Cause::Environment)],
+            elsewhere: Vec::new(),
+            titles: Default::default(),
+            failed: vec![(FindingId(1), "`cargo test`: exit 101".to_string())],
+        },
+    );
+
+    drive(&world, ticket);
+
+    let findings = world.store.findings(ticket).unwrap();
+    assert_eq!(findings[0].cause, Cause::Implementation);
+    let kinds: Vec<JobKind> = world.jobs.started().iter().map(|s| s.kind).collect();
+    assert!(kinds.contains(&JobKind::Fix), "{kinds:?}");
+}
