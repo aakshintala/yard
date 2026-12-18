@@ -836,7 +836,7 @@ fn a_fuel_shortage_row_and_a_full_host_row_scroll_to_their_sections() {
         ("All 4 lanes on box are taken", "system-machines"),
     ] {
         // A window too short to hold the page, so each section starts off screen, and tall
-        // enough to hold Machines' row per column on a phone.
+        // enough to hold Machines' two stacked host cards.
         let (_, mut rt) = system(&body, (PHONE.0, 520.0));
         let key = attention_row(&rt, says);
         assert!(!in_window(&rt, section), "{section} starts on screen");
@@ -1018,61 +1018,93 @@ fn each_stuck_ticket_has_its_trouble_row_that_opens_it_and_counts() {
     attention_row(&rt, "A job is running longer than it should");
 }
 
-/// Whether Machines is drawn as a table (a header row above the hosts) in a window of `size`, and
-/// the right edge of the widest text drawn.
-fn machines_table(size: (f32, f32)) -> (bool, f32) {
-    machines_table_at(size, None)
-}
-
-/// As `machines_table`, with the app's text size at `step` percent when given.
-fn machines_table_at(size: (f32, f32), step: Option<u32>) -> (bool, f32) {
+/// Machines' host cards in a window of `size`, scrolled to: each card's frame, and the right edge
+/// of the widest text drawn.
+fn machine_cards(size: (f32, f32)) -> (Vec<[f32; 4]>, f32) {
     let (_, mut rt) = system(SYSTEM, size);
-    if let Some(step) = step {
-        rt.update(move |st, _| st.text_size = step);
-        rt.frame(1.0 / 60.0);
-    }
     rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-box"));
     rt.frame(1.0 / 60.0);
-    let row = rect(&rt, "machine-box")[1];
-    let all = rt.elements();
-    let header = all
-        .iter()
-        .any(|e| !e.exiting && e.text.as_deref() == Some("Worker") && e.rect[1] < row);
-    let right = all
+    let cards = vec![rect(&rt, "machine-box"), rect(&rt, "machine-mac")];
+    let right = rt
+        .elements()
         .iter()
         .filter(|e| !e.exiting && e.text.is_some() && e.rect[2] > 0.0)
         .map(|e| e.rect[0] + e.rect[2])
         .fold(0.0, f32::max);
-    (header, right)
+    (cards, right)
 }
 
 #[test]
-fn machines_is_a_table_only_when_the_content_column_holds_all_its_columns() {
-    // Beside the 300-point left column a 900-point window leaves 600, 568 inside the padding:
-    // under the table's 758. 1200 leaves 860 at most, 828 inside it.
-    let (table, right) = machines_table((900.0, 800.0));
-    assert!(!table, "a table in 568 points");
-    assert!(
-        right <= 900.5,
-        "a cell runs off a 900-point window: {right}"
-    );
-    let (table, right) = machines_table(WIDE);
-    assert!(table, "no table in 828 points");
-    assert!(right <= 1200.5, "{right}");
-    // Without the left column the phone's whole width is what there is.
-    let (table, _) = machines_table(PHONE);
-    assert!(!table);
+fn machines_is_a_grid_of_host_cards_as_many_across_as_fit_at_300_points() {
+    // Beside the 300-point left column a 900-point window leaves 568 inside the padding: one
+    // card across. 1200 leaves 828: two. The phone's 358: one.
+    assert_eq!(super::system_page::cards(568.0).0, 1);
+    assert_eq!(super::system_page::cards(828.0).0, 2);
+    assert_eq!(super::system_page::cards(358.0).0, 1);
+    for (size, across) in [((900.0, 800.0), false), (WIDE, true), (PHONE, false)] {
+        let (cards, right) = machine_cards(size);
+        let (a, b) = (cards[0], cards[1]);
+        assert!(
+            a[2] >= 300.0 - 0.5 || size == PHONE,
+            "{size:?}: a card {a:?} under 300"
+        );
+        if across {
+            assert!(
+                (a[1] - b[1]).abs() < 0.5,
+                "{size:?}: {a:?} and {b:?} not side by side"
+            );
+            assert!(a[0] + a[2] <= b[0], "{size:?}: {a:?} overlaps {b:?}");
+        } else {
+            assert!(a[1] + a[3] <= b[1], "{size:?}: {b:?} not under {a:?}");
+            assert!((a[0] - b[0]).abs() < 0.5 && (a[2] - b[2]).abs() < 0.5);
+        }
+        // Nothing scrolls sideways: no text runs past the window.
+        assert!(right <= size.0 + 0.5, "{size:?}: a text runs to {right}");
+    }
 }
 
 #[test]
-fn machines_is_a_table_while_its_columns_fit_at_the_text_size() {
-    // The Mac's 115% still fits 828 points; 200% widens the columns past it.
-    let (table, right) = machines_table_at(WIDE, Some(115));
-    assert!(table, "no table at 115%");
-    assert!(right <= 1200.5, "{right}");
-    let (table, right) = machines_table_at(WIDE, Some(200));
-    assert!(!table, "a table at 200%");
-    assert!(right <= 1200.5, "{right}");
+fn no_waits_moves_no_machine_row_and_changes_no_cards_height() {
+    let frames = |body: &str, size| {
+        let (_, mut rt) = system(body, size);
+        rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-box"));
+        rt.frame(1.0 / 60.0);
+        let mut out: Vec<(String, [f32; 4])> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| {
+                let key = e.key?;
+                key.starts_with("machine-").then_some((key, e.rect))
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        // From the first card's corner: the page above Machines may change with the waits.
+        let o = rect(&rt, "machine-box");
+        for (_, r) in &mut out {
+            r[0] -= o[0];
+            r[1] -= o[1];
+        }
+        out
+    };
+    let waiting = edited(SYSTEM, |v| {
+        v["hosts"][0]["lanes"] = 18.into();
+        v["hosts"][0]["lanes_busy"] = 18.into();
+        v["hosts"][0]["waiting"] = json!({"lanes": 14, "builds": 3, "jobs": 2});
+    });
+    let idle = edited(&waiting, |v| {
+        for h in v["hosts"].as_array_mut().unwrap() {
+            h["waiting"] = json!({"lanes": 0, "builds": 0, "jobs": 0});
+        }
+    });
+    for size in [WIDE, PHONE] {
+        let (a, b) = (frames(&waiting, size), frames(&idle, size));
+        assert!(a.iter().any(|(k, _)| k == "machine-box-lanes"));
+        assert_eq!(
+            a, b,
+            "{size:?}: a machine frame moved when the waits went to 0"
+        );
+    }
 }
 
 /// The frames of mac's Machines rows on a phone, each from the top of mac's block, and the
