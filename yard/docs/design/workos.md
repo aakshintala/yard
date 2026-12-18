@@ -6,7 +6,7 @@ Status: a paper exercise. Nothing here is built, and this document files no tick
 
 | Coordination (any domain) | The factory app (writing software) |
 |---|---|
-| The board: threads, posts, tags and copies, who owes a reply, question cards and the owner's answers (console-api.md, console-cards.md) | Tickets, their kinds and tiers, and the pipeline of steps: build, review, verify, merge (pipeline.md) |
+| The board: threads, posts, tags and copies, question cards and the owner's answers (console-api.md, console-cards.md) | Tickets, their kinds and tiers, and the pipeline of steps: build, review, verify, merge (pipeline.md) |
 | Roles: charters, areas, `## May decide`, the keep list, sessions that keep their context, the journal (roles.md) | GitHub sync, issues and pull requests (repos.md, move.md) |
 | Decisions: minor and major, ratification, the record of who decided what (roles.md section 2b) | Worktrees, checks and their receipts, CI (pipeline.md section 5, worker.md) |
 | Waking a role: on a post, on a condition, on the clock | Hosts, lanes, job slots and build caches (worker.md, order.md) |
@@ -85,7 +85,7 @@ Each "ask first" is a question card that carries the exact text and recipients, 
 
 ## 4. What it uses from coordination, unchanged
 
-- Threads, one per piece of work; tags and copies; who owes a reply.
+- Threads, one per piece of work; tags and copies.
 - Question cards and the owner's answers, recorded with who answered and when.
 - Charters with `## May decide` and the keep list; the record of decisions.
 - Sessions that keep a role's context across days, and the journal for its commitments.

@@ -1652,9 +1652,9 @@
 1723 yard/src/store/mod.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
 # t-917: grew 2878 -> 2879 lines
-2879 yard/tests/job_end.rs
+2875 yard/tests/job_end.rs
 # t-823: a diagnosis's `host` and its record's `host_refused` in these tests' literals, and the conductor Config's host_marks and, after main's flake fields, two lines more
-2878 yard/tests/job_end.rs
+2875 yard/tests/job_end.rs
 # t-823: the Diagnosed literals carry host_refused
 1970 yard/tests/position_fold.rs
 # t-823: the Confirmed diagnosis literals carry host
@@ -1701,7 +1701,7 @@
 # t-858: its conductor Config literal names ci_verdict
 2874 yard/tests/job_end.rs
 # t-838: its conductor Config literal names generated
-2878 yard/tests/job_end.rs
+2875 yard/tests/job_end.rs
 # t-796: Reports's drawn names and the Tickets names merged into the one list of names every kept drawing is checked against; the list stays with the shared test helpers
 1890 app/src/ui_tests.rs
 2875 yard/tests/job_end.rs
@@ -1780,9 +1780,9 @@
 # t-859: the review order names the wip ref; the merge of main grew remote.rs further
 1527 yard/src/ports/job_runner/remote.rs
 # t-655: its conductor Config literal names subjects
-2878 yard/tests/job_end.rs
+2875 yard/tests/job_end.rs
 # t-823: the conductor Config gains host_marks and host_kinds, which two job_end.rs test configs name
-2878 yard/tests/job_end.rs
+2875 yard/tests/job_end.rs
 # t-823: the end-to-end host tests changed merge_conflicts.rs's Config literals, one line over 1500
 1461 yard/tests/end_to_end/merge_conflicts.rs
 2875 yard/tests/job_end.rs
@@ -1804,7 +1804,7 @@
 # t-862: the check order's test literal names the new split field
 1577 yard/src/worker/protocol.rs
 # t-862: its repo config literal names check_split
-2876 yard/tests/job_end.rs
+2875 yard/tests/job_end.rs
 # t-848 (review fixes): the guard's copy-back fence and its tests, beside the code that takes the slot lock; the guard marks its file `copy` there (D-848-4)
 1826 yard/src/cli/slot_run.rs
 # t-848 (review fixes): the end-to-end expiry test through the production ledger, the hung-guard tests (a still-marked guard with an exited command, D-848-4) and the worker-host tests stay beside the deadline code they cover
@@ -1890,7 +1890,7 @@
 # t-862: the split field of the order, one line in the message and one in the test config
 1601 yard/src/worker/protocol.rs
 # t-862: the split field of the order in a test config
-2876 yard/tests/job_end.rs
+2875 yard/tests/job_end.rs
 # t-910: the merge of main (t-896's clamp) with t-910's differ_from leaves the fake git file at its merged size
 1822 yard/src/ports/git/fake.rs
 # t-910: the merge of main (t-896's clamp) with t-910's differ_from leaves the live port at its merged size
@@ -2342,7 +2342,7 @@
 # t-823: merge of main; each Conductor literal gains the hosts field
 1461 yard/tests/end_to_end/merge_conflicts.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
-2878 yard/tests/job_end.rs
+2875 yard/tests/job_end.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 1231 yard/src/worker/tests.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
@@ -2422,6 +2422,14 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-1024: grew 2054 -> 2075 lines: the fake's base_holds and the branch-added code a test sets
+2075 yard/src/ports/git/fake.rs
+# t-1024: grew 1701 -> 1712 lines: base_holds, the merge-base check of a pre-existing finding's citation
+1712 yard/src/ports/git/live/port.rs
+# t-1024: grew 1655 -> 1663 lines: the BaseHolds call crosses the worker protocol
+1663 yard/src/worker/protocol.rs
+# t-1024: grew 1959 -> 1968 lines: the worker runs the BaseHolds call
+1968 yard/src/worker/runner.rs
 # t-485: GET /api/inbox, its section with a field table and Fixture line: grew 2020 -> 2029 lines
 # t-485: grew 2029 -> 2030 lines
 2030 yard/docs/design/console-api.md
@@ -2454,3 +2462,9 @@
 1605 yard/tests/end_to_end/adoption_and_notes.rs
 # t-1026: an open permission input shows at most its first 2,000 bytes, and its test of an input read whole stays beside the card tests; a test that a thread-read input over 2,000 bytes with input_more false is capped on a character
 2382 app/src/ui/cards.rs
+# t-1024: the verify's pre-existing filing check against the merge-base (branch_added, its fix routing and warnings) sits in the verify step
+1504 yard/src/conductor/drive/steps.rs
+# t-1024: the Git port's base_holds call is carried to a remote worker
+1708 yard/src/worker/protocol.rs
+# t-1024: the worker runs the base_holds git call
+2015 yard/src/worker/runner.rs

@@ -110,4 +110,4 @@ A line (400 bytes max) wakes nobody; your later briefs show it. Write one when y
 
 ## When to stop
 
-Stop once the subject is settled (topic closed, post answered or ratified, ticket unparked or closed, commitment done or dropped) or you have posted and wait on someone: a reply starts a new one.
+Stop once the subject is settled (post answered or ratified, alert resolved, ticket unparked or closed, commitment done or dropped) or you have posted and wait on someone: a reply starts a new one.
