@@ -40,6 +40,10 @@ pub struct System {
     pub(super) unanswered: Option<bool>,
     /// The last rounds report read (`GET /api/rounds`), drawn under the page; none until one lands.
     pub(super) rounds: Option<Box<Rounds>>,
+    /// When the report drawn was read.
+    pub(super) rounds_at: i64,
+    /// The newest read of the report failed while the page's read landed.
+    pub(super) rounds_failed: bool,
     /// "Blocked on a ticket" shows every row, not the first ten: the page's alone, never kept.
     pub(super) blocked_all: bool,
     /// Counts the reads; only the newest one lands.
@@ -115,6 +119,8 @@ pub fn open(st: &mut State) {
             to_section: None,
             unanswered: None,
             rounds: None,
+            rounds_at: 0,
+            rounds_failed: false,
             blocked_all: false,
             seq: 0,
             reading: false,
@@ -178,8 +184,10 @@ fn landed(st: &mut State, seq: u64, at: i64, answer: Option<(client::System, Opt
     let unanswered = s.unanswered.take();
     match answer {
         Some((sys, report)) => {
+            s.rounds_failed = report.is_none();
             if let Some(report) = report {
                 s.rounds = Some(Box::new(report));
+                s.rounds_at = at;
             }
             // A pause or resume that got no reply: the read says whether it took effect. If it
             // did, the sheet has done its work; if not, the owner may press it again.
@@ -246,8 +254,18 @@ pub fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
         }
         Read::Ready(sys) => {
             body = body.children(system_page::page(s, sys, &s.origin, device, k));
-            if let Some(r) = &s.rounds {
-                body = body.children(rounds::view(s, r, device, k));
+            match &s.rounds {
+                Some(r) => body = body.children(rounds::view(s, r, device, k)),
+                None if s.rounds_failed => {
+                    body = body.child(
+                        text("Could not read the rounds report")
+                            .font(k.ty.ui)
+                            .color(k.c.text_muted)
+                            .wrap()
+                            .key("rounds-error"),
+                    )
+                }
+                None => {}
             }
         }
     }

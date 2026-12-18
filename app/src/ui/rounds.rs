@@ -478,13 +478,14 @@ fn parks(r: &Rounds, now: i64, tables: bool, as_of: Option<i64>, k: &Kit) -> Vec
 /// The report's sections, in the web console's order: fix rounds by cause, where waiting went,
 /// blocked on a ticket, then merged with no help, parks and wait conditions.
 pub(super) fn view(s: &System, r: &Rounds, device: &Device, k: &Kit) -> Vec<El> {
-    let as_of = s.failed_at.map(|_| s.at);
-    // While `yardd` does not answer the report is as of its last read.
-    let now = if as_of.is_some() {
-        s.at
+    // While `yardd` does not answer, or the report's own read failed, the report is as of the
+    // read that drew it.
+    let as_of = if s.failed_at.is_some() || s.rounds_failed {
+        Some(s.rounds_at)
     } else {
-        (device.now)()
+        None
     };
+    let now = as_of.unwrap_or_else(|| (device.now)());
     let tables = system_page::content(device.pane[0]) >= TABLES && k.text_scale() <= 1.0;
     let mut out = vec![
         causes(r, tables, as_of, k),
@@ -540,6 +541,37 @@ mod tests {
         let mut v: Value = serde_json::from_str(ROUNDS).unwrap();
         edit(&mut v);
         v.to_string()
+    }
+
+    #[test]
+    fn a_failed_report_read_shows_stale_or_unavailable() {
+        // Later: the report read fails after one landed -> drawn as of its read.
+        let mut rt = opened(ROUNDS, PHONE);
+        rt.update(|st, _| {
+            if let Screen::System(s) = st.top_mut() {
+                s.rounds_failed = true;
+            }
+        });
+        rt.frame(1.0 / 60.0);
+        to(&mut rt, "rounds-causes");
+        assert!(
+            texts(&rt).iter().any(|t| t.starts_with("as of ")),
+            "{:?}",
+            texts(&rt)
+        );
+        // First: never landed -> says so.
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/rounds", "not json");
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| super::super::system::open(st));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if s.rounds_failed),
+        );
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "rounds-error"));
     }
 
     #[test]
