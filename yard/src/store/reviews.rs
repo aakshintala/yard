@@ -508,24 +508,23 @@ impl Store {
         Ok(())
     }
 
-    /// [`Store::settle_findings`], recording `ruling` as `by`'s decision
-    /// in the same transaction, so the briefs' amendments carry it. Any open
-    /// finding of the ticket may be settled. `stop` reads the ticket's record
-    /// inside the transaction, before the settle, and whether an open finding
-    /// is left after it; the row it returns, if any, is appended after
-    /// `name`: the stop again, so a stop the settle does not lift stays the
-    /// last record, or `unparked`, which releases one it does. When
-    /// a finding is not an open finding of the ticket, this fails with
-    /// [`StoreError::NotOpen`] and writes nothing.
+    /// [`Store::settle_findings`], recording `ruling`, if any, as `by`'s
+    /// decision in the same transaction, so the briefs' amendments carry it.
+    /// Any open finding of the ticket may be settled. `stop` reads the record
+    /// in the transaction, before the settle, and whether an open finding is
+    /// left after it; the row it returns, if any, is appended after `name`:
+    /// the stop again, so a stop the settle does not lift stays the last
+    /// record, or `unparked`, which releases one it does. A finding not open
+    /// on the ticket fails with [`StoreError::NotOpen`], writing nothing.
     pub fn settle_findings_with_ruling(
         &self,
         ticket: TicketId,
         findings: &[FindingId],
         stop: impl FnOnce(&[EventRow], bool) -> Result<Option<(String, Value)>, String>,
-        ruling: &str,
+        ruling: Option<&str>,
         by: &str,
         (name, payload): &(String, Value),
-    ) -> Result<Decision, StoreError> {
+    ) -> Result<Option<Decision>, StoreError> {
         let tx = self.transaction()?;
         let left = self
             .open_findings(ticket)?
@@ -537,8 +536,9 @@ impl Store {
         if let Some((name, payload)) = kept {
             self.append_event(ticket, &name, &payload)?;
         }
-        let decision =
-            self.insert_decision(ticket, DecisionKind::Role, ruling, None, Some(by), None)?;
+        let record =
+            |text| self.insert_decision(ticket, DecisionKind::Role, text, None, Some(by), None);
+        let decision = ruling.map(record).transpose()?;
         tx.commit()?;
         Ok(decision)
     }
@@ -1297,7 +1297,7 @@ mod tests {
                 id,
                 &[findings[1]],
                 |_, _| Ok(None),
-                "not a gap",
+                Some("not a gap"),
                 "surveyor",
                 &ruled,
             )

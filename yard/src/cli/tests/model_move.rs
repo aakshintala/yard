@@ -164,7 +164,9 @@ fn after_a_move_the_next_two_fix_jobs_run_on_the_chosen_entry() {
         "{}",
         park.text
     );
-    world.yard(&["unpark", "t-1", "--by", "surveyor"]).unwrap();
+    world
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
+        .unwrap();
     drive(&world);
     let fixes = world
         .jobs

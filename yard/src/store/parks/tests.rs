@@ -40,7 +40,9 @@ fn a_park_moved_to_an_activating_role_wakes_it_with_no_thread() {
     };
     assert_eq!(woken(&store), 0, "a stop for another taker wakes it not");
     store
-        .move_park(id, "switchyard", "flywheel", "a design call", || Ok(()))
+        .move_park(id, "switchyard", "flywheel", Some("a design call"), || {
+            Ok(())
+        })
         .unwrap();
     assert_eq!(woken(&store), 1, "the move wakes the new taker once");
 }
@@ -51,9 +53,13 @@ fn a_park_moved_to_the_owner_says_who_moved_it_and_why_with_both_controls() {
     let id = ticket(&store, "Fix the socket path", &[]).id;
     park(&store, id, "ci_failed", "ci red");
     store
-        .move_park(id, OWNER, "flywheel", "only you can merge past it", || {
-            Ok(())
-        })
+        .move_park(
+            id,
+            OWNER,
+            "flywheel",
+            Some("only you can merge past it"),
+            || Ok(()),
+        )
         .unwrap();
     let root = store.open_park(id).unwrap().unwrap();
     assert_eq!(root.addressee, OWNER);
@@ -98,7 +104,7 @@ fn a_workflow_edit_park_whose_push_is_not_done_offers_no_bare_continue() {
         "edits .github/workflows/ci.yml",
     );
     store
-        .move_park(id, OWNER, "flywheel", "no grant holder", || Ok(()))
+        .move_park(id, OWNER, "flywheel", Some("no grant holder"), || Ok(()))
         .unwrap();
     let root = store.open_park(id).unwrap().unwrap();
     assert_eq!(root.addressee, OWNER);
@@ -121,7 +127,7 @@ fn a_park_moved_with_a_huge_reason_keeps_the_post_size_limit() {
             id,
             OWNER,
             "flywheel",
-            &"r".repeat(POST_MAX_BYTES * 2),
+            Some("r".repeat(POST_MAX_BYTES * 2).as_str()),
             || Ok(()),
         )
         .unwrap();
@@ -617,7 +623,7 @@ fn the_same_reason_again_keeps_the_taker_and_a_new_reason_tells_it_anew() {
     // Moved, then parked again with the same reason: the taker stays, and
     // nothing more is posted.
     let moved = store
-        .move_park(id, "switchyard", "flywheel", "a tool", || Ok(()))
+        .move_park(id, "switchyard", "flywheel", Some("a tool"), || Ok(()))
         .unwrap();
     assert_eq!(moved.name, PARK_MOVED);
     let notice = store.open_park(id).unwrap().unwrap();
@@ -656,13 +662,13 @@ fn a_park_move_tells_the_new_taker_in_no_thread() {
             id,
             "surveyor",
             "flywheel",
-            "is the ticket still wanted",
+            Some("is the ticket still wanted"),
             || Ok(()),
         )
         .unwrap();
     assert_eq!(
         row.payload,
-        json!({"from": "flywheel", "to": "surveyor", "by": "flywheel", "why": "is the ticket still wanted"})
+        json!({"from": "flywheel", "to": "surveyor", "by": "flywheel", "ruling": "is the ticket still wanted"})
     );
     let new = store.open_park(id).unwrap().unwrap();
     assert_ne!(new.id, old.id);
@@ -676,7 +682,7 @@ fn a_park_move_tells_the_new_taker_in_no_thread() {
     // Not a role: refused. Not parked: refused, and nothing written.
     assert!(
         store
-            .move_park(id, "nobody", "flywheel", "why", || Ok(()))
+            .move_park(id, "nobody", "flywheel", Some("why"), || Ok(()))
             .is_err()
     );
     store
@@ -684,7 +690,7 @@ fn a_park_move_tells_the_new_taker_in_no_thread() {
         .unwrap();
     let before = store.events(id).unwrap().len();
     let error = store
-        .move_park(id, "switchyard", "surveyor", "why", || Ok(()))
+        .move_park(id, "switchyard", "surveyor", Some("why"), || Ok(()))
         .unwrap_err();
     assert!(error.to_string().contains("is not parked"), "{error}");
     assert_eq!(store.events(id).unwrap().len(), before);
@@ -697,7 +703,7 @@ fn park_moves_are_counted_per_reason_and_pair_of_roles_in_the_window() {
     park(&store, id, "questions", "q");
     let mv = |to: &str| {
         store
-            .move_park(id, to, "surveyor", "yours", || Ok(()))
+            .move_park(id, to, "surveyor", Some("yours"), || Ok(()))
             .unwrap()
     };
     mv("flywheel");
@@ -708,7 +714,7 @@ fn park_moves_are_counted_per_reason_and_pair_of_roles_in_the_window() {
         let other = ticket(&store, name, &[]).id;
         park(&store, other, "ci_missing", "c");
         store
-            .move_park(other, "surveyor", "switchyard", "a filter", || Ok(()))
+            .move_park(other, "surveyor", "switchyard", Some("a filter"), || Ok(()))
             .unwrap();
     }
     let moves = |reason: &str, from: &str, to: &str, moves| ParkMoves {
@@ -733,7 +739,7 @@ fn the_last_record_looks_past_a_park_move() {
     let id = ticket(&store, "one", &[]).id;
     park(&store, id, "questions", "q");
     store
-        .move_park(id, "flywheel", "surveyor", "yours", || Ok(()))
+        .move_park(id, "flywheel", "surveyor", Some("yours"), || Ok(()))
         .unwrap();
     let events = store.events(id).unwrap();
     assert_eq!(events.last().unwrap().name, PARK_MOVED);
@@ -1031,7 +1037,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
             id,
             "flywheel",
             "switchyard",
-            "flywheel holds it now",
+            Some("flywheel holds it now"),
             || Ok(()),
         )
         .unwrap();
@@ -1070,7 +1076,7 @@ fn a_park_bundle_is_for_the_taker_of_an_open_workflow_edit_park_only() {
     store.append_event(id, "parked", &payload).unwrap();
     let read = store.park_commit(id, "switchyard", false).unwrap();
     store
-        .move_park(id, "flywheel", "switchyard", "to flywheel", || Ok(()))
+        .move_park(id, "flywheel", "switchyard", Some("to flywheel"), || Ok(()))
         .unwrap();
     let error = store
         .record_park_bundle(id, &read, &c1, "switchyard", false)

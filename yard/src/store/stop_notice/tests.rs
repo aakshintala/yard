@@ -236,7 +236,7 @@ fn a_stop_moved_to_the_owner_gives_next_then_the_two_controls_then_the_title() {
     });
     let id = parked_after_job(&store, "Fix it", &form, "environment");
     store
-        .move_park(id, OWNER, "switchyard", "the box is yours", || Ok(()))
+        .move_park(id, OWNER, "switchyard", Some("the box is yours"), || Ok(()))
         .unwrap();
     let post = notice(&store, id);
     assert_eq!(post.addressee, OWNER);

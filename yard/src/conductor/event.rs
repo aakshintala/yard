@@ -848,7 +848,7 @@ pub enum Event {
     /// `Store::settle_findings` with closing them and setting each one's
     /// `findings.cause` to `disputed`, which nothing changes after. `yard
     /// settle` also records the ruling as a `role` decision in that
-    /// transaction.
+    /// transaction, and keeps its text as `ruling`.
     #[serde(rename = "findings.settled")]
     FindingsSettled {
         findings: Vec<FindingId>,
@@ -857,6 +857,12 @@ pub enum Event {
         /// records from before finding causes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<Cause>,
+        /// The reason the findings were settled, as given with `yard settle
+        /// --ruling` (console-api.md, "A ruling"); drawn on the settle's
+        /// Activity line. Absent on records from before t-1036 and on an
+        /// owner's or admin's settle that gave none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ruling: Option<String>,
     },
     /// A role corrected the cause a verify gave open findings of one ticket
     /// (`yard finding cause`, review-rounds.md section 1d): each takes `cause`

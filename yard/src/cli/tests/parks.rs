@@ -214,7 +214,7 @@ fn main_turning_red_after_an_ordinary_review_does_not_defer_its_findings() {
     assert!(findings[0].unasked);
 
     world.github.set_main_red("main-1", &["ci"]);
-    let unpark = ["unpark", "t-1", "--by", "surveyor"];
+    let unpark = ["unpark", "t-1", "--by", "surveyor", "--why", "go on"];
     world.yard(&unpark).unwrap();
     drive(&world);
     let findings = world.store.findings(TicketId(1)).unwrap();
@@ -504,7 +504,7 @@ fn unparking_a_round_limit_park_acknowledges_the_round() {
 #[test]
 fn a_tier_change_after_a_round_limit_park_does_not_hide_it_from_the_unpark() {
     let unparks: [&[&str]; 2] = [
-        &["unpark", "t-1", "--by", "flywheel"],
+        &["unpark", "t-1", "--by", "flywheel", "--why", "go on"],
         &[
             "unpark",
             "t-1",
@@ -542,7 +542,9 @@ fn a_tier_change_after_a_round_limit_park_does_not_hide_it_from_the_unpark() {
 #[test]
 fn unparking_another_park_acknowledges_nothing() {
     let world = parked_on_failed("unpark-no-ack", JobKind::Build);
-    world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
+    world
+        .yard(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"])
+        .unwrap();
     let record = world.store.events(TicketId(1)).unwrap();
     assert!(!record.iter().any(|e| e.name == "rounds.acknowledged"));
     assert_eq!(record.last().unwrap().name, "unparked");
@@ -1056,7 +1058,7 @@ fn a_cause_not_found_parks_until_a_ruling_sends_it_to_build() {
     let record = world.store.events(TicketId(1)).unwrap();
     assert_eq!(record.last().unwrap().payload["for"], "surveyor");
     let error = world
-        .yard(&["unpark", "t-1", "--by", "surveyor"])
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
         .unwrap_err();
     assert!(error.to_string().contains("--ruling"), "{error}");
     let ruling = "src/widget.rs:42: the loop stops one short; reproduce with widget::drops";
@@ -1424,7 +1426,7 @@ fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
     let both = both.iter().chain(&["--note", NOTE]);
     assert!(Cli::try_parse_from(both).is_err());
     let refused: [&[&str]; 3] = [
-        &["unpark", "t-1", "--by", "surveyor"],
+        &["unpark", "t-1", "--by", "surveyor", "--why", "go on"],
         &[
             "unpark",
             "t-1",
@@ -1450,7 +1452,7 @@ fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
         assert!(world.yard(unpark).is_err(), "{unpark:?}");
     }
     let error = world
-        .yard(&["unpark", "t-1", "--by", "surveyor"])
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
         .unwrap_err();
     assert!(error.to_string().contains("--ruling"), "{error}");
     assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
@@ -1587,7 +1589,7 @@ fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_ag
     assert_eq!((started(JobKind::Fix), started(JobKind::Verify)), (1, 1));
 
     world
-        .yard(&["unpark", "t-1", "--by", "switchyard"])
+        .yard(&["unpark", "t-1", "--by", "switchyard", "--why", "go on"])
         .unwrap();
     world.jobs.script(
         JobKind::Verify,
@@ -2147,7 +2149,9 @@ fn a_bare_unpark_names_a_settled_decision_recorded_since_the_park() {
             .unwrap()
     };
     let unpark = || {
-        world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
+        world
+            .yard(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"])
+            .unwrap();
         let record = store.events(id).unwrap();
         assert_eq!(record.last().unwrap().name, "unparked");
         record.last().unwrap().payload.get("ruling").cloned()
@@ -2595,7 +2599,7 @@ fn a_bare_unpark_refuses_a_questions_park_and_names_yard_answer() {
     let world = parked_on_questions("unpark-questions-bare");
     let record = world.store.events(TicketId(1)).unwrap();
     let error = world
-        .yard(&["unpark", "t-1", "--by", "surveyor"])
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
         .unwrap_err();
     assert!(
         error

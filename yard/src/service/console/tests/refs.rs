@@ -97,12 +97,12 @@ fn a_ticket_parked_on_the_owner_waits_on_owner_and_one_moved_or_released_does_no
     let owner = parked(&world, "Owner holds");
     world
         .store
-        .move_park(owner, "owner", "flywheel", "yours", || Ok(()))
+        .move_park(owner, "owner", "flywheel", Some("yours"), || Ok(()))
         .unwrap();
     let moved = parked(&world, "Role holds");
     world
         .store
-        .move_park(moved, "surveyor", "flywheel", "yours", || Ok(()))
+        .move_park(moved, "surveyor", "flywheel", Some("yours"), || Ok(()))
         .unwrap();
     let released = parked(&world, "Released");
     world.store.unpark(released, "owner", || Ok(())).unwrap();

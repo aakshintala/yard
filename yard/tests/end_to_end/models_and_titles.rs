@@ -87,6 +87,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         findings: vec![a],
         by: "surveyor".to_string(),
         cause: Some(yard::store::Cause::Disputed),
+        ruling: None,
     };
     let (name, payload) = settled.to_row().unwrap();
     world

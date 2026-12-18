@@ -227,7 +227,7 @@ mod tests {
             "{text}"
         );
         store
-            .move_park(id, OWNER, "flywheel", "no grant holder", || Ok(()))
+            .move_park(id, OWNER, "flywheel", Some("no grant holder"), || Ok(()))
             .unwrap();
         let root = store.open_park(id).unwrap().unwrap();
         assert!(root.body.contains(&lines[0]), "{}", root.body);

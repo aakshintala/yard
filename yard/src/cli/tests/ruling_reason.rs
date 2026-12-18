@@ -1,0 +1,133 @@
+//! A role's reason (t-1036, console-api.md "A ruling"): a role's `yard
+//! unpark`, `yard settle` and `yard park move` need `--ruling`, stored as
+//! `ruling` on the event and drawn on its activity line. The owner and admin
+//! need not give one.
+
+use super::*;
+use crate::conductor::Event;
+use crate::service::console::step_text;
+
+/// The ticket's last event and its activity line.
+fn last_line(world: &World) -> (EventRow, String) {
+    let row = world.store.events(TicketId(1)).unwrap().pop().unwrap();
+    let line = step_text(&Event::from_row(&row).unwrap()).unwrap();
+    (row, line)
+}
+
+/// Each command run bare by a role is refused, naming the command, and
+/// writes nothing.
+#[test]
+fn a_roles_unpark_settle_and_park_move_with_no_reason_are_refused() {
+    let world = parked_on_surveyor("ruling-refused");
+    let before = world.store.events(TicketId(1)).unwrap().len();
+    for (command, args) in [
+        ("unpark", &["unpark", "t-1", "--by", "surveyor"][..]),
+        ("settle", &["settle", "t-1", "1", "--by", "surveyor"]),
+        (
+            "park move",
+            &[
+                "park", "move", "t-1", "--to", "flywheel", "--by", "surveyor",
+            ],
+        ),
+    ] {
+        let error = world.yard(args).unwrap_err().to_string();
+        assert_eq!(
+            error,
+            format!("a role's {command} needs --ruling: the reason, in one line"),
+        );
+    }
+    assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+    assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+}
+
+/// `settle --text` and `park move --why` are the older names of
+/// `--ruling`; each event carries `ruling`, and its line shows it.
+#[test]
+fn the_older_flags_give_the_ruling_and_the_line_shows_it() {
+    let world = parked_on_surveyor("ruling-aliases");
+    let settle = [
+        "settle",
+        "t-1",
+        "1",
+        "--by",
+        "surveyor",
+        "--text",
+        "Not a defect.",
+    ];
+    world.yard(&settle).unwrap();
+    let record = world.store.events(TicketId(1)).unwrap();
+    let settled = record
+        .iter()
+        .rfind(|row| row.name == "findings.settled")
+        .unwrap();
+    assert_eq!(settled.payload["ruling"], "Not a defect.");
+    assert_eq!(
+        step_text(&Event::from_row(settled).unwrap()).unwrap(),
+        "Findings settled by surveyor: Not a defect."
+    );
+
+    let world = parked_on_failed("ruling-move", JobKind::Build);
+    let moved = [
+        "park", "move", "t-1", "--to", "surveyor", "--why", "yours", "--by", "flywheel",
+    ];
+    world.yard(&moved).unwrap();
+    let (row, line) = last_line(&world);
+    assert_eq!(row.payload["ruling"], "yours");
+    assert_eq!(row.payload.get("why"), None);
+    assert_eq!(
+        line,
+        "Park moved from flywheel to surveyor by flywheel: yours"
+    );
+    let moved = [
+        "park", "move", "t-1", "--to", "flywheel", "--ruling", "back", "--by", "surveyor",
+    ];
+    world.yard(&moved).unwrap();
+    assert_eq!(last_line(&world).0.payload["ruling"], "back");
+
+    let unpark = ["unpark", "t-1", "--by", "flywheel", "--why", "CI was down"];
+    world.yard(&unpark).unwrap();
+    assert_eq!(last_line(&world).1, "Unparked by flywheel: CI was down");
+}
+
+/// The owner and admin may run each command with no reason: settle
+/// records no decision, and nothing stores a `ruling`.
+#[test]
+fn the_owner_and_admin_need_give_no_reason() {
+    let world = parked_on_surveyor("ruling-owner");
+    let output = world
+        .yard(&["settle", "t-1", "1", "--by", "owner"])
+        .unwrap();
+    assert_eq!(output.text, "findings settled on t-1; t-1 may run again");
+    assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+    let record = world.store.events(TicketId(1)).unwrap();
+    let settled = record
+        .iter()
+        .rfind(|row| row.name == "findings.settled")
+        .unwrap();
+    assert_eq!(settled.payload.get("ruling"), None);
+
+    let world = parked_on_failed("ruling-admin", JobKind::Build);
+    let moved = ["park", "move", "t-1", "--to", "surveyor", "--by", "admin"];
+    world.yard(&moved).unwrap();
+    let (row, line) = last_line(&world);
+    assert_eq!(row.payload.get("ruling"), None);
+    assert_eq!(line, "Park moved from flywheel to surveyor by admin");
+    world.yard(&["unpark", "t-1", "--by", "owner"]).unwrap();
+    assert_eq!(last_line(&world).1, "Unparked by owner");
+}
+
+/// An older client sends `text` and `why` over the socket; yardd reads
+/// them as `ruling`.
+#[test]
+fn an_older_clients_text_and_why_are_read_as_the_ruling() {
+    let settle: SettleArgs =
+        serde_json::from_value(json!({"ticket": "t-1", "findings": [1], "text": "R"})).unwrap();
+    assert_eq!(settle.ruling.as_deref(), Some("R"));
+    let moved: ParkCommand =
+        serde_json::from_value(json!({"move": {"ticket": "t-1", "to": "surveyor", "why": "W"}}))
+            .unwrap();
+    let ParkCommand::Move { ruling, .. } = moved else {
+        panic!("{moved:?}");
+    };
+    assert_eq!(ruling.as_deref(), Some("W"));
+}

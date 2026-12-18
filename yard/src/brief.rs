@@ -4105,7 +4105,7 @@ mod tests {
             "{text}"
         );
         store
-            .move_park(t1, "switchyard", "surveyor", "a guard question", || Ok(()))
+            .move_park(t1, "switchyard", "surveyor", Some("a guard"), || Ok(()))
             .unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(

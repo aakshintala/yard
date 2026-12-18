@@ -688,9 +688,13 @@ pub struct SettleArgs {
     /// The findings settled, by id.
     #[arg(required = true)]
     pub findings: Vec<i64>,
-    /// The ruling.
-    #[arg(long)]
-    pub text: String,
+    /// The ruling: why the findings are settled, in one line. Recorded as
+    /// a `role` decision and stored as `ruling` on `findings.settled`. A
+    /// role must give it; the owner and admin need not. `--text` is its
+    /// older name.
+    #[arg(long, visible_alias = "text")]
+    #[serde(default, alias = "text")]
+    pub ruling: Option<String>,
 }
 
 /// `--to` as sent to yardd: a list, or from an older client one name or
