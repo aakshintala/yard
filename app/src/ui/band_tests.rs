@@ -164,6 +164,10 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     out.push(("notifications", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::system::open(st));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::System(s) if !matches!(s.read, crate::ui::system::Read::Loading)),
+    );
     settled(&mut rt);
     out.push(("system", rt));
     out.push(("thread", opened(&Arc::new(Fake::console()), size, 500)));
@@ -187,6 +191,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     out.push(("report", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::sheet::open(st, "surveyor"));
+    until(&mut rt, crate::ui::sheet::settled);
     settled(&mut rt);
     out.push(("sheet", rt));
     let mut rt = home_ready(size);

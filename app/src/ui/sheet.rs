@@ -267,6 +267,12 @@ pub fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {
         .child(foot)
 }
 
+/// What the tests wait on: the sheet on top has its read.
+#[cfg(test)]
+pub(crate) fn settled(st: &State) -> bool {
+    matches!(st.top(), Screen::Sheet(s) if !matches!(s.read, Read::Loading))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
