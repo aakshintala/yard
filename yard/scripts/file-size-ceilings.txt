@@ -2465,7 +2465,8 @@
 # t-1004: grew 2063 -> 2075 lines
 # t-1044: grew 2075 -> 2100 lines
 # t-1044: grew 2100 -> 2108 lines
-2108 app/src/ui/search.rs
+# t-1044: grew 2108 -> 2148 lines
+2148 app/src/ui/search.rs
 # t-788: the Settings foot shows the console's address, and its test; the merge of main adds its own lines
 # t-1004: grew 1514 -> 1522 lines
 1522 app/src/ui/settings.rs
