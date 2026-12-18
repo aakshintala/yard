@@ -773,3 +773,46 @@ fn under_900_points_and_on_the_phone_inbox_keeps_its_header() {
         assert!(!has(&rt, "main-rule") && !has(&rt, "main-card"), "{size:?}");
     }
 }
+
+/// With no place open, while Home's read is out or failed the main card still has Inbox's
+/// header: the title at 17 and one quiet line, with its line under it kept off.
+#[test]
+fn home_inbox_keeps_its_card_header_while_home_loads_or_fails() {
+    use crate::ui::home::Read;
+    for failed in [false, true] {
+        let mut rt = crate::ui_tests::home_ready((1200.0, 800.0));
+        while read(&mut rt, |st| st.depth()) > 1 {
+            rt.update(|st, _| super::super::back(st));
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        rt.update(|st, _| {
+            for (_, s) in st.screens.iter_mut() {
+                if let Screen::Home(h) = s {
+                    h.read = if failed { Read::Failed } else { Read::Loading };
+                }
+            }
+        });
+        for _ in 0..5 {
+            rt.frame(1.0 / 60.0);
+        }
+        let wait = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("header-wait") && !e.exiting)
+            .unwrap_or_else(|| panic!("no quiet line (failed {failed})"));
+        assert_eq!(wait.text.as_deref(), Some(if failed { "Could not read it" } else { "Loading" }));
+        let title = rect(&rt, "inbox-title");
+        assert!(wait.rect[0] >= title[0] + title[2] - 0.5, "the line follows the title");
+        let size = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("inbox-title"))
+            .and_then(|e| e.text_style)
+            .map(|s| s.size);
+        assert_eq!(size, Some(17.0));
+        assert_eq!(rect(&rt, "main-rule")[1] - rect(&rt, "main-card")[1], 52.0);
+        assert_eq!(line(&rt), 0.0);
+    }
+}

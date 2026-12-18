@@ -829,3 +829,44 @@ fn under_900_points_each_pane_is_drawn_as_it_was_before_cards() {
         compare(&mut pane.rt, &name);
     }
 }
+
+/// A glyph box's most contrasting pixel against the card's background, in the box's own middle
+/// rows: the ink a text is painted in, not its metadata.
+fn ink(px: &(u32, Vec<u8>, f32), r: [f32; 4], bg: Rgb) -> i32 {
+    let mut best = 0;
+    let mut y = r[1];
+    while y < r[1] + r[3] {
+        let mut x = r[0];
+        while x < r[0] + r[2] {
+            let p = at(px, x, y);
+            best = best.max(
+                p.iter()
+                    .zip(bg)
+                    .map(|(a, b)| (*a as i32 - b as i32).abs())
+                    .sum(),
+            );
+            x += 0.5;
+        }
+        y += 0.5;
+    }
+    best
+}
+
+/// t-1035: Inbox's title and its quiet line are painted, not just present, in light and dark,
+/// on the card's own background, while the Inbox is the main pane and while Home's read is out.
+#[test]
+fn inbox_header_text_is_inked_in_light_and_dark() {
+    for dark in [false, true] {
+        let mut pane = inbox(WIDE);
+        pane.rt.set_system_dark(dark);
+        frames(&mut pane.rt, 3);
+        let card = info(&pane.rt, pane.card);
+        let px = pixels(&mut pane.rt);
+        // The card's background, from a point of its header clear of any text.
+        let bg = at(&px, card.rect[0] + card.rect[2] / 2.0, card.rect[1] + 4.0);
+        for key in ["inbox-title", "inbox-counts"] {
+            let r = info(&pane.rt, key).rect;
+            assert!(ink(&px, r, bg) > 120, "{key} is painted (dark {dark})");
+        }
+    }
+}

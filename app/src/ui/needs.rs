@@ -799,7 +799,8 @@ pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
 }
 
 /// The main column on the Mac before a place is picked: Needs you, from Home's read, in the
-/// main card `device` carries.
+/// main card `device` carries. While the read is not in, or failed, the card still has its
+/// header: the title and one quiet line saying so.
 pub fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
     match &home.read {
         Read::Ready(lists) => match &lists.needs {
@@ -807,14 +808,24 @@ pub fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
                 let unread = lists.unread.as_deref();
                 screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true, device)
             }
-            None => col()
-                .key("needs")
-                .w_full()
-                .h_full()
-                .child(home::needs_failed(k)),
+            None => waiting(true, Some(home::needs_failed(k)), k, device),
         },
-        _ => col().key("needs").w_full().h_full(),
+        Read::Loading => waiting(false, None, k, device),
+        Read::Failed => waiting(true, None, k, device),
     }
+}
+
+/// Inbox's header with `Loading` or the failure as its quiet line, over `body`.
+fn waiting(failed: bool, body: Option<El>, k: &Kit, device: &Device) -> El {
+    let title = card::title("Inbox", device, k).key("inbox-title").fit(k);
+    let top = card::bar(device).child(card::words(title, card::waiting(failed, device, k)));
+    col()
+        .key("needs")
+        .w_full()
+        .h_full()
+        .child(top)
+        .children(card::on(device).then(|| card::rule(device, k)))
+        .children(body)
 }
 
 #[cfg(test)]
