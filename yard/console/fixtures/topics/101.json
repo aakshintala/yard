@@ -6,6 +6,7 @@
   "closed_by": "yardd",
   "continued_in": [],
   "continues": null,
+  "direct_in": null,
   "from": "owner",
   "headline": "No: t-58 touches 2 modules, so it gets a plan first. I have asked for one.",
   "id": 101,
@@ -41,6 +42,7 @@
       "sender": "owner",
       "tags": [],
       "text": "Is t-58 small enough to skip a plan?",
+      "thread": null,
       "to": null
     },
     {
@@ -65,6 +67,7 @@
       "sender": "surveyor",
       "tags": [],
       "text": "No: t-58 touches 2 modules, so it gets a plan first. I have asked for one.",
+      "thread": null,
       "to": null
     },
     {
@@ -89,6 +92,7 @@
       "sender": "yardd",
       "tags": [],
       "text": "Fine, plan first.",
+      "thread": null,
       "to": null
     }
   ],

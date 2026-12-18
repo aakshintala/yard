@@ -88,6 +88,7 @@
       "card_answer": null,
       "headline": "Create the 22 eval repos now?",
       "tags": [],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -165,5 +166,6 @@
   "repliers": [],
   "unread": true,
   "reactions": [],
-  "activity": []
+  "activity": [],
+  "direct_in": null
 }

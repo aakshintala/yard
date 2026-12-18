@@ -7,5 +7,6 @@
   "unread": {
     "count": 0,
     "oldest": null
-  }
+  },
+  "threads": []
 }

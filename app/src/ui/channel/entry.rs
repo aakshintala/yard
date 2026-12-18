@@ -80,6 +80,12 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
 /// more" when it was cut, the root's files as a post draws them, and the line of replies. A
 /// press opens the thread.
 pub(super) fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
+    entry_with(r, origin, nav, k, None)
+}
+
+/// [`entry`] with the root drawn as `root` when given: a Direct message with a thread keeps its
+/// Markdown and links (direct.rs), where a channel's root is plain text.
+pub(super) fn entry_with(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit, root: Option<El>) -> El {
     let from = r.from.clone().unwrap_or_else(|| "owner".into());
     let mut head = row()
         .gap(8.0)
@@ -112,10 +118,12 @@ pub(super) fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
     };
     let alone = r.replies == 0;
     let files = crate::ui::image::on_post(origin, &r.root_files, k);
-    let root = text(r.root_text.clone())
-        .font(k.ty.ui)
-        .color(k.c.text_base)
-        .wrap();
+    let root = root.unwrap_or_else(|| {
+        text(r.root_text.clone())
+            .font(k.ty.ui)
+            .color(k.c.text_base)
+            .wrap()
+    });
     let root_is_foot = alone && !r.root_more && files.is_none();
     let mut body = col()
         .grow(1.0)
