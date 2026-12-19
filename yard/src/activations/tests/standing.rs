@@ -360,6 +360,23 @@ fn a_post_in_a_standing_topic_wakes_no_other_role_whatever_its_to_says() {
     );
 }
 
+/// t-1147: a reply in a standing topic whose `to` is no valid role name is
+/// stored to the topic's role, not refused.
+#[test]
+fn a_reply_in_a_standing_topic_with_an_invalid_to_is_stored_to_its_role() {
+    let (h, root) = standing();
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: Some("No Such Role!".to_string()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(root),
+        body: "a reply".to_string(),
+    };
+    let reply = h.store.new_post_placed(&new, &[], None, None).unwrap();
+    assert_eq!(reply.addressee, ROLE);
+}
+
 /// t-1147: a role tagged into a standing topic is still subscribed and sent
 /// the post, though it is stored to the topic's role.
 #[test]

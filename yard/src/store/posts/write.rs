@@ -238,7 +238,22 @@ impl Store {
         let new = owners.as_ref().unwrap_or(new);
         // A removed role's name is no addressee (roles.md, Amendment
         // 2026-12-09); checked before the standing rewrite clears it.
-        if let Some(addressee) = &new.addressee
+        // A reply in a role's standing topic is stored to that role whatever
+        // `to` it carries, so a wrong `to` there is not checked (t-1147).
+        let in_direct = match (new.kind, new.reply_to) {
+            (PostKind::Post, Some(id))
+                if !(new.sender == super::super::commitments::YARDD && new.addressee.is_some()) =>
+            {
+                match self.topic_root(id) {
+                    Ok(root) => self.standing_role(root.id)?.is_some(),
+                    Err(StoreError::NotInTopic(_)) => false,
+                    Err(error) => return Err(error),
+                }
+            }
+            _ => false,
+        };
+        if !in_direct
+            && let Some(addressee) = &new.addressee
             && addressee != "all"
             && !self.is_role(addressee)
             && self.role_was_removed(addressee)?
@@ -267,7 +282,8 @@ impl Store {
         // The owner's line in a standing topic tags its role: it is sent
         // the post, not only subscribed to it.
         tagged.extend(standing_role);
-        if let Some(addressee) = &new.addressee
+        if !in_direct
+            && let Some(addressee) = &new.addressee
             && addressee != "all"
         {
             check_name(addressee)?;
