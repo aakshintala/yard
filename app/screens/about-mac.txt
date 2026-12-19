@@ -9,7 +9,7 @@ home-list "" 0 109 300 574 bg=#c0c0c0 ink=#202020
 needs-you "" 0 109 300 36 bg=#c0c0c0 ink=#202020 label="Inbox, 5"
 - "Inbox" 16 117 251 20 bg=#c0c0c0 ink=#202020
 - "5" 277 121 7 12 bg=#c0c0c0 ink=#604000
-- "Channels" 0 145 300 32 bg=#c0c0c0 ink=#606060
+- "Channels" 0 145 300 32 bg=#c0c0c0 ink=#202020
 - "#" 16 185 22 20 bg=#c0c0c0 ink=#606060
 - "General" 48 185 221 20 bg=#c0c0c0 ink=#202020
 - "1" 279 189 5 12 bg=#c0c0c0 ink=#202020
