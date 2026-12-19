@@ -285,7 +285,7 @@ A cancelled run gives no verdict, so it is no failure: no fix round, no rerun co
 
 ### Decided while building (t-863)
 
-- The `evicted` park is switchyard's to take, and its `by` is yardd. yardd also ends it once the fix no longer fixes a red main (main went green or the mark was cleared), as well as when it merges or closes, because the fix is then no longer first.
+- The `evicted` park is the ticket's repo's role's to take, and its `by` is yardd. yardd also ends it once the fix no longer fixes a red main (main went green or the mark was cleared), as well as when it merges or closes, because the fix is then no longer first.
 - Only runs of an open yard ticket's branch are cancelled, and only one whose workflow has a median from its recent successful runs. A run yard cannot place on that scale is never cancelled.
 - Cancels already made for the fix in its current queued stretch count toward what it needs, so one stretch never cancels more runs than the fix has waiting jobs.
 - `ci.cancelled_for_fix` and `ci.requeued` are recorded on the ticket whose run it was, with {`run`, `attempt`, `for`}. The rerun is asked on that ticket's own pass, once the fix's queued stretch has ended, it closed, or it no longer fixes a red main.

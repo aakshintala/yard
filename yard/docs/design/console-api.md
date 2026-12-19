@@ -60,7 +60,7 @@ One page, one code path for data and rendering; the width picks the layout in CS
 
 ## Words on the page
 
-The page says what a thing is, in plain words. Railway words name the product, the roles and the machines (yard, switchyard, surveyor, roundhouse), never a state or an action. Every word the page shows, and the store's word under it:
+The page says what a thing is, in plain words. Railway words name the product and the machines (yard, roundhouse), and each role's chosen name names it (roles.md section 1, Naming); none names a state or an action. Every word the page shows, and the store's word under it:
 
 | The page says | The store and this doc also say |
 |---|---|
@@ -288,7 +288,7 @@ Every ticket, open or closed, blocked and held ones included (D-713-1). No pagin
 | `tickets[].park` | object or null | While `state` is `parked`: `{taker, reason, cause, since}`, the role or owner that takes it, the reason in words, the park alert's Cause and when it parked; `null` otherwise or with no open park | parks |
 | `tickets[].updated_at` | integer (ms) | The time of its latest event, for the "recently updated" sort; its filing time with none | events.at |
 | `tickets[].position` | string | Where it is, in a few words | `position()` over events, plus the last event's payload; for `done`, `merge.done`.pr |
-| `tickets[].tone` | `normal`, `warn`, `bad`, `good` | Colour of the position | `bad`: parked for a reason other than an edge wait; `warn`: parked on an edge (questions, surveyor); `good`: done |
+| `tickets[].tone` | `normal`, `warn`, `bad`, `good` | Colour of the position | `bad`: parked for a reason other than an edge wait; `warn`: parked on an edge (`questions`, `surveyor`); `good`: done |
 | `tickets[].labels` | string array | The ticket's labels; `improve` marks one a self-improvement run filed (roles.md section 4) | tickets.labels |
 | `tickets[].priority` | `urgent`, `normal`, `low` | The ticket's own level (order.md section 2) | tickets.priority |
 | `tickets[].priority_effective` | `urgent`, `normal`, `low` | The level in effect: the highest of its own, its `fixes_main` mark's while its repo's main or release run is red, and that of every open ticket it blocks (order.md sections 3 and 4); its own for a closed ticket | `Store::effective_priorities` |
@@ -337,7 +337,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `findings[].closed` | integer or null | Round whose verify closed it (a verify is sent every finding open when it starts, so a retried verify can close one an earlier verify added), or the round in which a settle closed it; `null` while open | `verify.done`, `findings.settled` |
 | `round_causes[].round` | integer | The fix round, from 1 | `fix.done`, in order |
 | `round_causes[].causes[]` | `{cause, share}` | Each cause of the findings the round's fix was sent, with the fraction of the round it takes: 1/`n` per finding of `n`, by the cause the store holds now. The shares of a round sum to 1; a round sent no findings (a CI fix) has none | `fix.done`.findings, findings.cause |
-| `note` | string or null | Why a ready ticket waits, such as a hold | not stored yet (a hold is a flywheel post today); `null` until it is |
+| `note` | string or null | Why a ready ticket waits, such as a hold | not stored yet (a hold is a role's post today); `null` until it is |
 | `done_when` | string[] | The ticket's done-when list | the `## Done when` list in tickets.body |
 | `phases[].name` | string | `Filed`, then one per entry of a stage: `Build`, `Review round <n>`, `Fix`, `Merged`, or `Closed` for a close with no merge. A stage entered twice is two phases | events, in record order: `claim.done` enters Build, a code or behaviour `review.done` or a `verify.done` enters the round after the fixes so far, each `fix.done` a Fix, `merge.done` Merged; a ticket in flight enters the phase of the step it is at |
 | `phases[].state` | `done`, `now`, `parked`, `merged` | `now` for an open ticket's last phase, `parked` for a parked one's | events and `position()` |
@@ -386,7 +386,7 @@ Fixture: `fixtures/roles.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `roles[].name` | string | Role name | the keys of the config's `[roles]` tables, or surveyor, flywheel and switchyard without one (`Config::role_names`) |
+| `roles[].name` | string | Role name | the keys of the config's `[roles]` tables, and the roles `[repos.<name>] role` names (`Config::role_names`) |
 | `roles[].doing` | string or null | The one line the role sets; `null` until it sets one | role_status.doing, set by `yard status --role <name> --doing <s> [--waiting <s>]...` |
 | `roles[].since` | ms or null | When it set that line; setting the same line again keeps the time | role_status.since |
 
@@ -685,7 +685,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/actions/resume` | `{}` or `{"confirm": true}` | Resumes launching. Answers 409 `confirm` while the pause holds a reason or a base branch is red, unless the body confirms; checked against the state at the press, not what the page last loaded |
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Cancels the role's running activation through the job runner; the next tag, note or commitment starts a fresh one. 404 for an unknown role, 409 `<role> has nothing running` otherwise. Until activations run through `yardd` (roles.md section 3), it answers 409. Confirm sheet: "Stops <role>'s current session. It starts again the next time something is addressed to it." |
 | `POST /api/actions/restart-workers` | `{}` | Sends `restart` (worker.md, section 2) to the worker of every connected host, yardd's host's own included; each re-execs itself and its jobs keep running. A host that is not connected is named in the 200 `text` and does not fail the press. A worker that drops between the press's read and the send is named there as `not reached`. The press's one post is written after the sends and names the hosts that took the restart and, apart, those not reached; it is not written when none took it, and if writing it fails the 200 `text` says the press was not recorded. The confirm sheet says jobs keep running |
-| `POST /api/actions/stop-lane` | `{"ticket": "t-<n>", "why": "..."}` | The whole-lane stop, which is a stop like `yard job stop`: `why` is required (400 when blank), and the worktree's head and the paths of its uncommitted files are read first. It records `job.stopped` for each job of the ticket that has not ended, with `why`, the head and the paths, and sends the role that takes the `stopped` park (flywheel unless a `parks` list holds `stopped`) a notice with the reason from `owner`. Then it parks with reason `stopped` (for that role) a ticket that holds a live claim and is not parked, then cancels its running job, when one runs, through the job runner; a ticket waiting on CI can be stopped. 409 for a parked, closed or unclaimed ticket, 404 for an unknown id. Any live claim counts, a role's or a remote worker's included: a job on a worker's host runs through this yardd's runner for that host, and is cancelled there. The park is the fence: a pass that began before it ends as one that lost its claim and starts no job after it. Every job start reads the record under a per-ticket fence that the park takes too, so a start already past that read when Stop is pressed has its job running before the park commits, and the cancel, which comes after, stops it. The fence stays held through the scan, so a pass that an unpark lets in starts its job after the scan and is not stopped by it. A cancel that fails, for the whole ticket or for one job, is retried on every tick, and the 200 `text` says so |
+| `POST /api/actions/stop-lane` | `{"ticket": "t-<n>", "why": "..."}` | The whole-lane stop, which is a stop like `yard job stop`: `why` is required (400 when blank), and the worktree's head and the paths of its uncommitted files are read first. It records `job.stopped` for each job of the ticket that has not ended, with `why`, the head and the paths, and sends the role that takes the `stopped` park (the ticket's repo's role unless a `parks` list holds `stopped`) a notice with the reason from `owner`. Then it parks with reason `stopped` (for that role) a ticket that holds a live claim and is not parked, then cancels its running job, when one runs, through the job runner; a ticket waiting on CI can be stopped. 409 for a parked, closed or unclaimed ticket, 404 for an unknown id. Any live claim counts, a role's or a remote worker's included: a job on a worker's host runs through this yardd's runner for that host, and is cancelled there. The park is the fence: a pass that began before it ends as one that lost its claim and starts no job after it. Every job start reads the record under a per-ticket fence that the park takes too, so a start already past that read when Stop is pressed has its job running before the park commits, and the cancel, which comes after, stops it. The fence stays held through the scan, so a pass that an unpark lets in starts its job after the scan and is not stopped by it. A cancel that fails, for the whole ticket or for one job, is retried on every tick, and the 200 `text` says so |
 | `POST /api/tickets/{id}/unpark` | `{}`, `{"note": "..."}`, either with `"confirm": true` | Signed. `yard unpark` by `owner`, with the note when given (parks.md section 2). The note is recorded as an `owner` decision in the owner's words, the ruling the unpark runs with (identities.md section 4a). Refused with 409 when the ticket is not parked. Parked is what the position fold says, not the last record: a `tier.set` or `park.moved` after the park leaves it parked (contracts.md, `unparked`). While a ticket it is blocked on is open, answers 409 `confirm` with one reason per open blocker in `detail`, unless the body carries `"confirm": true`; the 409 consumes the challenge, so the retry takes a new one. Writes no post of its own: the `unparked` event and the note's decision record it |
 | `POST /api/tickets/{id}/park-move` | `{"to": "<role>", "why": "..."}` | Signed. `yard park move` by `owner`. 409 when the ticket is not parked. Writes no post of its own |
 | `POST /api/tickets/{id}/park-move` on a ticket that is not parked | | 409. Nothing is written |
@@ -769,7 +769,7 @@ The board's threads are a chat between peers. Anyone posts in any thread, a subs
 | Part | Rule |
 |---|---|
 | A thread | A root post and every post that replies to it. A topic in the store. Threads never close, and there is no command or setting that closes one. Lists sort by last post |
-| Who may post | Any configured role and the owner may post in any thread. A lane never posts: its token is refused `post` (identities.md (Commands by identity)), because its text can come from a repository. A lane asks through its job's `question` outcome, which parks the ticket with reason `questions` for its taker (parks.md section 2, the role that filed the ticket, else surveyor); the park's notice wakes that role, and `yard answer` sends the lane on. So a lane needs no tag and no thread, and cannot choose who it wakes |
+| Who may post | Any configured role and the owner may post in any thread. A lane never posts: its token is refused `post` (identities.md (Commands by identity)), because its text can come from a repository. A lane asks through its job's `question` outcome, which parks the ticket with reason `questions` for its taker (parks.md section 2, the role that filed the ticket, else the ticket's repo's role); the park's notice wakes that role, and `yard answer` sends the lane on. So a lane needs no tag and no thread, and cannot choose who it wakes |
 | Kept on every post | `--seen` and the stale check on every post into an existing thread, and an activation's check against what its session has read |
 | Secrets | `yardd` replaces every secret it holds (each token loaded or issued, the App keys' text) with `[redacted]` in a post's body as it is written, with the redaction function of descriptions.md section 4 |
 | Detail | `posts.detail` (text, null when none), written only by `yardd`: what goes under "Show the detail" on a card (What `yardd` posts), kept apart from the body. `body` and `detail` together keep the post size limit. Posts written before the column have none and are drawn as before |
@@ -880,7 +880,7 @@ A channel is a place to talk: something such as one design being built, or a flo
 | `yard post ... --work <slug>` on a root | Opens the thread already placed | Anyone who may post the root |
 | `yard work hide <slug>`, `yard work show <slug>` | Hides or shows a channel | The owner |
 
-The triage role is `[console] triage`, default `surveyor`.
+The triage role is `[console] triage`; unset, the role of the first repo in config order (amended: owner 2026-12-19, one role per repo).
 
 | Item | Rule |
 |---|---|
@@ -1026,11 +1026,11 @@ Five cards describe faults a role repairs. They go to that role, and reach the o
 
 | Card | Goes to | Setting, with its default |
 |---|---|---|
-| A host is down | The role that runs the machines | `[alerts] host = "switchyard"` |
-| GitHub does not answer for a repo | The same | `[alerts] github_repo = "switchyard"` |
-| A check has been queued too long | The same | `[alerts] ci_queued = "switchyard"` |
-| A role reached its day's token cap | The role that paces the work | `[alerts] token_cap = "flywheel"` |
-| An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "switchyard"` |
+| A host is down | The role that runs the machines, the chief of staff (roles.md section 1, Areas) | `[alerts] host = "<chief of staff>"` |
+| GitHub does not answer for a repo | The same | `[alerts] github_repo = "<chief of staff>"` |
+| A check has been queued too long | The same | `[alerts] ci_queued = "<chief of staff>"` |
+| A role reached its day's token cap | The role that paces quota across repos, the chief of staff | `[alerts] token_cap = "<chief of staff>"` |
+| An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "<chief of staff>"` |
 
 Each role key takes a role's name or a list of names: the first takes the alert and the rest get a copy. A name that is not a configured role, or an empty list, fails config load. A role listed twice counts once. Yard records each copy when it writes it, so the alert's end closes every copy, whatever the list says by then. A copy written before yard recorded them is found by its text, whoever it went to. A role's close of its copy ends an alert a role may close (an activation that ended badly twice), as its close of the first role's post does, and a long writes list continues in the topic of each copy. A dispatch stop's alert goes to each role `[alerts] host` lists as a plain post, with no copy to close.
 
@@ -1038,17 +1038,17 @@ The same table routes the condition alerts of parks.md section 1, which are not 
 
 | Condition | Key, with its default |
 |---|---|
-| `main:<repo>` | `main = "flywheel"` |
-| `release:<repo>` | `release = "flywheel"` |
-| `quota:<step>` | `quota = "flywheel"` |
-| `ci:<repo>` | `ci = "switchyard"` |
+| `main:<repo>` | `main`, unset: the repo's role (`[repos.<name>] role`) |
+| `release:<repo>` | `release`, unset: the repo's role (`[repos.<name>] role`) |
+| `quota:<step>` | `quota = "<chief of staff>"` |
+| `ci:<repo>` | `ci = "<chief of staff>"` |
 | `fit:<step>` | `fit`, unset: the role `host` names |
-| `github` | `github = ["switchyard", "flywheel"]` |
-| A failed check outside the repo's main checks (dispatcher) | `check_outside_main = "flywheel"` |
+| `github` | `github = ["<chief of staff>"]`, and every repo's role gets a copy |
+| A failed check outside the repo's main checks (dispatcher) | `check_outside_main`, unset: the repo's role (`[repos.<name>] role`) |
 
 The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.
 
-One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. parks.md section 1's `host:<name>` condition still holds the tickets that need the host and counts in the rounds report, but it raises no alert of its own. The host's other conditions, `host:<name>:disk`, `:memory` and `:harness`, keep their alerts after `[waits] alert_after_minutes`, and those go to the role `[alerts] host` names. They are not among the five alerts, so they get no owner card, hand-on or time limit.
+One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. parks.md section 1's `host:<name>` condition still holds the tickets that need the host and counts in the rounds report, but it raises no alert of its own. The host's other conditions, `host:<name>:disk`, `:memory` and `:harness`, keep their alerts after `[waits] alert_after_minutes`, and those go to the role `[alerts] host` names. They are not among the five alerts, so they get no owner card, hand-on or time limit. Amended: owner 2026-12-19, one role per repo. The machines' alerts and quota go to the chief of staff; a repo's own conditions go to its role.
 
 An alert from `yardd` to a role is the root of a thread, with `yardd` and the role subscribed, so the role can reply on it: its reply is its mark that it has the fault, and its notes on the fault stay with the alert. It starts one activation, not two: roles.md section 3 starts a `post` activation for an alert addressed to a role and a `topic` one for a topic opened to it, and this alert is both. The `post` trigger owns it, and the topic trigger does not fire for a root that `yardd` wrote as an alert. This holds for every alert `yardd` sends a role, the condition alerts of parks.md section 1 included.
 
@@ -1319,7 +1319,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 
 | Item | Rule |
 |---|---|
-| Needs you | The first section, headed "Needs you": every item that needs the owner (The board, "Needs you"). An entry is drawn in full, with its place ("#console", "Surveyor") after the name, and stays until it no longer needs the owner. With none it reads "Nothing waits on you." An alert's entry carries Dismiss. While the section holds an alert, its heading carries "Dismiss alerts", which first asks "Take <n> alerts out of Needs you? Questions and stops stay." and then dismisses every alert the section shows, in one `POST /api/needs-you/dismiss` |
+| Needs you | The first section, headed "Needs you": every item that needs the owner (The board, "Needs you"). An entry is drawn in full, with its place ("#console", "<Role>") after the name, and stays until it no longer needs the owner. With none it reads "Nothing waits on you." An alert's entry carries Dismiss. While the section holds an alert, its heading carries "Dismiss alerts", which first asks "Take <n> alerts out of Needs you? Questions and stops stay." and then dismisses every alert the section shows, in one `POST /api/needs-you/dismiss` |
 | Unread | The second section, headed "Unread": every other thread the owner is subscribed to that holds an unread post, the latest post first. An entry is its root cut at two lines, then one quiet line of the latest post, "<Name>: <its first line>". Opening the thread marks it read, and it leaves the section at the next read. With none it reads "All read." |
 | Its count | The count beside Inbox, in the left column and in the phone's bar, is the Needs you section's alone. Unread threads make Inbox bold and add no number |
 

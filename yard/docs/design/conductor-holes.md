@@ -55,7 +55,7 @@ Today: three failed passes in a row park a ticket with `pass_failed`. A pass tha
 | Rule | Detail |
 |---|---|
 | At the pass boundary | `yardd` catches a panic in a pass, logs it with its location, and counts it as a failed pass for that ticket |
-| The park | `pass_failed`, with `seen` holding the panic's message and location, to switchyard (parks.md) |
+| The park | `pass_failed`, with `seen` holding the panic's message and location, to the role `[alerts] host` names (parks.md) |
 | The lock and the claim | Released as for any failed pass. A panic that poisons shared state stops `yardd`, and the service manager restarts it: one ticket's defect must not hold every other ticket |
 
 UNVERIFIED: whether this is already so after #165. A test that makes a pass panic three times and finds a `pass_failed` park with the panic's message in `seen` says.
