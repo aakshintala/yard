@@ -98,3 +98,72 @@ fn a_spec_gap_ruling_decides_the_finding_and_no_surveyor_park_follows() {
         briefs[1]
     );
 }
+
+fn verify_keeping_open(causes: Vec<(FindingId, Cause)>) -> JobOutput {
+    JobOutput::Verify {
+        quotes: quoted(&[FindingId(1)]),
+        reading: None,
+        open: vec![FindingId(1)],
+        blocks_main: Vec::new(),
+        new: Vec::new(),
+        surveyor: Vec::new(),
+        preexisting: Vec::new(),
+        causes,
+        elsewhere: Vec::new(),
+        titles: Default::default(),
+        failed: Vec::new(),
+    }
+}
+
+/// t-1059: a spec_gap is ruled, the fix runs, two verifies still keep the
+/// finding open and the ticket parks `finding_stuck`. `yard unpark --ruling`
+/// there must settle the finding as `yard settle` does (or be refused), not
+/// release the park with the finding open.
+#[test]
+fn a_ruling_on_a_stuck_spec_gap_finding_settles_it_or_is_refused() {
+    let world = World::new("stuck-gap-ruling");
+    world.new_ticket("Work", &[]);
+    let review = JobOutput::Review {
+        blocks_main: Vec::new(),
+        findings: vec![(
+            "No doc settles how X; decide".to_string(),
+            Cause::Implementation,
+        )],
+        notes: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Review, JobState::Succeeded, review);
+    world.jobs.script(
+        JobKind::Verify,
+        JobState::Succeeded,
+        verify_keeping_open(vec![(FindingId(1), Cause::SpecGap)]),
+    );
+    let park = drive(&world);
+    assert_eq!(park.value["report"]["reason"], "spec_gap", "{}", park.text);
+    world
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--ruling", NOTE])
+        .unwrap();
+    for _ in 0..2 {
+        world.jobs.script(
+            JobKind::Verify,
+            JobState::Succeeded,
+            verify_keeping_open(Vec::new()),
+        );
+    }
+    let park = drive(&world);
+    assert_eq!(
+        park.value["report"]["reason"], "finding_stuck",
+        "{}",
+        park.text
+    );
+    let ruled = world.yard(&["unpark", "t-1", "--by", "surveyor", "--ruling", NOTE]);
+    // This build settles rather than refuses (t-1059).
+    assert!(ruled.is_ok(), "{ruled:?}");
+    if ruled.is_ok() {
+        assert!(
+            world.store.open_findings(TicketId(1)).unwrap().is_empty(),
+            "the ruling released the park and left the stuck spec_gap finding open"
+        );
+    }
+}
