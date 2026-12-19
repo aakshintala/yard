@@ -893,7 +893,8 @@ impl Listener {
         let dead = || "the worker's token is no longer live".to_string();
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|e| e.to_string())?;
-        let (tickets, checked) = super::hosts::left_on(&store, host).map_err(|e| e.to_string())?;
+        let (tickets, checked) =
+            super::hosts::left_on(&store, &self.config.get(), host).map_err(|e| e.to_string())?;
         let mut early = Vec::new();
         let mut beats_store = None;
         for ticket in tickets {

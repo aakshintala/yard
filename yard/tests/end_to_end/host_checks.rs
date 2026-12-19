@@ -636,8 +636,8 @@ fn a_closed_ticket_that_ran_a_host_check_has_its_check_worktree_on_the_mac_remov
             .contains(&"after_merge.worktree_removed".to_string())
     );
     assert!(
-        !mac.git.removed().is_empty(),
-        "the mac's check worktree of {ticket} was never removed"
+        !mac.git.scratch_stands(ticket),
+        "the mac's check worktree of {ticket} still stands"
     );
 }
 
@@ -725,4 +725,34 @@ fn a_close_removes_the_check_worktree_of_a_check_that_never_passed_on_a_host_no_
             .record(ticket)
             .contains(&"after_merge.check_worktree_removed".to_string())
     );
+}
+
+/// A ticket from before `host_check.worktree_made` that has a receipt on the
+/// mac still gets the event when a check of it makes a checkout there: the
+/// record does not lean on the receipt, which the operator can forget
+/// (t-1065).
+#[test]
+fn a_ticket_with_an_old_receipt_on_the_mac_still_records_its_new_check_worktree() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Check).unwrap().id;
+    let old = yard::store::ReceiptKey {
+        repo: "example/widgets".to_string(),
+        tree: "an-older-tree".to_string(),
+        command_hash: yard::store::command_hash(&["true".to_string()]),
+        tools: String::new(),
+        host: "mac".to_string(),
+    };
+    world.store.write_receipt(&old, job).unwrap();
+    assert!(world.store.made_hosts(ticket).unwrap().is_empty());
+    assert_eq!(world.store.check_hosts(ticket).unwrap(), ["mac"]);
+
+    let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
+
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(mac.git.scratched().len(), 1);
+    assert_eq!(world.store.made_hosts(ticket).unwrap(), ["mac"]);
 }

@@ -72,7 +72,7 @@ impl Conductor<'_> {
             };
             // Before the checkout is made, so a check that never passes still
             // leaves its host named for the close and the sweeps (t-1065).
-            if !self.store.check_hosts(ticket.id)?.contains(&check.host) {
+            if !self.store.made_hosts(ticket.id)?.contains(&check.host) {
                 let host = check.host.clone();
                 self.append(ticket.id, &Event::CheckWorktreeMade { host })?;
             }
