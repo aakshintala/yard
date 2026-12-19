@@ -2618,3 +2618,7 @@
 1790 yard/src/conductor/event.rs
 # t-1062: grew 1550 -> 1553 lines: the timeline text of second_review.carried
 1553 yard/src/service/console/tickets.rs
+# t-1065: grew 1790 -> 1798 lines: the after_merge.check_worktree_removed event's doc
+1798 yard/src/conductor/event.rs
+# t-1065: grew 1553 -> 1554 lines: after_merge.check_worktree_removed has no timeline text, beside worktree_removed
+1554 yard/src/service/console/tickets.rs

@@ -240,7 +240,54 @@ impl Dispatcher {
             quota_feed: quota_feed::Reader::live(),
         };
         dispatcher.start_releases();
+        dispatcher.sweep_check_worktrees();
         Ok(dispatcher)
+    }
+
+    /// At start, remove the worktrees host checks left on each host yardd
+    /// runs in-process for tickets already closed, the `<ticket>-check`
+    /// scratch checkout with them (repos.md section 2, t-1065). A host with
+    /// a worker has its own removed at its registration. A failed removal
+    /// is logged and tried again at the next start.
+    fn sweep_check_worktrees(&self) {
+        let mut hosts: Vec<&str> = self
+            .file
+            .repos
+            .values()
+            .flat_map(|repo| repo.host_checks.iter().map(|check| check.host.as_str()))
+            .filter(|host| !self.file.remote(host))
+            .collect();
+        hosts.sort_unstable();
+        hosts.dedup();
+        for host in hosts {
+            let left =
+                crate::service::hosts::check_worktrees_left_on(&self.store, &self.file, host);
+            let left = match left {
+                Ok(left) => left,
+                Err(error) => {
+                    eprintln!("yardd: listing check worktrees left on {host}: {error}");
+                    continue;
+                }
+            };
+            for ticket in left {
+                let removed = self
+                    .store
+                    .ticket(ticket)
+                    .map_err(|error| error.to_string())
+                    .and_then(|row| {
+                        self.lanes
+                            .remove_worktree(host, &row.repo, ticket)
+                            .map_err(|error| error.to_string())
+                    })
+                    .and_then(|()| {
+                        crate::service::hosts::check_worktree_removed(&self.store, ticket, host)
+                            .map_err(|error| error.to_string())
+                    });
+                if let Err(error) = removed {
+                    eprintln!("yardd: removing {ticket}'s check worktree on {host}: {error}");
+                }
+            }
+        }
     }
 
     /// Send the "placed nowhere" lines to `sink` instead of stderr.

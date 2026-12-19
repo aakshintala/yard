@@ -1,0 +1,107 @@
+//! At start, yardd removes the worktrees host checks left on a host it runs
+//! in-process for tickets already closed (repos.md section 2, t-1065).
+
+use super::*;
+use crate::store::ReceiptKey;
+
+/// Notes each worktree removal; no pass runs.
+#[derive(Default)]
+struct Removals(Mutex<Vec<(String, TicketId)>>);
+
+impl Lanes for Removals {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        unreachable!("no pass in this test")
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn remove_worktree(&self, host: &str, _: &str, ticket: TicketId) -> Result<(), PortError> {
+        self.0.lock().unwrap().push((host.to_string(), ticket));
+        Ok(())
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+/// A closed ticket whose host check passed on the in-process host has its
+/// worktrees there removed at start, and recorded, so the next start does
+/// not remove them again; an open ticket's are left alone.
+#[test]
+fn a_start_removes_the_check_worktrees_of_closed_tickets_on_an_in_process_host() {
+    let (mut config, _dir) = config("check-sweep");
+    let host = config.service.host.clone();
+    assert!(!config.remote(&host));
+    config
+        .repos
+        .get_mut("example/widgets")
+        .unwrap()
+        .host_checks
+        .push(crate::config::HostCheck {
+            name: "macos".to_string(),
+            host: host.clone(),
+            paths: vec![crate::config::Glob::parse("app/**").unwrap()],
+            command: "true".to_string(),
+        });
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let checked = |title: &str| {
+        let ticket = ticket(&store, title, &[]).id;
+        let run = store.start_run(ticket, "a").unwrap();
+        let job = store
+            .new_job(run, ticket, crate::ports::job_runner::JobKind::Check)
+            .unwrap()
+            .id;
+        let key = ReceiptKey {
+            repo: "example/widgets".to_string(),
+            tree: title.to_string(),
+            command_hash: crate::store::command_hash(&["true".to_string()]),
+            tools: String::new(),
+            host: host.clone(),
+        };
+        store.write_receipt(&key, job).unwrap();
+        ticket
+    };
+    let closed = checked("Closed");
+    // An open ticket checked on the host keeps its worktrees.
+    checked("Open");
+    store.close_ticket(closed).unwrap();
+
+    let lanes = Arc::new(Removals::default());
+    let start = |lanes: Arc<Removals>| {
+        Dispatcher::new(
+            config.clone(),
+            clock.clone(),
+            lanes,
+            Arc::new(Shared::new(1)),
+        )
+        .unwrap()
+    };
+    drop(start(lanes.clone()));
+    assert_eq!(*lanes.0.lock().unwrap(), [(host.clone(), closed)]);
+    let record: Vec<String> = store
+        .events(closed)
+        .unwrap()
+        .into_iter()
+        .map(|row| row.name)
+        .collect();
+    assert!(
+        record.contains(&"after_merge.check_worktree_removed".to_string()),
+        "{record:?}"
+    );
+
+    let again = Arc::new(Removals::default());
+    drop(start(again.clone()));
+    assert!(again.0.lock().unwrap().is_empty());
+}

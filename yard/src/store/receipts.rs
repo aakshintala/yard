@@ -83,6 +83,42 @@ impl Store {
             .map(JobId))
     }
 
+    /// The hosts `ticket`'s checks left a receipt on, each once, in order.
+    /// A host check's receipt is recorded with its host (repos.md section
+    /// 2), so these name every host a passed host check of it ran on.
+    pub fn receipt_hosts(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT check_receipts.host FROM check_receipts
+             JOIN jobs ON jobs.id = check_receipts.job
+             JOIN runs ON runs.id = jobs.run_id
+             WHERE runs.ticket_id = ?1 ORDER BY check_receipts.host",
+        )?;
+        let hosts = statement
+            .query_map([ticket.0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(hosts)
+    }
+
+    /// The closed tickets whose checks left a receipt on `host`, oldest
+    /// first, each with its repo.
+    pub fn closed_with_receipts_on(
+        &self,
+        host: &str,
+    ) -> Result<Vec<(TicketId, String)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT tickets.id, tickets.repo FROM check_receipts
+             JOIN jobs ON jobs.id = check_receipts.job
+             JOIN runs ON runs.id = jobs.run_id
+             JOIN tickets ON tickets.id = runs.ticket_id
+             WHERE check_receipts.host = ?1 AND tickets.state = 'closed'
+             ORDER BY tickets.id",
+        )?;
+        let tickets = statement
+            .query_map([host], |row| Ok((TicketId(row.get(0)?), row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(tickets)
+    }
+
     /// Delete the receipts `ticket`'s checks wrote, and return how many.
     pub fn forget_receipts(&self, ticket: TicketId) -> Result<usize, StoreError> {
         self.ticket(ticket)?;
@@ -177,5 +213,47 @@ mod tests {
         assert_eq!(store.receipt(&key("a"), DAYS_3).unwrap(), None);
         assert_eq!(store.receipt(&key("b"), DAYS_3).unwrap(), Some(kept));
         assert_eq!(store.forget_receipts(first).unwrap(), 0);
+    }
+
+    #[test]
+    fn receipt_hosts_lists_each_host_a_ticket_s_checks_passed_on_once() {
+        let (store, _) = store();
+        let first = ticket(&store, "T", &[]).id;
+        let second = ticket(&store, "U", &[]).id;
+        let job = check_job(&store, first);
+        store.write_receipt(&key("mac"), job).unwrap();
+        let other_tree = ReceiptKey {
+            tree: "t2".to_string(),
+            ..key("mac")
+        };
+        store.write_receipt(&other_tree, job).unwrap();
+        store.write_receipt(&key("box"), job).unwrap();
+        store
+            .write_receipt(&key("other"), check_job(&store, second))
+            .unwrap();
+        assert_eq!(store.receipt_hosts(first).unwrap(), ["box", "mac"]);
+    }
+
+    #[test]
+    fn closed_with_receipts_on_names_only_closed_tickets_checked_on_the_host() {
+        let (store, _) = store();
+        let closed = ticket(&store, "T", &[]).id;
+        let open = ticket(&store, "U", &[]).id;
+        let elsewhere = ticket(&store, "V", &[]).id;
+        store
+            .write_receipt(&key("mac"), check_job(&store, closed))
+            .unwrap();
+        store
+            .write_receipt(&key("mac"), check_job(&store, open))
+            .unwrap();
+        store
+            .write_receipt(&key("box"), check_job(&store, elsewhere))
+            .unwrap();
+        store.close_ticket(closed).unwrap();
+        store.close_ticket(elsewhere).unwrap();
+        assert_eq!(
+            store.closed_with_receipts_on("mac").unwrap(),
+            [(closed, "example/widgets".to_string())]
+        );
     }
 }

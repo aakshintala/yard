@@ -66,6 +66,88 @@ pub fn moved_from(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError
     Ok(found)
 }
 
+/// The tickets whose worktrees a registering worker on `host` removes,
+/// each once, ahead of any other call: those [`forgotten_on`] it, those
+/// [`moved_from`] it, and those [`check_worktrees_left_on`] it, which come
+/// back apart too, as [`note_removed`] takes them.
+pub fn left_on(
+    store: &Store,
+    config: &Config,
+    host: &str,
+) -> Result<(Vec<TicketId>, Vec<TicketId>), StoreError> {
+    let mut tickets = forgotten_on(store, host)?;
+    let checked = check_worktrees_left_on(store, config, host)?;
+    for ticket in moved_from(store, host)?.into_iter().chain(checked.clone()) {
+        if !tickets.contains(&ticket) {
+            tickets.push(ticket);
+        }
+    }
+    Ok((tickets, checked))
+}
+
+/// Record `ticket`'s check worktrees on `host` removed when it is one of
+/// `checked`, the second list [`left_on`] gave, once its removal is done.
+pub fn note_removed(
+    store: &Store,
+    checked: &[TicketId],
+    ticket: TicketId,
+    host: &str,
+) -> Result<(), StoreError> {
+    match checked.contains(&ticket) {
+        true => check_worktree_removed(store, ticket, host),
+        false => Ok(()),
+    }
+}
+
+/// Every closed ticket whose worktrees on `host` a host check may have left
+/// and no `after_merge.check_worktree_removed` says are gone: `host` is named
+/// by one of its repo's `host_checks` and a check of the ticket left a
+/// receipt there (repos.md section 2, t-1065). Its close removes them when
+/// the host answers; these are what a close could not reach, or what was
+/// closed before closes removed them.
+pub fn check_worktrees_left_on(
+    store: &Store,
+    config: &Config,
+    host: &str,
+) -> Result<Vec<TicketId>, StoreError> {
+    let mut found = Vec::new();
+    for (ticket, repo) in store.closed_with_receipts_on(host)? {
+        let checked = config
+            .repos
+            .get(&repo)
+            .is_some_and(|repo| repo.host_checks.iter().any(|check| check.host == host));
+        if !checked {
+            continue;
+        }
+        let removed = store
+            .events(ticket)?
+            .iter()
+            .any(|event| event.name == CHECK_WORKTREE_REMOVED && event.payload["host"] == host);
+        if !removed {
+            found.push(ticket);
+        }
+    }
+    Ok(found)
+}
+
+/// The event that records a ticket's worktrees on a host check's host gone.
+pub const CHECK_WORKTREE_REMOVED: &str = "after_merge.check_worktree_removed";
+
+/// Record that `ticket`'s worktrees on `host` are gone, as its close would.
+pub fn check_worktree_removed(
+    store: &Store,
+    ticket: TicketId,
+    host: &str,
+) -> Result<(), StoreError> {
+    store
+        .append_event(
+            ticket,
+            CHECK_WORKTREE_REMOVED,
+            &serde_json::json!({"host": host}),
+        )
+        .map(|_| ())
+}
+
 /// When `host` went down, in ms since the epoch. `None` for a connected or
 /// in-process host. A host whose worker has not connected since `yardd`
 /// started counts as down from that start when a ticket is placed on it,

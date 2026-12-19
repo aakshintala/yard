@@ -129,6 +129,56 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// At the close, before the ticket's own worktree goes: remove its
+    /// worktrees on each other host one of the repo's host checks names and
+    /// a check of it left a receipt on, the `<ticket>-check` scratch checkout
+    /// with them, so a closed ticket holds no disk there (t-1065). Each is
+    /// recorded as `after_merge.check_worktree_removed`. A host that does not
+    /// answer is skipped and left unrecorded: its next registration, or
+    /// yardd's next start for a host it runs in-process, removes them.
+    pub(super) fn remove_check_worktrees(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+    ) -> Result<(), Halt> {
+        let Some(others) = self.others else {
+            return Ok(());
+        };
+        let checks = self.settings().host_checks();
+        if checks.is_empty() {
+            return Ok(());
+        }
+        let ran = self.store.receipt_hosts(ticket.id)?;
+        let mut done: Vec<&str> = facts
+            .check_worktrees_removed
+            .iter()
+            .map(String::as_str)
+            .collect();
+        for check in &checks {
+            let host = check.host.as_str();
+            if host == self.host || done.contains(&host) || !ran.iter().any(|h| h == host) {
+                continue;
+            }
+            done.push(host);
+            let mut removed = None;
+            let reached = others.on_host(host, &check.name, &mut |git, _| {
+                removed = Some(git.remove_worktree(&ticket.repo, ticket.id));
+            });
+            match (reached, removed) {
+                (Ok(()), Some(Ok(_))) => {
+                    let host = host.to_string();
+                    self.append(ticket.id, &Event::CheckWorktreeRemoved { host })?;
+                }
+                (Err(PortError::HostDown { .. }), _) | (Ok(()), None) => {}
+                (Ok(()), Some(Err(PortError::HostDown { .. }))) => {}
+                (Err(error), _) | (Ok(()), Some(Err(error))) => {
+                    return Err(Halt::Error(error.into()));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// On the check's host, as a conductor with its git and job runner:
     /// check out the pushed head in a scratch checkout there, apart from the
     /// ticket's own worktree, so work an earlier job left on the host is

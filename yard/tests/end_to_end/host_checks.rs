@@ -609,3 +609,82 @@ fn a_moved_ticket_at_the_ci_wait_makes_its_worktree_before_the_host_check_runs_g
         "{record:?}"
     );
 }
+
+/// A ticket that ran a host check on the mac has its check worktree there
+/// removed when it closes (t-1065): the close removes only the ticket's own
+/// host's worktree, so the mac keeps the `t-N-check` checkout.
+#[test]
+fn a_closed_ticket_that_ran_a_host_check_has_its_check_worktree_on_the_mac_removed() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
+
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(mac.git.scratched().len(), 1);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"after_merge.worktree_removed".to_string())
+    );
+    assert!(
+        !mac.git.removed().is_empty(),
+        "the mac's check worktree of {ticket} was never removed"
+    );
+}
+
+/// The close records the mac's removal, and a mac that does not answer at
+/// the close does not hold it: the close ends with nothing recorded for the
+/// mac, which the sweep at the mac's next registration then removes
+/// (repos.md section 2, t-1065).
+#[test]
+fn a_mac_that_does_not_answer_at_the_close_leaves_its_check_worktree_to_the_sweep() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = checked_on(&world, &mac, "test-host");
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert_eq!(
+        outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::ChecksPending
+        }
+    );
+    assert_eq!(mac.checks().len(), 1);
+
+    mac.down.set(true);
+    let pushed = world.git.pushed().last().unwrap().clone();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+        )
+        .unwrap();
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert!(mac.git.removed().is_empty());
+    let record = world.record(ticket);
+    assert!(
+        !record.contains(&"after_merge.check_worktree_removed".to_string()),
+        "{record:?}"
+    );
+
+    // With the mac answering, the close records the removal.
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(mac.git.removed().len(), 1);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"after_merge.check_worktree_removed".to_string())
+    );
+}
