@@ -363,6 +363,59 @@ fn pushed_paths_reads_a_commit_another_ticket_pushed() {
     assert_eq!(paths, vec!["src/other.rs".to_string()]);
 }
 
+/// t-1103: a ticket that merged main has not changed what main brought
+/// in. Ticket A changes `src/a.rs`, then merges main, where main changed
+/// `src/f.rs`; ticket B's merge of main conflicts in `src/f.rs`. The overlap
+/// gate waits on the conflicted files A's pushed head changed: none, so B
+/// does not wait for A.
+#[test]
+fn a_merge_of_main_does_not_count_as_the_ticket_changing_what_main_did() {
+    let sandbox = Sandbox::new();
+    let a = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&a.path, "src/a.rs", "a\n");
+    sandbox.git.commit(&a, "t-7: a").unwrap();
+    sandbox.push_to_main("other", "src/f.rs", "main\n");
+    let MergeMain::Merged(merged) = sandbox.git.merge_main(&a).unwrap() else {
+        panic!("expected a merge");
+    };
+
+    let b = sandbox.git.worktree(REPO, TicketId(8)).unwrap();
+    let changed = sandbox.git.pushed_paths(&b, &merged.0).unwrap();
+    assert_eq!(changed, vec!["src/a.rs".to_string()]);
+    let conflicted = ["src/f.rs"];
+    let overlap: Vec<&str> = conflicted
+        .into_iter()
+        .filter(|file| changed.iter().any(|path| path == file))
+        .collect();
+    assert!(overlap.is_empty(), "{overlap:?}");
+}
+
+/// t-1103: an evil merge's own edit still counts. Ticket A merges main,
+/// where main changed `src/f.rs`, and the merge commit itself edits
+/// `src/f.rs` past what either side had: A changed `src/f.rs`.
+#[test]
+fn an_evil_merge_edit_counts_as_the_ticket_changing_the_file() {
+    let sandbox = Sandbox::new();
+    let a = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let path = a.path.clone();
+    sandbox.write(&path, "src/a.rs", "a\n");
+    sandbox.git.commit(&a, "t-7: a").unwrap();
+    sandbox.push_to_main("other", "src/f.rs", "main\n");
+    sandbox.push_to_main("another", "src/g.rs", "main\n");
+    sandbox.run(&path, &["fetch", "--quiet", "origin"]);
+    sandbox.run(&path, &["merge", "--no-commit", "--no-ff", "origin/main"]);
+    sandbox.write(&path, "src/f.rs", "main, then evil\n");
+    sandbox.run(&path, &["add", "src/f.rs"]);
+    sandbox.run(&path, &["commit", "--quiet", "--no-edit"]);
+    let head = sandbox.git.current_head(&a).unwrap();
+
+    let changed = sandbox.git.pushed_paths(&a, &head.0).unwrap();
+    assert!(changed.contains(&"src/f.rs".to_string()), "{changed:?}");
+    assert!(changed.contains(&"src/a.rs".to_string()), "{changed:?}");
+    // What main brought in untouched is still not A's.
+    assert!(!changed.contains(&"src/g.rs".to_string()), "{changed:?}");
+}
+
 /// A binary file already dirty that changes again shows in the diff: the
 /// patch's `index` line carries the file's new hash, so a command that
 /// rewrites it is seen (F-2734).
