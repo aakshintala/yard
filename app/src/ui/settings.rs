@@ -129,8 +129,10 @@ fn land_read(
                 p.read = Some((read.clone(), system.clone()));
                 p.push.clone_from(&push);
             }
+            // A write that is out ends with a read of its own, so a read that lands meanwhile
+            // would only show what the write is about to change.
             Screen::Notifications(n) => {
-                if push.is_some() {
+                if push.is_some() && !n.busy {
                     n.push.clone_from(&push);
                 }
             }
@@ -242,7 +244,8 @@ fn open_notifications(read: bool, push: Option<Push>) -> impl Fn(&mut State) + '
     move |st: &mut State| {
         if read {
             let status = st.notify.clone();
-            super::push(st, Screen::Notifications(Notifications::new(push.clone(), status)));
+            let label = super::notify::label(st);
+            super::push(st, Screen::Notifications(Notifications::new(push.clone(), status, label)));
         }
     }
 }

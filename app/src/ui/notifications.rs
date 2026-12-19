@@ -5,11 +5,15 @@
 //! word to remove the Home Screen page's entry for this device. On a Mac whose Rune pin lacks the
 //! push hook (`MAC_HOOKS`), it says "Push to this Mac waits on a Rune update" in their place. While
 //! push to the app is off, the line `yardd` sends in `app_off` stands in for all of that and for
-//! the app's devices. Then, from `GET /api/push`: the four switches, saved whole on each toggle;
-//! the devices, each with "Remove"; and "Send a test". Edit for the sheet's rows and its writes.
+//! the app's devices. Beside the device's own line, its label, which names it in the list and which
+//! "Save name" sends again. Then, from `GET /api/push`: the four switches, saved whole on each
+//! toggle; the devices, each with "Remove"; and "Send a test". Edit for the sheet's rows and its
+//! writes. A switch shows its new value while its save is out (`pending`) and `push` takes it only
+//! when the save is answered ok, so a refusal, a cancelled sign-in or a write that never started
+//! leaves the switch where the console has it, whether or not a read follows.
 
-use rune::{El, ScrollSpec, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, Switch};
+use rune::{El, ScrollSpec, TextEdit, col, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, Switch, TextInput};
 
 use super::notify::{self, Status};
 use super::settings::{self, head, heading, note};
@@ -21,6 +25,10 @@ use crate::platform::notify::Allowed;
 pub struct Notifications {
     /// `GET /api/push`, as Settings last read it; `None` when that read failed.
     pub push: Option<Push>,
+    /// The switches as the owner last set them, while that save is out.
+    pub pending: Option<Switches>,
+    /// This device's label, as it is edited.
+    pub label: TextEdit,
     /// This device's notifications.
     pub status: Status,
     /// A write is out.
@@ -30,8 +38,8 @@ pub struct Notifications {
 }
 
 impl Notifications {
-    pub fn new(push: Option<Push>, status: Status) -> Notifications {
-        Notifications { push, status, busy: false, said: None }
+    pub fn new(push: Option<Push>, status: Status, label: String) -> Notifications {
+        Notifications { push, pending: None, label: TextEdit::new(label), status, busy: false, said: None }
     }
 }
 
@@ -59,26 +67,50 @@ fn find(st: &mut State) -> Option<&mut Notifications> {
     }
 }
 
-/// Flips one switch and saves all four. A refused save leaves the switch as the re-read finds it.
+/// Flips one switch and saves all four. The new value shows while the save is out and is kept
+/// only when it is answered ok.
 fn toggle(st: &mut State, name: &'static str) {
     let Some(n) = find(st).filter(|n| !n.busy) else {
         return;
     };
-    let Some(p) = n.push.as_mut() else {
+    let Some(p) = n.push.as_ref() else {
         return;
     };
-    let on = switch(&mut p.settings, name);
+    let mut switches = p.settings;
+    let on = switch(&mut switches, name);
     *on = !*on;
-    let switches = p.settings;
+    n.pending = Some(switches);
     n.busy = true;
     settings::send(st, move |f, o| push::save(f, o, &switches), saved);
 }
 
-/// A saved switch says nothing; a refused one says why, and the re-read puts it back.
+/// A saved switch says nothing and is kept; a refused one says why and the switch stays as it was.
 fn saved(screen: &mut Screen, answer: Result<String, WriteError>) {
     if let Screen::Notifications(n) = screen {
         n.busy = false;
-        n.said = answer.err().map(|e| e.line());
+        let pending = n.pending.take();
+        n.said = match answer {
+            Ok(_) => {
+                if let (Some(p), Some(s)) = (n.push.as_mut(), pending) {
+                    p.settings = s;
+                }
+                None
+            }
+            Err(e) => Some(e.line()),
+        };
+    }
+}
+
+/// "Save name": the label this device is listed under, sent again when it is on.
+fn save_name(st: &mut State) {
+    let Some(n) = find(st).filter(|n| !n.busy) else {
+        return;
+    };
+    let text = n.label.text.clone();
+    let label = notify::set_label(st, &text);
+    if let Some(n) = find(st) {
+        n.label = TextEdit::new(label);
+        n.said = Some("The name is saved".into());
     }
 }
 
@@ -114,7 +146,7 @@ pub fn view(n: &Notifications, k: &Kit, back: bool, _device: &Device) -> El {
     let mut body = col().w_full();
     body = match &off {
         Some(off) => body.child(note(off.clone(), k).key("notifications-off")),
-        None => this_device(body, &n.status, k),
+        None => this_device(body, n, k),
     };
     body = match &n.push {
         Some(p) => console(body, n, p, off.is_some(), k),
@@ -140,7 +172,8 @@ pub fn view(n: &Notifications, k: &Kit, back: bool, _device: &Device) -> El {
 }
 
 /// This device's own notifications, and once they are on, the word about the page's entry.
-fn this_device(out: El, s: &Status, k: &Kit) -> El {
+fn this_device(out: El, n: &Notifications, k: &Kit) -> El {
+    let s = &n.status;
     if s.waits {
         return out.child(note(crate::platform::notify::WAITS, k).key("notifications-line"));
     }
@@ -152,6 +185,37 @@ fn this_device(out: El, s: &Status, k: &Kit) -> El {
             .key(key.to_owned()),
         )
     };
+    let named = |out: El| {
+        out.child(
+            col()
+                .w_full()
+                .px(16.0)
+                .pt(12.0)
+                .gap(8.0)
+                .child(
+                    TextInput::new(&n.label)
+                        .label("This device's name")
+                        .width(None)
+                        .read_only(n.busy)
+                        .on_edit(|st: &mut State| match st.top_mut() {
+                            Screen::Notifications(n) => &mut n.label,
+                            _ => unreachable!("the field is drawn only on its screen"),
+                        })
+                        .build(k)
+                        .key("notifications-label"),
+                )
+                .child(
+                    row().child(
+                        Button::new("Save name")
+                            .variant(ButtonVariant::Contrast)
+                            .disabled(n.busy)
+                            .on_press(save_name)
+                            .build(k)
+                            .key("notifications-label-save"),
+                    ),
+                ),
+        )
+    };
     match s.allowed {
         Some(Allowed::Off) => out
             .child(note("Notifications are off in system settings", k).key("notifications-line"))
@@ -161,10 +225,10 @@ fn this_device(out: El, s: &Status, k: &Kit) -> El {
         }
         Some(Allowed::Yes) => {
             let on = s.line.as_deref() == Some(notify::ON);
-            out.child(
+            named(out.child(
                 note(s.line.clone().unwrap_or_else(|| "Turning on notifications".into()), k)
                     .key("notifications-line"),
-            )
+            ))
             .children(on.then(|| {
                 note(
                     "If this device also has the console's page on its Home Screen, remove that page's entry below, or each notification comes twice",
@@ -173,7 +237,9 @@ fn this_device(out: El, s: &Status, k: &Kit) -> El {
                 .key("notifications-twice")
             }))
         }
-        None | Some(Allowed::NotAsked) => out.child(press("Turn on notifications", "notifications-turn-on", notify::ask)),
+        None | Some(Allowed::NotAsked) => {
+            named(out.child(press("Turn on notifications", "notifications-turn-on", notify::ask)))
+        }
     }
 }
 
@@ -182,7 +248,7 @@ fn this_device(out: El, s: &Status, k: &Kit) -> El {
 fn console(mut out: El, n: &Notifications, p: &Push, app_off: bool, k: &Kit) -> El {
     out = out.child(heading("Send a notification when", k));
     for (name, words) in SWITCHES {
-        let mut s = p.settings;
+        let mut s = n.pending.unwrap_or(p.settings);
         let on = *switch(&mut s, name);
         // The words wrap beside the switch, which they name: the kit's own label does not wrap.
         out = out.child(
@@ -362,6 +428,78 @@ mod tests {
             _ => None,
         });
         assert_eq!(on, Some(true), "the re-read puts the switch back");
+    }
+
+    fn alerts_and_pending(rt: &mut Runtime<State>) -> (Option<bool>, Option<bool>) {
+        crate::ui_tests::read(rt, |st| match st.top() {
+            Screen::Notifications(n) => (n.push.as_ref().map(|p| p.settings.alerts), n.pending.map(|s| s.alerts)),
+            _ => (None, None),
+        })
+    }
+
+    #[test]
+    fn a_refused_save_whose_read_also_fails_still_puts_the_switch_back() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = sheet(&fake, &push_on());
+        fake.answer_writes(400, r#"{"ok":false,"error":"bad_request","text":"The switches could not be saved"}"#);
+        fake.fail_reads("/api/push", Some(500));
+        click(&mut rt, "notifications-switch-alerts");
+        settled(&mut rt);
+        assert!(has(&rt, "notifications-said"), "{:?}", texts(&rt));
+        assert_eq!(alerts_and_pending(&mut rt), (Some(true), None), "the read failed and the switch is back");
+        // A later toggle submits what the console holds, not the refused value.
+        click(&mut rt, "notifications-switch-replies");
+        settled(&mut rt);
+        let written = fake.written();
+        let body: Value = serde_json::from_slice(&written[1].2).unwrap();
+        assert_eq!(body, json!({"permission": true, "needs_you": true, "alerts": true, "replies": true}));
+    }
+
+    #[test]
+    fn a_save_that_never_gets_an_answer_puts_the_switch_back() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = sheet(&fake, &push_on());
+        fake.lose_writes(false);
+        fake.fail_reads("/api/push", Some(500));
+        click(&mut rt, "notifications-switch-alerts");
+        settled(&mut rt);
+        assert!(has(&rt, "notifications-said"), "{:?}", texts(&rt));
+        assert_eq!(alerts_and_pending(&mut rt), (Some(true), None));
+    }
+
+    #[test]
+    fn a_read_that_lands_while_a_switch_is_saving_does_not_undo_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = sheet(&fake, &push_on());
+        // The read after the first save, which is the console's state with a new device in it.
+        let mut first = push_on();
+        first["settings"]["replies"] = json!(true);
+        first["devices"].as_array_mut().unwrap().push(json!({
+            "id": 9, "kind": "apns", "label": "Late", "added_at": 1796200000000u64,
+            "last_sent_at": null, "failing": false
+        }));
+        fake.after_write("POST /api/push/settings", "/api/push", first.to_string());
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        fake.hold_reads("/api/push");
+        click(&mut rt, "notifications-switch-replies");
+        crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Notifications(n) if !n.busy));
+        // The second switch is saving when the first save's read lands.
+        fake.hold_writes();
+        click(&mut rt, "notifications-switch-alerts");
+        fake.release_reads();
+        crate::ui_tests::until(&mut rt, |st| st.settings_landed == st.settings_read);
+        let (devices, pending) = crate::ui_tests::read(&mut rt, |st| match st.top() {
+            Screen::Notifications(n) => (n.push.as_ref().unwrap().devices.len(), n.pending.map(|s| s.alerts)),
+            _ => unreachable!("still on the sheet"),
+        });
+        assert_eq!((devices, pending), (3, Some(false)), "the read left the sheet as it was");
+        let mut last = first.clone();
+        last["settings"]["alerts"] = json!(false);
+        fake.serve("/api/push", last.to_string());
+        fake.release_writes();
+        settled(&mut rt);
+        assert_eq!(alerts_and_pending(&mut rt), (Some(false), None));
+        assert!(has(&rt, "notifications-device-9"), "the read after the second save landed");
     }
 
     #[test]

@@ -173,6 +173,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
                     devices: Vec::new(),
                 }),
                 Default::default(),
+                "iPhone".into(),
             )),
         )
     });
