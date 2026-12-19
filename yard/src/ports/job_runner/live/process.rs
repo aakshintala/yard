@@ -6,18 +6,16 @@ use super::*;
 /// Whether the process a `lock` file names, `<pid> <start time>`, still runs:
 /// a pid that is gone, or that something else has since taken, does not.
 /// A pid with no process at all is known gone without running `ps`.
+///
+/// Where the start time cannot be had, from the lock (the host gave none to
+/// its supervisor) or from the host now (`ps` did not run, as when a Mac's
+/// open files run out, or its answer was not read), the pid alone decides,
+/// as in [`lock_held`]: a wait that read such a supervisor as dead would end
+/// its live job `lost` and kill its session (t-1115).
 pub(crate) fn alive(lock: &str) -> bool {
     #[cfg(test)]
     ALIVE_ASKS.with(|asks| asks.set(asks.get() + 1));
-    let (pid, start) = lock.split_once(' ').unwrap_or((lock, ""));
-    let Ok(pid) = pid.parse::<u32>() else {
-        return false;
-    };
-    // SAFETY: kill takes plain integers and touches no memory; signal 0
-    // only asks whether the pid exists.
-    let gone = unsafe { kill(pid as i32, 0) } != 0
-        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-    !gone && !start.is_empty() && process_start(pid).as_deref() == Some(start)
+    lock_held(lock)
 }
 
 /// What the host says of a process's start time.
@@ -61,9 +59,9 @@ pub(super) fn read_start(pid: u32) -> Start {
 }
 
 /// Whether the supervisor a `lock` file names, `<pid> <start time>`, still
-/// holds its job, as a listing of the job dirs reads it: [`alive`], except
-/// that where the start time cannot be had, from the lock (the host gave none
-/// to its supervisor) or from the host now, the pid alone decides.
+/// holds its job: the pid must be there and, where both can be had, its start
+/// time must match the lock's. Where the start time cannot be had, from the
+/// lock or from the host now, the pid alone decides.
 pub(crate) fn lock_held(lock: &str) -> bool {
     lock_held_with(lock, read_start)
 }
@@ -106,6 +104,44 @@ mod lock_held_tests {
         assert!(lock_held_with(&lock, |_| Start::At(
             "Thu Jan  1 00:00:00 1970".to_string()
         )));
+    }
+}
+
+#[cfg(test)]
+mod alive_tests {
+    use super::*;
+
+    const CHILD: &str = "YARD_ALIVE_UNREADABLE_LOCK";
+
+    /// t-1115: a wait reads a supervisor as dead, and so ends its job `lost`
+    /// and kills its session, when `ps` cannot run (a Mac's 256 open files
+    /// run out under a reconnect). `lock_held` reads that as alive.
+    #[test]
+    fn a_supervisor_is_not_dead_because_ps_cannot_run_test() {
+        if let Ok(lock) = std::env::var(CHILD) {
+            // This process has no `ps` on its PATH.
+            assert!(alive(&lock), "alive({lock:?}) read a live pid as dead");
+            return;
+        }
+        let me = std::process::id();
+        let lock = format!("{me} {}", process_start(me).expect("ps runs here"));
+        assert!(alive(&lock));
+        let out = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ports::job_runner::live::process::alive_tests::a_supervisor_is_not_dead_because_ps_cannot_run_test",
+                "--nocapture",
+            ])
+            .env(CHILD, &lock)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
 }
 
