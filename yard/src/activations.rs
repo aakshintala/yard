@@ -3637,6 +3637,27 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_answer_to_a_roles_question_starts_the_role_with_the_answer_as_subject() {
+        let h = harness("");
+        let question = h.post(ROLE, "owner", PostKind::Question, None);
+        let answer = h
+            .store
+            .new_post(&NewPost {
+                sender: "owner".to_string(),
+                addressee: Some(ROLE.to_string()),
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question),
+                body: "yes".to_string(),
+            })
+            .unwrap()
+            .id;
+        h.tick();
+        let subjects: Vec<_> = h.rows().iter().map(|r| r.subject.clone()).collect();
+        assert!(subjects.contains(&format!("post:{answer}")), "{subjects:?}");
+    }
+
+    #[test]
     fn a_job_that_finished_before_yardd_saw_the_limit_is_not_a_timeout() {
         let h = harness("activation_max_minutes = 10");
         h.jobs.hold(true);
