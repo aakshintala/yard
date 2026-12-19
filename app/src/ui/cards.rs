@@ -2554,6 +2554,11 @@ mod tests {
         rt.click("send");
         rt.frame(1.0 / 60.0);
         rt.update(|st, _| crate::ui::back(st));
+        // The write runs on a worker: only once the console has stored it may it fall silent.
+        assert!(
+            fake.wait_for_writes(1, std::time::Duration::from_secs(30)),
+            "the answer reached the console"
+        );
         fake.fall_silent();
         fake.release_writes();
         until(&mut rt, |st| {
