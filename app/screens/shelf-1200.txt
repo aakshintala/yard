@@ -47,48 +47,48 @@ channel "" 300 36 324 756 bg=#e0e0e0 ink=#202020
 channel-counts "4 threads, 1 needs you" 389 56 103 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 500 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 - "More" 564 52 32 20 bg=#e0e0e0 ink=#202020
-channel-list "" 300 89 324 518 bg=#e0e0e0 ink=#202020
-- "2 Dec" 447 -230 30 12 empty
-- "Reply" 323 -160 29 12 empty
-mark-owner "" 316 -206 28 28 empty
-- "Y" 326 -198 8 12 empty
-- "You" 354 -206 24 20 empty
-- "needs you" 392 -202 55 12 empty
-- "11:10" 460 -202 24 12 empty
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 354 -182 254 60 empty
-- "8 replies" 366 -116 45 12 empty
-- "Last reply 12:06" 483 -116 83 12 empty
-- "Reply" 323 -60 29 12 empty
-mark-owner "" 316 -86 28 28 empty
-- "Y" 326 -78 8 12 empty
-- "You" 354 -86 24 20 empty
-- "11:50" 386 -82 26 12 empty
-- "If I answer in two places, which counts?" 354 -62 254 20 empty
-- "2 replies" 354 -36 44 12 empty
-- "Last reply 12:01" 426 -36 80 12 empty
-- "29 Nov" 443 -2 38 12 cut by the top
-- "Reply" 323 59 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 316 23 28 28 bg=#e0e0e0 ink=#e0e0e0
-- "Y" 326 31 8 12 bg=#e0e0e0 ink=#e0e0e0
-- "You" 354 23 24 20 bg=#e0e0e0 ink=#e0e0e0
-- "18:20" 386 27 28 12 bg=#e0e0e0 ink=#e0e0e0
-- "The sign-in page reads like a legal notice." 354 47 254 40 bg=#e0e0e0 ink=#202020
-- "2 replies" 354 93 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 18:40" 426 93 82 12 bg=#e0e0e0 ink=#808080
-- "2 Dec" 447 127 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 323 365 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 316 151 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 326 159 8 12 bg=#e0e0e0 ink=#202020
-- "You" 354 151 24 20 bg=#e0e0e0 ink=#202020
-- "12:40" 386 155 28 12 bg=#e0e0e0 ink=#808080
-- "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 354 175 254 400 bg=#e0e0e0 ink=#202020
-- "Show more" 354 579 254 12 bg=#e0e0e0 ink=#606060
+channel-list "" 300 89 324 506 bg=#e0e0e0 ink=#202020
+- "2 Dec" 447 -242 30 12 empty
+- "Reply" 323 -172 29 12 empty
+mark-owner "" 316 -218 28 28 empty
+- "Y" 326 -210 8 12 empty
+- "You" 354 -218 24 20 empty
+- "needs you" 392 -214 55 12 empty
+- "11:10" 460 -214 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 354 -194 254 60 empty
+- "8 replies" 366 -128 45 12 empty
+- "Last reply 12:06" 483 -128 83 12 empty
+- "Reply" 323 -72 29 12 empty
+mark-owner "" 316 -98 28 28 empty
+- "Y" 326 -90 8 12 empty
+- "You" 354 -98 24 20 empty
+- "11:50" 386 -94 26 12 empty
+- "If I answer in two places, which counts?" 354 -74 254 20 empty
+- "2 replies" 354 -48 44 12 empty
+- "Last reply 12:01" 426 -48 80 12 empty
+- "29 Nov" 443 -14 38 12 empty
+- "Reply" 323 47 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 316 11 28 28 bg=#e0e0e0 ink=#e0e0e0
+- "Y" 326 19 8 12 bg=#e0e0e0 ink=#e0e0e0
+- "You" 354 11 24 20 bg=#e0e0e0 ink=#e0e0e0
+- "18:20" 386 15 28 12 bg=#e0e0e0 ink=#e0e0e0
+- "The sign-in page reads like a legal notice." 354 35 254 40 bg=#e0e0e0 ink=#202020
+- "2 replies" 354 81 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 18:40" 426 81 82 12 bg=#e0e0e0 ink=#808080
+- "2 Dec" 447 115 30 12 bg=#e0e0e0 ink=#202020
+- "Reply" 323 353 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 316 139 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 326 147 8 12 bg=#e0e0e0 ink=#202020
+- "You" 354 139 24 20 bg=#e0e0e0 ink=#202020
+- "12:40" 386 143 28 12 bg=#e0e0e0 ink=#808080
+- "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 354 163 254 400 bg=#e0e0e0 ink=#202020
+- "Show more" 354 567 254 12 bg=#e0e0e0 ink=#606060
 new-replies "" 338 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
 - "↑ 1 unread thread" 350 103 111 20 bg=#e0e0e0 ink=#202020
 - "Mark all read" 493 103 81 20 bg=#e0e0e0 ink=#202020
-compose "" 312 611 300 170 bg=#e0e0e0 ink=#202020
-compose-text "" 316 701 292 34 bg=#e0e0e0 ink=#808080
-compose-send "" 564 734 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+compose "" 312 599 300 182 bg=#e0e0e0 ink=#202020
+compose-text "" 314 689 296 34 bg=#e0e0e0 ink=#808080
+compose-send "" 554 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
 shelf "" 632 36 560 756 bg=#e0e0e0 ink=#202020
 - "Shelf" 648 52 42 21 bg=#e0e0e0 ink=#202020
