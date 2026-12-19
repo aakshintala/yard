@@ -429,6 +429,10 @@ pub enum GitCall {
     RemoveWorktree {
         repo: String,
     },
+    /// [`crate::ports::git::Git::remove_scratch_checkout`].
+    RemoveScratchCheckout {
+        repo: String,
+    },
     /// [`crate::ports::git::Git::scratch_checkout`].
     ScratchCheckout {
         repo: String,
@@ -543,6 +547,7 @@ impl GitCall {
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
             | GitCall::ScratchCheckout { .. }
+            | GitCall::RemoveScratchCheckout { .. }
             | GitCall::ClearBuild { .. }
             | GitCall::DeleteBranch { .. }
             | GitCall::State { .. }
@@ -599,6 +604,7 @@ impl GitCall {
         matches!(
             self,
             GitCall::RemoveWorktree { .. }
+                | GitCall::RemoveScratchCheckout { .. }
                 | GitCall::ClearBuild { .. }
                 | GitCall::UnusedSave { .. }
                 | GitCall::DeleteBranch { .. }

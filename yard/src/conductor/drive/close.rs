@@ -120,6 +120,7 @@ impl Conductor<'_> {
         // The record may not name the worktree: the claim step makes it before
         // it merges main, so a conflict or a crash leaves one with no
         // `claim.done`. The git port finds it by repo and ticket.
+        self.remove_check_worktrees(ticket, facts)?;
         if !facts.worktree_removed {
             let Worktree { path, .. } = self.git.remove_worktree(&ticket.repo, ticket.id)?;
             self.append(ticket.id, &Event::WorktreeRemoved { path })?;

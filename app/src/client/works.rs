@@ -1,0 +1,158 @@
+//! `POST /api/works`: open a channel (console-api.md, Write endpoints), as the console's New
+//! channel does. With no keeper it is a session write; with a keeper it is an action write and
+//! goes signed (console-api.md, Each signed write). The console checks every field and names
+//! what it refuses; the app sends what was typed and shows that reason.
+
+use serde_json::{Value, json};
+
+use super::auth;
+use super::picture::{WriteError, read_reply};
+use super::{Fetch, Method, NoAnswer};
+use crate::platform::Passkey as Signer;
+
+/// A channel the console opened: its slug, and the console's own words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    pub slug: String,
+    pub text: String,
+}
+
+/// The slug the console makes from `name`: lower case, runs of other characters to `-`. Used only
+/// when an answer leaves its `slug` out.
+pub fn slug_of(name: &str) -> String {
+    let mut slug = String::new();
+    for c in name.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_lowercase() || c.is_ascii_digit() {
+            slug.push(c);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    slug.trim_matches('-').to_owned()
+}
+
+/// Opens the channel `name` holding `scope`, kept by `keeper` when there is one.
+pub fn open(
+    fetch: &dyn Fetch,
+    passkey: &dyn Signer,
+    origin: &str,
+    name: &str,
+    scope: &str,
+    keeper: Option<&str>,
+) -> Result<Opened, WriteError> {
+    let path = "/api/works";
+    let body = match keeper {
+        Some(k) => json!({ "name": name, "scope": scope, "keeper": k }),
+        None => json!({ "name": name, "scope": scope }),
+    }
+    .to_string();
+    let header = match keeper {
+        Some(_) => Some(auth::one_use(fetch, passkey, origin, path, &body)?),
+        None => None,
+    };
+    let headers: Vec<(&str, &str)> = header.iter().map(|(n, v)| (*n, v.as_str())).collect();
+    let answer = fetch
+        .send_with(
+            Method::Json,
+            &format!("{origin}{path}"),
+            body.as_bytes(),
+            &headers,
+        )
+        .map_err(|NoAnswer| WriteError::NoAnswer)?;
+    let slug = serde_json::from_str::<Value>(&answer.body)
+        .ok()
+        .and_then(|v| v["slug"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| slug_of(name));
+    let written = read_reply(answer)?;
+    Ok(Opened {
+        slug,
+        text: written.text,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixtures::{Fake, Passkeys};
+
+    const ORIGIN: &str = "https://y";
+
+    #[test]
+    fn a_channel_with_no_keeper_goes_as_a_session_write_and_reads_its_slug() {
+        let fake = Fake::console();
+        fake.answer_writes(
+            200,
+            r#"{"ok":true,"text":"Channel Release 2 opened","slug":"release-2"}"#,
+        );
+        let opened = open(
+            &fake,
+            &Passkeys::signing(),
+            ORIGIN,
+            "Release 2",
+            "Notes.",
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            opened,
+            Opened {
+                slug: "release-2".into(),
+                text: "Channel Release 2 opened".into()
+            }
+        );
+        assert!(
+            fake.challenges().is_empty(),
+            "no challenge for a session write"
+        );
+        let written = fake.written();
+        assert_eq!(written[0].1, "https://y/api/works");
+        let sent: Value = serde_json::from_slice(&written[0].2).unwrap();
+        assert_eq!(sent, json!({"name": "Release 2", "scope": "Notes."}));
+    }
+
+    #[test]
+    fn a_channel_with_a_keeper_is_signed_for_the_exact_body() {
+        let fake = Fake::console();
+        open(
+            &fake,
+            &Passkeys::signing(),
+            ORIGIN,
+            "Flakes",
+            "Flaky tests.",
+            Some("surveyor"),
+        )
+        .unwrap();
+        let asked: Value = serde_json::from_str(&fake.challenges()[0]).unwrap();
+        assert_eq!(asked["path"], "/api/works");
+        let written = fake.written();
+        assert_eq!(
+            asked["body"],
+            String::from_utf8_lossy(&written[0].2).as_ref()
+        );
+        let sent: Value = serde_json::from_slice(&written[0].2).unwrap();
+        assert_eq!(
+            sent,
+            json!({"name": "Flakes", "scope": "Flaky tests.", "keeper": "surveyor"})
+        );
+        assert_eq!(fake.headers()[0].1, "X-Yard-Challenge: c-1");
+    }
+
+    #[test]
+    fn a_refusal_carries_the_consoles_words() {
+        let fake = Fake::console();
+        fake.answer_writes(
+            409,
+            r#"{"ok":false,"error":"slug eval is taken: a channel has it"}"#,
+        );
+        let e = open(&fake, &Passkeys::signing(), ORIGIN, "Eval", "x", None).unwrap_err();
+        assert_eq!(
+            e,
+            WriteError::Refused("slug eval is taken: a channel has it".into())
+        );
+    }
+
+    #[test]
+    fn the_slug_is_made_as_the_console_makes_it() {
+        assert_eq!(slug_of("  Release 2: notes! "), "release-2-notes");
+    }
+}

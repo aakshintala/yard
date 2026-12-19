@@ -621,10 +621,23 @@ pub trait Lanes: Send + Sync {
     }
 
     /// Remove `ticket`'s worktree of `repo` on `host`, which the ticket was
-    /// moved off (parks.md section 3, Moved after a lane wait): through the
+    /// moved off (parks.md section 3, Moved after a lane wait), or where a
+    /// host check of the closed ticket left one (repos.md section 2): through the
     /// host's worker when it has one. Lanes with no worktrees have none to
     /// remove.
     fn remove_worktree(
+        &self,
+        _host: &str,
+        _repo: &str,
+        _ticket: TicketId,
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    /// Remove `ticket`'s scratch checkout of `repo` on `host`, and nothing of
+    /// its own worktree: for a returned ticket, which keeps that where it is
+    /// placed (repos.md section 2).
+    fn remove_scratch_checkout(
         &self,
         _host: &str,
         _repo: &str,
