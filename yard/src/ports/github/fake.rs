@@ -122,6 +122,7 @@ pub struct FakeGitHub {
     run_jobs: RefCell<Vec<(RunAttempt, Vec<RunJob>)>>,
     /// Whether both reads fail, as GitHub not answering does.
     fail_workflow_reads: Cell<bool>,
+    fail_log_reads: Cell<u32>,
     fail_cancel: Cell<bool>,
     cancels_attempt: Cell<Option<u32>>,
     before_cancel: RefCell<Option<Box<dyn Fn() + Send>>>,
@@ -226,6 +227,7 @@ impl FakeGitHub {
             workflow_runs: RefCell::new(Vec::new()),
             run_jobs: RefCell::new(Vec::new()),
             fail_workflow_reads: Cell::new(false),
+            fail_log_reads: Cell::new(0),
             fail_cancel: Cell::new(false),
             cancels_attempt: Cell::new(None),
             before_cancel: RefCell::new(None),
@@ -356,6 +358,11 @@ impl FakeGitHub {
     /// Make [`GitHub::cancel_run`] fail, or answer again.
     pub fn fail_cancel(&self, fail: bool) {
         self.fail_cancel.set(fail);
+    }
+
+    /// Make the next `times` calls of [`GitHub::failed_logs`] fail.
+    pub fn fail_log_reads(&self, times: u32) {
+        self.fail_log_reads.set(times);
     }
 
     pub fn fail_workflow_reads(&self, fail: bool) {
@@ -781,7 +788,21 @@ impl FakeGitHub {
 
     /// A failed job's log on `commit`, for [`GitHub::failed_logs`].
     pub fn add_failed_log(&self, commit: &CommitSha, job: &str, log: &str) {
+        self.add_failed_log_in(commit, "", 0, job, log);
+    }
+
+    /// [`Self::add_failed_log`] for a job of `workflow`'s run `run`.
+    pub fn add_failed_log_in(
+        &self,
+        commit: &CommitSha,
+        workflow: &str,
+        run: i64,
+        job: &str,
+        log: &str,
+    ) {
         let log = FailedLog {
+            run,
+            workflow: workflow.to_string(),
             job: job.to_string(),
             log: log.to_string(),
         };
@@ -1404,6 +1425,10 @@ impl GitHub for FakeGitHub {
 
     /// The logs added for `commit`.
     fn failed_logs(&self, _repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
+        if self.fail_log_reads.get() > 0 {
+            self.fail_log_reads.set(self.fail_log_reads.get() - 1);
+            return Err(failed("GitHub did not answer".to_string()));
+        }
         let logs = self.failed_logs.borrow();
         let on = logs.iter().filter(|(on, _)| on == commit);
         Ok(on.map(|(_, log)| log.clone()).collect())
