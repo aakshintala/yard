@@ -145,6 +145,7 @@ fn rounds_before_count_toward_the_rounds_node_s_limit() {
         kind: TicketKind::Task,
         diagnose_first: false,
         rounds_before: 3,
+        labels: Default::default(),
         pipeline: Pipeline::default_pipeline(),
         limits: Limits::DEFAULT,
     };
@@ -756,6 +757,35 @@ fn when_bug_runs_a_job_node_only_for_a_bug() {
     );
     let default = Pipeline::default_pipeline();
     assert_eq!(default.walk(marked, &facts), Step::Diagnose);
+}
+
+/// `when = { label = "needs-plan" }` runs a job node only for a ticket
+/// carrying the label; any other passes through on `done` (t-1150).
+#[test]
+fn a_label_gated_node_runs_only_for_a_ticket_carrying_the_label() {
+    use super::super::super::pipeline::{Labels, When, gate_label};
+    let mut pipeline = Pipeline::default_pipeline().clone();
+    pipeline
+        .nodes
+        .iter_mut()
+        .find(|n| n.name == "diagnose")
+        .unwrap()
+        .when = Some(When::Label(gate_label("t-1150-plan").unwrap()));
+    let pipeline = Pipeline::keep(pipeline);
+    let events = vec![claimed(), asked(&[])];
+    let facts = Facts::fold(&events);
+    let labelled = Shape {
+        labels: Labels::of(&["other".to_string(), "t-1150-plan".to_string()]),
+        ..Shape::from(TicketKind::Task)
+    };
+    assert_eq!(pipeline.walk(labelled, &facts), Step::Diagnose);
+    let unlabelled = Shape {
+        labels: Labels::of(&["other".to_string()]),
+        ..Shape::from(TicketKind::Task)
+    };
+    assert_eq!(pipeline.walk(unlabelled, &facts), Step::Build);
+    // A bug without the label passes through too: the label alone decides.
+    assert_eq!(pipeline.walk(TicketKind::Bug.into(), &facts), Step::Build);
 }
 
 /// `yard ticket place` at the merge: the walk starts there, and the

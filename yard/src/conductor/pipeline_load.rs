@@ -512,11 +512,19 @@ fn node(
         Some("fresh") => node.session = Some(Session::Fresh),
         Some(other) => faults.push(format!("{at} session {other:?}: continue or fresh")),
     }
-    match text(&mut table, "when", faults).as_deref() {
+    match table.remove("when") {
         None => {}
-        Some("bug") => node.when = Some(When::Bug),
-        Some("diagnose_first") => node.when = Some(When::Diagnoses),
-        Some(other) => faults.push(format!("{at} when {other:?}: bug or diagnose_first")),
+        Some(toml::Value::String(word)) => match word.as_str() {
+            "bug" => node.when = Some(When::Bug),
+            "diagnose_first" => node.when = Some(When::Diagnoses),
+            other => faults.push(format!(
+                "{at} when {other:?}: bug, diagnose_first or {{ label = \"<label>\" }}"
+            )),
+        },
+        Some(value) => match when_label(value) {
+            Ok(label) => node.when = Some(When::Label(label)),
+            Err(why) => faults.push(format!("{at} when: {why}")),
+        },
     }
     if let Some(value) = table.remove("limit") {
         match limit(value) {
@@ -650,6 +658,31 @@ fn enforced(kind: NodeType, limit: Limit) -> Result<(), String> {
             other.name()
         )),
     }
+}
+
+/// `when = { label = "<label>" }`: the label, kept as a gate.
+fn when_label(value: toml::Value) -> Result<&'static str, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Given {
+        label: String,
+    }
+    let given: Given = value.try_into().map_err(|error: toml::de::Error| {
+        format!(
+            "bug, diagnose_first or {{ label = \"<label>\" }}: {}",
+            error.message()
+        )
+    })?;
+    if given.label.trim().is_empty() {
+        return Err("label is empty".to_string());
+    }
+    super::pipeline::gate_label(&given.label).ok_or_else(|| {
+        format!(
+            "label {:?}: more than {} labels gate nodes",
+            given.label,
+            super::pipeline::GATE_LABELS
+        )
+    })
 }
 
 fn limit(value: toml::Value) -> Result<Limit, String> {
@@ -1236,6 +1269,29 @@ type = "merge"
         );
         let loaded = load(&without_node.replace("fail = \"fix_ci\"\n", "")).unwrap();
         assert!(!loaded.get("p").unwrap().fixes_ci());
+    }
+
+    /// `when = { label = ... }` loads as a label gate; an empty label, an
+    /// unknown key or another word is refused (t-1150).
+    #[test]
+    fn when_takes_a_label_and_refuses_an_empty_one() {
+        let gated = DEFAULT.replace(
+            "when = \"diagnose_first\"",
+            "when = { label = \"needs-plan\" }",
+        );
+        let pipeline = load(&gated).unwrap().get("p").unwrap();
+        assert_eq!(
+            pipeline.node("diagnose").unwrap().when,
+            Some(When::Label("needs-plan"))
+        );
+        let empty = gated.replace("\"needs-plan\"", "\"\"");
+        has(&refused(&empty), "diagnose] when: label is empty");
+        let blank = gated.replace("\"needs-plan\"", "\"  \"");
+        has(&refused(&blank), "label is empty");
+        let odd = gated.replace("label =", "tag =");
+        has(&refused(&odd), "diagnose] when: bug, diagnose_first or");
+        let word = DEFAULT.replace("when = \"diagnose_first\"", "when = \"plan\"");
+        has(&refused(&word), "when \"plan\": bug, diagnose_first or");
     }
 
     /// A formatter's check, as a `command` node before the check, whose
