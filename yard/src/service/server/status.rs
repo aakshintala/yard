@@ -359,6 +359,9 @@ pub fn status(
         let taking = host_lanes(&store, config, shared, name)?.taking;
         let in_use = taking.len();
         let waiting_here = waiting(&taking, &host_slots);
+        // The lanes held for a repo here, each with the lanes its tickets
+        // take now (repos.md section 5, "Lanes held for a repo").
+        let reserve = dispatcher::reserve_use(&store, config, name, &taking)?;
         let job_cap_here = dispatcher::job_caps(&store, config, shared, name, caps.lanes)?.cap;
         let in_process = !config.remote(name);
         let connected = dispatcher::connected(config, shared, name);
@@ -404,6 +407,9 @@ pub fn status(
             "down_since": down_since,
             "alert": alert,
             "lanes": {"in_use": in_use, "cap": caps.lanes, "waiting": waiting_here},
+            "reserve": reserve.iter().map(|hold| json!({
+                "repo": hold.repo, "held": hold.held, "used": hold.used,
+            })).collect::<Vec<_>>(),
             "job_slots": {"in_use": host_slots.jobs_in_use(), "cap": job_cap_here},
             "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
             "test_threads": test_threads,
@@ -440,6 +446,13 @@ pub fn status(
             test_threads.map_or("unknown".to_string(), |n| n.to_string()),
             past.concat()
         ));
+        if !reserve.is_empty() {
+            let holds: Vec<String> = reserve
+                .iter()
+                .map(|hold| format!("{} uses {} of {} held", hold.repo, hold.used, hold.held))
+                .collect();
+            host_lines.push(format!("; reserve: {}", holds.join(", ")));
+        }
         host_lines.push(worker_line(&worker));
         host_lines.push(serving_line);
         if let Some(token) = token {

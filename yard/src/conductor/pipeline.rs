@@ -143,6 +143,9 @@ pub enum When {
     Diagnoses,
     /// `when = "bug"`: a bug only.
     Bug,
+    /// `when = { label = "<label>" }`: a ticket carrying the label only.
+    /// The label is one [`gate_label`] kept.
+    Label(&'static str),
     /// A head the merge found touching the repo's `second_review` paths,
     /// with no approval of it (move.md, "A second review for named paths").
     SecondReview,
@@ -154,6 +157,7 @@ impl When {
         match self {
             When::Diagnoses => "diagnose_first",
             When::Bug => "bug",
+            When::Label(_) => "label",
             When::SecondReview => "second_review",
         }
     }
@@ -163,9 +167,68 @@ impl When {
         match self {
             When::Diagnoses => shape.diagnoses(),
             When::Bug => shape.kind == crate::store::TicketKind::Bug,
+            When::Label(label) => shape.labels.carries(label),
             // The walk decides it from the facts, which a shape lacks.
             When::SecondReview => true,
         }
+    }
+}
+
+/// Every label a `when` names, kept for the life of the process, one copy
+/// each, in the order first loaded. Nothing caps it: a config refused after
+/// its labels were read keeps only their text, and a later config loads as
+/// if it had not been tried.
+static GATES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// Each distinct set of gate labels a ticket carried, kept so a [`Labels`]
+/// is a `Copy` reference to one.
+static CARRIED: std::sync::Mutex<Vec<&'static [&'static str]>> = std::sync::Mutex::new(Vec::new());
+
+fn locked<T>(mutex: &'static std::sync::Mutex<T>) -> std::sync::MutexGuard<'static, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// `label` as a gate of `when`, kept for the life of the process: the copy
+/// kept before when there is one.
+pub fn gate_label(label: &str) -> &'static str {
+    let mut gates = locked(&GATES);
+    if let Some(known) = gates.iter().find(|known| **known == label) {
+        return known;
+    }
+    let leaked: &'static str = Box::leak(label.to_string().into_boxed_str());
+    gates.push(leaked);
+    leaked
+}
+
+/// Which of the labels a `when` gates on a ticket carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Labels(&'static [&'static str]);
+
+impl Labels {
+    /// The gate labels among `labels`, a ticket's.
+    pub fn of(labels: &[String]) -> Labels {
+        let carried: Vec<&'static str> = locked(&GATES)
+            .iter()
+            .copied()
+            .filter(|gate| labels.iter().any(|label| label == gate))
+            .collect();
+        if carried.is_empty() {
+            return Labels::default();
+        }
+        let mut kept = locked(&CARRIED);
+        if let Some(known) = kept.iter().find(|known| **known == carried.as_slice()) {
+            return Labels(known);
+        }
+        let leaked: &'static [&'static str] = Box::leak(carried.into_boxed_slice());
+        kept.push(leaked);
+        Labels(leaked)
+    }
+
+    /// Whether the ticket carries `label`, a gate label.
+    pub fn carries(self, label: &str) -> bool {
+        self.0.contains(&label)
     }
 }
 
@@ -1106,6 +1169,7 @@ impl Pipeline {
             match node.when {
                 Some(When::Diagnoses) => line.push_str("  [bugs and diagnose_first only]"),
                 Some(When::Bug) => line.push_str("  [bugs only]"),
+                Some(When::Label(label)) => line.push_str(&format!("  [label {label} only]")),
                 Some(When::SecondReview) => line.push_str("  [second_review paths only]"),
                 None => {}
             }

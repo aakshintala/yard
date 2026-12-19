@@ -920,7 +920,10 @@ pub enum Event {
     },
     /// Close the ticket with no merge: won't-do, duplicate, split, a cause that
     /// changed, an abandoned lane; `quiet`, by `yardd`, for a `sighting` hold
-    /// that lasted the repo's `quiet_close`. `into`, present only from `yard
+    /// that lasted the repo's `quiet_close`; `already_on_main: ...`, by
+    /// `yardd`, for a branch whose diff against main is empty, naming main's
+    /// commit that carries the change when one is found (pipeline.md, "Already
+    /// on main"). `into`, present only from `yard
     /// ticket close --into`, is the open ticket of the same repo that covers it
     /// (identities.md, `ticket close`). Appended by whoever decides it, or by
     /// `yard ticket close`, which also drops any live claim in the same

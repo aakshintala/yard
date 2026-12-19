@@ -3214,6 +3214,71 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_picture_over_8192_a_side_is_read_and_scaled_down_as_a_tile_and_at_full_size() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        fake.file(7, &png(9000, 100));
+        let mut rt = opened(&fake, PHONE, 500);
+        until(&mut rt, |_| image::loaded(KEPT, 7));
+        let (w, h) = image::tile_size(KEPT, 7).expect("the tile is read");
+        assert!(w <= 1200 && w > 1000 && h < 20, "a tile scaled to its side: {w}x{h}");
+        image_open(&mut rt);
+        let (w, h) = image::full_size(KEPT, 7).expect("the full-size image is read");
+        assert!(w <= 8192 && w > 8000 && h < 100, "scaled to the texture limit: {w}x{h}");
+    }
+
+    #[test]
+    fn tiles_that_land_after_they_are_asked_for_are_trimmed_to_the_budget_by_the_app() {
+        let fake = Arc::new(Fake::console());
+        // Sixteen pictures in one post, each read when it nears the screen: all are asked for in
+        // one frame, while none has landed and so none holds a byte.
+        let n = 16_u64;
+        let files: Vec<_> = (0..n)
+            .map(|i| {
+                serde_json::json!({"id": 20 + i, "name": format!("p{i}.png"), "kind": "png",
+                    "size": 3000, "width": 100, "height": 100, "removed": false, "missing": false})
+            })
+            .collect();
+        fake.serve(
+            "/api/topics/501",
+            serde_json::json!({"id": 501, "title": "Many", "state": "open",
+                "members": ["design"], "posts": [{
+                    "id": 1, "at": 1_796_209_800_000_i64, "sender": "design", "kind": "reply",
+                    "text": "Here", "files": files}]})
+            .to_string(),
+        );
+        let big = png(2048, 2048);
+        for i in 0..n {
+            fake.file(20 + i, &big);
+        }
+        let mut rt = opened(&fake, PHONE, 501);
+        // Every tile has landed or been let go: the last asked for is the newest, so it stays.
+        until(&mut rt, |_| image::loaded(KEPT, 20 + n - 1));
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (held, bytes) = image::held();
+        assert!(held < n as usize, "the oldest are let go as the rest land: {held} held");
+        assert!(bytes <= image::TILE_BYTES, "{bytes} bytes held");
+    }
+
+    #[test]
+    fn a_tile_that_failed_is_read_again_when_it_nears_the_screen() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, PHONE, 500);
+        // The fake holds no bytes for file 12: the tile's read fails, as it does offline.
+        until(&mut rt, |_| image::tile_failed(KEPT, 12));
+        assert!(!image::loaded(KEPT, 12));
+        fake.file(12, &png(100, 100));
+        // It nears the screen again.
+        rt.update(|st, _| image::want(st, KEPT, 12));
+        until(&mut rt, |_| image::loaded(KEPT, 12));
+        assert!(!image::tile_failed(KEPT, 12));
+    }
+
+    #[test]
     fn an_image_that_cannot_be_read_says_so_and_retry_reads_it_again() {
         let fake = Arc::new(Fake::console());
         with_files(&fake);

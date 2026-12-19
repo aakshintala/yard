@@ -108,7 +108,8 @@ fn a_2000_line_branch_parks_too_big_and_a_whole_ruling_lets_it_go_on() {
     );
     assert_eq!(
         report.seen,
-        "the branch changes 2000 lines, over 1600 (twice split_lines)\n\
+        "the branch changes 2000 lines, over 1600 (twice split_lines), \
+         counting 0 moved lines once\n\
          paths: src/widget.rs (2000)"
     );
     // Only the park's taker, the repo's role, rules it whole.
@@ -132,6 +133,45 @@ fn a_branch_within_twice_split_lines_opens_its_pr() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.git.set_branch_lines(&[("src/widget.rs", 1_000, 600)]);
     assert_eq!(world.run(ticket), done(), "{:?}", world.record(ticket));
+}
+
+/// t-1151: a line moved between files counts once. A branch that moves 1000
+/// lines and adds 500 is 1500, within 1600 (2500 if the move counted twice);
+/// one that adds 700 is 1700, parks, and says how many lines moved.
+#[test]
+fn a_moved_line_counts_once_and_the_park_says_how_many_moved() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_branch_lines(&[
+        ("src/old.rs", 0, 1_000),
+        ("src/new.rs", 1_000, 0),
+        ("src/widget.rs", 500, 0),
+    ]);
+    world
+        .git
+        .set_moved_lines(&[("src/old.rs", 1_000, 0), ("src/new.rs", 0, 1_000)]);
+    assert_eq!(world.run(ticket), done(), "{:?}", world.record(ticket));
+
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_branch_lines(&[
+        ("src/old.rs", 0, 1_000),
+        ("src/new.rs", 1_000, 0),
+        ("src/widget.rs", 700, 0),
+    ]);
+    world
+        .git
+        .set_moved_lines(&[("src/old.rs", 1_000, 0), ("src/new.rs", 0, 1_000)]);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park: {:?}", world.record(ticket));
+    };
+    assert_eq!(report.reason, ParkReason::TooBig);
+    assert_eq!(
+        report.seen,
+        "the branch changes 1700 lines, over 1600 (twice split_lines), \
+         counting 1000 moved lines once\n\
+         paths: src/new.rs (1000), src/old.rs (1000), src/widget.rs (700)"
+    );
 }
 
 #[test]

@@ -1012,4 +1012,6 @@ fn peer_closed(stream: &UnixStream) -> bool {
 }
 
 #[cfg(test)]
+mod reserve_tests;
+#[cfg(test)]
 pub(crate) mod tests;

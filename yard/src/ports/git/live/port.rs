@@ -1082,6 +1082,45 @@ impl Git for LiveGit {
         Ok(numstat_lines(&output.stdout))
     }
 
+    fn moved_lines(&self, worktree: &Worktree) -> Result<Vec<MovedLines>, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
+        // Git marks moved lines only by colour, so each colour is set here,
+        // whatever the user's config says: moved lines magenta and cyan,
+        // others red and green. `-M` as `branch_lines` reads it; the
+        // prefixes and `core.quotePath` fix how the `---`/`+++` names read.
+        let args = [
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "color.diff.old=red",
+            "-c",
+            "color.diff.new=green",
+            "-c",
+            "color.diff.oldMoved=magenta",
+            "-c",
+            "color.diff.oldMovedAlternative=magenta",
+            "-c",
+            "color.diff.newMoved=cyan",
+            "-c",
+            "color.diff.newMovedAlternative=cyan",
+            "diff",
+            "--color=always",
+            "--color-moved=zebra",
+            "--color-moved-ws=no",
+            "-M",
+            "--no-ext-diff",
+            "--no-relative",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            main.as_str(),
+        ];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        Ok(super::diff::moved_lines(&output.stdout))
+    }
+
     fn lines_between(
         &self,
         worktree: &Worktree,
@@ -1192,6 +1231,110 @@ impl Git for LiveGit {
             .filter(|path| !path.is_empty())
             .map(str::to_string)
             .collect())
+    }
+
+    fn already_on_main(&self, worktree: &Worktree) -> Result<Option<OnMain>, PortError> {
+        let path = &worktree.path;
+        {
+            // Current main, not the last fetch: a main that reverted the
+            // change since must not close the ticket. The fetch writes the
+            // shared remote-tracking ref: queue behind other lanes.
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        // What a merge of main into the branch would make: when that tree is
+        // main's own, the merge changes nothing, whether or not main was
+        // merged in already and whatever main did since the merge base.
+        let args = [
+            "merge-tree",
+            "--write-tree",
+            "--no-messages",
+            main.as_str(),
+            "HEAD",
+        ];
+        let merged = self.run(path, &args)?;
+        if merged.code != Some(0) {
+            // Exit 1 is a conflict: the branch differs from main.
+            return if merged.code == Some(1) {
+                Ok(None)
+            } else {
+                Err(merged.failure(&args))
+            };
+        }
+        let merged = merged
+            .stdout
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let tip = format!("{main}^{{tree}}");
+        if merged != self.git(path, &["rev-parse", "--verify", tip.as_str()])? {
+            return Ok(None);
+        }
+        // The paths the branch's own commits change: those main lacks, a
+        // merge of main left out. None when main already holds them all
+        // (landed whole by a merge or a fast-forward): no commit is named.
+        let own = format!("{main}..HEAD");
+        let args = [
+            "log",
+            "--no-merges",
+            "--no-renames",
+            "--format=",
+            "--name-only",
+            "-z",
+            own.as_str(),
+        ];
+        let output = self.run(path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        let mut paths: Vec<String> = Vec::new();
+        for name in output.stdout.split('\0') {
+            let name = name.trim_start_matches('\n');
+            if !name.is_empty() && !paths.iter().any(|seen| seen == name) {
+                paths.push(name.to_string());
+            }
+        }
+        if paths.is_empty() {
+            return Ok(Some(OnMain { commit: None }));
+        }
+        // Main's commits since the branch left it that touch those paths,
+        // oldest first: the carrier is the first whose files are the
+        // branch's, as a later edit of the same file is not the change.
+        let base = self.git(path, &["merge-base", main.as_str(), "HEAD"])?;
+        let range = format!("{base}..{main}");
+        let mut args = vec![
+            "--literal-pathspecs".to_string(),
+            "log".to_string(),
+            "--reverse".to_string(),
+            "--format=%H".to_string(),
+            range,
+            "--".to_string(),
+        ];
+        args.extend(paths.iter().cloned());
+        let candidates = self.git(path, &args)?;
+        let blob = |rev: &str, file: &str| -> Result<Option<String>, PortError> {
+            let spec = format!("{rev}:{file}");
+            let out = self.run(path, &["rev-parse", "--verify", "--quiet", spec.as_str()])?;
+            Ok(out.success.then(|| out.stdout.trim().to_string()))
+        };
+        for candidate in candidates.lines() {
+            let mut same = true;
+            for file in &paths {
+                if blob(candidate, file)? != blob("HEAD", file)? {
+                    same = false;
+                    break;
+                }
+            }
+            if same {
+                return Ok(Some(OnMain {
+                    commit: Some(CommitSha(candidate.to_string())),
+                }));
+            }
+        }
+        Ok(Some(OnMain { commit: None }))
     }
 
     fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {

@@ -148,6 +148,88 @@ pub(super) fn unquote(text: &str) -> Option<(String, &str)> {
     None
 }
 
+/// How git starts a removed and an added line it marks as moved, under the
+/// colours `LiveGit::moved_lines` sets: magenta and cyan.
+const OLD_MOVED: &str = "\x1b[35m-";
+const NEW_MOVED: &str = "\x1b[36m+";
+
+/// The moved lines of each file in a coloured `git diff --color-moved`,
+/// read from the colour each `-` and `+` line starts with. A file is named
+/// by its `+++` path, or by its `---` path when deleted.
+pub(super) fn moved_lines(diff: &str) -> Vec<MovedLines> {
+    let mut files: Vec<MovedLines> = Vec::new();
+    let mut old_path = None;
+    let mut in_hunk = false;
+    for line in diff.lines() {
+        let plain = uncoloured(line);
+        if plain.starts_with("diff --git ") {
+            (in_hunk, old_path) = (false, None);
+            continue;
+        }
+        if !in_hunk {
+            if let Some(name) = plain.strip_prefix("--- ") {
+                old_path = diff_name(name, "a/");
+            } else if let Some(name) = plain.strip_prefix("+++ ") {
+                let path = diff_name(name, "b/").or(old_path.take());
+                files.push(MovedLines {
+                    path: path.unwrap_or_default(),
+                    removed: Vec::new(),
+                    added: Vec::new(),
+                });
+            } else if plain.starts_with("@@") {
+                in_hunk = true;
+            }
+            continue;
+        }
+        let Some(file) = files.last_mut() else {
+            continue;
+        };
+        if line.starts_with(OLD_MOVED) {
+            file.removed.push(moved_text(line));
+        } else if line.starts_with(NEW_MOVED) {
+            file.added.push(moved_text(line));
+        }
+    }
+    files.retain(|file| !file.removed.is_empty() || !file.added.is_empty());
+    files
+}
+
+/// The text of a coloured `-` or `+` line: no colour codes, no marker.
+fn moved_text(line: &str) -> String {
+    uncoloured(line).chars().skip(1).collect()
+}
+
+/// `line` with git's colour codes (`ESC [ ... m`) taken out.
+fn uncoloured(line: &str) -> String {
+    let mut plain = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(at) = rest.find("\x1b[") {
+        plain.push_str(&rest[..at]);
+        rest = &rest[at + 2..];
+        match rest.find('m') {
+            Some(end) => rest = &rest[end + 1..],
+            None => rest = "",
+        }
+    }
+    plain.push_str(rest);
+    plain
+}
+
+/// The path a `---` or `+++` line names, less its `prefix`: `None` for
+/// `/dev/null`. git ends a name holding a space with a tab, and quotes one
+/// holding a quote, backslash or control character.
+fn diff_name(name: &str, prefix: &str) -> Option<String> {
+    let name = name.strip_suffix('\t').unwrap_or(name);
+    if name == "/dev/null" {
+        return None;
+    }
+    let name = match name.strip_prefix('"') {
+        Some(quoted) => unquote(quoted)?.0,
+        None => name.to_string(),
+    };
+    name.strip_prefix(prefix).map(str::to_string)
+}
+
 impl LiveGit {
     /// The files `git show --remerge-diff` shows for `commit`, with the lines
     /// it adds and removes against git's own merge, markers left out.

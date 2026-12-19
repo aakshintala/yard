@@ -48,6 +48,8 @@ pub struct Shape {
     pub kind: TicketKind,
     pub diagnose_first: bool,
     pub rounds_before: u32,
+    /// Which labels a `when` gates on the ticket carries.
+    pub labels: super::pipeline::Labels,
     /// The pipeline the ticket runs: its repo's for its kind.
     pub pipeline: &'static Pipeline,
     /// The limits in force when the pass began: how many equal events
@@ -81,6 +83,7 @@ impl From<TicketKind> for Shape {
             kind,
             diagnose_first: false,
             rounds_before: 0,
+            labels: super::pipeline::Labels::default(),
             pipeline: Pipeline::default_pipeline(),
             limits: Limits::DEFAULT,
         }
@@ -93,6 +96,7 @@ impl From<&Ticket> for Shape {
             kind: ticket.kind,
             diagnose_first: ticket.diagnose_first,
             rounds_before: ticket.rounds_before,
+            labels: super::pipeline::Labels::of(&ticket.labels),
             pipeline: Pipeline::default_pipeline(),
             limits: Limits::DEFAULT,
         }
