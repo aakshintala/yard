@@ -4,7 +4,7 @@ These are the final mock rounds of the console's look, from December 2026. They 
 
 ## Which one decides what
 
-- `console-api.md` decides behaviour: what a screen holds, what a control does, what the API returns. Where a mock and the doc differ, the doc wins.
+- `console-api.md` decides behaviour: what a screen holds, what a control does, what the API returns. Where a mock and the doc differ, the doc wins. The role names in the mocks and their INVENTORY files (flywheel, surveyor, switchyard) are sample data from before the owner's ruling of 2026-12-19 (one role per repo): they are drawn as the sample's names, not as the roles' design, and the real names are not chosen (roles.md section 1, Naming).
 - The mock decides the look the doc leaves open: sizes, spacing, weights, colours and the order things sit in on screen.
 - A look ticket's PR puts its screenshots at 390px and 1280px (`shots.sh`) beside the matching mock, and the reviewer compares them.
 
