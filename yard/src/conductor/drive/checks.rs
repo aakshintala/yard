@@ -56,7 +56,9 @@ impl Conductor<'_> {
         let github = self.github.for_ticket(ticket.id);
         let mut tests = Vec::new();
         // A measure never holds a park: logs that cannot be read name no test.
-        for FailedLog { job, log } in github.failed_logs(&ticket.repo, commit).unwrap_or_default() {
+        for FailedLog { job, log, .. } in
+            github.failed_logs(&ticket.repo, commit).unwrap_or_default()
+        {
             if failed.iter().any(|check| check.name == job) {
                 tests.extend(crate::ports::github::log_failed_tests(
                     pattern.as_ref(),
@@ -724,7 +726,7 @@ impl Conductor<'_> {
         result: JobResult,
     ) -> Result<(), Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
-        if self.merge_main_before_rerun(ticket.id, Step::Check, worktree)? {
+        if self.merge_main_before_rerun(ticket.id, Step::Check, worktree, Vec::new())? {
             return Ok(());
         }
         // A merge of main (clean or repaired) that fails the check sends the

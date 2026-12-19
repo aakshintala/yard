@@ -1164,7 +1164,8 @@ pub enum ActivationCommand {
         /// The store sequence number the printed brief was built at.
         #[arg(long)]
         shown_seq: i64,
-        /// The hash of the fixed part the printed brief carried.
+        /// The record of the fixed part the printed brief carried
+        /// (`Brief::fixed_record`).
         #[arg(long)]
         fixed_hash: Option<String>,
     },
