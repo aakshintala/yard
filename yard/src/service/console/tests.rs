@@ -385,17 +385,6 @@ fn the_page_and_its_files_are_served_with_their_types() {
         ("/", "text/html; charset=utf-8", HOME),
         ("/enrol", "text/html; charset=utf-8", ENROL),
         ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
-        ("/sw.js", "text/javascript; charset=utf-8", SW_JS),
-        (
-            "/manifest.webmanifest",
-            "application/manifest+json",
-            MANIFEST,
-        ),
-        (
-            "/vendor/markdown-it.min.js",
-            "text/javascript; charset=utf-8",
-            MARKDOWN_JS,
-        ),
     ] {
         let answer = get(world.addr, path);
         assert_eq!(status(&answer), "200", "{path}");
@@ -415,50 +404,48 @@ fn the_page_and_its_files_are_served_with_their_types() {
     );
     assert_eq!(body(&head), "");
     assert_eq!(status(&get(world.addr, "/fixtures/system.json")), "404");
-    // The icon the manifest and the Home Screen name (ticket 37).
-    let mut stream = TcpStream::connect(world.addr).unwrap();
-    let request = format!("GET /icon.png HTTP/1.1\r\nHost: {}\r\n\r\n", world.addr);
-    stream.write_all(request.as_bytes()).unwrap();
-    let mut icon = Vec::new();
-    stream.read_to_end(&mut icon).unwrap();
-    let at = icon.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let head = String::from_utf8_lossy(&icon[..at]).to_string();
-    assert_eq!(status(&head), "200");
-    assert_eq!(header(&head, "content-type"), Some("image/png"));
-    assert_eq!(&icon[at + 4..], ICON);
-    assert!(MANIFEST.contains(r#""display": "standalone""#));
-    assert!(MANIFEST.contains(r#""src": "icon.png""#));
     // The enrol page loads the notice that sends a loopback reader to the
     // origin, where its passkey works.
     assert!(ENROL.contains(r#"<script src="origin.js"></script>"#));
     assert!(ENROL.contains(r#"id="origin-notice""#));
 }
 
+/// The page's service worker, manifest, icon, typeface, vendored parser
+/// and marks are gone with it (t-1129): no kept page loads them.
 #[test]
-fn the_typeface_is_served_by_yardd() {
-    let world = world("fonts", Duration::from_secs(5));
-    for (path, bytes) in [
-        (
-            "/fonts/AtkinsonHyperlegibleNext-Regular.woff2",
-            FONT_REGULAR,
-        ),
-        ("/fonts/AtkinsonHyperlegibleNext-Medium.woff2", FONT_MEDIUM),
-        (
-            "/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2",
-            FONT_SEMIBOLD,
-        ),
-        ("/fonts/AtkinsonHyperlegibleNext-Bold.woff2", FONT_BOLD),
+fn the_pages_old_assets_are_not_served() {
+    let world = world("gone-assets", Duration::from_secs(5));
+    for path in [
+        "/sw.js",
+        "/manifest.webmanifest",
+        "/icon.png",
+        "/marks.json",
+        "/vendor/markdown-it.min.js",
+        "/fonts/AtkinsonHyperlegibleNext-Regular.woff2",
+        "/fonts/AtkinsonHyperlegibleNext-Medium.woff2",
+        "/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2",
+        "/fonts/AtkinsonHyperlegibleNext-Bold.woff2",
     ] {
-        let head = send(
-            world.addr,
-            format!("HEAD {path} HTTP/1.1\r\n\r\n").as_bytes(),
-        );
-        assert_eq!(status(&head), "200", "{path}");
-        assert_eq!(header(&head, "content-type"), Some("font/woff2"));
-        assert_eq!(
-            header(&head, "content-length"),
-            Some(bytes.len().to_string().as_str())
-        );
+        assert_eq!(status(&get(world.addr, path)), "404", "{path}");
+    }
+    for page in [
+        ENROL,
+        ENROL_JS,
+        ORIGIN_JS,
+        VIEWER_JS,
+        HOME,
+        actions::PAUSE_JS,
+    ] {
+        for asset in [
+            "sw.js",
+            "manifest",
+            "icon.png",
+            "fonts/",
+            "markdown-it",
+            "marks.json",
+        ] {
+            assert!(!page.contains(asset), "a kept page names {asset}");
+        }
     }
 }
 
