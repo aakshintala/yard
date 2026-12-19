@@ -2168,7 +2168,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
 
 /// The `job.model_picked` of each job of `kind`, oldest first: its
 /// `session` and `why`.
-fn sessions_picked(
+pub(crate) fn sessions_picked(
     world: &World,
     ticket: TicketId,
     kind: JobKind,
@@ -2198,7 +2198,7 @@ fn sessions_picked(
 /// approves, a fix and a verify that closes the finding, each through the
 /// tool, run until the verify has started. The build's form carries
 /// `approach` `APPROACH-7f1`.
-fn build_then_fix(world: &World, ticket: TicketId) {
+pub(crate) fn build_then_fix(world: &World, ticket: TicketId) {
     build_then_fix_after(world, ticket, || {});
 }
 
@@ -2263,6 +2263,9 @@ fn a_fix_after_a_build_is_one_session_with_two_jobs() {
     for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
         world.jobs.use_model(kind, "example/r-1", "r");
     }
+    // A fix outside the finding's file: the verify does not resume the
+    // reviewer (`verify_resume` holds the case that does).
+    world.git.set_lines_between(&[("src/other.rs", 1, 0)]);
 
     build_then_fix(&world, ticket);
 
@@ -2311,7 +2314,7 @@ fn a_fix_after_a_build_is_one_session_with_two_jobs() {
     // Its last turn is the fix's, a resume inside the cache TTL.
     assert!(lane.last_ended_at.is_some());
 
-    // Reviews and verifies are always fresh.
+    // Reviews are always fresh, and this verify is too.
     let sessions = job_sessions(&world, ticket);
     for (kind, session) in &sessions {
         if matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify) {
@@ -2320,9 +2323,10 @@ fn a_fix_after_a_build_is_one_session_with_two_jobs() {
                 .filter(|(_, other)| other == session)
                 .count();
             assert_eq!(shared, 1, "{kind}'s session {session} is another job's too");
+            let why = (*kind == JobKind::Verify).then(|| "fix_files".to_string());
             assert_eq!(
                 sessions_picked(&world, ticket, *kind),
-                [("fresh".to_string(), None)]
+                [("fresh".to_string(), why)]
             );
         }
     }

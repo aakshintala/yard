@@ -587,6 +587,18 @@ pub trait Git {
     /// counts only the lines the move changed.
     fn branch_lines(&self, worktree: &Worktree) -> Result<Vec<FileLines>, PortError>;
 
+    /// Each file that differs between commits `from` and `to`, with the
+    /// lines added and deleted in it, read as [`Git::branch_lines`] reads
+    /// them: what a fix changed since the head its reviewer read, for
+    /// whether the verify resumes that reviewer (`docs/design/pipeline.md`,
+    /// section 4, "Reviewers").
+    fn lines_between(
+        &self,
+        worktree: &Worktree,
+        from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<Vec<FileLines>, PortError>;
+
     /// What the branch holds, committed or not, for a job sent to finish an
     /// earlier one's work: `git status --short`, then the diff from where
     /// the branch left main to the files as they stand, then the text of each
