@@ -311,6 +311,7 @@ impl Store {
     /// last run's `last_seen_at`, never before the row started, and write
     /// the new run's row with its version, in one transaction.
     pub fn start_yardd_run_of(&self, version: &str) -> Result<(), StoreError> {
+        self.seen_running.borrow_mut().clear();
         self.joined(|| {
             let last: Option<i64> = self
                 .conn
@@ -341,6 +342,16 @@ impl Store {
             )?;
             Ok(())
         })
+    }
+
+    /// Note that this run saw activation `id` still running.
+    pub fn note_seen_running(&self, id: i64) {
+        self.seen_running.borrow_mut().insert(id);
+    }
+
+    /// Whether this run saw activation `id` still running.
+    pub fn was_seen_running(&self, id: i64) -> bool {
+        self.seen_running.borrow().contains(&id)
     }
 
     /// The newest run of `yardd`: its version, when it started (`up_since`
