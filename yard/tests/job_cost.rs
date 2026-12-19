@@ -536,6 +536,7 @@ fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
         program: "true".to_string(),
         models: vec![prefix.to_string()],
         carries_env: true,
+        cache_ttl_minutes: None,
     };
     let mut models = HashMap::new();
     for kind in [JobKind::Review, JobKind::Verify] {

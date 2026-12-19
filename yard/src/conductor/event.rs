@@ -1057,9 +1057,13 @@ pub enum Event {
     /// (`docs/design/models.md`, section 3). `revision` is the ticket revision
     /// the job's brief was built from; absent on a record from before it. With
     /// `session` `new`, `why` says why the lane's session could not be resumed:
-    /// `model` (the job runs on another model), `host`, `worktree` (its path
-    /// changed), `refused` (the runner cannot resume it: its session file is
-    /// gone) or `reset` (`yard session reset`); no `why` for the lane's first.
+    /// `model` (the job runs on another model), `harness` (another harness),
+    /// `host`, `worktree` (its path changed), `refused` (the runner cannot
+    /// resume it: its session file is gone), `reset` (`yard session reset`),
+    /// `cut` (the retry of a cut-short job) or `size` (past its harness's
+    /// cache TTL with a transcript over `[jobs] resume_max_tokens`,
+    /// `docs/design/pipeline.md` section 4, "The session-age rule"); no `why`
+    /// for the lane's first.
     /// A `fresh` session is every review and verify, and the question pass.
     ///
     /// Appended before the job starts; it neither joins nor breaks a

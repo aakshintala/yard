@@ -1299,7 +1299,14 @@ impl Store {
         // A request its session put to the owner can no longer be answered
         // (D-283-1, 1).
         self.expire_permissions(Some(id), super::ExpiredWhy::SessionEnded)?;
-        self.session_ended(row.session_id, now)?;
+        let run = crate::session_age::TranscriptSize::of_run(
+            ended.last_context,
+            ended
+                .log
+                .as_deref()
+                .and_then(crate::session_age::file_bytes),
+        );
+        self.session_ended(row.session_id, now, run, row.resumed)?;
         let subject = row.subject()?;
         // A compacted session lost its state: the subject starts again
         // fresh, and the role is told what the activation wrote (section 10).

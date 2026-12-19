@@ -18,6 +18,7 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::Kind;
+use crate::session_age::Verdict;
 use crate::store::{
     Activation, ActivationState, CANCELLED, EndReason, Ended, Exit, Helper, Started, Store,
     StoreError, Subject, SubjectKind, TicketKind,
@@ -388,6 +389,65 @@ pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Opt
     }
 }
 
+/// What the session-age rule says of resuming role session `session`, whose
+/// last turn ran on `was`, on the model `name` (`crate::session_age`).
+fn session_age(
+    store: &Store,
+    config: &Config,
+    session: &crate::store::RoleSession,
+    was: Option<&str>,
+    name: &str,
+) -> Result<Verdict, String> {
+    let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
+    let next = serving(Some(name));
+    let ttl = next.map_or(
+        Duration::from_secs(crate::session_age::UNMEASURED_TTL_MINUTES * 60),
+        |(harness, table)| table.cache_ttl(harness),
+    );
+    let size = store
+        .session_transcript(session.id)
+        .map_err(|error| error.to_string())?;
+    Ok(crate::session_age::decide(
+        &crate::session_age::LastTurn {
+            model: was,
+            harness: serving(was).map(|(harness, _)| harness),
+            at: session.last_ended_at,
+            size,
+        },
+        &crate::session_age::NextTurn {
+            model: Some(name),
+            harness: next.map(|(harness, _)| harness),
+            now: store.now(),
+            ttl,
+            max_tokens: config.jobs.resume_max_tokens,
+        },
+    ))
+}
+
+/// The handoff a role session started fresh for its size is sent: `before`'s
+/// final text whole, and the unsettled findings of its ticket's PR.
+fn activation_handoff(store: &Store, before: &Activation) -> Result<String, String> {
+    let final_text = before
+        .log
+        .as_deref()
+        .and_then(|log| std::fs::read_to_string(log).ok())
+        .unwrap_or_default();
+    let findings = match before.ticket {
+        Some(ticket) => store
+            .open_findings(ticket)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|finding| (finding.id.0, finding.body))
+            .collect(),
+        None => Vec::new(),
+    };
+    let label = format!("A-{}", before.id);
+    Ok(crate::session_age::handoff(
+        Some((&label, &final_text)),
+        &findings,
+    ))
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 fn start(
     store: &Store,
@@ -445,6 +505,19 @@ fn start(
             .is_none_or(|context| context > role.compact_window_tokens / 2),
         _ => false,
     };
+    // The session-age rule (`crate::session_age`): another model or
+    // harness starts fresh; past the harness's cache TTL, a transcript over
+    // `[jobs] resume_max_tokens` starts fresh with a handoff.
+    let age = match (&before, &session) {
+        (Some(before), Some(session)) => Some(session_age(
+            store,
+            config,
+            session,
+            before.model.as_deref(),
+            &name,
+        )?),
+        _ => None,
+    };
     let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
         let session = session.as_ref().filter(|session| session.job.is_some())?;
         let ended_well = matches!(
@@ -452,9 +525,25 @@ fn start(
             Some(EndReason::Waiting | EndReason::Settled)
         );
         let handle = before.handle.clone().map(JobHandle)?;
-        (ended_well && before.model.as_deref() == Some(name.as_str()) && jobs.can_resume(&handle))
-            .then_some((before, session, handle))
+        (ended_well
+            && age == Some(Verdict::Resume)
+            && before.model.as_deref() == Some(name.as_str())
+            && jobs.can_resume(&handle))
+        .then_some((before, session, handle))
     });
+    // A session the rule starts fresh for its size is sent its own final
+    // text whole and the PR's unsettled findings, not the cut final text
+    // alone of the returning-subject block.
+    let text = match (&before, age) {
+        (Some(before), Some(Verdict::Handoff)) => {
+            let handoff = activation_handoff(store, before)?;
+            match handoff.is_empty() {
+                true => text,
+                false => format!("{}\n\n{handoff}", text.trim_end()),
+            }
+        }
+        _ => text,
+    };
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;
     let applied = brief

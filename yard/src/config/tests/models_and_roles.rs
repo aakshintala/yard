@@ -586,3 +586,30 @@ fn the_built_ins_are_roles_whether_or_not_the_table_names_them() {
         "coordinator switchyard surveyor flywheel"
     );
 }
+
+/// t-1088: a harness's cache TTL is its `cache_ttl_minutes`, else claude 60,
+/// codex 30 and any other 5 until measured; `[jobs] resume_max_tokens`
+/// defaults to 100000. The example sets both to those defaults.
+#[test]
+fn the_cache_ttl_and_the_resume_limit_default_and_the_example_names_them() {
+    let config = Config::load(Path::new("yard.example.toml")).unwrap();
+    assert_eq!(config.jobs.resume_max_tokens, 100_000);
+    assert_eq!(config.harness["claude"].cache_ttl_minutes, Some(60));
+    let min = |minutes: u64| Duration::from_secs(minutes * 60);
+    let mut unset = config.harness["claude"].clone();
+    unset.cache_ttl_minutes = None;
+    assert_eq!(unset.cache_ttl("claude"), min(60));
+    assert_eq!(unset.cache_ttl("codex"), min(30));
+    assert_eq!(unset.cache_ttl("pi"), min(5));
+    unset.cache_ttl_minutes = Some(7);
+    assert_eq!(unset.cache_ttl("codex"), min(7));
+
+    let text = testing::text("yard.db");
+    let omitted: String = text
+        .lines()
+        .filter(|line| !line.starts_with("resume_max_tokens"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let config = Config::parse(&omitted, Path::new("")).unwrap();
+    assert_eq!(config.jobs.resume_max_tokens, 100_000);
+}

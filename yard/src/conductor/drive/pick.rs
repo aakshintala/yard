@@ -1,6 +1,7 @@
 //! Picking a job's model and lane, and the job's brief and docs.
 
 use super::*;
+use crate::session_age::{LastTurn, NextTurn, Verdict};
 
 impl Conductor<'_> {
     /// [`Conductor::job`] without the park: how the job ended, for a step that
@@ -264,9 +265,12 @@ impl Conductor<'_> {
                 None => "refused",
             }));
         };
-        let id = crate::ports::job_runner::live::model_id;
-        if session.model.as_deref().map(id) != model.map(id) {
-            return LanePlan::New(Some("model"));
+        // The session-age rule (`crate::session_age`): another model or
+        // harness starts fresh; past the harness's cache TTL, a transcript
+        // over the limit starts fresh with a handoff.
+        let verdict = self.session_age(session, model);
+        if let Verdict::Fresh(_) = verdict {
+            return LanePlan::New(verdict.why());
         }
         if session.host.as_deref() != Some(self.host.as_str()) {
             return LanePlan::New(Some("host"));
@@ -281,7 +285,39 @@ impl Conductor<'_> {
         if !self.jobs.can_resume(&from_job) {
             return LanePlan::New(Some("refused"));
         }
+        if verdict == Verdict::Handoff {
+            return LanePlan::New(Some("size"));
+        }
         LanePlan::Resume(from.clone())
+    }
+
+    /// What the session-age rule says of resuming the lane's `session` on
+    /// `model`: the harnesses are those the config names as serving each
+    /// model, the TTL the next one's and the limit `[jobs]
+    /// resume_max_tokens`.
+    fn session_age(&self, session: &LaneSession, model: Option<&str>) -> Verdict {
+        let config = self.settings().config();
+        let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
+        let next = serving(model);
+        let ttl = next.map_or(
+            Duration::from_secs(crate::session_age::UNMEASURED_TTL_MINUTES * 60),
+            |(name, harness)| harness.cache_ttl(name),
+        );
+        crate::session_age::decide(
+            &LastTurn {
+                model: session.model.as_deref(),
+                harness: serving(session.model.as_deref()).map(|(name, _)| name),
+                at: session.last_ended_at,
+                size: session.transcript,
+            },
+            &NextTurn {
+                model,
+                harness: next.map(|(name, _)| name),
+                now: self.store.now(),
+                ttl,
+                max_tokens: config.jobs.resume_max_tokens,
+            },
+        )
     }
 
     /// Fill what an author's job of `node` carries for the lane's session
@@ -313,6 +349,21 @@ impl Conductor<'_> {
         let earlier = crate::store::earlier_handoffs_section(&handoffs, why);
         if !earlier.is_empty() {
             started.brief = format!("{}\n\n{earlier}", started.brief.trim_end());
+        }
+        // A session the session-age rule starts fresh for its size: the
+        // earlier jobs' handoffs above are their own final text, whole; the
+        // PR's unsettled findings go with them.
+        if *plan == LanePlan::New(Some("size")) {
+            let findings: Vec<(i64, String)> = self
+                .store
+                .open_findings(ticket.id)?
+                .into_iter()
+                .map(|finding| (finding.id.0, finding.body))
+                .collect();
+            let handoff = crate::session_age::handoff(None, &findings);
+            if !handoff.is_empty() {
+                started.brief = format!("{}\n\n{handoff}", started.brief.trim_end());
+            }
         }
         if let (LanePlan::Resume(from), Some(session)) = (plan, session) {
             let full = started.brief.clone();
@@ -395,6 +446,33 @@ impl Conductor<'_> {
         self.store
             .lane_session_prompted(spec.ticket, &handle.0, &place, spec.revision, new)?;
         Ok(())
+    }
+
+    /// Record that the turn of `job`, a job given a prompt in `spec`'s
+    /// lane session, ended: its time and the session's transcript size, what
+    /// the session-age rule reads at the next pick. A job that is not the
+    /// session's newest records nothing.
+    pub(super) fn lane_turn_ended(
+        &self,
+        spec: &JobSpec,
+        job: JobId,
+        result: &crate::ports::job_runner::JobResult,
+    ) -> Result<(), StoreError> {
+        let Some(session) = self.store.lane_session(spec.ticket)? else {
+            return Ok(());
+        };
+        let handle = self.store.job_placed(job)?.and_then(|(job, ..)| job.handle);
+        if session.job.is_none() || session.job != handle {
+            return Ok(());
+        }
+        let run = crate::session_age::TranscriptSize::of_run(
+            result.usage.last_context,
+            crate::session_age::file_bytes(&result.log),
+        );
+        // A new session's row was cleared when it was prompted, so its own
+        // run's size is all there is.
+        self.store
+            .session_turn_ended(session.id, self.store.now(), run, true)
     }
 
     /// In the transaction that starts `job`: record from when a decision
