@@ -342,6 +342,15 @@ pub enum StoreError {
     BeforeBaseline(String),
     #[error("the database has migration {0} applied, which this build does not know: it is newer")]
     UnknownMigration(String),
+    /// A ticket's event row that does not parse, read by a brake or a stop
+    /// (t-1090).
+    #[error("ticket {ticket}'s event {seq} ({name}) cannot be read: {source}")]
+    BadEvent {
+        ticket: TicketId,
+        seq: i64,
+        name: String,
+        source: serde_json::Error,
+    },
     #[error("ticket {0} does not exist")]
     NoTicket(TicketId),
     #[error("ticket {0} is closed")]

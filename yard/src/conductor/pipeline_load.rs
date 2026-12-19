@@ -198,11 +198,8 @@ pub fn would_park(
         if ticket.state == crate::store::TicketState::Closed {
             continue;
         }
-        let events: Vec<super::Event> = store
-            .events(ticket.id)?
-            .iter()
-            .filter_map(|row| super::Event::from_row(row).ok())
-            .collect();
+        // A row that does not parse is an error, not a skipped row (t-1090).
+        let events = super::event_read::strict(&store.events(ticket.id)?)?;
         let facts = super::Facts::fold(&events);
         if facts.finished || facts.merged {
             continue;
@@ -1069,6 +1066,23 @@ mod limits;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An unparseable event on a ticket is an error, not a skipped row (t-1090).
+    #[test]
+    fn would_park_errors_on_an_unparseable_event() {
+        let (store, _clock) = crate::store::testing::store();
+        let ticket = crate::store::testing::ticket(&store, "bad row", &[]);
+        store
+            .append_event(ticket.id, "claim.done", &serde_json::json!({"bogus": 1}))
+            .unwrap();
+        let rows = store.events(ticket.id).unwrap();
+        assert!(crate::conductor::Event::from_row(rows.last().unwrap()).is_err());
+        let result = would_park(&store, &|_| Pipeline::default_pipeline());
+        assert!(
+            result.is_err(),
+            "a bad row was dropped silently: {result:?}"
+        );
+    }
 
     /// The built-in default written as config: the base each test changes.
     const DEFAULT: &str = r#"

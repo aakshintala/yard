@@ -112,7 +112,7 @@ fn a_started_ticket_still_runs_at_the_limit() {
     }
     let started = ticket(&rig.store, "started", &[]).id;
     rig.store
-        .append_event(started, "build.done", &json!({}))
+        .append_event(started, "build.done", &json!({"job": 1, "commit": "abc"}))
         .unwrap();
     assert_eq!(rig.admit(started), Ok(rig.config.service.host.clone()));
 }

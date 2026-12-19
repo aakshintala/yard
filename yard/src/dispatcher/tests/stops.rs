@@ -217,3 +217,22 @@ fn a_stopped_build_does_not_refuse_a_ticket_at_its_review() {
     rig.stop(&rig.host, "build");
     assert_eq!(rig.fit(&rig.host), Fit::Fits);
 }
+
+/// A bad row in a ticket's record makes its stop target an error, so no
+/// host fits it on a partial record (`Fit::Unread`); its tiers read on,
+/// with the row logged and counted as dropped (t-1090).
+#[test]
+fn a_bad_row_leaves_the_fit_unread_and_counts_the_tier_drop() {
+    let rig = Rig::new("stop-bad-row", None);
+    assert_eq!(rig.fit(&rig.host), Fit::Fits);
+    rig.store
+        .append_event(
+            rig.ticket.id,
+            "claim.done",
+            &serde_json::json!({"bogus": 1}),
+        )
+        .unwrap();
+    let before = crate::conductor::event_read::dropped_count();
+    assert_eq!(rig.fit(&rig.host), Fit::Unread);
+    assert!(crate::conductor::event_read::dropped_count() > before);
+}

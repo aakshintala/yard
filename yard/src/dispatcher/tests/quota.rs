@@ -458,7 +458,7 @@ fn keeping_quota_does_not_drop_a_holder_a_pass_added_after_the_snapshot() {
 }
 
 /// Every pass is noted, then ends in an error before the conductor.
-struct Noting(Mutex<Vec<TicketId>>);
+pub(super) struct Noting(pub(super) Mutex<Vec<TicketId>>);
 
 impl Lanes for Noting {
     fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
@@ -632,7 +632,7 @@ fn a_held_unparked_ticket_waits_on_its_open_blocker() {
             Duration::from_secs(3600),
         )
         .unwrap();
-    let park = json!({"reason": "nothing_built", "step": "build"});
+    let park = json!({"reason": "nothing_built", "step": "build", "seen": "", "logs": []});
     store.append_event(held, "parked", &park).unwrap();
     store.block(held, blocker).unwrap();
     store
@@ -725,7 +725,7 @@ fn an_unparked_failed_close_is_ordinary_work_to_admission() {
         shared.lock().on_host.remove(&id);
     }
     for id in [blocked, full] {
-        let park = json!({"reason": "job_failed", "step": "after_merge"});
+        let park = json!({"reason": "job_failed", "step": "after_merge", "seen": "", "logs": []});
         store.append_event(id, "parked", &park).unwrap();
         store
             .append_event(id, UNPARKED, &json!({ "by": "yard unpark" }))
@@ -766,12 +766,18 @@ fn a_park_after_a_close_request_admits_the_close_unless_the_close_or_owner_parke
     let shared = Arc::new(Shared::new(1));
     let close = json!({"reason": "abandon", "by": "owner"});
     let parks = [
-        (json!({"reason": "merge_conflict", "step": "check"}), true),
         (
-            json!({"reason": "job_failed", "step": "after_merge"}),
+            json!({"reason": "merge_conflict", "step": "check", "seen": "", "logs": []}),
+            true,
+        ),
+        (
+            json!({"reason": "job_failed", "step": "after_merge", "seen": "", "logs": []}),
             false,
         ),
-        (json!({"reason": "stopped", "step": "check"}), false),
+        (
+            json!({"reason": "stopped", "step": "check", "seen": "", "logs": []}),
+            false,
+        ),
     ];
     for (park, admitted) in parks {
         let id = ticket(&store, &format!("{park}"), &[]).id;

@@ -280,7 +280,14 @@ impl Dispatcher {
                     let on = host.as_deref().unwrap_or(&self.config.service.host);
                     let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
                     let view = if started { &in_flight_quota } else { &quota };
-                    if let Some((kind, out)) = self.out_of_quota(view, &ticket, &events, on) {
+                    let out_of_quota = match self.out_of_quota(view, &ticket, &events, on) {
+                        Err(error @ StoreError::BadEvent { .. }) => {
+                            not_launched(id, &error);
+                            continue;
+                        }
+                        other => other?,
+                    };
+                    if let Some((kind, out)) = out_of_quota {
                         let waiting = Waiting::new(Reason::NoModel)
                             .on(on)
                             .cause(kind.to_string())
@@ -293,7 +300,7 @@ impl Dispatcher {
                         continue;
                     }
                 }
-                let admitted = admission(
+                let admitted = match admission(
                     &self.store,
                     &self.config,
                     &*self.lanes,
@@ -301,7 +308,13 @@ impl Dispatcher {
                     id,
                     host.as_deref(),
                     &mut medians,
-                )?;
+                ) {
+                    Err(error @ StoreError::BadEvent { .. }) => {
+                        not_launched(id, &error);
+                        continue;
+                    }
+                    other => other?,
+                };
                 if let Err(why) = &admitted
                     && !closing.contains(&id)
                     && !matches!(why, Refusal::PassRunning(_))
@@ -499,4 +512,11 @@ impl Dispatcher {
             }
         }
     }
+}
+
+/// A ticket the tick does not launch because a row of its record does not
+/// parse (t-1090): logged with the error, which names its seq and event. The
+/// ticket does not advance; the tick goes on to the next.
+fn not_launched(id: TicketId, error: &StoreError) {
+    eprintln!("yardd: {id} not launched: {error}");
 }

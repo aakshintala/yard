@@ -193,12 +193,8 @@ impl Dispatcher {
 
     /// `ticket`'s tiers now, as its passes read them.
     pub(super) fn tiers(&self, ticket: &Ticket) -> Result<Tiers, StoreError> {
-        let events: Vec<Event> = self
-            .store
-            .events(ticket.id)?
-            .iter()
-            .filter_map(|row| Event::from_row(row).ok())
-            .collect();
+        // A row that does not parse is logged and counted, and left out.
+        let events = crate::conductor::event_read::lenient(&self.store.events(ticket.id)?);
         let facts = Facts::fold(&events);
         let tier = facts.tier(ticket.tier);
         // A diagnosis a role ran again walks the `deep` list (D-155-1).
@@ -260,13 +256,9 @@ impl Dispatcher {
     /// a dispatch stop is read for; `None` where its step runs no model job.
     /// A review or verify is under the node its configured pipeline runs it
     /// as, as the conductor records a stop (`Pipeline::reviewer_node`).
+    /// A row that does not parse is an error, so the fit is unread (t-1090).
     fn stop_target(&self, ticket: &Ticket) -> Result<Option<(JobKind, String)>, StoreError> {
-        let events: Vec<Event> = self
-            .store
-            .events(ticket.id)?
-            .iter()
-            .filter_map(|row| Event::from_row(row).ok())
-            .collect();
+        let events = crate::conductor::event_read::strict(&self.store.events(ticket.id)?)?;
         let facts = Facts::fold(&events);
         let shape = self.config.shape(ticket);
         let step = match place(shape, &facts, None).position {

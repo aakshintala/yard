@@ -174,68 +174,69 @@ impl Dispatcher {
     /// is not judged here: a ticket that can ask its questions asks them, and
     /// its build waits on its own pass. `None` when the first job has an
     /// entry that may run, or has none for a reason that is not quota's.
+    /// A row of `events` that does not parse is an error, never a skipped
+    /// row (t-1090).
     pub(super) fn out_of_quota(
         &self,
         quota: &crate::ports::job_runner::QuotaView,
         ticket: &Ticket,
         events: &[EventRow],
         host: &str,
-    ) -> Option<(JobKind, Vec<String>)> {
+    ) -> Result<Option<(JobKind, Vec<String>)>, StoreError> {
         if quota.is_clear() {
-            return None;
+            return Ok(None);
         }
-        let events: Vec<Event> = events
-            .iter()
-            .filter_map(|row| Event::from_row(row).ok())
-            .collect();
+        let events = crate::conductor::event_read::strict(events)?;
         let facts = Facts::fold(&events);
-        let step = match place(self.config.shape(ticket), &facts, None).position {
-            Position::Run(step) | Position::Wait { step, .. } => step,
-            _ => return None,
-        };
-        let kind = match step {
-            Step::Claim | Step::Questions => JobKind::Questions,
-            Step::Diagnose => JobKind::Diagnose,
-            Step::Build => JobKind::Build,
-            _ => return None,
-        };
-        let tier = facts.tier(ticket.tier);
-        let list = self.config.models.of(kind)?.get(tier);
-        // By the list and the marks alone: the entries left and the reasons
-        // quota gives for the rest.
-        let mut out: Vec<String> = Vec::new();
-        let mut free = false;
-        for entry in list {
-            let marked = entry
-                .harness
-                .as_ref()
-                .is_some_and(|harness| ticket.not_harness.contains(harness));
-            match (
-                marked,
-                quota.bar(&entry.provider(), entry.quota_key.as_deref()),
-            ) {
-                (true, _) => {}
-                (false, Some(why)) if !out.contains(why) => out.push(why.clone()),
-                (false, Some(_)) => {}
-                (false, None) => free = true,
+        Ok((|| {
+            let step = match place(self.config.shape(ticket), &facts, None).position {
+                Position::Run(step) | Position::Wait { step, .. } => step,
+                _ => return None,
+            };
+            let kind = match step {
+                Step::Claim | Step::Questions => JobKind::Questions,
+                Step::Diagnose => JobKind::Diagnose,
+                Step::Build => JobKind::Build,
+                _ => return None,
+            };
+            let tier = facts.tier(ticket.tier);
+            let list = self.config.models.of(kind)?.get(tier);
+            // By the list and the marks alone: the entries left and the reasons
+            // quota gives for the rest.
+            let mut out: Vec<String> = Vec::new();
+            let mut free = false;
+            for entry in list {
+                let marked = entry
+                    .harness
+                    .as_ref()
+                    .is_some_and(|harness| ticket.not_harness.contains(harness));
+                match (
+                    marked,
+                    quota.bar(&entry.provider(), entry.quota_key.as_deref()),
+                ) {
+                    (true, _) => {}
+                    (false, Some(why)) if !out.contains(why) => out.push(why.clone()),
+                    (false, Some(_)) => {}
+                    (false, None) => free = true,
+                }
             }
-        }
-        if !free {
-            return (!out.is_empty()).then_some((kind, out));
-        }
-        // An entry is left by the marks: the host's refusals and the job's
-        // own pick decide whether one may run.
-        let pick = self.lanes.pick(ticket.id, host, kind, tier, quota)?;
-        if pick.chosen.is_some() {
-            return None;
-        }
-        let mut out: Vec<String> = Vec::new();
-        for (_, why) in &pick.skipped {
-            if quota.gives(why) && !out.contains(why) {
-                out.push(why.clone());
+            if !free {
+                return (!out.is_empty()).then_some((kind, out));
             }
-        }
-        (!out.is_empty()).then_some((kind, out))
+            // An entry is left by the marks: the host's refusals and the job's
+            // own pick decide whether one may run.
+            let pick = self.lanes.pick(ticket.id, host, kind, tier, quota)?;
+            if pick.chosen.is_some() {
+                return None;
+            }
+            let mut out: Vec<String> = Vec::new();
+            for (_, why) in &pick.skipped {
+                if quota.gives(why) && !out.contains(why) {
+                    out.push(why.clone());
+                }
+            }
+            (!out.is_empty()).then_some((kind, out))
+        })())
     }
 }
 
@@ -482,12 +483,9 @@ pub fn park_here(
     seen: String,
 ) -> Result<(), StoreError> {
     let ticket = store.ticket(id)?;
-    // An unreadable event is no reason not to park: it may be the error.
-    let events: Vec<Event> = store
-        .events(id)?
-        .iter()
-        .filter_map(|row| Event::from_row(row).ok())
-        .collect();
+    // An unreadable event is no reason not to park: it may be the error. It
+    // is logged and counted, and left out.
+    let events = crate::conductor::event_read::lenient(&store.events(id)?);
     let step = match place(Shape::from(&ticket), &Facts::fold(&events), None).position {
         Position::Run(step) | Position::Wait { step, .. } => step,
         Position::Park(report) => report.step,
