@@ -284,6 +284,10 @@ impl JobRunner for Gated<'_> {
         self.jobs.same_harness(job, model)
     }
 
+    fn finished_at(&self, job: &JobHandle) -> Option<crate::types::Timestamp> {
+        self.jobs.finished_at(job)
+    }
+
     fn tools(&self, job: &JobHandle) -> Option<crate::worker::protocol::JobTools> {
         self.jobs.tools(job)
     }

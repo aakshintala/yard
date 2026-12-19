@@ -263,7 +263,7 @@ pub enum ParkReason {
     MergeWorkflow,
     /// The built branch holds more than twice the repo's `split_lines`, at
     /// the PR step before the PR opens (pipeline.md, "Splitting a big
-    /// ticket"). The triage role splits the ticket, or rules with `yard
+    /// ticket"). The park's taker splits the ticket, or rules with `yard
     /// unpark --ruling` that it stays whole, and the PR goes on.
     TooBig,
 }

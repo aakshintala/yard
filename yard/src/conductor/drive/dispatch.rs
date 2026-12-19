@@ -287,7 +287,7 @@ impl Conductor<'_> {
             }
             Step::OpenPr => {
                 // A branch over twice `split_lines` parks `too_big` for the
-                // triage role, unless that role ruled it whole at this park
+                // repo's role, unless its taker ruled it whole at this park
                 // (pipeline.md, "Splitting a big ticket").
                 if let Some(park) = self.too_big(step, ticket, facts)? {
                     return Err(park);

@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use yard::conductor::{Conductor, Event, Outcome, ParkReason, Report, Step, Wait};
+use yard::config::Questions;
 use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
@@ -26,7 +27,7 @@ use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
     Diagnosis, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
 };
-use yard::store::{LanePlace, NewTicket, Store, StoreError, TicketKind};
+use yard::store::{LanePlace, NewTicket, ParkRouting, Store, StoreError, TicketKind};
 use yard::types::{PrNumber, TicketId, Tier, Timestamp};
 
 const REPO: &str = "example/widgets";
@@ -510,14 +511,53 @@ fn a_build_cut_short_on_a_runner_without_the_tool_gets_the_uncommitted_note() {
     assert!(!note.contains("yard job end"), "{note}");
 }
 
-/// D-546-1: the retry of a cut job is a fresh job with the full brief. A fix
-/// is a `continue` node, which would otherwise resume the lane's session and
-/// be sent only what is new.
+/// t-1085: the retry of a cut job on a `continue` node resumes the lane's
+/// session when the harness can resume it, and is sent only what is new, the
+/// note about uncommitted work with it.
 #[test]
-fn a_fix_cut_short_is_retried_in_a_new_session_with_the_full_brief() {
+fn a_fix_cut_short_is_retried_by_resuming_the_lane_session() {
     let world = World::new("lane-cut");
     let ticket = world.ticket();
     world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || {
+        world.jobs.script_cut(JobKind::Fix);
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+    let rules: Vec<_> = retries(&world, ticket)
+        .into_iter()
+        .map(|(_, rule)| rule)
+        .collect();
+    assert_eq!(rules, ["cut"]);
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("resumed".to_string(), None), ("resumed".to_string(), None)]
+    );
+    let fixes: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Fix)
+        .collect();
+    assert_eq!(fixes.len(), 2);
+    assert!(
+        fixes.iter().all(|fix| fix.lane.resume.is_some()),
+        "{fixes:?}"
+    );
+    let news = fixes[1].lane.news.as_deref().unwrap_or_default();
+    assert!(news.contains("The last turn recorded no result"), "{news}");
+    assert!(news.contains(" M src/lib.rs"), "{news}");
+}
+
+/// D-546-1, t-1085: a cut that left no session the harness can resume is
+/// retried as a fresh job in a new session with the full brief, why `cut`.
+#[test]
+fn a_fix_cut_short_with_no_session_to_resume_starts_new() {
+    let world = World::new("lane-cut-new");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.cuts_unresumable();
     world.jobs.use_model(JobKind::Build, "example/a-1", "a");
     world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
     build_then_fix_after(&world, ticket, || {
@@ -547,9 +587,31 @@ fn a_fix_cut_short_is_retried_in_a_new_session_with_the_full_brief() {
     );
 }
 
-/// t-1080: the retry of a job that recorded no result is not a cut: on a
-/// `continue` node it resumes the lane's session, as any other author job
-/// does, and is sent only what is new. Only a cut starts a new session.
+/// t-1085: a cut retry whose resume the runner refuses at launch (a remote
+/// worker without the session) starts new, and the record says why `cut`.
+#[test]
+fn a_fix_cut_short_whose_resume_is_refused_at_launch_is_recorded_as_cut() {
+    let world = World::new("lane-cut-refused");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || {
+        world.jobs.refuse_resumes();
+        world.jobs.script_cut(JobKind::Fix);
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+    let picked = sessions_picked(&world, ticket, JobKind::Fix);
+    assert_eq!(
+        picked.last(),
+        Some(&("new".to_string(), Some("cut".to_string()))),
+        "{picked:?}"
+    );
+}
+
+/// t-1080: the retry of a job that recorded no result: on a `continue` node
+/// it resumes the lane's session, as any other author job does, and is sent
+/// only what is new.
 #[test]
 fn a_fix_with_no_result_is_retried_by_resuming_the_lane_session() {
     let world = World::new("lane-noresult");
@@ -1793,38 +1855,57 @@ fn a_question_pass_ends_through_the_tool() {
     assert!(asked.get("warning").is_none(), "{asked}");
 }
 
-/// P3: a `question` parks with reason `question`, for the role its kind
-/// names: `design` to surveyor, `process` to flywheel, `tools` to
-/// switchyard. The park's text carries the question and what was checked.
+/// P3: a `question` parks with reason `question`, for the role `[questions]`
+/// names for its kind: `design` to surveyor, `process` to flywheel, `tools`
+/// to switchyard. With no `[questions]`, it parks for the ticket's repo's
+/// role (parks.md section 2, D-1064-1), whatever its kind. The park's text
+/// carries the question and what was checked.
 #[test]
 fn a_question_parks_for_the_role_its_kind_names() {
+    let named = |role: &str| Some(role.to_string());
+    let by_kind = Questions {
+        design: named("surveyor"),
+        process: named("flywheel"),
+        tools: named("switchyard"),
+    };
     for (kind, role) in [
         ("design", "surveyor"),
         ("process", "flywheel"),
         ("tools", "switchyard"),
     ] {
-        let world = World::new(&format!("route-{kind}"));
-        let ticket = world.ticket();
-        let form = json!({
-            "question": "Refuse or evict? Refuse keeps the API.",
-            "kind": kind,
-            "checked": "docs/widgets.md, all of it",
-            "summary": "whether to refuse or evict",
-        });
-        world.ends_with(JobKind::Build, ticket, "question", form.to_string());
+        for (questions, expected) in [
+            (by_kind.clone(), role),
+            (Questions::default(), "coordinator"),
+        ] {
+            let mut world = World::new(&format!("route-{kind}-{expected}"));
+            let routing = ParkRouting {
+                questions,
+                repo_roles: [(REPO.to_string(), "coordinator".to_string())].into(),
+                ..ParkRouting::default()
+            };
+            world.store.set_routing(routing).unwrap();
+            let ticket = world.ticket();
+            let form = json!({
+                "question": "Refuse or evict? Refuse keeps the API.",
+                "kind": kind,
+                "checked": "docs/widgets.md, all of it",
+                "summary": "whether to refuse or evict",
+            });
+            world.ends_with(JobKind::Build, ticket, "question", form.to_string());
 
-        let report = world.run(ticket);
+            let report = world.run(ticket);
 
-        let Outcome::Park(park) = report.outcome else {
-            panic!("expected a park: {report:?}");
-        };
-        assert_eq!(park.reason, ParkReason::Question, "{kind}");
-        assert_eq!(park.step, Step::Build, "{kind}");
-        assert!(park.seen.contains("Refuse or evict?"), "{}", park.seen);
-        assert!(park.seen.contains("docs/widgets.md"), "{}", park.seen);
-        let parked = world.named(ticket, "parked");
-        assert_eq!(parked[0]["reason"], "question", "{kind}");
-        assert_eq!(parked[0]["for"], role, "{kind}");
+            let Outcome::Park(park) = report.outcome else {
+                panic!("expected a park: {report:?}");
+            };
+            assert_eq!(park.reason, ParkReason::Question, "{kind}");
+            assert_eq!(park.step, Step::Build, "{kind}");
+            assert!(park.seen.contains("Refuse or evict?"), "{}", park.seen);
+            assert!(park.seen.contains("docs/widgets.md"), "{}", park.seen);
+            let parked = world.named(ticket, "parked");
+            assert_eq!(parked[0]["reason"], "question", "{kind}");
+            assert_eq!(parked[0]["for"], expected, "{kind} {expected}");
+        }
     }
 }
 

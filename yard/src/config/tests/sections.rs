@@ -319,30 +319,72 @@ fn the_triage_role_needs_room_for_its_instructions() {
 /// surveyor.
 #[test]
 fn park_routing_carries_each_repos_import_triage() {
+    // D-1064-1: unset, a repo's import triage is the repo's role.
     let text = testing::text("yard.db");
     let config = Config::parse(&text, Path::new("")).unwrap();
-    assert_eq!(config.repo_triage("example/widgets"), "surveyor");
-    assert_eq!(
-        config.park_routing().repo_triage["example/widgets"],
-        "surveyor"
-    );
-    let console =
-        format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"switchyard\"\n");
-    let config = Config::parse(&console, Path::new("")).unwrap();
-    assert_eq!(config.repo_triage("example/widgets"), "switchyard");
-    assert_eq!(
-        config.park_routing().repo_triage["example/widgets"],
-        "switchyard"
-    );
-    assert_eq!(config.repo_triage("example/unlisted"), "switchyard");
-    let named = format!("{console}\n[repos.\"example/widgets\".import]\ntriage = \"flywheel\"\n");
-    let config = Config::parse(&named, Path::new("")).unwrap();
+    assert_eq!(config.repo_role("example/widgets"), Some("flywheel"));
     assert_eq!(config.repo_triage("example/widgets"), "flywheel");
     assert_eq!(
         config.park_routing().repo_triage["example/widgets"],
         "flywheel"
     );
+    assert_eq!(
+        config.park_routing().repo_roles["example/widgets"],
+        "flywheel"
+    );
+    // `[console] triage` takes only a repo no config lists.
+    let console =
+        format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"switchyard\"\n");
+    let config = Config::parse(&console, Path::new("")).unwrap();
+    assert_eq!(config.repo_triage("example/widgets"), "flywheel");
+    assert_eq!(config.repo_triage("example/unlisted"), "switchyard");
+    let named = format!("{console}\n[repos.\"example/widgets\".import]\ntriage = \"surveyor\"\n");
+    let config = Config::parse(&named, Path::new("")).unwrap();
+    assert_eq!(config.repo_triage("example/widgets"), "surveyor");
+    assert_eq!(
+        config.park_routing().repo_triage["example/widgets"],
+        "surveyor"
+    );
+    assert_eq!(
+        config.park_routing().repo_roles["example/widgets"],
+        "flywheel"
+    );
     assert_eq!(config.triage(), "switchyard");
+}
+
+/// parks.md section 2 (D-1064-1): every repo names its role, and the
+/// role must be configured; the load error names the repo.
+#[test]
+fn a_repo_without_a_configured_role_fails_the_load_naming_it() {
+    let text = testing::text("yard.db");
+    let unnamed = text.replace("role = \"flywheel\"\n", "");
+    assert_ne!(unnamed, text, "the example names its repo's role");
+    let error = Config::parse(&unnamed, Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[repos.\"example/widgets\"] has no role"),
+        "{error}"
+    );
+
+    let gadgets =
+        format!("{text}\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\ncheck = \"true\"\n");
+    let error = Config::parse(&gadgets, Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[repos.\"example/gadgets\"] has no role"),
+        "{error}"
+    );
+
+    let ghost = text.replace("role = \"flywheel\"", "role = \"ghost\"");
+    let error = Config::parse(&ghost, Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[repos.\"example/widgets\"] role = \"ghost\" names no configured role"),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1044,5 +1086,258 @@ fn a_display_matches_the_recorded_identity_with_its_effort() {
     assert_eq!(
         config.models.display(JobKind::Review, Tier::Normal, "b"),
         None
+    );
+}
+
+/// D-1064-2 (D-1064-1: live routing is unchanged): with the routing part
+/// of the live config as a fixture (each role's `parks` list, the repos'
+/// `role`), every park reason routes, for both repos, to the role the
+/// per-reason defaults of before t-1064 sent it to.
+#[test]
+fn every_park_reason_routes_where_it_did_before_the_repos_role() {
+    let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml");
+    let text = format!("{}\n{fixture}", testing::text("yard.db"));
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.repo_role("aakshintala/yard"), Some("coordinator"));
+    assert_eq!(config.repo_role("aakshintala/fiber"), Some("flywheel"));
+    let routing = config.park_routing();
+    // The old defaults, from `ParkRouting::taker_in` on main before t-1064
+    // (a spec_gap with no role filer went to the triage role, surveyor).
+    let before = |reason: &str| -> String {
+        match reason {
+            "host_fit" => routing.alerts.host.first().to_string(),
+            "workflow_edit" => routing.workflows.first().cloned().unwrap_or("owner".into()),
+            "questions" | "spec_gap" | "surveyor" | "no_ci_job" | "cause_not_found"
+            | "pr_closed" | "nothing_built" | "too_big" => "surveyor".to_string(),
+            "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost"
+            | "ready_failed" | "evicted" => "switchyard".to_string(),
+            "merge_workflow" => "coordinator".to_string(),
+            _ => "flywheel".to_string(),
+        }
+    };
+    let mut reasons: Vec<String> = crate::conductor::ParkReason::ALL
+        .iter()
+        .map(|reason| {
+            serde_json::to_value(reason)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    reasons.push("spend.stopped".to_string());
+    assert_eq!(reasons.len(), 33, "{reasons:?}");
+    for repo in ["aakshintala/yard", "aakshintala/fiber"] {
+        for reason in &reasons {
+            assert_eq!(
+                routing.taker_in(reason, None, Some(repo)),
+                before(reason),
+                "{reason} on {repo}"
+            );
+        }
+    }
+}
+
+/// The live-routing fixture appended to the example config, with `extra`
+/// after it.
+fn routed(extra: &str) -> Config {
+    let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml");
+    let text = format!("{}\n{fixture}\n{extra}", testing::text("yard.db"));
+    Config::parse(&text, Path::new("")).unwrap()
+}
+
+/// D-1064-3: `yard config check` reports no difference for a park whose route
+/// turns on nothing but its reason, and, by filer and question kind, only a
+/// `spec_gap` filed by a role that does not own the repo, which goes to the
+/// `parks` list's role or the repo's, as review-rounds.md section 1d has it.
+#[test]
+fn config_check_names_each_route_that_moved() {
+    let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml");
+    let config = routed("");
+    let found = super::super::route_check::differences(&config);
+    let moved: Vec<_> = found
+        .iter()
+        .map(|each| {
+            (
+                each.repo.as_str(),
+                each.reason.as_str(),
+                each.case.as_deref().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert!(
+        found
+            .iter()
+            .all(|each| each.reason == "spec_gap" && each.case.is_some()),
+        "{moved:?}"
+    );
+    for repo in ["aakshintala/yard", "aakshintala/fiber"] {
+        let owner = config.repo_role(repo).unwrap();
+        for filer in config.role_names() {
+            let named = found
+                .iter()
+                .find(|each| each.repo == repo && each.case == Some(format!("filed by {filer}")));
+            // The filer that owns the repo, or the role the parks list sends
+            // a spec_gap to anyway (surveyor), takes it as before.
+            assert_eq!(
+                named.is_some(),
+                filer != owner && filer != "surveyor",
+                "{repo} filed by {filer}: {moved:?}"
+            );
+            if let Some(each) = named {
+                assert_eq!(
+                    (each.before.as_str(), each.now.as_str()),
+                    (filer, "surveyor")
+                );
+            }
+        }
+    }
+    let (text, _) = super::super::route_check::report(&config);
+    assert!(text.contains(" routes changed:"), "{text}");
+    assert!(
+        text.contains(
+            "aakshintala/yard spec_gap (filed by switchyard): before switchyard, now surveyor"
+        ),
+        "{text}"
+    );
+    // The coordinator's list no longer holds `merge_workflow`: fiber's goes
+    // to its role, flywheel, and yard's still to its role, coordinator.
+    let moved = fixture.replace("parks = [\"merge_workflow\"]", "parks = []");
+    let text = format!("{}\n{moved}", testing::text("yard.db"));
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let found = super::super::route_check::differences(&config);
+    assert!(
+        found.iter().any(|each| each.reason == "merge_workflow"
+            && each.repo == "aakshintala/fiber"
+            && each.before == "coordinator"
+            && each.now == "flywheel"),
+        "{found:?}"
+    );
+}
+
+/// Finding 5072: before t-1064 a `spec_gap` of no role filer went to the
+/// repo's import triage role whatever a `parks` list held; the check reads
+/// that route, so a repo that triaged to coordinator and now reaches
+/// surveyor through the list is reported.
+#[test]
+fn config_check_reads_the_repos_old_import_triage_for_a_spec_gap() {
+    let before = super::super::route_check::differences(&routed(""));
+    assert!(
+        !before
+            .iter()
+            .any(|each| each.reason == "spec_gap" && each.case.is_none()),
+        "{before:?}"
+    );
+    let config = routed("[repos.\"aakshintala/yard\".import]\ntriage = \"coordinator\"\n");
+    let found = super::super::route_check::differences(&config);
+    assert!(
+        found.iter().any(|each| each.reason == "spec_gap"
+            && each.repo == "aakshintala/yard"
+            && each.case.is_none()
+            && each.before == "coordinator"
+            && each.now == "surveyor"),
+        "{found:?}"
+    );
+    // The other repo, whose triage is still the console's, is unchanged.
+    assert!(
+        !found.iter().any(|each| each.reason == "spec_gap"
+            && each.repo == "aakshintala/fiber"
+            && each.case.is_none()),
+        "{found:?}"
+    );
+}
+
+/// Finding 5076: the old route of `too_big` and of an unclaimed `spec_gap`
+/// was the repo's import triage, so a repo whose triage and role are both
+/// switchyard, with no `parks` list holding either reason, did not move.
+#[test]
+fn config_check_reports_no_move_where_the_import_triage_is_the_new_role() {
+    // Take both reasons off every list, and the repo's role to switchyard.
+    let text = include_str!("../../../tests/fixtures/park_routing/live.toml")
+        .replace("\"spec_gap\", ", "")
+        .replace(", \"too_big\"", "")
+        .replace(
+            "role = \"coordinator\"",
+            "role = \"switchyard\"\n[repos.\"aakshintala/yard\".import]\ntriage = \"switchyard\"",
+        );
+    let config = Config::parse(
+        &format!("{}\n{text}", testing::text("yard.db")),
+        Path::new(""),
+    )
+    .unwrap();
+    assert_eq!(config.repo_role("aakshintala/yard"), Some("switchyard"));
+    let found = super::super::route_check::differences(&config);
+    assert!(
+        !found.iter().any(|each| each.repo == "aakshintala/yard"
+            && matches!(each.reason.as_str(), "too_big" | "spec_gap")
+            && each.case.is_none()),
+        "{found:?}"
+    );
+    // A move away from a non-surveyor triage role is reported: the repo
+    // triaged to flywheel and its role is now switchyard.
+    let config = Config::parse(
+        &format!(
+            "{}\n{}",
+            testing::text("yard.db"),
+            text.replace("triage = \"switchyard\"", "triage = \"flywheel\"")
+        ),
+        Path::new(""),
+    )
+    .unwrap();
+    let found = super::super::route_check::differences(&config);
+    assert!(
+        found.iter().any(|each| each.repo == "aakshintala/yard"
+            && each.reason == "too_big"
+            && each.before == "flywheel"
+            && each.now == "switchyard"),
+        "{found:?}"
+    );
+}
+
+/// Finding 5075: a `question`'s route turns on its kind, and a `spec_gap`'s
+/// on its filer; the check compares each.
+#[test]
+fn config_check_compares_a_questions_kind_and_a_spec_gaps_filer() {
+    // The flywheel's list no longer holds `question`, and `[questions]`
+    // sends design to surveyor: a design question stays with surveyor, a
+    // process question was flywheel's own and is now yard's role,
+    // coordinator.
+    let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml")
+        .replace("\"imported\", \"question\", ", "\"imported\", ");
+    let text = format!(
+        "{}\n{fixture}\n[questions]\ndesign = \"surveyor\"\n",
+        testing::text("yard.db")
+    );
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let found = super::super::route_check::differences(&config);
+    let of = |repo: &str, case: &str| {
+        found.iter().find(|each| {
+            each.repo == repo && each.reason == "question" && each.case.as_deref() == Some(case)
+        })
+    };
+    assert!(
+        of("aakshintala/yard", "a design question").is_none(),
+        "{found:?}"
+    );
+    let process = of("aakshintala/yard", "a process question").expect("moves");
+    assert_eq!(
+        (process.before.as_str(), process.now.as_str()),
+        ("flywheel", "coordinator")
+    );
+    assert!(
+        of("aakshintala/fiber", "a process question").is_none(),
+        "{found:?}"
+    );
+    // A spec_gap filed by switchyard went to switchyard; now yard's goes
+    // to the list's role.
+    let filed = found.iter().find(|each| {
+        each.repo == "aakshintala/yard"
+            && each.reason == "spec_gap"
+            && each.case.as_deref() == Some("filed by switchyard")
+    });
+    assert_eq!(
+        filed.map(|each| each.now.as_str()),
+        Some("surveyor"),
+        "{found:?}"
     );
 }

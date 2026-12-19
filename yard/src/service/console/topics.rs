@@ -1391,13 +1391,13 @@ mod tests {
     use super::*;
     use crate::ports::clock::Clock;
     use crate::ports::clock::fake::FakeClock;
-    use crate::store::{Activating, Ended, Exit, NewPost, ParkRouting, Started, Subject};
+    use crate::store::{Activating, Ended, Exit, NewPost, Started, Subject};
 
     const ROLES: [&str; 2] = ["flywheel", "switchyard"];
 
     fn store() -> (Store, Arc<FakeClock>) {
         let (store, clock) = crate::store::testing::store();
-        let mut routing = ParkRouting::default();
+        let mut routing = crate::store::testing::routing();
         for role in ROLES {
             routing.activating.insert(
                 role.to_string(),

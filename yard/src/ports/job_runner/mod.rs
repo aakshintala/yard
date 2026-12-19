@@ -1065,6 +1065,10 @@ impl JobRunner for FreshJobs<'_> {
         self.held.same_harness(job, model)
     }
 
+    fn finished_at(&self, job: &JobHandle) -> Option<crate::types::Timestamp> {
+        self.held.finished_at(job)
+    }
+
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
         self.held.recorded_by(kind)
     }
@@ -1258,6 +1262,15 @@ pub trait JobRunner {
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         let _ = (job, model);
         true
+    }
+
+    /// When the harness last ran the ended job `job`: when its supervisor
+    /// wrote its end, not when `yardd` read it, which is later after a
+    /// restart. `None` when the runner cannot tell; a prompt cache's age
+    /// is then unknown and a session is not resumed for it.
+    fn finished_at(&self, job: &JobHandle) -> Option<crate::types::Timestamp> {
+        let _ = job;
+        None
     }
 
     /// The actor the record of a `kind` job's result carries: the identity

@@ -45,14 +45,19 @@ fn config_import(labels: &str, only_label: Option<&str>, triage: &str, import: &
 
 /// The repo's config with no `import.triage` and `[console] triage` set to
 /// `switchyard`, so the repo's triage role is the console's (D-741-1).
-fn config_console_triage() -> Config {
-    let text = crate::config::testing::text("yard.db").replacen(
-        "[repos.\"example/widgets\"]\n",
-        "[repos.\"example/widgets\"]\nlabels = [\"bug\"]\nonly_label = \"yard\"\n\
-         team_logins = [\"member\"]\n",
-        1,
-    ) + "\n[repos.\"example/widgets\".import]\nkind = { \"bug\" = \"bug\" }\n\
-         \n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"switchyard\"\n";
+/// A repo whose role is switchyard, with no `import.triage`, under a
+/// `[console] triage` naming another role.
+fn config_repo_role() -> Config {
+    let text = crate::config::testing::text("yard.db")
+        .replacen(
+            "[repos.\"example/widgets\"]\n",
+            "[repos.\"example/widgets\"]\nlabels = [\"bug\"]\nonly_label = \"yard\"\n\
+             team_logins = [\"member\"]\n",
+            1,
+        )
+        .replacen("role = \"flywheel\"", "role = \"switchyard\"", 1)
+        + "\n[repos.\"example/widgets\".import]\nkind = { \"bug\" = \"bug\" }\n\
+         \n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"surveyor\"\n";
     Config::parse(&text, Path::new("etc")).unwrap()
 }
 
@@ -1843,12 +1848,12 @@ fn a_sighting_posted_before_the_hold_was_set_does_not_end_it() {
     assert!(store.holds(id).unwrap().is_empty());
 }
 
-/// D-741-1: a repo with no `import.triage` sends its imported parks and
-/// its triage topics to `[console] triage`, not to surveyor.
+/// D-1064-1: a repo with no `import.triage` sends its imported parks and
+/// its triage topics to the repo's role, not to `[console] triage`.
 #[test]
-fn a_repo_without_import_triage_uses_the_console_triage_role() {
+fn a_repo_without_import_triage_uses_the_repos_role() {
     let (store, _clock) = store();
-    let config = config_console_triage();
+    let config = config_repo_role();
     let github = FakeGitHub::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     github.add_issue(issue(2, "member", &["yard"]));
@@ -1876,12 +1881,12 @@ fn a_repo_without_import_triage_uses_the_console_triage_role() {
     assert_eq!(replaced[0].addressee, "switchyard");
 }
 
-/// D-741-1: the publish path shows text it keeps to `[console] triage` when
+/// D-1064-1: the publish path shows text it keeps to the repo's role when
 /// the repo sets no `import.triage`.
 #[test]
-fn a_publish_tells_the_console_triage_role_when_the_repo_sets_none() {
+fn a_publish_tells_the_repos_role_when_the_repo_sets_no_triage() {
     let (store, _clock) = store();
-    let config = config_console_triage();
+    let config = config_repo_role();
     let github = FakeGitHub::new();
     github.add_issue(issue(1, "stranger", &["yard"]));
     let id = poll(&store, &config, &github, REPO, &same).unwrap().made[0];
