@@ -67,7 +67,9 @@ fn row_key(place: &Place) -> String {
 fn pick(st: &mut State, place: Place, tx: &mut Tx) {
     st.new_thread = false;
     channel::open(st, place);
-    tx.focus_when_shown("compose-text", true);
+    // A bare focus_when_shown is dropped when a phone-width stack moves focus onto the page it
+    // opens; focus_opened records the box as this opening's first focus (t-1112).
+    super::focus_opened(st, tx, "compose-text", true);
 }
 
 /// The menu, over everything, while open.
