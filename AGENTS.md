@@ -43,4 +43,4 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 
 ## File sizes
 
-Before a Rust, JS or Markdown file under `yard/` or `app/` grows past 800 lines, read the header of `yard/scripts/file-size.sh`: it owns the size rule and how a PR raises a file's ceiling.
+File size is never a gate: no check, in CI or yard's local check, looks at how long a file is, and a branch that grows a file past 800 lines merges like any other (t-1051). Still, split a Rust, JS or Markdown file under `yard/` or `app/` before it grows past 800 lines when the change gives a natural seam; a daily report lists oversized files to split (`yard/docs/design/pipeline.md`, "File size never gates").

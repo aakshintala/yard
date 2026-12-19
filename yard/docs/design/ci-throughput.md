@@ -38,7 +38,7 @@ The 61% is run attempts, not tests: nobody has checked how many of main's inheri
 5. Builds and tests take separate slots, so a host runs more of both without overloading.
 6. A red main's fix may take a waiting ticket's lane, and may cancel CI runs that keep it from a runner.
 
-Already on main (c42ffd00): `--no-fail-fast` in the app's tests, the file-size check blocking in CI as it does locally, the console check and the eval unit test run locally when their paths change, and two flaky tests quarantined. Test speedups are tickets t-851 to t-856. Nextest in CI with JUnit reports is in flight and is a prerequisite of section 1.
+Already on main (c42ffd00): `--no-fail-fast` in the app's tests, the console check and the eval unit test run locally when their paths change, and two flaky tests quarantined. Test speedups are tickets t-851 to t-856. Nextest in CI with JUnit reports is in flight and is a prerequisite of section 1.
 
 ## 1. yardd decides a PR's CI
 
@@ -49,7 +49,7 @@ When every Actions run that a PR's head started has finished, yardd reads each r
 `yard/ci` is `success` only when all of these hold:
 
 1. Every run of every workflow on the head finished. A run cancelled, queued or in progress means no verdict yet; yardd posts `pending` and waits.
-2. Every job that is not a test job ended `success` or `skipped`: build, clippy, fmt, file size, the source-scan scripts, the console check, the app job. A skip is trusted because the workflow files that decide it are held paths (below).
+2. Every job that is not a test job ended `success` or `skipped`: build, clippy, fmt, the source-scan scripts, the console check, the app job. A skip is trusted because the workflow files that decide it are held paths (below).
 3. Every test job uploaded its report, with the list of test binaries it built, and the report has a result for every binary on the list. A binary that did not build, crashed or timed out leaves tests unrun, and unrun tests fail the verdict, naming the binary. A test job that failed with no failed test in its report fails the verdict.
 4. Every failed test is one main fails now, by its full identity: workflow, job, binary and test name. A test that passed on a nextest retry counts as the repo's `flake` setting says, and records `flake.seen` as today.
 5. On a ticket marked `fixes_main`, none of the tests it was filed for failed. Its target tests are never forgiven, so a fix that does not fix them cannot merge (D-552-1 names them).
@@ -95,7 +95,7 @@ In a repo with `ci_verdict` set, yardd posts `yard/ci` on every open PR against 
 
 ### Prerequisites
 
-The verdict is not turned on until both workflows run their tests with nextest, upload a JUnit report and the binary list from every test job whether it passed or failed, and the file-size step blocks in both.
+The verdict is not turned on until both workflows run their tests with nextest, upload a JUnit report and the binary list from every test job whether it passed or failed.
 
 What each test job uploads, and how yardd finds it (D-858-1):
 
@@ -163,7 +163,7 @@ Built (t-860), as pipeline.md section 1 describes. Until section 1 is built, "th
 
 The local check runs, on the slot's checkout of the head:
 
-- every check CI runs that takes seconds: the repo-checks scripts (leak scan, deploy, briefs, fixtures, hermetic), fmt, the file-size check (blocking; the ceiling raise of pipeline.md section 5 still applies);
+- every check CI runs that takes seconds: the repo-checks scripts (leak scan, deploy, briefs, fixtures, hermetic), fmt. File size is never a gate: no check looks at it (pipeline.md section 5, "File size never gates");
 - the source-scan tests moved out of `cargo test` into scripts (below);
 - clippy;
 - the build of every test target;
@@ -184,7 +184,7 @@ The check's receipt is keyed by the head and the base it was diffed against, sin
 
 ### As built (t-861)
 
-Yard's own repo runs `check = "bash yard/scripts/local-check.sh"`. It runs, in order: `repo-checks.sh`, the file-size check, the console's fixture contract when its paths changed, fmt, clippy on every target, and `cargo test --all-targets --no-run`. Then come the tests `yard/scripts/check-select.sh` chooses from the paths changed since `git merge-base HEAD origin/main`, committed or not, untracked included:
+Yard's own repo runs `check = "bash yard/scripts/local-check.sh"`. It runs, in order: `repo-checks.sh`, the quarantine bring-back check, the console's fixture contract when its paths changed, fmt, clippy on every target, and `cargo test --all-targets --no-run`. Then come the tests `yard/scripts/check-select.sh` chooses from the paths changed since `git merge-base HEAD origin/main`, committed or not, untracked included:
 
 - a file under `yard/src/<module>` selects the lib tests under `<module>::`, and `tests/<module>.rs` when it exists;
 - a file under `yard/tests/<name>` selects that test binary;
@@ -196,14 +196,14 @@ Yard's own repo runs `check = "bash yard/scripts/local-check.sh"`. It runs, in o
 - `eval/` selects the eval unit tests;
 - `app/` selects the app's own fmt, clippy and tests.
 
-Docs and the quarantine and ceiling lists select nothing. `CHECK_SCOPE=all` selects every test. Every part runs even after one fails, so one run names every failure. The exception is the tests, which do not run when the test targets did not build. Each part prints `local-check: <part> ok|failed <N>s`, and the run ends `local-check: total ok|failed <N>s base <sha>`.
+Docs and the quarantine list select nothing. `CHECK_SCOPE=all` selects every test. Every part runs even after one fails, so one run names every failure. The exception is the tests, which do not run when the test targets did not build. Each part prints `local-check: <part> ok|failed <N>s`, and the run ends `local-check: total ok|failed <N>s base <sha>`.
 
 Decisions made while building:
 
 - A change with no changed path selects no tests, only the fixed parts. A base run on main would otherwise run the whole suite.
 - The choice is per top-level module of `src/`, the unit the 26-PR count above used.
 - The check runs `cargo test`, not nextest, so `check_tests` and the libtest `failed_test_pattern` read it as before. Section 5's split moves it to nextest.
-- The source scans run as scripts, before the build, in every local check and in `merge_check`: `repo-checks.sh` (migration clashes, hermetic lint) and `file-size.sh`. The one source-scan test left, the migration-version test in `store/migration_checks.rs`, is removed: `migration_clashes` reads the same list and refuses the same clashes.
+- The source scans run as scripts, before the build, in every local check and in `merge_check`: `repo-checks.sh` (migration clashes, hermetic lint) and `quarantine-check.sh`. No scan looks at file size (pipeline.md section 5). The one source-scan test left, the migration-version test in `store/migration_checks.rs`, is removed: `migration_clashes` reads the same list and refuses the same clashes.
 - A `src/<module>` that does not exist, or has no `cfg(test)` and no `tests/<module>.rs`, selects every test, since a filter on it could run none.
 - The check's receipt keys on the head's commit and the base, as well as its tree (pipeline.md section 5). A `command` node and `merge_check` key on the tree.
 - The base is `Git::merge_base`, the commit where the head left `origin/<main>` as the clone last fetched it. It joins the receipt's command hash as `base=<sha>` for the `check` node only. A `command` node and `merge_check` diff nothing, so their keys are unchanged.
@@ -285,7 +285,7 @@ A cancelled run gives no verdict, so it is no failure: no fix round, no rerun co
 
 ### Decided while building (t-863)
 
-- The `evicted` park is switchyard's to take, and its `by` is yardd. yardd also ends it once the fix no longer fixes a red main (main went green or the mark was cleared), as well as when it merges or closes, because the fix is then no longer first.
+- The `evicted` park is the ticket's repo's role's to take, and its `by` is yardd. yardd also ends it once the fix no longer fixes a red main (main went green or the mark was cleared), as well as when it merges or closes, because the fix is then no longer first.
 - Only runs of an open yard ticket's branch are cancelled, and only one whose workflow has a median from its recent successful runs. A run yard cannot place on that scale is never cancelled.
 - Cancels already made for the fix in its current queued stretch count toward what it needs, so one stretch never cancels more runs than the fix has waiting jobs.
 - `ci.cancelled_for_fix` and `ci.requeued` are recorded on the ticket whose run it was, with {`run`, `attempt`, `for`}. The rerun is asked on that ticket's own pass, once the fix's queued stretch has ended, it closed, or it no longer fixes a red main.

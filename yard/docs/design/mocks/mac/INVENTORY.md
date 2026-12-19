@@ -15,7 +15,7 @@ Tokens shared by every page: `--owner` #1E5A44, `--lamp` #F2B705, `--lamp-soft`,
 3. Search: a capsule button (radius 18) reading "⌕ Search", with a kbd "⌘K".
 4. "Inbox": a "!" glyph and a `--lamp` badge with the needs-you count ("2").
 5. "Channels" heading (12px bold, quiet), with a "+" titled "New channel". The "+" is at opacity 0 until the heading is hovered. `?plus=1` in mock-mac shows it all the time. Rows (each with a "#"): "general"; "fiber" (badge "1", bold); "console" (bold); "flaky-tests"; "box-install" (muted, quiet).
-6. "Direct": each row has a 20px rounded-square mark (radius 5) with the role's initial, and an 8px green presence dot at the bottom right on live roles. "Surveyor" (badge "1", live); "Flywheel" (bold, live); "Switchyard"; "Coordinator" (live); "Design" (live)
+6. "Direct": each row has a 20px rounded-square mark (radius 5) with the role's initial, and an 8px green presence dot at the bottom right on live roles. "Alder" (badge "1", live); "Birch" (bold, live); "Cedar"; "Coordinator" (live); "Design" (live)
 7. "Yard": "▤ Tickets", with a plain quiet count "132" (no badge); "◎ System", which adds dot + word only when not running; "▥ Reports"
 - `?home=b` (mock-mac) adds a "⌂ Home" row.
 - There is no gear and no Settings entry anywhere in the Mac shell.
@@ -42,7 +42,7 @@ Tokens shared by every page: `--owner` #1E5A44, `--lamp` #F2B705, `--lamp-soft`,
 - Hover toolbar: "+1", "👍", "👀", "☺︎+", "💬 Reply in thread", "↪︎ Forward", "⋮ More".
 - "More" menu: "Quote" Q (only with a selection), "Reply" R, "Copy text" ⌘C, "Copy link", "Share…".
 - The emoji picker is a 16-emoji grid. Reactions are 24px pills; the owner's own has a `--tick` border.
-- Box: the rich box of app.md (The box on the Mac). A rounded rectangle (radius 10) in three rows: formatting (Bold, Italic, Strikethrough | Link | Numbered, Bulleted | Quote | Code, Code block), the rich field, and controls (+, Aa, emoji, @ at the left; Send as an up arrow at the right, dimmed while empty). Aa hides the formatting row and is remembered. Typed Markdown converts as typed; @ or `@role` puts a role pill in the text and shows "Also sends to **Role**". Placeholder: "New thread in #console", or "Message Surveyor" in a direct. `?demo=1` fills the first box with a formatted draft; `?md=1` shows under each box the Markdown a send would carry.
+- Box: the rich box of app.md (The box on the Mac). A rounded rectangle (radius 10) in three rows: formatting (Bold, Italic, Strikethrough | Link | Numbered, Bulleted | Quote | Code, Code block), the rich field, and controls (+, Aa, emoji, @ at the left; Send as an up arrow at the right, dimmed while empty). Aa hides the formatting row and is remembered. Typed Markdown converts as typed; @ or `@role` puts a role pill in the text and shows "Also sends to **Role**". Placeholder: "New thread in #console", or "Message Alder" in a direct. `?demo=1` fills the first box with a formatted draft; `?md=1` shows under each box the Markdown a send would carry.
 ### Thread card
 - Header, left to right: "Thread" + small "# console" (with a space); member faces: 24px circles overlapping −5px, plus a count; "⋯" (menu: "Rename", "Move to…", "Summarise", "Mute", "Mark done"); the expand button; "×", which closes the card
 - Expand button: Titled "Expand thread to the channel's width"; expanded, "Collapse thread". Expanded, the channel card is hidden and the thread is centred at 860px. `?full=1` opens it expanded.
@@ -53,7 +53,7 @@ Tokens shared by every page: `--owner` #1E5A44, `--lamp` #F2B705, `--lamp-soft`,
 ### Inbox
 - Header: "Inbox", sub "2 need you, 2 unread".
 - Sections (13px bold quiet headings): "Needs you", then "Unread".
-- A Needs-you entry shows its place ("#console", "Surveyor") and is drawn in full.
+- A Needs-you entry shows its place ("#console", "Alder") and is drawn in full.
 - An Unread entry is clamped to 2 lines, plus a 13px "Name: last text" line. It has no unread dot.
 ### Titles
 - Only `?title=1` entries carry a title.
@@ -63,7 +63,7 @@ Tokens shared by every page: `--owner` #1E5A44, `--lamp` #F2B705, `--lamp-soft`,
 - Role marks are rounded squares: 34px/radius 8 on entries, 20px/radius 5 in the sidebar and reply line.
 - Thread member faces are 24px circles.
 - The glyph is the first letter of the name ("You" for the owner); yardd's is "◆".
-- Colours (`COL`, identical in shell, mac and phone): owner #1E5A44; surveyor #2F5DA8; flywheel #7B3FA0; switchyard #B5452B; coordinator #B4306A; design #8A6A00; yardd #66736C
+- Colours (`COL`, identical in shell, mac and phone): owner #1E5A44; alder #2F5DA8; birch #7B3FA0; cedar #B5452B; coordinator #B4306A; design #8A6A00; yardd #66736C
 ### Signals
 - Bold row = unread.
 - Lamp badge with a number = needs-you count (channels, directs, Inbox).
@@ -155,7 +155,7 @@ Bars are glass and float. `.ib` buttons are 44px, radius 22.
 ### Status by state
 - Merged (t-49): green disc with a check; "Merged 3 Dec after 2 review rounds."; no second line.
 - Running (t-428): `--tick` ring with a dot; "Checking the fix from review round 1, on the Mac."; "Started 09:12".
-- Parked (`?state=parked`): The block is filled `--lamp-soft`, with a 4px `--lamp` left border. Mark: a lamp disc with "!". "Parked for flywheel: the job failed at the check."; Second line, in `--lamp-ink`: "The local check failed after the fix, on 6e76fe9. Parked since 01:36, nobody has answered yet."; Buttons: "Unpark" (primary) and "Answer". The status block holds the only actions.
+- Parked (`?state=parked`): The block is filled `--lamp-soft`, with a 4px `--lamp` left border. Mark: a lamp disc with "!". "Parked for birch: the job failed at the check."; Second line, in `--lamp-ink`: "The local check failed after the fix, on 6e76fe9. Parked since 01:36, nobody has answered yet."; Buttons: "Unpark" (primary) and "Answer". The status block holds the only actions.
 ### Rail facts, in order
 - Label 12px quiet over value 14px: "State"; "Milestone" (a link); "PR" (a link); "Review" ("N round(s)"); "Cost" ("4 jobs, $3.10", or quiet "8 jobs, not recorded"); "Labels" (12px chips); "Threads" (one link per line); "Filed" ("<role>, <d Mon>")
 - Then a quiet link row: "Changes", and "Issue #218" on 49.
@@ -184,7 +184,7 @@ Bars are glass and float. `.ib` buttons are 44px, radius 22.
 - Inside: a 230px list on the left (hairline at its right) and the report beside it (`.col` max 760px).
 - The header hairline follows the report's scroll.
 ### The list
-- "Standing": watch mark, "Yard", "At risk, coordinator, today 16:00"; good mark, "Fiber", "On track, flywheel, today 14:30"
+- "Standing": watch mark, "Yard", "At risk, coordinator, today 16:00"; good mark, "Fiber", "On track, birch, today 14:30"
 - "Weekly": "The week", "1 to 8 Dec: flow, parks, spend".
 - `?r=yard` (the default), `?r=fiber`, `?r=week`.
 ### A standing report (Yard)
@@ -196,7 +196,7 @@ Bars are glass and float. `.ib` buttons are 44px, radius 22.
 6. Opening a finding shows: a paragraph that ends with what changes the judgement ("This moves to watch once …" / "This turns bad if …"); a 12px evidence head, then a table, line chart, bar list or 28px stats
 7. Folded detail: three `<details>`, each with a chevron, a bold quiet name and a quiet summary. "Milestones": a table of Milestone | Done | bar | Open bugs, plus a note. "Next up": a numbered ticket list; "urgent" in small text. "All numbers": Measure | Value | Period.
 - Sample values carry a small "sample" capsule ("Not stored yet; an illustrative value").
-- Fiber has the same parts: byline "Written by flywheel, who owns Fiber's health, today 14:30. Every figure is sample in this mock.", "On track", three findings.
+- Fiber has the same parts: byline "Written by birch, who owns Fiber's health, today 14:30. Every figure is sample in this mock.", "On track", three findings.
 ### The weekly report (`?r=week`)
 - Header sub: "The week, 1 to 8 Dec". A `.seg`: "This week" (on), "30 days", "90 days".
 - Lead: four 17px sentences (flow, median, parks, spend).
@@ -215,11 +215,11 @@ Bars are glass and float. `.ib` buttons are 44px, radius 22.
 - paused (pause): "Yard is paused: the owner paused it for a yardd deploy at 16:30. Nothing new starts; running jobs finish." + a primary "Resume".
 - down (bad): "yardd is not answering since 16:42. Nothing is running."
 ### Strip (13px, gaps 6×20px, items nowrap, glyph then text)
-- running/paused: "yardd up 3 h", "main green", "backup 12 min ago", "2 machines connected" (bad "1 of 2 machines connected" under `?box=down`), watch "flywheel silent 2 h 40 min".
+- running/paused: "yardd up 3 h", "main green", "backup 12 min ago", "2 machines connected" (bad "1 of 2 machines connected" under `?box=down`), watch "birch silent 2 h 40 min".
 - down: quiet "Last known at 16:42", then stale "main green", "backup at 16:30", "2 machines connected" (all quiet).
 - Down adds: "Start it on the Mac with `yard up`. The 6 running jobs pick up where they left off."
 ### Facts line
-- 12px quiet: "Version 91e0d53, deployed 13:50 by switchyard. Database 412 MB."
+- 12px quiet: "Version 91e0d53, deployed 13:50 by cedar. Database 412 MB."
 ### Needs attention
 - A card 24px below: rule border, radius 12, rows padded 10px 14px with hairlines between.
 - Row: a 22px glyph, the title (weight 500), a 13px quiet line, a chevron.
@@ -275,7 +275,7 @@ Bars are glass and float. `.ib` buttons are 44px, radius 22.
 ### System
 - t-483 and its sentence.
 - 16:30, 16:42, "3 h", "12 min", "2 h 40 min".
-- 91e0d53, 13:50, switchyard, 412 MB.
+- 91e0d53, 13:50, cedar, 412 MB.
 - Machine names; lane/build/slot counts; disk 37/129 GB; floor 20 GB; memory; "4 threads".
 - Every running, parked and waiting row.
 - Every quota figure, rate, reset day and provider.

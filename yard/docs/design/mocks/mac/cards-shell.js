@@ -5,7 +5,7 @@
   const QS = new URLSearchParams(location.search);
   const SYS = ["paused", "down"].includes(QS.get("sys")) ? QS.get("sys") : "running";
   const SYSW = { running: "Running", paused: "Paused", down: "Down" }[SYS], dot = `<span class="live ${SYS}"></span>`;
-  const COL = { owner: "#1E5A44", surveyor: "#2F5DA8", flywheel: "#7B3FA0", switchyard: "#B5452B", coordinator: "#B4306A", design: "#8A6A00", yardd: "#66736C" };
+  const COL = { owner: "#1E5A44", alder: "#2F5DA8", birch: "#7B3FA0", cedar: "#B5452B", coordinator: "#B4306A", design: "#8A6A00", yardd: "#66736C" };
   const NAME = r => r === "owner" ? "You" : r === "yardd" ? "Yard" : r[0].toUpperCase() + r.slice(1);
   const mk = r => `<span class="mk" style="background:${COL[r]}">${r === "yardd" ? "◆" : NAME(r)[0]}</span>`;
   // The places mock-mac.html lists, in its order.
@@ -15,9 +15,9 @@
     { id: "console", kind: "ch", name: "console", needs: 0, unread: true },
     { id: "flaky-tests", kind: "ch", name: "flaky-tests", needs: 0 },
     { id: "box-install", kind: "ch", name: "box-install", needs: 0, muted: true },
-    { id: "@surveyor", kind: "dm", role: "surveyor", needs: 1, live: true },
-    { id: "@flywheel", kind: "dm", role: "flywheel", needs: 0, live: true, unread: true },
-    { id: "@switchyard", kind: "dm", role: "switchyard", needs: 0 },
+    { id: "@alder", kind: "dm", role: "alder", needs: 1, live: true },
+    { id: "@birch", kind: "dm", role: "birch", needs: 0, live: true, unread: true },
+    { id: "@cedar", kind: "dm", role: "cedar", needs: 0 },
     { id: "@coordinator", kind: "dm", role: "coordinator", needs: 0, live: true },
     { id: "@design", kind: "dm", role: "design", needs: 0, live: true },
   ];

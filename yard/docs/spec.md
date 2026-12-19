@@ -21,7 +21,7 @@ Evidence behind the redesign (role interviews, 2026-12-01):
 
 1. Runs on macOS (the Mac) and Linux (the box).
 2. Can run work on Claude Code, pi, Fiber and Muse. Its own harness layer (`docs/design/harness.md`) starts and holds each harness.
-3. Three persistent role agents manage everything: surveyor owns design on Fiber, flywheel operates the lanes, switchyard maintains the tooling.
+3. One role per repo manages all of that repo, and a chief of staff outside yard holds the machines and the tools across the repos (owner 2026-12-19, one role per repo; design/roles.md section 1, Areas). Until 2026-12-19 three roles split the areas: design, the lanes and the tooling.
 4. The owner interacts through something better than chat, ideally without opening Claude Code.
 5. GitHub stays for code, PRs and free CI.
 6. Nothing in flight has to survive the cutover.
@@ -68,8 +68,8 @@ Do not use "hub", "session", "keeper" or "delegate" for yard's own parts: they a
   - Every close gets a resolution note with its reason, including closes with no PR: won't-do, duplicate, split, and a fix whose diagnosed cause changed.
 - One-time import: open issues become live tickets. Closed issues come in as a read-only archive with their comments, searchable with SQLite's full-text index. The import is resumable.
 - Tickets have dependency edges. The ready list is every ticket with nothing blocking it. A claim has a lease, so a dead lane's ticket frees itself.
-- Surveyor owns triage of every new ticket (outside issues, flake reports, sightings filed by lanes): labelling, deduplication and state. A "new ticket" event wakes it.
-- Surveyor sets scope (milestones, areas); flywheel sets order within it.
+- The ticket's repo's role owns triage of every new ticket (outside issues, flake reports, sightings filed by lanes): labelling, deduplication and state. A "new ticket" event wakes it.
+- The repo's role sets scope (milestones, areas) and the order within it; the chief of staff sets the order between repos.
 
 ### 4.3 Decisions
 
@@ -102,7 +102,7 @@ Rules:
 - Branch updates merge main into the branch and never rebase. A merge conflict gets up to two mechanical tries (merge, rebuild, recheck) between parks.
 - A failed check is rerun once. If it then passes, the test is recorded; a second sighting files a flake ticket.
 - A test that fails on the base commit too while CI is green files a host ticket and does not park the lane. CI is the merge gate.
-- Lanes start automatically from the ready list up to the lane cap per host. Any role sets the caps, never above the host's ceiling (identities.md section 1); flywheel is asked first.
+- Lanes start automatically from the ready list up to the lane cap per host. Any role sets the caps, never above the host's ceiling (identities.md section 1); the chief of staff is asked first.
 - Sweep tickets keep exclusivity: a sweep's claim on its paths blocks other lanes from those paths. Ordinary tickets claim no paths.
 
 Leaving the common path:
@@ -125,8 +125,8 @@ Alerts and brakes:
 - A behaviour finding blocks only when the PR introduced or changed that behaviour; the scoped verify decides that too. Older defects are filed as tickets.
 - A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`.
 - Reviews come from a different model family than the author.
-- Question pass: on every ticket at claim, a job lists every question no doc answers; surveyor settles them, sending user-visible ones to the owner. It passes straight through when it finds nothing. (fiber#4584 and fiber#688 churned on questions nobody asked up front.) The conductor logs how often it finds something. `plan-check` stays inside planning, and the `needs-plan` label means only that a plan is needed.
-- A standing architecture review runs on a cadence, reads whole modules, starts with the most-edited ones, files tickets through surveyor and blocks nothing. There is no line-count gate.
+- Question pass: on every ticket at claim, a job lists every question no doc answers; the ticket's repo's role settles them, sending user-visible ones to the owner. It passes straight through when it finds nothing. (fiber#4584 and fiber#688 churned on questions nobody asked up front.) The conductor logs how often it finds something. `plan-check` stays inside planning, and the `needs-plan` label means only that a plan is needed.
+- A standing architecture review runs on a cadence, reads whole modules, starts with the most-edited ones, files tickets through the repo's role and blocks nothing. There is no line-count gate.
 
 ### 4.6 Permissions
 
@@ -145,6 +145,7 @@ Alerts and brakes:
 - A question carries a full body: its context, the options argued at full strength and a recommendation. One question per message.
 - One CLI for every agent on any harness: `yard post`, `yard read`, `yard wait`. Waiting is how a role or lane sleeps until an event. It replaces inbox files and harness-specific session messages.
 - Roles are event-driven, with no timers.
+- The role model (one role per repo, the chief of staff, who ratifies whom, and how a role names itself) is design/roles.md section 1 (owner 2026-12-19, one role per repo).
 
 ### 4.8 Console
 
@@ -159,7 +160,7 @@ Alerts and brakes:
 
 ### 4.9 Hosts
 
-- `yardd` and the three roles on the box; the Mac is a lane host.
+- `yardd` and the roles on the box; the Mac is a lane host. The chief of staff also reaches the hosts by SSH, outside yard (design/identities.md section 1).
 - Each lane host runs a yard worker that connects out to `yardd` and takes launch orders. `yardd` never connects in to a lane host, so no host holds an SSH key for another. (Today the box cannot start a job on the Mac.)
 - Lanes on the box run inside a systemd slice with a memory ceiling and a lower CPU weight, so `yardd` and the roles keep a reserved share.
 - Requirements:
