@@ -6,28 +6,53 @@
 
 use std::sync::Arc;
 
-use rune::{El, Tx, col, row, text};
+use rune::{El, TextEdit, Tx, col, row, text};
 use rune_kit::markdown::MissingImage;
-use rune_kit::{Button, ButtonVariant, Kit, Markdown};
+use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextInput};
 
 use super::section::{Kind, Section};
 use super::{Screen, State, home, settings};
 use crate::client::picture::WriteError;
 use crate::client::system::{self as client, Recorded, System};
 
+/// A write a card sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Act {
+    /// Confirm: a pending record is what the owner said.
+    #[default]
+    Confirm,
+    /// "Not what I said": it never was.
+    Retract,
+    /// End: a record that holds is over (D-1099-1).
+    End,
+}
+
+impl Act {
+    /// Whether a card in `state` still takes this write.
+    fn takes(self, state: &str) -> bool {
+        match self {
+            Act::Confirm => state == "pending",
+            Act::Retract => state == "pending" || state == "holds",
+            Act::End => state == "holds",
+        }
+    }
+}
+
 /// What the owner is doing with the cards.
 #[derive(Default)]
 pub struct Cards {
-    /// A Confirm or "Not what I said" pressed and waiting for its second press: the decision,
-    /// and whether it confirms.
-    asking: Option<(String, bool)>,
+    /// A Confirm, "Not what I said" or End pressed and waiting for its second press: the
+    /// decision, and the write.
+    asking: Option<(String, Act)>,
+    /// End's "Why" box, sent as `why` when it holds words.
+    why: TextEdit,
     sending: bool,
     /// Why a write was not taken, with the decision it was for.
     error: Option<(String, String)>,
     /// A write that got no reply: the console may have it, and the next read says.
-    checking: Option<(String, bool)>,
-    /// Whether the write last sent confirms: which action `error` belongs to.
-    confirms: bool,
+    checking: Option<(String, Act)>,
+    /// The write last sent: which action `error` belongs to.
+    acting: Act,
     /// Opened from Needs you: scroll to the card that waits once the read is drawn.
     to_pending: bool,
 }
@@ -46,11 +71,11 @@ impl Cards {
     pub(super) fn landed(&mut self, sys: Option<&System>) {
         let Some(sys) = sys else { return };
         let checking = self.checking.take();
-        // A card still waits for the action when it is pending, or, for a retraction, holds.
-        let waits = |d: &str, confirm: bool| {
-            sys.recorded_answers.iter().any(|a| {
-                a.decision == d && (a.state == "pending" || (!confirm && a.state == "holds"))
-            })
+        // A card still waits for the action while its state takes it.
+        let waits = |d: &str, act: Act| {
+            sys.recorded_answers
+                .iter()
+                .any(|a| a.decision == d && act.takes(&a.state))
         };
         if self.asking.as_ref().is_some_and(|(d, c)| !waits(d, *c)) {
             self.asking = None;
@@ -59,7 +84,7 @@ impl Cards {
         if self
             .error
             .as_ref()
-            .is_some_and(|(d, _)| !waits(d, self.confirms))
+            .is_some_and(|(d, _)| !waits(d, self.acting))
         {
             self.error = None;
         }
@@ -123,13 +148,22 @@ pub(super) fn tick(st: &mut State) -> bool {
     true
 }
 
-fn ask(decision: String, confirm: bool) -> impl Fn(&mut State) + 'static {
+fn ask(decision: String, act: Act) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| {
         if let Some(s) = find(st) {
-            s.cards.asking = Some((decision.clone(), confirm));
+            s.cards.asking = Some((decision.clone(), act));
+            s.cards.why = TextEdit::default();
             s.cards.error = None;
         }
     }
+}
+
+/// End's "Why" box, or a spare while no Answers section is open.
+fn why(st: &mut State) -> &mut TextEdit {
+    if find(st).is_none() {
+        return &mut st.spare;
+    }
+    &mut find(st).expect("answers is open").cards.why
 }
 
 fn cancel(st: &mut State) {
@@ -138,45 +172,50 @@ fn cancel(st: &mut State) {
     }
 }
 
-/// Sends the write asked for: Confirm, or "Not what I said".
+/// Sends the write asked for: Confirm, "Not what I said" or End, with End's why.
 fn send(st: &mut State) {
     let Some(s) = find(st) else { return };
-    let Some((decision, confirm)) = s.cards.asking.clone() else {
+    let Some((decision, act)) = s.cards.asking.clone() else {
         return;
     };
-    submit(st, decision, confirm, false);
+    let why = s.cards.why.text.trim().to_owned();
+    submit(st, decision, act, why, false);
 }
 
 /// Sends the write of `decision`; `again` when it is the one sent by itself after sign-in,
 /// which is not sent a third time.
-fn submit(st: &mut State, decision: String, confirm: bool, again: bool) {
+fn submit(st: &mut State, decision: String, act: Act, why: String, again: bool) {
     let Some(origin) = st.kept() else { return };
     let Some(s) = find(st) else { return };
     if s.cards.sending {
         return;
     }
     s.cards.sending = true;
-    s.cards.confirms = confirm;
+    s.cards.acting = act;
     s.cards.error = None;
     let passkey = Arc::clone(&st.passkey);
     let on = decision.clone();
-    let work = move |fetch: &dyn crate::client::Fetch| match confirm {
-        true => client::confirm(fetch, &*passkey, &origin, &on),
-        false => client::retract(fetch, &*passkey, &origin, &on),
+    let said = why.clone();
+    let work = move |fetch: &dyn crate::client::Fetch| match act {
+        Act::Confirm => client::confirm(fetch, &*passkey, &origin, &on),
+        Act::Retract => client::retract(fetch, &*passkey, &origin, &on),
+        Act::End => client::end(fetch, &*passkey, &origin, &on, Some(&said)),
     };
     let named = decision.clone();
+    let kept = why.clone();
     let started = super::run(st, work, move |st, answer, _: &mut Tx| {
-        sent(st, named, confirm, answer, again)
+        sent(st, named, act, kept, answer, again)
     });
     if !started {
-        sent(st, decision, confirm, Err(WriteError::NoAnswer), again);
+        sent(st, decision, act, why, Err(WriteError::NoAnswer), again);
     }
 }
 
 fn sent(
     st: &mut State,
     decision: String,
-    confirm: bool,
+    act: Act,
+    why: String,
     answer: Result<(), WriteError>,
     again: bool,
 ) {
@@ -194,13 +233,13 @@ fn sent(
                 decision.clone(),
                 "Yard did not answer. Checking whether it took this".into(),
             ));
-            s.cards.checking = Some((decision, confirm));
+            s.cards.checking = Some((decision, act));
             settings::load(st);
         }
         Err(WriteError::SignIn) if !again => {
             let then: super::signin::Again = Box::new(move |st, signed| {
                 if signed {
-                    submit(st, decision, confirm, true);
+                    submit(st, decision, act, why, true);
                 } else if let Some(s) = find(st) {
                     s.cards.error = Some((decision, WriteError::SignIn.line()));
                 }
@@ -272,10 +311,11 @@ fn fact(name: &str, value: String, k: &Kit) -> El {
         .child(value.grow(1.0).min_w(0.0).flex_basis(k.text_size(120.0)))
 }
 
-/// The second press: what the write does, and the button that sends it.
-fn asked(c: &Cards, a: &Recorded, confirm: bool, k: &Kit) -> El {
+/// The second press: what the write does, and the button that sends it. End has an optional
+/// "Why" box, and its button reads "Ending…" while the write is out.
+fn asked(c: &Cards, a: &Recorded, act: Act, k: &Kit) -> El {
     let d = &a.decision;
-    let (q, line, label) = if confirm {
+    let (q, line, label) = if act == Act::Confirm {
         let names: Vec<String> = a.roles.iter().map(|r| home::name(r)).collect();
         let for_whom = match names.split_last() {
             None => "the roles it is for".to_owned(),
@@ -290,6 +330,12 @@ fn asked(c: &Cards, a: &Recorded, confirm: bool, k: &Kit) -> El {
             format!("Once confirmed it counts as your answer{item}, and {for_whom} can act on it."),
             "Confirm",
         )
+    } else if act == Act::End {
+        (
+            "End this answer?",
+            "The record stops holding; nothing is parked or undone.".to_owned(),
+            if c.sending { "Ending…" } else { "End" },
+        )
     } else {
         (
             "Not what you said?",
@@ -300,7 +346,7 @@ fn asked(c: &Cards, a: &Recorded, confirm: bool, k: &Kit) -> El {
             "Not what I said",
         )
     };
-    col()
+    let mut out = col()
         .w_full()
         .gap(8.0)
         .child(
@@ -316,38 +362,49 @@ fn asked(c: &Cards, a: &Recorded, confirm: bool, k: &Kit) -> El {
                 .color(k.c.text_muted)
                 .wrap()
                 .w_full(),
-        )
-        .child(
-            // The second button goes under the first when the two do not fit side by side.
-            row()
-                .flex_wrap()
-                .gap(8.0)
-                .child(
-                    Button::new(label)
-                        .variant(if confirm {
-                            ButtonVariant::Neutral
-                        } else {
-                            ButtonVariant::Danger
-                        })
-                        .disabled(c.sending)
-                        .on_press(send)
-                        .build(k)
-                        .key(format!("confirm-send-{d}")),
-                )
-                .child(
-                    Button::new("Cancel")
-                        .variant(ButtonVariant::Ghost)
-                        .on_press(cancel)
-                        .build(k)
-                        .key(format!("confirm-cancel-{d}")),
-                ),
-        )
+        );
+    if act == Act::End {
+        out = out.child(
+            TextInput::new(&c.why)
+                .label("Why (optional)")
+                .width(None)
+                .read_only(c.sending)
+                .on_edit(why)
+                .build(k)
+                .key(format!("confirm-why-{d}")),
+        );
+    }
+    out.child(
+        // The second button goes under the first when the two do not fit side by side.
+        row()
+            .flex_wrap()
+            .gap(8.0)
+            .child(
+                Button::new(label)
+                    .variant(if act == Act::Confirm {
+                        ButtonVariant::Neutral
+                    } else {
+                        ButtonVariant::Danger
+                    })
+                    .disabled(c.sending)
+                    .on_press(send)
+                    .build(k)
+                    .key(format!("confirm-send-{d}")),
+            )
+            .child(
+                Button::new("Cancel")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(cancel)
+                    .build(k)
+                    .key(format!("confirm-cancel-{d}")),
+            ),
+    )
 }
 
 /// The confirm card: what was asked leads; then the owner's words as recorded, what it covers,
 /// how long it lasts and the role that recorded it. Pending, Confirm and "Not what I said"; one
-/// that holds, its tag and "Not what I said" (console-api.md, `recorded_answers[].state`); any
-/// other, its tag and no button.
+/// that holds, its tag, "Not what I said" and End (console-api.md, `recorded_answers[].state`;
+/// D-1099-1); any other, its tag and no button.
 pub(super) fn card(c: &Cards, a: &Recorded, k: &Kit) -> El {
     let d = &a.decision;
     let pending = a.state == "pending";
@@ -418,29 +475,38 @@ pub(super) fn card(c: &Cards, a: &Recorded, k: &Kit) -> El {
         return out;
     }
     match &c.asking {
-        Some((on, confirm)) if on == d => out = out.child(asked(c, a, *confirm, k)),
+        Some((on, act)) if on == d => out = out.child(asked(c, a, *act, k)),
         _ => {
             // The second button goes under the first when the two do not fit side by side.
             let mut pair = row().flex_wrap().gap(8.0);
             if pending {
                 pair = pair.child(
                     Button::new("Confirm")
-                        .on_press(ask(d.clone(), true))
+                        .on_press(ask(d.clone(), Act::Confirm))
                         .build(k)
                         .key(format!("confirm-{d}-yes"))
                         .label(format!("Confirm: {}", a.text)),
                 );
             }
-            out = out.child(
-                pair.child(
-                    Button::new("Not what I said")
-                        .variant(ButtonVariant::Outline)
-                        .on_press(ask(d.clone(), false))
-                        .build(k)
-                        .key(format!("confirm-{d}-no"))
-                        .label(format!("Not what I said: {}", a.text)),
-                ),
+            pair = pair.child(
+                Button::new("Not what I said")
+                    .variant(ButtonVariant::Outline)
+                    .on_press(ask(d.clone(), Act::Retract))
+                    .build(k)
+                    .key(format!("confirm-{d}-no"))
+                    .label(format!("Not what I said: {}", a.text)),
             );
+            if holds {
+                pair = pair.child(
+                    Button::new("End")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(ask(d.clone(), Act::End))
+                        .build(k)
+                        .key(format!("confirm-{d}-end"))
+                        .label(format!("End: {}", a.text)),
+                );
+            }
+            out = out.child(pair);
         }
     }
     if let Some((_, e)) = c.error.as_ref().filter(|(on, _)| on == d) {

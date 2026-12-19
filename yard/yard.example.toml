@@ -284,6 +284,11 @@ path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # idle_secs = 300
 # Optional: the same while a tool the model called runs. Default 1800.
 # tool_idle_secs = 1800
+# Optional: the transcript size, in tokens, under which a session past its
+# harness's cache_ttl_minutes is still resumed; over it, the next turn starts
+# fresh with a handoff (docs/design/pipeline.md, section 4, "The session-age
+# rule"). Default 100000.
+resume_max_tokens = 100000
 
 # The program each model's jobs run in. Every model of every list, the
 # model steps below and the roles' own, is served by exactly one harness:
@@ -295,11 +300,17 @@ path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # refuse_harness (deploy/INSTALL.md).
 # Optional: carries_env = false marks a harness whose jobs do not get the
 # caller's environment. Default true.
+# Optional: cache_ttl_minutes is how long the provider keeps a session's
+# prompt cache warm after its last turn: inside it a session is resumed,
+# past it only under [jobs] resume_max_tokens (docs/design/pipeline.md,
+# section 4, "The session-age rule"). Unset, claude is 60, codex 30, and any
+# other harness (pi among them) 5 until measured.
 # The lists below name placeholder models, model-a and model-b, which claude
 # serves here: name your own.
 [harness.claude]
 program = "claude"
 models = ["claude-", "model-a", "model-b"]
+cache_ttl_minutes = 60
 
 # Fiber's sessions run in its hub, a daemon reached over a socket
 # ($FIBER_HOME/run/hub), so they do not get the job's environment.

@@ -263,7 +263,8 @@ pub struct LiveConfig {
     pub yard: PathBuf,
     /// The `PATH` model jobs and the check run with: `[jobs] path`, or the
     /// worker's own file's `path`. Nothing of this process's own `PATH`
-    /// reaches a job.
+    /// reaches a job. The runner puts the directory of the `yard` it runs
+    /// first on it, so a job's plain `yard` is that build (t-1105).
     pub path: OsString,
     /// Where the runner keeps one dir per job.
     pub state: PathBuf,

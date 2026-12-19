@@ -380,6 +380,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
                 program: claude.display().to_string(),
                 models: vec!["example/".to_string()],
                 carries_env: true,
+                cache_ttl_minutes: None,
             },
         )]
         .into(),
