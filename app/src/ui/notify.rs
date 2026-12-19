@@ -14,7 +14,7 @@
 //! permission again, so what the owner changed in system settings takes effect at once. Every
 //! device the console keeps for this one is remembered, not only the last: a new address or a new
 //! console takes the earlier ones back, and one the console can not be reached for stays kept until
-//! it is. The Mac waits on Rune for its address (`platform::notify::WAITS`).
+//! it is. A pin without Rune's Mac hook makes the Mac wait for its address (`platform::notify::WAITS`).
 
 use rune::prefs::{FromPrefsValue, ToPrefsValue};
 use rune::rune_json::Value;
@@ -149,14 +149,37 @@ fn send(st: &mut State) {
     };
     let label = system::label();
     let to = origin.clone();
+    let token_sent = token.clone();
     super::run(
         st,
         move |fetch| push::subscribe(fetch, &to, &token, &label),
-        move |st, got, _| sent(st, origin, got),
+        move |st, got, _| sent(st, origin, &token_sent, got),
     );
 }
 
-fn sent(st: &mut State, origin: String, got: Result<Option<u64>, WriteError>) {
+/// The answer to a subscription. It counts only while it is still the request this device would
+/// make now: the permission is on, and the console and the address are the ones sent. An answer
+/// that is not (the owner turned notifications off, changed the address or switched console while
+/// it was in flight) leaves the screen and the other devices alone and takes back only the device
+/// it made, which stays remembered until the console says it is gone.
+fn sent(st: &mut State, origin: String, token: &str, got: Result<Option<u64>, WriteError>) {
+    let current = st.notify.allowed == Some(Allowed::Yes)
+        && st.kept().as_deref() == Some(origin.as_str())
+        && st.notify.token.as_deref() == Some(token);
+    if !current {
+        if let Ok(Some(id)) = got {
+            let late = Kept { origin, id };
+            let mut all = kept(st);
+            if !all.contains(&late) {
+                all.push(late.clone());
+            }
+            match st.prefs.set(KEPT, &all) {
+                Ok(_) => take_back(st, vec![late]),
+                Err(_) => take_back_unkept(st, late),
+            }
+        }
+        return;
+    }
     let line = match got {
         Ok(Some(id)) => {
             let new = Kept { origin, id };
@@ -282,6 +305,14 @@ mod tests {
     use crate::ui_tests::{
         KEPT as ORIGIN, PHONE, click, compare, has, read, runtime, texts, until,
     };
+
+    /// A subscription answer that arrives while the permission is on and the address is the one
+    /// sent.
+    fn answered(st: &mut State, origin: &str, got: Result<Option<u64>, WriteError>) {
+        st.notify.allowed = Some(Allowed::Yes);
+        st.notify.token = Some("0a".into());
+        sent(st, origin.into(), "0a", got);
+    }
 
     fn push_on(fake: &Fake) {
         fake.serve(
@@ -494,7 +525,7 @@ mod tests {
         rt.update(|st, _| remember(st, other, 7));
         // The earlier console can not be reached: its device stays kept beside the new one.
         fake.answer_writes(500, r#"{"error":"store"}"#);
-        rt.update(|st, _| sent(st, ORIGIN.into(), Ok(Some(9))));
+        rt.update(|st, _| answered(st, ORIGIN, Ok(Some(9))));
         until(&mut rt, |st| st.notify.removals == 1);
         let written = fake.written();
         assert_eq!(written.len(), 1, "{written:?}");
@@ -525,13 +556,13 @@ mod tests {
         fake.answer_writes(200, r#"{"ok":true}"#);
         let mut rt = settings(&fake);
         rt.update(|st, _| remember(st, ORIGIN, 7));
-        rt.update(|st, _| sent(st, ORIGIN.into(), Ok(Some(8))));
+        rt.update(|st, _| answered(st, ORIGIN, Ok(Some(8))));
         until(&mut rt, |st| st.notify.removals == 1);
         let written = fake.written();
         assert_eq!(written[0].1, format!("{ORIGIN}/api/push/subscriptions/7"));
         assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 8)]);
         // The same id again is not taken back.
-        rt.update(|st, _| sent(st, ORIGIN.into(), Ok(Some(8))));
+        rt.update(|st, _| answered(st, ORIGIN, Ok(Some(8))));
         rt.frame(1.0 / 60.0);
         assert_eq!(fake.written().len(), 1);
         assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 8)]);
@@ -613,6 +644,59 @@ mod tests {
         rt.update(|st, _| token(st, Ok(vec![0x0b])));
         until(&mut rt, |st| st.notify.line.is_some());
         assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 5)]);
+    }
+
+    /// The urls of the deletes the console was sent.
+    fn deletes(fake: &Fake) -> Vec<String> {
+        fake.written()
+            .into_iter()
+            .filter(|w| w.0 == Method::Delete)
+            .map(|w| w.1)
+            .collect()
+    }
+
+    #[test]
+    fn a_subscription_answered_after_notifications_went_off_is_taken_back() {
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        let mut rt = settings(&fake);
+        rt.update(|st, _| {
+            st.notify.allowed = Some(Allowed::Yes);
+            st.notify.token = Some("0a".into());
+        });
+        // The owner turns them off while the request is out: `forget` finds nothing yet.
+        rt.update(|st, _| allowed(st, Allowed::Off, &mut Tx::default()));
+        rt.update(|st, _| sent(st, ORIGIN.into(), "0a", Ok(Some(7))));
+        until(&mut rt, |st| st.notify.removals == 1);
+        assert_eq!(
+            deletes(&fake),
+            vec![format!("{ORIGIN}/api/push/subscriptions/7")]
+        );
+        assert!(remembered(&mut rt).is_empty());
+        let line = read(&mut rt, |st| st.notify.line.clone());
+        assert_ne!(line.as_deref(), Some(ON), "it is not on");
+    }
+
+    #[test]
+    fn a_late_answer_from_another_console_takes_back_only_its_own_device() {
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        let mut rt = settings(&fake);
+        rt.update(|st, _| {
+            st.notify.allowed = Some(Allowed::Yes);
+            st.notify.token = Some("0a".into());
+            // This console's subscription is made and kept; then console A's answer arrives.
+            remember(st, ORIGIN, 9);
+            sent(st, "https://other.example".into(), "0a", Ok(Some(4)));
+        });
+        until(&mut rt, |st| st.notify.removals == 1);
+        let gone = deletes(&fake);
+        assert_eq!(
+            gone,
+            vec!["https://other.example/api/push/subscriptions/4".to_owned()],
+            "this console's device is not touched: {gone:?}"
+        );
+        assert!(remembered(&mut rt).contains(&(ORIGIN.to_owned(), 9)));
     }
 
     #[test]

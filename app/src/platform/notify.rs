@@ -1,7 +1,7 @@
 //! Notifications (app.md, Notifications): the system's permission, its settings page, a press on
 //! a notification and the iPhone's badge, all through `rune-notify`, and the device's name for its
 //! label. The push address is not here: on the iPhone it comes through Rune's hook
-//! (`App::on_remote_notification_token`), and the Mac waits on Rune's own (app.md, The toolkit).
+//! (`App::on_remote_notification_token`), and so does the Mac's, as long as the pin carries the hook (`MAC_HOOKS`; app.md, The toolkit).
 //!
 //! Under test nothing reaches the system: the permission is the one a test sets
 //! ([`set_permission`], [`answer`]) and each settings page opened is counted
@@ -147,9 +147,9 @@ pub fn prepare() {
 }
 
 /// Whether the pinned Rune calls the push-address hook on the Mac (Rune PR 9663, with t-943). The
-/// pin that carries it flips this to `true`, and that is the whole change: the permission press,
-/// the address and its sending are the iPhone's, behind no `cfg`.
-const MAC_HOOKS: bool = false;
+/// pin since t-943 carries it, so the Mac's permission press, address and sending are the
+/// iPhone's, behind no `cfg`. A pin that loses the hook sets this back to `false`.
+const MAC_HOOKS: bool = true;
 
 /// Whether this device can not get a push address yet: the Mac, until [`MAC_HOOKS`].
 pub const fn push_waits() -> bool {
@@ -283,6 +283,10 @@ mod tests {
         assert!(!waits(false, false), "the iPhone never waits");
         assert!(!waits(false, true));
         assert!(!push_waits(), "tests run as the iPhone path");
+        assert!(
+            !waits(true, MAC_HOOKS),
+            "the pinned Rune carries the Mac hook: the Mac offers the press and does not wait"
+        );
     }
 
     #[test]

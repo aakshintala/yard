@@ -2,7 +2,7 @@
 //! line `yardd` sends in `app_off`, as sent. While it is on: this device's notifications, from
 //! `notify::Status`: "Turn on notifications", which shows the system's prompt once; "Notifications
 //! are off in system settings" with "Open settings" once refused or turned off there; the line the
-//! console answered once the address is sent. On the Mac, which waits on Rune for its push address,
+//! console answered once the address is sent. On a Mac whose Rune pin lacks the push hook (`MAC_HOOKS`),
 //! it says "Push to this Mac waits on a Rune update" in their place. The sheet's switches, label
 //! field and device list are t-306's.
 
