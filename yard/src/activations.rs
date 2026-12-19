@@ -544,7 +544,20 @@ fn start(
         .map(|id| store.activation(id))
         .transpose()
         .map_err(|error| error.to_string())?
-        .filter(|earlier| earlier.end_reason == Some(EndReason::Unsettled));
+        .filter(|earlier| match earlier.end_reason {
+            Some(EndReason::Unsettled) => true,
+            // A timeout or first failed end whose session this restart does
+            // not share (an `improve` run, a ticketless due or wake firing:
+            // each is its own session) is found by `retry_of` too, and
+            // resumed the same way; the rest go by their shared session.
+            Some(EndReason::Timeout) => earlier.session_id != row.session_id,
+            Some(EndReason::Failed) => {
+                earlier.retry_of.is_none()
+                    && !earlier.resumed
+                    && earlier.session_id != row.session_id
+            }
+            _ => false,
+        });
     let before = match unsettled.clone() {
         Some(earlier) => Some(earlier),
         None => store
@@ -773,7 +786,10 @@ fn start(
             let mut one_line = session.is_none().then(|| before.clone());
             let (prompt, listed) = match session {
                 None => (
-                    crate::brief::unsettled_prompt(subject, row.ticket),
+                    match stopped.as_deref() {
+                        Some(reason) => crate::brief::stopped_prompt(subject, row.ticket, reason),
+                        None => crate::brief::unsettled_prompt(subject, row.ticket),
+                    },
                     held_event,
                 ),
                 Some(session) => {
@@ -3353,14 +3369,92 @@ mod tests {
             .script(JobKind::Activation, JobState::Failed, JobOutput::None);
         h.park(t1);
         let [_] = h.tick().try_into().unwrap();
-        h.post_on(ROLE, "surveyor", t1);
+        let new = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Decision,
+            ticket: Some(t1),
+            reply_to: None,
+            body: "marker-write-while-stopped".to_string(),
+        };
+        h.store.new_post(&new).unwrap();
         let [_] = h.tick().try_into().unwrap();
         let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
         assert!(
             prompt.starts_with("Your last session stopped (the job failed)"),
             "{prompt}"
         );
-        assert!(prompt.contains("This session last ran"), "{prompt}");
+        assert!(prompt.contains("marker-write-while-stopped"), "{prompt}");
+    }
+
+    /// A ticket event newer than the session's cursor is shown after the
+    /// line too, though nothing was written to the store.
+    #[test]
+    fn a_stopped_runs_restart_shows_a_ticket_event_newer_than_its_cursor() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        h.park(t1);
+        let [_] = h.tick().try_into().unwrap();
+        h.store
+            .append_event(t1, "note", &json!({"text": "marker-event-while-stopped"}))
+            .unwrap();
+        let [_] = h.tick().try_into().unwrap();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(
+            prompt.starts_with("Your last session stopped (the job failed)"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("marker-event-while-stopped"), "{prompt}");
+    }
+
+    /// A ticketless commitment firing is its own session, so its retry is found by
+    /// `retry_of`: a timeout or failed end resumes the earlier job.
+    #[test]
+    fn a_timeout_or_failed_ticketless_firing_restarts_by_resuming_its_job() {
+        for end in [EndReason::Timeout, EndReason::Failed] {
+            let h = harness("activation_max_minutes = 10");
+            h.jobs.resumable();
+            match end {
+                EndReason::Timeout => h.jobs.hold(true),
+                _ => (0..2).for_each(|_| {
+                    h.jobs
+                        .script(JobKind::Activation, JobState::Failed, JobOutput::None)
+                }),
+            }
+            let commitment = h
+                .store
+                .add_commitment(ROLE, "in:5m", "water the plants", 30)
+                .unwrap();
+            h.clock.advance(Duration::from_secs(6 * 60));
+            h.store.fire_due().unwrap();
+            let [first] = h.tick().try_into().unwrap();
+            assert_eq!(h.row(first).ticket, None);
+            assert_eq!(h.row(first).subject, format!("due:{}", commitment.id));
+            if end == EndReason::Timeout {
+                h.clock.advance(Duration::from_secs(10 * 60));
+            }
+            let [next] = h.tick().try_into().unwrap();
+            assert_eq!(h.row(first).end_reason, Some(end), "{end:?}");
+            let row = h.row(next);
+            assert_eq!(
+                (row.retry_of, row.resumes, row.resumed),
+                (Some(first), Some(first), true),
+                "{end:?}"
+            );
+            let [(from, prompt)] = h.jobs.resumed().try_into().unwrap();
+            assert_eq!(Some(from.0), h.row(first).handle, "{end:?}");
+            assert!(
+                prompt.starts_with("Your last session stopped ("),
+                "{prompt}"
+            );
+            assert!(
+                prompt.ends_with("was done or dropped; carry on."),
+                "{prompt}"
+            );
+        }
     }
 
     /// A restart resumed after a failed end that fails too is a failed
