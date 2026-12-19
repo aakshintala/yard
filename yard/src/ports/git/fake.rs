@@ -216,6 +216,9 @@ pub struct FakeGit {
     /// Where every commit left main: `c0`, the fake's base, until
     /// [`FakeGit::set_merge_base`] says otherwise.
     merge_base: RefCell<Option<CommitSha>>,
+    /// The diff `follow_up` gives up to each commit given one, whatever it
+    /// starts from: the PR's diff at that head.
+    branch_diffs: RefCell<HashMap<CommitSha, String>>,
     /// Once [`FakeGit::track_changes`] is called, whether the worktree holds
     /// a change: what `changed` answers, before any other rule.
     dirty: Cell<Option<bool>>,
@@ -360,6 +363,7 @@ impl FakeGit {
             on_push_saved: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
             merge_base: RefCell::new(Some(CommitSha(BASE.to_string()))),
+            branch_diffs: RefCell::new(HashMap::new()),
             branch_adds: RefCell::new(Vec::new()),
             dirty: Cell::new(None),
             edit_at_reset_keep: Cell::new(false),
@@ -804,6 +808,14 @@ impl FakeGit {
     /// The files `follow_up` shows from now on.
     pub fn set_follow_up(&self, files: Vec<Remerged>) {
         *self.follow_up.borrow_mut() = files;
+    }
+
+    /// The diff `follow_up` gives up to `commit` from now on, from any
+    /// start: the PR's diff at that head, for an approval's carry-over.
+    pub fn set_branch_diff(&self, commit: &CommitSha, diff: &str) {
+        self.branch_diffs
+            .borrow_mut()
+            .insert(commit.clone(), diff.to_string());
     }
 
     /// What `diff_stat` returns from now on.
@@ -1259,7 +1271,10 @@ impl Git for FakeGit {
     ) -> Result<FollowUp, PortError> {
         Ok(FollowUp {
             files: self.follow_up.borrow().clone(),
-            diff: format!("(the fake follow-up of {merge}..{head})"),
+            diff: match self.branch_diffs.borrow().get(head) {
+                Some(diff) => diff.clone(),
+                None => format!("(the fake follow-up of {merge}..{head})"),
+            },
             commits: {
                 let parents = self.parents.borrow();
                 let mut commits = Vec::new();

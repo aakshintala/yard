@@ -290,6 +290,9 @@ impl Facts {
                 Event::SecondReviewApproved { role, head } => {
                     facts.approvals.push((role.clone(), head.clone()));
                 }
+                Event::SecondReviewCarried { role, to, .. } => {
+                    facts.approvals.push((role.clone(), to.clone()));
+                }
                 Event::Diagnosed {
                     report,
                     verdict,
