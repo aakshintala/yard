@@ -7,11 +7,15 @@
 //! reviewer (t-1086).
 //!
 //! One test binary: `world.rs` holds the `World` fixture and the helpers
-//! every area shares, `rest.rs` the tests (t-1131 splits it by area).
+//! every area shares; `build_end.rs` a build's end and its result form,
+//! `retries.rs` the cut-short and no-result retries, and `rest.rs` the tests
+//! not yet split by area (t-1131).
 //!
 //! Edit it for: a module of `yard job end` tests.
 
+mod build_end;
 #[path = "../../src/testing/hermetic.rs"]
 mod hermetic;
 mod rest;
+mod retries;
 mod world;
