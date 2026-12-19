@@ -2740,6 +2740,12 @@ mod tests {
             section(&prompt, "Subject").contains("OLD-EVENT"),
             "{prompt}"
         );
+        // That prompt listed the events: the next park resume sends none of them.
+        h.store.append_event(t1, "unparked", &json!({})).unwrap();
+        h.jobs.hold(false);
+        h.tick();
+        let again = h.resumed_park(t1);
+        assert!(!again.contains("OLD-EVENT"), "{again}");
     }
 
     /// A post subject resumed in the ticket's session is its post, not the

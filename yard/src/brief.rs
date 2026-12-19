@@ -651,7 +651,13 @@ pub fn resume_prompt_shown(
                 let about = about(store, subject)?;
                 text += &hold(subject_part(store, name, role, subject, &about, false)?.0).text;
             }
-            None => text += part("Subject"),
+            None => {
+                text += part("Subject");
+                // The whole subject part lists the ticket's newest events.
+                if subject.kind == SubjectKind::Park {
+                    shown_event = brief.shown_event;
+                }
+            }
         },
     }
     let about = about(store, subject)?;
