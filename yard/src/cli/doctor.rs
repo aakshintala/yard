@@ -1027,8 +1027,11 @@ struct Args {
 /// `yard doctor`: print every check, `ok` or `FAIL` with its reason, and
 /// return 1 when any failed. Run it as the user yardd runs as.
 pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
+    run(args, &mut std::io::stdout())
+}
+
+fn run(args: impl IntoIterator<Item = OsString>, out: &mut impl Write) -> u8 {
     let args = Args::parse_from(args);
-    let mut out = std::io::stdout();
     let config = match Config::load(&args.config) {
         Ok(config) => config,
         Err(error) => {

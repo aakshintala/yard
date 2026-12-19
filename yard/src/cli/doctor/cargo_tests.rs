@@ -1,6 +1,7 @@
 //! The doctor's cargo lines, asked of the runner that builds (D-1067-1).
 
 use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
 
 use super::*;
 use crate::worker::protocol::{CargoReport, CargoRun};
@@ -127,4 +128,96 @@ fn the_runner_runs_cargo_in_each_clone_and_names_its_own_user() {
     assert!(missing.contains("no clone at"), "{missing}");
     let outside = checks[2].problem.as_deref().unwrap();
     assert!(outside.contains("is not a repo"), "{outside}");
+}
+
+fn fake_cargo(dir: &Path, script: &str) -> PathBuf {
+    let bin = dir.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let cargo = bin.join("cargo");
+    fs::write(&cargo, script).unwrap();
+    fs::set_permissions(&cargo, fs::Permissions::from_mode(0o755)).unwrap();
+    bin
+}
+
+/// A descendant that keeps cargo's stdout open after cargo ends must not
+/// hang the runner: the call returns the exit status and what was read.
+#[test]
+fn a_descendant_holding_the_pipe_does_not_hang_the_runner() {
+    let dir = crate::worker::tests::temp_dir("doctor-cargo-pipe");
+    let mut config = crate::worker::tests::worker_config(dir.as_ref(), "127.0.0.1:1", "t");
+    config.path = fake_cargo(
+        dir.as_ref(),
+        "#!/bin/sh\n(sleep 600) &\necho cargo 9.9.9 fake\n",
+    )
+    .display()
+    .to_string()
+        + ":/usr/bin:/bin";
+    fs::create_dir_all(config.clones.join("o/r")).unwrap();
+    crate::worker::tests::runner_for(&config);
+    let started = std::time::Instant::now();
+    let asked = ask_runner_cargo(&config.runner, &["o/r".to_string()]).unwrap();
+    assert!(started.elapsed() < Duration::from_secs(30));
+    assert_eq!(asked.repos[0].status, Some(0));
+    assert!(asked.repos[0].output.starts_with("cargo 9.9.9"));
+}
+
+/// `yard doctor` itself, given a worker config, asks the runner for each
+/// configured repo: a clone the runner lacks fails the run.
+#[test]
+fn doctor_asks_the_runner_named_by_the_worker_config() {
+    use super::tests::{install, temp_dir};
+    let dir = temp_dir("cargo-cli");
+    let yard = install(&dir);
+    let mut config = crate::worker::tests::worker_config(&dir, "127.0.0.1:1", "t");
+    config.path = fake_cargo(&dir, "#!/bin/sh\necho cargo 9.9.9 fake\n")
+        .display()
+        .to_string();
+    let worker = dir.join("worker.toml");
+    fs::write(
+        &worker,
+        format!(
+            "yardd = \"127.0.0.1:1\"\nhost = \"lane-host\"\ntoken_file = {:?}\nyard = {:?}\n\
+             state = {:?}\ncheck_tmp = {:?}\nclones = {:?}\nworktrees = {:?}\npath = {:?}\n\
+             runner = {:?}\n",
+            config.token_file,
+            config.yard,
+            config.state,
+            config.check_tmp,
+            config.clones,
+            config.worktrees,
+            config.path,
+            config.runner,
+        ),
+    )
+    .unwrap();
+    crate::worker::tests::runner_for(&config);
+    let ask = || {
+        let mut out = Vec::new();
+        let code = super::run(
+            [
+                "doctor".into(),
+                "--config".into(),
+                yard.clone().into(),
+                "--worker-config".into(),
+                worker.clone().into(),
+            ],
+            &mut out,
+        );
+        (code, String::from_utf8(out).unwrap())
+    };
+    // The runner has no clone of example/widgets: its cargo line fails,
+    // which only a doctor that asked the runner can report.
+    let (_, without) = ask();
+    assert!(
+        without.contains("FAIL example/widgets: cargo --version as")
+            && without.contains("no clone"),
+        "{without}"
+    );
+    fs::create_dir_all(config.clones.join("example/widgets")).unwrap();
+    let (_, with) = ask();
+    assert!(
+        with.contains("ok   example/widgets: cargo 9.9.9 fake as "),
+        "{with}"
+    );
+    let _ = fs::remove_dir_all(&dir);
 }
