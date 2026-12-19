@@ -67,7 +67,7 @@ fn row_key(place: &Place) -> String {
 fn pick(st: &mut State, place: Place, tx: &mut Tx) {
     st.new_thread = false;
     channel::open(st, place);
-    tx.focus_when_shown("compose-text", true);
+    super::focus_opened(st, tx, "compose-text", true);
 }
 
 /// The menu, over everything, while open.
