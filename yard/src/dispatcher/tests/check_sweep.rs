@@ -1,15 +1,18 @@
-//! At start, yardd removes the worktrees host checks left on a host it runs
-//! in-process for tickets already closed (repos.md section 2, t-1065).
+//! From its first tick, yardd removes the worktrees host checks left on a
+//! host it runs in-process for tickets already closed, a batch a tick
+//! (repos.md section 2, t-1065, t-1121).
 
 use super::*;
 use crate::store::ReceiptKey;
 
 /// Notes each worktree removal, and each removal of a scratch checkout
-/// alone; no pass runs.
+/// alone; no pass runs. A worktree removal of a ticket in the third set
+/// fails.
 #[derive(Default)]
 struct Removals(
     Mutex<Vec<(String, TicketId)>>,
     Mutex<Vec<(String, TicketId)>>,
+    Mutex<Vec<TicketId>>,
 );
 
 impl Lanes for Removals {
@@ -23,7 +26,13 @@ impl Lanes for Removals {
 
     fn remove_worktree(&self, host: &str, _: &str, ticket: TicketId) -> Result<(), PortError> {
         self.0.lock().unwrap().push((host.to_string(), ticket));
-        Ok(())
+        match self.2.lock().unwrap().contains(&ticket) {
+            true => Err(PortError::Failed {
+                port: "git",
+                message: "held".to_string(),
+            }),
+            false => Ok(()),
+        }
     }
 
     fn remove_scratch_checkout(
@@ -48,8 +57,8 @@ impl Lanes for Removals {
 }
 
 /// A closed ticket whose host check passed on the in-process host has its
-/// worktrees there removed at start, and recorded, so the next start does
-/// not remove them again; an open ticket's are left alone.
+/// worktrees there removed at the first tick, and recorded, so the next
+/// start does not remove them again; an open ticket's are left alone.
 #[test]
 fn a_start_removes_the_check_worktrees_of_closed_tickets_on_an_in_process_host() {
     let (mut config, _dir) = config("check-sweep");
@@ -94,15 +103,17 @@ fn a_start_removes_the_check_worktrees_of_closed_tickets_on_an_in_process_host()
 
     let lanes = Arc::new(Removals::default());
     let start = |lanes: Arc<Removals>| {
-        Dispatcher::new(
+        let mut dispatcher = Dispatcher::new(
             config.clone(),
             clock.clone(),
             lanes,
             Arc::new(Shared::new(1)),
         )
-        .unwrap()
+        .unwrap();
+        dispatcher.tick().unwrap();
+        dispatcher.settle();
     };
-    drop(start(lanes.clone()));
+    start(lanes.clone());
     assert_eq!(*lanes.0.lock().unwrap(), [(host.clone(), closed)]);
     let record: Vec<String> = store
         .events(closed)
@@ -116,7 +127,7 @@ fn a_start_removes_the_check_worktrees_of_closed_tickets_on_an_in_process_host()
     );
 
     let again = Arc::new(Removals::default());
-    drop(start(again.clone()));
+    start(again.clone());
     assert!(again.0.lock().unwrap().is_empty());
 }
 
@@ -159,15 +170,15 @@ fn a_start_removes_the_check_worktree_of_an_old_closed_ticket_whose_check_left_n
     store.close_ticket(plain).unwrap();
 
     let lanes = Arc::new(Removals::default());
-    drop(
-        Dispatcher::new(
-            config.clone(),
-            clock.clone(),
-            lanes.clone(),
-            Arc::new(Shared::new(1)),
-        )
-        .unwrap(),
-    );
+    let mut dispatcher = Dispatcher::new(
+        config.clone(),
+        clock.clone(),
+        lanes.clone(),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    dispatcher.tick().unwrap();
+    dispatcher.settle();
     assert_eq!(*lanes.0.lock().unwrap(), [(host, old)]);
 }
 
@@ -216,4 +227,111 @@ fn a_tick_removes_a_returned_tickets_check_worktree_and_keeps_its_placed_worktre
     assert_eq!(*lanes.0.lock().unwrap(), [(host.clone(), elsewhere)]);
     // The one placed here keeps its worktree: only its scratch checkout goes.
     assert_eq!(*lanes.1.lock().unwrap(), [(host, here)]);
+}
+
+/// Closed tickets from before the removal event, each with a check job:
+/// `count` of them, in the store of `config`.
+fn old_checked(store: &Store, count: usize) -> Vec<TicketId> {
+    (0..count)
+        .map(|n| {
+            let id = ticket(store, &format!("Old {n}"), &[]).id;
+            let run = store.start_run(id, "a").unwrap();
+            store
+                .new_job(run, id, crate::ports::job_runner::JobKind::Check)
+                .unwrap();
+            store.close_ticket(id).unwrap();
+            id
+        })
+        .collect()
+}
+
+/// A start that finds many check worktrees left removes none before it
+/// returns, so yardd's socket answers at once, and each tick then removes
+/// at most a batch until all are gone and recorded (t-1121).
+#[test]
+fn a_start_with_many_check_worktrees_left_removes_them_a_batch_a_tick() {
+    let (config, host, _dir) = checked_config("check-sweep-many");
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let old = old_checked(&store, 2 * CHECK_SWEEP_BATCH + 5);
+    let lanes = Arc::new(Removals::default());
+    let mut dispatcher = Dispatcher::new(
+        config.clone(),
+        clock.clone(),
+        lanes.clone(),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    assert!(lanes.0.lock().unwrap().is_empty());
+    let removed = |count: usize| {
+        let done = lanes.0.lock().unwrap();
+        assert_eq!(done.len(), count);
+        assert!(done.iter().all(|(on, _)| *on == host));
+    };
+    for count in [
+        CHECK_SWEEP_BATCH,
+        2 * CHECK_SWEEP_BATCH,
+        old.len(),
+        old.len(),
+    ] {
+        dispatcher.tick().unwrap();
+        dispatcher.settle();
+        removed(count);
+    }
+    let mut done: Vec<TicketId> = lanes.0.lock().unwrap().iter().map(|r| r.1).collect();
+    done.sort_unstable();
+    assert_eq!(done, old);
+    for ticket in old {
+        let names: Vec<String> = store
+            .events(ticket)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.name)
+            .collect();
+        assert!(
+            names.contains(&"after_merge.check_worktree_removed".to_string()),
+            "{ticket}: {names:?}"
+        );
+    }
+}
+
+/// A removal that fails is not tried again while others are left, so a
+/// batch of failures holds no other back; once only failures are left, the
+/// sweep after that tries them again (t-1121).
+#[test]
+fn a_failed_check_worktree_removal_waits_until_no_other_is_left() {
+    let (config, _host, _dir) = checked_config("check-sweep-failed");
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let old = old_checked(&store, CHECK_SWEEP_BATCH + 3);
+    let lanes = Arc::new(Removals::default());
+    // The first batch all fails.
+    *lanes.2.lock().unwrap() = old[..CHECK_SWEEP_BATCH].to_vec();
+    let mut dispatcher = Dispatcher::new(
+        config.clone(),
+        clock.clone(),
+        lanes.clone(),
+        Arc::new(Shared::new(1)),
+    )
+    .unwrap();
+    let tick = |dispatcher: &mut Dispatcher| {
+        lanes.0.lock().unwrap().clear();
+        dispatcher.tick().unwrap();
+        dispatcher.settle();
+        let mut tried: Vec<TicketId> = lanes.0.lock().unwrap().iter().map(|r| r.1).collect();
+        tried.sort_unstable();
+        tried
+    };
+    assert_eq!(tick(&mut dispatcher), old[..CHECK_SWEEP_BATCH]);
+    // The rest go while the failures wait.
+    assert_eq!(tick(&mut dispatcher), old[CHECK_SWEEP_BATCH..]);
+    // Only failures left: this sweep finds none to try and frees them.
+    assert!(tick(&mut dispatcher).is_empty());
+    lanes.2.lock().unwrap().clear();
+    assert_eq!(tick(&mut dispatcher), old[..CHECK_SWEEP_BATCH]);
+    assert!(tick(&mut dispatcher).is_empty());
 }

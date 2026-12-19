@@ -210,7 +210,14 @@ pub struct Dispatcher {
     unplaced_log: Box<dyn Fn(&str) + Send>,
     /// The `[quota] feed`'s background reader.
     quota_feed: quota_feed::Reader,
+    /// The check-worktree removals that failed, each `(host, ticket)`, left
+    /// out of the sweeps until one finds no other to remove.
+    check_sweep_failed: BTreeSet<(String, TicketId)>,
 }
+
+/// How many check worktrees a tick's sweep removes at most: each may take
+/// a git call and a Fiber hub call, and the tick waits on them (t-1121).
+pub const CHECK_SWEEP_BATCH: usize = 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DispatchError {
@@ -258,20 +265,32 @@ impl Dispatcher {
             hand_reads: hand_ci::HandReads::default(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
+            check_sweep_failed: BTreeSet::new(),
         };
         dispatcher.start_releases();
-        dispatcher.sweep_check_worktrees(false);
         Ok(dispatcher)
     }
 
-    /// At start, remove the worktrees host checks left on each host yardd
-    /// runs in-process for tickets already closed, the `<ticket>-check`
-    /// scratch checkout with them (repos.md section 2, t-1065). A host with
-    /// a worker has its own removed at its registration, and, while it is
-    /// connected, at each tick, which also takes a returned ticket's
-    /// (`yard return` closes with none of the conductor's steps). A failed
-    /// removal is logged and tried again at the next tick or start.
-    fn sweep_check_worktrees(&self, connected: bool) {
+    /// Remove the worktrees host checks left for tickets already closed, the
+    /// `<ticket>-check` scratch checkout with them, on each host yardd runs
+    /// in-process or has connected (repos.md section 2, t-1065): at most
+    /// [`CHECK_SWEEP_BATCH`] a tick, so a start that finds hundreds left
+    /// holds no tick long and the socket answers from the start (t-1121).
+    /// This also takes a returned ticket's (`yard return` closes with none
+    /// of the conductor's steps). A host with a worker has its own removed
+    /// at its registration too. A failed removal is logged and skipped
+    /// until a sweep finds no other left, then tried again. The removals
+    /// of one sweep read Fiber's hub once (`one_listing`).
+    fn sweep_check_worktrees(&mut self) {
+        let mut failed = std::mem::take(&mut self.check_sweep_failed);
+        harness::fiber::forget::one_listing(|| self.sweep_check_batch(&mut failed));
+        self.check_sweep_failed = failed;
+    }
+
+    /// One tick's sweep: [`Dispatcher::sweep_check_worktrees`]. `failed`
+    /// holds the removals that failed since the last sweep that found no
+    /// other left.
+    fn sweep_check_batch(&self, failed: &mut BTreeSet<(String, TicketId)>) {
         let mut hosts = match self.store.all_check_hosts() {
             Ok(hosts) => hosts,
             Err(error) => {
@@ -287,9 +306,10 @@ impl Dispatcher {
         );
         hosts.sort_unstable();
         hosts.dedup();
-        let reachable = |host: &str| {
-            !self.file.remote(host) || (connected && self.shared.workers.get(host).is_some())
-        };
+        let reachable =
+            |host: &str| !self.file.remote(host) || self.shared.workers.get(host).is_some();
+        let mut budget = CHECK_SWEEP_BATCH;
+        let mut skipped = false;
         for host in hosts.iter().filter(|host| reachable(host)) {
             let left =
                 crate::service::hosts::check_worktrees_left_on(&self.store, &self.file, host);
@@ -301,6 +321,15 @@ impl Dispatcher {
                 }
             };
             for ticket in left {
+                let key = (host.clone(), ticket);
+                if failed.contains(&key) {
+                    skipped = true;
+                    continue;
+                }
+                if budget == 0 {
+                    return;
+                }
+                budget -= 1;
                 let removed = self
                     .store
                     .ticket(ticket)
@@ -321,8 +350,13 @@ impl Dispatcher {
                     });
                 if let Err(error) = removed {
                     eprintln!("yardd: removing {ticket}'s check worktree on {host}: {error}");
+                    failed.insert(key);
                 }
             }
+        }
+        // Nothing left but failures: the next sweep tries them again.
+        if budget == CHECK_SWEEP_BATCH && skipped {
+            failed.clear();
         }
     }
 
@@ -469,7 +503,7 @@ impl Dispatcher {
             &self.shared,
             &self.config.service.host,
         ));
-        self.sweep_check_worktrees(true);
+        self.sweep_check_worktrees();
         self.activate();
         self.summarise();
         if let Err(error) = self.release_idle_holders() {
