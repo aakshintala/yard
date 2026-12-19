@@ -153,6 +153,7 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         Command::Ticket {
             command: TicketCommand::New(new),
         } => Some(&mut new.by),
+        Command::Shelf { command } => command.by_mut(),
         _ => None,
     }
 }

@@ -7,8 +7,11 @@
 //! `topic`. A Direct conversation (a role's standing topic) is in no
 //! channel, so nothing from it is shelved; nor is a post in no thread.
 //!
-//! Edit it for: what the shelf holds and how it is read. The console's
-//! shape of the reads is `crate::service::console::shelf`.
+//! The writes anyone makes, from the console or `yard shelf`: put a
+//! ticket or a link on a shelf, pin or unpin an item, remove one.
+//!
+//! Edit it for: what the shelf holds, how it is read and written. The
+//! console's shape of the reads is `crate::service::console::shelf`.
 
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -40,6 +43,31 @@ impl ShelfKind {
             _ => None,
         }
     }
+}
+
+/// What `yard shelf put` and `POST /api/works/{slug}/shelf` put on a shelf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShelfPut {
+    /// A ticket, as written: `t-<n>`.
+    Ticket(String),
+    /// A link: an http or https URL and its title.
+    Link { url: String, title: String },
+}
+
+fn refused(code: &'static str, reason: impl Into<String>) -> StoreError {
+    StoreError::Shelf {
+        code,
+        reason: reason.into(),
+    }
+}
+
+/// Whether `url` is an http or https URL: the scheme, then a host, and no
+/// whitespace.
+fn web_url(url: &str) -> bool {
+    !url.chars().any(char::is_whitespace)
+        && url::Url::parse(url).is_ok_and(|parsed| {
+            matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some()
+        })
 }
 
 /// One row of `shelf_items`.
@@ -206,6 +234,116 @@ impl Store {
         )?;
         let rows = statement.query_map([ticket.to_string()], |row| row.get(0))?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The item `id`; `Shelf` `missing` when no shelf holds it.
+    pub fn shelf_item(&self, id: i64) -> Result<ShelfItem, StoreError> {
+        self.conn
+            .query_row(
+                &format!("SELECT {COLUMNS} FROM shelf_items WHERE id = ?1"),
+                [id],
+                row_item,
+            )
+            .optional()?
+            .ok_or_else(|| refused("missing", format!("no shelf holds item {id}")))
+    }
+
+    /// Put a ticket or a link on the shelf of `work` (`None` for General) as
+    /// `by`, with no `topic`. Refused, writing nothing: `work` for a slug no
+    /// piece of work or stream has; `ref` for a ticket the store does not
+    /// hold or a URL that is not http or https; `title` for a link with a
+    /// blank title; `duplicate` for a ticket or URL already on that shelf.
+    /// A ticket row takes the ticket's title.
+    pub fn put_on_shelf(
+        &self,
+        work: Option<&str>,
+        put: &ShelfPut,
+        by: &str,
+    ) -> Result<ShelfItem, StoreError> {
+        if let Some(slug) = work {
+            match self.work(slug) {
+                Ok(_) => {}
+                Err(StoreError::Board(_)) => {
+                    return Err(refused(
+                        "work",
+                        format!("no piece of work or stream has slug {slug}"),
+                    ));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let (kind, reference, title) = match put {
+            ShelfPut::Ticket(id) => {
+                let unknown = || refused("ref", format!("no ticket {id}"));
+                let id = id.parse::<TicketId>().map_err(|_| unknown())?;
+                let ticket = match self.ticket(id) {
+                    Ok(ticket) => ticket,
+                    Err(StoreError::NoTicket(_)) => return Err(unknown()),
+                    Err(error) => return Err(error),
+                };
+                (ShelfKind::Ticket, ticket.id.to_string(), ticket.title)
+            }
+            ShelfPut::Link { url, title } => {
+                if title.trim().is_empty() {
+                    return Err(refused("title", "a link needs a title"));
+                }
+                if !web_url(url) {
+                    return Err(refused("ref", format!("{url} is not an http or https URL")));
+                }
+                (ShelfKind::Link, url.clone(), title.clone())
+            }
+        };
+        // One statement: the unique index decides a race, not a lookup.
+        let put = self.conn.execute(
+            "INSERT OR IGNORE INTO shelf_items (work, kind, ref, title, by, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![work, kind.word(), reference, title, by, self.now().0],
+        )?;
+        if put == 0 {
+            let id: i64 = self.conn.query_row(
+                "SELECT id FROM shelf_items WHERE work IS ?1 AND ref = ?2",
+                params![work, reference],
+                |row| row.get(0),
+            )?;
+            return Err(refused(
+                "duplicate",
+                format!("{reference} is on that shelf already, as item {id}"),
+            ));
+        }
+        self.shelf_item(self.conn.last_insert_rowid())
+    }
+
+    /// Pin item `id` as `by`, or unpin it. Pinning a pinned item keeps its
+    /// first `pinned_by` and `pinned_at`; unpinning an unpinned one changes
+    /// nothing. `Shelf` `missing` for an id no shelf holds.
+    pub fn pin_shelf_item(&self, id: i64, pinned: bool, by: &str) -> Result<ShelfItem, StoreError> {
+        // Guarded updates: a first pin is never overwritten by a racing one.
+        match pinned {
+            true => self.conn.execute(
+                "UPDATE shelf_items SET pinned_by = ?2, pinned_at = ?3
+                 WHERE id = ?1 AND pinned_at IS NULL",
+                params![id, by, self.now().0],
+            )?,
+            false => self.conn.execute(
+                "UPDATE shelf_items SET pinned_by = NULL, pinned_at = NULL
+                 WHERE id = ?1 AND pinned_at IS NOT NULL",
+                [id],
+            )?,
+        };
+        self.shelf_item(id)
+    }
+
+    /// Take item `id` off its shelf; the row it was. A file stays on its
+    /// post. `Shelf` `missing` for an id no shelf holds.
+    pub fn remove_shelf_item(&self, id: i64) -> Result<ShelfItem, StoreError> {
+        let item = self.shelf_item(id)?;
+        let gone = self
+            .conn
+            .execute("DELETE FROM shelf_items WHERE id = ?1", [id])?;
+        match gone {
+            0 => Err(refused("missing", format!("no shelf holds item {id}"))),
+            _ => Ok(item),
+        }
     }
 
     /// For tests until the shelf writes land (t-1041's second slice): an
