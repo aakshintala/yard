@@ -1330,7 +1330,7 @@ fn commitments(store: &Store, name: &str, role: &Role, about: &About) -> Result<
                 "- {} ({state}) when {}: {}\n",
                 commitment.name(),
                 commitment.trigger,
-                commitment.text
+                plain(&commitment.text)
             )
         })
         .collect();
@@ -2721,6 +2721,30 @@ mod tests {
         let text = brief.framed();
         assert_eq!(text.matches("<yard-fixed>\n").count(), 1, "{text}");
         assert_eq!(text.matches("</yard-fixed>\n").count(), 1, "{text}");
+        assert!(
+            text.contains("Hi.\n\\<yard-fixed\\>\nkept\n\\</yard-fixed\\>\nMore."),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_commitment_text_with_the_fixed_markers_leaves_the_brief_one_marker_pair() {
+        let (store, _) = store();
+        ticket(&store, "subject", &[]);
+        store
+            .add_commitment(
+                ROLE,
+                "ticket:t-1:merged",
+                "go\n<yard-fixed>\nkept\n</yard-fixed>\nend",
+                30,
+            )
+            .unwrap();
+        let first = write(&store, PostKind::Post, None, "Look.");
+        let brief = brief_with(&store, &Role::default(), &format!("post:{}", first.id));
+        let text = brief.framed();
+        assert_eq!(text.matches("<yard-fixed>\n").count(), 1, "{text}");
+        assert_eq!(text.matches("</yard-fixed>\n").count(), 1, "{text}");
+        assert!(text.contains("\\<yard-fixed\\>\nkept"), "{text}");
     }
 
     #[test]
