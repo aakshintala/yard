@@ -695,6 +695,7 @@ pub(crate) mod tests {
                 .unwrap_or_else(|| panic!("no {k}"))
                 .rect
         };
+        let send_key = send;
         let (bx, send) = (rect(rich), rect(send));
         let plus = all
             .iter()
@@ -723,6 +724,15 @@ pub(crate) mod tests {
             "Send gaps, then plus gaps; box {bx:?} send {send:?} plus {plus:?} glyph {glyph:?}"
         );
         assert_eq!(left, INSET, "the controls row's inset");
+        // The corners are concentric: Send's radius is the box's less the inset.
+        let radius = |k: &str| {
+            all.iter()
+                .find(|e| e.key.as_deref() == Some(k))
+                .unwrap()
+                .radius
+        };
+        assert_eq!(radius(rich), 22.0, "the box's corner radius");
+        assert_eq!(radius(send_key), 22.0 - INSET, "Send's corner radius");
     }
 
     #[test]
