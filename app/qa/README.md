@@ -17,6 +17,8 @@ yard commitment add --role <yard's repo role> --when every:24h --repeat \
   --then "Run the daily app QA: follow app/qa/brief.md in yard's repo, file at most 5 bugs, post the report to the owner."
 ```
 
+The first run is the commitment's first firing: its report and filed findings are the ticket's last Done item, posted by the role's activation under its own name, not by the build job, which holds no role and files nothing.
+
 `--repeat` needs the role's `max_tokens_per_day`, and a role holds at most 10 repeating commitments (roles.md, section 2). To stop the run: `yard commitment drop <id> --why <reason>`.
 
 ## Data
