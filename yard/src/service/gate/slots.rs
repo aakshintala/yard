@@ -995,9 +995,12 @@ impl BuildSlots {
             for reaped in taken.reap() {
                 self.forget(&reaped);
             }
-            // Another build's read may have changed whether this one is a fix.
+            // Another build's read may have changed whether this one is a fix,
+            // marked for this host, or at what level.
             if let Some(waits) = taken.waiting.get(key) {
                 need.fix = waits.fix;
+                need.marked = waits.marked;
+                need.level = waits.level;
             }
             let why = match taken.held(self.cap(), &need) {
                 Some(_) if self.reap_ended(&mut taken) => continue,

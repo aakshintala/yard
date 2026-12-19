@@ -1198,53 +1198,71 @@ fn a_marked_build_or_check_goes_before_an_unmarked_check_for_a_slot() {
     }
 }
 
-/// A build that waits is marked and ranked as of when a slot frees: a mark
-/// set while it waits takes the slot, and one cleared stops holding the
-/// others back.
+/// A build that waits is marked and ranked as of when a slot frees, whichever
+/// waiter's read sees the change: a mark set while it waits takes the slot, a
+/// mark cleared stops holding the others back. The level is read and kept
+/// with the mark, so a level that changes follows the same path.
 #[test]
-fn a_mark_changed_while_a_build_waits_orders_the_next_slot() {
-    for (was, now, winner) in [(false, true, "late"), (true, false, "early")] {
+fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
+    use crate::types::Priority::Normal;
+    type State = (bool, crate::types::Priority);
+    // (state of ticket 1 and 2 at first, and as the slot frees, the winner)
+    let cases: [([State; 2], [State; 2], i64); 2] = [
+        (
+            [(false, Normal), (false, Normal)],
+            [(false, Normal), (true, Normal)],
+            2,
+        ),
+        (
+            [(true, Normal), (false, Normal)],
+            [(false, Normal), (true, Normal)],
+            2,
+        ),
+    ];
+    for (first, last, winner) in cases {
         let slots = Arc::new(BuildSlots::new(1));
         slots.reserve("x", None);
-        let marked = Arc::new(AtomicBool::new(was));
-        let spawn = |key: &'static str, ticket: i64, own: bool| {
-            let (slots, marked) = (slots.clone(), marked.clone());
+        let truth = Arc::new(Mutex::new(first));
+        let spawn = |ticket: i64| {
+            let (slots, truth) = (slots.clone(), truth.clone());
             std::thread::spawn(move || {
+                let (marked, level) = truth.lock().unwrap()[ticket as usize - 1];
                 let first = Need {
-                    marked: own && was,
+                    marked,
+                    level,
                     ticket: Some(TicketId(ticket)),
                     ..need("small", 0, 0)
                 };
                 slots
                     .take_refreshing_marked(
-                        key,
-                        FOREVER,
+                        &format!("t{ticket}"),
+                        Duration::from_secs(20),
                         &first,
                         &|_| {},
                         &mut || false,
                         &mut |_| false,
                         &mut |asked| {
-                            let me = asked.ticket == Some(TicketId(ticket));
-                            Some((me && own && marked.load(Ordering::SeqCst), asked.level))
+                            // Each reads the others' state, never its own: its
+                            // own comes only through the shared entry.
+                            let at = asked.ticket.unwrap().0;
+                            (at != ticket).then(|| truth.lock().unwrap()[at as usize - 1])
                         },
                     )
-                    .map(|_| key)
+                    .map(|_| ticket)
             })
         };
-        // The one ahead in the queue ("early") is marked at first when
-        // `was`; the later one is marked later when `now`.
-        let early = spawn("early", 1, was);
+        let one = spawn(1);
         slots.until(|taken| taken.queued == 1);
-        let late = spawn("late", 2, !was);
+        let two = spawn(2);
         slots.until(|taken| taken.queued == 2);
-        marked.store(now, Ordering::SeqCst);
+        *truth.lock().unwrap() = last;
         slots.free_key("x");
         slots.until(|taken| taken.keys.len() == 1);
         let held = slots.lock().keys.keys().next().cloned().unwrap();
-        assert_eq!(held, winner, "marked {was} then {now}");
+        assert_eq!(held, format!("t{winner}"), "{first:?} then {last:?}");
         slots.free_key(&held);
-        early.join().unwrap().unwrap();
-        late.join().unwrap().unwrap();
+        one.join().unwrap().unwrap();
+        two.join().unwrap().unwrap();
     }
 }
 
