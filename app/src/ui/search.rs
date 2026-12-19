@@ -2108,9 +2108,8 @@ mod tests {
             .to_rgba()
             .expect("has pixels");
         let scale = w as f32 / screen[2];
-        let all = rt.elements();
-        let e = all
-            .iter()
+        let e = crate::ui_tests::on_screen(rt)
+            .into_iter()
             .find(|e| e.text.as_deref() == Some(whole))
             .expect(whole);
         let [x, y, rw, rh] = e.rect.map(|v| v * scale);
