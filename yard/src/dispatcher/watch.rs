@@ -1,0 +1,326 @@
+//! The watch (pipeline.md, "The watch"; D-1148-1): what no event triggers,
+//! read by `yardd` itself with no model session, and raised as a wait
+//! condition routed by `[alerts]` only while it holds.
+//!
+//! | Condition | Holds while |
+//! |---|---|
+//! | `stall:<ticket>` | the open ticket, not stopped and held by no other wait condition, is claimed or has a PR open, and its last event is [`STALL_MINUTES`] old |
+//! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
+//! | `idle:<host>` | the connected host has a lane free while a ticket it may take has waited on a lane [`IDLE_MINUTES`] |
+//!
+//! Each holds no ticket: the watch opens one, alerts it at once, and closes
+//! it with its clearing note the first pass it no longer holds. One alert per
+//! condition until it clears; a pass with nothing holding writes nothing.
+//!
+//! Holds: the three reads and the pass that opens and closes them. Edit it
+//! for: a threshold, or what one of the three counts.
+
+use super::*;
+use crate::store::{EventRow, OpenWait, Ticket, mark_bar};
+
+/// Minutes with no event before a claimed ticket or open PR is stalled.
+pub const STALL_MINUTES: i64 = 45;
+/// Minutes a ticket waits on a lane, with one free on a host it may take,
+/// before the host's capacity counts as idle.
+pub const IDLE_MINUTES: i64 = 10;
+/// Main merges or repairs since the last green head that make churn.
+pub const CHURN_MERGES: usize = 3;
+/// Seconds between two passes of the watch: a tick may come every few.
+const WATCH_SECS: u64 = 60;
+
+/// The condition kinds the watch owns.
+const KINDS: [&str; 3] = ["stall", "churn", "idle"];
+
+/// Whether condition `name` is one of the watch's.
+pub fn watched(name: &str) -> bool {
+    name.split_once(':')
+        .is_some_and(|(kind, _)| KINDS.contains(&kind))
+}
+
+/// The events that merge main into a branch or start its repair.
+const MERGES: [&str; 3] = [
+    "wait_ci.merged_main",
+    "wait_ci.merged_main_before_rerun",
+    "merge.repair_started",
+];
+
+/// Whether `events` leave a pull request open: an `open_pr.done` with no
+/// `merge.done` or `after_merge.pr_closed` after it.
+pub(super) fn pr_open(events: &[EventRow]) -> bool {
+    let Some(at) = events
+        .iter()
+        .rposition(|event| event.name == "open_pr.done")
+    else {
+        return false;
+    };
+    !events[at + 1..]
+        .iter()
+        .any(|event| matches!(event.name.as_str(), "merge.done" | "after_merge.pr_closed"))
+}
+
+/// The stall's detail when `events`' last is [`STALL_MINUTES`] old at
+/// `now`: that event, its age, and `wait`, the ticket's open wait.
+pub(super) fn stall(
+    events: &[EventRow],
+    now: Timestamp,
+    wait: Option<&OpenWait>,
+) -> Option<String> {
+    let last = events.last()?;
+    let minutes = (now.0 - last.at.0) / 60_000;
+    if minutes < STALL_MINUTES {
+        return None;
+    }
+    let wait = wait.map_or(String::new(), |wait| {
+        let host = wait
+            .host
+            .as_deref()
+            .map_or(String::new(), |host| format!(" on {host}"));
+        format!(" It waits on {}{host}.", wait.reason)
+    });
+    Some(format!(
+        "Its last event is {} at {minutes} minutes ago.{wait}",
+        last.name
+    ))
+}
+
+/// The churn's detail when `events` churn: the last two parks share a
+/// reason, or [`CHURN_MERGES`] merges of main or repairs came since the last
+/// `wait_ci.done`.
+pub(super) fn churn(events: &[EventRow]) -> Option<String> {
+    let mut parks = events.iter().rev().filter(|event| event.name == "parked");
+    let reason = |event: &EventRow| event.payload["reason"].as_str().map(str::to_string);
+    let repeated = match (parks.next(), parks.next()) {
+        (Some(last), Some(before)) => {
+            reason(last).filter(|why| Some(why) == reason(before).as_ref())
+        }
+        _ => None,
+    };
+    let green = events
+        .iter()
+        .rposition(|event| event.name == "wait_ci.done")
+        .map_or(0, |at| at + 1);
+    let merges = events[green..]
+        .iter()
+        .filter(|event| MERGES.contains(&event.name.as_str()))
+        .count();
+    let mut lines = Vec::new();
+    if let Some(why) = repeated {
+        lines.push(format!("its last two parks were both {why}."));
+    }
+    if merges >= CHURN_MERGES {
+        lines.push(format!(
+            "main was merged into it or a merge repaired {merges} times since its last green head."
+        ));
+    }
+    (!lines.is_empty()).then(|| lines.join(" "))
+}
+
+/// The idle detail for a host with `free` lanes, when a ticket of `waits`,
+/// each a ticket the host may take with when it began waiting on a lane,
+/// has waited [`IDLE_MINUTES`] at `now`.
+pub(super) fn idle(free: usize, waits: &[(TicketId, Timestamp)], now: Timestamp) -> Option<String> {
+    let long: Vec<String> = waits
+        .iter()
+        .filter(|(_, since)| (now.0 - since.0) / 60_000 >= IDLE_MINUTES)
+        .map(|(ticket, _)| ticket.to_string())
+        .collect();
+    (free > 0 && !long.is_empty())
+        .then(|| format!("{free} lanes free; waiting on a lane: {}.", long.join(", ")))
+}
+
+impl Dispatcher {
+    /// The watch's pass, at most once a [`WATCH_SECS`]: open and alert each
+    /// condition that holds, close each that no longer does.
+    pub(super) fn watch(&mut self) {
+        let since = self.clock.monotonic();
+        if self
+            .last_watch
+            .is_some_and(|last| since < last + Duration::from_secs(WATCH_SECS))
+        {
+            return;
+        }
+        match self.watch_now() {
+            Ok(()) => self.last_watch = Some(since),
+            Err(error) => eprintln!("yardd: the watch: {error}"),
+        }
+    }
+
+    fn watch_now(&self) -> Result<(), StoreError> {
+        let now = self.clock.now();
+        let holds = self.watch_holds(now)?;
+        let open = self.store.open_conditions()?;
+        for (name, detail) in &holds {
+            let alerted = open.iter().any(|open| &open.name == name && open.alerted);
+            if !alerted {
+                self.store.condition_open(name, Some(detail))?;
+                self.store.condition_alert(name, 0, Some(detail))?;
+            }
+        }
+        for open in open.iter().filter(|open| watched(&open.name)) {
+            if !holds.contains_key(&open.name) {
+                self.store.condition_close(&open.name)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Each watch condition that holds now, with its detail.
+    fn watch_holds(&self, now: Timestamp) -> Result<BTreeMap<String, String>, StoreError> {
+        let mut holds = BTreeMap::new();
+        // A ticket another condition holds waits on what that one's alert
+        // names: no stall of its own.
+        let waiting: BTreeSet<TicketId> = self
+            .store
+            .open_conditions()?
+            .into_iter()
+            .filter(|open| !watched(&open.name))
+            .flat_map(|open| open.tickets)
+            .collect();
+        let mut claimed = BTreeSet::new();
+        for host in self.config.hosts.keys() {
+            claimed.extend(self.store.held_by(&holder(host))?);
+        }
+        let waits = self.store.open_waits()?;
+        let open: Vec<Ticket> = self
+            .store
+            .list_tickets()?
+            .into_iter()
+            .filter(|ticket| ticket.state == TicketState::Open)
+            .collect();
+        for ticket in &open {
+            let id = ticket.id;
+            let events = self.store.events(id)?;
+            if let Some(detail) = churn(&events) {
+                holds.insert(format!("churn:{id}"), detail);
+            }
+            if stopped(&events).is_some()
+                || waiting.contains(&id)
+                || !(claimed.contains(&id) || pr_open(&events))
+            {
+                continue;
+            }
+            let wait = waits.iter().find(|wait| wait.ticket == id);
+            if let Some(detail) = stall(&events, now, wait) {
+                holds.insert(format!("stall:{id}"), detail);
+            }
+        }
+        for host in self.config.hosts.keys() {
+            if !connected(&self.config, &self.shared, host) {
+                continue;
+            }
+            let lanes = caps(&self.store, &self.config, &self.shared, host)?.lanes as usize;
+            let taking = host_lanes(&self.store, &self.config, &self.shared, host)?
+                .taking
+                .len();
+            let only = only_marked(&self.config, &self.shared, host);
+            let placeable: Vec<(TicketId, Timestamp)> = waits
+                .iter()
+                .filter(|wait| matches!(wait.reason.as_str(), "lane_cap" | "outranked"))
+                .filter(|wait| {
+                    open.iter()
+                        .find(|ticket| ticket.id == wait.ticket)
+                        .is_some_and(|ticket| mark_bar(ticket, host, only, false).is_none())
+                })
+                .map(|wait| (wait.ticket, wait.since))
+                .collect();
+            if let Some(detail) = idle(lanes.saturating_sub(taking), &placeable, now) {
+                holds.insert(format!("idle:{host}"), detail);
+            }
+        }
+        Ok(holds)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const MIN: i64 = 60_000;
+
+    fn event(seq: i64, name: &str, payload: serde_json::Value, at: i64) -> EventRow {
+        EventRow {
+            seq,
+            ticket: TicketId(1),
+            name: name.to_string(),
+            payload,
+            at: Timestamp(at),
+        }
+    }
+
+    fn named(names: &[&str]) -> Vec<EventRow> {
+        names
+            .iter()
+            .enumerate()
+            .map(|(seq, name)| event(seq as i64, name, json!({}), 0))
+            .collect()
+    }
+
+    fn park(seq: i64, reason: &str) -> EventRow {
+        event(seq, "parked", json!({"step": "build", "reason": reason}), 0)
+    }
+
+    #[test]
+    fn a_ticket_with_no_event_for_45_minutes_is_stalled() {
+        let events = vec![event(1, "claim.done", json!({}), 0)];
+        assert_eq!(stall(&events, Timestamp(44 * MIN), None), None);
+        let detail = stall(&events, Timestamp(45 * MIN), None).unwrap();
+        assert!(detail.contains("claim.done at 45 minutes ago"), "{detail}");
+        assert_eq!(stall(&[], Timestamp(99 * MIN), None), None);
+    }
+
+    #[test]
+    fn the_same_park_reason_twice_in_a_row_is_churn() {
+        let twice = vec![
+            park(1, "tests_failed"),
+            event(2, "unparked", json!({}), 0),
+            park(3, "tests_failed"),
+        ];
+        assert!(churn(&twice).unwrap().contains("both tests_failed"));
+        let other = vec![park(1, "tests_failed"), park(2, "review_split")];
+        assert_eq!(churn(&other), None);
+        assert_eq!(churn(&[park(1, "tests_failed")]), None);
+    }
+
+    #[test]
+    fn three_main_merges_or_repairs_with_no_green_head_are_churn() {
+        let three = named(&[
+            "wait_ci.done",
+            "wait_ci.merged_main",
+            "merge.repair_started",
+            "merge.repaired",
+            "wait_ci.merged_main_before_rerun",
+        ]);
+        assert!(churn(&three).unwrap().contains("3 times"));
+        let two = named(&["wait_ci.merged_main", "merge.repair_started"]);
+        assert_eq!(churn(&two), None);
+        // A green head starts the count again.
+        let green = named(&[
+            "wait_ci.merged_main",
+            "wait_ci.merged_main",
+            "wait_ci.done",
+            "wait_ci.merged_main",
+        ]);
+        assert_eq!(churn(&green), None);
+    }
+
+    #[test]
+    fn free_lanes_while_a_ticket_waits_10_minutes_are_idle() {
+        let waits = [(TicketId(7), Timestamp(0))];
+        assert_eq!(idle(1, &waits, Timestamp(9 * MIN)), None);
+        assert_eq!(idle(0, &waits, Timestamp(10 * MIN)), None);
+        let detail = idle(2, &waits, Timestamp(10 * MIN)).unwrap();
+        assert!(
+            detail.contains("2 lanes free") && detail.contains("t-7"),
+            "{detail}"
+        );
+    }
+
+    #[test]
+    fn a_pr_is_open_from_its_open_until_a_merge_or_close() {
+        assert!(!pr_open(&named(&["claim.done"])));
+        assert!(pr_open(&named(&["open_pr.done", "wait_ci.done"])));
+        assert!(!pr_open(&named(&["open_pr.done", "merge.done"])));
+        assert!(!pr_open(&named(&["open_pr.done", "after_merge.pr_closed"])));
+    }
+}

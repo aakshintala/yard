@@ -26,6 +26,7 @@ mod stops;
 mod test_slots;
 mod wait_rows;
 mod wakes;
+mod watch;
 
 use super::*;
 use crate::ports::PortError;
