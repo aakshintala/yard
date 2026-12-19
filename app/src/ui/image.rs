@@ -5,13 +5,19 @@
 //! own, fitted and read with every pixel it has, that a pinch zooms and a drag pans; the scroll
 //! wheel does not zoom it. Any other kind is a row: a sign for its kind, its name and its size,
 //! which opens the console's viewer in the system's browser.
+//!
+//! Pictures are read and decoded by Rune's `ImageCache`, through the app's own fetcher (signed
+//! in, as every read is): it runs each read once, off the UI thread, and wakes the window when
+//! the pixels are ready. The cache holds an image only while a handle to it lives, so the app
+//! keeps the handles: the tiles under [`TILE_BYTES`], and the one full-size image.
 
 use crate::ui::Fit as _;
 use super::icons::{RETRY, glyph};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+use std::sync::Arc;
 
-use rune::{El, Pixels, SurfaceFit, Tx, col, el, row, text};
+use rune::{AppHandle, El, Image as Picture, ImageCache, ImageError, ImageId, ImageLimits, SurfaceFit, Tx, col, el, row, text};
 use rune_kit::{Kit, Stage, StageZoom};
 
 use super::{Device, Screen, State, attach};
@@ -26,59 +32,99 @@ const TILE_SIDE: u32 = 1200;
 /// it is drawn with every pixel it has.
 const FULL_SIDE: u32 = 8192;
 /// The most pixel memory the tiles hold; the oldest read go first.
-const TILE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const TILE_BYTES: usize = 64 * 1024 * 1024;
 /// The bar over the full-size image.
 const BAR: f32 = 48.0;
 
+/// A picture larger than [`FULL_SIDE`] is still read and scaled down, as the app's own decoder
+/// did before the cache: Rune's default refuses a source over 8192 a side. The source may be as
+/// large as the `image` crate's default allocation, 512 MiB of pixels.
+const LIMITS: ImageLimits = ImageLimits::new()
+    .with_max_source_side(u32::MAX)
+    .with_max_source_pixels(128 * 1024 * 1024)
+    .with_max_source_alloc(512 * 1024 * 1024);
+
 type Key = (String, u64);
 
-/// The tiles decoded for drawing, held under [`TILE_BYTES`].
+/// The tiles asked for, held under [`TILE_BYTES`].
 #[derive(Default)]
 struct Tiles {
-    held: HashMap<Key, (Pixels, usize)>,
-    /// The order they were read in, the oldest first.
-    order: VecDeque<Key>,
-    bytes: usize,
+    /// In the order they were asked for, the oldest first.
+    held: VecDeque<(Key, Picture)>,
 }
 
-/// The one image the full-size screen shows.
-#[derive(Default)]
-struct Full {
-    key: Option<Key>,
-    pixels: Option<Pixels>,
-    /// The width and height of `pixels`.
-    size: Option<(u32, u32)>,
-    /// The read or the decode failed: the screen says so and offers Retry.
-    failed: bool,
+impl Tiles {
+    fn get(&self, at: &Key) -> Option<&Picture> {
+        self.held.iter().find(|(k, _)| k == at).map(|(_, i)| i)
+    }
 }
 
 thread_local! {
-    /// Tiles by origin and id. The UI thread's only.
-    static IMAGES: RefCell<Tiles> = RefCell::new(Tiles::default());
-    /// Those asked for and not failed or let go: each is asked for once.
-    static ASKED: RefCell<HashSet<Key>> = RefCell::new(HashSet::new());
-    static FULL: RefCell<Full> = RefCell::new(Full::default());
+    /// The cache, made with the state when it has a handle to wake the window with. The UI
+    /// thread's only, as are the handles below.
+    static CACHE: RefCell<Option<ImageCache>> = const { RefCell::new(None) };
+    static TILES: RefCell<Tiles> = RefCell::new(Tiles::default());
+    /// The one image the full-size screen shows.
+    static FULL: RefCell<Option<(Key, Picture)>> = const { RefCell::new(None) };
 }
 
-/// Forgets every image, as a new state starts.
-pub fn forget() {
-    IMAGES.with(|i| *i.borrow_mut() = Tiles::default());
-    ASKED.with(|a| a.borrow_mut().clear());
+/// Forgets every image, as a new state starts, and makes the cache that reads them, which wakes
+/// the window through `handle` as each lands. With no handle nothing is read.
+pub fn forget(handle: Option<&AppHandle<State>>) {
+    let cache = handle.map(|h| {
+        let h = h.clone();
+        // Each landing trims the tiles: an image still being read counts no bytes, so the budget
+        // is met only as the tiles come in.
+        ImageCache::new(Arc::new(move || h.update(|_, _| trim()))).with_default_limits(LIMITS)
+    });
+    CACHE.with(|c| *c.borrow_mut() = cache);
+    TILES.with(|t| *t.borrow_mut() = Tiles::default());
     drop_full();
 }
 
 /// Lets go of the full-size image, as its screen closes.
 pub fn drop_full() {
-    FULL.with(|f| *f.borrow_mut() = Full::default());
+    FULL.with(|f| *f.borrow_mut() = None);
 }
 
-fn pixels(origin: &str, id: u64) -> Option<Pixels> {
-    IMAGES.with(|i| {
-        i.borrow()
-            .held
-            .get(&(origin.to_owned(), id))
-            .map(|(p, _)| p.clone())
+/// The cache's key for image `id` of `origin`: the console's origin and the file's id, hashed,
+/// so two consoles' files never share an entry.
+fn image_id(at: &Key) -> ImageId {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(at.0.as_bytes());
+    ctx.update(&[0]);
+    ctx.update(&at.1.to_le_bytes());
+    let mut id = [0; 32];
+    id.copy_from_slice(ctx.finish().as_ref());
+    id
+}
+
+/// Reads image `at` through the cache, decoded at most `side` on its longer side; `None` with no
+/// cache. A read that failed before is let go of first, so this one reads again.
+fn fetch(st: &State, at: &Key, side: u32, failed: Option<&Picture>) -> Option<Picture> {
+    let (origin, id) = at.clone();
+    let get = Arc::clone(&st.fetch);
+    CACHE.with(|c| {
+        let c = c.borrow();
+        let cache = c.as_ref()?;
+        if let Some(old) = failed {
+            cache.evict(old.id());
+        }
+        Some(cache.fetch_keyed_scaled(image_id(at), side as f32, 1.0, move |_| {
+            files::get(&*get, &origin, id)
+                .map(Arc::from)
+                .map_err(|e| ImageError(format!("{e:?}")))
+        }))
     })
+}
+
+/// The pixels of a decoded image; `None` while it is read or when it failed.
+fn ready(image: &Picture) -> Option<rune::Pixels> {
+    image.size().map(|_| image.pixels().clone())
+}
+
+fn pixels(origin: &str, id: u64) -> Option<rune::Pixels> {
+    TILES.with(|t| t.borrow().get(&(origin.to_owned(), id)).and_then(ready))
 }
 
 /// Whether image `id` of `origin` is read and decoded for its post.
@@ -88,10 +134,7 @@ pub fn loaded(origin: &str, id: u64) -> bool {
 
 /// Whether image `id` of `origin` is read and decoded at full size.
 pub fn full_loaded(origin: &str, id: u64) -> bool {
-    FULL.with(|f| {
-        let f = f.borrow();
-        f.pixels.is_some() && f.key.as_ref().is_some_and(|k| k.0 == origin && k.1 == id)
-    })
+    full(origin, id).0.is_some()
 }
 
 /// Whether reading image `id` of `origin` at full size failed.
@@ -100,65 +143,84 @@ pub fn full_failed(origin: &str, id: u64) -> bool {
     full(origin, id).1
 }
 
+/// Whether reading the tile of image `id` of `origin` failed.
+#[cfg(test)]
+pub fn tile_failed(origin: &str, id: u64) -> bool {
+    TILES.with(|t| t.borrow().get(&(origin.to_owned(), id)).is_some_and(|i| i.error().is_some()))
+}
+
+/// How many tiles are held, and the bytes they have decoded.
+#[cfg(test)]
+pub fn held() -> (usize, usize) {
+    TILES.with(|t| {
+        let t = t.borrow();
+        (t.held.len(), t.held.iter().map(|(_, i)| i.decoded_bytes()).sum())
+    })
+}
+
+/// The width and height the tile of image `id` of `origin` was decoded at.
+#[cfg(test)]
+pub fn tile_size(origin: &str, id: u64) -> Option<(u32, u32)> {
+    TILES.with(|t| {
+        let t = t.borrow();
+        let image = t.get(&(origin.to_owned(), id))?;
+        image.size().map(|[w, h]| (w, h))
+    })
+}
+
 /// The width and height the full-size image of `origin` and `id` was decoded at.
 #[cfg(test)]
 pub fn full_size(origin: &str, id: u64) -> Option<(u32, u32)> {
     FULL.with(|f| {
         let f = f.borrow();
-        f.key.as_ref().filter(|k| k.0 == origin && k.1 == id).and(f.size)
+        let (k, image) = f.as_ref()?;
+        (k.0 == origin && k.1 == id).then(|| image.size()).flatten().map(|[w, h]| (w, h))
     })
 }
 
-/// Keeps a tile, letting go of the oldest while the tiles hold more than [`TILE_BYTES`]. One
-/// that is let go is asked for again when it next nears the screen.
-fn keep(at: Key, w: u32, h: u32, rgba: Vec<u8>) {
-    let size = w as usize * h as usize * 4;
-    let evicted: Vec<Key> = IMAGES.with(|i| {
-        let mut t = i.borrow_mut();
-        if let Some((_, old)) = t.held.insert(at.clone(), (Pixels::from_rgba(w, h, rgba), size)) {
-            t.bytes -= old;
-            t.order.retain(|k| *k != at);
-        }
-        t.order.push_back(at);
-        t.bytes += size;
-        let mut gone = Vec::new();
-        while t.bytes > TILE_BYTES && t.order.len() > 1 {
-            let Some(old) = t.order.pop_front() else {
-                break;
-            };
-            if let Some((_, n)) = t.held.remove(&old) {
-                t.bytes -= n;
-            }
-            gone.push(old);
-        }
-        gone
+/// Keeps a tile, then trims the tiles.
+fn keep(at: Key, image: Picture) {
+    TILES.with(|t| {
+        let mut t = t.borrow_mut();
+        t.held.retain(|(k, _)| *k != at);
+        t.held.push_back((at, image));
     });
-    ASKED.with(|a| evicted.iter().for_each(|k| {
-            a.borrow_mut().remove(k);
-        }));
+    trim();
 }
 
-/// Reads and decodes image `id` of `origin` for its post, off the UI thread, once.
-pub fn want(st: &mut State, origin: &str, id: u64) {
-    let at = (origin.to_owned(), id);
-    if !ASKED.with(|a| a.borrow_mut().insert(at.clone())) {
-        return;
-    }
-    let get = at.clone();
-    let work = move |fetch: &dyn crate::client::Fetch| {
-        files::get(fetch, &get.0, get.1)
-            .ok()
-            .and_then(|bytes| crate::pictures::rgba(&bytes, TILE_SIDE))
-    };
-    let started = super::run(st, work, move |_, decoded, _| match decoded {
-        Some((w, h, rgba)) => keep(at, w, h, rgba),
-        // A failed read is tried again when the image next nears the screen.
-        None => {
-            ASKED.with(|a| a.borrow_mut().remove(&at));
+/// Lets go of the oldest tile while the decoded tiles hold more than [`TILE_BYTES`]. One that is
+/// let go is asked for again when it next nears the screen. It runs as a tile is kept and as each
+/// read lands: an image still being read holds no bytes yet.
+fn trim() {
+    TILES.with(|t| {
+        let mut t = t.borrow_mut();
+        let mut bytes: usize = t.held.iter().map(|(_, i)| i.decoded_bytes()).sum();
+        while bytes > TILE_BYTES && t.held.len() > 1 {
+            let Some((_, old)) = t.held.pop_front() else {
+                break;
+            };
+            bytes -= old.decoded_bytes();
         }
     });
-    if !started {
-        ASKED.with(|a| a.borrow_mut().remove(&(origin.to_owned(), id)));
+}
+
+/// Reads and decodes image `id` of `origin` for its post, off the UI thread, once. A failed read
+/// is tried again when the image next nears the screen.
+pub fn want(st: &mut State, origin: &str, id: u64) {
+    let at = (origin.to_owned(), id);
+    let failed = TILES.with(|t| {
+        t.borrow()
+            .get(&at)
+            .map(|i| i.error().is_some().then(|| i.clone()))
+    });
+    let failed = match failed {
+        // Asked for and not failed: it is read or being read.
+        Some(None) => return,
+        Some(Some(old)) => Some(old),
+        None => None,
+    };
+    if let Some(image) = fetch(st, &at, TILE_SIDE, failed.as_ref()) {
+        keep(at, image);
     }
 }
 
@@ -166,46 +228,17 @@ pub fn want(st: &mut State, origin: &str, id: u64) {
 /// failure is shown there, with Retry, which asks again.
 pub fn want_full(st: &mut State, origin: &str, id: u64) {
     let at = (origin.to_owned(), id);
-    FULL.with(|f| {
-        *f.borrow_mut() = Full {
-            key: Some(at.clone()),
-            ..Full::default()
-        }
-    });
-    let get = at.clone();
-    let work = move |fetch: &dyn crate::client::Fetch| {
-        files::get(fetch, &get.0, get.1)
-            .ok()
-            .and_then(|bytes| crate::pictures::rgba(&bytes, FULL_SIDE))
-    };
-    let started = super::run(st, work, move |_, decoded, _| {
-        FULL.with(|f| {
-            let mut f = f.borrow_mut();
-            // An answer for an image since closed or replaced is let go.
-            if f.key.as_ref() != Some(&at) {
-                return;
-            }
-            match decoded {
-                Some((w, h, rgba)) => {
-                    f.pixels = Some(Pixels::from_rgba(w, h, rgba));
-                    f.size = Some((w, h));
-                }
-                None => f.failed = true,
-            }
-        });
-    });
-    if !started {
-        drop_full();
-    }
+    // The one shown is held until the new one is asked for, so the same image is not read twice.
+    let old = FULL.with(|f| f.borrow_mut().take());
+    let failed = old.as_ref().filter(|(k, i)| *k == at && i.error().is_some());
+    let image = fetch(st, &at, FULL_SIDE, failed.map(|(_, i)| i));
+    FULL.with(|f| *f.borrow_mut() = image.map(|i| (at, i)));
 }
 
-fn full(origin: &str, id: u64) -> (Option<Pixels>, bool) {
-    FULL.with(|f| {
-        let f = f.borrow();
-        match &f.key {
-            Some(k) if k.0 == origin && k.1 == id => (f.pixels.clone(), f.failed),
-            _ => (None, false),
-        }
+fn full(origin: &str, id: u64) -> (Option<rune::Pixels>, bool) {
+    FULL.with(|f| match &*f.borrow() {
+        Some((k, image)) if k.0 == origin && k.1 == id => (ready(image), image.error().is_some()),
+        _ => (None, false),
     })
 }
 
@@ -459,18 +492,70 @@ mod tests {
 
     #[test]
     fn tiles_are_held_under_the_budget_and_the_oldest_is_asked_for_again() {
-        forget();
+        forget(None);
+        let cache = ImageCache::new(Arc::new(|| {}));
         let side = 2048;
         let key = |id| ("https://yard.example".to_owned(), id);
-        for id in 1..=5 {
-            ASKED.with(|a| a.borrow_mut().insert(key(id)));
-            keep(key(id), side, side, vec![0; side as usize * side as usize * 4]);
+        let tile = |id: u64| {
+            let image = cache.rgba(side, side, vec![id as u8; side as usize * side as usize * 4]);
+            image.wait().unwrap();
+            image
+        };
+        // Rune counts a tile's mips with its pixels: as many as fit, and one more.
+        let first = tile(1);
+        let n = (TILE_BYTES / first.decoded_bytes()) as u64 + 1;
+        keep(key(1), first);
+        for id in 2..=n {
+            keep(key(id), tile(id));
         }
-        // Five of 16 MiB are over 64 MiB: the first is let go, the rest stay.
+        // One over the budget: the first is let go, the rest stay.
         assert!(!loaded("https://yard.example", 1));
-        assert!((2..=5).all(|id| loaded("https://yard.example", id)));
-        assert!(!ASKED.with(|a| a.borrow().contains(&key(1))), "it is asked for again when it nears");
-        assert!(ASKED.with(|a| a.borrow().contains(&key(5))));
-        forget();
+        assert!((2..=n).all(|id| loaded("https://yard.example", id)));
+        assert!(
+            TILES.with(|t| t.borrow().get(&key(1)).is_none()),
+            "it is asked for again when it nears"
+        );
+        forget(None);
+    }
+
+    #[test]
+    fn tiles_still_being_read_are_trimmed_as_each_one_lands() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        forget(None);
+        let cache = ImageCache::new(Arc::new(|| {}));
+        let png: Arc<[u8]> =
+            Arc::from(crate::pictures::tests::picture(2048, 2048, false, ::image::ImageFormat::Png));
+        // Every read waits on the gate, so each tile is kept while it holds no pixels.
+        let gate = Arc::new(AtomicBool::new(false));
+        let key = |id| ("https://yard.example".to_owned(), id);
+        let n = 8_u64;
+        let tiles: Vec<Picture> = (1..=n)
+            .map(|id| {
+                let (gate, png) = (Arc::clone(&gate), Arc::clone(&png));
+                let image = cache.fetch_keyed_scaled(image_id(&key(id)), 2048.0, 1.0, move |_| {
+                    while !gate.load(Ordering::SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Ok(Arc::clone(&png))
+                });
+                keep(key(id), image.clone());
+                image
+            })
+            .collect();
+        assert_eq!(TILES.with(|t| t.borrow().held.len()), n as usize, "none has bytes to count yet");
+        gate.store(true, Ordering::SeqCst);
+        for t in &tiles {
+            t.wait().unwrap();
+        }
+        // Rune wakes the app as each lands, and the waker trims.
+        trim();
+        let held = TILES.with(|t| t.borrow().held.len());
+        let bytes: usize =
+            TILES.with(|t| t.borrow().held.iter().map(|(_, i)| i.decoded_bytes()).sum());
+        assert!(held < n as usize, "the oldest are let go: {held} held");
+        assert!(bytes <= TILE_BYTES, "{bytes} bytes held");
+        assert!(loaded("https://yard.example", n), "the newest stays");
+        assert!(!loaded("https://yard.example", 1));
+        forget(None);
     }
 }
