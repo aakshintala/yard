@@ -2491,8 +2491,14 @@ fn a_split_by_hand_as_admin_files_the_slices() {
 #[test]
 fn a_split_slices_carry_the_parents_marks() {
     let world = parked_too_big("split-marks");
-    world.store.set_host_mark(TicketId(1), Some("mac"), "admin").unwrap();
-    world.store.set_not_harness(TicketId(1), "claude", false, "admin").unwrap();
+    world
+        .store
+        .set_host_mark(TicketId(1), Some("mac"), "admin")
+        .unwrap();
+    world
+        .store
+        .set_not_harness(TicketId(1), "claude", false, "admin")
+        .unwrap();
     let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
     let filed = world
         .store
