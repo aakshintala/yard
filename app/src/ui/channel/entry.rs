@@ -1,11 +1,13 @@
 //! One entry of a channel's list: the thread's starter, its root, the line of replies, and the
 //! foot the dwell watches (t-833), with the day line and the times they use.
 
-use rune::{El, col, el, row, text};
-use rune_kit::Kit;
+use rune::{El, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::unread::read_one;
 use super::{find, home, mark};
+use crate::client::thread::Post;
+use crate::ui::post_actions::At;
 use crate::client::nav::Nav;
 use crate::client::topics::Row;
 use crate::ui::{Fit as _, State};
@@ -78,14 +80,65 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
 
 /// One thread: who started it, with the "needs you" tag, the time, the root's text with "Show
 /// more" when it was cut, the root's files as a post draws them, and the line of replies. A
-/// press opens the thread.
-pub(super) fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
-    entry_with(r, origin, nav, k, None)
+/// press opens the thread. `whole` is the root's entry in the channel's opened roots.
+pub(super) fn entry(
+    r: &Row,
+    whole: Option<&Option<Post>>,
+    origin: &str,
+    nav: Option<&Nav>,
+    k: &Kit,
+) -> El {
+    entry_with(r, whole, origin, nav, k, None)
+}
+
+/// "Show more" on a cut root reads the thread and draws its whole root, with "Show less" at its
+/// foot; "Show less" cuts it again and gives "Show more" focus (console-api.md, "Text cut
+/// short"). The console's entry does the same with its 600-byte cut.
+fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
+    move |st: &mut State, tx: &mut Tx| {
+        let Some(c) = find(st) else { return };
+        if c.whole.remove(&id).is_some() {
+            tx.focus_when_shown(format!("more-{id}"), true);
+            return;
+        }
+        c.whole.insert(id, None);
+        let origin = c.origin.clone();
+        let started = crate::ui::run(
+            st,
+            move |fetch| crate::client::thread::get(fetch, &origin, id),
+            move |st, answer, tx| {
+                let root = answer.ok().and_then(|t| t.posts.into_iter().next());
+                let Some(c) = find(st) else { return };
+                if !c.whole.contains_key(&id) {
+                    return;
+                }
+                match root {
+                    Some(p) => {
+                        c.whole.insert(id, Some(p));
+                    }
+                    None => {
+                        c.whole.remove(&id);
+                        crate::ui::attach::notice(st, "Could not read the whole post", tx);
+                    }
+                }
+            },
+        );
+        if !started && let Some(c) = find(st) {
+            c.whole.remove(&id);
+        }
+    }
 }
 
 /// [`entry`] with the root drawn as `root` when given: a Direct message with a thread keeps its
 /// Markdown and links (direct.rs), where a channel's root is plain text.
-pub(super) fn entry_with(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit, root: Option<El>) -> El {
+pub(super) fn entry_with(
+    r: &Row,
+    whole: Option<&Option<Post>>,
+    origin: &str,
+    nav: Option<&Nav>,
+    k: &Kit,
+    root: Option<El>,
+) -> El {
     let from = r.from.clone().unwrap_or_else(|| "owner".into());
     let mut head = row()
         .gap(8.0)
@@ -118,11 +171,14 @@ pub(super) fn entry_with(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit, root
     };
     let alone = r.replies == 0;
     let files = crate::ui::image::on_post(origin, &r.root_files, k);
-    let root = root.unwrap_or_else(|| {
-        text(r.root_text.clone())
-            .font(k.ty.ui)
-            .color(k.c.text_base)
-            .wrap()
+    let opened = whole.and_then(Option::as_ref);
+    let root = root.unwrap_or_else(|| match opened {
+        // The whole root is the post as the thread draws it: Markdown, with its links.
+        Some(p) => {
+            let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
+            super::direct::markdown(p, at, nav, k)
+        }
+        None => text(r.root_text.clone()).font(k.ty.ui).color(k.c.text_base).wrap(),
     });
     let root_is_foot = alone && !r.root_more && files.is_none();
     let mut body = col()
@@ -132,22 +188,18 @@ pub(super) fn entry_with(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit, root
         .child(head)
         .child(if root_is_foot { foot(root) } else { root });
     if r.root_more {
-        let more = text("Show more")
-            .font(k.ty.small_medium)
-            .color(k.c.text_muted)
-            .key(format!("more-{}", r.id));
-        body = body.child(if alone { foot(more) } else { more });
+        let more = Button::new(if opened.is_some() { "Show less" } else { "Show more" })
+            .variant(ButtonVariant::Ghost)
+            .on_press(toggle_whole(r.id))
+            .build(k)
+            .key(format!("more-{}", r.id))
+            .expanded(opened.is_some());
+        body = body.child(row().child(if alone { foot(more) } else { more }));
     }
     if let Some(files) = files {
         body = body.child(if alone && !r.root_more { foot(files) } else { files });
     }
-    let at = crate::ui::post_actions::At {
-        thread: r.id,
-        post: r.id,
-        entry: true,
-        root: false,
-        direct: false,
-    };
+    let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
     if let Some(chips) = crate::ui::post_actions::chips(at, &r.reactions, k) {
         body = body.child(chips);
     }
@@ -191,4 +243,100 @@ pub(super) fn day_line(words: String, k: &Kit) -> El {
         .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden())
         .child(text(words).font(k.ty.small_medium).color(k.c.text_faint))
         .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rune::Runtime;
+    use serde_json::{Value, json};
+
+    use super::super::tests::{EVAL, channel, opened};
+    use crate::fixtures::Fake;
+    use crate::ui::{Screen, State};
+    use crate::ui_tests::{PHONE, texts, until};
+
+    /// The eval channel holding thread 500, its root cut to "The start", whose thread's root
+    /// reads "The start and the rest".
+    fn cut_root() -> Runtime<State> {
+        cut_root_whole("The start and the rest")
+    }
+
+    fn cut_root_whole(whole: &str) -> Runtime<State> {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0]
+            .clone();
+        row["id"] = 500.into();
+        row["root_text"] = "The start".into();
+        row["root_more"] = true.into();
+        row["replies"] = 0.into();
+        let body = json!({ "topics": [row] }).to_string();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        let mut thread: Value =
+            serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
+        thread["id"] = 500.into();
+        thread["posts"][0]["text"] = whole.into();
+        fake.serve("/api/topics/500", thread.to_string());
+        opened(&fake, PHONE, "channel-eval")
+    }
+
+    #[test]
+    fn the_whole_root_is_drawn_as_markdown_with_its_links_beyond_the_cut() {
+        let mut rt = cut_root_whole("The start and **the** rest, see [the docs](https://example.com/docs)");
+        rt.click("more-500");
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.whole.get(&500).is_some_and(Option::is_some))
+            })
+        });
+        rt.frame(1.0 / 60.0);
+        let words = texts(&rt);
+        assert!(words.iter().any(|w| w == "the docs"), "the link is drawn by its words: {words:?}");
+        assert!(!words.iter().any(|w| w.contains("](") || w.contains("**")), "no mark as typed: {words:?}");
+    }
+
+    #[test]
+    fn show_more_on_a_cut_root_draws_it_whole_and_show_less_cuts_it_again() {
+        let mut rt = cut_root();
+        let words = texts(&rt);
+        assert!(words.contains(&"The start".to_owned()));
+        assert!(words.contains(&"Show more".to_owned()));
+
+        rt.click("more-500");
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.whole.get(&500).is_some_and(Option::is_some))
+            })
+        });
+        rt.frame(1.0 / 60.0);
+        let words = texts(&rt);
+        assert!(words.contains(&"The start and the rest".to_owned()));
+        assert!(words.contains(&"Show less".to_owned()));
+        assert!(
+            matches!(rt.state.top(), Screen::Channel(_)),
+            "the press does not open the thread"
+        );
+        let more = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.path.contains("more-500"))
+            .expect("the button");
+        assert_eq!(more.expanded, Some(true));
+
+        rt.click("more-500");
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        let words = texts(&rt);
+        assert!(words.contains(&"The start".to_owned()));
+        assert!(words.contains(&"Show more".to_owned()));
+        assert!(channel(&mut rt, |c| c.whole.is_empty()));
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
+        assert!(focused.is_some_and(|p| p.contains("more-500")), "Show more has focus");
+    }
 }

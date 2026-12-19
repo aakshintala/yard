@@ -24,9 +24,6 @@ pub(super) fn plus(side: f32, open: bool, k: &Kit) -> El {
         .radius(side / 2.0)
         .items_center()
         .justify_center()
-        .fill(k.c.bg_base)
-        .border(1.0, k.c.border_muted)
-        .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
         .role("button")
         .label("New thread")
         .on_press(|st: &mut State| st.new_thread = !st.new_thread)
@@ -36,6 +33,7 @@ pub(super) fn plus(side: f32, open: bool, k: &Kit) -> El {
                 .color(k.c.text_base)
                 .a11y_hidden(),
         );
+    let button = super::bar::panel(button, k);
     Menu::new(MENU).trigger(button).open(open).build_trigger(k)
 }
 

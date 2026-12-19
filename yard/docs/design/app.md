@@ -436,6 +436,46 @@ Reports draws console-api.md's Reports: the "Standing" list and "The week" (t-79
 - Each chart has a box over its bars that reads the range's totals. On the Mac, hovering a day shows that day's date and numbers in the box. On iPhone, a press and hold on a day shows them, and lifting closes it. Each day is one VoiceOver element, read as its date and numbers.
 - A standing report is drawn whole from `GET /api/reports/standing?repo=`: byline, verdict, path, findings and the folded detail. A finding opens and folds by its row, and a detail row by its name.
 
+## The page in the app
+
+Every screen and control of console-api.md's page, as built in the app or left out with its reason (t-309). A screen built by its own ticket names it; what t-309 built, and each difference it made, is said in the row. A link between two built screens is never missing: a row that opens another screen opens the built one, and the only stub left is the Notifications sheet's, which t-306 replaces.
+
+| Of the page | In the app |
+|---|---|
+| Every screen: the name Yard, Markdown, light and dark, the colours, role marks, times | Built (t-786, t-787) |
+| The hash routes and the page's keys | Left out: the app has no address. Places and Back follow the place model (On the Mac, A place keeps its thread) and the keys are menu commands |
+| One set of status marks | Built: one set of marks for Good, Watch, Bad, Paused and Last known, used by the health dot, System, reports and a machine's row, each with its sign or word (`system_page.rs`) |
+| The Mac's left column: "Yard" and the health dot, Search, Inbox, Channels, Direct, Tickets, System, Reports, Settings | Built (t-786, t-713, t-796) |
+| A new channel | Built (t-1098; see New channel), with t-309's rules for a post that gets no answer. A post that gets no answer is read back by the slug the form would make (`GET /api/works/{slug}/shelf`, D-309-1): found, the channel opens as a create that worked; not found, "Not sent: Yard did not answer" with the form kept; the read-back also unanswered, "Yard did not answer; the channel may have been made". Open after a no answer reads back first, then posts even when the read-back is unanswered; changing the name to another slug makes it a new request, not a retry; a 409 slug conflict on that post opens the existing channel by itself, with no second read-back. A retry that finds the channel opens it under the name first sent, whatever the form now says. An answer belongs to the sheet that sent it: once that sheet is closed it opens and prompts nothing, and an answer that comes while another screen covers the sheet opens nothing over that screen: the sheet reads "The channel was made. Open opens it.", and Open then reads the channel back by its slug and opens it |
+| A card, Two cards, Widths | Built (t-1016) |
+| The thread beside its channel, Resizing, the keyboard on a handle | Built (t-794, D-735-1); the rail's 240 to 520 point boundary is not built (D-795-1) |
+| Expand and "Collapse thread" | Built here: in the thread's bar while the thread sits beside its channel; the thread covers its channel at its own width, and the left column stays. It lasts until the thread is closed. With no address, nothing like `?solo=1` keeps it past a relaunch |
+| Closing, Moving about, System, A narrow window | Built (t-794, D-1004-1) |
+| Floating controls on the phone | Built for the bottom bar, the box, Inbox's select bar, Home's "+" and the Yard pill: rounded panels set 12 points in, a 0 4 16 shadow at 15%, the page's colour at 80% over a 16-point blur, solid when the device asks for reduced transparency. A channel's and a thread's top controls are left out and stay a header row: floating them needs every list under them (a channel, a role's page, a thread) to scroll beneath and clear them, which is each screen's own scroll work |
+| The bar | Built (t-572) |
+| Home on the phone, its rows, Settings | Built (t-786) |
+| Home's channels | Built here: "+" beside the heading (New channel); channels that need the owner or hold an unread post first, then by latest activity; six shown, then "More channels", which reads "Fewer channels" once open |
+| A new thread on Home | Built (t-943): the round "+" opens the menu of places; it is a floating panel (Floating controls) |
+| A channel's top and a thread's top on the phone | Built as header rows (t-786); see Floating controls |
+| A channel and a role's page: the timeline, entries, the reply line, needs you, New replies, Mark all read | Built (t-787, Console 63) |
+| An entry's eight-line fold | Left out: the page cuts a root at 600 bytes and never built the eight-line fold, and Rune's line clamp holds one text, not a post's Markdown blocks. "Show more" on a cut root and "Show less" at its foot are built here: Show more reads the whole root (the thread's first post) and draws it in the entry as a post is drawn, Markdown and links included |
+| Inbox | Built (t-788). "Dismiss alerts" is replaced by a swipe on a row and Select, which dismisses the chosen rows in one write (D-843-1) |
+| The thread's bar, the thread, the rail | Built (t-794, t-795, t-787) |
+| The channel's shelf | Built (t-1042; see On the Mac, The shelf): the channel's Shelf glyph from 900 points and More's Shelf under it (`hide.rs`, key `channel-shelf`), the thread rail's "On the shelf" (`thread/rail.rs`) and "Put on shelf" in a ticket page's header (`ticket.rs`) and in a post's ⋯ |
+| The question card, Other cards | Built (t-787, t-1016) |
+| A post's actions, Reactions, Forward, Share | Built (t-303) |
+| Hide and Show of a channel | Built (t-304) |
+| Quoting a part of a post, the box, Where a new thread goes, the Direct box, A send that got no answer | Built (t-787, Direct, The box on iPhone, The box on the Mac) |
+| Spacing | Built in each screen's drawing |
+| Search | Built (Search in the app) |
+| Files on a post, Pictures and marks | Built (Files on a post in the app, t-787) |
+| Notifications and its sheet | The sheet is a stub until t-306 |
+| System, Settings, a role's sheet | Built |
+| Tickets and the ticket page | Built (t-713, t-487; Tickets in the app) |
+| Reports | Built (t-796; Reports in the app) |
+| Sessions | Built (Sessions in search, the session run page) |
+| The fixtures | Checked by `app/src/fixture_audit.rs` (t-309, App 25's fixture check): every file under `yard/console/fixtures/` is read by the app's code or tests (`fixture!("<path>")` or a quoted `fixtures/<path>`) or is listed in `LEFT_OUT` with its reason, and the test fails on a fixture that is neither, on a listed one that is gone or that the app now reads, and on a listing with no reason. Left out: `activity*.json` and `status.json` (no read of `GET /api/activity` or `GET /api/status`), `roles.json` and `roles/*/activations.json` (a role is opened by name, and its usage per day is not drawn), `files/*` (a file's bytes are drawn unread) and `topics/*.json` (the page reads a thread from `threads/<id>.json`). That the fixtures match the server's reads is `yard/tests/console_contract.rs` and `yard/console/check.sh` (P-4552); App 25's `live_tests` run the app against `yardd` |
+
 ## New channel
 
 The app opens a channel as the console's New channel does, through `POST /api/works` (console-api.md), with the same fields and refusals (t-1098, D-1098-1).
