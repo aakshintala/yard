@@ -21,6 +21,9 @@ use yard::types::{TicketId, Tier};
 use crate::hermetic;
 use crate::world::*;
 
+#[path = "verify_resume.rs"]
+mod verify_resume;
+
 #[test]
 fn a_build_that_records_done_passes_to_the_check_with_no_status_line() {
     let world = World::new("done");

@@ -14,5 +14,4 @@
 #[path = "../../src/testing/hermetic.rs"]
 mod hermetic;
 mod rest;
-mod verify_resume;
 mod world;
