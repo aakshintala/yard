@@ -699,6 +699,7 @@ impl Conductor<'_> {
         let worktree = need(&facts.worktree, "a worktree")?;
         let size = crate::conductor::split::size(
             &self.git.branch_lines(worktree)?,
+            &self.git.moved_lines(worktree)?,
             &self.settings().generated(),
         );
         let limit = self.settings().split_lines().saturating_mul(2);
@@ -709,8 +710,10 @@ impl Conductor<'_> {
             step,
             reason: ParkReason::TooBig,
             seen: format!(
-                "the branch changes {} lines, over {limit} (twice split_lines)\npaths: {}",
+                "the branch changes {} lines, over {limit} (twice split_lines), \
+                 counting {} moved lines once\npaths: {}",
                 size.lines,
+                size.moved,
                 size.named_paths(10)
             ),
             logs: Vec::new(),

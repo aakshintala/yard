@@ -85,7 +85,7 @@ The `parks` lists keep today's routing on deploy, and come out when the roles me
 | `surveyor` (records from before review-rounds.md) | The repo's role | |
 | `no_ci_job` (review-rounds.md) | The repo's role | Waiving a proof is a judgement about the ticket |
 | `cause_not_found` (review-rounds.md) | The repo's role | Whether to rule on the cause, diagnose again or close is a judgement about the ticket |
-| `too_big` (pipeline.md, "Splitting a big ticket"; t-955) | The repo's role | At PR open the branch changes over twice `split_lines`. `seen` holds the size and the biggest paths. The role splits the ticket with `yard ticket close <ticket> --split <json>` (pipeline.md), or rules it whole with `yard unpark --ruling`; that ruling records `ticket.whole` and the PR opens. Only that role may rule it |
+| `too_big` (pipeline.md, "Splitting a big ticket"; t-955) | The repo's role | At PR open the branch changes over twice `split_lines`, a moved line counted once. `seen` holds the size, how many moved lines it counted once, and the biggest paths. The role splits the ticket with `yard ticket close <ticket> --split <json>` (pipeline.md), or rules it whole with `yard unpark --ruling`; that ruling records `ticket.whole` and the PR opens. Only that role may rule it |
 | `pr_closed` | The repo's role | Whether the ticket still stands |
 | `nothing_built` (#124) | The repo's role | The ticket is done already, or says too little to build |
 | `job_failed` | The repo's role | A lane that cannot go on |
@@ -466,6 +466,7 @@ Rejected: counting blocked time as a reason in `ticket_waits`. Its rows are writ
 | contracts.md Conductor | `yard unpark --ruling` on a `workflow_edit` park with nothing pushed starts a fix job; a close whose saved commit changes a workflow parks `workflow_edit` |
 | identities.md section 5, the `workflows` permission | Points here for the two cases |
 | contracts.md Events, reasons (t-955) | Adds `too_big`; `ticket.whole` on its ruling |
+| contracts.md Events, reasons (t-1151) | `too_big`'s `seen` says how many moved lines it counted once |
 | roles.md section 1, `parks` | A reason on no role's list takes the default of section 2; two roles listing one reason fail config load |
 | contracts.md Config, repos.md section 2 (D-1064-1) | `[repos.<name>] role` is required and names a configured role; a reason on no `parks` list goes to the repo's role; the triage role decides no park |
 

@@ -1082,6 +1082,45 @@ impl Git for LiveGit {
         Ok(numstat_lines(&output.stdout))
     }
 
+    fn moved_lines(&self, worktree: &Worktree) -> Result<Vec<MovedLines>, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
+        // Git marks moved lines only by colour, so each colour is set here,
+        // whatever the user's config says: moved lines magenta and cyan,
+        // others red and green. `-M` as `branch_lines` reads it; the
+        // prefixes and `core.quotePath` fix how the `---`/`+++` names read.
+        let args = [
+            "-c",
+            "core.quotePath=false",
+            "-c",
+            "color.diff.old=red",
+            "-c",
+            "color.diff.new=green",
+            "-c",
+            "color.diff.oldMoved=magenta",
+            "-c",
+            "color.diff.oldMovedAlternative=magenta",
+            "-c",
+            "color.diff.newMoved=cyan",
+            "-c",
+            "color.diff.newMovedAlternative=cyan",
+            "diff",
+            "--color=always",
+            "--color-moved=zebra",
+            "--color-moved-ws=no",
+            "-M",
+            "--no-ext-diff",
+            "--no-relative",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            main.as_str(),
+        ];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        Ok(super::diff::moved_lines(&output.stdout))
+    }
+
     fn lines_between(
         &self,
         worktree: &Worktree,
