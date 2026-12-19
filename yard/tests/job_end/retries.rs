@@ -9,7 +9,6 @@ use yard::conductor::{Event, Outcome, ParkReason};
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::types::TicketId;
 
-use crate::rest::{build_then_fix_after, sessions_picked};
 use crate::world::*;
 
 #[test]
