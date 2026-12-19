@@ -210,7 +210,7 @@ Decisions made while building:
 
 `yard/eval/check_measures.py` gives measures 5 and 6 of section 7 from a copy of the store.
 
-The first whole check, on t-861's own change, ran on the box in a warm build slot. It chose every test, because the change touched `yard.example.toml`, which the tests read. It took 442 s: repo-checks 41, fmt 3, clippy 12, the test build 45, every test 297, eval 44. With the wait for the slot, it took 474 s end to end.
+The first whole check, on t-861's own change, ran on yardd's host in a warm build slot. It chose every test, because the change touched `yard.example.toml`, which the tests read. It took 442 s: repo-checks 41, fmt 3, clippy 12, the test build 45, every test 297, eval 44. With the wait for the slot, it took 474 s end to end.
 
 ## 5. Builds and tests take separate slots
 
