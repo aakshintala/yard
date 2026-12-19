@@ -1867,7 +1867,7 @@ mod tests {
         let dir = dir.to_path_buf();
         std::fs::create_dir_all(dir.join("backups")).unwrap();
         let text = format!(
-            "{}\n[roles.ops]\n\n[roles.pace]\n",
+            "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.pace]\n",
             crate::config::testing::text("yard.db")
         );
         let file = Config::parse(&text, &dir).unwrap();
