@@ -531,7 +531,13 @@ impl Store {
         // starts nothing more for it, but still starts each role the note
         // tags, who owe a reply too.
         let mut started: Option<&str> = None;
-        if post.topic.is_some() && starts_addressee {
+        // While a live session is attached to the thread, nothing starts
+        // for it, an owner's answer included (section 8).
+        let attached = match post.topic {
+            Some(root) => self.attached_live(root)?.is_some(),
+            None => false,
+        };
+        if post.topic.is_some() && starts_addressee && !attached {
             self.queue_activation(
                 &post.addressee,
                 subject(SubjectKind::Post),
@@ -562,7 +568,14 @@ impl Store {
             }
         }
         let topic = self.topic(post.id)?;
-        if !topic.open || post.kind == PostKind::Event {
+        if post.kind == PostKind::Event {
+            return Ok(());
+        }
+        // A settled thread still wakes its subscribers for a later post: a
+        // reply that tags or follows a role is a new ask of it, busy or
+        // idle (a busy role's running activation is marked to go again).
+        // A settled park starts nothing (t-1153).
+        if !topic.open && topic.root.kind == PostKind::Park {
             return Ok(());
         }
         // While a live session is attached, nothing starts for the topic,

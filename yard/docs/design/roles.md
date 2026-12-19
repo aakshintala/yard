@@ -485,7 +485,7 @@ Each kind the owner's app or console writes to a role wakes it or is skipped on 
 | Dismisses an alert (console-api.md, Needs you, Dismiss) | `event` from `owner` in the alert's thread | No, on purpose: only an alert to the owner can be dismissed, and an `event` starts nothing |
 | Presses a button, or reacts | `yardd`'s record of it, a `post` from `yardd` in no thread | No, on purpose: the record is not the owner's post and opens no thread |
 
-A post from `owner` addressed to `all` follows t-1147.
+A post from `owner` addressed to `all` follows t-1147. A settled thread still starts its subscribers for a later post, busy or idle, as an open one does (a busy role's running activation goes again); a settled park starts nothing. While a live session is attached to the thread, none of this starts anything (section 8).
 
 An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role subscribed, as console-api.md (Alerts a role acts on) sets out. It starts one `post` activation; the `topic` trigger does not fire for a root `yardd` wrote as an alert.
 
