@@ -1573,6 +1573,141 @@ mod tests {
         }
     }
 
+    impl Harness {
+        /// A commitment of the role on `ticket`, fired at once by a merge.
+        fn fire(&self, ticket: TicketId) -> i64 {
+            let id = self
+                .store
+                .add_commitment(ROLE, &format!("ticket:{ticket}:merged"), "follow up", 30)
+                .unwrap()
+                .id;
+            self.store
+                .append_event(ticket, "merge.done", &json!({}))
+                .unwrap();
+            id
+        }
+
+        /// Run a fired activation through its failure and its retry's.
+        fn fail_twice(&self) {
+            self.tick();
+            self.tick();
+            self.tick();
+        }
+    }
+
+    /// D-1075-1: a commitment done or dropped before its activation fails
+    /// a second time raises no alert; an open one does.
+    #[test]
+    fn a_commitment_done_or_dropped_before_the_second_failure_raises_no_alert() {
+        use crate::store::CommitmentState::{Done, Dropped};
+        for state in [Some(Done), Some(Dropped), None] {
+            let h = harness("");
+            let t1 = ticket(&h.store, "one", &[]).id;
+            h.fail(2);
+            let commitment = h.fire(t1);
+            h.tick();
+            h.tick();
+            if let Some(state) = state {
+                h.store
+                    .close_commitment(commitment, state, Some("done with it"))
+                    .unwrap();
+            }
+            h.tick();
+            let want = usize::from(state.is_none());
+            assert_eq!(h.failed_keys().len(), want, "{state:?}");
+        }
+    }
+
+    /// D-1075-1, 3: failures of commitments on one ticket share a key, and
+    /// another ticket's is its own.
+    #[test]
+    fn commitments_on_one_ticket_share_a_failed_alert_key() {
+        let h = harness("");
+        let (t1, t2) = (
+            ticket(&h.store, "one", &[]).id,
+            ticket(&h.store, "two", &[]).id,
+        );
+        h.fail(6);
+        h.fire(t1);
+        h.fail_twice();
+        assert_eq!(h.failed_keys().len(), 1);
+        h.fire(t1);
+        h.fail_twice();
+        assert_eq!(h.failed_keys().len(), 1);
+        h.fire(t2);
+        h.fail_twice();
+        assert_eq!(h.failed_keys().len(), 2);
+    }
+
+    /// D-1075-1, 2: after the alert ends, two new failures on the same key
+    /// raise it once more, and one raises nothing; whether its role closed
+    /// the topic or yardd ended it.
+    #[test]
+    fn a_resolved_alert_is_raised_again_on_the_same_key_by_two_new_failures() {
+        for role_closes in [true, false] {
+            let h = harness("");
+            if role_closes {
+                h.store.waiter_opened("switchyard", None).unwrap();
+            }
+            let t1 = ticket(&h.store, "one", &[]).id;
+            h.fail(6);
+            h.fire(t1);
+            h.fail_twice();
+            let [key] = h.failed_keys().try_into().unwrap();
+            match role_closes {
+                true => {
+                    let filter = PostFilter {
+                        addressee: "switchyard",
+                        after: 0,
+                        kind: Some(PostKind::Alert),
+                        open_questions: false,
+                    };
+                    let [alert] = h.store.read_posts(&filter).unwrap().try_into().unwrap();
+                    h.store
+                        .resolve_topic(alert.id, "switchyard", Some("seen"))
+                        .unwrap();
+                }
+                false => {
+                    h.store.end_alerts(&key, "closed").unwrap();
+                }
+            }
+            assert!(h.failed_keys().is_empty());
+            h.fire(t1);
+            h.tick();
+            h.tick();
+            assert!(h.failed_keys().is_empty());
+            h.tick();
+            assert_eq!(h.failed_keys(), vec![key]);
+        }
+    }
+
+    /// D-1075-1: a new event that came while the retry ran starts nothing
+    /// when the ticket closed meanwhile.
+    #[test]
+    fn a_ticket_closed_while_the_retry_ran_with_a_new_event_starts_no_follow_up() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        h.fail(2);
+        h.jobs.hold(true);
+        h.tick();
+        h.jobs.hold(false);
+        let [retry] = h.tick().try_into().unwrap();
+        h.jobs.hold(true);
+        // A park moved to the role comes while its retry runs: the live
+        // activation on the same park subject is marked to run again.
+        h.store
+            .append_event(t1, "park.moved", &json!({ "to": ROLE }))
+            .unwrap();
+        assert!(h.row(retry).again);
+        h.store.close_ticket(t1).unwrap();
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(retry).end_reason, Some(EndReason::Failed));
+        assert_eq!(h.rows().len(), 2);
+        assert!(h.failed_keys().is_empty());
+    }
+
     #[test]
     fn a_failed_job_ends_failed_and_a_topic_the_other_side_owes_ends_waiting() {
         let h = harness("");
@@ -3994,6 +4129,31 @@ mod tests {
             assert_eq!(alert.addressee, ROLE);
             let [row] = h.rows().try_into().unwrap();
             assert_eq!(row.subject, format!("post:{}", alert.id));
+        }
+
+        /// D-1075-1, 4: a role woken by `post:alert` for an alert sent to
+        /// another role raises no failure alert when its activation fails.
+        #[test]
+        fn a_wake_on_alert_activation_that_ends_failed_twice_posts_nothing() {
+            let h = harness("wake_on = [\"post:alert\"]");
+            for _ in 0..2 {
+                h.jobs
+                    .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+            }
+            // An alert to everyone reaches the role as a wake match.
+            let alert = h.post("yardd", "all", PostKind::Alert, None);
+            let [row] = h.rows().try_into().unwrap();
+            assert_eq!(row.subject, format!("due:P-{alert}"));
+            h.tick();
+            h.tick();
+            h.tick();
+            assert_eq!(h.rows().len(), 2);
+            assert!(
+                h.store
+                    .open_alert_keys(AlertKind::ActivationFailed)
+                    .unwrap()
+                    .is_empty()
+            );
         }
 
         #[test]
