@@ -2622,3 +2622,7 @@
 2273 app/src/ui_tests.rs
 # t-1042: the merge of main brought channel.rs past main's ceiling; the channel's open-shelf state for the Shelf glyph stays
 2360 app/src/ui/channel.rs
+# t-309: the merge of main brought channel.rs to 2363 lines
+2363 app/src/ui/channel.rs
+# t-309: the merge of main brought ui_tests.rs to 2306 lines
+2306 app/src/ui_tests.rs
