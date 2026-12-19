@@ -153,10 +153,27 @@ impl Conductor<'_> {
         if paths.is_empty() && check.is_empty() {
             return Ok(false);
         }
-        if facts.approvals.iter().any(|(role, approved)| {
-            (*role == gate.role || role == crate::store::ADMIN) && approved == head
-        }) {
+        let counts = |role: &String| *role == gate.role || role == crate::store::ADMIN;
+        if facts
+            .approvals
+            .iter()
+            .any(|(role, approved)| counts(role) && approved == head)
+        {
             return Ok(false);
+        }
+        // An approval of an earlier head carries to this one when only
+        // merges of main came after it and the PR's diff is unchanged
+        // (DECISION-1062-1). The newest approval is tried first.
+        for (role, approved) in facts.approvals.iter().rev() {
+            if counts(role) && self.approval_carries(worktree, approved, head)? {
+                let event = Event::SecondReviewCarried {
+                    role: role.clone(),
+                    from: approved.clone(),
+                    to: head.clone(),
+                };
+                self.append(ticket, &event)?;
+                return Ok(false);
+            }
         }
         let due = crate::conductor::position::SecondReviewDue {
             head: head.clone(),
@@ -235,6 +252,58 @@ impl Conductor<'_> {
                 due.paths.join(", ")
             )),
         ))
+    }
+
+    /// Whether an approval of `approved` carries to `head` (DECISION-1062-1):
+    /// every commit after `approved` up to `head`, first parent, is a merge
+    /// of main onto the one before it, and the diff of `head` against where
+    /// it left main is byte-identical to that of `approved`. The diff check
+    /// also catches an edit slipped into a merge's conflict resolution. A
+    /// commit the worktree cannot read carries nothing: the merge waits for
+    /// a new approval, as before.
+    fn approval_carries(
+        &self,
+        worktree: &Worktree,
+        approved: &CommitSha,
+        head: &CommitSha,
+    ) -> Result<bool, Halt> {
+        match self.carries(worktree, approved, head) {
+            Ok(carries) => Ok(carries),
+            Err(PortError::Failed { .. }) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn carries(
+        &self,
+        worktree: &Worktree,
+        approved: &CommitSha,
+        head: &CommitSha,
+    ) -> Result<bool, PortError> {
+        if approved == head {
+            return Ok(false);
+        }
+        let after = self.git.follow_up(worktree, approved, head)?.commits;
+        if after.last() != Some(head) {
+            return Ok(false);
+        }
+        let mut onto = approved;
+        for commit in &after {
+            if !self.git.is_main_merge(worktree, commit, onto)? {
+                return Ok(false);
+            }
+            onto = commit;
+        }
+        let diff = |commit: &CommitSha| -> Result<Option<String>, PortError> {
+            match self.git.merge_base(worktree, commit)? {
+                Some(base) => Ok(Some(self.git.follow_up(worktree, &base, commit)?.diff)),
+                None => Ok(None),
+            }
+        };
+        match (diff(approved)?, diff(head)?) {
+            (Some(before), Some(now)) => Ok(before == now),
+            _ => Ok(false),
+        }
     }
 
     /// The effective review tier of a job the step launches. The first time the

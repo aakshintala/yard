@@ -2626,3 +2626,7 @@
 2363 app/src/ui/channel.rs
 # t-309: the merge of main brought ui_tests.rs to 2306 lines
 2306 app/src/ui_tests.rs
+# t-1062: grew 1784 -> 1790 lines: the second_review.carried event's doc
+1790 yard/src/conductor/event.rs
+# t-1062: grew 1550 -> 1553 lines: the timeline text of second_review.carried
+1553 yard/src/service/console/tickets.rs

@@ -1157,6 +1157,9 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         }
         Event::SecondReviewDue { .. } => "Merge waits for a second review".to_string(),
         Event::SecondReviewApproved { role, .. } => format!("Approved by {role}"),
+        Event::SecondReviewCarried { role, from, to } => {
+            format!("{role}'s approval of {from} carried to {to}: only main merged since")
+        }
         Event::Parked(report) => format!("Parked: {}", park_reason(report.reason)),
         Event::RoundsAcknowledged { by } => format!("Rounds acknowledged by {by}"),
         Event::Unparked {
