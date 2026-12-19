@@ -926,7 +926,7 @@ fn unshown_thread(world: &mut World, file: Option<&Path>) -> (i64, String, Strin
     let shown = world.store.write_seq().unwrap();
     world
         .store
-        .record_prompt(activation.session_id.unwrap(), shown, 0, "h", "j")
+        .record_prompt(activation.session_id.unwrap(), shown, Some(0), "h", "j")
         .unwrap();
     let root = world
         .yard(&[

@@ -399,6 +399,27 @@ impl Store {
         )?)
     }
 
+    /// Whether an earlier activation of `session` ran on `subject`: its
+    /// prompt carried the subject already.
+    pub fn session_had_subject(
+        &self,
+        session: i64,
+        subject: crate::store::Subject,
+    ) -> Result<bool, StoreError> {
+        let text = subject.to_string();
+        let (kind, id) = match text.split_once(':') {
+            Some((kind, id)) => (kind.to_string(), Some(id.to_string())),
+            None => (text, None),
+        };
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM activations
+             WHERE session_id = ?1 AND state = 'ended' AND started_at IS NOT NULL
+               AND subject_kind = ?2 AND subject_id IS ?3)",
+            params![session, kind, id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Record a prompt the session was given: the sequence number it read
     /// the store at, the newest event it read, the stable part it carried or the session already had,
     /// and the harness conversation it went to.
@@ -406,7 +427,7 @@ impl Store {
         &self,
         session: i64,
         shown_seq: i64,
-        shown_event: i64,
+        shown_event: Option<i64>,
         fixed_hash: &str,
         job: &str,
     ) -> Result<(), StoreError> {

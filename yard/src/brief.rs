@@ -127,6 +127,9 @@ pub struct Brief {
     /// head: what the role picks up with this brief (console-api.md,
     /// ticket 23).
     pub posts: Vec<i64>,
+    /// The newest ticket event the subject part lists, for a park: what a
+    /// session started on this brief has been shown of the ticket's events.
+    pub shown_event: Option<i64>,
 }
 
 impl Brief {
@@ -282,9 +285,14 @@ pub fn build(
     let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
     parts.push(hold(commitments(store, name, role, &about)?));
     // The subject first: a `tool:` lesson matches the subject as rendered.
+    let mut shown_event = None;
     let subject_part = hold(match &note {
         Some(note) => triage_subject(store, name, role, subject, note, triage)?,
-        None => subject_part(store, name, role, subject, &about)?,
+        None => {
+            let (part, shown) = subject_part(store, name, role, subject, &about, true)?;
+            shown_event = shown;
+            part
+        }
     });
     let posts = shown_posts(&subject_part.text);
     let (lessons, cut) = matched(store, name, role, subject, &subject_part.text)?;
@@ -331,6 +339,7 @@ pub fn build(
         lessons_left_out: left_out,
         lessons_always,
         posts,
+        shown_event,
     })
 }
 
@@ -532,6 +541,19 @@ pub fn resume_prompt(
     subject: Subject,
     last: &Resuming,
 ) -> Result<String, BriefError> {
+    Ok(resume_prompt_shown(store, name, role, brief, subject, last)?.0)
+}
+
+/// [`resume_prompt`] and the newest ticket event its subject lists, if it
+/// lists any: what the session has now been shown of the ticket's events.
+pub fn resume_prompt_shown(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    brief: &Brief,
+    subject: Subject,
+    last: &Resuming,
+) -> Result<(String, Option<i64>), BriefError> {
     let part = |name: &str| {
         brief
             .parts
@@ -582,11 +604,18 @@ pub fn resume_prompt(
     // A park's subject is append-only on a resume (roles.md section 10,
     // Boundaries): what the session was shown is not sent again.
     let on_park = match (subject.kind, subject.id, last.shown_event) {
-        (SubjectKind::Park, Some(seq), Some(after)) => Some(new_on_park(store, role, seq, after)?),
+        (SubjectKind::Park, Some(seq), Some(after)) => {
+            // The report is sent unless an earlier activation of this
+            // session was on this park, whatever the event cursor says.
+            let seen = store.session_had_subject(last.session, subject)?;
+            Some(new_on_park(store, role, seq, after, seen)?)
+        }
         _ => None,
     };
+    let mut shown_event = None;
     match on_park {
-        Some(park) => {
+        Some((park, shown)) => {
+            shown_event = shown;
             text += &park;
             let posts = new_on_topic(
                 store,
@@ -610,6 +639,18 @@ pub fn resume_prompt(
         )? {
             Some(posts) => text += &posts,
             None if all_delivered => {}
+            // A post the session was already given is not given again.
+            None if subject.kind == SubjectKind::Post
+                && store.session_had_subject(last.session, subject)? => {}
+            // The earlier activations' final text is in the session.
+            None if matches!(
+                subject.kind,
+                SubjectKind::Post | SubjectKind::Topic | SubjectKind::Due
+            ) =>
+            {
+                let about = about(store, subject)?;
+                text += &hold(subject_part(store, name, role, subject, &about, false)?.0).text;
+            }
             None => text += part("Subject"),
         },
     }
@@ -663,7 +704,7 @@ pub fn resume_prompt(
     for part_name in ["The factory now", "The ask"] {
         text += part(part_name);
     }
-    Ok(text)
+    Ok((text, shown_event))
 }
 
 /// What is new on a topic subject since the session's cursor: each post in
@@ -781,10 +822,16 @@ fn new_on_topic(
 /// events up to `after`: the park's report when the park is after it, then
 /// the ticket's other events after it, within `subject_max_bytes`. Empty
 /// when there is neither: nothing the session holds is sent again.
-fn new_on_park(store: &Store, role: &Role, seq: i64, after: i64) -> Result<String, BriefError> {
+fn new_on_park(
+    store: &Store,
+    role: &Role,
+    seq: i64,
+    after: i64,
+    seen: bool,
+) -> Result<(String, Option<i64>), BriefError> {
     let event = park_event(store, seq)?;
     let budget = role.subject_max_bytes;
-    let report = match event.seq > after {
+    let report = match !seen {
         true => format!(
             "Park E-{}, {}:\n{}\n\n",
             event.seq,
@@ -793,15 +840,22 @@ fn new_on_park(store: &Store, role: &Role, seq: i64, after: i64) -> Result<Strin
         ),
         false => String::new(),
     };
-    let lines: Vec<String> = store
-        .events(event.ticket)?
+    let rows = store.events(event.ticket)?;
+    let rows: Vec<&crate::store::EventRow> = rows
         .iter()
         .filter(|row| row.seq > after && row.seq != event.seq)
-        .map(event_line)
         .collect();
+    let lines: Vec<String> = rows.iter().map(|row| event_line(row)).collect();
     if report.is_empty() && lines.is_empty() {
-        return Ok(String::new());
+        return Ok((String::new(), None));
     }
+    // The newest event the part lists, the report's included.
+    let newest = rows
+        .last()
+        .map(|row| row.seq)
+        .into_iter()
+        .chain((!report.is_empty()).then_some(event.seq))
+        .max();
     let head = heading("Subject");
     let events = match lines.is_empty() {
         true => String::new(),
@@ -812,9 +866,9 @@ fn new_on_park(store: &Store, role: &Role, seq: i64, after: i64) -> Result<Strin
             intro + &first_and_newest(&lines, room, &left_out)
         }
     };
-    Ok(format!(
-        "{}\n\n",
-        format!("{head}{report}{events}").trim_end()
+    Ok((
+        format!("{}\n\n", format!("{head}{report}{events}").trim_end()),
+        newest,
     ))
 }
 
@@ -1315,7 +1369,7 @@ pub fn matched_lessons(
         return Ok(store.matched_lessons(name, subject, role.lessons_matched_max_bytes)?);
     }
     let about = about(store, subject)?;
-    let rendered = hold(subject_part(store, name, role, subject, &about)?);
+    let rendered = hold(subject_part(store, name, role, subject, &about, true)?.0);
     Ok(matched(store, name, role, subject, &rendered.text)?.1)
 }
 
@@ -1425,14 +1479,20 @@ fn subject_part(
     role: &Role,
     subject: Subject,
     about: &About,
-) -> Result<Part, BriefError> {
+    with_earlier: bool,
+) -> Result<(Part, Option<i64>), BriefError> {
     let budget = role.subject_max_bytes;
     let id = subject.id.unwrap_or_default();
+    let mut shown_event = None;
     // The earlier activations are the session's: those of the role on the
     // subject's ticket when it has one, whatever their subject, which is
     // what `Store::session_before` follows.
     let earlier = store.earlier_activations(name, Some(&subject.to_string()), about.ticket)?;
-    let block = returning(&earlier);
+    // A resumed session holds the earlier activations' final text already.
+    let block = match with_earlier {
+        true => returning(&earlier),
+        false => String::new(),
+    };
     let since = earlier.first().map(|activation| activation.ended_at);
     let title = "Subject";
     let entry_max = budget / 4;
@@ -1492,6 +1552,7 @@ fn subject_part(
             };
             let events = store.events(ticket.id)?;
             let last = &events[events.len().saturating_sub(EVENTS_CAP)..];
+            shown_event = last.last().map(|event| event.seq);
             let lines: Vec<String> = last.iter().map(event_line).collect();
             // The whole lead stays when the subject fits the budget. Over
             // it, the done-when list gives way, down to half the budget
@@ -1646,11 +1707,14 @@ fn subject_part(
     }
     let text = format!("{}\n\n", text.trim_end());
     debug_assert!(text.len() <= budget.max(head.len() + footer), "{text}");
-    Ok(Part {
-        name: title,
-        text,
-        budget,
-    })
+    Ok((
+        Part {
+            name: title,
+            text,
+            budget,
+        },
+        shown_event,
+    ))
 }
 
 /// A decision post or row, newest first by time, as one entry.

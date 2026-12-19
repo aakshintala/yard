@@ -411,8 +411,6 @@ fn start(
     // activation runs, is after it, so the session's next prompt has it
     // and none is skipped (section 10, `shown_seq`).
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
-    // Ticket events keep their own sequence: their cursor is taken with it.
-    let shown_event = store.event_seq().map_err(|error| error.to_string())?;
     // Before the brief reads the decisions: one recorded while it is built is
     // stamped after `seen_at`, so the activation is refused until it reads it.
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
@@ -559,11 +557,12 @@ fn start(
                 shown_event: session.shown_event,
                 fixed_hash: session.fixed_hash.clone().or(before.stable_hash.clone()),
             };
-            let prompt =
-                crate::brief::resume_prompt(store, &row.role, &role, &brief, subject, &last)
+            let (prompt, listed) =
+                crate::brief::resume_prompt_shown(store, &row.role, &role, &brief, subject, &last)
                     .map_err(|error| error.to_string())?;
             match jobs.resume(&key, &from, &spec, &prompt) {
-                Ok(handle) => Some((handle, prompt)),
+                // The cursor moves only to an event the prompt lists.
+                Ok(handle) => Some((handle, prompt, listed.or(session.shown_event))),
                 Err(error) => {
                     eprintln!(
                         "yardd: resuming A-{} for A-{}: {error}; starting it fresh",
@@ -575,16 +574,17 @@ fn start(
         }
         None => None,
     };
-    let (handle, shown) = match resumed {
-        Some((handle, prompt)) => {
+    let (handle, shown, shown_event) = match resumed {
+        Some((handle, prompt, event)) => {
             store
                 .set_activation_resumed(row.id)
                 .map_err(|error| error.to_string())?;
-            (handle, crate::brief::shown_posts(&prompt))
+            (handle, crate::brief::shown_posts(&prompt), event)
         }
         None => (
             jobs.start(&key, &spec).map_err(|error| error.to_string())?,
             brief.posts.clone(),
+            brief.shown_event,
         ),
     };
     store
@@ -1186,7 +1186,11 @@ mod tests {
         }
 
         fn park(&self, ticket: TicketId) -> i64 {
-            let payload = json!({"step": "build", "reason": "job_failed"});
+            self.park_saying(ticket, "job_failed")
+        }
+
+        fn park_saying(&self, ticket: TicketId, reason: &str) -> i64 {
+            let payload = json!({"step": "build", "reason": reason});
             self.store
                 .append_event(ticket, "parked", &payload)
                 .unwrap()
@@ -2646,7 +2650,7 @@ mod tests {
             .unwrap()
             .seq;
         h.jobs.hold(true);
-        let first_park = h.park(t1);
+        let first_park = h.park_saying(t1, "FIRST-REPORT");
         let [first] = h.tick().try_into().unwrap();
         // Written while the first activation runs: after its prompt.
         let new = h
@@ -2664,9 +2668,13 @@ mod tests {
             .unwrap();
         let shown = session.shown_event.unwrap();
         assert!(old < shown && first_park <= shown && new > shown, "{shown}");
-        let prompt = h.resumed_park(t1);
-        let second_park = h.store.event_seq().unwrap();
+        let second_park = h.park_saying(t1, "SECOND-REPORT");
+        h.jobs.hold(true);
+        let [_] = h.tick().try_into().unwrap();
+        let prompt = h.jobs.resumed().last().unwrap().1.clone();
         let subject = section(&prompt, "Subject");
+        assert!(subject.contains("SECOND-REPORT"), "{prompt}");
+        assert!(!prompt.contains("FIRST-REPORT"), "{prompt}");
         assert!(
             subject.contains(&format!("Park E-{second_park}")),
             "{prompt}"
@@ -2685,6 +2693,75 @@ mod tests {
             .filter(|line| line.starts_with("- E-"))
             .count();
         assert_eq!(listed, 2, "{prompt}");
+    }
+
+    /// A park's report is sent to a session that was never on that park,
+    /// even when the event cursor is past it: the first prompt listed the
+    /// park as one event line.
+    #[test]
+    fn a_second_park_that_existed_at_the_first_prompt_still_gets_its_report() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park_saying(t1, "FIRST-REPORT");
+        let second = h.park_saying(t1, "SECOND-REPORT");
+        let [first] = h.tick().try_into().unwrap();
+        h.store.append_event(t1, "unparked", &json!({})).unwrap();
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Settled));
+        // The second park's activation follows the first and resumes it.
+        let prompt = h.jobs.resumed().last().unwrap().1.clone();
+        let subject = section(&prompt, "Subject");
+        assert!(subject.contains(&format!("Park E-{second}")), "{prompt}");
+        assert!(subject.contains("SECOND-REPORT"), "{prompt}");
+    }
+
+    /// A post activation shows no ticket events, so a later park resume
+    /// has not been shown them: it gets the whole subject part.
+    #[test]
+    fn a_park_resume_after_a_post_activation_still_sends_the_old_events() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.store
+            .append_event(t1, "note", &json!({"text": "OLD-EVENT"}))
+            .unwrap();
+        let root = h.post_on("surveyor", ROLE, t1);
+        h.jobs.hold(true);
+        let [post] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(post).end_reason, Some(EndReason::Waiting));
+        let prompt = h.resumed_park(t1);
+        assert!(
+            section(&prompt, "Subject").contains("OLD-EVENT"),
+            "{prompt}"
+        );
+    }
+
+    /// A post subject resumed in the ticket's session is its post, not the
+    /// earlier activations' final text the session holds already.
+    #[test]
+    fn a_post_resumed_in_a_ticket_session_leaves_out_the_earlier_final_text() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let first = h.post_on("surveyor", ROLE, t1);
+        h.post_on("surveyor", ROLE, t1);
+        h.jobs.hold(true);
+        let [a] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(first));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(a).end_reason, Some(EndReason::Waiting));
+        let prompt = h.jobs.resumed().last().unwrap().1.clone();
+        let subject = section(&prompt, "Subject");
+        assert!(subject.contains("about the ticket"), "{prompt}");
+        assert!(!subject.contains("final text"), "{prompt}");
+        assert!(!subject.contains("Earlier activations"), "{prompt}");
     }
 
     #[test]
