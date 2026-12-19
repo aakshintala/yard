@@ -192,6 +192,17 @@ impl Driver {
         }
     }
 
+    /// How long the model's prompt cache keeps a session's context after
+    /// its last turn, in seconds: Claude Code's `-p` writes an hour's
+    /// cache. A Fiber session (codex among its models) and a Muse one are
+    /// taken at half an hour, codex's (`docs/design/roles.md`, section 4).
+    pub fn cache_ttl_secs(self) -> u64 {
+        match self {
+            Driver::Claude => 60 * 60,
+            Driver::Fiber | Driver::Muse => 30 * 60,
+        }
+    }
+
     /// The directory this harness keeps the files of the sessions run in
     /// `cwd` in, on this host, as the user `var` reads the environment of.
     /// `None` for a harness whose sessions are kept elsewhere: Fiber's are

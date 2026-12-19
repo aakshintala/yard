@@ -68,6 +68,24 @@ pub fn into_brief(brief: &mut Brief, part: Part) {
     }
 }
 
+/// The one message a stand-up turn sends into the conversation of the
+/// role's `improve` run `run`, which it goes on from (section 4): the
+/// topic's posts, `brief`'s subject part, then the stand-up's text and ask,
+/// its last part. The run read the role's inputs already: none is sent
+/// again.
+pub fn adopt_prompt(run: i64, brief: &Brief) -> String {
+    let subject = brief
+        .parts
+        .iter()
+        .find(|part| part.name == "Subject")
+        .map_or("", |part| part.text.as_str());
+    let standup = brief.parts.last().map_or("", |part| part.text.as_str());
+    format!(
+        "Your improve run A-{run} has ended and the stand-up has opened. This session goes on \
+         as your turn at it: what you read for the run is not sent again.\n\n{subject}{standup}"
+    )
+}
+
 /// Why `role`'s `standup` activation in stand-up `standup` may not run
 /// `command`, if it may not (section 4): reads, and a reply in the
 /// stand-up's topic; for the chair also `yard ledger`, the summary (a

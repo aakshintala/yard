@@ -455,6 +455,18 @@ fn start(
         (ended_well && before.model.as_deref() == Some(name.as_str()) && jobs.can_resume(&handle))
             .then_some((before, session, handle))
     });
+    // A stand-up turn whose topic session has no conversation yet goes on
+    // from the role's `improve` run of that stand-up when the run ended
+    // `settled` within the harness's cache TTL, on the same model: the
+    // topic session adopts that conversation as its job (section 4).
+    let adopt = match (&resume, row.standup, &session) {
+        (None, Some(standup), Some(session))
+            if subject.kind == SubjectKind::Topic && session.job.is_none() =>
+        {
+            improve_to_adopt(store, config, jobs, &role, standup, &row.role, model)?
+        }
+        _ => None,
+    };
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;
     let applied = brief
@@ -475,7 +487,10 @@ fn start(
                 stable_hash: brief.stable_hash(),
                 lessons_applied: applied,
                 lessons_left_out: brief.lessons_left_out.clone(),
-                resumes: before.as_ref().map(|before| before.id),
+                resumes: before
+                    .as_ref()
+                    .map(|before| before.id)
+                    .or(adopt.as_ref().map(|(run, _)| run.id)),
             },
         )
         .map_err(|error| error.to_string())?;
@@ -538,7 +553,10 @@ fn start(
         failed_first: Vec::new(),
     };
     // A resume that fails starts fresh, from the full brief.
-    let resumed = match resume {
+    let adopted = adopt
+        .as_ref()
+        .map(|(run, _)| run.stable_hash.clone().unwrap_or_default());
+    let attempt = match resume {
         Some((before, session, from)) => {
             // A session from before the cursor was kept has read the store
             // up to its last start.
@@ -559,18 +577,29 @@ fn start(
             let prompt =
                 crate::brief::resume_prompt(store, &row.role, &role, &brief, subject, &last)
                     .map_err(|error| error.to_string())?;
-            match jobs.resume(&key, &from, &spec, &prompt) {
-                Ok(handle) => Some((handle, prompt)),
-                Err(error) => {
-                    eprintln!(
-                        "yardd: resuming A-{} for A-{}: {error}; starting it fresh",
-                        before.id, row.id
-                    );
-                    None
-                }
+            Some((before.id, from, prompt))
+        }
+        None => {
+            adopt.map(|(run, from)| (run.id, from, crate::standup::adopt_prompt(run.id, &brief)))
+        }
+    };
+    let resumed = attempt.and_then(|(from_id, from, prompt)| {
+        match jobs.resume(&key, &from, &spec, &prompt) {
+            Ok(handle) => Some((handle, prompt)),
+            Err(error) => {
+                eprintln!(
+                    "yardd: resuming A-{from_id} for A-{}: {error}; starting it fresh",
+                    row.id
+                );
+                None
             }
         }
-        None => None,
+    });
+    // An adopted improve conversation holds the run's fixed part, not this
+    // brief's: a later turn sends this one as changed.
+    let fixed_hash = match (&resumed, adopted) {
+        (Some(_), Some(hash)) => hash,
+        _ => brief.stable_hash(),
     };
     let (handle, shown) = match resumed {
         Some((handle, prompt)) => {
@@ -596,13 +625,59 @@ fn start(
     // the session now holds and the conversation it went to.
     if let Some(session) = &session {
         store
-            .record_prompt(session.id, shown_seq, &brief.stable_hash(), &handle.0)
+            .record_prompt(session.id, shown_seq, &fixed_hash, &handle.0)
             .map_err(|error| error.to_string())?;
     }
     // The role has the posts its brief or prompt shows once its job runs.
     store
         .pick_up(&row.role, &shown)
         .map_err(|error| error.to_string())
+}
+
+/// The `improve` run of stand-up `standup` whose conversation `name`'s
+/// stand-up turn goes on from, with its job: the role's newest ended run,
+/// when it ended `settled` within the cache TTL of the harness serving
+/// `model`, on that model, with a job the runner can resume and, without
+/// the compaction hooks, a last turn of at most half the window (section
+/// 4). None otherwise: the turn starts fresh.
+fn improve_to_adopt(
+    store: &Store,
+    config: &Config,
+    jobs: &dyn JobRunner,
+    role: &crate::config::Role,
+    standup: i64,
+    name: &str,
+    model: &crate::config::Model,
+) -> Result<Option<(Activation, JobHandle)>, String> {
+    let Some(run) = store
+        .standup_improve_run(standup, name)
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(None);
+    };
+    let ttl = config
+        .harness_for(&model.model)
+        .and_then(|(name, _)| harness::Driver::named(name))
+        .map_or(30 * 60, harness::Driver::cache_ttl_secs);
+    let warm = run
+        .ended_at
+        .is_some_and(|at| at.plus(Duration::from_secs(ttl)) >= store.now());
+    let past_half = match role.compaction_hooks {
+        false => store
+            .activation_last_context(run.id)
+            .map_err(|error| error.to_string())?
+            .is_none_or(|context| context > role.compact_window_tokens / 2),
+        true => false,
+    };
+    let Some(handle) = run.handle.clone().map(JobHandle) else {
+        return Ok(None);
+    };
+    let adopt = run.end_reason == Some(EndReason::Settled)
+        && warm
+        && !past_half
+        && run.model.as_deref() == Some(model.recorded().as_str())
+        && jobs.can_resume(&handle);
+    Ok(adopt.then_some((run, handle)))
 }
 
 /// The settings file in an activation's directory that holds the hooks.

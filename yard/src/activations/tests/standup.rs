@@ -919,3 +919,79 @@ fn a_restore_in_a_standup_activation_keeps_the_standups_text_and_ask() {
     h.tick();
     check(&h, ROLE, "You chair stand-up");
 }
+
+/// Both runs propose, report and end settled; `after` later the stand-up
+/// opens and surveyor's turn starts. Returns surveyor's run and the root.
+fn opened_after(h: &mut Harness, after: Duration) -> (i64, Post) {
+    h.jobs.resumable();
+    first_runs(h);
+    let (fly, sur) = improve_runs(h);
+    propose(h, fly, ROLE, "beta: the chair's lesson");
+    propose(h, sur, OTHER, "alpha: surveyor's lesson");
+    h.jobs.hold(false);
+    h.tick();
+    assert_eq!(h.row(sur).end_reason, Some(EndReason::Settled));
+    h.clock.advance(after);
+    h.jobs.hold(true);
+    h.tick();
+    (sur, root(h))
+}
+
+/// The stand-up turn of `role` in topic `root`.
+fn turn(h: &Harness, role: &str, root: i64) -> Activation {
+    h.rows()
+        .into_iter()
+        .find(|row| row.role == role && row.subject == format!("topic:{root}"))
+        .unwrap()
+}
+
+/// D-1076-1: a stand-up turn 10 minutes after its role's improve run ended
+/// settled resumes that run's conversation with one message: the topic's
+/// posts, the stand-up's rules and the ask, and none of the activation
+/// brief's inputs. The topic session adopts the conversation as its job.
+#[test]
+fn a_standup_turn_within_the_cache_ttl_resumes_the_improve_run_with_only_the_topic() {
+    let mut h = two("");
+    let (sur, root) = opened_after(&mut h, Duration::from_secs(10 * 60));
+    let row = turn(&h, OTHER, root.id);
+    let [(from, prompt)] = h.jobs.resumed().try_into().unwrap();
+    assert_eq!(Some(from.0), h.row(sur).handle);
+    assert_eq!((row.resumes, row.resumed), (Some(sur), true));
+    let standup_text =
+        std::fs::read_to_string(h.config.jobs.briefs.join(crate::standup::BRIEF_FILE)).unwrap();
+    for needed in [
+        format!("### P-{}", root.id),
+        "## The stand-up".to_string(),
+        standup_text.trim_end().to_string(),
+        "Read stand-up SU-".to_string(),
+    ] {
+        assert!(prompt.contains(&needed), "{needed}\n{prompt}");
+    }
+    for input in [
+        "<yard-fixed>",
+        "## How an activation works",
+        "## Charter",
+        "## The factory now",
+        "## The ask",
+        &format!("## {}", crate::brief::HEADLINES),
+    ] {
+        assert!(!prompt.contains(input), "{input}\n{prompt}");
+    }
+    let session = h.store.role_session(row.session_id.unwrap()).unwrap();
+    assert_eq!(session.kind, "topic");
+    assert_eq!(session.job, row.handle);
+}
+
+/// Past the harness's cache TTL (the test models are served by claude,
+/// an hour) the stand-up turn starts fresh from the full brief, as before.
+#[test]
+fn a_standup_turn_past_the_cache_ttl_starts_fresh() {
+    let mut h = two("");
+    let (_, root) = opened_after(&mut h, Duration::from_secs(70 * 60));
+    let row = turn(&h, OTHER, root.id);
+    assert!(h.jobs.resumed().is_empty());
+    assert_eq!((row.resumes, row.resumed), (None, false));
+    let brief = h.jobs.started().last().unwrap().brief.clone();
+    assert!(brief.contains("## Charter"), "{brief}");
+    assert!(brief.contains("## The stand-up"), "{brief}");
+}
