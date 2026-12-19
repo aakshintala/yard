@@ -23,7 +23,7 @@ Four things are fixed in code or left to text today.
 1. A ticket's steps are a graph in config: nodes, each node's outcomes, and the node each outcome leads to. The default graph is today's steps.
 2. A job ends by calling `yard job end` with an outcome and a handoff form. yard validates and stores both. No result is parsed from a job's text.
 3. The handoff form is the standard record of a job's work. Each field names who reads it.
-4. One lane has one author session. The build, every repair and every fix resume it. Reviewers and verifiers always start fresh.
+4. One lane has one author session. The build, every repair and every fix resume it. Reviewers start fresh; a verify after a small fix resumes the reviewer whose findings it checks (section 4, "Reviewers").
 5. A passed check leaves a receipt keyed by the tree and the command, and a failed check goes back to the session that wrote the code.
 
 ## 1. The pipeline is a graph in config
@@ -249,7 +249,7 @@ A node's `session` setting is one of two values:
 | `continue` | The lane's author session, resumed. The default for `job` nodes |
 | `fresh` | A new session that ends with the job and is never resumed |
 
-`review` nodes, their verifies included, are always fresh and take no setting. The shipped pipeline sets `fresh` on `questions`, which runs before the work has a shape, and `continue` on `diagnose`, `build`, `repair` and `fix`.
+`review` nodes take no setting: a review is always fresh, and its verify resumes the reviewer only under the limits of "Reviewers" below. The shipped pipeline sets `fresh` on `questions`, which runs before the work has a shape, and `continue` on `diagnose`, `build`, `repair` and `fix`.
 
 A `continue` node starts a new session, which then becomes the lane's author session, only when the old one cannot be resumed:
 
@@ -308,7 +308,19 @@ Rejected: a fresh session from the handoff at every phase. It is the cheapest pr
 
 ### Reviewers
 
-A reviewer never resumes anything and nothing resumes a reviewer. A second review of the same PR is a new session, sent the earlier findings as today. Independence is the point of the step, and a reviewer's context holds only its reading of the diff.
+A reviewer never resumes an author's session and no author resumes a reviewer's. A full review, a re-review and every `second_review` node are new sessions, sent the earlier findings as today. Independence from the author is the point of the step, and a reviewer's context holds only its reading of the diff.
+
+One reviewer session is resumed: the verify after a fix resumes the session of the reviewer that raised the findings (t-1086). That reviewer is the newest review or verify job of the verify's node. The verify resumes it when all of these hold, and otherwise starts fresh with the full verify brief, as before:
+
+- The node is not a `second_review` node. A review by another model family stays fresh.
+- The fix's diff since the reviewed head (`Git::lines_between`, the fix's base to the head, as `git diff --numstat -M`) changes no more than 200 lines, added and deleted together.
+- Every file the diff touches is named by an open finding of that same reviewer. A finding another reviewer raised does not count: the resumed reviewer knows only what it looked at, so a file new to it goes fresh. A finding that names no file (a missing test, say) counts as naming every file, so while one is open only the 200-line limit applies (D-1086-1). A finding names a file by its path from any root, or by its name.
+- The session-age rule allows it: the same model and harness, inside the TTL or under `resume_max_tokens`, with the reviewer job's run log as the transcript size. A session over the limit is not handed off; the verify goes fresh.
+- The harness can resume the reviewer's job. A resume the harness refuses retries once as a fresh verify (`session_refused`).
+
+The resumed verify is sent the verify's ask, "check each finding below, and review this diff itself for new problems", then the brief from the author's claims on: the builder's claims per finding, the fix's diff since the reviewed head (the `git diff` of the fix, as a fresh verify gets it), the fix report and the findings. `job.model_picked` records `session` `resumed`, or `fresh` with `why` naming the rule that sent it fresh: `second_review`, `fix_size`, `fix_files`, `refused`, `harness`, `size`, a session-age reason, or `no_reviewer`, `no_fix`, `fix_unread` when there was nothing to resume or measure. A verify is not the lane's author session and changes nothing in `sessions`.
+
+Why: a fresh verify reads the docs, the ticket, the claims and the diff again, two or three fresh sessions per fix round; the reviewer that raised the findings already holds them. The two limits keep the resumed reviewer on what it read: a large fix, or one that reaches a file it never looked at, is a new change and gets a fresh reading.
 
 ## 5. The check and its receipt
 
@@ -388,7 +400,7 @@ A woken pause returns once `[service] wake_floor_secs` (default 2, never above `
 - The engine: the fold walks a table where it now matches an enum. The 30 rules of contracts.md keep their code and move under a node type.
 - `yard job end`: one route, one table, form validation. Each brief loses its format section and gains four lines.
 - Sessions: a resumed fix reads the session's context from cache or pays one cache write. A fresh fix job today reads the brief, the diff and then the files it needs again, at full price each time. Which is cheaper per ticket is the second measure.
-- A new failure: a session resumed with a wrong idea keeps it. The reviewer and verifier, always fresh, are the guard, and `yard session reset` is the remedy.
+- A new failure: a session resumed with a wrong idea keeps it. The reviewer, always fresh, and the verifier, which resumes only a reviewer and only for a small fix, are the guard, and `yard session reset` is the remedy.
 
 ## Contract changes
 
@@ -403,6 +415,7 @@ A woken pause returns once `[service] wake_floor_secs` (default 2, never above `
 - roles.md section 10: the sessions table gains the `lane` row.
 - `yard.example.toml`: `[pipeline]`, `[forms]`; `[service] wake_floor_secs` beside `tick_secs` (section 7).
 - Splitting a big ticket (t-955): repos.md `split_lines`; parks.md reason `too_big`; contracts.md `ticket.split`, `ticket.whole` and the git port's `branch_lines`.
+- A verify resuming its reviewer (t-1086): the git port's `lines_between`.
 
 ## Decided
 
@@ -410,6 +423,6 @@ A woken pause returns once `[service] wake_floor_secs` (default 2, never above `
 2. Every cycle is bounded by a `limit`. Load refuses a pipeline whose edges reach a merge without passed CI and an approving review, and the merge node checks both itself.
 3. A job ends with `yard job end`, an outcome and a form. Nothing is parsed from its text. An author job has a third outcome, `question`.
 4. The handoff form is written at every job end. Reviewers read the fields a PR description would hold and no others.
-5. One author session per lane, resumed by every author node. A new one starts only when the old cannot be resumed. Reviewers and verifiers are always fresh.
+5. One author session per lane, resumed by every author node. A new one starts only when the old cannot be resumed. Reviewers are always fresh; a verify resumes its reviewer for a fix of no more than 200 lines in the files that reviewer's findings name, never for `second_review`.
 6. After a compaction the brief is put back, not a handoff.
 7. The local check is yard's step. A pass leaves a receipt keyed by tree, command, tools and host, good for a few days; a failure resumes the author; exit 75 is a rerun.

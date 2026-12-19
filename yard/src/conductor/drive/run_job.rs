@@ -426,7 +426,9 @@ impl Conductor<'_> {
                 // The session is given up first, so the retry starts a new
                 // one from the handoffs; a pass that dies after this finds
                 // the job unfinished and decides again.
-                if matches!(event, Event::JobRetried { rule, .. } if rule == SESSION_REFUSED) {
+                if spec.kind != JobKind::Verify
+                    && matches!(event, Event::JobRetried { rule, .. } if rule == SESSION_REFUSED)
+                {
                     self.store.lane_session_refused(spec.ticket)?;
                 }
                 let held = self.held(spec.ticket);
@@ -873,7 +875,7 @@ impl Conductor<'_> {
         {
             // The retry is spent, but the session is still dead: give it up
             // so the next author job starts new and does not resume it again.
-            if rule == SESSION_REFUSED {
+            if rule == SESSION_REFUSED && spec.kind != JobKind::Verify {
                 self.store.lane_session_refused(spec.ticket)?;
             }
             return Ok(None);
@@ -1033,7 +1035,10 @@ impl Conductor<'_> {
     ) -> Result<(JobHandle, bool), Halt> {
         // An author's job of a `continue` node resumes the lane's session
         // when its pick said it can, and starts a new one in its place when
-        // the harness refuses: the brief already carries the handoffs.
+        // the harness refuses: the brief already carries the handoffs. A
+        // verify that resumes its reviewer starts fresh in the same case,
+        // and records nothing of the lane's session.
+        let lane = spec.kind != JobKind::Verify;
         if let Some(from) = &spec.lane.resume {
             let news = spec.lane.news.clone().unwrap_or_default();
             match self
@@ -1041,7 +1046,9 @@ impl Conductor<'_> {
                 .resume(&job.key, &JobHandle(from.clone()), spec, &news)
             {
                 Ok(handle) => {
-                    self.lane_prompted(spec, &job.key, &handle, false)?;
+                    if lane {
+                        self.lane_prompted(spec, &job.key, &handle, false)?;
+                    }
                     return Ok((handle, false));
                 }
                 Err(error) if tools_lost(&error) => return Err(tools_halt(step, error)),
@@ -1064,8 +1071,10 @@ impl Conductor<'_> {
                 ..spec.clone()
             };
             let handle = self.start_fresh(step, spec, job)?;
-            self.lane_restarted(spec.ticket, job.id)?;
-            self.lane_prompted(spec, &job.key, &handle, true)?;
+            self.lane_restarted(spec.ticket, job.id, lane)?;
+            if lane {
+                self.lane_prompted(spec, &job.key, &handle, true)?;
+            }
             return Ok((handle, true));
         }
         let handle = self.start_fresh(step, spec, job)?;

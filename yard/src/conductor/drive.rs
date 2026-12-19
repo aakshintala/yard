@@ -81,6 +81,7 @@ mod repair;
 mod run_job;
 mod steps;
 mod strays;
+mod verify_resume;
 use amend::*;
 pub(crate) use amend::{amendment_items, decision_amendment};
 use filing::*;
@@ -1208,12 +1209,15 @@ fn lane_node(pipeline: &'static Pipeline, spec: &JobSpec) -> Option<&'static Nod
 /// Which session a job runs in (`docs/design/pipeline.md`, section 4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum LanePlan {
-    /// A session that ends with the job: a review, a verify, a `fresh` node.
-    Fresh,
+    /// A session that ends with the job: a review, a `fresh` node, or a
+    /// verify that does not resume its reviewer, and why not.
+    Fresh(Option<&'static str>),
     /// A new author session, and why the old one could not be resumed;
     /// `None` for the lane's first.
     New(Option<&'static str>),
-    /// The lane's author session, resumed from the job keyed so.
+    /// The lane's author session, or for a verify the session of the
+    /// reviewer whose findings it judges (`verify_resume`), resumed from
+    /// the job whose handle this is.
     Resume(String),
 }
 
@@ -1221,7 +1225,7 @@ impl LanePlan {
     /// As `job.model_picked` records it.
     fn name(&self) -> &'static str {
         match self {
-            LanePlan::Fresh => "fresh",
+            LanePlan::Fresh(_) => "fresh",
             LanePlan::New(_) => "new",
             LanePlan::Resume(_) => "resumed",
         }
@@ -1229,7 +1233,7 @@ impl LanePlan {
 
     fn why(&self) -> Option<&'static str> {
         match self {
-            LanePlan::New(why) => *why,
+            LanePlan::New(why) | LanePlan::Fresh(why) => *why,
             _ => None,
         }
     }
