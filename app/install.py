@@ -678,9 +678,10 @@ def install_mac(app: Path, settings: dict[str, str]) -> None:
 
 def choose_device(settings: dict[str, str], profile: dict, notify: dict | None = None) -> str:
     """The iPhone named by `device`, or the only one paired with this Mac, which the iPhone
-    profile and the notification extension's profile (`notify`, when there is one) both list."""
-    if settings.get("device"):
-        return settings["device"]
+    profile and the notification extension's profile (`notify`, when there is one) both list.
+    A named phone devicectl lists, by identifier, UDID, serial number or name, is checked the
+    same way; one it does not list is passed on for devicectl to report."""
+    named = settings.get("device")
     with tempfile.TemporaryDirectory() as d:
         out = Path(d) / "devices.json"
         listed = run("xcrun", "devicectl", "list", "devices", "--json-output", str(out))
@@ -688,18 +689,34 @@ def choose_device(settings: dict[str, str], profile: dict, notify: dict | None =
             why = (listed.stderr.strip() or listed.stdout.strip() or "no output").splitlines()[-1]
             raise Refused([f"devicectl could not list the devices ({listed.returncode}): {why}"])
         devices = json.loads(out.read_text())["result"]["devices"] if out.exists() else []
-    phones = [
-        d for d in devices
-        if d.get("hardwareProperties", {}).get("platform") == "iOS"
-        and d.get("connectionProperties", {}).get("pairingState") == "paired"
-    ]
-    if len(phones) != 1:
-        found = "none is" if not phones else f"{len(phones)} are"
-        raise Refused([
-            f"Pair one iPhone with this Mac ({found}): connect it by cable and trust this Mac, "
-            "or name one as [iphone] device"
-        ])
-    phone = phones[0]
+    if named:
+        phone = next(
+            (
+                d for d in devices
+                if named in (
+                    d.get("identifier"),
+                    d.get("hardwareProperties", {}).get("udid"),
+                    d.get("hardwareProperties", {}).get("serialNumber"),
+                    d.get("deviceProperties", {}).get("name"),
+                )
+            ),
+            None,
+        )
+        if phone is None:
+            return named
+    else:
+        phones = [
+            d for d in devices
+            if d.get("hardwareProperties", {}).get("platform") == "iOS"
+            and d.get("connectionProperties", {}).get("pairingState") == "paired"
+        ]
+        if len(phones) != 1:
+            found = "none is" if not phones else f"{len(phones)} are"
+            raise Refused([
+                f"Pair one iPhone with this Mac ({found}): connect it by cable and trust this Mac, "
+                "or name one as [iphone] device"
+            ])
+        phone = phones[0]
     udid = phone.get("hardwareProperties", {}).get("udid")
     name = phone.get("deviceProperties", {}).get("name", udid)
     # The extension's profile too: a phone it does not list will not run the embedded extension,

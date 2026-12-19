@@ -848,8 +848,8 @@ fn a_failing_devicectl_is_reported_not_taken_for_no_iphone() {
     std::fs::remove_dir_all(dir).ok();
 }
 
-/// The paired iPhone must be in the extension's profile as well as the app's: a phone the
-/// extension's profile leaves out will not run the embedded extension. `xcrun` is a stand-in that
+/// The iPhone, paired or named in the settings, must be in the extension's profile as well as the
+/// app's: a phone the extension's profile leaves out will not run the embedded extension. `xcrun` is a stand-in that
 /// lists one paired iPhone, UDID-1.
 #[test]
 fn an_iphone_the_extension_profile_does_not_list_is_refused() {
@@ -863,15 +863,20 @@ printf '%s' '{"result":{"devices":[{"identifier":"ID-1","hardwareProperties":{"p
     );
     let out = python_with(
         &bin,
-        r#"def pick(app, notify):
+        r#"def pick(app, notify, device=None):
     try:
-        print(install.choose_device({}, {'ProvisionedDevices': app}, notify))
+        print(install.choose_device({'device': device} if device else {}, {'ProvisionedDevices': app}, notify))
     except install.Refused as e:
         print('; '.join(e.problems))
 pick(['UDID-1'], {'ProvisionedDevices': ['UDID-2']})
 pick(['UDID-1'], {'ProvisionedDevices': ['UDID-1']})
 pick(['UDID-1'], None)
 pick(['UDID-2'], {'ProvisionedDevices': ['UDID-1']})
+pick(['UDID-1'], {'ProvisionedDevices': ['UDID-2']}, 'UDID-1')
+pick(['UDID-1'], {'ProvisionedDevices': ['UDID-2']}, 'Test phone')
+pick(['UDID-2'], {'ProvisionedDevices': ['UDID-1']}, 'ID-1')
+pick(['UDID-1'], {'ProvisionedDevices': ['UDID-1']}, 'Test phone')
+pick(['UDID-1'], None, 'Other phone')
 "#,
     );
     let lines: Vec<&str> = out.lines().collect();
@@ -882,6 +887,13 @@ pick(['UDID-2'], {'ProvisionedDevices': ['UDID-1']})
             "ID-1",
             "ID-1",
             "Test phone is not in the iPhone profile: register it, then make the profile again",
+            // A phone named in the settings is held to the same profiles.
+            "Test phone is not in the notification extension profile: register it, then make the profile again",
+            "Test phone is not in the notification extension profile: register it, then make the profile again",
+            "Test phone is not in the iPhone profile: register it, then make the profile again",
+            "ID-1",
+            // One devicectl does not list is passed on for devicectl to report.
+            "Other phone",
         ],
         "{out}"
     );
