@@ -403,12 +403,17 @@ pub fn restored(brief: &str) -> String {
 }
 
 /// Whether a `kind` job reports through a final `STATUS:` line: every job
-/// but one that ends through `yard job end`, a kind whose form is its
-/// result run with the lane's token (`YARD_TOKEN`, read by `var` from the
-/// supervisor's environment). That job's harness adds no status instruction
-/// and reads no line: a clean end with no form recorded is `no_result`
-/// whatever the line says (`docs/design/harness.md`, section 1).
+/// but a role activation and one that ends through `yard job end`, a kind
+/// whose form is its result run with the lane's token (`YARD_TOKEN`, read
+/// by `var` from the supervisor's environment). Such a job's harness adds
+/// no status instruction and reads no line: a clean end with no form
+/// recorded is `no_result` whatever the line says, and an activation's end
+/// reason comes from the store, its exit and the clock
+/// (`docs/design/harness.md`, section 1; roles.md section 3).
 fn reports_status(kind: super::JobKind, var: &dyn Fn(&str) -> Option<String>) -> bool {
+    if kind == super::JobKind::Activation {
+        return false;
+    }
     let token = var("YARD_TOKEN").is_some_and(|token| !token.is_empty());
     !(token && crate::conductor::ends_by_form(kind))
 }
@@ -995,9 +1000,12 @@ mod tests {
             assert!(!reports_status(kind, &token), "{kind:?}");
             assert!(reports_status(kind, &none), "{kind:?}");
         }
-        for kind in [JobKind::Activation, JobKind::Helper, JobKind::Summarise] {
+        for kind in [JobKind::Helper, JobKind::Summarise] {
             assert!(reports_status(kind, &token), "{kind:?}");
         }
+        // A role activation never does, with a token or without one.
+        assert!(!reports_status(JobKind::Activation, &token));
+        assert!(!reports_status(JobKind::Activation, &none));
     }
 
     #[test]
