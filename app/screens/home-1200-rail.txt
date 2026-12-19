@@ -42,23 +42,23 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 332 772 bg=#e0e0e0 ink=#202020
-channel "" 300 36 324 756 bg=#e0e0e0 ink=#202020
-- "Eval" 316 52 34 21 bg=#e0e0e0 ink=#202020
-channel-counts "1 thread, 1 needs you" 358 56 109 12 bg=#e0e0e0 ink=#808080
-- "More" 564 52 32 20 bg=#e0e0e0 ink=#202020
-channel-list "" 300 89 324 506 bg=#e0e0e0 ink=#202020
+channel "" 301 36 322 756 bg=#e0e0e0 ink=#202020
+- "Eval" 317 52 34 21 bg=#e0e0e0 ink=#202020
+channel-counts "1 thread, 1 needs you" 359 56 109 12 bg=#e0e0e0 ink=#808080
+- "More" 563 52 32 20 bg=#e0e0e0 ink=#202020
+channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#202020
 - "2 Dec" 447 511 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 323 551 29 12 bg=#e0e0e0 ink=#c02060
-- "Coordinator" 354 535 74 20 bg=#e0e0e0 ink=#202020
-- "needs you" 442 539 55 12 bg=#e0e0e0 ink=#806000
-- "12:10" 510 539 26 12 bg=#e0e0e0 ink=#808080
-- "Create the 22 eval repos now?" 354 559 254 20 bg=#e0e0e0 ink=#202020
+- "Reply" 324 551 29 12 bg=#e0e0e0 ink=#c02060
+- "Coordinator" 355 535 74 20 bg=#e0e0e0 ink=#202020
+- "needs you" 443 539 55 12 bg=#e0e0e0 ink=#806000
+- "12:10" 511 539 26 12 bg=#e0e0e0 ink=#808080
+- "Create the 22 eval repos now?" 355 559 252 20 bg=#e0e0e0 ink=#202020
 new-replies "" 338 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
 - "↑ 1 unread thread" 350 103 111 20 bg=#e0e0e0 ink=#202020
 - "Mark all read" 493 103 81 20 bg=#e0e0e0 ink=#202020
-compose "" 312 599 300 182 bg=#e0e0e0 ink=#202020
-compose-text "" 314 689 296 34 bg=#e0e0e0 ink=#808080
-compose-send "" 554 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+compose "" 313 599 298 182 bg=#e0e0e0 ink=#202020
+compose-text "" 315 689 294 34 bg=#e0e0e0 ink=#808080
+compose-send "" 553 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
 thread "" 632 36 560 756 bg=#e0e0e0 ink=#202020
 thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
