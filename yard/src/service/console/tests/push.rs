@@ -173,6 +173,7 @@ fn only_the_apps_form_is_taken() {
         &browser(1, ENDPOINT),
     );
     assert_eq!(code, "400", "{reply}");
+    assert_eq!(reply["error"], "kind", "{reply}");
     let mut web = app(1);
     web["kind"] = json!("web");
     let (code, reply) = write(&world, &phone.session, "/api/push/subscriptions", &web);

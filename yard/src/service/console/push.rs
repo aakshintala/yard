@@ -153,13 +153,19 @@ impl Console {
     /// "apns"`. The page's Web Push form is gone with the page (t-1129): any
     /// other kind is refused 400. The token is in no answer, log or event.
     fn subscribe(&self, by: &passkey::Admitted, request: &Request<'_>) -> Answer {
-        let subscription = match json_body::<AppSubscription>(request) {
-            Ok(subscription) => subscription,
+        // The kind is checked before the app's fields, so the page's old
+        // form (no kind) and any other kind get `kind`, not a serde error.
+        let body = match json_body::<Value>(request) {
+            Ok(body) => body,
             Err(refusal) => return refusal.answer(),
         };
-        if subscription.kind != "apns" {
+        if body.get("kind").and_then(Value::as_str) != Some("apns") {
             return writes::Refusal::coded(400, "kind", "kind is apns").answer();
         }
+        let subscription = match serde_json::from_value::<AppSubscription>(body) {
+            Ok(subscription) => subscription,
+            Err(error) => return writes::Refusal::new(400, error.to_string()).answer(),
+        };
         if let Err(why) = apns::check_token(&subscription.token) {
             return writes::Refusal::new(400, why).answer();
         }
