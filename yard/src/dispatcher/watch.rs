@@ -87,7 +87,17 @@ pub(super) fn stall(
 /// reason, or [`CHURN_MERGES`] merges of main or repairs came since the last
 /// `wait_ci.done`.
 pub(super) fn churn(events: &[EventRow]) -> Option<String> {
-    let mut parks = events.iter().rev().filter(|event| event.name == "parked");
+    // Only a park still standing: an unpark since it ends that episode, so
+    // the condition clears and a later recurrence opens afresh.
+    let parked = events
+        .iter()
+        .rposition(|event| matches!(event.name.as_str(), "parked" | "unparked"))
+        .is_some_and(|at| events[at].name == "parked");
+    let mut parks = events
+        .iter()
+        .rev()
+        .filter(|event| event.name == "parked")
+        .filter(|_| parked);
     let reason = |event: &EventRow| event.payload["reason"].as_str().map(str::to_string);
     let repeated = match (parks.next(), parks.next()) {
         (Some(last), Some(before)) => {
@@ -145,7 +155,7 @@ impl Dispatcher {
         }
     }
 
-    fn watch_now(&self) -> Result<(), StoreError> {
+    pub(super) fn watch_now(&self) -> Result<(), StoreError> {
         let now = self.clock.now();
         let holds = self.watch_holds(now)?;
         let open = self.store.open_conditions()?;
@@ -168,17 +178,19 @@ impl Dispatcher {
     fn watch_holds(&self, now: Timestamp) -> Result<BTreeMap<String, String>, StoreError> {
         let mut holds = BTreeMap::new();
         // A ticket another condition holds waits on what that one's alert
-        // names: no stall of its own.
+        // names: no stall of its own while that condition is young. Past
+        // [`STALL_MINUTES`] the ticket is stuck beyond what the alert said.
         let waiting: BTreeSet<TicketId> = self
             .store
             .open_conditions()?
             .into_iter()
             .filter(|open| !watched(&open.name))
+            .filter(|open| (now.0 - open.since.0) / 60_000 < STALL_MINUTES)
             .flat_map(|open| open.tickets)
             .collect();
         let mut claimed = BTreeSet::new();
         for host in self.config.hosts.keys() {
-            claimed.extend(self.store.held_by(&holder(host))?);
+            claimed.extend(self.store.claimed_by(&holder(host))?);
         }
         let waits = self.store.open_waits()?;
         let open: Vec<Ticket> = self
@@ -213,16 +225,26 @@ impl Dispatcher {
                 .taking
                 .len();
             let only = only_marked(&self.config, &self.shared, host);
-            let placeable: Vec<(TicketId, Timestamp)> = waits
+            let kind = kinds::host_kind(&self.config, &self.shared, host);
+            let mut placeable: Vec<(TicketId, Timestamp)> = Vec::new();
+            for wait in waits
                 .iter()
                 .filter(|wait| matches!(wait.reason.as_str(), "lane_cap" | "outranked"))
-                .filter(|wait| {
-                    open.iter()
-                        .find(|ticket| ticket.id == wait.ticket)
-                        .is_some_and(|ticket| mark_bar(ticket, host, only, false).is_none())
-                })
-                .map(|wait| (wait.ticket, wait.since))
-                .collect();
+            {
+                let Some(ticket) = open.iter().find(|ticket| ticket.id == wait.ticket) else {
+                    continue;
+                };
+                // Only a ticket admission could run here: its marks, its repo
+                // served, a host of its kind, and not pinned to another host.
+                let pin = pinned(&self.store.events(ticket.id)?, &self.config);
+                if mark_bar(ticket, host, only, false).is_none()
+                    && serves(&self.config, &self.shared, host, &ticket.repo)
+                    && kinds::kind_rule(&self.config, ticket).admits(kind)
+                    && pin.is_none_or(|pin| pin == *host)
+                {
+                    placeable.push((wait.ticket, wait.since));
+                }
+            }
             if let Some(detail) = idle(lanes.saturating_sub(taking), &placeable, now) {
                 holds.insert(format!("idle:{host}"), detail);
             }
