@@ -61,6 +61,45 @@ RUNE_PREFS_DIR="$(mktemp -d)" target/debug/yard-app --snap field.png --size 390x
 target/debug/yard-app --tree tree.json
 ```
 
+## QA driver
+
+An exploratory QA job walks the app as a user would, through a driver (t-1027): the ignored test `qa::drive_from_stdin` in `src/qa.rs`. It starts a throwaway `yardd` seeded from `yard/examples/app_store.rs`, as `src/live_tests.rs` does, never the production store, then the app headless against it at the iPhone's size on Home. It reads one command a line on stdin and answers each with one JSON line; libtest prints lines of its own, so the replies are the lines that start with `{`. The first is `{"ok":true,"ready":true}`. The flows it walks and the job's brief are `qa/`.
+
+```sh
+yard slot run -- env QA_SHOTS="$TMPDIR/qa" cargo test --lib qa::drive_from_stdin -- --ignored --exact --nocapture < commands.txt
+```
+
+To drive it a line at a time, feed it from `tail -f` on a file and append to the file.
+
+Every reply is `{"ok":true,...}` with the fields below, or `{"ok":false,"error":"..."}`. A refused command changes nothing it has not already done, and the next line is read as usual.
+
+| Command | Does | Answers |
+|---|---|---|
+| `size iphone\|narrow\|ipad\|mac` | Restarts the app on the same store at that size, on Home: iPhone 390 by 844, the narrowest iPhone 320 by 568 (both laid out as on iPhone), iPad 834 by 1194 and the Mac 1100 by 720 (both laid out as a window), in points | `w`, `h` |
+| `elements` | Lists what is on screen | `elements`: `[{key,label,rect:[x,y,w,h]}]` |
+| `tap <key>` | Taps the element's centre | `at`: `[x,y]` |
+| `tap <x> <y>` | Taps a point | `at` |
+| `swipe <key> <dx>` | Drags from the element's centre by `dx` points, right when positive, by touch at every size | `at` |
+| `type <key> <text>` | Taps the element, then types the text; `\n` in it is Return | `at` |
+| `back` | The platform's back: on iPhone and iPad the back gesture, a swipe from the left edge; on the Mac Escape. With nothing to go back to it is refused, "nothing to go back to" | |
+| `frames <n>` | Runs `n` frames of 1/60 s | |
+| `shot <name>` | Writes `<name>.png` (letters, digits, `-` and `_`) under `QA_SHOTS`, else a `yard-qa-shots` directory in the system's temporary directory, through `shots::write` | `path` |
+| `store <step>` | Changes the store while the app runs (below) | as below |
+
+elements lists only visible elements with a non-zero rect (D-943-2): an element leaving, transparent, or outside the window is not listed, nor one with no key and no name, label or text. `label` is its accessible name, else its label, else its text. Tap, swipe and type run 10 frames after the input, so what they open has settled; `key` is the first visible element with that key.
+
+| Store step | Adds | Answers |
+|---|---|---|
+| `work <name>` | A channel | `slug` |
+| `thread <slug> <text>` | A thread in that channel | `id` |
+| `ask <title>` | A question to the owner, in Needs you | `id` |
+| `card <title>` | A question with a form card | `id` |
+| `note <thread id> <text>` | A reply in that thread | `id` |
+| `dm <text>` | A Direct message from flywheel to the owner, on flywheel's page | `id` |
+| `permission [command]` | A permission request from flywheel, waiting on the owner; `\n` in the command is a line break, and more than four lines or 2,000 bytes shows "Show all" | `thread`, `request` |
+
+Home reads every 10 s of frame time, so `frames 620` after a store step lets it show. A run takes at most 300 commands (`qa::BUDGET`); after that every command is refused. The render is the tests' headless one, Linux's rasteriser with the fonts of Check a screen, so a finding says it was seen headless; what needs the real device stays with the owner's install.
+
 ## Where code goes
 
 Each file opens with a header saying what it holds; read it before editing the file. Calls to Apple APIs will go in `src/platform/`; everything else stays plain Rust and builds on Linux and on the Mac.
