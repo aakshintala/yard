@@ -11,6 +11,7 @@
 //! topic, so all go or none do; each row it took shows "Dismissed" for a second, then leaves.
 //! On the Mac an alert's row also shows an × at its trailing edge while the pointer is over it or
 //! keyboard focus is in it, as Notification Center does; a click sends the same write (t-1159).
+//! Select draws none: a click on a row there chooses it.
 
 use std::sync::Arc;
 

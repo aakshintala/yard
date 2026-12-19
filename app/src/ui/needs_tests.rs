@@ -306,9 +306,16 @@ fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
     hover(&mut rt, "owed-2");
     assert_eq!(x_opacity(&rt, 215), Some(0.0), "another row's hover does not draw it");
     assert_eq!(x_opacity(&rt, 2), None, "a hovered question draws no ×");
+    let before = layout(&rt);
     hover(&mut rt, "owed-215");
     assert_eq!(x_opacity(&rt, 215), Some(1.0), "drawn while its row is hovered");
+    assert_eq!(layout(&rt), before, "the × showing moves nothing on screen");
     let x = crate::ui_tests::element(&rt, "dismiss-x-215").unwrap();
+    hover(&mut rt, "dismiss-x-215");
+    rt.frame(rt.help_delay);
+    rt.frame(0.5);
+    let tip = rt.help_tooltip().map(|(text, _)| text.to_owned());
+    assert_eq!(tip.as_deref(), Some("Dismiss"), "the × has a Dismiss tooltip");
     assert_eq!(x.accessible_name.as_deref().or(x.label.as_deref()), Some("Dismiss"), "{x:?}");
     fake.answer_writes(200, OK);
     let [x, y, w, h] = x.visible;
@@ -331,6 +338,66 @@ fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
     let mut phone = needs(&fake, PHONE);
     hover(&mut phone, "owed-215");
     assert_eq!(x_opacity(&phone, 215), None, "the iPhone draws no ×");
+}
+
+/// Every element on screen with the rectangle it shows: what a hover must leave as it was.
+fn layout(rt: &Runtime<State>) -> Vec<(Option<String>, [f32; 4])> {
+    crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .map(|e| (e.key, e.visible))
+        .collect()
+}
+
+/// t-1159: keyboard focus in an alert's row draws its ×, with the pointer far away.
+#[test]
+fn on_the_mac_keyboard_focus_in_an_alert_row_shows_its_x() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, WIDE);
+    rt.pointer_move(1.0, 1.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(x_opacity(&rt, 215), Some(0.0));
+    let focused = |rt: &Runtime<State>| {
+        crate::ui_tests::on_screen(rt)
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.key)
+    };
+    for _ in 0..40 {
+        if matches!(focused(&rt).as_deref(), Some("owed-215" | "dismiss-x-215")) {
+            break;
+        }
+        crate::ui_tests::press(&mut rt, rune::Key::Tab);
+    }
+    let at = focused(&rt);
+    assert!(matches!(at.as_deref(), Some("owed-215" | "dismiss-x-215")), "{at:?}");
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(x_opacity(&rt, 215), Some(1.0), "focus in the row draws the ×");
+    assert_eq!(x_opacity(&rt, 216), Some(0.0), "and no other row's");
+}
+
+/// t-1159: a park takes an answer, so hovering it draws no ×; nor does Select's row, where a
+/// click chooses the row.
+#[test]
+fn on_the_mac_a_park_and_a_selecting_row_draw_no_x() {
+    let fake = Arc::new(Fake::console());
+    let mut list = three();
+    let park = list["topics"].as_array_mut().unwrap().iter_mut().find(|t| t["id"] == 216).unwrap();
+    park["kind"] = "park".into();
+    park["ticket"] = "t-61".into();
+    park["reason"] = "waiting".into();
+    let mut rt = needs(&fake, WIDE);
+    fake.serve("/api/needs-you", list.to_string());
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt.frame(1.0 / 60.0);
+    hover(&mut rt, "owed-park-t-61");
+    assert_eq!(x_opacity(&rt, 216), None, "a hovered park draws no ×");
+    assert_eq!(x_opacity(&rt, 215), Some(0.0));
+    click(&mut rt, "needs-select");
+    hover(&mut rt, "select-215");
+    assert_eq!(x_opacity(&rt, 215), None, "a hovered row in Select draws no ×");
 }
 
 /// F-5139: while the finger drags, "Dismiss" shows and the row has moved by the finger's travel.
