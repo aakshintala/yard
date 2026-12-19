@@ -271,9 +271,24 @@ impl Ref {
 }
 
 impl Thread {
-    /// The role of a Direct thread: no channel, the owner and one role, and not a triage note
-    /// whose root tags a role (console-api.md, `topics[].triage_note`).
+    /// The role of a Direct thread. A thread inside a Direct conversation (`direct_in`) is that
+    /// conversation's, whatever its replies were addressed to: `direct_role`. A server without
+    /// it gives none, and no other field of the read names the standing topic's role (the
+    /// subscribers do not: any role may have joined), so there is no role, never a guess at
+    /// one. Any other thread: no channel, the owner and one
+    /// role, and not a triage note whose root tags a role (console-api.md,
+    /// `topics[].triage_note`).
     pub fn direct_role(&self) -> Option<&str> {
+        if let Some(role) = self
+            .direct_role
+            .as_deref()
+            .filter(|_| self.direct_in.is_some())
+        {
+            return Some(role);
+        }
+        if self.direct_in.is_some() {
+            return None;
+        }
         let tagged = self.triage_note && self.root_tags.iter().any(|n| n != "owner");
         if self.work.is_some() || self.members.len() != 2 || tagged {
             return None;
@@ -288,10 +303,11 @@ impl Thread {
     }
 
     /// Whether `post` is the thread's root, which has no Reply: replying to the thread is the box
-    /// itself. A Direct conversation has no root in this sense; every message keeps Reply
+    /// itself. A Direct conversation has no root in this sense; every message keeps Reply, but a thread under one of its messages has its first post as root
     /// (console-api.md, Screens, "A post's actions", row "The root").
     pub fn is_root(&self, post: u64) -> bool {
-        self.direct_role().is_none() && self.posts.first().is_some_and(|p| p.id == post)
+        (self.direct_in.is_some() || self.direct_role().is_none())
+            && self.posts.first().is_some_and(|p| p.id == post)
     }
 }
 
@@ -555,6 +571,38 @@ mod tests {
             let t = get(&fake, ORIGIN, *id).unwrap();
             assert_eq!(t.id, *id);
             assert!(!t.posts.is_empty(), "thread {id} has posts");
+        }
+    }
+
+    #[test]
+    fn a_thread_under_a_direct_message_has_a_root_and_names_its_role_only_from_the_read() {
+        let post = |id: u64| {
+            serde_json::json!({"id": id, "at": 1, "sender": "owner",
+            "kind": "message", "text": "x"})
+        };
+        let read = |extra: serde_json::Value| -> Thread {
+            let mut b = serde_json::json!({"id": 9, "title": "T", "state": "open",
+                "direct_in": 80, "members": ["owner", "flywheel", "design"],
+                "posts": [post(1), post(2)]});
+            b.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            serde_json::from_value(b).unwrap()
+        };
+        let t = read(serde_json::json!({"direct_role": "design"}));
+        assert_eq!(t.direct_role(), Some("design"));
+        assert!(
+            t.is_root(1) && !t.is_root(2),
+            "the thread's first post is its root"
+        );
+        // An older server sends no role: no guess from the subscribers.
+        for members in [
+            serde_json::json!(["owner", "flywheel", "design"]),
+            serde_json::json!(["owner", "flywheel"]),
+            serde_json::json!([]),
+        ] {
+            let old = read(serde_json::json!({ "members": members }));
+            assert_eq!(old.direct_role(), None, "{members}");
         }
     }
 
