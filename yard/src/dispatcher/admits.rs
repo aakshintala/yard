@@ -171,6 +171,15 @@ pub fn admission(
         if used >= lanes as usize && !closing && !over_cap {
             return Ok(Err(Refusal::LaneCap { host, lanes }));
         }
+        // The free lanes other repos hold with a ticket waiting are not this
+        // repo's (repos.md section 5, "Lanes held for a repo"); what passes
+        // the cap passes them too.
+        if !closing && !over_cap {
+            let held = held_from(store, config, shared, &host, &ticket.repo, &in_flight)?;
+            if held > 0 && used + held as usize >= lanes as usize {
+                return Ok(Err(Refusal::Reserved { host, lanes, held }));
+            }
+        }
         // The repo's own ceiling on any one host (repos.md section 5), which
         // keeps a lane for the other repos sharing the host.
         let ceiling = config.repos.get(&ticket.repo).and_then(|repo| repo.lanes);

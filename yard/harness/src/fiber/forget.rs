@@ -6,16 +6,161 @@
 //! `workspace` it ran in, archived ones when asked, and `delete` removes
 //! one with its log and artifacts. A running session is listed apart and
 //! not deleted; after merge none of the ticket's runs.
+//!
+//! The hub takes about a second to list its sessions, so a caller removing
+//! many worktrees in a row runs them inside [`one_listing`]: the hub is
+//! listed once for all of them, not twice for each (t-1121).
 
 use super::hub;
 use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// How long one answer from the hub may take.
 const WAIT: Duration = Duration::from_secs(30);
+
+/// Each exited session a hub listed, as its id and workspace.
+type Listed = Vec<(String, String)>;
+
+thread_local! {
+    /// Inside [`one_listing`], each hub's sessions as listed at the first
+    /// [`forget`] that asked it, keyed by the hub's socket; `None` outside.
+    static LISTINGS: RefCell<Option<HashMap<PathBuf, Listed>>> = const { RefCell::new(None) };
+}
+
+thread_local! {
+    /// Inside [`reuse_listing_within`], how old a listing in [`RECENT`] may
+    /// be and still serve this thread; `None` outside.
+    static WINDOW: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// Each hub's last listing for [`reuse_listing_within`], with when it was
+/// read, shared by every thread of the process.
+static RECENT: Mutex<Option<HashMap<PathBuf, (Instant, Listed)>>> = Mutex::new(None);
+
+/// Run `f` with every [`forget`] it makes on this thread, outside a
+/// [`one_listing`], reusing a listing of the hub up to `window` old, from
+/// any thread, before listing it again; each use renews the listing. For a worker host, where each
+/// removal of a sweep is its own call and no one scope spans them
+/// (t-1121). A session that exits in a worktree within `window` after the
+/// listing is not seen by a removal that reuses it.
+pub fn reuse_listing_within<R>(window: Duration, f: impl FnOnce() -> R) -> R {
+    let before = WINDOW.with(|w| w.replace(Some(window)));
+    let result = f();
+    WINDOW.with(|w| w.set(before));
+    result
+}
+
+/// Run `f` with every [`forget`] it makes on this thread reading each hub's
+/// sessions once, at the first that asks it, and not twice per call. For a
+/// sweep of worktrees no session runs in any more: a session that exits in
+/// one of them after the listing is not seen. Inside another, the outer
+/// listing holds.
+pub fn one_listing<R>(f: impl FnOnce() -> R) -> R {
+    /// Ends the listing as `f` returns or unwinds.
+    struct End(bool);
+    impl Drop for End {
+        fn drop(&mut self) {
+            if self.0 {
+                LISTINGS.with(|listings| listings.borrow_mut().take());
+            }
+        }
+    }
+    let outer = LISTINGS.with(|listings| {
+        let mut listings = listings.borrow_mut();
+        let outer = listings.is_some();
+        listings.get_or_insert_with(HashMap::new);
+        outer
+    });
+    let _end = End(!outer);
+    f()
+}
+
+/// Every exited session `hub` lists, archived or not.
+fn list(hub: &mut Hub) -> Result<Listed, String> {
+    let mut rows = Vec::new();
+    for archived in [false, true] {
+        let listed = hub
+            .ask("sessions", json!({ "archived": archived }))?
+            .map_err(|(code, message)| format!("the hub refused sessions: {code}: {message}"))?;
+        let exited = listed.get("exited").and_then(Value::as_array);
+        for row in exited.into_iter().flatten() {
+            if let (Some(id), Some(workspace)) = (
+                row.get("session_id").and_then(Value::as_str),
+                row.get("workspace").and_then(Value::as_str),
+            ) {
+                rows.push((id.to_string(), workspace.to_string()));
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// The exited sessions of the hub at `socket`: those [`one_listing`] holds
+/// for it, else listed now, and held when inside it.
+fn listed(hub: &mut Hub, socket: &Path) -> Result<Listed, String> {
+    let held = LISTINGS.with(|listings| {
+        let listings = listings.borrow();
+        listings.as_ref().map(|held| held.get(socket).cloned())
+    });
+    match held {
+        Some(Some(rows)) => Ok(rows),
+        Some(None) => {
+            let rows = list(hub)?;
+            LISTINGS.with(|listings| {
+                if let Some(held) = listings.borrow_mut().as_mut() {
+                    held.insert(socket.to_path_buf(), rows.clone());
+                }
+            });
+            Ok(rows)
+        }
+        None => match WINDOW.with(Cell::get) {
+            None => list(hub),
+            Some(window) => {
+                let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+                let recent = recent.get_or_insert_with(HashMap::new);
+                // A use renews the listing: a sweep whose removals each come
+                // within `window` of the last keeps one listing however long
+                // it runs; an idle gap longer than `window` ends it.
+                if let Some((at, rows)) = recent.get_mut(socket)
+                    && at.elapsed() < window
+                {
+                    *at = Instant::now();
+                    return Ok(rows.clone());
+                }
+                let rows = list(hub)?;
+                recent.insert(socket.to_path_buf(), (Instant::now(), rows.clone()));
+                Ok(rows)
+            }
+        },
+    }
+}
+
+/// Drop `gone` from the listing [`one_listing`] holds for `socket`, if any.
+fn drop_listed(socket: &Path, gone: &[String]) {
+    if let Some((_, rows)) = RECENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|recent| recent.get_mut(socket))
+    {
+        rows.retain(|(id, _)| !gone.contains(id));
+    }
+    LISTINGS.with(|listings| {
+        if let Some(rows) = listings
+            .borrow_mut()
+            .as_mut()
+            .and_then(|held| held.get_mut(socket))
+        {
+            rows.retain(|(id, _)| !gone.contains(id));
+        }
+    });
+}
 
 /// Delete every exited Fiber session whose workspace is `cwd`, through the
 /// hub of the Fiber home `var` names (`FIBER_HOME`, else `~/.fiber`). No
@@ -53,20 +198,11 @@ pub fn forget(cwd: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), St
     };
     let mut hub = Hub::new(stream)?;
     let workspace = cwd.to_string_lossy();
-    let mut ids = Vec::new();
-    for archived in [false, true] {
-        let listed = hub
-            .ask("sessions", json!({ "archived": archived }))?
-            .map_err(|(code, message)| format!("the hub refused sessions: {code}: {message}"))?;
-        let exited = listed.get("exited").and_then(Value::as_array);
-        for row in exited.into_iter().flatten() {
-            if row.get("workspace").and_then(Value::as_str) == Some(&*workspace)
-                && let Some(id) = row.get("session_id").and_then(Value::as_str)
-            {
-                ids.push(id.to_string());
-            }
-        }
-    }
+    let ids: Vec<String> = listed(&mut hub, &socket)?
+        .into_iter()
+        .filter(|(_, ran)| *ran == *workspace)
+        .map(|(id, _)| id)
+        .collect();
     // A cascade follows forks, rewinds and moves, even into other
     // workspaces: preview it, and delete only when it stays inside the
     // selected set. The delete then names that set in `expect`.
@@ -77,7 +213,10 @@ pub fn forget(cwd: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), St
             json!({ "session": id, "cascade": true, "dry_run": true }),
         )? {
             Ok(preview) => preview,
-            Err((code, _)) if code == "session_not_found" => continue,
+            Err((code, _)) if code == "session_not_found" => {
+                drop_listed(&socket, std::slice::from_ref(id));
+                continue;
+            }
             Err((code, message)) => {
                 return Err(format!("the hub refused to delete {id}: {code}: {message}"));
             }
@@ -99,8 +238,10 @@ pub fn forget(cwd: &Path, var: &dyn Fn(&str) -> Option<String>) -> Result<(), St
         }
         let args = json!({ "session": id, "cascade": true, "expect": would });
         match hub.ask("delete", args)? {
-            Ok(_) => {}
-            Err((code, _)) if code == "session_not_found" => {}
+            Ok(_) => drop_listed(&socket, &would),
+            Err((code, _)) if code == "session_not_found" => {
+                drop_listed(&socket, std::slice::from_ref(id))
+            }
             Err((code, message)) => {
                 return Err(format!("the hub refused to delete {id}: {code}: {message}"));
             }
@@ -209,57 +350,171 @@ mod tests {
         archived: Value,
         gone: &'static str,
     ) -> Arc<Mutex<Vec<Value>>> {
+        counted_hub(home, exited, archived, gone).0
+    }
+
+    /// [`hub`], taking one connection after another, and also counting the
+    /// `sessions` commands it answered.
+    fn counted_hub(
+        home: &Path,
+        exited: Value,
+        archived: Value,
+        gone: &'static str,
+    ) -> (Arc<Mutex<Vec<Value>>>, Arc<Mutex<usize>>) {
         let listener = UnixListener::bind(home.join("run/hub")).unwrap();
         let deleted = Arc::new(Mutex::new(Vec::new()));
         let log = Arc::clone(&deleted);
+        let lists = Arc::new(Mutex::new(0));
+        let listed = Arc::clone(&lists);
         std::thread::spawn(move || {
-            let (conn, _) = listener.accept().unwrap();
-            let mut out = conn.try_clone().unwrap();
-            writeln!(
-                out,
-                "{}",
-                json!({"kind":"hub_hello","schema_version":1,"payload":{}})
-            )
-            .unwrap();
-            for line in BufReader::new(conn).lines() {
-                let cmd: Value = serde_json::from_str(&line.unwrap()).unwrap();
-                let id = cmd["id"].clone();
-                let id_of = |c: &Value| c["id"].clone();
-                let answer = match cmd["command"].as_str().unwrap() {
-                    "sessions" => {
-                        let rows = if cmd["args"]["archived"] == true {
-                            &archived
-                        } else {
-                            &exited
-                        };
-                        json!({"kind":"command_accepted","payload":{"command_id":id,
+            for conn in listener.incoming() {
+                let conn = conn.unwrap();
+                let mut out = conn.try_clone().unwrap();
+                writeln!(
+                    out,
+                    "{}",
+                    json!({"kind":"hub_hello","schema_version":1,"payload":{}})
+                )
+                .unwrap();
+                for line in BufReader::new(conn).lines() {
+                    let cmd: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                    let id = cmd["id"].clone();
+                    let id_of = |c: &Value| c["id"].clone();
+                    let answer = match cmd["command"].as_str().unwrap() {
+                        "sessions" => {
+                            *listed.lock().unwrap() += 1;
+                            let rows = if cmd["args"]["archived"] == true {
+                                &archived
+                            } else {
+                                &exited
+                            };
+                            json!({"kind":"command_accepted","payload":{"command_id":id,
                             "result":{"live":[{"session_id":"s_live","status":{}}],"exited":rows}}})
-                    }
-                    "delete" if cmd["args"]["session"] == gone => {
-                        json!({"kind":"command_rejected","payload":{"command_id":id,
-                            "code":"session_not_found","message":"gone"}})
-                    }
-                    "delete" if cmd["args"]["dry_run"] == true => {
-                        let id = cmd["args"]["session"].clone();
-                        let mut would = vec![id.clone()];
-                        if id == "s_fork" {
-                            would.push(json!("s_elsewhere"));
                         }
-                        json!({"kind":"command_accepted","payload":{"command_id":id_of(&cmd),
+                        "delete" if cmd["args"]["session"] == gone => {
+                            json!({"kind":"command_rejected","payload":{"command_id":id,
+                            "code":"session_not_found","message":"gone"}})
+                        }
+                        "delete" if cmd["args"]["dry_run"] == true => {
+                            let id = cmd["args"]["session"].clone();
+                            let mut would = vec![id.clone()];
+                            if id == "s_fork" {
+                                would.push(json!("s_elsewhere"));
+                            }
+                            json!({"kind":"command_accepted","payload":{"command_id":id_of(&cmd),
                             "result":{"sessions":would}}})
-                    }
-                    "delete" => {
-                        log.lock().unwrap().push(cmd["args"].clone());
-                        json!({"kind":"command_accepted","payload":{"command_id":id,"result":{}}})
-                    }
-                    _ => unreachable!(),
-                };
-                // A line for another command is skipped.
-                writeln!(out, "{}", json!({"kind":"notice","payload":{}})).unwrap();
-                writeln!(out, "{answer}").unwrap();
+                        }
+                        "delete" => {
+                            log.lock().unwrap().push(cmd["args"].clone());
+                            json!({"kind":"command_accepted","payload":{"command_id":id,"result":{}}})
+                        }
+                        _ => unreachable!(),
+                    };
+                    // A line for another command is skipped.
+                    writeln!(out, "{}", json!({"kind":"notice","payload":{}})).unwrap();
+                    writeln!(out, "{answer}").unwrap();
+                }
             }
         });
-        deleted
+        (deleted, lists)
+    }
+
+    /// Inside `one_listing`, forgetting several worktrees lists the hub once
+    /// for all of them, and each still loses its own sessions only; outside
+    /// it, each forget lists the hub again (t-1121).
+    #[test]
+    fn one_listing_lists_the_hub_once_for_many_worktrees() {
+        let home = home("once");
+        let row = |id: &str, workspace: &str| json!({"session_id": id, "workspace": workspace});
+        let (deleted, lists) = counted_hub(
+            &home,
+            json!([
+                row("s_7", "/w/t-7"),
+                row("s_8", "/w/t-8"),
+                row("s_keep", "/w/t-10")
+            ]),
+            json!([row("s_9", "/w/t-9")]),
+            "none",
+        );
+        let fiber_home = home.display().to_string();
+        let var = |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
+        one_listing(|| {
+            for ticket in [7, 8, 9] {
+                forget(Path::new(&format!("/w/t-{ticket}")), &var).unwrap();
+            }
+            // A forget nested in the sweep keeps its listing.
+            one_listing(|| forget(Path::new("/w/t-7"), &var).unwrap());
+            forget(Path::new("/w/t-8"), &var).unwrap();
+        });
+        // One listing: the unarchived sessions and the archived ones.
+        assert_eq!(*lists.lock().unwrap(), 2);
+        let sessions: Vec<Value> = deleted
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|args| args["session"].clone())
+            .collect();
+        // A session deleted earlier in the sweep is not asked for again.
+        assert_eq!(sessions, vec![json!("s_7"), json!("s_8"), json!("s_9")]);
+        // Past the sweep, each forget lists the hub again.
+        forget(Path::new("/w/t-11"), &var).unwrap();
+        assert_eq!(*lists.lock().unwrap(), 4);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Inside `reuse_listing_within`, forgets on different threads share
+    /// one listing of the hub, as a worker's removals do (t-1121).
+    #[test]
+    fn a_window_lets_removals_on_other_threads_share_one_listing() {
+        let home = home("window");
+        let row = |id: &str, workspace: &str| json!({"session_id": id, "workspace": workspace});
+        let (deleted, lists) = counted_hub(
+            &home,
+            json!([row("s_7", "/w/t-7"), row("s_8", "/w/t-8")]),
+            json!([]),
+            "none",
+        );
+        let fiber_home = home.display().to_string();
+        let var = move |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
+        for ticket in [7, 8] {
+            let var = var.clone();
+            std::thread::spawn(move || {
+                reuse_listing_within(Duration::from_secs(60), || {
+                    forget(Path::new(&format!("/w/t-{ticket}")), &var).unwrap()
+                })
+            })
+            .join()
+            .unwrap();
+        }
+        assert_eq!(*lists.lock().unwrap(), 2);
+        assert_eq!(deleted.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A sweep longer than the window, its removals each within the window
+    /// of the last, lists once; a gap past the window lists again.
+    #[test]
+    fn a_sweep_longer_than_the_window_lists_once_and_an_idle_gap_lists_again() {
+        let home = home("slide");
+        let row = |id: &str, workspace: &str| json!({"session_id": id, "workspace": workspace});
+        let (_, lists) = counted_hub(&home, json!([row("s_1", "/w/t-1")]), json!([]), "none");
+        let fiber_home = home.display().to_string();
+        let var = move |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
+        let window = Duration::from_millis(400);
+        reuse_listing_within(window, || {
+            for ticket in 10..16 {
+                forget(Path::new(&format!("/w/t-{ticket}")), &var).unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        });
+        // About 900 ms, over twice the window: still one listing.
+        assert_eq!(*lists.lock().unwrap(), 2);
+        std::thread::sleep(window * 2);
+        reuse_listing_within(window, || {
+            forget(Path::new("/w/t-20"), &var).unwrap();
+        });
+        assert_eq!(*lists.lock().unwrap(), 4);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]

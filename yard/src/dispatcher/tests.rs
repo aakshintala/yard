@@ -22,10 +22,12 @@ mod outside_main;
 mod panics;
 mod quota;
 mod quota_feed;
+mod reserve;
 mod stops;
 mod test_slots;
 mod wait_rows;
 mod wakes;
+mod watch;
 
 use super::*;
 use crate::ports::PortError;

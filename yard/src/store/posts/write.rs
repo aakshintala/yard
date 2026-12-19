@@ -238,7 +238,22 @@ impl Store {
         let new = owners.as_ref().unwrap_or(new);
         // A removed role's name is no addressee (roles.md, Amendment
         // 2026-12-09); checked before the standing rewrite clears it.
-        if let Some(addressee) = &new.addressee
+        // A reply in a role's standing topic is stored to that role whatever
+        // `to` it carries, so a wrong `to` there is not checked (t-1147).
+        let in_direct = match (new.kind, new.reply_to) {
+            (PostKind::Post, Some(id))
+                if !(new.sender == super::super::commitments::YARDD && new.addressee.is_some()) =>
+            {
+                match self.topic_root(id) {
+                    Ok(root) => self.standing_role(root.id)?.is_some(),
+                    Err(StoreError::NotInTopic(_)) => false,
+                    Err(error) => return Err(error),
+                }
+            }
+            _ => false,
+        };
+        if !in_direct
+            && let Some(addressee) = &new.addressee
             && addressee != "all"
             && !self.is_role(addressee)
             && self.role_was_removed(addressee)?
@@ -267,7 +282,8 @@ impl Store {
         // The owner's line in a standing topic tags its role: it is sent
         // the post, not only subscribed to it.
         tagged.extend(standing_role);
-        if let Some(addressee) = &new.addressee
+        if !in_direct
+            && let Some(addressee) = &new.addressee
             && addressee != "all"
         {
             check_name(addressee)?;
@@ -313,6 +329,20 @@ impl Store {
             None => None,
         };
         let standup_word = standup.and_then(|_| super::super::standup::standup_line(&new.body));
+        // A post in a role's standing topic (kind `dm`) is stored as
+        // addressed to that role, whatever the client sent, so no other
+        // role's `post:<kind>` wake matches it; the role's own post there
+        // is to the owner. A role tagged in is still subscribed and sent it
+        // (roles.md, The standing topic; t-1147).
+        let dm = match &thread {
+            Some(root) => self
+                .standing_role(root.id)?
+                .map(|role| match new.sender == role {
+                    true => OWNER.to_string(),
+                    false => role,
+                }),
+            None => None,
+        };
         // The chair's summary of a stand-up.
         let summary = self.check_summary(new)?;
         let given = work.is_some();
@@ -350,7 +380,9 @@ impl Store {
             }
             // A post in a thread goes to everyone subscribed to it: it names
             // no addressee (console-api.md, The board).
-            (PostKind::Post, Some(_)) if thread.is_some() && new.addressee.is_some() => {
+            (PostKind::Post, Some(_))
+                if thread.is_some() && dm.is_none() && new.addressee.is_some() =>
+            {
                 return Err(StoreError::Board(
                     "a post in a thread goes to everyone subscribed to it: drop --to, and \
                      --tag a name to send it the post"
@@ -381,7 +413,10 @@ impl Store {
                 self.check_seen(&new.sender, Some(root.id), seen, None)?;
                 self.reopen_for_verdict(root, &new.sender, said.0)?;
                 verdict = Some(said.0);
-                ("all".to_string(), Some(root.id))
+                (
+                    dm.clone().unwrap_or_else(|| "all".to_string()),
+                    Some(root.id),
+                )
             }
             (PostKind::Post, Some(_)) if let Some(root) = &thread => {
                 self.given_seen(root.id, seen)?;
@@ -397,7 +432,10 @@ impl Store {
                         tagged.push(reader);
                     }
                 }
-                ("all".to_string(), Some(root.id))
+                (
+                    dm.clone().unwrap_or_else(|| "all".to_string()),
+                    Some(root.id),
+                )
             }
             (_, reply_to) => {
                 if let Some(id) = reply_to {

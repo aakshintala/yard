@@ -77,8 +77,10 @@ mod main_fix;
 mod main_read;
 mod moves;
 mod passes;
+mod reserve;
 mod serving;
 mod upkeep;
+mod watch;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,
     stopped, takes_lane, unrooted_move,
@@ -103,6 +105,8 @@ pub(crate) use passes::{admitted_row, write_wait};
 use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
 #[cfg(test)]
 use passes::{median, no_model_notice};
+use reserve::held_from;
+pub use reserve::{reserve_use, reserves};
 
 /// A day, in ms.
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
@@ -196,6 +200,8 @@ pub struct Dispatcher {
     next_backup: Option<Duration>,
     /// When the closed wait spans were last deleted, on the same clock.
     last_span_delete: Option<Duration>,
+    /// When the watch last read, on the same clock (`watch`).
+    last_watch: Option<Duration>,
     /// When each repo's issues were last polled, on the same clock.
     last_poll: HashMap<String, Duration>,
     /// The release hold's reads (order.md, Amendment 2026-12-09).
@@ -207,7 +213,14 @@ pub struct Dispatcher {
     unplaced_log: Box<dyn Fn(&str) + Send>,
     /// The `[quota] feed`'s background reader.
     quota_feed: quota_feed::Reader,
+    /// The check-worktree removals that failed, each `(host, ticket)`, left
+    /// out of the sweeps until one finds no other to remove.
+    check_sweep_failed: BTreeSet<(String, TicketId)>,
 }
+
+/// How many check worktrees a tick's sweep removes at most: each may take
+/// a git call and a Fiber hub call, and the tick waits on them (t-1121).
+pub const CHECK_SWEEP_BATCH: usize = 20;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DispatchError {
@@ -249,25 +262,38 @@ impl Dispatcher {
             backup: None,
             next_backup: None,
             last_span_delete: None,
+            last_watch: None,
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
             hand_reads: hand_ci::HandReads::default(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
+            check_sweep_failed: BTreeSet::new(),
         };
         dispatcher.start_releases();
-        dispatcher.sweep_check_worktrees(false);
         Ok(dispatcher)
     }
 
-    /// At start, remove the worktrees host checks left on each host yardd
-    /// runs in-process for tickets already closed, the `<ticket>-check`
-    /// scratch checkout with them (repos.md section 2, t-1065). A host with
-    /// a worker has its own removed at its registration, and, while it is
-    /// connected, at each tick, which also takes a returned ticket's
-    /// (`yard return` closes with none of the conductor's steps). A failed
-    /// removal is logged and tried again at the next tick or start.
-    fn sweep_check_worktrees(&self, connected: bool) {
+    /// Remove the worktrees host checks left for tickets already closed, the
+    /// `<ticket>-check` scratch checkout with them, on each host yardd runs
+    /// in-process or has connected (repos.md section 2, t-1065): at most
+    /// [`CHECK_SWEEP_BATCH`] a tick, so a start that finds hundreds left
+    /// holds no tick long and the socket answers from the start (t-1121).
+    /// This also takes a returned ticket's (`yard return` closes with none
+    /// of the conductor's steps). A host with a worker has its own removed
+    /// at its registration too. A failed removal is logged and skipped
+    /// until a sweep finds no other left, then tried again. The removals
+    /// of one sweep read Fiber's hub once (`one_listing`).
+    fn sweep_check_worktrees(&mut self) {
+        let mut failed = std::mem::take(&mut self.check_sweep_failed);
+        harness::fiber::forget::one_listing(|| self.sweep_check_batch(&mut failed));
+        self.check_sweep_failed = failed;
+    }
+
+    /// One tick's sweep: [`Dispatcher::sweep_check_worktrees`]. `failed`
+    /// holds the removals that failed since the last sweep that found no
+    /// other left.
+    fn sweep_check_batch(&self, failed: &mut BTreeSet<(String, TicketId)>) {
         let mut hosts = match self.store.all_check_hosts() {
             Ok(hosts) => hosts,
             Err(error) => {
@@ -283,9 +309,10 @@ impl Dispatcher {
         );
         hosts.sort_unstable();
         hosts.dedup();
-        let reachable = |host: &str| {
-            !self.file.remote(host) || (connected && self.shared.workers.get(host).is_some())
-        };
+        let reachable =
+            |host: &str| !self.file.remote(host) || self.shared.workers.get(host).is_some();
+        let mut budget = CHECK_SWEEP_BATCH;
+        let mut skipped = false;
         for host in hosts.iter().filter(|host| reachable(host)) {
             let left =
                 crate::service::hosts::check_worktrees_left_on(&self.store, &self.file, host);
@@ -297,6 +324,15 @@ impl Dispatcher {
                 }
             };
             for ticket in left {
+                let key = (host.clone(), ticket);
+                if failed.contains(&key) {
+                    skipped = true;
+                    continue;
+                }
+                if budget == 0 {
+                    return;
+                }
+                budget -= 1;
                 let removed = self
                     .store
                     .ticket(ticket)
@@ -317,8 +353,13 @@ impl Dispatcher {
                     });
                 if let Err(error) = removed {
                     eprintln!("yardd: removing {ticket}'s check worktree on {host}: {error}");
+                    failed.insert(key);
                 }
             }
+        }
+        // Nothing left but failures: the next sweep tries them again.
+        if budget == CHECK_SWEEP_BATCH && skipped {
+            failed.clear();
         }
     }
 
@@ -465,7 +506,7 @@ impl Dispatcher {
             &self.shared,
             &self.config.service.host,
         ));
-        self.sweep_check_worktrees(true);
+        self.sweep_check_worktrees();
         self.activate();
         self.summarise();
         if let Err(error) = self.release_idle_holders() {
@@ -484,6 +525,8 @@ impl Dispatcher {
         self.ask_triage();
         self.read_hosts();
         self.read_serving();
+        // The watch's conditions alert as they open (D-1148-1).
+        self.watch();
         // A harness wait on a host whose worker is not connected cannot be
         // told from a gap: that host's own wait alerts (D-164-2). A
         // `serves_none` sent its one alert when it opened (D-820-1).

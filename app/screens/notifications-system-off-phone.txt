@@ -1,9 +1,23 @@
 notifications "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "Notifications" 68 14 306 21 bg=#e0e0e0 ink=#202020
+notifications-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 notifications-line "Notifications are off in system settings" 0 48 390 36 bg=#e0e0e0 ink=#606060
 notifications-settings "" 16 96 111 24 bg=#e0e0e0 ink=#202020 label="Open settings"
 - "Open settings" 28 98 87 20 bg=#e0e0e0 ink=#202020
+- "Send a notification when" 0 120 390 32 bg=#e0e0e0 ink=#808080
+- "A role asks to run a command" 16 158 310 20 bg=#e0e0e0 ink=#202020
+notifications-switch-permission "" 338 160 36 16 bg=#e0e0e0 ink=#4080c0 label="A role asks to run a command"
+- "A thread needs you: a question, a post that tags you, a record to confirm" 16 190 310 40 bg=#e0e0e0 ink=#202020
+notifications-switch-needs_you "" 338 202 36 16 bg=#e0e0e0 ink=#4080c0 label="A thread needs you: a question, a post that tags you, a record to confirm"
+- "An alert" 16 242 310 20 bg=#e0e0e0 ink=#202020
+notifications-switch-alerts "" 338 244 36 16 bg=#e0e0e0 ink=#4080c0 label="An alert"
+- "Every reply in my threads" 16 274 310 20 bg=#e0e0e0 ink=#202020
+notifications-switch-replies "" 338 276 36 16 bg=#e0e0e0 ink=#e0e0e0 label="Every reply in my threads"
+- "Devices" 0 300 390 32 bg=#e0e0e0 ink=#808080
+notifications-none "No device has notifications on." 0 332 390 36 bg=#e0e0e0 ink=#606060
+notifications-test "" 16 380 94 24 bg=#e0e0e0 ink=#a0a0a0 label="Send a test"
+- "Send a test" 28 382 70 20 bg=#e0e0e0 ink=#a0a0a0
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

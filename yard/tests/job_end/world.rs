@@ -9,10 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use yard::conductor::{Conductor, Report};
+use yard::conductor::{Conductor, Outcome, Report, Wait};
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
+use yard::ports::github::{CheckState, PrWait};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobRunner};
 use yard::store::{NewTicket, Store, TicketKind};
@@ -199,4 +200,127 @@ impl World {
             .filter(|spec| spec.kind == kind)
             .count()
     }
+}
+
+/// Run `git` in `dir`, panicking when it fails.
+pub(crate) fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = hermetic::command("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// A real checkout of a bare remote with one commit on main, which the fake
+/// git saves and discards strays in: the checkout and the remote.
+pub(crate) fn real_worktree(world: &World) -> (PathBuf, PathBuf) {
+    use yard::ports::git::Worktree;
+    use yard::ports::git::live::LiveGit;
+
+    let root = world.dir.join("real");
+    let remote = root.join("remote.git");
+    std::fs::create_dir_all(&root).unwrap();
+    git_in(
+        &root,
+        &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+    );
+    let checkout = root.join("worktrees/example/widgets/t-1");
+    std::fs::create_dir_all(checkout.parent().unwrap()).unwrap();
+    let remote_url = remote.to_str().unwrap();
+    git_in(
+        &root,
+        &["clone", "--quiet", remote_url, checkout.to_str().unwrap()],
+    );
+    for (key, value) in [
+        ("user.name", "yard test"),
+        ("user.email", "yard-test@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        git_in(&checkout, &["config", key, value]);
+    }
+    std::fs::write(checkout.join("lib.rs"), "fn widget() {}\n").unwrap();
+    git_in(&checkout, &["add", "lib.rs"]);
+    git_in(&checkout, &["commit", "--quiet", "-m", "first"]);
+    git_in(&checkout, &["push", "--quiet", "origin", "main"]);
+    let worktree = Worktree {
+        path: checkout.clone(),
+        branch: "yard/t-1".to_string(),
+    };
+    let git = LiveGit::new(root.join("clones"), root.join("worktrees"));
+    world.git.use_real_worktree(git, worktree);
+    (checkout, remote)
+}
+
+/// The `job.model_picked` of each job of `kind`, oldest first: its
+/// `session` and `why`.
+pub(crate) fn sessions_picked(
+    world: &World,
+    ticket: TicketId,
+    kind: JobKind,
+) -> Vec<(String, Option<String>)> {
+    let jobs: Vec<i64> = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == kind)
+        .map(|job| job.id.0)
+        .collect();
+    world
+        .named(ticket, "job.model_picked")
+        .into_iter()
+        .filter(|picked| jobs.contains(&picked["job"].as_i64().unwrap()))
+        .map(|picked| {
+            (
+                picked["session"].as_str().unwrap_or_default().to_string(),
+                picked["why"].as_str().map(str::to_string),
+            )
+        })
+        .collect()
+}
+
+/// A build, a code review with one finding, a behaviour review that
+/// approves, a fix and a verify that closes the finding, each through the
+/// tool, run until the verify has started. The build's form carries
+/// `approach` `APPROACH-7f1`.
+pub(crate) fn build_then_fix(world: &World, ticket: TicketId) {
+    build_then_fix_after(world, ticket, || {});
+}
+
+/// [`build_then_fix`], with `before_fix` run just before the fix's end is
+/// scripted.
+pub(crate) fn build_then_fix_after(world: &World, ticket: TicketId, before_fix: impl FnOnce()) {
+    let mut build =
+        serde_json::from_str::<serde_json::Value>(&done_form("- The build's.")).unwrap();
+    build["approach"] = json!("APPROACH-7f1: the widget counts its items first.");
+    world.ends_with(JobKind::Build, ticket, "done", build.to_string());
+    let finding = json!({"findings": [
+        {"text": "src/widget.rs:4: the fourth item is still dropped", "cause": "implementation"}
+    ]});
+    world.ends_with(JobKind::Review, ticket, "findings", finding.to_string());
+    world.ends_with(
+        JobKind::Behaviour,
+        ticket,
+        "approved",
+        json!({"findings": []}).to_string(),
+    );
+    before_fix();
+    world.ends_with(JobKind::Fix, ticket, "done", done_form("- The fix's."));
+    world.verify_closes(ticket);
+    for _ in 0..12 {
+        if let Outcome::Wait {
+            on: Wait::Pr(PrWait::StaleHead { pushed, .. }),
+            ..
+        } = world.run(ticket).outcome
+        {
+            let snapshot = FakeGitHub::snapshot(&pushed, CheckState::Passed);
+            world.github.set_pr(PR, snapshot).unwrap();
+        }
+        if world.started(JobKind::Verify) > 0 {
+            break;
+        }
+    }
+    assert!(world.started(JobKind::Fix) >= 1);
 }

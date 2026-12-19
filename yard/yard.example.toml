@@ -189,6 +189,10 @@ merge_uncounted = ["Cargo.lock"]
 [hosts.lane-host]
 # Lanes that may run at once.
 lanes = 2
+# Optional: lanes held for a repo, summing to at most `lanes`. A held lane
+# the repo has no ticket waiting for goes to another repo's ticket; the repo
+# takes the next lane that frees once it has one (repos.md section 5).
+# reserve = { "example/widgets" = 1 }
 # Builds and checks that may run at once, apart from lanes.
 builds = 1
 # Optional: model jobs that may run at once (a check is not one). Default: the
@@ -704,6 +708,12 @@ absent_minutes = 30
 # fit = "switchyard"
 # github = ["switchyard", "flywheel"]
 # check_outside_main = "flywheel"
+# The watch's conditions (docs/design/pipeline.md, section 8): a ticket or
+# open PR with no event for 45 minutes, a ticket churning, a host's lanes idle
+# while tickets wait. Name the coordinator role here.
+# stall = "flywheel"
+# churn = "flywheel"
+# idle = "flywheel"
 
 # Who takes a question park, by its kind (docs/design/pipeline.md, section 2).
 # A kind named here wins over a role whose `parks` lists `question`; a kind

@@ -150,6 +150,16 @@ pub struct Remerged {
     pub removed: u32,
 }
 
+/// A branch whose diff against main is empty though it has commits of its
+/// own: main carries its change already (pipeline.md, "Already on main").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnMain {
+    /// The newest main commit that changed a path the branch's own commits
+    /// change: the one that most likely carries the change. `None` when no
+    /// main commit touched any of them.
+    pub commit: Option<CommitSha>,
+}
+
 /// One file the ticket's branch changes against main, with its line counts
 /// (pipeline.md, "Splitting a big ticket"): a renamed file under its new
 /// path, counting only the lines it changed; a binary file counts none.
@@ -158,6 +168,20 @@ pub struct FileLines {
     pub path: String,
     pub added: u32,
     pub deleted: u32,
+}
+
+/// One file's lines that git's move detection (`--color-moved=zebra`) marks
+/// as moved in the ticket's branch against main: lines removed here that are
+/// added unchanged elsewhere in the diff, and lines added here that were
+/// removed elsewhere. Under the path [`FileLines`] gives the file
+/// (pipeline.md, "Splitting a big ticket"; t-1151). The lines' text is kept
+/// so a removal pairs only with an addition of the same text, whatever
+/// paths are left out of the count.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovedLines {
+    pub path: String,
+    pub removed: Vec<String>,
+    pub added: Vec<String>,
 }
 
 /// A change one side of a merge made that the merge commit undid.
@@ -587,6 +611,12 @@ pub trait Git {
     /// counts only the lines the move changed.
     fn branch_lines(&self, worktree: &Worktree) -> Result<Vec<FileLines>, PortError>;
 
+    /// Each file of the same diff as [`Git::branch_lines`] holding lines
+    /// git's move detection marks as moved, with how many it removed and
+    /// added so; a file with none is left out. A renamed file's own move
+    /// is already left out of its counts, so it shows none here.
+    fn moved_lines(&self, worktree: &Worktree) -> Result<Vec<MovedLines>, PortError>;
+
     /// Each file that differs between commits `from` and `to`, with the
     /// lines added and deleted in it, read as [`Git::branch_lines`] reads
     /// them: what a fix changed since the head its reviewer read, for
@@ -613,6 +643,14 @@ pub trait Git {
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
+
+    /// Whether current main carries the branch's change already: after a
+    /// fetch of main, a merge of main into the branch would change nothing
+    /// (the branch's diff, the pull request's, is empty). `None` when it
+    /// would, or conflicts. Commits of the branch's own are not required: a
+    /// head main already reaches is on main. The caller calls it only with a
+    /// head a build recorded.
+    fn already_on_main(&self, worktree: &Worktree) -> Result<Option<OnMain>, PortError>;
 
     /// The paths the worktree changes against its head, as `git status`
     /// names them (untracked files too, ignored ones not), whose file differs
