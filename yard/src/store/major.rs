@@ -560,7 +560,11 @@ mod tests {
 
     /// A store whose roles have charters and start activations.
     fn roles_store() -> Store {
-        let (store, _) = store();
+        roles_store_with_clock().0
+    }
+
+    fn roles_store_with_clock() -> (Store, std::sync::Arc<crate::ports::clock::fake::FakeClock>) {
+        let (store, clock) = store();
         let charters: BTreeMap<String, PathBuf> = ["surveyor", "flywheel", "switchyard"]
             .iter()
             .map(|role| {
@@ -570,11 +574,12 @@ mod tests {
                 )
             })
             .collect();
-        store.with_routing(ParkRouting {
+        let store = store.with_routing(ParkRouting {
             charters,
             starting: vec!["surveyor".into(), "flywheel".into(), "switchyard".into()],
             ..ParkRouting::default()
-        })
+        });
+        (store, clock)
     }
 
     /// t-1010: a verdict line names a decision by `DECISION-<word>-<n>` as
@@ -1120,7 +1125,7 @@ mod tests {
     fn ratified_on_a_minor_decision_makes_it_major_and_ratified() {
         // D-1081-1: a decision posted without --major that changes a
         // pipeline rule, ratified by another role.
-        let store = roles_store();
+        let (store, clock) = roles_store_with_clock();
         let id = ticket(&store, "subject", &[]).id;
         let post = headed(
             &store,
@@ -1146,6 +1151,8 @@ mod tests {
             "{error}"
         );
         // Any role but the decider, not only the one it is addressed to.
+        // Time passes first, so the ratification's time differs from the post's.
+        clock.advance(std::time::Duration::from_secs(60));
         let ratified = reply(&store, "switchyard", post.id, "RATIFIED DECISION-tokens-1").unwrap();
         let verdict: Option<String> = store
             .conn
