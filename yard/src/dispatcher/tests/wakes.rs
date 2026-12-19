@@ -331,8 +331,9 @@ fn an_in_process_job_end_wakes_a_paused_dispatcher_while_its_pass_runs() {
 }
 
 /// A wake raised during a pause, as a command from another thread does,
-/// ends it at the floor and the tick after it runs. The pause waits on the
-/// real blocking wait, which returns only when the raise reaches it.
+/// ends it at the floor and the tick after it runs. The pause waits as
+/// `run` does (`wait_step`): the raise comes only once a thread is blocked
+/// in the wake's wait, so it is that wait the raise ends.
 #[test]
 fn a_wake_raised_during_the_pause_ends_it_and_the_next_tick_runs() {
     let mut setup = setup("wake-during", "held", 0);
@@ -341,24 +342,22 @@ fn a_wake_raised_during_the_pause_ends_it_and_the_next_tick_runs() {
     assert_eq!(setup.dispatcher.tick().unwrap(), [held]);
     assert!(!setup.shared.wake.raised());
 
-    let (raise_now, raised) = mpsc::channel::<()>();
     let shared = setup.shared.clone();
     let raiser = std::thread::spawn(move || {
-        raised.recv().unwrap();
+        while shared.wake.waiters() == 0 {
+            std::thread::yield_now();
+        }
         shared.wake.raise();
     });
     let fake = setup.fake.clone();
     let shared = setup.shared.clone();
     let start = fake.monotonic();
-    let mut first = true;
+    let mut wait = wait_step(&shared);
     let woken = setup.dispatcher.pause(|step, early| {
-        if early && first {
-            first = false;
-            // Nothing is raised yet; the raise comes while this wait blocks.
-            raise_now.send(()).unwrap();
-            // Blocks until raised: a generous bound only ends a failure.
-            shared.wake.wait(Duration::from_secs(600));
-            assert!(shared.wake.raised(), "the blocking wait ended unraised");
+        // The real wait for the steps that may end early; the clock is the
+        // test's, so the floor's remainder costs no time.
+        if early {
+            wait(step, true);
         }
         fake.advance(step);
     });

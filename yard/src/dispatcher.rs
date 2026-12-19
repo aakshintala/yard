@@ -269,10 +269,7 @@ impl Dispatcher {
                 Ok(Err(error)) => eprintln!("yardd: dispatcher: {error}"),
                 Err(panic) => eprintln!("yardd: dispatcher: a tick panicked: {}", said(&*panic)),
             }
-            self.pause(|step, early| match early {
-                true => shared.wake.wait(step),
-                false => std::thread::sleep(step),
-            });
+            self.pause(wait_step(&shared));
         }
     }
 
@@ -484,3 +481,13 @@ fn hold_first_tick() {
 
 #[cfg(test)]
 mod tests;
+
+/// How [`Dispatcher::run`] waits out one step of a pause: on the wake
+/// signal while none is raised, so a raise ends the step at once, and by
+/// sleeping once one is (the floor's remainder).
+fn wait_step(shared: &Shared) -> impl FnMut(Duration, bool) + '_ {
+    move |step, early| match early {
+        true => shared.wake.wait(step),
+        false => std::thread::sleep(step),
+    }
+}

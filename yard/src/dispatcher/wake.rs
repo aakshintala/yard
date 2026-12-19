@@ -7,6 +7,7 @@
 //!
 //! Edit it for: How a wake is raised, waited on or taken.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -16,6 +17,8 @@ use std::time::Duration;
 pub struct Wake {
     raised: Mutex<bool>,
     changed: Condvar,
+    /// Threads inside [`Wake::wait`] now.
+    waiting: AtomicUsize,
 }
 
 impl Wake {
@@ -40,9 +43,20 @@ impl Wake {
     /// when it already is.
     pub fn wait(&self, most: Duration) {
         let raised = self.raised.lock().unwrap_or_else(PoisonError::into_inner);
+        // Counted under the lock: a thread seeing the count then raising
+        // finds this one blocked in the condition variable, not before it.
+        self.waiting.fetch_add(1, Ordering::SeqCst);
         let _ = self
             .changed
             .wait_timeout_while(raised, most, |raised| !*raised)
             .unwrap_or_else(PoisonError::into_inner);
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// How many threads are blocked in [`Wake::wait`]; a test uses it to
+    /// raise only once the wait has begun.
+    #[cfg(test)]
+    pub fn waiters(&self) -> usize {
+        self.waiting.load(Ordering::SeqCst)
     }
 }
