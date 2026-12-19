@@ -4,10 +4,25 @@
 
 use super::*;
 
+/// `path` with the directory of `yard`, the build this process runs, put
+/// first (and dropped from later in it), so a job's plain `yard` is that
+/// build and not an older one the configured `PATH` finds first (t-1105).
+/// A `yard` with no directory leaves `path` as it is.
+pub(super) fn yard_first(yard: &Path, path: &std::ffi::OsStr) -> OsString {
+    let Some(dir) = yard.parent().filter(|dir| !dir.as_os_str().is_empty()) else {
+        return path.to_os_string();
+    };
+    let rest = std::env::split_paths(path).filter(|entry| entry != dir);
+    std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(rest))
+        .unwrap_or_else(|_| path.to_os_string())
+}
+
 impl LiveJobRunner {
-    pub fn new(config: LiveConfig) -> LiveJobRunner {
+    pub fn new(mut config: LiveConfig) -> LiveJobRunner {
         let mut git = LiveGit::new(config.clones.clone(), config.worktrees.clone());
-        git.yard = Some(crate::ports::git::live::cli_binary(&config.yard));
+        let yard = crate::ports::git::live::cli_binary(&config.yard);
+        config.path = yard_first(&yard, &config.path);
+        git.yard = Some(yard);
         git.credential_config = config.credential_config.clone();
         git.credential_socket = config.own_uid_sends;
         git.url = config.url.clone();

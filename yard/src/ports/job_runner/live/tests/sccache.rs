@@ -446,3 +446,77 @@ fn a_model_jobs_command_drops_the_callers_wrapper_names() {
         "the order's own was lost"
     );
 }
+
+/// t-1105: a job's `PATH` starts with the directory of the `yard` yardd runs,
+/// so the plain `yard` in a job is yardd's own build, not an older one.
+#[test]
+fn a_model_jobs_path_puts_the_running_yard_first() {
+    let setup = Setup::new("path-yard-first");
+    let runner = setup.runner();
+    let order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    let command = runner
+        .model_command(JobKind::Build, &setup.root, &order)
+        .unwrap();
+    let path = command
+        .get_envs()
+        .find(|(key, _)| *key == OsStr::new("PATH"))
+        .and_then(|(_, value)| value.map(OsStr::to_os_string))
+        .unwrap();
+    let first = std::env::split_paths(&path).next().unwrap();
+    assert_eq!(Some(first.as_path()), yard_binary().parent());
+}
+
+/// t-1105: the plain `yard` an activation finds on its `PATH` is the build
+/// yardd runs: the first `yard` on it answers `--version` as yardd's does.
+#[test]
+fn an_activations_plain_yard_is_the_running_build() {
+    let setup = Setup::new("path-yard-activation");
+    let runner = setup.runner();
+    let spec = JobSpec {
+        brief: "## How an activation works\n\nThe brief.\n".to_string(),
+        activation: Some(crate::ports::job_runner::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+            compact_window_tokens: 120_000,
+            permission_wait_secs: None,
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let order = runner.prepare(&spec).unwrap();
+    let command = runner
+        .model_command(JobKind::Activation, &setup.root, &order)
+        .unwrap();
+    let path = command
+        .get_envs()
+        .find(|(key, _)| *key == OsStr::new("PATH"))
+        .and_then(|(_, value)| value.map(OsStr::to_os_string))
+        .unwrap();
+    let found = std::env::split_paths(&path)
+        .map(|dir| dir.join("yard"))
+        .find(|yard| yard.is_file())
+        .expect("no yard on the activation's PATH");
+    let version = |yard: &std::path::Path| {
+        let out = std::process::Command::new(yard)
+            .arg("--version")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}: --version failed", yard.display());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(version(&found), version(&yard_binary()));
+}
+
+/// t-1105: the running yard's directory goes first once, and a later copy
+/// of it in the configured `PATH` is dropped.
+#[test]
+fn yard_first_puts_its_directory_first_once() {
+    use crate::ports::job_runner::live::runner::yard_first;
+    let path = OsString::from("/usr/bin:/opt/yard/bin:/bin");
+    assert_eq!(
+        yard_first(std::path::Path::new("/opt/yard/bin/yard"), &path),
+        OsString::from("/opt/yard/bin:/usr/bin:/bin")
+    );
+    assert_eq!(yard_first(std::path::Path::new("yard"), &path), path);
+}
