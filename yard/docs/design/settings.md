@@ -128,7 +128,7 @@ Rejected: rereading on a signal. The caller gets no error back when the file is 
 
 A check's `PATH` and environment are settings too, and today part of them is nobody's: a check inherits the `PATH` of whatever shell started `yardd`. A restart from a shell without the toolchain's directory has made every check fail with "command not found".
 
-- A job and a check run with `[jobs] path` as their `PATH` and with `check_env`, and inherit neither from `yardd`'s own environment. On a worker host the worker's file gives both.
+- A job and a check run with `[jobs] path` as their `PATH`, behind the directory of the `yard` build the runner runs (t-1105), and with `check_env`, and inherit neither from `yardd`'s own environment. On a worker host the worker's file gives both.
 - `yard doctor` runs each repo's `check` program lookup against that `PATH` and names a program it cannot find.
 - These stay kept settings: they decide what is executed.
 

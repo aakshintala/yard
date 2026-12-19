@@ -404,16 +404,22 @@ fn a_check_reaches_the_credential_helper_with_its_config() {
     git.credential_config = Some(config.clone());
     crate::ports::git::Git::worktree(&git, "example/widgets", TicketId(3)).unwrap();
     // A `yard` that answers only when given a config, as the real one does.
+    // It is the running yard here, so it hands `supervise` to the real one.
     let yard = setup.bin("yard");
     fs::write(
         &yard,
-        "#!/bin/sh\ncat >/dev/null\n[ \"$1\" = --config ] || { echo 'no config' >&2; exit 2; }\n\
+        format!(
+            "#!/bin/sh\n[ \"$1\" = supervise ] && exec {} \"$@\"\n",
+            crate::testing::yard_binary().display()
+        ) + "cat >/dev/null\n[ \"$1\" = --config ] || { echo 'no config' >&2; exit 2; }\n\
          echo \"config=$2\" >&2\nprintf 'username=x-access-token\\npassword=tok\\n'\n",
     )
     .unwrap();
     fs::set_permissions(&yard, fs::Permissions::from_mode(0o755)).unwrap();
 
     let mut live = setup.config();
+    // The `yard` the runner puts first on a check's PATH is this one.
+    live.yard = yard.clone();
     live.check = "printf 'protocol=https\\nhost=github.com\\npath=example/widgets.git\\n\\n' \
                   | GIT_TERMINAL_PROMPT=0 git credential fill"
         .to_string();
