@@ -567,8 +567,13 @@ fn start(
         failed_first: Vec::new(),
     };
     // A resume that fails starts fresh, from the full brief.
+    // Set when the session got only the one line: it saw nothing new.
+    let mut one_line = None;
     let resumed = match resume {
         Some((before, session, from)) => {
+            if session.is_none() {
+                one_line = Some(before.clone());
+            }
             let prompt = match session {
                 None => crate::brief::unsettled_prompt(subject, row.ticket),
                 Some(session) => {
@@ -599,6 +604,7 @@ fn start(
                         "yardd: resuming A-{} for A-{}: {error}; starting it fresh",
                         before.id, row.id
                     );
+                    one_line = None;
                     None
                 }
             }
@@ -628,8 +634,27 @@ fn start(
     // Every prompt stores the point it read the store at, the fixed part
     // the session now holds and the conversation it went to.
     if let Some(session) = &session {
+        // A one-line resume showed neither the new writes nor the brief's
+        // fixed part: the cursor and hash stay where the session last
+        // held them, so the next boundary carries what came since.
+        let (seq, hash) = match &one_line {
+            Some(before) => (
+                match session.shown_seq {
+                    Some(seq) => seq,
+                    None => store
+                        .write_seq_at(before.started_at.unwrap_or(before.queued_at))
+                        .map_err(|error| error.to_string())?,
+                },
+                session
+                    .fixed_hash
+                    .clone()
+                    .or(before.stable_hash.clone())
+                    .unwrap_or_default(),
+            ),
+            None => (shown_seq, brief.stable_hash()),
+        };
         store
-            .record_prompt(session.id, shown_seq, &brief.stable_hash(), &handle.0)
+            .record_prompt(session.id, seq, &hash, &handle.0)
             .map_err(|error| error.to_string())?;
     }
     // The role has the posts its brief or prompt shows once its job runs.
@@ -1652,6 +1677,28 @@ mod tests {
         assert_eq!(h.jobs.resumed().len(), 1);
         let [alert] = h.alerts().try_into().unwrap();
         assert!(alert.contains(&format!("A-{retry}")) && alert.contains("twice"));
+    }
+
+    /// The one-line resume shows the session nothing new, so its cursor and
+    /// fixed-part hash stay as the first activation left them.
+    #[test]
+    fn an_unsettled_resume_keeps_the_sessions_cursor_and_hash() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let sid = h.row(first).session_id.unwrap();
+        let (seq, hash) = {
+            let s = h.store.role_session(sid).unwrap();
+            (s.shown_seq, s.fixed_hash)
+        };
+        // A write after the first activation started.
+        ticket(&h.store, "two", &[]);
+        let [retry] = h.tick().try_into().unwrap();
+        assert!(h.row(retry).resumed);
+        let s = h.store.role_session(sid).unwrap();
+        assert_eq!((s.shown_seq, s.fixed_hash), (seq, hash));
     }
 
     /// The resume of an `unsettled` end that fails after it launched starts

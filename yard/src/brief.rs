@@ -517,8 +517,7 @@ pub fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
             format!("P-{id} is not answered yet: reply to it, or post why you can't.")
         }
         SubjectKind::Topic => format!(
-            "The alert P-{id} is still open: resolve it once its cause has ended, or post why \
-             you can't."
+            "P-{id} is still open and not handled yet: act on it, or post why you can't."
         ),
         SubjectKind::Due if subject.wake.is_some() => format!(
             "What woke you ({subject}) is not handled yet: act on it, or post why you can't."
