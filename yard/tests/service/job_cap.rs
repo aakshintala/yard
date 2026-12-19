@@ -618,6 +618,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         not_fix: true,
         fixes_main_at: None,
         urgent_at: None,
+        unmarked: true,
         unclaimed: false,
         claimed_at: None,
         ticket: TicketId(ticket),
@@ -706,6 +707,7 @@ fn an_older_review_cap_reading_does_not_overwrite_a_newer_one() {
                 not_fix: true,
                 fixes_main_at: None,
                 urgent_at: None,
+                unmarked: true,
                 unclaimed: false,
                 claimed_at: None,
                 ticket: TicketId(ticket),
@@ -1128,7 +1130,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
     // The role's cap is 1, the host's ceiling 2.
     slots.set_job_caps(Some(1), Some(2));
     let effective = world.store.effective_priorities().unwrap();
-    let (ask, rank) = yard::service::gate::job_ask_in(&world.store, b, &effective)
+    let (ask, rank) = yard::service::gate::job_ask_in(&world.store, b, &effective, "lane-host")
         .unwrap()
         .unwrap();
     assert!(ask.fix);

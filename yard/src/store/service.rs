@@ -239,6 +239,19 @@ impl Store {
         Ok(held)
     }
 
+    /// The tickets `holder` has a claim row on, a lapsed lease included: a job
+    /// that died leaves its row until the claim is released, which is how the
+    /// watch finds a ticket whose job died.
+    pub fn claimed_by(&self, holder: &str) -> Result<Vec<TicketId>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT ticket_id FROM claims WHERE holder = ?1 ORDER BY ticket_id")?;
+        let held = statement
+            .query_map(params![holder], |row| Ok(TicketId(row.get(0)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(held)
+    }
+
     /// What one ticket has spent.
     pub fn spend(&self, ticket: TicketId) -> Result<Spend, StoreError> {
         let spend = self.conn.query_row(
@@ -685,6 +698,16 @@ mod tests {
         store.claim(c, "run@h", Duration::from_secs(1)).unwrap();
         clock.advance(Duration::from_secs(2));
         assert_eq!(store.held_by("run@h").unwrap(), [a]);
+    }
+
+    #[test]
+    fn claimed_by_keeps_a_lapsed_lease() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        store.claim(a, "run@h", Duration::from_secs(1)).unwrap();
+        clock.advance(Duration::from_secs(2));
+        assert_eq!(store.held_by("run@h").unwrap(), []);
+        assert_eq!(store.claimed_by("run@h").unwrap(), [a]);
     }
 
     #[test]

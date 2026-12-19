@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 use super::{
     ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
-    MovedLines, Remerged, Renumber, Renumbered, Resolution, Start, Undone, WorkflowFile,
+    MovedLines, OnMain, Remerged, Renumber, Renumbered, Resolution, Start, Undone, WorkflowFile,
     WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
@@ -79,6 +79,7 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    already_on_main: RefCell<Option<OnMain>>,
     /// A worktree path the host-check reads (`pushed_paths`, `merge_base`,
     /// `tree`) refuse, as a path another host recorded.
     barred: RefCell<Option<std::path::PathBuf>>,
@@ -312,6 +313,7 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            already_on_main: RefCell::new(None),
             barred: RefCell::new(None),
             read_paths: RefCell::new(Vec::new()),
             branch_lines: RefCell::new(Vec::new()),
@@ -759,6 +761,12 @@ impl FakeGit {
         self.commit_dirs
             .borrow_mut()
             .insert((commit.0.clone(), dir.to_string()), dir_files(files));
+    }
+
+    /// What `already_on_main` returns from now on: `Some` when main carries
+    /// the branch's change already.
+    pub fn set_already_on_main(&self, on_main: Option<OnMain>) {
+        *self.already_on_main.borrow_mut() = on_main;
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -1396,6 +1404,10 @@ impl Git for FakeGit {
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
         Ok(self.changed_paths.borrow().clone())
+    }
+
+    fn already_on_main(&self, _worktree: &Worktree) -> Result<Option<OnMain>, PortError> {
+        Ok(self.already_on_main.borrow().clone())
     }
 
     fn differ_from(

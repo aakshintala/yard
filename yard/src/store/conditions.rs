@@ -17,7 +17,13 @@
 //! | `ci:<repo>` | a ticket's head checks past `[waits] ci_minutes` | `[alerts] ci` |
 //! | `ci-queued:<repo>` | a required check queued past `ci_minutes` | `[alerts] ci_queued` |
 //! | `quota:<step>` | no entry of the step's model list may run on quota | `[alerts] quota` |
+//! | `stall:<ticket>` | the claimed ticket, or its open PR, with no event for 45 minutes: the watch (pipeline.md, "The watch"; D-1148-1) | `[alerts] stall` |
+//! | `churn:<ticket>` | the ticket parked twice in a row for the same reason, or 3 main merges or repairs since its last green head | `[alerts] churn` |
+//! | `idle:<host>` | the host with free lanes while placeable tickets have waited 10 minutes | `[alerts] idle` |
 //! | `fit:<step>` | a ready ticket no host can run every step of: `<step>` is the earliest step any host cannot run, and each host is named with its own first such step (models.md M6) | `[alerts] fit`, else `[alerts] host` |
+//!
+//! The watch's three hold no ticket: `dispatcher::watch` opens and closes
+//! them on what it reads each pass, so a parked holder cannot close one.
 //!
 //! Each alert to a role is the root of a topic, which `yardd` closes with
 //! the clearing line when the condition ends (console-api.md Amendment 15).
@@ -160,6 +166,14 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
              ready. The cure is an entry on a harness a host runs, added to the list, or \
              that harness on a host."
         ),
+        "stall" => format!(
+            "{what} has had no event for 45 minutes or more while claimed or with a PR open: \
+             its job may have died on a host."
+        ),
+        "churn" => format!("{what} goes round without moving on:"),
+        "idle" => format!(
+            "{what} has lanes free while tickets placeable on it have waited 10 minutes or more:"
+        ),
         _ => String::new(),
     };
     let detail = detail.filter(|detail| !detail.is_empty());
@@ -209,6 +223,9 @@ fn clearing_note(name: &str, minutes: i64) -> String {
         "ci-queued" => format!("The queued CI job on {what}"),
         "quota" => format!("The quota wait on the {what} list"),
         "fit" => format!("A host fits the {what} step again: the wait"),
+        "stall" => format!("{what} has an event again, or is stopped or closed: the stall"),
+        "churn" => format!("{what} moved on: the churn"),
+        "idle" => format!("{what} has no free lane a waiting ticket could take: the idle capacity"),
         _ => name.to_string(),
     };
     format!("Wait {name}: {what} cleared after {minutes} minutes.")
@@ -730,7 +747,7 @@ impl Store {
                 continue;
             }
             let after = match open.name.split_once(':') {
-                Some(("ci" | "ci-queued" | "fit", _)) => 0,
+                Some(("ci" | "ci-queued" | "fit" | "stall" | "churn" | "idle", _)) => 0,
                 _ => after_minutes,
             };
             if self.condition_alert(&open.name, after, None)? {

@@ -50,7 +50,7 @@ fn a_module_maps_to_its_lib_tests_and_its_test_binary() {
     assert_eq!(
         chosen(&[
             "yard/tests/end_to_end/receipts.rs",
-            "yard/tests/job_end/rest.rs"
+            "yard/tests/job_end/fix_resume.rs"
         ]),
         ["test end_to_end", "test job_end"]
     );

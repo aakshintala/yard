@@ -16,9 +16,9 @@ use std::time::Duration;
 
 use super::{
     DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, MovedLines,
-    RENUMBER_MESSAGE, Remerged, Renumber, Renumbered, Resolution, Start, Undone, WIP_SUBJECT,
-    WIP_TRAILER, WorkflowFile, WorkflowFiles, Worktree, WorktreeState, closed_ref, migrations,
-    wip_ref,
+    OnMain, RENUMBER_MESSAGE, Remerged, Renumber, Renumbered, Resolution, Start, Undone,
+    WIP_SUBJECT, WIP_TRAILER, WorkflowFile, WorkflowFiles, Worktree, WorktreeState, closed_ref,
+    migrations, wip_ref,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
