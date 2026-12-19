@@ -6,6 +6,21 @@ use serde::Deserialize;
 use super::topics::{Page, escape};
 use super::{Fetch, ReadError};
 
+/// `GET <origin>/api/roles`: the names of the console's roles, which `@` lists when no nav has
+/// been read (t-1155).
+pub fn names(fetch: &dyn Fetch, origin: &str) -> Result<Vec<String>, ReadError> {
+    #[derive(Deserialize)]
+    struct List {
+        roles: Vec<Named>,
+    }
+    #[derive(Deserialize)]
+    struct Named {
+        name: String,
+    }
+    let list: List = super::read(fetch, &format!("{origin}/api/roles"))?;
+    Ok(list.roles.into_iter().map(|r| r.name).collect())
+}
+
 /// `GET <origin>/api/roles/<name>`.
 pub fn get(fetch: &dyn Fetch, origin: &str, name: &str) -> Result<Role, ReadError> {
     super::read(fetch, &format!("{origin}/api/roles/{}", escape(name)))
