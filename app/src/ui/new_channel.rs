@@ -384,5 +384,12 @@ mod tests {
         assert_eq!(opacity(&rt), Some(1.0), "drawn while a channel row is hovered");
         let phone = home(&fake, PHONE);
         assert_eq!(opacity(&phone), Some(1.0));
+        // A Mac window under 900 points draws the phone's layout but has a pointer: still hover-only.
+        let mut narrow = home(&fake, (700.0, 800.0));
+        narrow.pointer_move(1.0, 1.0);
+        for _ in 0..30 {
+            narrow.frame(1.0 / 60.0);
+        }
+        assert_eq!(opacity(&narrow), Some(0.0), "a narrow Mac window hides it at rest");
     }
 }

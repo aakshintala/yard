@@ -1131,7 +1131,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
             .w_full()
             .pb(foot)
             .child(header(home, true, k))
-            .child(channels(&lists.nav, k, false))
+            .child(channels(&lists.nav, k, !device.phone))
             .child(direct(&lists.nav, k))
             .child(yard(Some(lists), health, k)),
         // Down, with no lists to draw: the System row stays the way to System.
