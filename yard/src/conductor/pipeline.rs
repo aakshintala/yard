@@ -174,59 +174,61 @@ impl When {
     }
 }
 
-/// The most labels `when = { label = ... }` may name across every pipeline
-/// a process loads: a [`Shape`] carries which of them its ticket has as
-/// one bit each, so it stays `Copy`.
-pub const GATE_LABELS: usize = 64;
-
-/// Every label a `when` names, kept for the life of the process in the
-/// order first loaded; a label's bit in [`Labels`] is its index here.
+/// Every label a `when` names, kept for the life of the process, one copy
+/// each, in the order first loaded. Nothing caps it: a config refused after
+/// its labels were read keeps only their text, and a later config loads as
+/// if it had not been tried.
 static GATES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
 
-fn gates() -> std::sync::MutexGuard<'static, Vec<&'static str>> {
-    GATES
+/// Each distinct set of gate labels a ticket carried, kept so a [`Labels`]
+/// is a `Copy` reference to one.
+static CARRIED: std::sync::Mutex<Vec<&'static [&'static str]>> = std::sync::Mutex::new(Vec::new());
+
+fn locked<T>(mutex: &'static std::sync::Mutex<T>) -> std::sync::MutexGuard<'static, T> {
+    mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// `label` as a gate of `when`, kept for the life of the process: the one
-/// kept before when it was. `None` when [`GATE_LABELS`] are kept already.
-pub fn gate_label(label: &str) -> Option<&'static str> {
-    let mut gates = gates();
+/// `label` as a gate of `when`, kept for the life of the process: the copy
+/// kept before when there is one.
+pub fn gate_label(label: &str) -> &'static str {
+    let mut gates = locked(&GATES);
     if let Some(known) = gates.iter().find(|known| **known == label) {
-        return Some(known);
-    }
-    if gates.len() >= GATE_LABELS {
-        return None;
+        return known;
     }
     let leaked: &'static str = Box::leak(label.to_string().into_boxed_str());
     gates.push(leaked);
-    Some(leaked)
+    leaked
 }
 
-/// Which of the labels a `when` gates on a ticket carries, one bit each.
+/// Which of the labels a `when` gates on a ticket carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Labels(u64);
+pub struct Labels(&'static [&'static str]);
 
 impl Labels {
     /// The gate labels among `labels`, a ticket's.
     pub fn of(labels: &[String]) -> Labels {
-        let gates = gates();
-        let mut bits = 0;
-        for (index, gate) in gates.iter().enumerate() {
-            if labels.iter().any(|label| label == gate) {
-                bits |= 1 << index;
-            }
+        let carried: Vec<&'static str> = locked(&GATES)
+            .iter()
+            .copied()
+            .filter(|gate| labels.iter().any(|label| label == gate))
+            .collect();
+        if carried.is_empty() {
+            return Labels::default();
         }
-        Labels(bits)
+        let mut kept = locked(&CARRIED);
+        if let Some(known) = kept.iter().find(|known| **known == carried.as_slice()) {
+            return Labels(known);
+        }
+        let leaked: &'static [&'static str] = Box::leak(carried.into_boxed_slice());
+        kept.push(leaked);
+        Labels(leaked)
     }
 
     /// Whether the ticket carries `label`, a gate label.
     pub fn carries(self, label: &str) -> bool {
-        gates()
-            .iter()
-            .position(|gate| *gate == label)
-            .is_some_and(|index| self.0 & (1 << index) != 0)
+        self.0.contains(&label)
     }
 }
 

@@ -770,7 +770,7 @@ fn a_label_gated_node_runs_only_for_a_ticket_carrying_the_label() {
         .iter_mut()
         .find(|n| n.name == "diagnose")
         .unwrap()
-        .when = Some(When::Label(gate_label("t-1150-plan").unwrap()));
+        .when = Some(When::Label(gate_label("t-1150-plan")));
     let pipeline = Pipeline::keep(pipeline);
     let events = vec![claimed(), asked(&[])];
     let facts = Facts::fold(&events);

@@ -676,13 +676,7 @@ fn when_label(value: toml::Value) -> Result<&'static str, String> {
     if given.label.trim().is_empty() {
         return Err("label is empty".to_string());
     }
-    super::pipeline::gate_label(&given.label).ok_or_else(|| {
-        format!(
-            "label {:?}: more than {} labels gate nodes",
-            given.label,
-            super::pipeline::GATE_LABELS
-        )
-    })
+    Ok(super::pipeline::gate_label(&given.label))
 }
 
 fn limit(value: toml::Value) -> Result<Limit, String> {
@@ -1292,6 +1286,77 @@ type = "merge"
         has(&refused(&odd), "diagnose] when: bug, diagnose_first or");
         let word = DEFAULT.replace("when = \"diagnose_first\"", "when = \"plan\"");
         has(&refused(&word), "when \"plan\": bug, diagnose_first or");
+    }
+
+    /// A refused config, however many labels it names, keeps none of the
+    /// room a later config needs: a label read before a refusal is only
+    /// text (t-1150).
+    #[test]
+    fn a_refused_load_leaves_a_later_valid_load_its_labels() {
+        let gated = |label: &str| {
+            DEFAULT.replace(
+                "when = \"diagnose_first\"",
+                &format!("when = {{ label = \"{label}\" }}"),
+            )
+        };
+        for n in 0..200 {
+            // The pipeline is whole; the file is refused for another table.
+            let text =
+                gated(&format!("t-1150-refused-{n}")) + "\n[pipeline.bad]\nunreviewed = \"x\"\n";
+            has(&refused(&text), "[pipeline.bad] unreviewed");
+        }
+        let loaded = load(&gated("t-1150-after")).unwrap();
+        assert_eq!(
+            loaded.get("p").unwrap().node("diagnose").unwrap().when,
+            Some(When::Label("t-1150-after"))
+        );
+    }
+
+    /// A loaded pipeline with a label gate, on tickets from the store as
+    /// the dispatcher reads them: the labelled one stops at the gated node,
+    /// the unlabelled one passes it (t-1150).
+    #[test]
+    fn a_loaded_label_gate_sends_a_labelled_ticket_to_its_node_and_not_another() {
+        use crate::conductor::event::Event;
+        use crate::conductor::{Facts, Position, Shape, Step, place};
+        use crate::store::{Moved, testing};
+        let text = DEFAULT.replace(
+            "when = \"diagnose_first\"",
+            "when = { label = \"t-1150-needs-plan\" }",
+        );
+        let pipeline = load(&text).unwrap().get("p").unwrap();
+        let (store, _clock) = testing::store();
+        let new = testing::new_ticket("planned", &[]);
+        let labelled = store
+            .new_ticket_moved(
+                &new,
+                &Moved {
+                    labels: vec!["other".to_string(), "t-1150-needs-plan".to_string()],
+                    ..Moved::default()
+                },
+            )
+            .unwrap();
+        let plain = testing::ticket(&store, "plain", &[]);
+        let events = vec![
+            Event::Claimed {
+                holder: "lane-a".to_string(),
+                worktree: crate::ports::git::Worktree {
+                    path: "worktrees/t-1".into(),
+                    branch: "yard/t-1".to_string(),
+                },
+            },
+            Event::QuestionsAsked {
+                job: crate::types::JobId(9),
+                questions: Vec::new(),
+                description: Default::default(),
+                warning: None,
+                node: None,
+            },
+        ];
+        let facts = Facts::fold(&events);
+        let at = |ticket| place(Shape::from(&ticket).on(pipeline), &facts, None).position;
+        assert_eq!(at(labelled), Position::Run(Step::Diagnose));
+        assert_eq!(at(plain), Position::Run(Step::Build));
     }
 
     /// A formatter's check, as a `command` node before the check, whose
