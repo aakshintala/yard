@@ -162,9 +162,9 @@ Alerts and brakes:
 
 ### 4.9 Hosts
 
-- `yardd` and the roles on the box; the Mac is a lane host. The chief of staff also reaches the hosts by SSH, outside yard (design/identities.md section 1).
+- `yardd` runs on the box; the Mac is a lane host. Where the roles run is design/roles.md, "Where roles run today". The chief of staff also reaches the hosts by SSH, outside yard (design/identities.md section 1).
 - Each lane host runs a yard worker that connects out to `yardd` and takes launch orders. `yardd` never connects in to a lane host, so no host holds an SSH key for another. (Today the box cannot start a job on the Mac.)
-- Lanes on the box run inside a systemd slice with a memory ceiling and a lower CPU weight, so `yardd` and the roles keep a reserved share.
+- Lanes on the box run inside a systemd slice with a memory ceiling and a lower CPU weight, so `yardd` and whatever role activations run beside it keep a reserved share.
 - Requirements:
   1. A role outage does not stop tickets that need no decision, and the conductor brakes by itself. This is a buffer of hours.
   2. Whatever restarts the factory runs at boot with no login.
