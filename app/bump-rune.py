@@ -14,10 +14,14 @@ COMMIT is any commit of Rune's repository, the tip of `dev` when left out. The s
    screens/ rather than failing, and its diff is reported;
 4. on a Mac, runs the start check (`yard-app --start-check`, ticket 9) once a file under src/ names
    the flag and the host build passed;
-5. writes the report for the bump's pull request: what changed in Rune between the two commits,
-   what the bump changed in the app, each step's result, and the diff of the rendered screens.
+5. writes the report for the bump's pull request: each step's result, what the bump changed in
+   the app, the diff of the rendered screens, and what changed in Rune between the two commits
+   (a compare link, the count of commits, the lines CHANGELOG.md gained and each changelog note
+   by its title, newest first). The report is at most 60,000 characters, so it fits a pull
+   request's body: titles that do not fit are counted in its last line, `and K more: <link>`.
 
-The report goes to target/rune-bump.md unless --out names another file. The exit status is 1
+The report goes to target/rune-bump.md unless --out names another file; the full report, with
+each note's text and every commit, to target/rune-bump-full.md. The exit status is 1
 when a step failed, 3 when none failed but a step that needs a Mac was skipped (the bump is not
 complete), 2 when the script refused to start; the report is written whenever the bump ran. Fix
 what the bump broke and run the script again with --from naming the old commit, since Cargo.toml
@@ -31,6 +35,7 @@ import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -40,6 +45,9 @@ IOS_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
 # A Rune line in Cargo.toml: `<name> = { git = "<url>", rev = "<commit>" ... }`.
 RUNE_LINE = re.compile(r'^([A-Za-z0-9_-]+)\s*=\s*\{\s*git\s*=\s*"([^"]+)",\s*rev\s*=\s*"([0-9a-f]+)"')
 TABLE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$")
+# The report goes in a pull request's body, which GitHub caps at 65,536 characters.
+REPORT_CAP = 60_000
 
 
 class Refused(Exception):
@@ -128,13 +136,34 @@ def rewrite_manifest(manifest: str, url: str, new: str, patches: list[str]) -> s
     return re.sub(r'(git\s*=\s*"' + re.escape(url) + r'",\s*rev\s*=\s*")[0-9a-f]+(")', r"\g<1>" + new + r"\2", text)
 
 
+def partial(clone: Path) -> bool:
+    """Whether a clone was made with a filter, so a blob it lacks is fetched from its remote."""
+    out = subprocess.run(
+        ["git", "-C", str(clone), "config", "--get-regexp", r"^(remote\..*\.promisor|extensions\.partialclone)$"],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    )
+    return out.returncode == 0 and bool(out.stdout.strip())
+
+
 def rune_clone(app: Path, url: str) -> Path:
-    """A clone of Rune under target/, fetched up to date."""
+    """A full clone of Rune under target/, fetched up to date.
+
+    Full, with every blob: the report reads changelog files, and in a clone made with
+    `--filter=blob:none` each read is a lazy fetch from the promisor remote, which failed on a
+    Mac (ticket t-1072). A partial clone an earlier script left is made again in full.
+    """
     clone = app / "target" / "rune-src"
-    if not (clone / ".git").exists() and not (clone / "HEAD").exists():
+    exists = (clone / ".git").exists() or (clone / "HEAD").exists()
+    if exists and partial(clone):
+        print(f"bump-rune: {clone} is a partial clone; cloning Rune again in full", flush=True)
+        shutil.rmtree(clone)
+        exists = False
+    if not exists:
         clone.parent.mkdir(parents=True, exist_ok=True)
-        print(f"$ git clone --bare --filter=blob:none {url} {clone}", flush=True)
-        if subprocess.run(["git", "clone", "--quiet", "--bare", "--filter=blob:none", url, str(clone)]).returncode:
+        print(f"$ git clone --bare {url} {clone}", flush=True)
+        if subprocess.run(["git", "clone", "--quiet", "--bare", url, str(clone)]).returncode:
             raise Refused(f"could not clone Rune from {url}")
     else:
         git(clone, "fetch", "--quiet", "--force", url, "+refs/heads/*:refs/heads/*")
@@ -149,27 +178,111 @@ def show(clone: Path, rev: str, path: str) -> str:
     return git(clone, "show", f"{rev}:{path}")
 
 
-def rune_changes(clone: Path, url: str, old: str, new: str) -> list[str]:
-    """The report's section on Rune: its changelog entries and commits between the two."""
-    lines = [f"## What changed in Rune, {old[:12]} to {new[:12]}", ""]
+def read_files(clone: Path, rev: str, paths: list[str]) -> dict[str, str]:
+    """Each file's text at `rev`, read in one `git cat-file --batch`."""
+    if not paths:
+        return {}
+    proc = subprocess.run(
+        ["git", "-C", str(clone), "cat-file", "--batch"],
+        input="".join(f"{rev}:{path}\n" for path in paths).encode(),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    if proc.returncode != 0:
+        raise Refused(f"git cat-file --batch failed in {clone}: {proc.stderr.decode(errors='replace').strip()}")
+    out, data, at = {}, proc.stdout, 0
+    for path in paths:
+        end = data.index(b"\n", at)
+        header = data[at:end].split()
+        at = end + 1
+        if len(header) == 3:
+            size = int(header[2])
+            out[path] = data[at : at + size].decode(errors="replace")
+            at += size + 1
+        else:
+            out[path] = ""
+    return out
+
+
+def title(path: str, text: str) -> str:
+    """A changelog note's title: its first Markdown heading, else its path."""
+    for line in text.splitlines():
+        m = HEADING.match(line)
+        if m and m.group(1):
+            return m.group(1)
+    return path
+
+
+def newest_first(clone: Path, old: str, new: str, paths: list[str]) -> list[str]:
+    """The notes in the order their commits made them, newest first."""
+    rank: dict[str, int] = {}
+    group = 0
+    for line in git(clone, "log", "--format=tformat:@@", "--name-only", "--diff-filter=A", f"{old}..{new}", "--", "changelog/").splitlines():
+        if line == "@@":
+            group += 1
+        elif line and line not in rank:
+            rank[line] = group
+    # Within one commit, and for a note no commit in the range made, the later name first.
+    by_name = sorted(paths, reverse=True)
+    return sorted(by_name, key=lambda p: rank.get(p, group + 1))
+
+
+def rune_changes(clone: Path, url: str, old: str, new: str) -> tuple[list[str], list[str], list[str], str]:
+    """The report's section on Rune: its head (the compare link, the count of commits and the
+    lines CHANGELOG.md gained), the changelog notes' titles newest first, the full section, and
+    the compare link, where the titles left out can be read."""
+    head = [f"## What changed in Rune, {old[:12]} to {new[:12]}", ""]
+    compare = ""
     if url.startswith("https://github.com/"):
-        lines += [f"Compare: {url.removesuffix('.git')}/compare/{old}...{new}", ""]
+        compare = f"{url.removesuffix('.git')}/compare/{old}...{new}"
+        head += [f"Compare: {compare}", ""]
     if git(clone, "merge-base", old, new).strip() != old:
-        lines += [f"{old[:12]} is not an ancestor of {new[:12]}: this bump moves the pin back or sideways.", ""]
+        head += [f"{old[:12]} is not an ancestor of {new[:12]}: this bump moves the pin back or sideways.", ""]
     log = git(clone, "log", "--format=%h %s", f"{old}..{new}").splitlines()
+    head += [f"Commits: {len(log)}.", ""]
     added = [
         line[1:]
         for line in git(clone, "diff", "--unified=0", old, new, "--", "CHANGELOG.md").splitlines()
         if line.startswith("+") and not line.startswith("+++")
     ]
     notes = git(clone, "diff", "--name-only", "--diff-filter=A", old, new, "--", "changelog/").split()
-    lines += ["### Changelog", ""]
-    lines += ["Rune's CHANGELOG.md lists the changes that can move an app's output without a code change."]
-    lines += [""] + (added if any(a.strip() for a in added) else ["No entry added to CHANGELOG.md."]) + [""]
+    notes = newest_first(clone, old, new, notes)
+    texts = read_files(clone, new, notes)
+    head += ["### Changelog", ""]
+    head += ["Rune's CHANGELOG.md lists the changes that can move an app's output without a code change."]
+    head += [""] + (added if any(a.strip() for a in added) else ["No entry added to CHANGELOG.md."]) + [""]
+    titles = [f"- {title(path, texts[path])}" for path in notes]
+    full = list(head)
     for path in notes:
-        lines += [f"#### {path}", "", show(clone, new, path).rstrip(), ""]
-    lines += [f"### Commits ({len(log)})", ""] + [f"- {entry}" for entry in log] + [""]
-    return lines
+        full += [f"#### {path}", "", texts[path].rstrip(), ""]
+    full += [f"### Commits ({len(log)})", ""] + [f"- {entry}" for entry in log] + [""]
+    if titles:
+        head += [f"### Changelog notes ({len(titles)})", ""]
+    return head, titles, full, compare
+
+
+def fit(lines: list[str], titles: list[str], more_at: str, cap: int = REPORT_CAP) -> str:
+    """The report: `lines`, then as many titles as fit in `cap` characters, ending with how many
+    were left out and where they are."""
+
+    def text(body: list[str]) -> str:
+        return "\n".join(body).rstrip() + "\n"
+
+    if len(text(lines + titles)) <= cap:
+        return text(lines + titles)
+    budget = cap - len(text(lines)) - len(f"\nand {len(titles)} more: {more_at}\n")
+    shown: list[str] = []
+    for t in titles:
+        if len(t) + 1 > budget:
+            break
+        shown.append(t)
+        budget -= len(t) + 1
+    report = text(lines + shown + [f"and {len(titles) - len(shown)} more: {more_at}"])
+    if len(report) > cap:
+        # What comes before the titles alone is too long: cut it, and say where the rest is.
+        tail = "\n\nThe report is cut here; the rest is in target/rune-bump-full.md.\n"
+        report = report[: cap - len(tail)] + tail
+    return report
 
 
 def takes_start_check(app: Path) -> bool:
@@ -302,10 +415,22 @@ def main(argv: list[str]) -> int:
     for name, ok, tail in steps:
         if ok is False:
             report += [f"### {name}: the last lines", "", "```", tail, "```", ""]
-    report += app_lines + screens_diff(app) + rune_changes(clone, url, old, new)
+    rune_head, titles, rune_full, compare = rune_changes(clone, url, old, new)
+    screens = screens_diff(app)
+    full_path = app / "target" / "rune-bump-full.md"
+    full_path.parent.mkdir(parents=True, exist_ok=True)
+    full_path.write_text("\n".join(report + app_lines + screens + rune_full).rstrip() + "\n")
+    more_at = compare or "target/rune-bump-full.md"
+    body = report + app_lines + screens + rune_head
+    if len("\n".join(body)) > REPORT_CAP and "<details><summary>The diff</summary>" in screens:
+        # The screens' diff alone fills the body: the report keeps the stat and points at the rest.
+        cut = screens.index("<details><summary>The diff</summary>")
+        end = screens.index("</details>") + 1
+        screens = screens[:cut] + ["The diff is in target/rune-bump-full.md.", ""] + screens[end:]
+        body = report + app_lines + screens + rune_head
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text("\n".join(report).rstrip() + "\n")
-    print(f"\nbump-rune: report written to {out}")
+    out.write_text(fit(body, titles, more_at))
+    print(f"\nbump-rune: report written to {out}, the full report to {full_path}")
     if failed:
         print(f"bump-rune: failed: {', '.join(failed)}", file=sys.stderr)
     if incomplete and not failed:
