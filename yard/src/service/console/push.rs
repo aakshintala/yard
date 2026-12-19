@@ -38,7 +38,9 @@ fn device_of(path: &str) -> Option<i64> {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AppSubscription {
-    kind: String,
+    /// Checked before this struct is read; kept so unknown fields stay refused.
+    #[serde(rename = "kind")]
+    _kind: String,
     token: String,
     environment: String,
     label: String,
