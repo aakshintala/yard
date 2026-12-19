@@ -794,6 +794,22 @@ fn start(
         }),
     };
     let resumed = attempt.and_then(|(from_id, from, prompt, event, one_line)| {
+        // The one line shows no decision: the session has read what the
+        // earlier activation had, no more. The horizon moves before the
+        // resumed job can run a command, and goes back if it never runs.
+        let prior = match &one_line {
+            Some(before) => match store.carry_seen(row.id, before.id) {
+                Ok(prior) => Some(prior),
+                Err(error) => {
+                    eprintln!(
+                        "yardd: resuming A-{from_id} for A-{}: {error}; starting it fresh",
+                        row.id
+                    );
+                    return None;
+                }
+            },
+            None => None,
+        };
         match jobs.resume(&key, &from, &spec, &prompt) {
             Ok(handle) => Some((handle, prompt, event, one_line)),
             Err(error) => {
@@ -801,6 +817,14 @@ fn start(
                     "yardd: resuming A-{from_id} for A-{}: {error}; starting it fresh",
                     row.id
                 );
+                if let Some(prior) = prior
+                    && let Err(error) = store.restore_seen(row.id, prior)
+                {
+                    eprintln!(
+                        "yardd: A-{}: restoring its decision horizon: {error}",
+                        row.id
+                    );
+                }
                 None
             }
         }
@@ -816,13 +840,6 @@ fn start(
             store
                 .set_activation_resumed(row.id)
                 .map_err(|error| error.to_string())?;
-            // The one line shows no decision: the session has read what
-            // the earlier activation had, no more.
-            if let Some(before) = &one_line {
-                store
-                    .carry_seen(row.id, before.id)
-                    .map_err(|error| error.to_string())?;
-            }
             (handle, crate::brief::shown_posts(&prompt), event, one_line)
         }
         None => (
@@ -2474,6 +2491,42 @@ mod tests {
         let refused =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.decide(t1, "Keep it.")));
         assert!(refused.is_err());
+    }
+
+    /// F-5122: the resumed process can record a decision as soon as it
+    /// runs, so its horizon is the earlier activation's before the resume
+    /// is launched, not after.
+    #[test]
+    fn an_unsettled_resume_has_the_decision_horizon_before_it_launches() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let seen = h.store.seen_at_of(first);
+        h.decide(t1, "Cut it.");
+        h.jobs.on_resume(|| panic!("launching"));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.tick()));
+        assert!(stopped.is_err());
+        let retry = h.rows().into_iter().find(|row| row.retry_of == Some(first));
+        assert_eq!(h.store.seen_at_of(retry.unwrap().id), seen);
+    }
+
+    /// F-5122: a resume that does not launch starts fresh with the horizon
+    /// a fresh start has, not the earlier activation's.
+    #[test]
+    fn a_refused_one_line_resume_starts_fresh_with_its_own_horizon() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let seen = h.store.seen_at_of(first);
+        h.decide(t1, "Cut it.");
+        h.jobs.refuse_resumes();
+        let [fresh] = h.tick().try_into().unwrap();
+        assert!(!h.row(fresh).resumed);
+        assert_ne!(h.store.seen_at_of(fresh), seen);
     }
 
     /// The resume of an `unsettled` end that fails after it launched starts
