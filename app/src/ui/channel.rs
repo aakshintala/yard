@@ -233,7 +233,7 @@ pub struct Channel {
     /// root is cut.
     feet: HashMap<u64, [f32; 4]>,
     /// Cut roots opened with "Show more": the whole text once the thread's read lands.
-    whole: HashMap<u64, Option<String>>,
+    whole: HashMap<u64, Option<crate::client::thread::Post>>,
     /// Since when, on the app's clock, each unread entry with no reply has had its foot on
     /// screen.
     dwell: HashMap<u64, f64>,

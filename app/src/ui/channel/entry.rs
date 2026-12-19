@@ -6,6 +6,8 @@ use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::unread::read_one;
 use super::{find, home, mark};
+use crate::client::thread::Post;
+use crate::ui::post_actions::At;
 use crate::client::nav::Nav;
 use crate::client::topics::Row;
 use crate::ui::{Fit as _, State};
@@ -81,7 +83,7 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
 /// press opens the thread. `whole` is the root's entry in the channel's opened roots.
 pub(super) fn entry(
     r: &Row,
-    whole: Option<&Option<String>>,
+    whole: Option<&Option<Post>>,
     origin: &str,
     nav: Option<&Nav>,
     k: &Kit,
@@ -112,7 +114,7 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
                 }
                 match root {
                     Some(p) => {
-                        c.whole.insert(id, Some(p.text));
+                        c.whole.insert(id, Some(p));
                     }
                     None => {
                         c.whole.remove(&id);
@@ -131,7 +133,7 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
 /// Markdown and links (direct.rs), where a channel's root is plain text.
 pub(super) fn entry_with(
     r: &Row,
-    whole: Option<&Option<String>>,
+    whole: Option<&Option<Post>>,
     origin: &str,
     nav: Option<&Nav>,
     k: &Kit,
@@ -169,12 +171,14 @@ pub(super) fn entry_with(
     };
     let alone = r.replies == 0;
     let files = crate::ui::image::on_post(origin, &r.root_files, k);
-    let opened = whole.and_then(Option::as_deref);
-    let root = root.unwrap_or_else(|| {
-        text(opened.unwrap_or(&r.root_text).to_owned())
-            .font(k.ty.ui)
-            .color(k.c.text_base)
-            .wrap()
+    let opened = whole.and_then(Option::as_ref);
+    let root = root.unwrap_or_else(|| match opened {
+        // The whole root is the post as the thread draws it: Markdown, with its links.
+        Some(p) => {
+            let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
+            super::direct::markdown(p, at, nav, k)
+        }
+        None => text(r.root_text.clone()).font(k.ty.ui).color(k.c.text_base).wrap(),
     });
     let root_is_foot = alone && !r.root_more && files.is_none();
     let mut body = col()
@@ -195,13 +199,7 @@ pub(super) fn entry_with(
     if let Some(files) = files {
         body = body.child(if alone && !r.root_more { foot(files) } else { files });
     }
-    let at = crate::ui::post_actions::At {
-        thread: r.id,
-        post: r.id,
-        entry: true,
-        root: false,
-        direct: false,
-    };
+    let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
     if let Some(chips) = crate::ui::post_actions::chips(at, &r.reactions, k) {
         body = body.child(chips);
     }
@@ -262,6 +260,10 @@ mod tests {
     /// The eval channel holding thread 500, its root cut to "The start", whose thread's root
     /// reads "The start and the rest".
     fn cut_root() -> Runtime<State> {
+        cut_root_whole("The start and the rest")
+    }
+
+    fn cut_root_whole(whole: &str) -> Runtime<State> {
         let fake = Arc::new(Fake::console());
         let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
             .unwrap()["topics"][0]
@@ -275,9 +277,24 @@ mod tests {
         let mut thread: Value =
             serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
         thread["id"] = 500.into();
-        thread["posts"][0]["text"] = "The start and the rest".into();
+        thread["posts"][0]["text"] = whole.into();
         fake.serve("/api/topics/500", thread.to_string());
         opened(&fake, PHONE, "channel-eval")
+    }
+
+    #[test]
+    fn the_whole_root_is_drawn_as_markdown_with_its_links_beyond_the_cut() {
+        let mut rt = cut_root_whole("The start and **the** rest, see [the docs](https://example.com/docs)");
+        rt.click("more-500");
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.whole.get(&500).is_some_and(Option::is_some))
+            })
+        });
+        rt.frame(1.0 / 60.0);
+        let words = texts(&rt);
+        assert!(words.iter().any(|w| w == "the docs"), "the link is drawn by its words: {words:?}");
+        assert!(!words.iter().any(|w| w.contains("](") || w.contains("**")), "no mark as typed: {words:?}");
     }
 
     #[test]

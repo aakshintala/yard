@@ -21,9 +21,11 @@ pub struct NewChannel {
     /// The one line under the fields: what was wrong, or why the console refused it.
     error: Option<String>,
     sending: bool,
-    /// The slug of the last post that got no answer: a send for that same slug reads the channel
-    /// back first. Editing the name to another slug makes it a new request.
-    unanswered: Option<String>,
+    /// The slug and the name of the last post that got no answer, or that made the channel while
+    /// another screen covered the sheet: a send for that same slug reads the channel back first
+    /// and opens it under the name first sent. Editing the name to another slug makes it a new
+    /// request.
+    unanswered: Option<(String, String)>,
 }
 
 /// "Channels" with its "+", named "New channel". The page draws the Mac's "+" only while the
@@ -149,11 +151,14 @@ fn create_at(st: &mut State, id: u64, again: bool) {
         return;
     }
     (s.sending, s.error) = (true, None);
-    let unanswered = s.unanswered.as_deref() == Some(slug(&name).as_str());
+    let held = s.unanswered.clone().filter(|(held, _)| *held == slug(&name));
+    let unanswered = held.is_some();
+    // A channel found by a retry is the one the first send made: it keeps that name.
+    let title = held.map_or_else(|| name.clone(), |(_, first)| first);
     let body = json!({ "name": name, "scope": scope }).to_string();
-    let sent = name.clone();
+    let sent = name;
     let work = move |fetch: &dyn crate::client::Fetch| send(fetch, &origin, &sent, &body, unanswered);
-    let started = super::run(st, work, move |st, outcome, _: &mut Tx| done(st, id, name, outcome, again));
+    let started = super::run(st, work, move |st, outcome, _: &mut Tx| done(st, id, title, outcome, again));
     if !started {
         done(st, id, String::new(), Outcome::Failed(WriteError::NoAnswer), again);
     }
@@ -178,6 +183,11 @@ fn done(st: &mut State, id: u64, name: String, outcome: Outcome, again: bool) {
             home::refresh(st);
             if on_top {
                 channel::open(st, Place::Channel(Channel::Work(slug(&name)), name));
+            } else if let Some(s) = sheet(st, id) {
+                // Another screen covers the sheet: it opens nothing over that screen, and Create
+                // finds the channel by its slug.
+                s.unanswered = Some((slug(&name), name));
+                s.error = Some("The channel was made. Create opens it.".into());
             }
         }
         Outcome::Failed(WriteError::SignIn) if open && !again => {
@@ -190,13 +200,13 @@ fn done(st: &mut State, id: u64, name: String, outcome: Outcome, again: bool) {
         Outcome::Failed(e) => said(st, id, e.line()),
         Outcome::NotSent => {
             if let Some(s) = sheet(st, id) {
-                s.unanswered = Some(slug(&name));
+                s.unanswered = Some((slug(&name), name));
             }
             said(st, id, WriteError::NoAnswer.line());
         }
         Outcome::Maybe => {
             if let Some(s) = sheet(st, id) {
-                s.unanswered = Some(slug(&name));
+                s.unanswered = Some((slug(&name), name));
             }
             said(st, id, "Yard did not answer; the channel may have been made".into());
         }
@@ -415,6 +425,57 @@ mod tests {
         rt.click("new-channel-create");
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
         assert_eq!(posts(&fake), 1, "the new name was posted");
+    }
+
+    #[test]
+    fn a_channel_made_under_another_screen_is_opened_by_create_after_back() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = sheet_ready(&fake);
+        fake.hold_writes();
+        rt.click("new-channel-create");
+        until(&mut rt, |_| fake.written().iter().any(|(_, u, _)| u.ends_with("/api/works")));
+        // Search is opened over the sheet before the answer comes.
+        rt.update(|st, _| crate::ui::search::open(st));
+        rt.frame(1.0 / 60.0);
+        let done_before = DONE.with(|n| n.get());
+        fake.release_writes();
+        let start = std::time::Instant::now();
+        while DONE.with(|n| n.get()) == done_before {
+            rt.frame(1.0 / 60.0);
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "the answer never landed");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        rt.frame(1.0 / 60.0);
+        assert!(matches!(rt.state.top(), Screen::Search(_)), "nothing opens over Search");
+        rt.update(|st, _| crate::ui::back(st));
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"The channel was made. Create opens it.".to_owned()), "{:?}", texts(&rt));
+        // Create reads the channel back by its slug and opens it, posting nothing more.
+        fake.serve("/api/works/fiber-cutover/shelf", "{}");
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+        assert_eq!(posts(&fake), 1);
+    }
+
+    #[test]
+    fn a_channel_found_after_a_retry_with_the_name_edited_keeps_the_name_first_sent() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(true);
+        fake.fail_reads("/api/works/", Some(0));
+        let mut rt = sheet_ready(&fake);
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.sending));
+        // Same slug, other capitals; the read-back finds the channel the first send made.
+        fake.fail_reads("/api/works/", None);
+        fake.serve("/api/works/fiber-cutover/shelf", "{}");
+        fill(&mut rt, "FIBER CUTOVER", "Again.");
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+        let place = read(&mut rt, |st| match st.top() {
+            Screen::Channel(c) => c.place.clone(),
+            _ => unreachable!(),
+        });
+        assert_eq!(place, Place::Channel(Channel::Work("fiber-cutover".into()), "Fiber cutover".into()));
     }
 
     #[test]

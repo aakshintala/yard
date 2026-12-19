@@ -329,7 +329,7 @@ pub(in crate::ui) fn add_quote(st: &mut State, quote: &str, tx: &mut Tx) {
 }
 
 /// A post's text as the thread draws it: Markdown, with each reference a link to its thing.
-fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
+pub(super) fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
     let shown = links::link(&p.text, &links::Known::of(nav, None, p.repo.as_deref()));
     el().key(format!("body-{}", p.id))
         .w_full()
