@@ -214,7 +214,6 @@ fn a_git_call_waits_for_its_child_and_leaves_a_late_one_to_kill() {
 
 mod branch_lines;
 mod branches;
-mod clamp;
 mod credentials;
 mod deploy;
 mod files;

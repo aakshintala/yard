@@ -1564,9 +1564,6 @@ impl Runner {
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }
-                GitCall::ClampCeilings { worktree, merge } => {
-                    json(serde_json::to_value(git.clamp_ceilings(&worktree, &merge)?))
-                }
                 GitCall::AbortMerge { worktree } => {
                     json(serde_json::to_value(git.abort_merge(&worktree)?))
                 }
