@@ -58,8 +58,7 @@ fn opened(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 
 fn click(rt: &mut Runtime<State>, key: &str) {
     assert!(has(rt, key), "no {key}: {:?}", texts(rt));
-    rt.click(key);
-    rt.frame(1.0 / 60.0);
+    crate::ui_tests::click(rt, key);
     until(rt, settled);
 }
 
@@ -181,7 +180,7 @@ fn an_alert_card_carries_dismiss_in_its_header_and_sends_it_in_one_write() {
     });
     let mut rt = opened(&fake, TALL);
     assert!(shows(&rt, "Dismissed"));
-    rt.click("dismiss-60");
+    crate::ui_tests::tap(&mut rt, "dismiss-60");
     rt.frame(1.0 / 60.0);
     until(&mut rt, settled);
     assert_eq!(sent(&fake, "/api/needs-you/dismiss").len(), 1);
@@ -211,12 +210,12 @@ fn a_dismiss_out_reads_dismissing_and_a_second_tap_sends_nothing() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, TALL);
     fake.hold_writes();
-    rt.click("dismiss-60");
+    crate::ui_tests::tap(&mut rt, "dismiss-60");
     until(&mut rt, |_| {
         sent(&fake, "/api/needs-you/dismiss").len() == 1
     });
     assert!(shows(&rt, "Dismissing"), "{:?}", texts(&rt));
-    rt.click("dismiss-60");
+    crate::ui_tests::tap(&mut rt, "dismiss-60");
     rt.frame(1.0 / 60.0);
     assert!(!shows(&rt, "Dismissed"), "yardd has not answered");
     fake.answer_writes(
@@ -244,7 +243,7 @@ fn a_read_that_shows_the_dismissal_before_the_write_answers_keeps_dismissing_and
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, TALL);
     fake.hold_writes();
-    rt.click("dismiss-60");
+    crate::ui_tests::tap(&mut rt, "dismiss-60");
     until(&mut rt, |_| {
         sent(&fake, "/api/needs-you/dismiss").len() == 1
     });

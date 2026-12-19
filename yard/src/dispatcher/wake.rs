@@ -1,0 +1,62 @@
+//! The dispatcher's wake signal (pipeline.md, "Tick cadence"): raised by a
+//! job's end, a pass's end, a socket command that changes what a tick acts
+//! on, and a config reload, so the next tick runs once `[service]
+//! wake_floor_secs` has passed instead of waiting out `tick_secs`.
+//!
+//! Holds: The wake flag and the wait on it.
+//!
+//! Edit it for: How a wake is raised, waited on or taken.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::time::Duration;
+
+/// One flag, not a count: any number of raises before the next tick is
+/// taken make one woken tick.
+#[derive(Default)]
+pub struct Wake {
+    raised: Mutex<bool>,
+    changed: Condvar,
+    /// Threads inside [`Wake::wait`] now.
+    waiting: AtomicUsize,
+}
+
+impl Wake {
+    /// Ask for a tick soon. Cheap, never blocks on the dispatcher.
+    pub fn raise(&self) {
+        *self.raised.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.changed.notify_all();
+    }
+
+    /// Whether a wake is waiting to be taken.
+    pub fn raised(&self) -> bool {
+        *self.raised.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Clear the flag as a tick is about to run: a raise after this makes
+    /// another tick.
+    pub fn take(&self) -> bool {
+        std::mem::take(&mut *self.raised.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Wait up to `most`, returning early once the flag is raised; at once
+    /// when it already is.
+    pub fn wait(&self, most: Duration) {
+        let raised = self.raised.lock().unwrap_or_else(PoisonError::into_inner);
+        // Counted under the lock: a thread seeing the count then raising
+        // finds this one blocked in the condition variable, not before it.
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let _ = self
+            .changed
+            .wait_timeout_while(raised, most, |raised| !*raised)
+            .unwrap_or_else(PoisonError::into_inner);
+        self.waiting.fetch_sub(1, Ordering::SeqCst);
+    }
+
+    /// How many threads are blocked in [`Wake::wait`]; a test uses it to
+    /// raise only once the wait has begun.
+    #[cfg(test)]
+    pub fn waiters(&self) -> usize {
+        self.waiting.load(Ordering::SeqCst)
+    }
+}

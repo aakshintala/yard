@@ -3,8 +3,8 @@
 //! Settings gear at its top right and the floating "+" for a new thread (console-api.md, "The
 //! phone, under 900px"); from 900 the same parts, with the search capsule and Inbox, are the left
 //! column, and the Mac opens on the place last open, or General (console-api.md, "The Mac's
-//! shell, from 900px"). A new thread
-//! opens as a stub until its ticket merges; System, a channel and a thread open as themselves.
+//! shell, from 900px"). The "+"
+//! opens the menu of places (`new_thread.rs`); System, a channel and a thread open as themselves.
 
 use crate::ui::Fit as _;
 use std::cell::Cell;
@@ -64,12 +64,14 @@ pub enum Read {
     Failed,
 }
 
-/// What Home draws. A Needs you or tickets read that fails keeps the last one that landed; with
-/// none yet, Needs you is drawn as unread with its error, and Tickets with no count.
+/// What Home draws. A Needs you read that fails, or a nav with no tickets count, keeps the last
+/// one that landed; with none yet, Needs you is drawn as unread with its error, and Tickets with
+/// no count.
 pub struct Lists {
     pub nav: Nav,
     pub needs: Option<NeedsYou>,
-    /// The open tickets, counted from the tickets read; the last count stays when a read fails.
+    /// The open tickets, nav's `open_tickets` (console-api.md, "GET /api/nav"); the last count
+    /// stays when a nav gives none.
     pub tickets: Option<u32>,
     /// Inbox's Unread: every other unread thread; the last list stays when a read fails.
     pub unread: Option<Vec<Unread>>,
@@ -100,9 +102,9 @@ impl Home {
     /// Home with the nav the field read, before the other lists are read.
     pub fn ready(origin: String, nav: Nav) -> Home {
         let lists = Lists {
+            tickets: nav.open_tickets,
             nav,
             needs: None,
-            tickets: None,
             unread: None,
         };
         Home::new(origin, Read::Ready(lists))
@@ -171,6 +173,27 @@ pub(super) fn role_names(st: &mut State) -> Vec<String> {
     roles
 }
 
+/// Puts the channel `slug` just opened into the nav Home has, until the next read gives it.
+pub(super) fn add_work(st: &mut State, slug: &str, name: &str, kind: &str) {
+    if let Some(Home {
+        read: Read::Ready(lists),
+        ..
+    }) = find(st)
+        && !lists.nav.works.iter().any(|w| w.slug == slug)
+    {
+        lists.nav.works.push(nav::Work {
+            slug: slug.to_owned(),
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            open: 0,
+            needs_you: 0,
+            unread: 0,
+            last_at: None,
+            hidden: false,
+        });
+    }
+}
+
 /// Holds `hash` as the owner's picture in the nav Home has, until the next read gives it.
 pub(super) fn set_owner_picture(st: &mut State, hash: Option<String>) {
     if let Some(Home {
@@ -211,7 +234,7 @@ pub(super) fn tick(st: &mut State) -> bool {
 }
 
 /// The read while the window is closed (D-307-1, point 6): the nav alone, for the Dock count.
-/// Needs you and the tickets are not asked. Like [`tick`], it waits while a read has not landed.
+/// Needs you and the inbox are not asked; the tickets count comes with the nav. Like [`tick`], it waits while a read has not landed.
 /// Returns whether a read started.
 pub(super) fn tick_nav(st: &mut State) -> bool {
     let attempt = st.attempt;
@@ -231,6 +254,7 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
         if let Ok(nav) = answer {
             let count = super::mac::count(&nav);
             if let Read::Ready(lists) = &mut home.read {
+                lists.tickets = nav.open_tickets.or(lists.tickets);
                 lists.nav = nav;
             }
             channel::nav_landed(st);
@@ -240,16 +264,9 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
     true
 }
 
-/// The open tickets: those of `GET /api/tickets` that are not done. The read lists every ticket,
-/// a blocked or held one unclaimed included, with `group` null (console-api.md, "GET
-/// /api/tickets"). `None` when the read fails.
-fn open_tickets(fetch: &dyn crate::client::Fetch, origin: &str) -> Option<u32> {
-    let all = crate::client::tickets::get(fetch, origin).ok()?;
-    Some(all.iter().filter(|t| t.group.as_deref() != Some("done")).count() as u32)
-}
-
 /// Reads the lists again and changes nothing drawn until the answer lands. The nav is the read
-/// that must answer; Needs you and the tickets count keep what they showed when theirs fails.
+/// that must answer, and gives the tickets count; Needs you keeps what it showed when its read
+/// fails.
 fn reread(st: &mut State) {
     let next = st.attempt + 1;
     let Some(home) = find(st) else {
@@ -261,9 +278,9 @@ fn reread(st: &mut State) {
     let get = |fetch: &dyn crate::client::Fetch, origin: &str| {
         let nav = nav::get(fetch, origin)?;
         Ok(Lists {
+            tickets: nav.open_tickets,
             nav,
             needs: needs_you::get(fetch, origin).ok(),
-            tickets: open_tickets(fetch, origin),
             unread: inbox::get(fetch, origin).ok().map(|i| i.unread),
         })
     };
@@ -669,7 +686,7 @@ pub(super) fn keep_place(st: &mut State, screen: &Screen) {
         Screen::Reports(_) => "reports".to_owned(),
         _ => return,
     };
-    let _ = st.prefs.set(PLACE, &kept);
+    let _ = crate::prefs::set(&mut st.prefs, PLACE, &kept);
     // A place the owner opened before the launch open fired is the place: it is not replaced.
     if let Some(home) = find(st) {
         home.opened = true;
@@ -687,7 +704,7 @@ pub(super) fn open_kept(st: &mut State) -> bool {
     if st.depth() != 1 {
         return false;
     }
-    let kept = st.prefs.get::<String>(PLACE).unwrap_or_default();
+    let kept = crate::prefs::get::<String>(&st.prefs, PLACE).unwrap_or_default();
     let Some(home) = find(st) else { return false };
     let Read::Ready(lists) = &home.read else {
         return false;
@@ -721,7 +738,7 @@ pub(super) fn open_kept(st: &mut State) -> bool {
         // Its read failed: show General for now, and keep Inbox as the place to open next time.
         "inbox" => {
             channel::open(st, general);
-            let _ = st.prefs.set(PLACE, &kept);
+            let _ = crate::prefs::set(&mut st.prefs, PLACE, &kept);
         }
         "tickets" => super::tickets::open(st),
         "reports" => super::reports::open(st),
@@ -823,7 +840,7 @@ fn direct(nav: &Nav, k: &Kit) -> El {
 }
 
 /// General, then pieces of work, then streams, each by latest post; hidden ones are left out.
-fn channels(nav: &Nav, k: &Kit) -> El {
+fn channels(nav: &Nav, k: &Kit, hover: bool) -> El {
     let mut rows: Vec<(&str, Channel, String, String, u32)> = vec![(
         "general",
         Channel::General,
@@ -848,7 +865,23 @@ fn channels(nav: &Nav, k: &Kit) -> El {
                 }),
         );
     }
-    let mut out = col().w_full().child(heading("Channels", k));
+    // The heading, with "+" for a new channel beside it (app.md, "New channel").
+    let add = super::icons::glyph(&super::icons::PLUS, "New channel")
+        .on_press(super::new_channel::open)
+        .build(k)
+        .key("channels-new");
+    // On the Mac the "+" shows while the heading or a row is hovered or it has focus; a touch
+    // screen has no hover, so the phone always draws it.
+    let add = if hover { add.group_opacity(0.0, 1.0) } else { add };
+    // Pinned over the heading's right end, so the rows under it keep their places.
+    let head = el()
+        .w_full()
+        .child(heading("Channels", k).w_full())
+        .child(add.pin(None, Some(2.0), Some(4.0), None));
+    let mut out = col().w_full().child(head);
+    if hover {
+        out = out.hover_group();
+    }
     for (slug, channel, sign, shown, unread) in rows {
         let place = Place::Channel(channel, shown.clone());
         let open = move |st: &mut State| channel::open(st, place.clone());
@@ -1040,29 +1073,9 @@ fn new_thread_side(k: &Kit) -> f32 {
 }
 
 /// New thread under 900 points: a round 52 point "+" floating above the bar at the right, on
-/// home only (console-api.md, "A new thread"). It opens a stub until its screen is built.
-fn new_thread(k: &Kit) -> El {
-    let side = new_thread_side(k);
-    col()
-        .key("home-new")
-        .w(side)
-        .h(side)
-        .radius(side / 2.0)
-        .items_center()
-        .justify_center()
-        .fill(k.c.bg_base)
-        .border(1.0, k.c.border_muted)
-        .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
-        .role("button")
-        .label("New thread")
-        .on_press(open_stub("New thread".into()))
-        .child(
-            text("+")
-                .font(k.ty.body_medium)
-                .color(k.c.text_base)
-                .a11y_hidden(),
-        )
-        .pin(None, None, Some(16.0), Some(8.0))
+/// home only (console-api.md, "A new thread"). It opens the menu of places (`new_thread.rs`).
+fn new_thread(open: bool, k: &Kit) -> El {
+    super::new_thread::plus(new_thread_side(k), open, k).pin(None, None, Some(16.0), Some(8.0))
 }
 
 pub(super) fn go_home(st: &mut State) {
@@ -1094,7 +1107,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
             .w_full()
             .pb(foot)
             .child(header(home, true, k))
-            .child(channels(&lists.nav, k))
+            .child(channels(&lists.nav, k, !device.phone))
             .child(direct(&lists.nav, k))
             .child(yard(Some(lists), health, k)),
         // Down, with no lists to draw: the System row stays the way to System.
@@ -1116,7 +1129,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         .children(warning(device, k))
         .child(list(home, body, 0.0))
         .children(home.pill.then(|| yard_pill(k)))
-        .child(new_thread(k))
+        .child(new_thread(device.new_thread, k))
 }
 
 /// How far the list scrolls before the large "Yard" is under the top, in points.
@@ -1203,7 +1216,7 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .w_full()
                 .pb(16.0)
                 .child(inbox)
-                .child(channels(&lists.nav, k))
+                .child(channels(&lists.nav, k, true))
                 .child(direct(&lists.nav, k))
                 .child(yard(Some(lists), health, k))
         }
@@ -1308,18 +1321,18 @@ mod tests {
     fn a_place_opened_is_kept_and_so_are_the_stubs_tickets_and_reports() {
         let mut rt = opened(kept(KEPT), MAC);
         assert_eq!(kept_place(&mut rt).as_deref(), Some("general"));
-        rt.click("channel-eval");
+        crate::ui_tests::tap(&mut rt, "channel-eval");
         rt.frame(1.0 / 60.0);
         assert_eq!(kept_place(&mut rt).as_deref(), Some("work:eval"));
         rt.update(|_, tx| tx.scroll_into_view_in("home-list", "home-system"));
         rt.frame(1.0 / 60.0);
-        rt.click("home-system");
+        crate::ui_tests::tap(&mut rt, "home-system");
         rt.frame(1.0 / 60.0);
         assert_eq!(kept_place(&mut rt).as_deref(), Some("system"));
         for (key, name) in [("home-reports", "Reports"), ("home-tickets", "Tickets")] {
             rt.update(move |_, tx| tx.scroll_into_view_in("home-list", key));
             rt.frame(1.0 / 60.0);
-            rt.click(key);
+            crate::ui_tests::tap(&mut rt, key);
             rt.frame(1.0 / 60.0);
             assert_eq!(place(&mut rt), name.to_lowercase());
             assert_eq!(kept_place(&mut rt).as_deref(), Some(name.to_lowercase().as_str()));
@@ -1365,7 +1378,7 @@ mod tests {
         prefs.set(PLACE, "system").unwrap();
         let mut rt = runtime(&Arc::new(Fake::console()), prefs, MAC);
         rt.update(|st, _| refresh(st));
-        rt.click("side-settings");
+        crate::ui_tests::tap(&mut rt, "side-settings");
         until(&mut rt, home_settled);
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);
@@ -1374,37 +1387,6 @@ mod tests {
         rt.update(|st, _| super::super::back(st));
         until(&mut rt, |st| st.depth() > 1);
         assert_eq!(place(&mut rt), "System");
-    }
-
-    #[test]
-    fn the_tickets_count_includes_an_open_ticket_that_is_blocked_or_held_and_unclaimed() {
-        let fake = Arc::new(Fake::console());
-        let plain = crate::fixtures::tickets::serve("/api/tickets").unwrap();
-        let mut all: serde_json::Value = serde_json::from_str(plain).unwrap();
-        let open = all["tickets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|t| t["group"] != "done")
-            .count() as u32;
-        // A held ticket with no blocker: group null, state held.
-        let mut held = all["tickets"][0].clone();
-        held["id"] = "t-99999".into();
-        held["group"] = serde_json::Value::Null;
-        held["state"] = "held".into();
-        all["tickets"].as_array_mut().unwrap().push(held);
-        fake.serve("/api/tickets", all.to_string());
-        let mut rt = runtime(&fake, kept(KEPT), PHONE);
-        rt.update(|st, _| refresh(st));
-        until(&mut rt, home_settled);
-        let count = read(&mut rt, |st| match st.top() {
-            Screen::Home(h) => match &h.read {
-                Read::Ready(l) => l.tickets,
-                _ => None,
-            },
-            _ => None,
-        });
-        assert_eq!(count, Some(open + 1));
     }
 
     #[test]

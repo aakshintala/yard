@@ -70,6 +70,12 @@ impl Conductor<'_> {
                     step,
                 }));
             };
+            // Before the checkout is made, so a check that never passes still
+            // leaves its host named for the close and the sweeps (t-1065).
+            if !self.store.made_hosts(ticket.id)?.contains(&check.host) {
+                let host = check.host.clone();
+                self.append(ticket.id, &Event::CheckWorktreeMade { host })?;
+            }
             let mut ran = None;
             let reached = others.on_host(&check.host, &check.name, &mut |git, jobs| {
                 let there = Conductor {
@@ -124,6 +130,55 @@ impl Conductor<'_> {
                     ));
                 }
                 Err(halt) => return Err(halt),
+            }
+        }
+        Ok(())
+    }
+
+    /// At the close, before the ticket's own worktree goes: remove its
+    /// worktrees on each other host a host check of it made a checkout on, the `<ticket>-check` scratch checkout
+    /// with them, so a closed ticket holds no disk there (t-1065). Each is
+    /// recorded as `after_merge.check_worktree_removed`. A host that does not
+    /// answer is skipped and left unrecorded: its next registration, or
+    /// yardd's next start for a host it runs in-process, removes them.
+    pub(super) fn remove_check_worktrees(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+    ) -> Result<(), Halt> {
+        let Some(others) = self.others else {
+            return Ok(());
+        };
+        let checks = self.settings().host_checks();
+        let mut done: Vec<&str> = facts
+            .check_worktrees_removed
+            .iter()
+            .map(String::as_str)
+            .collect();
+        // The hosts a check made a checkout on, whether or not the repo's
+        // config still names them or the check passed.
+        let made = self.store.check_hosts(ticket.id)?;
+        for host in made.iter().map(String::as_str) {
+            if host == self.host || done.contains(&host) {
+                continue;
+            }
+            let check = checks.iter().find(|check| check.host == host);
+            let check = check.map_or("", |check| check.name.as_str());
+            done.push(host);
+            let mut removed = None;
+            let reached = others.on_host(host, check, &mut |git, _| {
+                removed = Some(git.remove_worktree(&ticket.repo, ticket.id));
+            });
+            match (reached, removed) {
+                (Ok(()), Some(Ok(_))) => {
+                    let host = host.to_string();
+                    self.append(ticket.id, &Event::CheckWorktreeRemoved { host })?;
+                }
+                (Err(PortError::HostDown { .. }), _) | (Ok(()), None) => {}
+                (Ok(()), Some(Err(PortError::HostDown { .. }))) => {}
+                (Err(error), _) | (Ok(()), Some(Err(error))) => {
+                    return Err(Halt::Error(error.into()));
+                }
             }
         }
         Ok(())
@@ -208,7 +263,7 @@ impl Conductor<'_> {
         // pass that waits on CI writes none: left open, the next pass would
         // adopt this job for a new base. A check is judged on its result.
         self.store
-            .finish_job_using(job, state, &result.log, None, &Default::default())?;
+            .finish_job_using(job, state, &result.log, None, &result.usage)?;
         if state != JobState::Failed {
             return Ok(Some(Ran::Passed(job)));
         }

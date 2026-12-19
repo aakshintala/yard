@@ -83,6 +83,9 @@ pub struct Thread {
     /// Bumped by each read of this thread; an older answer changes nothing.
     seq: u64,
     pub reading: bool,
+    /// Another screen has been drawn over it since it was last on top: it reads nothing while
+    /// covered, and reads once when it is on top again ([`uncover`]).
+    covered: bool,
     /// The newest post `yardd` has been told the owner has seen, and the one being told now.
     marked: u64,
     marking: Option<u64>,
@@ -205,7 +208,7 @@ impl State {
     /// Keeps `value` under `key` with the app's settings. A failed write still holds it in
     /// memory for this run, and the reply box says so until a write succeeds (D-605-1).
     pub(super) fn put<T: Serialize + ?Sized>(&mut self, key: &str, value: &T) {
-        self.unsaved = self.prefs.set(key, value).is_err();
+        self.unsaved = crate::prefs::set(&mut self.prefs, key, value).is_err();
     }
 
     /// Drops `key` from the app's settings, as [`State::put`] does. Nothing to drop is no write.
@@ -249,9 +252,7 @@ pub(super) fn keep_unsure_answers(st: &mut State, id: u64) {
 /// kept for the thread of console `origin`.
 fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: cards::Submitted) {
     let key = unsure_answers_key(origin, id);
-    let mut kept = st
-        .prefs
-        .get::<Vec<(u64, cards::Submitted)>>(&key)
+    let mut kept = crate::prefs::get::<Vec<(u64, cards::Submitted)>>(&st.prefs, &key)
         .unwrap_or_default();
     kept.retain(|(p, _)| *p != post);
     kept.push((post, sent));
@@ -299,17 +300,16 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
     }
     let nav = home::nav(st).cloned();
     let key = draft_key(&origin, id);
-    let kept = st.prefs.get::<String>(&key).unwrap_or_default();
+    let kept = crate::prefs::get::<String>(&st.prefs, &key).unwrap_or_default();
     let draft = mac_box::restore(st, &key, &kept, st.device.phone);
-    let unsure = st.prefs.get::<Unsure>(&unsure_key(&origin, id));
+    let unsure = crate::prefs::get::<Unsure>(&st.prefs, &unsure_key(&origin, id));
     // A send of this thread still on its way from another screen: Send is held until it answers.
     let sending = unsure
         .as_ref()
         .is_some_and(|u| st.going.get(&(origin.clone(), id)) == Some(&u.send));
     let files = attach::restored(st, &draft_key(&origin, id));
     let cards = cards::Cards::restored(
-        st.prefs
-            .get::<Vec<(u64, cards::Submitted)>>(&unsure_answers_key(&origin, id))
+        crate::prefs::get::<Vec<(u64, cards::Submitted)>>(&st.prefs, &unsure_answers_key(&origin, id))
             .unwrap_or_default(),
     );
     st.opened += 1;
@@ -330,6 +330,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         unsure,
         seq: 0,
         reading: false,
+        covered: false,
         marked: 0,
         marking: None,
         scroll: Rc::default(),
@@ -377,6 +378,8 @@ pub(super) fn focus_reply(st: &mut State, tx: &mut Tx) {
     if let (true, Screen::Thread(t)) = (st.device.phone, st.top()) {
         st.boxed = Some(Target::Reply(t.id));
     }
+    // Under 900 points Rune's stack drops a focus asked for as a page opens: name the box too.
+    st.opened_focus = Some((st.nav.focus_generation(), "reply"));
     tx.focus("reply", true);
 }
 
@@ -611,19 +614,43 @@ fn title_hit(t: &Thread) -> bool {
     })
 }
 
-/// Reads every open thread again every [`EVERY`] seconds, unless its last read has not landed.
+/// Reads the thread on top again every [`EVERY`] seconds, unless its last read has not landed. A
+/// thread another screen covers is not read (console-api.md, Refresh).
 pub(super) fn tick(st: &mut State) -> bool {
-    let ids: Vec<u64> = st
-        .open()
-        .filter_map(|s| match s {
-            Screen::Thread(t) if !t.reading => Some(t.id),
-            _ => None,
-        })
-        .collect();
-    for id in &ids {
-        refresh(st, *id);
+    let id = match st.top() {
+        Screen::Thread(t) if !t.reading => t.id,
+        _ => return false,
+    };
+    refresh(st, id);
+    true
+}
+
+/// Runs each frame: marks each thread under another screen as covered, and reads a covered
+/// thread at once when it is on top again, since it read nothing while covered. Returns whether
+/// a read started.
+pub(super) fn uncover(st: &mut State) -> bool {
+    let top = *st.nav.top();
+    for (i, screen) in st.screens.iter_mut() {
+        if let Screen::Thread(t) = screen
+            && *i != top
+        {
+            t.covered = true;
+        }
     }
-    !ids.is_empty()
+    let id = match st.top_mut() {
+        Screen::Thread(t) if t.covered => {
+            if t.reading {
+                // A read out may predate the cover: stay covered, so the next frame after it
+                // lands reads again.
+                return false;
+            }
+            t.covered = false;
+            t.id
+        }
+        _ => return false,
+    };
+    refresh(st, id);
+    true
 }
 
 /// The posts in the window.
@@ -821,7 +848,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
         let to = Target::Reply(id);
         let open = find_uid(st, id, uid).is_some();
         // Whether the kept send is still this one: a read-back may have settled it already.
-        let ours = number != 0 && st.prefs.get::<Unsure>(&key).is_some_and(|u| u.send == number);
+        let ours = number != 0 && crate::prefs::get::<Unsure>(&st.prefs, &key).is_some_and(|u| u.send == number);
         if number != 0 && st.going.get(&going) == Some(&number) {
             st.going.remove(&going);
         }
@@ -883,7 +910,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
             // carried; the screen of the thread open now, if any, reads back, and one opened
             // later reads back on opening.
             Some(Err(WriteError::NoAnswer)) => {
-                if ours && let Some(mut unsure) = st.prefs.get::<Unsure>(&key) {
+                if ours && let Some(mut unsure) = crate::prefs::get::<Unsure>(&st.prefs, &key) {
                     unsure.files = ids;
                     st.put(&key, &unsure);
                     if let Some(t) = find(st, id) {
@@ -962,7 +989,7 @@ pub(super) fn busy(st: &mut State, id: u64) -> bool {
 /// Drops the kept copy of a draft when it is the one `sent`.
 fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
     let key = draft_key(origin, id);
-    if st.prefs.get::<String>(&key).as_deref() == Some(sent) {
+    if crate::prefs::get::<String>(&st.prefs, &key).as_deref() == Some(sent) {
         st.unset(&key);
     }
 }
@@ -1640,7 +1667,7 @@ pub(crate) mod tests {
     }
 
     fn type_reply(rt: &mut Runtime<State>, words: &str) {
-        rt.click("reply");
+        crate::ui_tests::tap(rt, "reply");
         rt.frame(1.0 / 60.0);
         for c in words.chars() {
             press(rt, Key::Text(c.to_string()));
@@ -1673,7 +1700,7 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 10);
         let column = rect(&rt, "thread-posts");
         let at = |rt: &Runtime<State>, part: &str| {
-            rt.elements()
+            crate::ui_tests::on_screen(rt)
                 .into_iter()
                 .filter(|e| !e.exiting)
                 .find(|e| e.text.as_deref().is_some_and(|t| t.contains(part)))
@@ -1825,6 +1852,78 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_covered_thread_makes_no_requests() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.update(|st, _| super::super::push(st, Screen::Stub(super::super::stub::Stub::new("Over"))));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let reads = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/topics/10")).count();
+        // A read is counted in `seq` the moment it is asked for, so no wait is needed.
+        let seq = |rt: &mut Runtime<State>| {
+            let mut n = 0;
+            rt.update(|st, _| {
+                n = st.screens.iter().map(|(_, s)| s).filter_map(|s| if let Screen::Thread(t) = s { Some(t.seq) } else { None }).sum::<u64>()
+            });
+            n
+        };
+        let (before, asked) = (seq(&mut rt), reads(&fake));
+        for _ in 0..4 {
+            rt.frame(2.0);
+        }
+        assert_eq!(seq(&mut rt), before, "a covered thread asked for a read");
+        assert_eq!(reads(&fake), asked, "a covered thread reads again");
+        // Back on top: one read at once, then the five-second schedule again.
+        rt.update(|st, _| {
+            super::super::back(st);
+        });
+        rt.frame(0.1);
+        assert_eq!(seq(&mut rt), before + 1, "no read at once on return");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        assert_eq!(reads(&fake), asked + 1);
+        rt.frame(4.0);
+        assert_eq!(seq(&mut rt), before + 1, "polled before five seconds");
+        rt.frame(1.5);
+        assert_eq!(seq(&mut rt), before + 2, "no periodic read after return");
+    }
+
+    #[test]
+    fn a_thread_covered_with_a_read_out_reads_again_when_it_lands_on_top() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.update(|st, _| {
+            super::super::push(st, Screen::Stub(super::super::stub::Stub::new("Over")));
+            if let Some(Screen::Thread(t)) = st.screens.iter_mut().map(|(_, s)| s).find(|s| matches!(s, Screen::Thread(_))) {
+                t.reading = true;
+            }
+        });
+        rt.frame(0.1);
+        rt.update(|st, _| {
+            super::super::back(st);
+        });
+        let mut seq = 0;
+        rt.update(|st, _| {
+            if let Screen::Thread(t) = st.top() {
+                seq = t.seq;
+            }
+        });
+        rt.frame(0.1);
+        rt.update(|st, _| {
+            if let Screen::Thread(t) = st.top_mut() {
+                assert_eq!(t.seq, seq, "read while one was out");
+                t.reading = false;
+            }
+        });
+        rt.frame(0.1);
+        rt.update(|st, _| {
+            if let Screen::Thread(t) = st.top() {
+                assert_eq!(t.seq, seq + 1, "no catch-up read after it landed");
+            }
+        });
+    }
+
+    #[test]
     fn the_view_follows_new_posts_and_reading_back_keeps_the_place() {
         let fake = Arc::new(Fake::console());
         fake.serve("/api/topics/500", long(40));
@@ -1848,7 +1947,7 @@ pub(crate) mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(rect(&rt, "post-20")[1], before[1]);
         assert!(has(&rt, "new-messages"));
-        rt.click("new-messages");
+        crate::ui_tests::tap(&mut rt, "new-messages");
         for _ in 0..60 {
             rt.frame(1.0 / 60.0);
         }
@@ -1862,7 +1961,7 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 10);
         type_reply(&mut rt, "Yes");
         assert!(has(&rt, "send"));
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty()));
         let written = fake.written();
         let replies: Vec<_> = written.iter().filter(|w| w.1.ends_with("/api/topics/10/reply")).collect();
@@ -1887,14 +1986,14 @@ pub(crate) mod tests {
         assert!(has(&rt, "quoting"), "the box shows what it answers");
         assert_eq!(read(&mut rt, |st| shown(st).and_then(|t| t.quoting)), Some(last));
         type_reply(&mut rt, "Yes");
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty()));
         assert_eq!(writes(&fake, 10, "reply")[0]["reply_to"], last);
         assert_eq!(read(&mut rt, |st| shown(st).and_then(|t| t.quoting)), None, "sent: no longer quoted");
         // Clear drops the quote and the reply answers the thread.
         rt.update(quote_last);
         rt.frame(1.0 / 60.0);
-        rt.click("quoting-clear");
+        crate::ui_tests::tap(&mut rt, "quoting-clear");
         assert_eq!(read(&mut rt, |st| shown(st).and_then(|t| t.quoting)), None);
     }
 
@@ -1945,7 +2044,7 @@ pub(crate) mod tests {
         fake.lose_writes(true);
         fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
         type_reply(&mut rt, "Yes");
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.is_none()));
         assert_eq!(draft_text(&mut rt), "", "the post is there: the draft is done with");
         assert!(has(&rt, "post-99"));
@@ -1959,7 +2058,7 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 10);
         fake.lose_writes(false);
         type_reply(&mut rt, "Yes");
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
         });
@@ -1968,7 +2067,7 @@ pub(crate) mod tests {
         assert_eq!(draft_text(&mut rt), "Yes");
         assert!(read(&mut rt, |st| !shown(st).unwrap().checking()), "Send is offered");
         fake.answer_writes(200, r#"{"ok":true}"#);
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.draft.text.is_empty()));
         assert_eq!(writes(&fake, 10, "reply").len(), 1);
     }
@@ -1981,7 +2080,7 @@ pub(crate) mod tests {
         type_reply(&mut rt, "Yes");
         // No read can be made either.
         fake.serve("/api/topics/10", "not json");
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Failed))
         });
@@ -2003,13 +2102,13 @@ pub(crate) mod tests {
         type_reply(&mut rt, "Yes");
         // The thread cannot be read yet, so the read-back has not seen the post.
         fake.serve("/api/topics/10", "not json");
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Failed))
         });
         rt.frame(1.0 / 60.0);
         for _ in 0..2 {
-            rt.click("send");
+            crate::ui_tests::tap(&mut rt, "send");
             rt.frame(1.0 / 60.0);
         }
         rt.update(|st, _| send(st, 10));
@@ -2037,7 +2136,7 @@ pub(crate) mod tests {
             crate::ui::back(st);
         });
         // The answer is lost with no thread open to hear it.
-        until(&mut rt, |st| st.prefs.get::<Unsure>(&unsure_key(KEPT, 10)).is_some());
+        until(&mut rt, |st| crate::prefs::get::<Unsure>(&st.prefs, &unsure_key(KEPT, 10)).is_some());
         assert_eq!(kept_draft(&mut rt, 10).as_deref(), Some("Yes"));
         rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
         assert!(read(&mut rt, |st| shown(st).unwrap().checking()), "Send is held on reopening");
@@ -2079,7 +2178,7 @@ pub(crate) mod tests {
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.is_none()));
         assert!(has(&rt, "post-99"), "the read-back found the post");
         assert_eq!(draft_text(&mut rt), "");
-        assert!(read(&mut rt, |st| st.prefs.get::<Unsure>(&unsure_key(KEPT, 10)).is_none()), "the kept send is settled");
+        assert!(read(&mut rt, |st| crate::prefs::get::<Unsure>(&st.prefs, &unsure_key(KEPT, 10)).is_none()), "the kept send is settled");
         rt.update(|st, _| send(st, 10));
         rt.frame(1.0 / 60.0);
         assert_eq!(writes(&fake, 10, "reply").len(), 1, "a second press posts nothing");
@@ -2101,7 +2200,7 @@ pub(crate) mod tests {
         assert_eq!(draft_text(&mut rt), "Yes");
         assert!(!send_disabled(&mut rt), "Send is offered again");
         fake.answer_writes(200, r#"{"ok":true}"#);
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && t.draft.text.is_empty()));
         assert_eq!(writes(&fake, 10, "reply").len(), 1, "the retry posts once");
     }
@@ -2405,7 +2504,7 @@ pub(crate) mod tests {
             check: Check::Reading,
             read: None,
         };
-        prefs.set(&unsure_key(KEPT, 10), &unsure).unwrap();
+        crate::prefs::set(&mut prefs, &unsure_key(KEPT, 10), &unsure).unwrap();
         let fake = Arc::new(Fake::console());
         fake.serve("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
         let mut rt = runtime(&fake, prefs, PHONE);
@@ -2442,7 +2541,7 @@ pub(crate) mod tests {
             check: Check::Reading,
             read: None,
         };
-        prefs.set(&unsure_key(KEPT, 10), &unsure).unwrap();
+        crate::prefs::set(&mut prefs, &unsure_key(KEPT, 10), &unsure).unwrap();
         let fake = Arc::new(Fake::console());
         fake.serve("/api/topics/10", with_owner_files("Yes", Some(101)));
         let mut rt = runtime(&fake, prefs, PHONE);
@@ -2476,7 +2575,7 @@ pub(crate) mod tests {
         rt.update(|st, _| refresh(st, 500));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         assert_eq!(writes(&fake, 500, "seen").len(), 2);
-        rt.click("new-messages");
+        crate::ui_tests::tap(&mut rt, "new-messages");
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         assert_eq!(writes(&fake, 500, "seen").last(), Some(&serde_json::json!({"post": 42})));
     }
@@ -2510,7 +2609,7 @@ pub(crate) mod tests {
         fake.answer_writes(409, r#"{"ok":false,"error":"closed"}"#);
         let mut rt = opened(&fake, PHONE, 10);
         type_reply(&mut rt, "Yes");
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending));
         assert!(has(&rt, "send-error"));
         assert_eq!(read(&mut rt, |st| shown(st).unwrap().draft.text.clone()), "Yes");
@@ -2521,7 +2620,7 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         type_reply(&mut rt, "Half a thought");
-        rt.click("back");
+        crate::ui_tests::tap(&mut rt, "back");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| shown(st).is_none()));
         rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
@@ -2579,7 +2678,7 @@ pub(crate) mod tests {
         fake.serve("/api/topics/500", body.to_string());
         let mut rt = opened(&fake, PHONE, 500);
         assert!(texts(&rt).contains(&"Show more".to_owned()));
-        rt.click("more-1");
+        crate::ui_tests::tap(&mut rt, "more-1");
         rt.frame(1.0 / 60.0);
         assert!(texts(&rt).contains(&"Show less".to_owned()));
     }
@@ -2599,7 +2698,7 @@ pub(crate) mod tests {
 
     /// The text of the element keyed `key`.
     fn text_of(rt: &Runtime<State>, key: &str) -> Option<String> {
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
             .and_then(|e| e.text)
@@ -2607,7 +2706,7 @@ pub(crate) mod tests {
 
     /// Pastes an image into the reply box.
     fn paste_image(rt: &mut Runtime<State>) {
-        rt.click("reply");
+        crate::ui_tests::tap(rt, "reply");
         rt.frame(1.0 / 60.0);
         let image = rune::ClipboardImage::from_png(png(4, 4)).unwrap();
         rt.paste_content(rune::ClipboardContent::new("").with_image(image));
@@ -2642,7 +2741,7 @@ pub(crate) mod tests {
         assert!(fake.uploads().is_empty(), "nothing goes until Send");
         assert!(writes(&fake, 10, "reply").is_empty());
         type_reply(&mut rt, "See");
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, sent_back);
         let names: Vec<_> = fake.uploads().into_iter().map(|(url, name, _)| (url, name)).collect();
         let url = format!("{KEPT}/api/files");
@@ -2650,7 +2749,7 @@ pub(crate) mod tests {
         assert_eq!(writes(&fake, 10, "reply")[0]["text"], "See");
         assert_eq!(files_sent(&fake), [serde_json::json!([101, 102])], "one post, once");
         assert!(!has(&rt, "chip-0"), "the files leave the draft once sent");
-        assert_eq!(read(&mut rt, |st| st.prefs.get::<serde_json::Value>(&attach::key(&draft_key(KEPT, 10)))), None);
+        assert_eq!(read(&mut rt, |st| crate::prefs::get::<serde_json::Value>(&st.prefs, &attach::key(&draft_key(KEPT, 10)))), None);
     }
 
     #[test]
@@ -2658,7 +2757,7 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         paste_image(&mut rt);
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, sent_back);
         assert_eq!(writes(&fake, 10, "reply")[0]["text"], "");
         assert_eq!(files_sent(&fake), [serde_json::json!([101])]);
@@ -2676,7 +2775,7 @@ pub(crate) mod tests {
         assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("plan.pdf"));
         assert_eq!(text_of(&rt, "chip-status-0").as_deref(), Some("1.0 KB"));
         fake.hold_uploads();
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         // The fake holds the upload half sent: block until it says so, then one frame draws it.
         fake.wait_for_half_sent();
         rt.frame(1.0 / 60.0);
@@ -2692,10 +2791,10 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         paste_image(&mut rt);
-        rt.click("pick-18-A");
+        crate::ui_tests::tap(&mut rt, "pick-18-A");
         rt.frame(1.0 / 60.0);
         type_reply(&mut rt, "See the picture");
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, sent_back);
         let answers: Vec<serde_json::Value> = fake
             .written()
@@ -2718,7 +2817,7 @@ pub(crate) mod tests {
         paste_image(&mut rt);
         type_reply(&mut rt, "See");
         fake.answer_uploads(Some((413, r#"{"error":"size"}"#)));
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, sent_back);
         assert_eq!(
             text_of(&rt, "chip-status-0").as_deref(),
@@ -2728,7 +2827,7 @@ pub(crate) mod tests {
         assert!(writes(&fake, 10, "reply").is_empty(), "no post without its files");
         assert_eq!(draft_text(&mut rt), "See");
         fake.answer_uploads(None);
-        rt.click("chip-retry-0");
+        crate::ui_tests::tap(&mut rt, "chip-retry-0");
         until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.draft.text.is_empty()));
         assert_eq!(fake.uploads().len(), 2, "the failed upload and its retry");
         assert_eq!(files_sent(&fake), [serde_json::json!([102])]);
@@ -2761,7 +2860,7 @@ pub(crate) mod tests {
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         assert_eq!(draft_text(&mut rt), "Later");
         assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.files.is_empty()));
         assert_eq!(fake.uploads()[0].2, png(4, 4), "the copy on the device is what goes");
         assert_eq!(files_sent(&fake), [serde_json::json!([101])]);
@@ -2790,7 +2889,7 @@ pub(crate) mod tests {
         type_reply(&mut rt, "Yes");
         fake.lose_writes(true);
         fake.after_write("POST /api/topics/10/reply", "/api/topics/10", after);
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_none_or(|u| u.check != Check::Reading))
         });
@@ -2858,14 +2957,14 @@ pub(crate) mod tests {
         for w in ["PDF", "plan.pdf", "182.0 KB", "old.txt was removed", "lost.zip is missing"] {
             assert!(words.contains(&w.to_owned()), "{w}: {words:?}");
         }
-        rt.click("file-8");
+        crate::ui_tests::tap(&mut rt, "file-8");
         rt.frame(1.0 / 60.0);
         assert_eq!(rt.take_url_requests(), [format!("{KEPT}/files/8")]);
     }
 
     /// Opens image 7 by a press and waits for its pixels.
     pub(crate) fn image_open(rt: &mut Runtime<State>) {
-        rt.click("file-7");
+        crate::ui_tests::tap(rt, "file-7");
         until(rt, |st| matches!(st.top(), Screen::Image(i) if image::full_loaded(&i.origin, i.id)));
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
@@ -2888,7 +2987,7 @@ pub(crate) mod tests {
             assert!(full[2] > size.0 * 0.8 && full[2] <= size.0, "fitted to the width: {full:?}");
             assert!((full[2] / full[3] - 2.0).abs() < 0.01, "its shape kept: {full:?}");
             compare(&mut rt, name);
-            rt.click("back");
+            crate::ui_tests::tap(&mut rt, "back");
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
             for _ in 0..30 {
                 rt.frame(1.0 / 60.0);
@@ -2958,7 +3057,7 @@ pub(crate) mod tests {
         rt.touch(2, rune::TouchPhase::Ended, cx + 110.0, cy + 20.0, 0.10);
         rt.touch(1, rune::TouchPhase::Ended, cx - 50.0, cy + 20.0, 0.11);
         rt.frame(0.4);
-        rt.click("back");
+        crate::ui_tests::tap(&mut rt, "back");
         until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
     }
 
@@ -2971,7 +3070,7 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 500);
         image_open(&mut rt);
         assert_eq!(image::full_size(KEPT, 7), Some((3000, 1500)));
-        rt.click("back");
+        crate::ui_tests::tap(&mut rt, "back");
         until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
@@ -2985,13 +3084,13 @@ pub(crate) mod tests {
         with_files(&fake);
         let mut rt = opened(&fake, PHONE, 500);
         // The fake holds no bytes for file 12: the read fails, as it does offline.
-        rt.click("file-12");
+        crate::ui_tests::tap(&mut rt, "file-12");
         until(&mut rt, |_| image::full_failed(KEPT, 12));
         assert!(has(&rt, "image-failed"), "the screen says so");
         assert!(!has(&rt, "image-loading"));
         crate::ui::icons::assert_glyph(&rt, "image-retry", "Retry");
         fake.file(12, &png(100, 100));
-        rt.click("image-retry");
+        crate::ui_tests::tap(&mut rt, "image-retry");
         until(&mut rt, |_| image::full_loaded(KEPT, 12));
         assert!(has(&rt, "image-full"));
         assert!(!has(&rt, "image-failed"));
@@ -3012,7 +3111,7 @@ pub(crate) mod tests {
         type_reply(&mut rt, "Yes");
         fake.lose_writes(true);
         fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_files("Yes", None));
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
         });
@@ -3020,7 +3119,7 @@ pub(crate) mod tests {
         // The post is not there, so the draft is sent again; the hour its file's id lasts is over.
         CLOCK.store(crate::ui_tests::NOW + crate::ui_tests::DAY, std::sync::atomic::Ordering::SeqCst);
         fake.answer_writes(200, r#"{"ok":true}"#);
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.files.is_empty()));
         assert_eq!(fake.uploads().len(), 2, "the file goes up again from its copy");
         assert_eq!(files_sent(&fake).last(), Some(&serde_json::json!([102])));
@@ -3044,7 +3143,7 @@ pub(crate) mod tests {
         paste_image(&mut rt);
         assert!(!has(&rt, "chip-0"), "a file that would not survive a restart is not shown as attached");
         assert!(texts(&rt).contains(&"Could not keep pasted-1.png on this device.".to_owned()));
-        assert_eq!(read(&mut rt, |st| st.prefs.get::<serde_json::Value>(&attach::key(&draft_key(KEPT, 10)))), None);
+        assert_eq!(read(&mut rt, |st| crate::prefs::get::<serde_json::Value>(&st.prefs, &attach::key(&draft_key(KEPT, 10)))), None);
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -882,3 +882,49 @@ fn status_lists_a_held_slot_on_the_review_worker_even_when_it_is_disconnected() 
         "{text}"
     );
 }
+
+/// A command that changes what a tick acts on raises the dispatcher's wake
+/// once it has run (pipeline.md, "Tick cadence"); a read, or a command
+/// that failed, raises nothing.
+#[test]
+fn a_command_that_changes_a_ticks_work_wakes_the_dispatcher() {
+    let dir = crate::testing::TempDir::new("server", "wakes");
+    let text = crate::config::testing::text("yard.db");
+    let mut server = quiet_server();
+    server.config = Config::parse(&text, dir.path()).unwrap().into();
+    let parse = |args: &[&str]| {
+        let args = ["yard", "--config", "c"].iter().chain(args);
+        crate::cli::Cli::try_parse_from(args).unwrap().command
+    };
+    let answer = |args: &[&str]| {
+        let request = Request {
+            command: parse(args),
+            stdin: String::new(),
+            token: None,
+        };
+        server.answer_from(&request, crate::service::actor::own_uid())
+    };
+
+    let shown = answer(&["status"]);
+    assert!(!server.shared.wake.raised(), "{shown:?}");
+    let refused = answer(&["unpark", "t-999", "--ruling", "try again"]);
+    assert!(matches!(refused, Response::Error(_)), "{refused:?}");
+    assert!(!server.shared.wake.raised());
+
+    let paused = answer(&["pause", "--reason", "a test"]);
+    assert!(matches!(paused, Response::Ok(_)), "{paused:?}");
+    assert!(server.shared.wake.raised());
+
+    for args in [
+        &["claim", "t-1", "--lease-secs", "60"][..],
+        &["unpark", "t-1", "--ruling", "w"],
+        &["ticket", "close", "t-1", "--note", "w"],
+        &["ticket", "block", "t-1", "--by", "t-2"],
+        &["park", "move", "t-1", "--to", "owner", "--why", "w"],
+    ] {
+        assert!(wakes_dispatcher(&parse(args)), "{args:?}");
+    }
+    for args in [&["status"][..], &["ticket", "show", "t-1"]] {
+        assert!(!wakes_dispatcher(&parse(args)), "{args:?}");
+    }
+}

@@ -604,7 +604,7 @@ mod tests {
     fn a_stop_alerts_every_role_the_host_key_lists() {
         let (mut store, _) = store();
         let text = format!(
-            "{}\n[roles.ops]\n\n[roles.pace]\n\n[alerts]\nhost = [\"ops\", \"pace\"]\n",
+            "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.pace]\n\n[alerts]\nhost = [\"ops\", \"pace\"]\n",
             crate::config::testing::text("yard.db")
         );
         let routing = crate::config::Config::parse(&text, std::path::Path::new(""))

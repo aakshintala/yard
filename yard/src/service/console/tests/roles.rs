@@ -482,7 +482,8 @@ fn a_role_with_no_status_has_nulls_and_an_unknown_role_is_404() {
     }
 }
 
-const TWO_ROLES: &str = "\n[roles.coordinator]\n\n[roles.design]\n";
+const TWO_ROLES: &str =
+    "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\n\n[roles.design]\n";
 
 #[test]
 fn the_roles_are_the_built_ins_and_the_configs_roles_tables() {
