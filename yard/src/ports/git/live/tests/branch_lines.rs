@@ -53,15 +53,15 @@ fn lines_moved_between_files_are_read_as_moved() {
 
     let mut moved = sandbox.git.moved_lines(&worktree).unwrap();
     moved.sort_by(|a, b| a.path.cmp(&b.path));
-    let file = |path: &str, removed, added| MovedLines {
-        path: path.to_string(),
-        removed,
-        added,
-    };
+    let counts: Vec<_> = moved
+        .iter()
+        .map(|file| (file.path.as_str(), file.removed.len(), file.added.len()))
+        .collect();
     assert_eq!(
-        moved,
-        [file("src/a.rs", 1_000, 0), file("src/b \"c\".rs", 0, 1_000)]
+        counts,
+        [("src/a.rs", 1_000, 0), ("src/b \"c\".rs", 0, 1_000)]
     );
+    assert_eq!(moved[0].removed[0], "fn widget_number_1() -> usize { 1 }");
     let size =
         crate::conductor::split::size(&sandbox.git.branch_lines(&worktree).unwrap(), &moved, &[]);
     assert_eq!((size.lines, size.moved), (1_030, 1_000));

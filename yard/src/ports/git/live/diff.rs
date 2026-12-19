@@ -173,8 +173,8 @@ pub(super) fn moved_lines(diff: &str) -> Vec<MovedLines> {
                 let path = diff_name(name, "b/").or(old_path.take());
                 files.push(MovedLines {
                     path: path.unwrap_or_default(),
-                    removed: 0,
-                    added: 0,
+                    removed: Vec::new(),
+                    added: Vec::new(),
                 });
             } else if plain.starts_with("@@") {
                 in_hunk = true;
@@ -185,13 +185,18 @@ pub(super) fn moved_lines(diff: &str) -> Vec<MovedLines> {
             continue;
         };
         if line.starts_with(OLD_MOVED) {
-            file.removed = file.removed.saturating_add(1);
+            file.removed.push(moved_text(line));
         } else if line.starts_with(NEW_MOVED) {
-            file.added = file.added.saturating_add(1);
+            file.added.push(moved_text(line));
         }
     }
-    files.retain(|file| file.removed > 0 || file.added > 0);
+    files.retain(|file| !file.removed.is_empty() || !file.added.is_empty());
     files
+}
+
+/// The text of a coloured `-` or `+` line: no colour codes, no marker.
+fn moved_text(line: &str) -> String {
+    uncoloured(line).chars().skip(1).collect()
 }
 
 /// `line` with git's colour codes (`ESC [ ... m`) taken out.

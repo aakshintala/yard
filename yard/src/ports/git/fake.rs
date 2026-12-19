@@ -705,14 +705,16 @@ impl FakeGit {
             .collect();
     }
 
-    /// What `moved_lines` returns from now on: `(path, removed, added)`.
+    /// What `moved_lines` returns from now on: `(path, removed, added)`, the
+    /// counts of lines named `moved line 0`, `moved line 1`, ... so the
+    /// removals of one file match the additions of another.
     pub fn set_moved_lines(&self, files: &[(&str, u32, u32)]) {
         *self.moved_lines.borrow_mut() = files
             .iter()
             .map(|(path, removed, added)| MovedLines {
                 path: path.to_string(),
-                removed: *removed,
-                added: *added,
+                removed: (0..*removed).map(|n| format!("moved line {n}")).collect(),
+                added: (0..*added).map(|n| format!("moved line {n}")).collect(),
             })
             .collect();
     }

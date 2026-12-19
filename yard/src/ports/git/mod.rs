@@ -164,12 +164,14 @@ pub struct FileLines {
 /// as moved in the ticket's branch against main: lines removed here that are
 /// added unchanged elsewhere in the diff, and lines added here that were
 /// removed elsewhere. Under the path [`FileLines`] gives the file
-/// (pipeline.md, "Splitting a big ticket"; t-1151).
+/// (pipeline.md, "Splitting a big ticket"; t-1151). The lines' text is kept
+/// so a removal pairs only with an addition of the same text, whatever
+/// paths are left out of the count.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovedLines {
     pub path: String,
-    pub removed: u32,
-    pub added: u32,
+    pub removed: Vec<String>,
+    pub added: Vec<String>,
 }
 
 /// A change one side of a merge made that the merge commit undid.

@@ -10,8 +10,8 @@ use super::port::numstat_lines;
 use super::{GLOBAL_CONFIG, LiveGit, NOTHING_TO_COMMIT};
 use crate::ports::PortError;
 use crate::ports::git::{
-    FileLines, Git, Located, MergeMain, Migrations, MovedLines, RENUMBER_MESSAGE, Remerged,
-    Renumber, Resolution, Start, Undone, VersionFormat, Worktree,
+    FileLines, Git, Located, MergeMain, Migrations, RENUMBER_MESSAGE, Remerged, Renumber,
+    Resolution, Start, Undone, VersionFormat, Worktree,
 };
 use crate::types::{CommitSha, TicketId};
 

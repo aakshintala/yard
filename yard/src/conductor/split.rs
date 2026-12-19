@@ -5,6 +5,8 @@
 //! backstop counts a built branch with it; the questions job's estimate is
 //! told to count the same way.
 
+use std::collections::HashMap;
+
 use crate::config::{Generated, Glob};
 use crate::ports::git::{FileLines, MovedLines};
 
@@ -69,16 +71,29 @@ pub fn size(files: &[FileLines], moved: &[MovedLines], generated: &[Generated]) 
     let lines = paths
         .iter()
         .fold(0u32, |total, (_, lines)| total.saturating_add(*lines));
-    let (removed, added) = moved
+    // A moved line comes off only when a counted file's removal and a
+    // counted file's addition are the same text: the pairs are matched
+    // after the uncounted paths are left out, not by totals.
+    let mut removed: HashMap<&str, u32> = HashMap::new();
+    for line in moved
         .iter()
         .filter(|file| !uncounted(&file.path, generated))
-        .fold((0u32, 0u32), |(removed, added), file| {
-            (
-                removed.saturating_add(file.removed),
-                added.saturating_add(file.added),
-            )
-        });
-    let moved = removed.min(added).min(lines);
+        .flat_map(|file| &file.removed)
+    {
+        *removed.entry(line).or_default() += 1;
+    }
+    let mut matched = 0u32;
+    for line in moved
+        .iter()
+        .filter(|file| !uncounted(&file.path, generated))
+        .flat_map(|file| &file.added)
+    {
+        if let Some(left) = removed.get_mut(line.as_str()).filter(|left| **left > 0) {
+            *left -= 1;
+            matched = matched.saturating_add(1);
+        }
+    }
+    let moved = matched.min(lines);
     Size {
         lines: lines - moved,
         moved,
@@ -136,11 +151,13 @@ mod tests {
         assert_eq!(size.paths, vec![("src/moved.rs".to_string(), 2)]);
     }
 
-    fn moved(path: &str, removed: u32, added: u32) -> MovedLines {
+    /// Moved lines named `<block> <n>`, `n` below the counts.
+    fn moved(path: &str, removed: &str, added: &str, count: u32) -> MovedLines {
+        let lines = |block: &str, count| (0..count).map(|n| format!("{block} {n}")).collect();
         MovedLines {
             path: path.to_string(),
-            removed,
-            added,
+            removed: lines(removed, if removed.is_empty() { 0 } else { count }),
+            added: lines(added, if added.is_empty() { 0 } else { count }),
         }
     }
 
@@ -151,7 +168,10 @@ mod tests {
         let files = [file("src/old.rs", 0, 1_000), file("src/new.rs", 1_000, 0)];
         let size = size(
             &files,
-            &[moved("src/old.rs", 1_000, 0), moved("src/new.rs", 0, 1_000)],
+            &[
+                moved("src/old.rs", "x", "", 1_000),
+                moved("src/new.rs", "", "x", 1_000),
+            ],
             &[],
         );
         assert_eq!(size.lines, 1_000);
@@ -183,12 +203,33 @@ mod tests {
             file("Cargo.lock", 50, 50),
         ];
         let moves = [
-            moved("src/a.rs", 100, 0),
-            moved("src/b.rs", 0, 200),
-            moved("Cargo.lock", 50, 50),
+            moved("src/a.rs", "x", "", 100),
+            moved("src/b.rs", "", "x", 200),
+            moved("Cargo.lock", "x", "x", 50),
         ];
         let size = size(&files, &moves, &[]);
         assert_eq!((size.lines, size.moved), (200, 100));
+    }
+
+    /// Distinct blocks crossing the generated boundary in opposite
+    /// directions are not one move: block X leaves a counted file for a
+    /// generated one, block Y leaves a generated file for a counted one.
+    #[test]
+    fn unrelated_moves_across_the_generated_boundary_do_not_pair() {
+        let files = [
+            file("src/a.rs", 0, 1_000),
+            file("gen/x.rs", 1_000, 0),
+            file("gen/y.rs", 0, 1_000),
+            file("src/b.rs", 1_000, 0),
+        ];
+        let moves = [
+            moved("src/a.rs", "x", "", 1_000),
+            moved("gen/x.rs", "", "x", 1_000),
+            moved("gen/y.rs", "y", "", 1_000),
+            moved("src/b.rs", "", "y", 1_000),
+        ];
+        let size = size(&files, &moves, &[generated("gen/**")]);
+        assert_eq!((size.lines, size.moved), (2_000, 0));
     }
 
     #[test]
