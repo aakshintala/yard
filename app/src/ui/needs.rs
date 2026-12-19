@@ -789,7 +789,11 @@ fn screen(
         .h_full()
         .child(top)
         .children(card::on(device).then(|| card::rule(device, k)))
-        .child(card::follow(list(owed, unread, nav, d, k), device))
+        // The card's clip is inside its hairline: a swipe's Dismiss at the list's edge keeps 1 in.
+        .child(card::follow(
+            list(owed, unread, nav, d, k).pr(if card::on(device) { 1.0 } else { 0.0 }),
+            device,
+        ))
         .children((wide && d.selecting).then(|| bar(owed, d, false, k)))
 }
 

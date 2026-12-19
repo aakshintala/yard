@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use rune::accesskit::Action;
+use rune::rune_a11y::Action;
 use rune::{Key, Runtime};
 use serde_json::{Value, json};
 
@@ -78,7 +78,7 @@ fn opened(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
-    rt.click("role-coordinator");
+    crate::ui_tests::tap(&mut rt, "role-coordinator");
     rt.frame(1.0 / 60.0);
     until(&mut rt, |st| {
         st.screens.iter().any(|(_, s)| {
@@ -131,7 +131,7 @@ fn a_send_from_the_box_shows_at_the_foot_of_the_conversation() {
     after.push((94, 8, "owner", "Good."));
     fake.after_write("POST /api/topics", "/api/topics/90", standing(&after));
     assert!(!has(&rt, "message-94"));
-    rt.click("compose-text");
+    crate::ui_tests::tap(&mut rt, "compose-text");
     rt.frame(1.0 / 60.0);
     press(&mut rt, Key::End);
     typed(&mut rt, "Good.");
@@ -177,7 +177,7 @@ fn the_seen_tell_reaching_yardd_before_a_send_does_not_show_the_send() {
     });
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "message-94"), "the tell is not the send");
-    rt.click("compose-text");
+    crate::ui_tests::tap(&mut rt, "compose-text");
     rt.frame(1.0 / 60.0);
     typed(&mut rt, "Good.");
     press(&mut rt, Key::Enter);
@@ -243,7 +243,7 @@ fn lost_send(fake: &Arc<Fake>, stored_page: String) -> Runtime<State> {
     let mut rt = opened(fake, PHONE);
     fake.lose_writes(true);
     fake.after_write("POST /api/topics", "/api/topics/90", stored_page);
-    rt.click("compose-text");
+    crate::ui_tests::tap(&mut rt, "compose-text");
     rt.frame(1.0 / 60.0);
     press(&mut rt, Key::End);
     typed(&mut rt, "Good.");
@@ -290,7 +290,7 @@ fn a_standing_topic_that_cannot_be_read_on_the_first_visit_fails_the_page() {
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
-    rt.click("role-coordinator");
+    crate::ui_tests::tap(&mut rt, "role-coordinator");
     rt.frame(1.0 / 60.0);
     until(&mut rt, |st| {
         st.screens
@@ -668,7 +668,7 @@ fn reply_under(rt: &mut Runtime<State>, id: u64, phone: bool) {
         right_click(rt, &format!("acts-{id}"));
     }
     assert!(has(rt, "menu-reply"), "no Reply in the menu of message {id}");
-    rt.click("menu-reply");
+    crate::ui_tests::tap(rt, "menu-reply");
 }
 
 /// D-998-1 on the Mac and the iPhone: Reply under a message opens its thread, a reply there makes
@@ -686,7 +686,7 @@ fn a_reply_to_a_direct_message_starts_its_thread_at_the_messages_place() {
         // The reply in the thread's box goes to the message's thread.
         let replies = [(94, 7, "owner", "Which ticket?")];
         fake.after_write("POST /api/topics/91/reply", "/api/topics/91", dm_thread(&replies));
-        rt.click("reply");
+        crate::ui_tests::tap(&mut rt, "reply");
         rt.frame(1.0 / 60.0);
         typed(&mut rt, "Which ticket?");
         press(&mut rt, Key::Enter);
@@ -712,14 +712,14 @@ fn a_reply_to_a_direct_message_starts_its_thread_at_the_messages_place() {
         assert!(top(&rt, "entry-91") < top(&rt, "message-92"), "{size:?}");
         assert!(top(&rt, "message-92") < top(&rt, "entry-95"), "{size:?}");
         assert!(top(&rt, "entry-95") < top(&rt, "message-93"), "{size:?}");
-        rt.click("replies-91");
+        crate::ui_tests::tap(&mut rt, "replies-91");
         rt.frame(1.0 / 60.0);
         thread_on_top(&mut rt, 91);
         assert!(has(&rt, "thread-move"), "{size:?}: a Direct thread can be moved");
         // A later reply, through the fold, goes to the same thread and shows in it.
         let both = [(94, 7, "owner", "Which ticket?"), (98, 9, "owner", "The second one.")];
         fake.after_write("POST /api/topics/91/reply", "/api/topics/91", dm_thread(&both));
-        rt.click("reply");
+        crate::ui_tests::tap(&mut rt, "reply");
         rt.frame(1.0 / 60.0);
         typed(&mut rt, "The second one.");
         press(&mut rt, Key::Enter);
@@ -798,7 +798,7 @@ fn unread_message_threads_are_counted_stepped_to_and_read_one_by_one() {
         "{:?}",
         crate::ui_tests::texts(&rt)
     );
-    rt.click("new-replies");
+    crate::ui_tests::tap(&mut rt, "new-replies");
     rt.frame(1.0 / 60.0);
     let seek = channel(&mut rt, |c| c.seek);
     assert_eq!(seek, None, "the oldest unread thread is loaded: no older page is asked for");
@@ -818,10 +818,10 @@ fn move_in_a_direct_threads_bar_places_it_in_general() {
     reply_under(&mut rt, 91, false);
     rt.frame(1.0 / 60.0);
     thread_on_top(&mut rt, 91);
-    rt.click("thread-move");
+    crate::ui_tests::tap(&mut rt, "thread-move");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "thread-move-0"), "General is offered");
-    rt.click("thread-move-0");
+    crate::ui_tests::tap(&mut rt, "thread-move-0");
     let url = format!("{KEPT}/api/topics/91/place");
     until(&mut rt, |_| fake.written().iter().any(|(_, u, _)| u == &url));
     let sent: Vec<Value> = fake
@@ -1003,7 +1003,7 @@ fn on_the_iphone_a_reaction_from_the_sheet_reacts_to_a_direct_message() {
     frames(&mut rt, 45);
     rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
     frames(&mut rt, 2);
-    rt.click("menu-react-thumbs up");
+    crate::ui_tests::tap(&mut rt, "menu-react-thumbs up");
     frames(&mut rt, 2);
     assert_eq!(wrote(&mut rt, &fake, "/api/posts/91/reactions"), json!({"emoji": "👍"}));
     assert!(has(&rt, "acts-91-chip-0"), "no chip under message 91");
@@ -1036,7 +1036,7 @@ fn on_the_mac_quote_on_text_in_a_direct_message_goes_into_the_box() {
     frames(&mut rt, 2);
     assert!(has(&rt, "quote-91"), "no Quote beside the selection");
     right_click(&mut rt, "acts-91");
-    rt.click("menu-quote");
+    crate::ui_tests::tap(&mut rt, "menu-quote");
     frames(&mut rt, 2);
     assert_eq!(
         box_text(&mut rt),
@@ -1075,14 +1075,14 @@ fn on_the_iphone_select_text_in_the_sheet_offers_quote_and_returns_to_the_conver
     let mut rt = opened(&fake, PHONE);
     long_press(&mut rt, "body-91");
     assert!(has(&rt, "menu-copy") && has(&rt, "menu-select"), "no Copy text and Select text rows");
-    rt.click("menu-select");
+    crate::ui_tests::tap(&mut rt, "menu-select");
     frames(&mut rt, 3);
     assert!(has(&rt, "select-body-91"), "no selectable text shown");
     assert!(!has(&rt, "post-menu-reactions"), "the sheet stays open");
     rt.update(|_, tx| tx.select_all_text("select-body-91"));
     frames(&mut rt, 2);
     assert!(has(&rt, "quote-91"), "no Quote below the selection");
-    rt.click("quote-91");
+    crate::ui_tests::tap(&mut rt, "quote-91");
     frames(&mut rt, 3);
     assert_eq!(
         box_text(&mut rt),
@@ -1098,13 +1098,22 @@ fn on_the_iphone_done_leaves_select_text() {
     serve(&fake, THREE);
     let mut rt = opened(&fake, PHONE);
     long_press(&mut rt, "body-91");
-    rt.click("menu-select");
+    crate::ui_tests::tap(&mut rt, "menu-select");
     frames(&mut rt, 3);
     rt.update(|_, tx| tx.select_all_text("select-body-91"));
     frames(&mut rt, 2);
-    rt.click("select-done");
+    crate::ui_tests::tap(&mut rt, "select-done");
     frames(&mut rt, 3);
     assert!(!has(&rt, "select-body-91") && !has(&rt, "quote-91"));
     assert!(has(&rt, "body-91"), "the conversation is not back");
     assert_eq!(box_text(&mut rt), "");
+}
+
+/// D-943-1: a channel's unsure send saved by the old pin reads as `Unsure` after the move.
+#[test]
+fn old_unsure_send_reads() {
+    let prefs = crate::prefs::tests::old_prefs("channel-unsure");
+    let u = crate::prefs::get::<super::super::Unsure>(&prefs, "unsure:draft:work:eval")
+        .expect("the kept send reads");
+    assert_eq!((u.text.as_str(), u.files.clone(), u.since), ("Sent once", vec![101], 1765900000));
 }

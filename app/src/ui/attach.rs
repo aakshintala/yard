@@ -164,7 +164,7 @@ fn keep(st: &mut State, to: Target) {
 
 /// The files kept under `draft`.
 pub fn restored(st: &State, draft: &str) -> Vec<Attached> {
-    st.prefs.get(&key(draft)).unwrap_or_default()
+    crate::prefs::get(&st.prefs, &key(draft)).unwrap_or_default()
 }
 
 /// Shows `line` over the window for [`NOTICE_SECS`].
@@ -466,7 +466,7 @@ pub fn sent(st: &mut State, to: Target, ids: &[u64]) {
 /// Changes the files kept under the settings key `draft`, whose box is not open.
 fn edit_closed(st: &mut State, draft: &str, f: impl FnOnce(&mut Vec<Attached>, Option<&Path>)) {
     let key = key(draft);
-    let mut list: Vec<Attached> = st.prefs.get(&key).unwrap_or_default();
+    let mut list: Vec<Attached> = crate::prefs::get(&st.prefs, &key).unwrap_or_default();
     f(&mut list, st.attached.as_deref());
     if list.is_empty() {
         st.unset(&key);
