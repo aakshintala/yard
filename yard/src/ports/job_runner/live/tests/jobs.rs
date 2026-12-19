@@ -384,6 +384,8 @@ fn a_model_job_past_its_timeout_is_cancelled_and_fails() {
     assert_eq!(result.output, JobOutput::None);
     let log = fs::read_to_string(&result.log).unwrap();
     assert!(log.contains("ran past its timeout of 60 s"), "{log}");
+    // t-1094: the store names its reason from how the runner says it ended.
+    assert_eq!(result.usage.failure.as_deref(), Some("timeout"));
 }
 
 /// Verify finding: a job that ended well within its limit keeps its end,

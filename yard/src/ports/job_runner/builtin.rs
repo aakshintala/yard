@@ -647,8 +647,39 @@ fn record(
             "compactions": compactions,
             "lastContext": last_context,
             "cut": cut(finished),
+            "ended": ended_name(finished.last.ended),
+            "cleanExit": finished.last.clean_exit,
+            "exitCode": finished.last.exit_code,
+            "limit": finished.last.limit,
+            "error": finished.last.error.is_some(),
         },
     })
+}
+
+/// How `record`'s harness ended when it did not end well, for a job's
+/// `reason` (`docs/design/pipeline.md`, "Why a job failed"): `cut`, `idle`,
+/// `tool_idle`, `limit`, `exit <n>`, `signal` or `harness error`. `None`
+/// for a clean end, and for a record that predates these fields.
+pub fn failure_in(record: &Value) -> Option<String> {
+    let yard = record.get("yard")?;
+    let flag = |name: &str| yard.get(name).and_then(Value::as_bool);
+    if cut_in(record) {
+        return Some("cut".to_string());
+    }
+    match yard.get("ended").and_then(Value::as_str) {
+        Some("exited") | None => {}
+        Some(ended) => return Some(ended.to_string()),
+    }
+    if flag("limit") == Some(true) {
+        return Some("limit".to_string());
+    }
+    if flag("cleanExit") == Some(false) {
+        return Some(match yard.get("exitCode").and_then(Value::as_i64) {
+            Some(code) => format!("exit {code}"),
+            None => "signal".to_string(),
+        });
+    }
+    (flag("error") == Some(true)).then(|| "harness error".to_string())
 }
 
 /// Whether the harness's process died with no result of its own: it exited

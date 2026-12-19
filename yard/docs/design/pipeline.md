@@ -187,6 +187,17 @@ Reason: a refused form is corrected in the same session in seconds, where a mis-
 
 Rejected: a schema passed to the harness for its final message. Only some harnesses take one, and it cannot refuse and ask again. Rejected: an MCP server in every job for this one call. A command works in every harness that runs a shell, and each job already has the CLI and a token.
 
+### Why a job failed
+
+A ticket job that ends `failed` records a short reason in `jobs.reason`; one that succeeds leaves it NULL (t-1094). `Store::finish_job_using` writes it with the end, taking the first that applies:
+
+- The job ended by form: the outcome it named (`question`, `findings`, ...), or `blocked: <kind>` for a `blocked` form (`blocked: environment`, `blocked: denied`, `blocked: main_red`, `blocked: other`). A `STATUS: BLOCKED` line from a job that has no form gives `blocked: environment` or `blocked: denied`.
+- How the harness or command ended, as the job runner reports it in `Usage.failure`: `timeout` (past the job's limit), `exit <n>` (the harness or check command exited with code n), `signal` (it died with no exit code), `cut` (the harness died with no result line: a kill, an out-of-memory stop), `idle` or `tool_idle` (the supervisor stopped a silent session), `limit` (the harness hit a usage limit), `harness error` (it exited clean but reported an error), `lost` (the job dir or `exit` file was gone) or `stopped`.
+- What `yardd` wrote when it ended the job itself, by the log's first word: `lost` (a worker or job lost), `stopped` (`yard stop`, a cancel), `discarded`, `not started` (a dispatch that never started).
+- Otherwise `no_result`: the job ended with no form and nothing above.
+
+So `yard query "select reason, count(*) from jobs where state='failed' group by reason"` tells a review that found problems (`findings`) from one that crashed. A helper job's reason is the one `yard job` gives it, else this one.
+
 ## 3. The handoff form
 
 The form a job submits with `yard job end` is its handoff: what it did, how to check it, and what the next session needs to carry on. It is written at every job end, whatever the outcome, and stored in `handoffs` (`job`, `ticket`, `node`, `outcome`, `form` as JSON, `at`).
