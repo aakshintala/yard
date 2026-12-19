@@ -279,3 +279,23 @@ fn a_reply_in_a_resolved_alerts_thread_is_unread_and_its_history_is_not() {
     let read = json_of(&world, &format!("/api/topics/{one}"));
     assert_eq!(read["unread"], json!(true), "{read}");
 }
+
+#[test]
+fn a_dismissed_alert_never_opened_is_not_in_the_unread_list() {
+    let (world, phone) = enrolled_with("dismiss-unread", false);
+    let one = alert(&world, "stale:9", "A park has waited 4 hours");
+    // Dismissed from the list by a swipe, never opened: no read mark.
+    let (code, value) = dismiss(&world, &phone, &format!(r#"{{"topics": [{one}]}}"#));
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(needs_you(&world), Vec::<i64>::new());
+    let inbox = json_of(&world, "/api/inbox");
+    let unread: Vec<i64> = inbox["unread"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|topic| topic["id"].as_i64())
+        .collect();
+    assert!(!unread.contains(&one), "dismissed alert is unread: {inbox}");
+    let read = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(read["unread"], json!(false), "{read}");
+}
