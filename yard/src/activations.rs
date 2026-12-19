@@ -518,6 +518,9 @@ fn start(
         )?),
         _ => None,
     };
+    // The session-age rule decides: inside the TTL, or under the limit, a
+    // session is resumed, whatever the window (D-tokens-1).
+    let past_half = past_half && age != Some(Verdict::Resume);
     let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
         let session = session.as_ref().filter(|session| session.job.is_some())?;
         let ended_well = matches!(
@@ -528,6 +531,7 @@ fn start(
         (ended_well
             && age == Some(Verdict::Resume)
             && before.model.as_deref() == Some(name.as_str())
+            && jobs.same_harness(&handle, &name)
             && jobs.can_resume(&handle))
         .then_some((before, session, handle))
     });
@@ -5015,8 +5019,15 @@ mod tests {
     }
 
     #[test]
-    fn with_compaction_hooks_off_a_session_past_half_the_window_is_not_resumed() {
-        for (context, resumed) in [(60_000, false), (40_000, true)] {
+    fn with_compaction_hooks_off_the_session_age_rule_decides_not_the_window() {
+        // (context, seconds after the last turn, resumed): inside the TTL or
+        // under the limit a session resumes, past half the window or not.
+        for (context, later, resumed) in [
+            (60_000, 0, true),
+            (60_000, 7_200, true),
+            (200_000, 0, true),
+            (200_000, 7_200, false),
+        ] {
             let h = harness("compaction_hooks = false\ncompact_window_tokens = 100000");
             h.jobs.resumable();
             let t1 = ticket(&h.store, "one", &[]).id;
@@ -5026,11 +5037,97 @@ mod tests {
             });
             h.settled_park(t1);
             h.jobs.use_usage(Usage::default());
+            h.clock.advance(Duration::from_secs(later));
             h.park(t1);
             h.jobs.hold(true);
             h.tick();
-            assert_eq!(h.jobs.resumed().len() == 1, resumed, "{context}");
+            assert_eq!(h.jobs.resumed().len() == 1, resumed, "{context} {later}");
         }
+    }
+
+    #[test]
+    fn a_session_whose_harness_changed_on_the_same_model_starts_fresh() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.settled_park(t1);
+        h.jobs.change_harness();
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        assert_eq!(h.jobs.resumed(), Vec::new());
+    }
+
+    #[test]
+    fn a_session_past_the_ttl_over_the_limit_starts_fresh_with_the_whole_final_text_and_findings() {
+        use crate::store::{Cause, Held, ReviewKind};
+        use crate::types::CommitSha;
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let lease = Duration::from_secs(3_600);
+        h.store.claim(t1, "lane-a", lease).unwrap();
+        let run = h.store.start_run(t1, "lane-host").unwrap();
+        let review = h.store.new_job(run, t1, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        let (_, ids) = h
+            .store
+            .record_review(
+                Held {
+                    ticket: t1,
+                    holder: "lane-a",
+                    lease,
+                },
+                ReviewKind::Code,
+                &commit,
+                review,
+                &[(
+                    "the cache is never warmed".to_string(),
+                    Cause::Implementation,
+                )],
+                |id, ids| {
+                    crate::conductor::Event::Reviewed {
+                        node: None,
+                        job: review,
+                        review: id,
+                        commit: commit.clone(),
+                        findings: ids.to_vec(),
+                        kind: ReviewKind::Code,
+                        causes: vec![Cause::Implementation; ids.len()],
+                    }
+                    .to_row()
+                },
+            )
+            .unwrap();
+        let long = format!("{}END-OF-FINAL-TEXT", "y".repeat(3_000));
+        h.jobs.script_text(
+            JobKind::Activation,
+            JobState::Succeeded,
+            JobOutput::None,
+            &long,
+        );
+        h.jobs.use_usage(Usage {
+            last_context: Some(200_000),
+            ..Usage::default()
+        });
+        h.settled_park(t1);
+        h.jobs.use_usage(Usage::default());
+        h.clock.advance(Duration::from_secs(7_200));
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        assert_eq!(h.jobs.resumed(), Vec::new());
+        let started = h.jobs.started();
+        let brief = &started.last().unwrap().brief;
+        assert!(
+            brief.contains("## Handoff from the earlier session"),
+            "{brief}"
+        );
+        assert!(brief.contains(&long), "{brief}");
+        assert!(
+            brief.contains(&format!("- F-{}: the cache is never warmed", ids[0].0)),
+            "{brief}"
+        );
     }
 
     #[test]

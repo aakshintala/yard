@@ -2444,6 +2444,13 @@ fn a_fix_past_the_cache_ttl_over_the_token_limit_starts_new_with_a_handoff() {
     world.jobs.on_start(JobKind::Review, move |_| {
         clock.advance(Duration::from_secs(6 * 60));
     });
+    // The build's final text carries what its form does not.
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "TEXT-OUTSIDE-THE-FORM-5e3",
+    );
 
     build_then_fix(&world, ticket);
 
@@ -2459,6 +2466,11 @@ fn a_fix_past_the_cache_ttl_over_the_token_limit_starts_new_with_a_handoff() {
         .unwrap();
     assert!(fix.brief.contains("resume_max_tokens"), "{}", fix.brief);
     assert!(fix.brief.contains("APPROACH-7f1"), "{}", fix.brief);
+    assert!(
+        fix.brief.contains("TEXT-OUTSIDE-THE-FORM-5e3"),
+        "{}",
+        fix.brief
+    );
     assert!(
         fix.brief.contains("### The PR's unsettled findings"),
         "{}",

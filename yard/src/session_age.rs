@@ -46,10 +46,11 @@ impl TranscriptSize {
 
     /// The size of a session after a run that resumed it, from the size it
     /// had before: a reported context is the whole transcript; an estimate
-    /// adds the run's own bytes to an earlier estimate.
+    /// adds the run's own bytes to what the session had, reported or
+    /// estimated, and the sum is an estimate.
     pub fn after_resume(before: Option<Self>, run: Option<Self>) -> Option<Self> {
         match (before, run) {
-            (Some(before), Some(run)) if run.estimated && before.estimated => Some(Self {
+            (Some(before), Some(run)) if run.estimated => Some(Self {
                 tokens: before.tokens.saturating_add(run.tokens),
                 estimated: true,
             }),
@@ -59,10 +60,19 @@ impl TranscriptSize {
     }
 }
 
-/// The size of the file at `path`, a run's log: what an estimate counts.
-/// `None` when it cannot be read.
-pub fn file_bytes(path: &str) -> Option<u64> {
-    std::fs::metadata(path).ok().map(|meta| meta.len())
+/// The bytes a run wrote, from its `log`: the harness's own stream or event
+/// log beside it (`stdout`, `events.jsonl`), the larger, since `log` itself
+/// holds only the final text. The log's own size when neither is there;
+/// `None` when nothing can be read.
+pub fn transcript_bytes(log: &str) -> Option<u64> {
+    let len = |path: &std::path::Path| std::fs::metadata(path).ok().map(|meta| meta.len());
+    let dir = std::path::Path::new(log).parent();
+    let stream = dir
+        .into_iter()
+        .flat_map(|dir| [dir.join("stdout"), dir.join("events.jsonl")])
+        .filter_map(|path| len(&path))
+        .max();
+    stream.or_else(|| len(std::path::Path::new(log)))
 }
 
 /// The handoff a session that [`Verdict::Handoff`] starts fresh is sent in
@@ -275,6 +285,19 @@ mod tests {
     }
 
     #[test]
+    fn a_transcript_is_the_stream_beside_the_final_text() {
+        let dir = std::env::temp_dir().join(format!("yard-tb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("text");
+        std::fs::write(&log, "short answer").unwrap();
+        let log = log.display().to_string();
+        assert_eq!(transcript_bytes(&log), Some(12));
+        std::fs::write(dir.join("stdout"), vec![b'x'; 400_000]).unwrap();
+        assert_eq!(transcript_bytes(&log), Some(400_000));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_size_with_no_reported_context_is_bytes_over_four_marked_an_estimate() {
         assert_eq!(
             TranscriptSize::of_run(None, Some(4_000)),
@@ -308,6 +331,11 @@ mod tests {
         assert_eq!(
             TranscriptSize::after_resume(Some(estimate(10)), Some(reported)),
             Some(reported)
+        );
+        // A reported size the next run adds an estimate to stays counted.
+        assert_eq!(
+            TranscriptSize::after_resume(Some(reported), Some(estimate(5))),
+            Some(estimate(8))
         );
         assert_eq!(
             TranscriptSize::after_resume(Some(estimate(10)), None),

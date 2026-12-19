@@ -1304,7 +1304,7 @@ impl Store {
             ended
                 .log
                 .as_deref()
-                .and_then(crate::session_age::file_bytes),
+                .and_then(crate::session_age::transcript_bytes),
         );
         self.session_ended(row.session_id, now, run, row.resumed)?;
         let subject = row.subject()?;

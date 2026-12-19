@@ -115,7 +115,7 @@ fn an_unrestored_compaction_ends_a_timed_out_activation_compacted_but_not_a_stop
 }
 
 #[test]
-fn with_compaction_hooks_off_a_session_whose_last_context_is_unknown_is_not_resumed() {
+fn with_compaction_hooks_off_a_session_whose_last_context_is_unknown_is_resumed_inside_the_ttl() {
     let h = harness("compaction_hooks = false\ncompact_window_tokens = 100000");
     h.jobs.resumable();
     let t1 = ticket(&h.store, "one", &[]).id;
@@ -123,7 +123,7 @@ fn with_compaction_hooks_off_a_session_whose_last_context_is_unknown_is_not_resu
     h.park(t1);
     h.jobs.hold(true);
     h.tick();
-    assert!(h.jobs.resumed().is_empty());
+    assert_eq!(h.jobs.resumed().len(), 1);
 }
 
 #[test]

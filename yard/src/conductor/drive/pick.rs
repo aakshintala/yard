@@ -360,7 +360,24 @@ impl Conductor<'_> {
                 .into_iter()
                 .map(|finding| (finding.id.0, finding.body))
                 .collect();
-            let handoff = crate::session_age::handoff(None, &findings);
+            // The session's own final text, whole: its newest job's text.
+            let last = session
+                .and_then(|session| session.job.as_ref())
+                .and_then(|handle| {
+                    let job = self
+                        .store
+                        .jobs(ticket.id)
+                        .ok()?
+                        .into_iter()
+                        .find(|job| job.handle.as_ref() == Some(handle))?;
+                    let text = std::fs::read_to_string(job.log.as_deref()?).ok()?;
+                    Some((job.key, text))
+                });
+            let handoff = crate::session_age::handoff(
+                last.as_ref()
+                    .map(|(key, text)| (key.as_str(), text.as_str())),
+                &findings,
+            );
             if !handoff.is_empty() {
                 started.brief = format!("{}\n\n{handoff}", started.brief.trim_end());
             }
@@ -467,7 +484,7 @@ impl Conductor<'_> {
         }
         let run = crate::session_age::TranscriptSize::of_run(
             result.usage.last_context,
-            crate::session_age::file_bytes(&result.log),
+            crate::session_age::transcript_bytes(&result.log),
         );
         // A new session's row was cleared when it was prompted, so its own
         // run's size is all there is.
