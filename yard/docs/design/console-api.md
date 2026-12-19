@@ -1032,6 +1032,8 @@ Five cards describe faults a role repairs. They go to that role, and reach the o
 | A role reached its day's token cap | The role that paces quota across repos, the chief of staff | `[alerts] token_cap = "<chief of staff>"` |
 | An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "<chief of staff>"` |
 
+An activation ends badly when it ends `unsettled`, `timeout`, `failed` or `compacted` (roles.md, How an activation ends). One that exits 0 ending `BLOCKED` or `NEEDS_CONTEXT` is not `failed`: after posting to another role or adding a commitment it ends `waiting` and counts toward no `activation_failed` alert; with no write it is `unsettled`. A typed block (`BLOCKED: environment:`, `BLOCKED: denied:`) or a non-zero exit is `failed` (D-1071-1).
+
 Each role key takes a role's name or a list of names: the first takes the alert and the rest get a copy. A name that is not a configured role, or an empty list, fails config load. A role listed twice counts once. Yard records each copy when it writes it, so the alert's end closes every copy, whatever the list says by then. A copy written before yard recorded them is found by its text, whoever it went to. A role's close of its copy ends an alert a role may close (an activation that ended badly twice), as its close of the first role's post does, and a long writes list continues in the topic of each copy. A dispatch stop's alert goes to each role `[alerts] host` lists as a plain post, with no copy to close.
 
 The same table routes the condition alerts of parks.md section 1, which are not among the five and get no owner card:
