@@ -2614,3 +2614,7 @@
 2273 app/src/ui_tests.rs
 # t-1042: the merge of main brought channel.rs past main's ceiling; the channel's open-shelf state for the Shelf glyph stays
 2360 app/src/ui/channel.rs
+# t-1060: the merge of main brought ui_tests.rs to 2286 lines, past main's ceiling; this PR does not touch it
+2286 app/src/ui_tests.rs
+# t-1060: the lost-reply test waits for the answer to reach the console before it falls silent
+2673 app/src/ui/cards.rs
