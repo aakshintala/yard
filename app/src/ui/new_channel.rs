@@ -706,6 +706,31 @@ mod tests {
     }
 
     #[test]
+    fn a_sign_in_answer_for_a_covered_sheet_prompts_nothing_and_leaves_the_sheet_ready() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = sheet_ready(&fake);
+        fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
+        fake.hold_writes();
+        rt.click("new-channel-open");
+        rt.frame(1.0 / 60.0);
+        assert!(fake.wait_for_handled("/api/works", std::time::Duration::from_secs(10)));
+        // Search is opened over the sheet before the 401 comes.
+        rt.update(|st, _| crate::ui::search::open(st));
+        rt.frame(1.0 / 60.0);
+        let before = DONE.with(|n| n.get());
+        fake.release_writes();
+        until_landed(&mut rt, before);
+        assert!(read(&mut rt, |st| !st.signin.open), "no sign-in prompt over the covering screen");
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Search(_))));
+        let handled = |f: &Fake| f.handled().iter().filter(|u| u.ends_with("/api/works")).count();
+        assert_eq!(handled(&fake), 1, "nothing is sent again");
+        // The sheet under it is not left sending, so Open works once it is on top again.
+        rt.update(|st, _| crate::ui::back(st));
+        rt.frame(1.0 / 60.0);
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.busy)));
+    }
+
+    #[test]
     fn two_unanswered_sends_keep_the_name_first_sent_for_the_channel_a_read_back_finds() {
         let fake = Arc::new(Fake::console());
         fake.lose_writes(false);
