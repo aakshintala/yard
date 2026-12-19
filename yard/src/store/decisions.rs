@@ -599,8 +599,15 @@ impl Store {
         // passes every role check (identities.md, section 1).
         let too_big = open_park(&rows) == Some(ParkReason::TooBig);
         if too_big {
-            let repo = self.ticket(ticket)?.repo;
-            let taker = self.routing.taker_in("too_big", None, Some(&repo));
+            // The recorded taker, so a park moved by `yard park move`, or
+            // opened before a routing change, is ruled by the role holding it.
+            let taker = match self.open_park(ticket)? {
+                Some(park) => park.addressee,
+                None => {
+                    let repo = self.ticket(ticket)?.repo;
+                    self.routing.taker_in("too_big", None, Some(&repo))
+                }
+            };
             if by != taker && by != super::ADMIN {
                 return Err(StoreError::Refused {
                     ticket,

@@ -1546,11 +1546,11 @@ fn the_last_record_looks_past_a_block_and_the_other_triage_records() {
     }
 }
 
-/// D-1064-1: what a role's stand-up and improve run read of the parks
-/// (`Store::parks`) names the repo's role as taker, so each role sees the
-/// parks of its own repos and none of the other's.
+/// D-1064-1: the factory lines of a role's brief (`Store::factory_lines`,
+/// "The factory now") name the repo's role as each park's taker. The
+/// stand-up's own brief reads no parks, so this branch does not change it.
 #[test]
-fn parks_listed_for_the_stand_up_name_each_repos_own_role() {
+fn the_factory_lines_name_each_repos_own_role_as_its_parks_taker() {
     let mut routed = routing(&["alpha", "beta"], &[], &[]);
     routed.repo_roles = [
         ("example/a".to_string(), "alpha".to_string()),
@@ -1566,16 +1566,15 @@ fn parks_listed_for_the_stand_up_name_each_repos_own_role() {
     let b = store.new_ticket_by(Some("owner"), &b).unwrap().id;
     park(&store, a, "too_big", "big");
     park(&store, b, "too_big", "big");
-    let listed = store.parks().unwrap();
-    let of = |role: &str| -> Vec<TicketId> {
-        listed
-            .iter()
-            .filter(|park| park.taker == role)
-            .map(|park| park.ticket)
-            .collect()
-    };
-    assert_eq!(of("alpha"), vec![a]);
-    assert_eq!(of("beta"), vec![b]);
+    let lines = store.factory_lines(None).unwrap().join("\n");
+    assert!(
+        lines.contains(&format!("parked {a}: too_big for alpha")),
+        "{lines}"
+    );
+    assert!(
+        lines.contains(&format!("parked {b}: too_big for beta")),
+        "{lines}"
+    );
 }
 
 /// D-1064-1: a park wakes its taker, the repo's role, and the improve

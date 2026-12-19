@@ -113,6 +113,8 @@ Every default taker is the ticket's repo's role, `[repos.<name>] role` (roles.md
 
 Amended: owner 2026-12-19, one role per repo. Default takers that named a scheduling, design, tooling or triage role now name the repo's role or the chief of staff.
 
+Before a deploy of this routing the coordinator runs `yard config check` with the new build against the live `yard.toml`: it prints each park reason's taker for each repo that differs from where the reason went before the repo's role, and exits 1 when any does (D-1064-3). The coordinator logs on the ticket that none differs, and a difference blocks the deploy.
+
 Three reasons get more than a taker:
 
 | Reason | Rule |

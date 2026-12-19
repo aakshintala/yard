@@ -1677,6 +1677,14 @@ pub fn execute_store_on(
         } => host_resume(store, host, step, by.as_deref().unwrap_or("admin")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
+        Command::Config {
+            command: ConfigCommand::Check,
+        } => {
+            let (text, found) = crate::config::route_check::report(config);
+            let mut output = Output::new(json!({ "changed": found }), text)?;
+            output.code = u8::from(!found.is_empty());
+            Ok(output)
+        }
         Command::Config { .. } => Err(CliError::NeedsService("config reload")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
         Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),

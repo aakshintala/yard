@@ -1137,3 +1137,28 @@ fn every_park_reason_routes_where_it_did_before_the_repos_role() {
         }
     }
 }
+
+/// D-1064-3: `yard config check` reports no difference for the fixture, and
+/// names the reason, repo and both roles when a repo's role moves a reason.
+#[test]
+fn config_check_names_each_route_that_moved() {
+    let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml");
+    let text = format!("{}\n{fixture}", testing::text("yard.db"));
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(super::super::route_check::differences(&config).is_empty());
+    let (text, _) = super::super::route_check::report(&config);
+    assert!(text.starts_with("config ok: "), "{text}");
+    // The coordinator's list no longer holds `merge_workflow`: fiber's goes
+    // to its role, flywheel, and yard's still to its role, coordinator.
+    let moved = fixture.replace("parks = [\"merge_workflow\"]", "parks = []");
+    let text = format!("{}\n{moved}", testing::text("yard.db"));
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let found = super::super::route_check::differences(&config);
+    assert!(
+        found.iter().any(|each| each.reason == "merge_workflow"
+            && each.repo == "aakshintala/fiber"
+            && each.before == "coordinator"
+            && each.now == "flywheel"),
+        "{found:?}"
+    );
+}

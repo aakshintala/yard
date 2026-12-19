@@ -2487,3 +2487,45 @@ fn a_split_by_hand_as_admin_files_the_slices() {
     let filed = world.store.split_by_hand(TicketId(1), "admin", &slices);
     assert_eq!(filed.unwrap().len(), 2);
 }
+
+/// A `too_big` park handed on with `yard park move` is ruled and split by
+/// the role holding it, not by the role the config now routes it to.
+#[test]
+fn a_moved_too_big_park_is_ruled_and_split_by_the_role_that_holds_it() {
+    let world = parked_too_big("too-big-moved");
+    let routed = world
+        .store
+        .open_park(TicketId(1))
+        .unwrap()
+        .unwrap()
+        .addressee;
+    let holder = if routed == "switchyard" {
+        "surveyor"
+    } else {
+        "switchyard"
+    };
+    world
+        .store
+        .move_park(TicketId(1), holder, &routed, Some("not mine"), || Ok(()))
+        .unwrap();
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let slices = json!([slice("a"), slice("b")]);
+    let refused = world.store.split_by_hand(TicketId(1), &routed, &slices);
+    assert!(
+        format!("{refused:?}").contains(&format!("only {holder}, its park's taker")),
+        "{refused:?}"
+    );
+    let ruling = world.yard(&["unpark", "t-1", "--by", &routed, "--ruling", "whole"]);
+    assert!(
+        format!("{ruling:?}").contains(&format!("only {holder}, its park's taker")),
+        "{ruling:?}"
+    );
+    assert_eq!(
+        world
+            .store
+            .split_by_hand(TicketId(1), holder, &slices)
+            .unwrap()
+            .len(),
+        2
+    );
+}

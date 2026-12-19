@@ -24,6 +24,7 @@ mod load;
 pub mod park_clean;
 mod repo;
 mod role;
+pub mod route_check;
 pub mod routes;
 mod sections;
 
