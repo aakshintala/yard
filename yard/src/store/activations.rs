@@ -1340,23 +1340,21 @@ impl Store {
             return refused(format!("A-{id} is not running"));
         }
         let subject = row.subject()?;
-        if subject.kind == SubjectKind::Improve {
-            return refused(
-                "an improve run ends by its report: write it with the command your brief names"
-                    .to_string(),
-            );
-        }
         let (end, on) = match declare {
             Declare::Settled => {
+                if subject.kind == SubjectKind::Improve {
+                    return refused(
+                        "an improve run settles by its report: write it with the command your \
+                         brief names"
+                            .to_string(),
+                    );
+                }
                 if let Some(open) = self.held_open(&row, subject)? {
                     return refused(open);
                 }
                 (EndReason::Settled, None)
             }
             Declare::WaitingOn(name) => {
-                if name == &row.role {
-                    return refused(format!("{name} is this activation's own role"));
-                }
                 if name != OWNER && !self.routing.roles.iter().any(|role| role == name) {
                     return refused(format!("{name} is neither a configured role nor the owner"));
                 }
@@ -1404,11 +1402,10 @@ impl Store {
             },
             SubjectKind::Due if subject.wake.is_none() => {
                 let commitment = self.commitment(id)?;
-                (!commitment.repeat
-                    && matches!(
-                        commitment.state,
-                        CommitmentState::Open | CommitmentState::Fired
-                    ))
+                matches!(
+                    commitment.state,
+                    CommitmentState::Open | CommitmentState::Fired
+                )
                 .then(|| {
                     format!(
                         "commitment C-{id} is still open: mark it done or drop it with yard \
@@ -1720,6 +1717,13 @@ impl Store {
     /// Section 3's end reason of a job that exited.
     fn end_reason(&self, row: &Activation, succeeded: bool) -> Result<EndReason, StoreError> {
         let subject = row.subject()?;
+        // The role declared its end with `yard activation end`: on a clean
+        // exit the last declaration stands, whatever it wrote after it
+        // (D-1156-1, 2). `--settled` was refused while the store still held
+        // the subject open.
+        if succeeded && let Some(declared) = &row.declared {
+            return Ok(declared.end);
+        }
         // A repeating commitment stays open through its fires: a clean exit
         // settles the fire, any other ends it `failed` (section 3).
         if subject.kind == SubjectKind::Due && subject.wake == Some(Wake::Fire) {
@@ -1736,13 +1740,6 @@ impl Store {
                 true => EndReason::Settled,
                 false => EndReason::Failed,
             });
-        }
-        // The role declared its end with `yard activation end`: on a clean
-        // exit the last declaration stands, whatever it wrote after it
-        // (D-1156-1, 2). `--settled` was refused while the store still held
-        // the subject open.
-        if succeeded && let Some(declared) = &row.declared {
-            return Ok(declared.end);
         }
         let wake = subject.kind == SubjectKind::Due && subject.wake.is_some();
         // A `wake_on` match has nothing to settle: a clean exit settles it,

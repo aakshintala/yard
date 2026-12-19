@@ -608,7 +608,8 @@ worker_token_days = 30
 # activation_failed names this role first (roles.md, section 3). Defaults:
 # flywheel for surveyor, surveyor for flywheel and switchyard; any other role
 # has none and needs --to. Coordinator and design ratify each other:
-# roles.d/design.toml sets ratifier = "coordinator".
+# ratifier = "design" in roles.d/coordinator.toml, and in roles.d/design.toml
+# ratifier = "coordinator".
 # ratifier = "design"
 # The models the role runs on, a [models] step: one table, a list, or a
 # table of small, normal and deep (docs/design/models.md, section 1).

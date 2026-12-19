@@ -212,7 +212,7 @@ fn a_declaration_needs_one_line_a_running_activation_and_a_name_it_can_wait_on()
     ] {
         assert!(h.declare(id, Declare::Settled, why).is_err(), "{why:?}");
     }
-    for name in [ROLE, "nobody"] {
+    for name in ["nobody"] {
         let declare = Declare::WaitingOn(name.to_string());
         assert!(h.declare(id, declare, "why").is_err(), "{name}");
     }
@@ -325,4 +325,149 @@ fn the_owner_gets_it_when_the_ratifier_is_down_too() {
         alert.contains("Surveyor would have had this and is not running."),
         "{alert}"
     );
+}
+
+/// A fire of a repeating commitment that declares `--waiting-on` ends
+/// `waiting`: the declaration is read before the fire's clean-exit rule.
+#[test]
+fn a_repeating_fire_declaring_waiting_ends_waiting() {
+    let h = harness("");
+    h.store
+        .add_repeating_commitment(ROLE, "post:post", "read posts", 30, Some(1))
+        .unwrap();
+    h.jobs.hold(true);
+    h.post("surveyor", "all", PostKind::Post, None);
+    h.tick();
+    let id = h
+        .rows()
+        .into_iter()
+        .find(|row| row.subject.starts_with("due:F-"))
+        .expect("the fire's activation")
+        .id;
+    h.declare(id, Declare::WaitingOn("surveyor".to_string()), "asked")
+        .unwrap();
+    h.jobs.hold(false);
+    h.tick();
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+}
+
+/// A role may wait on its own role, and an improve run may declare a wait
+/// but not a settled end.
+#[test]
+fn a_role_may_wait_on_its_own_role_and_an_improve_run_may_wait() {
+    let h = harness("");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    let [id] = h.tick().try_into().unwrap();
+    h.declare(id, Declare::WaitingOn(ROLE.to_string()), "later")
+        .unwrap();
+    let subject = crate::store::Subject::parse("improve").unwrap();
+    let improve = h.store.start_activation(ROLE, subject, "owner").unwrap().id;
+    h.tick();
+    assert!(h.declare(improve, Declare::Settled, "x").is_err());
+    h.declare(improve, Declare::WaitingOn("owner".to_string()), "x")
+        .unwrap();
+}
+
+/// `--settled` is refused on a repeating commitment, which stays open
+/// until it is dropped.
+#[test]
+fn settled_is_refused_on_a_repeating_commitment() {
+    let h = harness("");
+    h.jobs.hold(true);
+    let commitment = h
+        .store
+        .add_repeating_commitment(ROLE, "ticket:*:merged", "look", 30, Some(1))
+        .unwrap();
+    let subject = crate::store::Subject::parse(&format!("due:{}", commitment.id)).unwrap();
+    let id = h.store.start_activation(ROLE, subject, "owner").unwrap().id;
+    h.tick();
+    let refused = h.declare(id, Declare::Settled, "looked").unwrap_err();
+    assert!(refused.to_string().contains("still open"), "{refused}");
+}
+
+/// `--settled` is refused while an alert (or a thread of one) is open.
+#[test]
+fn settled_is_refused_while_an_alert_is_open() {
+    let h = harness("");
+    h.jobs.hold(true);
+    let alert = h.post("yardd", ROLE, PostKind::Alert, None);
+    let reply = h.post("surveyor", ROLE, PostKind::Post, Some(alert));
+    h.tick();
+    let running: Vec<Activation> = h.rows();
+    assert!(!running.is_empty());
+    for row in running {
+        let refused = h.declare(row.id, Declare::Settled, "dealt").unwrap_err();
+        assert!(refused.to_string().contains("alert"), "{row:?} {refused}");
+        assert!(h.row(row.id).declared.is_none());
+    }
+    let _ = reply;
+}
+
+/// Runs `yard <args>` against the harness store, as the activation `id`'s
+/// token when given.
+fn cli(h: &mut Harness, id: Option<i64>, args: &[&str]) -> Result<crate::cli::Output, String> {
+    let (spare, _) = crate::store::testing::store();
+    let store = std::mem::replace(&mut h.store, spare).without_activation();
+    h.store = match id {
+        Some(id) => store.with_activation(id, ROLE),
+        None => store,
+    };
+    let args = ["yard", "--config", "unused.toml"]
+        .into_iter()
+        .chain(args.iter().copied());
+    let parsed = crate::cli::Cli::try_parse_from(args).map_err(|e| e.to_string())?;
+    crate::cli::execute_store(&parsed.command, &h.store, &h.config, &mut std::io::empty())
+        .map_err(|e| e.to_string())
+}
+
+/// The command: refused outside an activation and with both or neither
+/// flag, declares through an activation's token, and `show` prints the
+/// declaration.
+#[test]
+fn the_end_command_declares_and_show_prints_it() {
+    let mut h = harness("");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    let [id] = h.tick().try_into().unwrap();
+    let outside = cli(
+        &mut h,
+        None,
+        &["activation", "end", "--settled", "--why", "x"],
+    );
+    assert!(outside.unwrap_err().contains("activation's token"));
+    for args in [
+        &[
+            "activation",
+            "end",
+            "--settled",
+            "--waiting-on",
+            "owner",
+            "--why",
+            "x",
+        ][..],
+        &["activation", "end", "--why", "x"][..],
+    ] {
+        assert!(cli(&mut h, Some(id), args).is_err(), "{args:?}");
+    }
+    assert!(h.row(id).declared.is_none());
+    let out = cli(
+        &mut h,
+        Some(id),
+        &[
+            "activation",
+            "end",
+            "--waiting-on",
+            "surveyor",
+            "--why",
+            "asked in #8958",
+        ],
+    )
+    .unwrap();
+    assert!(out.text.contains("waiting"), "{}", out.text);
+    let shown = cli(&mut h, None, &["activation", "show", &id.to_string()]).unwrap();
+    for word in ["waiting", "surveyor", "asked in #8958"] {
+        assert!(shown.text.contains(word), "{word}: {}", shown.text);
+    }
+    assert_eq!(h.row(id).declared.unwrap().end, EndReason::Waiting);
 }
