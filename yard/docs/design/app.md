@@ -402,6 +402,7 @@ The box is one rounded rectangle (radius 22, padding 2, hairline border, the she
 - The search field takes at most 200 bytes of UTF-8, as console-api.md limits `q`: typing past the limit adds nothing, and a paste is cut at the last whole character within 200 bytes. No length message shows. If the console still refuses `q` for its length (400), the results area reads "Search is limited to 200 bytes", with no Try again.
 - On iPhone, Search opens over the place it was opened from, so Back and the edge swipe return to that channel or role's page; from 900 points it takes the main column. A thread's row and a ticket's row are separated by a one-point rule.
 - A page that fails to load after the first shows "Could not load more" and "Try again" in place of the loading row; it is not asked for again until Try again is pressed.
+- With all kinds, the sessions' hits (`GET /api/sessions/search`) are read beside the first page and drawn at once after the thread and ticket rows read so far; a next page of threads and tickets goes in before them (D-1044-1). A sessions' search that fails (500, no answer or timeout, 403) never fails the search: the thread and ticket hits stay and, where the session hits would be, one line reads "Sessions could not be searched" with Retry, which asks `/api/sessions/search` again for the same words and nothing else. A 401 `sign_in` shows "Sign in to search sessions" with Sign in, which reads only the sessions again once signed in.
 
 ## Tickets in the app
 

@@ -2390,7 +2390,8 @@
 # t-1036: grew 1527 -> 1528 lines
 # t-1036: grew 1528 -> 1534 lines
 # t-1049: grew 1534 -> 1535 lines
-1535 yard/src/store/decisions.rs
+# t-1059: grew 1535 -> 1553 lines
+1553 yard/src/store/decisions.rs
 # t-998: a message's thread in a Direct conversation reads as a thread (direct_in, per-post thread) and the Direct read carries threads[] (D-998-1); the rules are in topics/dm.rs
 1946 yard/src/service/console/topics.rs
 # t-998: a Direct conversation keeps its message threads and draws each with a fold at its place (D-998-1); the drawing is in channel/direct.rs
@@ -2464,7 +2465,10 @@
 2431 app/src/ui/cards.rs
 # t-788: search results' matched words draw bold, tested by the ink of a matched word; the merge of main adds its own lines
 # t-1004: grew 2063 -> 2075 lines
-2075 app/src/ui/search.rs
+# t-1044: grew 2075 -> 2100 lines
+# t-1044: grew 2100 -> 2108 lines
+# t-1044: grew 2108 -> 2148 lines
+2148 app/src/ui/search.rs
 # t-788: the Settings foot shows the console's address, and its test; the merge of main adds its own lines
 # t-1004: grew 1514 -> 1522 lines
 1522 app/src/ui/settings.rs
@@ -2496,10 +2500,13 @@
 # t-697: the last merge of main with t-697's tests
 # t-788: grew 2153 -> 2165 lines
 # t-1019: grew 2165 -> 2172 lines
+# t-1044: grew 2172 -> 2180 lines
+2180 app/src/ui_tests.rs
 # t-1040: grew 2172 -> 2196 lines
 # t-1040: grew 2196 -> 2250 lines
 # t-1040: grew 2250 -> 2260 lines
-2260 app/src/ui_tests.rs
+# t-1044: grew 2260 -> 2268 lines
+2268 app/src/ui_tests.rs
 # t-697: the last merge of main with t-697's unparked fields
 1740 yard/src/conductor/event.rs
 # t-697: the ticket Activity draws a notice to a role
@@ -2575,6 +2582,8 @@
 # t-1016: the merge of main brought ui_tests.rs to 2173 lines; the test device's `card: None` stays over
 2173 app/src/ui_tests.rs
 # t-1016: the Mac drawing marks a settings row cut by its list's foot, as it does one cut by the window's (CI drew its glyph tips at another ink)
+# t-1044: grew 2182 -> 2190 lines
+2190 app/src/ui_tests.rs
 2182 app/src/ui_tests.rs
 # t-1046: the shelf's Writes and `yard shelf` rows carry the D-1046-1 rules
 2031 yard/docs/design/console-api.md
