@@ -2506,6 +2506,8 @@
 # t-1040: grew 2172 -> 2196 lines
 # t-1040: grew 2196 -> 2250 lines
 # t-1040: grew 2250 -> 2260 lines
+2182 app/src/ui_tests.rs
+2260 app/src/ui_tests.rs
 # t-1044: grew 2260 -> 2268 lines
 2268 app/src/ui_tests.rs
 # t-697: the last merge of main with t-697's unparked fields
@@ -2556,10 +2558,10 @@
 # t-1036: grew 2215 -> 2219 lines
 # t-1036: grew 2219 -> 2221 lines
 # t-1049: grew 2221 -> 2223 lines
-2223 yard/src/cli.rs
+2211 yard/src/cli.rs
 # t-370: grew 1993 -> 2006 lines: GET /api/topics takes between=roles (the read is in topics/between.rs)
 # t-1045: grew 2006 -> 2008 lines
-2008 yard/src/service/console/topics.rs
+1999 yard/src/service/console/topics.rs
 # t-370: grew 1739 -> 1740 lines: re-exports BetweenPage and BETWEEN_PAGE
 # t-1045: grew 1740 -> 1742 lines
 # t-1045: grew 1742 -> 1747 lines
@@ -2586,11 +2588,15 @@
 # t-1044: grew 2182 -> 2190 lines
 2190 app/src/ui_tests.rs
 2182 app/src/ui_tests.rs
+# t-447: the channel read grew threads.rs
+2829 yard/src/service/console/tests/threads.rs
+# t-447: the keeper migration grew owner_said.rs
+1540 yard/src/store/owner_said.rs
 # t-1046: the shelf's Writes and `yard shelf` rows carry the D-1046-1 rules
 2031 yard/docs/design/console-api.md
 # t-1046: `yard shelf` joins the command enum, its dispatch and the reads-only list
 # t-1046: grew 2231 -> 2233 lines
-2233 yard/src/cli.rs
+2221 yard/src/cli.rs
 # t-1046: the shelf writes route POST and DELETE on /api/shelf/{id} and a bodiless removal
 1921 yard/src/service/console.rs
 # t-1046: StoreError gains the Shelf refusal and the shelf types are re-exported
