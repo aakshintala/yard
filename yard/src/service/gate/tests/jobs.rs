@@ -946,7 +946,8 @@ fn every_hold_of_a_build_names_its_cause() {
         | HeldBack::Restoring
         | HeldBack::TestsFull { .. }
         | HeldBack::Test { .. }
-        | HeldBack::MainFix { .. } => held.cause(),
+        | HeldBack::MainFix { .. }
+        | HeldBack::Marked { .. } => held.cause(),
     };
     let held = |slots: &BuildSlots, need: &Need| slots.take("b", Duration::ZERO, need).unwrap_err();
     let mut words = Vec::new();
@@ -1080,6 +1081,77 @@ fn a_red_mains_fix_takes_the_next_free_slot_first() {
     assert!(fixing.join().unwrap().is_err());
 }
 
+/// DECISION-1102-1: a build marked for this host takes the next free
+/// slot ahead of an unmarked build of its level that waited longer; the
+/// other waits and takes the slot after it. A marked build the host does
+/// not fit holds nobody back.
+#[test]
+fn a_build_marked_for_the_host_takes_the_next_free_slot_first() {
+    {
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("x", None);
+        let (tell, told) = std::sync::mpsc::channel();
+        let plain = need("small", 0, 0);
+        let waiting = {
+            let (slots, tell) = (slots.clone(), tell.clone());
+            std::thread::spawn(move || {
+                let noted = |why: &HeldBack| tell.send(("plain", why.cause())).unwrap();
+                let got = slots.take_noting("plain", FOREVER, &plain, &noted);
+                tell.send(("plain", "took")).unwrap();
+                got
+            })
+        };
+        assert_eq!(told.recv().unwrap(), ("plain", "full"));
+        let marked = Need {
+            marked: true,
+            ticket: Some(TicketId(2)),
+            ..need("small", 0, 0)
+        };
+        let marking = {
+            let (slots, tell) = (slots.clone(), tell.clone());
+            std::thread::spawn(move || {
+                let noted = |why: &HeldBack| tell.send(("marked", why.cause())).unwrap();
+                let got = slots.take_noting("marked", FOREVER, &marked, &noted);
+                tell.send(("marked", "took")).unwrap();
+                got
+            })
+        };
+        assert_eq!(told.recv().unwrap(), ("marked", "full"));
+        slots.free_key("x");
+        let took = loop {
+            match told.recv().unwrap() {
+                (who, "took") => break who,
+                _ => continue,
+            }
+        };
+        assert_eq!(took, "marked");
+        slots.free_key(took);
+        assert_eq!(waiting.join().unwrap(), Ok(1));
+        assert_eq!(marking.join().unwrap(), Ok(1));
+    }
+
+    // A marked build held by its repo's ceiling does not hold back another
+    // repo.
+    let slots = BuildSlots::new(2);
+    let ceiling = Need {
+        builds: Some(1),
+        marked: true,
+        ..need("large", 0, 0)
+    };
+    slots.reserve_with("l1", None, ceiling.clone());
+    let waiting = Arc::new(slots);
+    let marking = {
+        let slots = waiting.clone();
+        std::thread::spawn(move || slots.take("marked", Duration::from_millis(300), &ceiling))
+    };
+    waiting.until(|taken| taken.waiting.contains_key("marked"));
+    assert_eq!(
+        waiting.take("small", Duration::ZERO, &need("small", 0, 0)),
+        Ok(2)
+    );
+    assert!(marking.join().unwrap().is_err());
+}
+
 /// A check held for a build slot waits as `build_slot` on the pass's
 /// host, holding a lane, with the cause; a new cause splits the row, and
 /// the job's start ends it. Build and fix jobs take no build slot.
@@ -1204,6 +1276,7 @@ fn a_job_rank_is_ahead_on_its_first_difference() {
         not_fix: true,
         fixes_main_at: None,
         urgent_at: None,
+        unmarked: true,
         unclaimed: false,
         claimed_at: Some(crate::types::Timestamp(1)),
         ticket: TicketId(1),
@@ -1235,6 +1308,14 @@ fn a_job_rank_is_ahead_on_its_first_difference() {
                 ..base
             },
             "urgent_time",
+        ),
+        (
+            Rank {
+                unmarked: false,
+                claimed_at: Some(crate::types::Timestamp(9)),
+                ..base
+            },
+            "marked",
         ),
         (
             Rank {

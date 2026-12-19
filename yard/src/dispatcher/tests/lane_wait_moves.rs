@@ -47,6 +47,7 @@ impl Lanes for Moves {
                 not_fix: true,
                 fixes_main_at: None,
                 urgent_at: None,
+                unmarked: true,
                 unclaimed: false,
                 claimed_at: store.claimed_at(id).unwrap(),
                 ticket: id,

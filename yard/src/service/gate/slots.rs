@@ -212,7 +212,8 @@ impl Taken {
     /// Read, tested and, by the caller, promised under one lock, so two
     /// builds cannot both pass on one reading.
     /// What holds a build asking `need` now: [`Taken::fits`], and for a
-    /// build that is not a red main's fix, a waiting fix that would fit.
+    /// build that is not a red main's fix, a waiting fix that would fit;
+    /// then, for an unmarked build, a waiting marked one that would fit.
     fn held(&self, cap: u32, need: &Need) -> Option<HeldBack> {
         if let Some(why) = self.fits(cap, need) {
             return Some(why);
@@ -220,10 +221,26 @@ impl Taken {
         if need.fix {
             return None;
         }
-        self.fixes
+        if let Some(fix) = self
+            .fixes
             .values()
             .find(|fix| self.fits(cap, fix).is_none())
-            .map(|fix| HeldBack::MainFix { ticket: fix.ticket })
+        {
+            return Some(HeldBack::MainFix { ticket: fix.ticket });
+        }
+        // A waiting build marked for this host goes before unmarked ones of
+        // its level or below; a merge check and an urgent build are not held
+        // by it (DECISION-1102-1).
+        if need.marked || need.first || need.level == crate::types::Priority::Urgent {
+            return None;
+        }
+        self.waiting
+            .values()
+            .filter(|waits| waits.marked && waits.level <= need.level)
+            .find(|waits| self.fits(cap, waits).is_none())
+            .map(|waits| HeldBack::Marked {
+                ticket: waits.ticket,
+            })
     }
 
     /// What holds a build asking `need` on the host alone, waiters aside.

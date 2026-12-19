@@ -163,11 +163,14 @@ impl Gated<'_> {
         }
     }
 
-    /// Where `spec`'s ticket stands for a job slot, and what it asks.
-    fn job_ask(&self, spec: &JobSpec) -> Result<(JobAsk, Rank), PortError> {
+    /// Where `spec`'s ticket stands for a job slot of `host`, and what it
+    /// asks.
+    fn job_ask(&self, spec: &JobSpec, host: &str) -> Result<(JobAsk, Rank), PortError> {
         let reading = |error: StoreError| failed(format!("reading the ticket's rank: {error}"));
         let effective = self.store.effective_priorities().map_err(reading)?;
-        if let Some(found) = job_ask_in(self.store, spec.ticket, &effective).map_err(reading)? {
+        if let Some(found) =
+            job_ask_in(self.store, spec.ticket, &effective, host).map_err(reading)?
+        {
             return Ok(found);
         }
         // A ticket that is not open: its own level, no mark.
@@ -177,6 +180,7 @@ impl Gated<'_> {
             not_fix: true,
             fixes_main_at: None,
             urgent_at: None,
+            unmarked: true,
             unclaimed: false,
             claimed_at: self.store.claimed_at(spec.ticket).map_err(reading)?,
             ticket: spec.ticket,
@@ -193,11 +197,12 @@ impl Gated<'_> {
     /// waiter whose ticket was parked, stopped, held, closed or lost its lane
     /// (D-340-2), or whose rank changed, does not keep a free slot from one
     /// that may take it. It is read here, not left to the ticket's next pass:
-    /// a held ticket gets none.
+    /// a held ticket gets none. `host` is the one whose slots they are.
     fn waiters_now(
         &self,
         slots: &BuildSlots,
         own: TicketId,
+        host: &str,
     ) -> Result<HashMap<TicketId, Option<(JobAsk, Rank)>>, PortError> {
         let reading = |error: StoreError| failed(format!("reading a waiting ticket: {error}"));
         let waiting = slots.job_waiting();
@@ -214,7 +219,7 @@ impl Gated<'_> {
                 && self.store.is_claimed(ticket).map_err(reading)?
                 && !self.store.is_held(ticket).map_err(reading)?;
             let found = match live {
-                true => job_ask_in(self.store, ticket, &effective).map_err(reading)?,
+                true => job_ask_in(self.store, ticket, &effective, host).map_err(reading)?,
                 false => None,
             };
             now.insert(ticket, found);
@@ -499,11 +504,13 @@ impl Gated<'_> {
             && self.jobs.splits_checks();
         if slot {
             (self.clear)();
-            // The merge step's check goes ahead of builds waiting.
+            // The merge step's check goes ahead of builds waiting; a ticket
+            // marked for this host ahead of unmarked ones of its level.
             let need = Need {
                 first: spec.command.is_some(),
                 ..(self.need)(spec.ticket)
-            };
+            }
+            .on_host(self.store, self.host());
             let fix_now = &mut |asked: &Need| asked.ticket.is_some_and(|t| (self.need)(t).fix);
             match self
                 .slots
@@ -533,8 +540,14 @@ impl Gated<'_> {
         .then_some(review);
         let job_slots = self.pool(review);
         if job {
-            let taken = self.job_ask(spec).and_then(|(ask, rank)| {
-                let now = self.waiters_now(job_slots, spec.ticket)?;
+            // The host whose job slots these are, which a ticket's mark is
+            // read against.
+            let pool_host = match review {
+                true => crate::store::REVIEW_WORKER,
+                false => self.host(),
+            };
+            let taken = self.job_ask(spec, pool_host).and_then(|(ask, rank)| {
+                let now = self.waiters_now(job_slots, spec.ticket, pool_host)?;
                 Ok(job_slots.take_job(key, &ask, rank, &now))
             });
             match taken {

@@ -72,6 +72,15 @@ What the order does not touch:
 
 There is no ageing: a `low` ticket, or a `normal` one with no milestone, can wait as long as work ahead of it keeps arriving.
 
+### A ticket marked for a host goes first there
+
+A host that takes unmarked work (`only_marked = false`) serves its marked tickets first (DECISION-1102-1, t-1102). A ticket marked `host:<name>` can run nowhere else, while unmarked work can.
+
+- When host H gives its next lane, job slot or build slot (host checks included), a ticket marked for H goes before every unmarked ticket of its effective priority. It does not go before a higher priority, a red main's fix or an `urgent` ticket: those may be what the marked work waits on. In the lane order it moves ahead of the unmarked tickets of its level that sort directly before it, whatever their milestone, started or placed state; it stops at a ticket of another level, a fix, an urgent ticket or another marked one.
+- No slot is kept free for marked work. While a marked ticket waits for a slot on H that it fits, H starts no new unmarked work of its level or below needing that kind of slot, so the next one that frees goes to the marked ticket. Running work is never stopped.
+- With no marked ticket waiting, unmarked work fills H as before.
+- A ticket passed over for this waits `outranked` with key `marked` for a lane or job slot, and a build waits `build_slot` with cause `marked` (worker.md section 6b).
+
 ### Open pull requests limit new starts
 
 No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its lane count. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count. A pull request yard has seen closed without merging (the ticket's latest park or unpark is a `pr_closed` park) does not count until an unpark says it was reopened.

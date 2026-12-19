@@ -43,13 +43,14 @@ pub fn takes_a_job(kind: JobKind) -> bool {
     )
 }
 
-/// Where `ticket` stands for a job slot and what it asks, given every open
-/// ticket's effective priority. `None` when the ticket is not open, so it
-/// is no longer waiting for anything.
+/// Where `ticket` stands for a job slot of `host` and what it asks, given
+/// every open ticket's effective priority. `None` when the ticket is not
+/// open, so it is no longer waiting for anything.
 pub fn job_ask_in(
     store: &Store,
     ticket: TicketId,
     effective: &BTreeMap<TicketId, crate::store::Effective>,
+    host: &str,
 ) -> Result<Option<(JobAsk, Rank)>, StoreError> {
     let Some(effective) = effective.get(&ticket).copied() else {
         return Ok(None);
@@ -62,6 +63,7 @@ pub fn job_ask_in(
         not_fix: effective.fixes_main_at.is_none(),
         fixes_main_at: effective.fixes_main_at,
         urgent_at: effective.urgent_at,
+        unmarked: row.host_mark.as_deref() != Some(host),
         unclaimed,
         claimed_at,
         ticket,
@@ -80,7 +82,8 @@ pub fn job_ask_in(
 /// its repo's exemption after it.
 pub fn job_ask_of(store: &Store, ticket: TicketId) -> Result<JobAsk, StoreError> {
     let effective = store.effective_priorities()?;
-    Ok(match job_ask_in(store, ticket, &effective)? {
+    // What it asks does not depend on the host; only its rank does.
+    Ok(match job_ask_in(store, ticket, &effective, "")? {
         Some((ask, _)) => ask,
         None => JobAsk {
             ticket: Some(ticket),
@@ -93,7 +96,8 @@ pub fn job_ask_of(store: &Store, ticket: TicketId) -> Result<JobAsk, StoreError>
 /// Where a waiting job stands for a free job slot (worker.md section 6a):
 /// order.md section 3 as far as its second key (effective priority; among
 /// urgent tickets a red main's fix first, then the time `urgent` was set),
-/// then the earliest claim. The smaller goes first.
+/// then, on a host a ticket is marked for, that ticket before unmarked ones
+/// (DECISION-1102-1), then the earliest claim. The smaller goes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Rank {
     pub level: crate::types::Priority,
@@ -101,6 +105,10 @@ pub struct Rank {
     pub not_fix: bool,
     pub fixes_main_at: Option<crate::types::Timestamp>,
     pub urgent_at: Option<crate::types::Timestamp>,
+    /// `false` for a ticket marked for the host whose slot it asks: it goes
+    /// before unmarked tickets of its level, never above a higher level, a
+    /// red main's fix or an earlier `urgent` (DECISION-1102-1).
+    pub unmarked: bool,
     /// The ticket holds no live claim yet (its pass is about to take one):
     /// it goes after every claimed ticket of its level, as the newest claim
     /// would.
@@ -130,6 +138,8 @@ impl Rank {
             "main_fix"
         } else if self.urgent_at != behind.urgent_at {
             "urgent_time"
+        } else if self.unmarked != behind.unmarked {
+            "marked"
         } else if (self.unclaimed, self.claimed_at) != (behind.unclaimed, behind.claimed_at) {
             "claimed_earlier"
         } else {
@@ -181,6 +191,13 @@ pub struct Need {
     /// Free space it needs on the lanes disk, in GB: the repo's
     /// `test_free_gb`.
     pub test_disk_gb: u64,
+    /// The ticket is marked for the host whose slot it asks (`host:<name>`):
+    /// while it waits for a slot it fits, no unmarked build of its level or
+    /// below takes one there (DECISION-1102-1, worker.md section 6).
+    pub marked: bool,
+    /// The ticket's effective priority as the build began to wait; `normal`
+    /// for a build of no ticket.
+    pub level: crate::types::Priority,
 }
 
 impl Need {
@@ -199,7 +216,24 @@ impl Need {
             first: false,
             test_mem_mb: settings.map_or(0, |repo| repo.test_mem_gb.saturating_mul(1000)),
             test_disk_gb: settings.map_or(0, |repo| repo.test_free_gb),
+            marked: false,
+            level: crate::types::Priority::Normal,
         }
+    }
+
+    /// This need as it asks `host`'s slots: whether its ticket is marked for
+    /// `host`, and its effective level. A failed read leaves it unmarked and
+    /// `normal`, so the build waits in the plain order.
+    pub fn on_host(mut self, store: &Store, host: &str) -> Need {
+        if let Some(ticket) = self.ticket {
+            self.marked = store
+                .ticket(ticket)
+                .is_ok_and(|row| row.host_mark.as_deref() == Some(host));
+            if let Ok(effective) = store.effective_priority(ticket) {
+                self.level = effective.level;
+            }
+        }
+        self
     }
 
     /// [`Need::of`], marked as a red main's fix when `ticket` is one now.
@@ -325,6 +359,9 @@ pub enum HeldBack {
     /// A red main's fix that fits the host waits for a slot, and takes it
     /// first (order.md, Amendment 2026-12-12).
     MainFix { ticket: Option<TicketId> },
+    /// A build of a ticket marked for this host, of this build's level or
+    /// higher, waits for a slot it fits and takes it first (DECISION-1102-1).
+    Marked { ticket: Option<TicketId> },
     /// The host's CPU guard is set and a build started there less than
     /// [`START_SPACING`] ago: the next waits, so the reading it is admitted
     /// on holds the last start's load (repos.md, Amendment 2026-12-12).
@@ -364,6 +401,7 @@ impl HeldBack {
             HeldBack::Memory { .. } => "memory",
             HeldBack::Disk { .. } => "disk",
             HeldBack::MainFix { .. } => "main_fix",
+            HeldBack::Marked { .. } => "marked",
             HeldBack::Spacing { .. } => "spacing",
             HeldBack::Restoring => "restoring",
             HeldBack::TestsFull { .. } => "test_full",
@@ -403,6 +441,15 @@ impl std::fmt::Display for HeldBack {
             }
             HeldBack::MainFix { ticket: None } => {
                 write!(f, "a free slot goes first to the fix for red main")
+            }
+            HeldBack::Marked {
+                ticket: Some(ticket),
+            } => write!(
+                f,
+                "a free slot goes first to {ticket}, marked for this host"
+            ),
+            HeldBack::Marked { ticket: None } => {
+                write!(f, "a free slot goes first to a ticket marked for this host")
             }
             HeldBack::Memory { have_mb, need_mb } => write!(
                 f,

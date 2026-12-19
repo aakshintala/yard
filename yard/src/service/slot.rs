@@ -98,7 +98,7 @@ pub fn take(
         || config.check_timeout(),
         |settings| config.repo_check_timeout(settings),
     );
-    let mut need = Need::of_ticket(config, store, &repo, lane);
+    let mut need = Need::of_ticket(config, store, &repo, lane).on_host(store, &host);
     need.hold_secs = Some(timeout.as_secs()).filter(|secs| *secs > 0);
     need.claim_within = Some(CLAIM_WITHIN);
     // After a restart a worker host's holds come back only once its worker
