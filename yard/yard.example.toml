@@ -405,6 +405,9 @@ socket = "yardd.sock"
 host = "lane-host"
 # Optional: how often yardd looks for work, in seconds. Default 30.
 tick_secs = 30
+# Optional: the shortest wait, in seconds, between a tick and the next one
+# brought forward by a wake (a job's end, a command, a reload). Default 2.
+wake_floor_secs = 2
 # Optional: how long after a pass ends in a wait before it runs again, in
 # seconds. Default 60.
 wait_secs = 60
@@ -548,11 +551,12 @@ worker_token_days = 30
 # A name is lowercase letters, digits, - and _, and not owner, admin, all or yardd.
 # Absent, the roles are surveyor, flywheel and switchyard, with defaults.
 # Two settings sit in [roles] itself, here (docs/design/roles.md,
-# section 4): the role that chairs the stand-up, default flywheel, which
-# must have a table; and the minutes after the stand-up opens
-# that the chair starts though the others have not all ended, default 30.
+# section 4): the role that chairs the stand-up, which must have a table
+# (unset, the only role with a table chairs; with two or more it must be
+# set); and the minutes after the stand-up opens that the chair starts
+# though the others have not all ended, default 30.
 # [roles]
-# standup_chair = "flywheel"
+# standup_chair = "coordinator"
 # standup_wait_minutes = 30
 # The authority file, the owner's alone: carried whole before the charter in
 # every brief, and yard role charter apply never writes it. Required once a

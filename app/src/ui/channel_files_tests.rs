@@ -16,7 +16,7 @@ fn coordinator(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
-    rt.click("role-coordinator");
+    crate::ui_tests::tap(&mut rt, "role-coordinator");
     rt.frame(1.0 / 60.0);
     until(&mut rt, |st| {
         st.screens
@@ -43,7 +43,7 @@ fn an_entry_whose_root_has_an_image_draws_it_and_a_press_opens_it() {
         assert!((w / h - 0.75).abs() < 0.01, "{size:?}: held from its size: {w}x{h}");
         // Its pixels are read from the channel's origin and decoded, not only its space held.
         until(&mut rt, |_| super::super::image::loaded(KEPT, 5));
-        rt.click("file-5");
+        crate::ui_tests::tap(&mut rt, "file-5");
         until(&mut rt, |st| matches!(st.top(), Screen::Image(_)));
         until(&mut rt, |_| super::super::image::full_loaded(KEPT, 5));
     }
@@ -86,7 +86,7 @@ fn an_entry_draws_a_root_document_as_a_row() {
     let mut rt = coordinator(&fake, PHONE);
     assert!(has(&rt, "file-5"));
     assert!(texts(&rt).contains(&"touch-id-prompt.pdf".to_owned()));
-    rt.click("file-5");
+    crate::ui_tests::tap(&mut rt, "file-5");
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.take_url_requests(), [format!("{KEPT}/files/5")]);
 }

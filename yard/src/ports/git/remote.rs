@@ -512,6 +512,11 @@ impl Git for RemoteGit {
         self.call(ticket, GitCall::RemoveWorktree { repo })
     }
 
+    fn remove_scratch_checkout(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::RemoveScratchCheckout { repo })
+    }
+
     fn scratch_checkout(
         &self,
         repo: &str,

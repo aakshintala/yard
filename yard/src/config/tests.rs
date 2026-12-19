@@ -35,9 +35,9 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
     assert_eq!(config.role("surveyor").max_parallel, 3);
     assert_eq!(config.role_order, ["surveyor"]);
     assert_eq!(config.park_routing().standup.chair, "surveyor");
-    // Unset: flywheel chairs, 30 minutes.
+    // Unset with one role: it chairs, 30 minutes.
     let config = Config::parse(&with("[roles.surveyor]\nmax_parallel = 3\n"), dir).unwrap();
-    assert_eq!(config.standup, Standup::default());
+    assert_eq!(config.standup.chair, "surveyor");
     assert_eq!(config.standup.wait_minutes, 30);
     let error = Config::parse(
         &with("[roles]\nstandup_chair = \"nobody\"\n\n[roles.surveyor]\nmax_parallel = 3\n"),
@@ -62,7 +62,9 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
         )
     };
     let two = testing::authority(charters.path()) + &moved("surveyor") + &moved("switchyard");
-    let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
+    let wrong = two.replacen("[roles]\n", "[roles]\nstandup_chair = \"flywheel\"\n", 1)
+        + "[roles.flywheel]\nactivations = false\n";
+    let error = Config::parse(&with(&wrong), dir).unwrap_err().to_string();
     assert!(error.contains("standup_chair \"flywheel\""), "{error}");
     let chaired = two.replacen("[roles]\n", "[roles]\nstandup_chair = \"surveyor\"\n", 1);
     Config::parse(&with(&chaired), dir).unwrap();
@@ -472,6 +474,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
     assert_eq!(service.socket, PathBuf::from("etc/yardd.sock"));
     assert_eq!(service.host, "lane-host");
     assert_eq!((service.tick_secs, service.wait_secs), (30, 60));
+    assert_eq!(service.wake_floor_secs, 2);
     assert_eq!(service.backup_dir, PathBuf::from("etc/backups"));
     assert_eq!((service.backup_secs, service.backup_keep), (3_600, 6));
     assert_eq!(
@@ -1312,4 +1315,45 @@ fn job_build_dir_takes_slot_copy_and_refuses_other_values() {
         let error = with(value).unwrap_err().to_string();
         assert!(error.contains(value), "{value}: {error}");
     }
+}
+
+/// t-1066: with one role and no `standup_chair`, the chair is that role,
+/// not the default `flywheel`, which names no configured role.
+#[test]
+fn one_role_and_no_standup_chair_makes_that_role_the_chair() {
+    let dir = Path::new("/tmp");
+    let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
+    let config = Config::parse(&with("[roles.surveyor]\nmax_parallel = 3\n"), dir).unwrap();
+    assert_eq!(config.standup.chair, "surveyor");
+}
+
+/// t-1066 (D-1066-1): no role table, no chair and no error; two roles and
+/// no `standup_chair`, the load fails naming the key and the roles; a
+/// named chair that is no role fails as role add's load does.
+#[test]
+fn standup_chair_unset_or_naming_no_role_follows_one_rule() {
+    let dir = Path::new("/tmp");
+    let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
+    let config = Config::parse(&with(""), dir).unwrap();
+    assert_eq!(config.standup.chair, "");
+    let two = "[roles.surveyor]\nmax_parallel = 3\n\n[roles.design]\nmax_parallel = 1\n";
+    let error = Config::parse(&with(two), dir).unwrap_err().to_string();
+    assert!(error.contains("standup_chair is not set"), "{error}");
+    assert!(error.contains("design, surveyor"), "{error}");
+    let chaired = format!("[roles]\nstandup_chair = \"design\"\n\n{two}");
+    assert_eq!(
+        Config::parse(&with(&chaired), dir).unwrap().standup.chair,
+        "design"
+    );
+    // The sandbox's config: the old default named, one role configured.
+    let error = Config::parse(
+        &with("[roles]\nstandup_chair = \"flywheel\"\n\n[roles.surveyor]\nmax_parallel = 3\n"),
+        dir,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("[roles] standup_chair \"flywheel\" is not a configured role"),
+        "{error}"
+    );
 }

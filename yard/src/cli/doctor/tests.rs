@@ -1213,3 +1213,132 @@ fn the_start_checks_leave_a_store_connections_locks_alone() {
     drop(store);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A `worker.toml` another user can read fails doctor, which wants 0640.
+#[test]
+fn doctor_fails_a_worker_toml_readable_by_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("worker-toml-mode");
+    let path = install(&dir);
+    let worker = dir.join("worker.toml");
+    fs::write(&worker, include_str!("../../../worker.example.toml")).unwrap();
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o644)).unwrap();
+    let code = cli([
+        "doctor".into(),
+        "--config".into(),
+        path.into(),
+        "--worker-config".into(),
+        worker.into(),
+    ]);
+    assert_eq!(code, 1, "0644 worker.toml should fail doctor");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The install's `worker.toml`, 0640 root:yard-worker, passes the mode and
+/// owner check by stat alone; a wrong owner, group or mode fails.
+#[test]
+fn the_installs_worker_toml_passes_and_others_fail() {
+    assert_eq!(worker_config_problem(0o640, 0, "yard-worker"), Ok(()));
+    assert!(worker_config_problem(0o640, 1001, "yard-worker").is_err());
+    assert!(worker_config_problem(0o640, 0, "yard-lane").is_err());
+    assert!(worker_config_problem(0o644, 0, "yard-worker").is_err());
+    assert!(worker_config_problem(0o660, 0, "yard-worker").is_err());
+    assert!(worker_config_problem(0o600, 0, "yard-worker").is_err());
+    assert!(worker_config_problem(0o400, 0, "yard-worker").is_err());
+}
+
+/// Refusal for permission is told from other open failures without needing
+/// an unreadable file, so the test holds under root too.
+#[test]
+fn a_permission_refusal_to_open_is_told_from_other_errors() {
+    use std::io::{Error, ErrorKind};
+    assert!(refused_to_read(Err(Error::from(
+        ErrorKind::PermissionDenied
+    ))));
+    assert!(!refused_to_read(Err(Error::from(ErrorKind::NotFound))));
+    assert!(!refused_to_read(Ok(())));
+}
+
+/// A malformed `worker.toml` at 0644 still has its mode failure printed.
+#[test]
+fn a_malformed_worker_toml_still_reports_its_mode() {
+    let dir = temp_dir("worker-toml-bad");
+    let path = install(&dir);
+    let worker = dir.join("worker.toml");
+    fs::write(&worker, "not [ toml").unwrap();
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o644)).unwrap();
+    let mut out = Vec::new();
+    let code = cli_to(
+        [
+            "doctor".into(),
+            "--config".into(),
+            path.into(),
+            "--worker-config".into(),
+            worker.into(),
+        ],
+        &mut out,
+        &open_file,
+    );
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, 1);
+    assert!(out.contains("wants 0640"), "{out}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A `worker.toml` at 0644 fails, and the failure names the file, the mode it
+/// has and the mode it wants.
+#[test]
+fn a_worker_toml_readable_by_others_names_the_file_and_the_mode_wanted() {
+    let dir = temp_dir("worker-toml-names");
+    let worker = dir.join("worker.toml");
+    fs::write(&worker, include_str!("../../../worker.example.toml")).unwrap();
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o644)).unwrap();
+    let check = worker_config_check(&worker, &open_file);
+    let problem = check.problem.expect("0644 should fail");
+    assert!(problem.contains(&worker.display().to_string()), "{problem}");
+    assert!(problem.contains("mode 0644"), "{problem}");
+    assert!(problem.contains("wants 0640"), "{problem}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A `worker.toml` this user may not open is neither loaded nor failed: doctor
+/// names it unreadable and leaves out the worker token's lines (the worker and
+/// runner users, the token directory). The refusal is injected, so the test
+/// holds whoever runs it. The same valid file, opened for real, is loaded and
+/// prints those lines, which shows the skip is the refusal's doing.
+#[test]
+fn an_unreadable_worker_toml_is_noted_and_not_loaded() {
+    use std::io::{Error, ErrorKind};
+    let dir = temp_dir("worker-toml-denied");
+    let path = install(&dir);
+    let worker = dir.join("worker.toml");
+    fs::write(&worker, include_str!("../../../worker.example.toml")).unwrap();
+    let args = || -> Vec<std::ffi::OsString> {
+        vec![
+            "doctor".into(),
+            "--config".into(),
+            path.clone().into(),
+            "--worker-config".into(),
+            worker.clone().into(),
+        ]
+    };
+    let deny = |_: &Path| Err(Error::from(ErrorKind::PermissionDenied));
+    let mut denied = Vec::new();
+    cli_to(args(), &mut denied, &deny);
+    let denied = String::from_utf8(denied).unwrap();
+    assert!(denied.contains("not readable by this user"), "{denied}");
+    assert!(
+        denied.contains("runner's cargo lines were not checked"),
+        "{denied}"
+    );
+    assert!(!denied.contains("FAIL worker config:"), "{denied}");
+    assert!(!denied.contains("worker and runner users"), "{denied}");
+    assert!(!denied.contains("worker token directory"), "{denied}");
+    let mut opened = Vec::new();
+    cli_to(args(), &mut opened, &open_file);
+    let opened = String::from_utf8(opened).unwrap();
+    assert!(!opened.contains("not readable by this user"), "{opened}");
+    assert!(opened.contains("worker and runner users"), "{opened}");
+    assert!(opened.contains("worker token directory"), "{opened}");
+    let _ = fs::remove_dir_all(&dir);
+}

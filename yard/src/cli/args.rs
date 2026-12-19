@@ -554,8 +554,9 @@ pub enum PushCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OwnerCommand {
-    /// Print a one-time code, good for 10 minutes, that enrols one passkey
-    /// on the console's /enrol page.
+    /// Print a one-time code, good for 10 minutes, that enrols one passkey:
+    /// in the Yard app's "Enrol with a code" sheet, or on the console's
+    /// /enrol page.
     Enroll {
         /// What to call the passkey: phone, mac.
         #[arg(long)]

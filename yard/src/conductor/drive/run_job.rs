@@ -387,38 +387,8 @@ impl Conductor<'_> {
         }
         // A job that says the host, a tool or a guard stopped it parks for
         // switchyard: no retry, no fix round and no check.
-        if let JobOutput::Blocked(blocked) = &result.output {
-            let spent = (result.tokens, result.usage);
-            self.store
-                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
-            let reason = match blocked.kind {
-                BlockedKind::Environment => ParkReason::Environment,
-                BlockedKind::Denied => ParkReason::Denied,
-            };
-            // What yard recorded of the job, for the taker to find it by.
-            let row = self
-                .store
-                .jobs(spec.ticket)?
-                .into_iter()
-                .find(|row| row.id == job);
-            let model = job_model(row.as_ref());
-            let head = self
-                .worktree_of(spec.ticket)?
-                .and_then(|worktree| self.git.current_head(&worktree).ok())
-                .map_or_else(|| "unknown".to_string(), |head| head.0);
-            let about = Evidence {
-                host: &self.host,
-                job: Some(job),
-                model,
-                head,
-            };
-            let seen = blocked_seen(&about, kind, spec, blocked, &result.log);
-            return Err(Halt::Park(ParkReport {
-                step,
-                reason,
-                seen,
-                logs: vec![result.log],
-            }));
+        if matches!(result.output, JobOutput::Blocked(_)) {
+            return Err(self.park_blocked(step, spec, job, state, result)?);
         }
         // A job that failed before any model turn counts toward a dispatch
         // stop of its step where it ran; one cut before a turn leaves the count,
@@ -487,6 +457,63 @@ impl Conductor<'_> {
     /// that ended with no retry breaks the chain, so the next one of the pass
     /// starts over, and the next pass begins with none. Read from the
     /// record, so a pass that died and came back keeps it.
+    /// A job that says the host, a tool or a guard stopped it: its end, and
+    /// the park for switchyard. Apart from `run_job` so that frame stays
+    /// under the stack lint.
+    #[inline(never)]
+    fn park_blocked(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        state: JobState,
+        result: JobResult,
+    ) -> Result<Halt, Halt> {
+        let kind = spec.kind;
+        let JobOutput::Blocked(blocked) = &result.output else {
+            unreachable!("park_blocked is called for a blocked job");
+        };
+        // Its reason is the kind its text gave, when no form said one
+        // (`docs/design/pipeline.md`, "Why a job failed").
+        let said = match blocked.kind {
+            BlockedKind::Environment => "environment",
+            BlockedKind::Denied => "denied",
+        };
+        let mut usage = result.usage;
+        usage.failure = Some(format!("blocked: {said}"));
+        let spent = (result.tokens, usage);
+        self.store
+            .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+        let reason = match blocked.kind {
+            BlockedKind::Environment => ParkReason::Environment,
+            BlockedKind::Denied => ParkReason::Denied,
+        };
+        // What yard recorded of the job, for the taker to find it by.
+        let row = self
+            .store
+            .jobs(spec.ticket)?
+            .into_iter()
+            .find(|row| row.id == job);
+        let model = job_model(row.as_ref());
+        let head = self
+            .worktree_of(spec.ticket)?
+            .and_then(|worktree| self.git.current_head(&worktree).ok())
+            .map_or_else(|| "unknown".to_string(), |head| head.0);
+        let about = Evidence {
+            host: &self.host,
+            job: Some(job),
+            model,
+            head,
+        };
+        let seen = blocked_seen(&about, kind, spec, blocked, &result.log);
+        Ok(Halt::Park(ParkReport {
+            step,
+            reason,
+            seen,
+            logs: vec![result.log],
+        }))
+    }
+
     pub(super) fn retry_chain(
         &self,
         ticket: TicketId,
@@ -1071,7 +1098,10 @@ impl Conductor<'_> {
                         JobState::Failed,
                         &message,
                         None,
-                        &Usage::default(),
+                        &Usage {
+                            failure: Some("not started".to_string()),
+                            ..Usage::default()
+                        },
                     )?;
                     return Err(halt);
                 }

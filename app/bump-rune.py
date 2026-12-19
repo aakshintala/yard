@@ -42,6 +42,9 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
 IOS_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
+# The oldest iOS the app runs on, as install.py builds it: without it the link takes rustc's
+# default and a C library built for the SDK's iOS fails to link.
+MIN_IOS = "15.0"
 # A Rune line in Cargo.toml: `<name> = { git = "<url>", rev = "<commit>" ... }`.
 RUNE_LINE = re.compile(r'^([A-Za-z0-9_-]+)\s*=\s*\{\s*git\s*=\s*"([^"]+)",\s*rev\s*=\s*"([0-9a-f]+)"')
 TABLE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
@@ -122,18 +125,33 @@ def toolchain(text: str) -> str | None:
 
 
 def rewrite_manifest(manifest: str, url: str, new: str, patches: list[str]) -> str:
-    """Cargo.toml with every Rune rev at `new` and the patch table holding `patches`."""
-    out = []
+    """Cargo.toml with every Rune rev at `new` and the patch table holding `patches`. With no
+    patches the table goes, with the comment just above it; with patches and no table, one is
+    added at the end."""
+    out: list[list[str]] = []
+    ours = [f'{name} = {{ git = "{url}", rev = "{new}" }}\n' for name in patches]
+    found = False
     for table, lines in sections(manifest):
         if table == "patch.crates-io":
+            found = True
             # The entries become Rune's list; the comments and blank lines before the first
             # entry and after the last stay where they were.
             entries = [i for i, line in enumerate(lines) if i and re.match(r"^[A-Za-z0-9_-]+\s*=", line)]
             first, last = (entries[0], entries[-1] + 1) if entries else (len(lines), len(lines))
-            ours = [f'{name} = {{ git = "{url}", rev = "{new}" }}\n' for name in patches]
-            lines = lines[:first] + ours + lines[last:]
-        out.append("".join(lines))
-    text = "".join(out)
+            if patches:
+                lines = lines[:first] + ours + lines[last:]
+            else:
+                # The header, its entries and the comment above it go; what follows stays.
+                before = out[-1]
+                while before and before[-1].lstrip().startswith("#"):
+                    before.pop()
+                lines = lines[last:]
+                while lines and not lines[0].strip() and (not before or not before[-1].strip()):
+                    lines = lines[1:]
+        out.append(list(lines))
+    if patches and not found:
+        out.append(["\n", "[patch.crates-io]\n", *ours])
+    text = "".join("".join(lines) for lines in out)
     return re.sub(r'(git\s*=\s*"' + re.escape(url) + r'",\s*rev\s*=\s*")[0-9a-f]+(")', r"\g<1>" + new + r"\2", text)
 
 
@@ -341,10 +359,8 @@ def main(argv: list[str]) -> int:
         old = commit(clone, args.old or pinned)
         if old == new:
             raise Refused(f"the pin is already {new[:12]}; name the commit it moved from with --from")
-        rune_manifest = show(clone, new, "Cargo.toml")
-        patches = patch_names(rune_manifest)
-        if not patches:
-            raise Refused(f"Rune's Cargo.toml at {new[:12]} has no [patch.crates-io] entries; check its README")
+        # None at all once Rune's README says an app needs none: the app's table then goes.
+        patches = patch_names(show(clone, new, "Cargo.toml"))
         channel = toolchain(show(clone, new, "rust-toolchain.toml"))
     except Refused as e:
         print(f"bump-rune: {e}", file=sys.stderr)
@@ -397,7 +413,7 @@ def main(argv: list[str]) -> int:
     host_ok = step("Build for this host", ["cargo", "build", "--all-targets"])
     for target in IOS_TARGETS:
         if mac:
-            step(f"Build for {target}", ["cargo", "build", "--target", target])
+            step(f"Build for {target}", ["cargo", "build", "--target", target], {"IPHONEOS_DEPLOYMENT_TARGET": MIN_IOS})
         else:
             steps.append((f"Build for {target}", None, "skipped: the iPhone builds need a Mac"))
             incomplete.append(f"Build for {target}")

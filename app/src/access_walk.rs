@@ -2,7 +2,7 @@
 //! draw a screen in process (`access_tests.rs`) and the one that runs the app's binary with
 //! Rune's `--text-scale` flag (`tests/text_scale.rs`, which includes this file by path).
 
-use serde_json::Value;
+use rune::rune_json::Value;
 
 /// The roles a reader acts on: each must be named. Rune writes a role as AccessKit's name in
 /// kebab-case (`text-input`, `check-box`).

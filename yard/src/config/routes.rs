@@ -345,7 +345,7 @@ mod tests {
     #[test]
     fn roles_named_otherwise_take_each_alert_question_and_ratification() {
         let config = parse(
-            "[roles.ops]\nratifier = \"design\"\n\n[roles.pace]\n\n[roles.design]\n\
+            "[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\nratifier = \"design\"\n\n[roles.pace]\n\n[roles.design]\n\
              ratifier = \"pace\"\n\n[alerts]\nmain = \"pace\"\nrelease = [\"pace\", \"ops\"]\n\
              quota = \"pace\"\nci = \"ops\"\nfit = \"design\"\ngithub = [\"ops\"]\n\
              host = \"ops\"\ncheck_outside_main = \"design\"\n\n\
