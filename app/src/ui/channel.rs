@@ -218,6 +218,8 @@ pub struct Channel {
     pub line: Option<String>,
     /// A Hide or Show of this channel is out, or its answer is being checked (`hide.rs`).
     pub(super) hiding: bool,
+    /// Its shelf is on top: the Shelf glyph shows pressed (`shelf::sync`).
+    pub(super) shelf_open: bool,
     /// The send that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by every read of the newest page; an answer to an older one changes nothing.
@@ -289,6 +291,7 @@ impl Channel {
             sending: false,
             line: None,
             hiding: false,
+            shelf_open: false,
             unsure: None,
             round: 0,
             fresh: None,

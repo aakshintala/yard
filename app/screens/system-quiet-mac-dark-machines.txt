@@ -126,9 +126,9 @@ system-list "" 300 89 892 703 bg=#202020 ink=#e0e0e0
 - "implementation" 332 755 94 20 bg=#202020 ink=#e0e0e0
 - "0.7" 984 755 84 20 bg=#202020 ink=#e0e0e0
 - "17%" 1076 755 84 20 bg=#202020 ink=#e0e0e0
-- "test gap" 332 785 50 20 bg=#202020 ink=#e0e0e0
-- "0.3" 984 785 84 20 bg=#202020 ink=#e0e0e0
-- "8%" 1076 785 84 20 bg=#202020 ink=#e0e0e0
+- "test gap" 332 785 50 20 cut by the foot ink=#eff0f2ff
+- "0.3" 984 785 84 20 cut by the foot ink=#eff0f2ff
+- "8%" 1076 785 84 20 cut by the foot ink=#eff0f2ff
 - "Over 3 tickets merged." 332 815 828 12 empty
 - "Where waiting went, last 7 days" 332 843 212 21 empty
 - "Reason" 332 872 276 12 empty

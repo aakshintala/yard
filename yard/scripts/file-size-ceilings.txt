@@ -2509,10 +2509,12 @@
 # t-1040: grew 2172 -> 2196 lines
 # t-1040: grew 2196 -> 2250 lines
 # t-1040: grew 2250 -> 2260 lines
+# t-1047: grew 2260 -> 2268 lines
 2182 app/src/ui_tests.rs
 2260 app/src/ui_tests.rs
 # t-1044: grew 2260 -> 2268 lines
-2268 app/src/ui_tests.rs
+# t-1047: grew 2268 -> 2281 lines
+2281 app/src/ui_tests.rs
 # t-697: the last merge of main with t-697's unparked fields
 1740 yard/src/conductor/event.rs
 # t-697: the ticket Activity draws a notice to a role
@@ -2612,3 +2614,11 @@
 2288 app/src/ui_tests.rs
 # t-309: a test of the phone's channel order, needs-you and unread first then latest post (review 4882)
 1520 app/src/ui/home.rs
+# t-1042: the drawing's keys gain the shelf's, its glyph's and the ticket's Put on shelf
+2265 app/src/ui_tests.rs
+# t-1042: a channel keeps whether its shelf is open, for the header's pressed Shelf glyph
+2306 app/src/ui/channel.rs
+# t-1042: the merge of main brought ui_tests.rs past main's ceiling; the shelf's keys in the drawing stay
+2273 app/src/ui_tests.rs
+# t-1042: the merge of main brought channel.rs past main's ceiling; the channel's open-shelf state for the Shelf glyph stays
+2360 app/src/ui/channel.rs

@@ -45,6 +45,7 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 channel "" 300 36 692 756 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 387 56 117 12 bg=#e0e0e0 ink=#202020
+channel-shelf "" 932 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 300 89 692 550 bg=#e0e0e0 ink=#202020
 mark-owner "" 316 559 28 28 bg=#e0e0e0 ink=#e0e0e0
 new-replies "" 522 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"

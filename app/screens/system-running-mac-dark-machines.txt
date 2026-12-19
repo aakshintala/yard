@@ -106,11 +106,11 @@ system-list "" 300 89 892 703 bg=#202020 ink=#e0e0e0
 - "building" 1051 757 41 12 bg=#202020 ink=#a0a0a0
 - "box" 1102 757 19 12 bg=#202020 ink=#a0a0a0
 - "0 min" 1131 757 29 12 bg=#202020 ink=#a0a0a0
-- "t-49" 332 787 44 12 bg=#202020 ink=#a0a0a0
-- "Console 46: System: the page" 386 783 650 20 bg=#202020 ink=#e0e0e0
-- "in review" 1046 787 46 12 bg=#202020 ink=#a0a0a0
-- "box" 1102 787 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1131 787 29 12 bg=#202020 ink=#a0a0a0
+- "t-49" 332 787 44 12 cut by the foot ink=#a2a5aaff
+- "Console 46: System: the page" 386 783 650 20 cut by the foot ink=#eff0f2ff
+- "in review" 1046 787 46 12 cut by the foot ink=#a2a5aaff
+- "box" 1102 787 19 12 cut by the foot ink=#a2a5aaff
+- "0 min" 1131 787 29 12 cut by the foot ink=#a2a5aaff
 - "t-39" 332 817 44 12 empty
 - "Retry the flaky upload test" 386 813 628 20 empty
 - "waiting on CI" 1024 817 68 12 empty

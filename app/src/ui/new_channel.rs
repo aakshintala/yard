@@ -331,6 +331,7 @@ mod tests {
     fn no_answer_and_no_such_channel_keeps_the_form_with_not_sent() {
         let fake = Arc::new(Fake::console());
         fake.lose_writes(false);
+        fake.fail_reads("/api/works/fiber-cutover/shelf", Some(404));
         let mut rt = sheet_ready(&fake);
         rt.click("new-channel-create");
         until(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.sending));
@@ -360,12 +361,13 @@ mod tests {
     fn a_slug_conflict_after_no_answer_opens_the_existing_channel() {
         let fake = Arc::new(Fake::console());
         fake.lose_writes(false);
+        fake.fail_reads("/api/works/fiber-cutover/shelf", Some(404));
         let mut rt = sheet_ready(&fake);
         rt.click("new-channel-create");
         until(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.sending));
         // It was made after all, and the retry's read-back is told so only by the conflict.
         fake.answer_writes(409, r#"{"ok": false, "error": "fiber-cutover exists"}"#);
-        fake.serve("/api/works/fiber-cutover/shelf", "{}");
+        fake.fail_reads("/api/works/fiber-cutover/shelf", None);
         rt.click("new-channel-create");
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
     }
