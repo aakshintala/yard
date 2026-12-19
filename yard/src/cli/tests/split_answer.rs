@@ -97,3 +97,30 @@ fn an_answer_to_questions_with_no_estimate_reruns_the_questions_pass() {
         "{names:?}"
     );
 }
+
+#[test]
+fn an_answer_finds_a_questions_park_after_a_notice_sent_on_the_ticket() {
+    let world = World::new("answer-after-block");
+    world.new_ticket("a", &[]);
+    world.new_ticket("b", &[]);
+    let (store, id) = (&world.store, TicketId(1));
+    let (name, payload) = Event::Parked(ParkReport {
+        step: Step::Questions,
+        reason: ParkReason::Questions,
+        seen: "questions".to_string(),
+        logs: Vec::new(),
+    })
+    .to_row()
+    .unwrap();
+    store.append_event(id, &name, &payload).unwrap();
+    store
+        .append_event(
+            id,
+            "notice.sent",
+            &json!({"body": "b", "post": 1, "to": "coordinator"}),
+        )
+        .unwrap();
+    world
+        .yard(&["answer", "t-1", "--by", "surveyor", "--text", "The v2 API."])
+        .unwrap();
+}

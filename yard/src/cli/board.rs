@@ -465,18 +465,22 @@ pub(super) fn answer_command(
     if answer.trim().is_empty() {
         return Err(CliError::Service("the answer is blank".to_string()));
     }
-    // Only a ticket whose last record is the question pass's park,
-    // or a job's `question` park, takes an answer: the park and
+    // Only a ticket whose open park is the question pass's park, or a
+    // job's `question` park, takes an answer: the park and
     // `questions.done` go in together, so an answer cannot land
-    // between them and be parked over.
-    let last_park = |rows: &[EventRow]| match crate::store::last_record(rows).map(Event::from_row) {
+    // between them and be parked over. Records written after the park
+    // that do not release it (a notice yardd sent, a block) leave it
+    // open, so the answer still finds it (t-1087).
+    let last_park = |rows: &[EventRow]| match crate::store::open_stop(rows)
+        .map(|at| Event::from_row(&rows[at]))
+    {
         Some(Ok(Event::Parked(report)))
             if matches!(report.reason, ParkReason::Questions | ParkReason::Question) =>
         {
             Ok(report.reason)
         }
         _ => Err(format!(
-            "{ticket} has no unanswered questions: its last record is not a questions \
+            "{ticket} has no unanswered questions: its open park is not a questions \
              or question park"
         )),
     };
