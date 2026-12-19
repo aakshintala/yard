@@ -79,7 +79,10 @@ fn clone(name: &str) -> (hermetic::TempDir, Vec<String>) {
         root.join("yard/scripts/file-size-report.sh"),
     )
     .unwrap();
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
     let old = format!("{} +0000", now - 30 * 24 * 3600);
     let all = BUSY
         .iter()
