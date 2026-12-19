@@ -278,6 +278,61 @@ fn a_mac_trackpad_swipe_dismisses_by_the_same_test() {
     assert!(sent(&fake).is_empty());
 }
 
+/// The opacity the hover × of row `id` is drawn at, or None with no × on screen.
+fn x_opacity(rt: &Runtime<State>, id: u64) -> Option<f32> {
+    crate::ui_tests::element(rt, &format!("dismiss-x-{id}")).map(|e| e.opacity)
+}
+
+fn hover(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// t-1159: on the Mac an alert's row draws an × while the pointer is over it; a click on it sends
+/// one dismiss and the row leaves. A question's row draws none, and the iPhone draws none.
+#[test]
+fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, WIDE);
+    rt.pointer_move(1.0, 1.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(x_opacity(&rt, 215), Some(0.0), "not drawn at rest");
+    assert_eq!(x_opacity(&rt, 2), None, "a question has no ×");
+    hover(&mut rt, "owed-2");
+    assert_eq!(x_opacity(&rt, 215), Some(0.0), "another row's hover does not draw it");
+    assert_eq!(x_opacity(&rt, 2), None, "a hovered question draws no ×");
+    hover(&mut rt, "owed-215");
+    assert_eq!(x_opacity(&rt, 215), Some(1.0), "drawn while its row is hovered");
+    let x = crate::ui_tests::element(&rt, "dismiss-x-215").unwrap();
+    assert_eq!(x.accessible_name.as_deref().or(x.label.as_deref()), Some("Dismiss"), "{x:?}");
+    fake.answer_writes(200, OK);
+    let [x, y, w, h] = x.visible;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(cx, cy);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    landed(&mut rt, &fake, 1);
+    assert_eq!(sent(&fake), [json!({"topics": [215]})]);
+    assert!(has(&rt, "dismissed-215") && !has(&rt, "owed-215"), "{:?}", texts(&rt));
+    let opened = read(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Thread(_))));
+    assert!(!opened, "the click on the × does not open the row's thread");
+    rt.frame(1.1);
+    until(&mut rt, |st| !sending(st));
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "dismissed-215") && !has(&rt, "owed-215"), "the row leaves");
+
+    let fake = Arc::new(Fake::console());
+    let mut phone = needs(&fake, PHONE);
+    hover(&mut phone, "owed-215");
+    assert_eq!(x_opacity(&phone, 215), None, "the iPhone draws no ×");
+}
+
 /// F-5139: while the finger drags, "Dismiss" shows and the row has moved by the finger's travel.
 #[test]
 fn a_drag_shows_dismiss_and_the_row_follows_the_finger() {
