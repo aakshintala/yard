@@ -233,7 +233,7 @@ pub struct State {
     pub tried: u32,
     /// Bumped by each thread opened: tells one screen of a thread from the next of the same one.
     opened: u64,
-    /// When an open thread reads again by itself: every [`thread::EVERY`] seconds.
+    /// When the thread on top reads again by itself: every [`thread::EVERY`] seconds.
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
     spare: TextEdit,
@@ -261,6 +261,9 @@ pub struct State {
     notice: Option<(String, f64)>,
     /// iPhone's box that is focused, drawn as a card with the tab bar hidden (`phone_box`).
     boxed: Option<attach::Target>,
+    /// The element the screen just opened focuses, with the stack's focus generation it opened
+    /// at (see [`focus_opened`]).
+    opened_focus: Option<(u64, &'static str)>,
     /// iPhone's box whose + menu is open.
     plus: Option<attach::Target>,
     /// The Mac box's formatting row is shown, kept on the device (`mac_box`).
@@ -324,7 +327,7 @@ impl State {
         device: Device,
         handle: Option<AppHandle<State>>,
     ) -> State {
-        let screen = match prefs.get::<String>(ORIGIN) {
+        let screen = match crate::prefs::get::<String>(&prefs, ORIGIN) {
             Some(origin) => Screen::Home(home::Home::loading(origin)),
             None => Screen::Field(field::Field::new("")),
         };
@@ -344,6 +347,7 @@ impl State {
             attached: attach::dir(prefs.path()),
             notice: None,
             boxed: None,
+            opened_focus: None,
             plus: None,
             formatting: mac_box::kept(&prefs),
             link: None,
@@ -407,7 +411,7 @@ impl State {
 
     /// The origin kept from the last address that passed.
     pub fn kept(&self) -> Option<String> {
-        self.prefs.get(ORIGIN)
+        crate::prefs::get(&self.prefs, ORIGIN)
     }
 
     fn screen(&self, id: u64) -> &Screen {
@@ -471,6 +475,15 @@ pub fn push(st: &mut State, screen: Screen) {
     st.next += 1;
     st.screens.push((id, screen));
     drop(st.nav.push_at(id, st.clock));
+}
+
+/// Focuses `key` on the screen just opened. Under 900 points Rune's stack moves focus onto each
+/// page it opens and drops a focus asked for before that, so the page names `key` as the one it
+/// focuses (`initial_focus`), for this opening only: a return to it later leaves focus as the
+/// stack puts it.
+pub fn focus_opened(st: &mut State, tx: &mut Tx, key: &'static str, ring: bool) {
+    st.opened_focus = Some((st.nav.focus_generation(), key));
+    tx.focus_when_shown(key, ring);
 }
 
 /// Closes the screen drawn and returns to the one that opened it, or on a wide window with a
@@ -648,8 +661,13 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}
     }
-    // An open thread reads on a quicker schedule than the lists (console-api.md, Refresh).
-    if st.open().any(thread) {
+    // The thread on top reads on a quicker schedule than the lists, and one under another
+    // screen reads nothing until it is on top again (console-api.md, Refresh).
+    if thread::uncover(st) {
+        st.thread_due = Some(now + thread::EVERY);
+        changed = true;
+    }
+    if thread(st.top()) {
         match st.thread_due {
             Some(due) if now >= due => {
                 st.thread_due = Some(now + thread::EVERY);
@@ -959,6 +977,15 @@ fn narrow(st: &State, k: &Kit, device: &Device, keyboard: bool) -> El {
             )
             .hide_bar(true)
             .background(k.c.bg_base)
+            .initial_focus(match st.screen(*id) {
+                // Search opens with its field in focus.
+                Screen::Search(_) => "search-field",
+                _ if st.nav.top() == id => st
+                    .opened_focus
+                    .filter(|(at, _)| *at == st.nav.focus_generation())
+                    .map_or("", |(_, key)| key),
+                _ => "",
+            })
         })
         .bind(|st: &mut State| &mut st.nav)
         .build(k);

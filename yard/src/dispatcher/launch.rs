@@ -527,6 +527,9 @@ impl Dispatcher {
                 if let Err(error) = pass(&*lanes, &shared, &clock, &config, id) {
                     eprintln!("yardd: pass over {id}: {error}");
                 }
+                // The lane is free and the ticket's next step may be due:
+                // the next tick need not wait out `tick_secs`.
+                shared.wake.raise();
             });
         match spawned {
             Ok(pass) => {

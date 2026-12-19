@@ -2,7 +2,9 @@
 //!
 //! Each tick it starts a backup on its own thread when one is due, fires the commitments whose
 //! time has come, reads main's CI for every repo, then, unless launching is paused, launches a pass on its own thread
-//! for each ticket that may run:
+//! for each ticket that may run (below). Between ticks it pauses `tick_secs`, or less
+//! when the [`Wake`] signal is raised (`docs/design/pipeline.md`, "Tick cadence").
+//! The tickets that may run:
 //!
 //! - A ticket this host holds the claim on (in flight, last pass ended in a
 //!   wait) runs again once its wait is over. It already holds a lane.
@@ -59,7 +61,9 @@ mod cpu;
 pub mod quota_feed;
 pub mod release;
 mod waits;
+pub mod wake;
 pub use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};
+pub use wake::Wake;
 
 mod admits;
 mod backup;
@@ -265,32 +269,50 @@ impl Dispatcher {
         self.quota_feed = quota_feed::Reader::new(fetch);
     }
 
-    /// Tick forever, `tick_secs` apart. A tick that panics is logged and
-    /// the next tick runs as usual.
+    /// Tick forever: `tick_secs` apart, or sooner when the wake signal is
+    /// raised (pipeline.md, "Tick cadence"). A tick that panics is logged
+    /// and the next tick runs as usual.
     pub fn run(mut self) {
         hold_first_tick();
+        let shared = self.shared.clone();
         loop {
             match std::panic::catch_unwind(AssertUnwindSafe(|| self.tick())) {
                 Ok(Ok(_)) => {}
                 Ok(Err(error)) => eprintln!("yardd: dispatcher: {error}"),
                 Err(panic) => eprintln!("yardd: dispatcher: a tick panicked: {}", said(&*panic)),
             }
-            self.pause(std::thread::sleep);
+            self.pause(wait_step(&shared));
         }
     }
 
-    /// Wait out `tick_secs`, a second at a time, giving the quota feed's
+    /// Wait for the next tick, a second at a time, giving the quota feed's
     /// reader a turn after each: reads start every `[quota] refresh_secs`
     /// and finished ones are stored at once, whatever the tick's length.
-    fn pause(&mut self, mut sleep: impl FnMut(Duration)) {
-        let tick = Duration::from_secs(self.live.get().service.tick_secs);
+    ///
+    /// The wait is `tick_secs`, unless the wake signal is raised, before or
+    /// during it: then it ends once `wake_floor_secs` have passed since it
+    /// began. The wake is taken as the wait ends, so any number of raises
+    /// make one tick, and a raise during that tick makes the next. `sleep`
+    /// waits a step; `early` says it may end the step when a wake is raised.
+    /// Returns whether a wake ended the wait.
+    fn pause(&mut self, mut sleep: impl FnMut(Duration, bool)) -> bool {
+        let service = self.live.get().service.clone();
+        let tick = Duration::from_secs(service.tick_secs);
+        let floor = Duration::from_secs(service.wake_floor_secs).min(tick);
+        let shared = self.shared.clone();
         let start = self.clock.monotonic();
         loop {
             let waited = self.clock.monotonic().saturating_sub(start);
-            if waited >= tick {
-                return;
+            let woken = shared.wake.raised();
+            if waited >= tick || (woken && waited >= floor) {
+                shared.wake.take();
+                return woken && waited < tick;
             }
-            sleep(Duration::from_secs(1).min(tick - waited));
+            let left = match woken {
+                true => floor - waited,
+                false => tick - waited,
+            };
+            sleep(Duration::from_secs(1).min(left), !woken);
             let now = self.clock.monotonic();
             self.quota_feed.turn(&self.store, &self.config.quota, now);
         }
@@ -472,3 +494,13 @@ fn hold_first_tick() {
 
 #[cfg(test)]
 mod tests;
+
+/// How [`Dispatcher::run`] waits out one step of a pause: on the wake
+/// signal while none is raised, so a raise ends the step at once, and by
+/// sleeping once one is (the floor's remainder).
+fn wait_step(shared: &Shared) -> impl FnMut(Duration, bool) + '_ {
+    move |step, early| match early {
+        true => shared.wake.wait(step),
+        false => std::thread::sleep(step),
+    }
+}

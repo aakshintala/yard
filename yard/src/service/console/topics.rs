@@ -1368,6 +1368,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
         "needs_you": needs_you,
         "pending_answers": pending_answers,
         "merged_today": merged_today,
+        "open_tickets": store.open_ticket_count()?,
         "works": works,
         "general": {
             "open": general.len(),

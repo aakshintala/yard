@@ -52,7 +52,7 @@ fn press(rt: &mut Runtime<State>, key: &str) {
     let target = key.to_string();
     rt.update(move |_, tx| tx.scroll_into_view_in("section-list", &target));
     rt.frame(1.0 / 60.0);
-    rt.click(key);
+    crate::ui_tests::click(rt, key);
 }
 
 fn shows(rt: &Runtime<State>, words: &str) -> bool {
@@ -78,7 +78,7 @@ fn system_with(state: &str) -> String {
 }
 
 fn error_under(rt: &Runtime<State>) -> Option<String> {
-    rt.elements()
+    crate::ui_tests::on_screen(rt)
         .into_iter()
         .find(|e| e.key.as_deref() == Some("confirm-error"))
         .and_then(|e| e.text)
@@ -95,7 +95,7 @@ fn state_of(st: &State, decision: &str) -> Option<String> {
 
 /// The text of the element keyed `key`.
 fn text_of(rt: &Runtime<State>, key: &str) -> Option<String> {
-    rt.elements()
+    crate::ui_tests::on_screen(rt)
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key))
         .and_then(|e| e.text)
@@ -115,7 +115,7 @@ fn needs_you_says_an_answer_waits_and_opens_settings_at_its_confirm_card() {
             "{name}: {:?}",
             texts(&rt)
         );
-        rt.click("needs-recorded");
+        crate::ui_tests::tap(&mut rt, "needs-recorded");
         rt.frame(1.0 / 60.0);
         until(&mut rt, settled);
         assert!(
@@ -270,8 +270,7 @@ fn each_state_but_pending_has_its_tag_and_only_one_that_holds_a_button() {
     let mut rt = opened(&fake);
     for (i, (state, words)) in states.iter().enumerate() {
         let key = format!("confirm-state-D-1-{i}");
-        let tag = rt
-            .elements()
+        let tag = crate::ui_tests::on_screen(&rt)
             .into_iter()
             .find(|e| e.key.as_deref() == Some(key.as_str()));
         let tag = tag.unwrap_or_else(|| panic!("{state}: no tag"));
@@ -358,7 +357,7 @@ fn a_confirm_or_retraction_refused_for_want_of_a_session_opens_the_sheet_and_goe
             error_under(&rt).is_none(),
             "the sheet answers it, not a line"
         );
-        rt.click("signin-go");
+        crate::ui_tests::tap(&mut rt, "signin-go");
         until(&mut rt, |st| !st.signin.open && settled(st));
         let path = format!("/api/decisions/D-131-1/{what}");
         assert_eq!(sent(&fake, &path), [json!({}), json!({})], "{what}");
@@ -375,7 +374,7 @@ fn a_confirm_or_retraction_refused_for_want_of_a_session_opens_the_sheet_and_goe
     rt.frame(1.0 / 60.0);
     press(&mut rt, "confirm-send-D-131-1");
     until(&mut rt, |st| st.signin.open);
-    rt.click("signin-cancel");
+    crate::ui_tests::tap(&mut rt, "signin-cancel");
     until(&mut rt, |st| !st.signin.open && settled(st));
     assert_eq!(
         error_under(&rt).as_deref(),

@@ -359,7 +359,7 @@ pub(crate) mod tests {
     }
 
     fn info(rt: &Runtime<State>, key: &str) -> ElementInfo {
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
             .unwrap_or_else(|| panic!("no {key}"))
@@ -367,28 +367,27 @@ pub(crate) mod tests {
 
     /// Whether the focused element is the one keyed `key` or inside it.
     fn focused_in(rt: &Runtime<State>, key: &str) -> bool {
-        let Some(at) = rt
-            .elements()
+        let Some(at) = crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| e.key.as_deref() == Some(key))
         else {
             return false;
         };
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .iter()
             .any(|e| e.focused && e.path.starts_with(&at.path))
     }
 
     /// + opened, then File from its menu: the files picker.
     pub(crate) fn pick_file(rt: &mut Runtime<State>) {
-        rt.click("attach-plus");
+        crate::ui_tests::tap(rt, "attach-plus");
         frame(rt);
-        rt.click("attach-file");
+        crate::ui_tests::tap(rt, "attach-file");
         frame(rt);
     }
 
     fn focus(rt: &mut Runtime<State>) {
-        rt.click("reply");
+        crate::ui_tests::tap(rt, "reply");
         frame(rt);
         frame(rt);
     }
@@ -521,7 +520,7 @@ pub(crate) mod tests {
     fn plus_opens_a_menu_of_photo_and_file_and_file_reaches_the_picker() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
-        rt.click("attach-plus");
+        crate::ui_tests::tap(&mut rt, "attach-plus");
         frame(&mut rt);
         assert!(has(&rt, "attach-photo") && has(&rt, "attach-file"));
         let names: Vec<String> = ["attach-photo", "attach-file"]
@@ -529,7 +528,7 @@ pub(crate) mod tests {
             .to_vec();
         assert_eq!(names, ["Photo", "File"]);
         assert!(!has(&rt, "attach-menu-paste"), "paste is never in the menu");
-        rt.click("attach-file");
+        crate::ui_tests::tap(&mut rt, "attach-file");
         frame(&mut rt);
         assert!(rt.file_dialog().is_some(), "the files picker");
         assert_eq!(last_pick(), Some(From::Files));
@@ -547,9 +546,9 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         assert_eq!(last_pick(), None);
-        rt.click("attach-plus");
+        crate::ui_tests::tap(&mut rt, "attach-plus");
         frame(&mut rt);
-        rt.click("attach-photo");
+        crate::ui_tests::tap(&mut rt, "attach-photo");
         frame(&mut rt);
         assert_eq!(last_pick(), Some(From::Photos), "the photo library");
         assert!(rt.file_dialog().is_some());
@@ -665,9 +664,9 @@ pub(crate) mod tests {
         assert!(!has(&rt, "home-bar"), "hidden while focused");
         blur(&mut rt);
         assert!(has(&rt, "home-bar"), "back once focus ends");
-        rt.click("bar-search");
+        crate::ui_tests::tap(&mut rt, "bar-search");
         frame(&mut rt);
-        rt.click("search-field");
+        crate::ui_tests::tap(&mut rt, "search-field");
         frame(&mut rt);
         assert!(focused_in(&rt, "search-field"));
         assert!(has(&rt, "home-bar"), "Search's keyboard leaves it shown");
@@ -679,7 +678,7 @@ pub(crate) mod tests {
         let mut rt = runtime(&fake, kept(KEPT), PHONE);
         rt.update(|st, _| super::super::home::refresh(st));
         until(&mut rt, home_settled);
-        rt.click("channel-general");
+        crate::ui_tests::tap(&mut rt, "channel-general");
         frame(&mut rt);
         until(
             &mut rt,
@@ -688,7 +687,7 @@ pub(crate) mod tests {
         frame(&mut rt);
         assert!(!has(&rt, "phone-controls") && has(&rt, "attach-plus"));
         assert!(!has(&rt, "compose-send"), "no Send while empty");
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         frame(&mut rt);
         frame(&mut rt);
         assert!(has(&rt, "phone-controls") && !has(&rt, "home-bar"));
@@ -727,7 +726,7 @@ pub(crate) mod tests {
         frame(&mut rt);
         assert!(has(&rt, "send"), "x is in the box");
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, sent);
         frame(&mut rt);
         assert!(shown(&mut rt), "back after a send");
@@ -740,7 +739,7 @@ pub(crate) mod tests {
         let ink = placeholder_ink(&mut rt, "compose-text");
         let shown = |rt: &mut Runtime<State>| drawn(rt, "compose-text", &ink);
         assert!(shown(&mut rt), "empty box shows it");
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         frame(&mut rt);
         frame(&mut rt);
         // Focused, the card paints the empty box in its own colours.
@@ -759,12 +758,12 @@ pub(crate) mod tests {
         rt.update(|st, _| super::super::channel::files(st).unwrap().1.clear());
         frame(&mut rt);
         assert!(shown(&mut rt), "back once the file is removed");
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         frame(&mut rt);
         frame(&mut rt);
         press(&mut rt, Key::Text("x".into()));
         assert!(!shown(&mut rt), "a typed character");
-        rt.click("compose-send");
+        crate::ui_tests::tap(&mut rt, "compose-send");
         until(
             &mut rt,
             |st| matches!(st.top(), crate::ui::Screen::Channel(c) if !c.sending && c.draft.blank()),
@@ -811,7 +810,7 @@ pub(crate) mod tests {
         pill: fn(&mut Runtime<State>),
     ) {
         use super::super::rich::Format;
-        rt.click(key);
+        crate::ui_tests::tap(rt, key);
         frame(rt);
         frame(rt);
         let ink = placeholder_ink(rt, key);
@@ -855,7 +854,7 @@ pub(crate) mod tests {
         for c in "@sur".chars() {
             press(rt, Key::Text(c.to_string()));
         }
-        rt.click("choice-surveyor");
+        crate::ui_tests::tap(rt, "choice-surveyor");
         frame(rt);
     }
 
@@ -894,7 +893,7 @@ pub(crate) mod tests {
         frame(&mut rt);
         assert!(!drawn(&mut rt, "reply", &ink), "a typed character");
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, sent);
         frame(&mut rt);
         assert!(drawn(&mut rt, "reply", &ink), "back after a send");
@@ -907,7 +906,7 @@ pub(crate) mod tests {
         frame(&mut rt);
         assert!(has(&rt, "attach") && has(&rt, "send"));
         assert!(!has(&rt, "attach-plus") && !has(&rt, "phone-shell"));
-        rt.click("reply");
+        crate::ui_tests::tap(&mut rt, "reply");
         frame(&mut rt);
         assert!(!has(&rt, "phone-controls"));
     }

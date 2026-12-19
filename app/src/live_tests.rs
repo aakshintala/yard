@@ -484,13 +484,13 @@ fn the_phone_s_home_a_channel_a_thread_and_a_card_draw_what_yardd_holds() {
     redrawn(&mut rt, "a new question in Needs you", |rt| {
         has(rt, &format!("owed-{later}"))
     });
-    rt.click("back");
+    crate::ui_tests::tap(&mut rt, "back");
     redrawn(&mut rt, "Home again", |rt| {
         has(rt, &format!("channel-{slug}"))
     });
 
     // A channel: its thread, then a thread started under it while it is open.
-    rt.click(&format!("channel-{slug}"));
+    crate::ui_tests::tap(&mut rt, &format!("channel-{slug}"));
     until(
         &mut rt,
         |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Channel(Channel::Work(slug.clone()), "Live phone".into())),
@@ -509,7 +509,7 @@ fn the_phone_s_home_a_channel_a_thread_and_a_card_draw_what_yardd_holds() {
     );
 
     // A thread: its post, then a role's reply written while it is open.
-    rt.click(&format!("entry-{id}"));
+    crate::ui_tests::tap(&mut rt, &format!("entry-{id}"));
     until(
         &mut rt,
         |st| matches!(st.top(), Screen::Thread(t) if t.id == id),

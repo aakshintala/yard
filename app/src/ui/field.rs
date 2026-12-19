@@ -50,13 +50,13 @@ fn checked(st: &mut State, origin: String, answer: Result<nav::Nav, ReadError>) 
     field.checking = false;
     match answer {
         Ok(nav) => {
-            let before: Option<String> = st.prefs.get(ORIGIN);
-            if let Err(e) = st.prefs.set(ORIGIN, &origin) {
+            let before: Option<String> = crate::prefs::get(&st.prefs, ORIGIN);
+            if let Err(e) = crate::prefs::set(&mut st.prefs, ORIGIN, &origin) {
                 // Prefs holds a value that failed to save for this run: put the old one back, so
                 // the kept origin is the one that will still be there at the next launch.
                 eprintln!("yard: {e}");
                 let _ = match before {
-                    Some(old) => st.prefs.set(ORIGIN, &old),
+                    Some(old) => crate::prefs::set(&mut st.prefs, ORIGIN, &old),
                     None => st.prefs.remove(ORIGIN),
                 };
                 if let Screen::Field(field) = st.top_mut() {
