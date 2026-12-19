@@ -53,7 +53,7 @@ channel-list "" 301 89 890 550 bg=#e0e0e0 ink=#202020
 - "Reply" 339 101 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 332 75 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 342 83 8 12 bg=#e0e0e0 ink=#202020
-- "You" 370 75 24 20 bg=#e0e0e0 ink=#e0e0e0
+- "You" 370 75 24 20 bg=#e0e0e0 ink=#c0c0c0
 - "needs you" 408 79 55 12 bg=#e0e0e0 ink=#806000
 - "11:10" 476 79 24 12 bg=#e0e0e0 ink=#e0e0e0
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 370 99 790 20 bg=#e0e0e0 ink=#202020
