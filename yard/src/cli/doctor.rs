@@ -823,8 +823,8 @@ const WORKER_CONFIG_MODE: u32 = 0o640;
 /// The worker config's mode and owner, by stat alone, so a user that cannot
 /// read the file still checks it. It fails when the group can write it or
 /// another user can read or write it; the note names its owner and group.
-/// When this user cannot read it, the note says the worker token's lines,
-/// which need its contents, are left out.
+/// When this user cannot read it, the note says the worker token's and the
+/// runner's cargo lines, which need its contents, were not checked.
 fn worker_config_check(path: &Path, open: &OpenFn) -> Check {
     use std::os::unix::fs::MetadataExt;
     let name = format!("worker config {}", path.display());
@@ -842,7 +842,7 @@ fn worker_config_check(path: &Path, open: &OpenFn) -> Check {
         false => format!("{owner}:{group} {mode:04o}"),
         true => format!(
             "{owner}:{group} {mode:04o}; not readable by this user, so the worker token's \
-             lines are left out"
+             and the runner's cargo lines were not checked"
         ),
     };
     Check {

@@ -1327,6 +1327,10 @@ fn an_unreadable_worker_toml_is_noted_and_not_loaded() {
     cli_to(args(), &mut denied, &deny);
     let denied = String::from_utf8(denied).unwrap();
     assert!(denied.contains("not readable by this user"), "{denied}");
+    assert!(
+        denied.contains("runner's cargo lines were not checked"),
+        "{denied}"
+    );
     assert!(!denied.contains("FAIL worker config:"), "{denied}");
     assert!(!denied.contains("worker and runner users"), "{denied}");
     assert!(!denied.contains("worker token directory"), "{denied}");
