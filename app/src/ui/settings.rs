@@ -14,7 +14,6 @@ use super::passkey::Passkey;
 use super::notifications::Notifications;
 use super::picture::Picture;
 use super::section::{self, Kind};
-use super::stub::Stub;
 use super::{Device, Screen, State, field, open_about};
 use crate::client::Fetch;
 use crate::client::picture::WriteError;
@@ -131,8 +130,8 @@ fn land_read(
                 p.app_off.clone_from(&app_off);
             }
             Screen::Notifications(n) => {
-                if let Some(off) = &app_off {
-                    n.off.clone_from(off);
+                if app_off.is_some() {
+                    n.off.clone_from(&app_off);
                 }
             }
             Screen::Section(s) => s.refresh(read.clone(), system.clone()),
@@ -236,14 +235,15 @@ fn open_picture(st: &mut State) {
     super::push(st, Screen::Picture(Picture::new(hash)));
 }
 
-/// Notifications: the line `yardd` sends while push to the app is off, else the stub that stands
-/// for t-306's sheet. `read` is false while Settings is still reading, when `app_off` is not
-/// known yet: the press then does nothing, so it cannot open the stub for a push that is off.
+/// Notifications: the line `yardd` sends while push to the app is off, else this device's
+/// notifications. `read` is false while Settings is still reading, when `app_off` is not known
+/// yet: the press then does nothing, so it cannot offer to turn on a push that is off.
 fn open_notifications(read: bool, off: Option<String>) -> impl Fn(&mut State) + 'static {
-    move |st: &mut State| match (read, off.clone()) {
-        (false, _) => {}
-        (true, Some(off)) => super::push(st, Screen::Notifications(Notifications { off })),
-        (true, None) => super::push(st, Screen::Stub(Stub::new("Notifications"))),
+    move |st: &mut State| {
+        if read {
+            let status = st.notify.clone();
+            super::push(st, Screen::Notifications(Notifications { off: off.clone(), status }));
+        }
     }
 }
 
@@ -614,7 +614,7 @@ pub(super) mod tests {
     #[test]
     fn settings_holds_its_groups_and_each_row_opens_its_screen() {
         let fake = Arc::new(Fake::console());
-        // Push to the app is on: Notifications is t-306's sheet, a stub until it merges.
+        // Push to the app is on: Notifications offers to turn them on for this device.
         fake.serve("/api/push", json!({"app_off": null, "app_key_refused": false, "devices": []}).to_string());
         let mut rt = settings(&fake);
         let shown = texts(&rt);
@@ -641,7 +641,7 @@ pub(super) mod tests {
         for (row, screen) in [
             ("settings-passkey-2", "passkey"),
             ("settings-text-size", "text-size"),
-            ("settings-notifications", "stub"),
+            ("settings-notifications", "notifications"),
             ("settings-hidden", "hidden"),
             ("settings-picture", "picture"),
             ("settings-models", "section"),
@@ -662,7 +662,7 @@ pub(super) mod tests {
         }
         reach(&mut rt, "settings-notifications");
         click(&mut rt, "settings-notifications");
-        assert!(texts(&rt).contains(&"Not built yet".to_owned()), "Notifications is a stub");
+        assert!(texts(&rt).contains(&"Turn on notifications".to_owned()), "{:?}", texts(&rt));
         assert!(fake.written().is_empty(), "opening a row sends nothing");
     }
 
@@ -704,14 +704,14 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn notifications_when_the_push_read_fails_opens_the_stub() {
+    fn notifications_when_the_push_read_fails_offers_to_turn_them_on() {
         let fake = Arc::new(Fake::console());
         fake.serve("/api/push", "not json");
         let mut rt = settings(&fake);
         reach(&mut rt, "settings-notifications");
         click(&mut rt, "settings-notifications");
-        assert!(texts(&rt).contains(&"Not built yet".to_owned()), "a failed read falls back to the stub");
-        assert!(!has(&rt, "notifications"));
+        assert!(has(&rt, "notifications"));
+        assert!(texts(&rt).contains(&"Turn on notifications".to_owned()), "{:?}", texts(&rt));
     }
 
     #[test]
