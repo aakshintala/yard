@@ -835,3 +835,36 @@ fn a_no_test_failure_repeats_on_the_same_workflow_job_and_not_on_another_workflo
         assert_eq!(merged, if repeats { 1 } else { 2 }, "{second}: {record:?}");
     }
 }
+
+/// A failed-log read that errors ends the pass with no merge and no
+/// identity recorded; the next pass reads the log and records the test it
+/// names, not a job (t-1104).
+#[test]
+fn a_failed_log_read_that_errors_records_nothing_and_the_retry_names_the_test() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world
+        .github
+        .set_pr(PrNumber(1), failing("c1", &["test"], 1))
+        .unwrap();
+    world
+        .github
+        .add_failed_log(&sha("c1"), "test", "test widgets::count ... FAILED");
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.github.fail_log_reads(1);
+
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    let record = world.record(ticket);
+    assert_eq!(
+        named_times(&record, "wait_ci.merged_main_before_rerun"),
+        0,
+        "{record:?}"
+    );
+
+    world.run(ticket);
+    let merges = payloads(&world, ticket, "wait_ci.merged_main_before_rerun");
+    assert_eq!(merges.len(), 1);
+    assert_eq!(merges[0]["failed"], serde_json::json!(["widgets::count"]));
+}
