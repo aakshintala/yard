@@ -41,14 +41,16 @@ pub(super) fn plus(side: f32, open: bool, k: &Kit) -> El {
 
 /// The places the menu lists, as the places they open.
 fn places(st: &State) -> Vec<Place> {
-    let Some(nav) = home::nav_now(st) else {
-        return Vec::new();
-    };
-    let mut out: Vec<Place> = Names::of(nav)
-        .channels
-        .into_iter()
-        .map(|(slug, name)| Place::Channel(Channel::Work(slug), name))
-        .collect();
+    // General needs no nav read, so it is listed while the nav loads or has failed.
+    let mut out: Vec<Place> = home::nav_now(st)
+        .map(|nav| {
+            Names::of(nav)
+                .channels
+                .into_iter()
+                .map(|(slug, name)| Place::Channel(Channel::Work(slug), name))
+                .collect()
+        })
+        .unwrap_or_default();
     out.push(Place::Channel(Channel::General, "General".into()));
     out
 }
@@ -196,6 +198,17 @@ mod tests {
         assert_eq!(all.len(), 1, "{all:?}");
         assert_eq!(all[0]["work"], json!("identities"), "{all:?}");
         assert_eq!(all[0]["text"], json!("look"), "{all:?}");
+    }
+
+    #[test]
+    fn the_menu_lists_general_before_the_nav_is_read() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.frame(1.0 / 60.0);
+        assert!(read(&mut rt, |st| home::nav_now(st).is_none()));
+        rt.click("home-new");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "home-new-general"));
     }
 
     #[test]
