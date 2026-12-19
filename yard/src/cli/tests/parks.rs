@@ -2305,7 +2305,14 @@ fn owner_said_answer_names_the_job_question_after_a_later_record() {
         .append_event(id, "tier.set", &json!({"tier": "high"}))
         .unwrap();
     world
-        .yard(&["answer", "t-1", "--by", "surveyor", "--owner-said", "Refuse."])
+        .yard(&[
+            "answer",
+            "t-1",
+            "--by",
+            "surveyor",
+            "--owner-said",
+            "Refuse.",
+        ])
         .unwrap();
     let said = store.session_answers("surveyor").unwrap();
     assert_eq!(said.len(), 1, "{said:?}");
