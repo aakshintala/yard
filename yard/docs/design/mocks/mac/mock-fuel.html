@@ -134,7 +134,7 @@ const ST = {
     ["t-283", "Harness 12: a permission prompt is put to the owner", "building", "18 min"], ["t-467", "RR11: a diagnosis may write its reproduction", "checking", "9 min"],
     ["t-480", "A wait that starts while yardd is down retries from the first attempt", "asking design", "2 h 10 min"], ["t-481", "Reviews name the round they close", "building", "4 min"]],
   parks: [["t-178", "job_failed", 1796857998114, "coordinator"], ["t-189", "job_failed", 1796621422571, "coordinator"], ["t-196", "job_failed", 1796858000220, "coordinator"], ["t-320", "ci_failed", 1796861767561, "coordinator"],
-    ["t-364", "job_failed", 1796761593150, "coordinator"], ["t-391", "stopped", 1796771872625, "flywheel"], ["t-424", "job_failed", 1796861383569, "coordinator"], ["t-428", "job_failed", 1796862860069, "coordinator"],
+    ["t-364", "job_failed", 1796761593150, "coordinator"], ["t-391", "stopped", 1796771872625, "birch"], ["t-424", "job_failed", 1796861383569, "coordinator"], ["t-428", "job_failed", 1796862860069, "coordinator"],
     ["t-468", "job_failed", 1796862087838, "coordinator"], ["t-470", "job_failed", 1796857999188, "coordinator"], ["t-479", "job_failed", 1796863628669, "coordinator"]],
   unplaced: [["t-196", "stopped by its park: unpark it first"], ["t-300", "all lanes on the Mac are taken"], ["t-310", "all lanes on the Mac are taken"], ["t-317", "all lanes on the Mac are taken"], ["t-326", "all lanes on the Mac are taken"]],
 };
@@ -155,11 +155,11 @@ const conn = ST.hosts.filter(h => h.connected).length;
 const vitals = DOWN ? [["stale", "main green"], ["stale", "backup at 16:30"], ["stale", `${ST.hosts.length} machines connected`]]
   : [["good", "yardd up 3 h"], ["good", "main green"], ["good", "backup 12 min ago"],
      conn === ST.hosts.length ? ["good", `${conn} machines connected`] : ["bad", `${conn} of ${ST.hosts.length} machines connected`],
-     ["watch", "flywheel silent 2 h 40 min"]];
+     ["watch", "birch silent 2 h 40 min"]];
 const head = `<div class="status">${smark(status[0])}<div class="say">${status[1]}</div>${PAUSED ? `<button class="btn pri">Resume</button>` : ""}</div>
 <div class="vitals num${DOWN ? " stale" : ""}">${DOWN ? `<span>Last known at 16:42</span>` : ""}${vitals.map(([k, t]) => `<span>${g(k, TIP[k])}${t}</span>`).join("")}</div>
 ${DOWN ? `<div class="todo">Start it on the Mac with <code>yard up</code>. The 6 running jobs pick up where they left off.</div>` : ""}
-<div class="plain num">Version 91e0d53, deployed 13:50 by switchyard. Database 412 MB.</div>`;
+<div class="plain num">Version 91e0d53, deployed 13:50 by cedar. Database 412 MB.</div>`;
 
 // 2. needs attention
 const att = DOWN ? [] : [...(BOXDOWN ? [["bad", "The box is not connected since 16:42", "Its 5 lanes are idle; their tickets wait."]] : []),

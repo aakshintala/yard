@@ -90,7 +90,7 @@ ol.next { margin: 0; padding-left: 20px; font-size: 14px; } ol.next li { padding
 </head><body><div id="app"></div>
 <script src="cards-shell.js"></script>
 <script>
-const D = {"days": ["01 Dec", "02 Dec", "03 Dec", "04 Dec", "05 Dec", "06 Dec", "07 Dec", "08 Dec"], "merged": [2, 18, 63, 27, 37, 32, 32, 23], "filed": [7, 65, 126, 27, 63, 75, 40, 30], "parks": {"01 Dec": {"job_failed": 2, "pr_closed": 1, "questions": 2}, "02 Dec": {"job_failed": 11, "merge_conflict": 12, "questions": 14, "pass_failed": 2, "head_moved": 2, "no_progress": 1, "ci_failed": 5, "round_limit": 2, "surveyor": 2}, "03 Dec": {"questions": 48, "job_failed": 30, "round_limit": 9, "nothing_built": 2, "ci_failed": 3, "finding_stuck": 27, "merge_conflict": 59, "surveyor": 3, "pass_failed": 4}, "04 Dec": {"pass_failed": 1, "job_failed": 6, "merge_conflict": 4, "finding_stuck": 22, "surveyor": 2, "questions": 18, "merge_refused": 2}, "05 Dec": {"merge_conflict": 14, "workflow_edit": 3, "questions": 30, "finding_stuck": 11, "job_failed": 38, "nothing_built": 2, "cause_not_found": 1, "round_limit": 1, "head_moved": 4, "spec_gap": 7, "surveyor": 3}, "06 Dec": {"finding_stuck": 14, "questions": 27, "round_limit": 5, "job_failed": 23, "workflow_edit": 2, "spec_gap": 6, "ci_missing": 3, "surveyor": 3, "merge_conflict": 4, "imported": 6, "environment": 5, "ci_failed": 1, "pass_failed": 1}, "07 Dec": {"spec_gap": 7, "questions": 20, "finding_stuck": 13, "job_failed": 14, "environment": 4, "pass_failed": 1, "cause_not_found": 1, "merge_conflict": 3, "ci_failed": 5, "workflow_edit": 1, "round_limit": 1}, "08 Dec": {"merge_conflict": 3, "job_failed": 21, "workflow_edit": 5, "questions": 8, "ci_failed": 3, "pass_failed": 2, "spec_gap": 2, "finding_stuck": 3, "cause_not_found": 1, "stopped": 3}}, "cost": [0, 0, 26.33, 227.2, 266.59, 278.37, 274.36, 181.76], "causes": [["implementation", 1411], [null, 149], ["test_gap", 112], ["disputed", 64], ["spec_gap", 16], ["older", 15], ["regression", 5]]};
+const D = {"days": ["01 Dec", "02 Dec", "03 Dec", "04 Dec", "05 Dec", "06 Dec", "07 Dec", "08 Dec"], "merged": [2, 18, 63, 27, 37, 32, 32, 23], "filed": [7, 65, 126, 27, 63, 75, 40, 30], "parks": {"01 Dec": {"job_failed": 2, "pr_closed": 1, "questions": 2}, "02 Dec": {"job_failed": 11, "merge_conflict": 12, "questions": 14, "pass_failed": 2, "head_moved": 2, "no_progress": 1, "ci_failed": 5, "round_limit": 2, "alder": 2}, "03 Dec": {"questions": 48, "job_failed": 30, "round_limit": 9, "nothing_built": 2, "ci_failed": 3, "finding_stuck": 27, "merge_conflict": 59, "alder": 3, "pass_failed": 4}, "04 Dec": {"pass_failed": 1, "job_failed": 6, "merge_conflict": 4, "finding_stuck": 22, "alder": 2, "questions": 18, "merge_refused": 2}, "05 Dec": {"merge_conflict": 14, "workflow_edit": 3, "questions": 30, "finding_stuck": 11, "job_failed": 38, "nothing_built": 2, "cause_not_found": 1, "round_limit": 1, "head_moved": 4, "spec_gap": 7, "alder": 3}, "06 Dec": {"finding_stuck": 14, "questions": 27, "round_limit": 5, "job_failed": 23, "workflow_edit": 2, "spec_gap": 6, "ci_missing": 3, "alder": 3, "merge_conflict": 4, "imported": 6, "environment": 5, "ci_failed": 1, "pass_failed": 1}, "07 Dec": {"spec_gap": 7, "questions": 20, "finding_stuck": 13, "job_failed": 14, "environment": 4, "pass_failed": 1, "cause_not_found": 1, "merge_conflict": 3, "ci_failed": 5, "workflow_edit": 1, "round_limit": 1}, "08 Dec": {"merge_conflict": 3, "job_failed": 21, "workflow_edit": 5, "questions": 8, "ci_failed": 3, "pass_failed": 2, "spec_gap": 2, "finding_stuck": 3, "cause_not_found": 1, "stopped": 3}}, "cost": [0, 0, 26.33, 227.2, 266.59, 278.37, 274.36, 181.76], "causes": [["implementation", 1411], [null, 149], ["test_gap", 112], ["disputed", 64], ["spec_gap", 16], ["older", 15], ["regression", 5]]};
 const W = 700, H = 170, P = 26;
 const bars = (series, colors, fmt = v => v) => {
   const n = D.days.length, bw = (W - P) / n, max = Math.max(...D.days.map((_, i) => series.reduce((s, ser) => s + ser[i], 0))) || 1;
@@ -219,7 +219,7 @@ const stand = () => `
   <details class="fold"><summary><span class="chev" aria-hidden="true">${CHEV}</span><b>All numbers</b><span>21 measures, the period each covers</span></summary><div class="in2">
    <table class="t"><tr><th>Measure</th><th class="r">Value</th><th>Period</th></tr>${NUMS.map(([a, b, c]) => `<tr><td>${a}</td><td class="r">${b}</td><td style="color:var(--quiet)">${c}</td></tr>`).join("")}</table></div></details>
  </div>`;
-// Fiber's standing report, written by flywheel. Every figure here is sample: Fiber's store is not read by this mock.
+// Fiber's standing report, written by birch. Every figure here is sample: Fiber's store is not read by this mock.
 const PILL = { good: ["good", "On track", ICON.good], watch: ["watch", "At risk", ICON.watch] };
 const FF = [
   { st: "watch", claim: "Fiber's tickets still run on the old factory",
@@ -239,7 +239,7 @@ const FF = [
 ];
 const fiber = () => `
  <h1 class="rt">Fiber</h1>
- <div class="by">Written by flywheel, who owns Fiber's health, today 14:30. Every figure is sample in this mock.</div>
+ <div class="by">Written by birch, who owns Fiber's health, today 14:30. Every figure is sample in this mock.</div>
  <div class="verdict"><span class="stp good">${ICON.good.replace(/width="18" height="18"/, 'width="14" height="14"')}On track</span>
   <p>Fiber is on track: the v0.0.2 spec is landing on schedule, and its next stage waits only on yard's box.</p></div>
  <div class="strip" aria-label="The path">
@@ -275,7 +275,7 @@ const week = () => `
  <h2>Spend</h2><div class="cap">Recorded cost per day, in dollars. Jobs with no cost are not counted.</div>
  ${bars([D.cost], { c: ["var(--s-spend)"] }, v => "$" + Math.round(v))}
  <h2>Review findings, by cause</h2><div class="cap">All time. ${D.causes.map(([c, n]) => `${(c || "no cause").replace("_", " ")} ${n}`).join(", ")}</div>`;
-const list = `<nav class="rlist" aria-label="Reports"><div class="sec2">Standing</div><a class="st${R === "yard" ? " on" : ""}" href="?r=yard">${ICON.watch}<span><b>Yard</b><small>At risk, coordinator, today 16:00</small></span></a><a class="st${R === "fiber" ? " on" : ""}" href="?r=fiber">${ICON.good}<span><b>Fiber</b><small>On track, flywheel, today 14:30</small></span></a>
+const list = `<nav class="rlist" aria-label="Reports"><div class="sec2">Standing</div><a class="st${R === "yard" ? " on" : ""}" href="?r=yard">${ICON.watch}<span><b>Yard</b><small>At risk, coordinator, today 16:00</small></span></a><a class="st${R === "fiber" ? " on" : ""}" href="?r=fiber">${ICON.good}<span><b>Fiber</b><small>On track, birch, today 14:30</small></span></a>
   <div class="sec2">Weekly</div><a class="${R === "week" ? "on" : ""}" href="?r=week"><b>The week</b><small>1 to 8 Dec: flow, parks, spend</small></a></nav>`;
 document.getElementById("app").innerHTML = SHELL.side("reports") + `
 <main class="pane"><div class="top"><span class="tl"><b>Reports</b><small>${{ yard: "Yard", fiber: "Fiber", week: "The week, 1 to 8 Dec" }[R]}</small></span><span class="sp"></span>${R === "week" ? `<span class="seg"><a class="on">This week</a><a>30 days</a><a>90 days</a></span>` : ""}</div>

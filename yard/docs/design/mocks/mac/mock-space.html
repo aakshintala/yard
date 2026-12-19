@@ -175,7 +175,7 @@ section.pane { position: relative; }
 <script>
 const QS = new URLSearchParams(location.search), SYS = ["paused", "down"].includes(QS.get("sys")) ? QS.get("sys") : "running", SYSW = { running: "Running", paused: "Paused", down: "Down" }[SYS], sysDot = `<span class="live ${SYS}"></span>`;
 const V = QS.get("home") || "a"; const TT = new URLSearchParams(location.search).get("title") === "1";
-const COL = { owner: "#1E5A44", surveyor: "#2F5DA8", flywheel: "#7B3FA0", switchyard: "#B5452B", coordinator: "#B4306A", design: "#8A6A00", yardd: "#66736C" };
+const COL = { owner: "#1E5A44", alder: "#2F5DA8", birch: "#7B3FA0", cedar: "#B5452B", coordinator: "#B4306A", design: "#8A6A00", yardd: "#66736C" };
 const NAME = r => r === "owner" ? "You" : r === "yardd" ? "Yard" : r[0].toUpperCase() + r.slice(1);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, x => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[x]);
 const av = r => `<span class="av" style="background:${COL[r]}">${r === "yardd" ? "◆" : NAME(r)[0]}</span>`;
@@ -194,9 +194,9 @@ const PLACES = [
   { id: "console", kind: "ch", name: "console", needs: 0, unread: true },
   { id: "flaky-tests", kind: "ch", name: "flaky-tests", needs: 0 },
   { id: "box-install", kind: "ch", name: "box-install", needs: 0, muted: true },
-  { id: "@surveyor", kind: "dm", role: "surveyor", needs: 1, live: true },
-  { id: "@flywheel", kind: "dm", role: "flywheel", needs: 0, live: true, unread: true },
-  { id: "@switchyard", kind: "dm", role: "switchyard", needs: 0 },
+  { id: "@alder", kind: "dm", role: "alder", needs: 1, live: true },
+  { id: "@birch", kind: "dm", role: "birch", needs: 0, live: true, unread: true },
+  { id: "@cedar", kind: "dm", role: "cedar", needs: 0 },
   { id: "@coordinator", kind: "dm", role: "coordinator", needs: 0, live: true },
   { id: "@design", kind: "dm", role: "design", needs: 0, live: true },
 ];
@@ -205,25 +205,25 @@ const SVS = { today: "Today", artifacts: "Shelf: tickets and artifacts" };
 let SV = QS.get("v"); if (SV === "cards") SV = "artifacts"; if (!SVS[SV]) SV = "today"; let shelf = true;
 const W = "fiber-0-0-2", WH = "# fiber-0-0-2";
 const FT = [
-  { id: 300, day: "Yesterday", at: "17:40", by: "owner", text: "This channel is the first batch of Fiber 0.0.2. **Goal:** t-631, t-647, t-644, t-643 and t-641 merged by Friday.", reps: ["surveyor", "flywheel"], n: 5, last: "Yesterday 18:30", where: WH },
+  { id: 300, day: "Yesterday", at: "17:40", by: "owner", text: "This channel is the first batch of Fiber 0.0.2. **Goal:** t-631, t-647, t-644, t-643 and t-641 merged by Friday.", reps: ["alder", "birch"], n: 5, last: "Yesterday 18:30", where: WH },
   { id: 301, day: "Today", at: "12:12", by: "design", text: "The mock for the unread pill is up: one pill over the channel, counting threads with new replies.", reps: ["owner"], n: 2, last: "12:20", where: WH, att: [{ k: "Mock", n: "mock-mac.html?pill=1" }, { k: "Screenshot", n: "pill-1280.png" }] },
-  { id: 302, day: "Today", at: "12:30", by: "owner", text: "First batch target is Friday. What's still open?", reps: ["surveyor", "flywheel"], n: 4, last: "12:52", where: WH, att: [{ k: "Doc", n: "first-batch.md" }],
+  { id: 302, day: "Today", at: "12:30", by: "owner", text: "First batch target is Friday. What's still open?", reps: ["alder", "birch"], n: 4, last: "12:52", where: WH, att: [{ k: "Doc", n: "first-batch.md" }],
     ps: [{ by: "owner", at: "12:30" },
-      { by: "surveyor", at: "12:36", md: "Two of five are open risks. t-644 has questions for Design about the restart budget, and t-643's CI failed on macOS." },
-      { by: "surveyor", at: "12:38", md: "I filed t-644 and t-647 from this thread last week; both are on the shelf." },
-      { by: "flywheel", at: "12:44", md: "t-643 looks like a flake: the same test passed on Linux. I'm rerunning it once." },
+      { by: "alder", at: "12:36", md: "Two of five are open risks. t-644 has questions for Design about the restart budget, and t-643's CI failed on macOS." },
+      { by: "alder", at: "12:38", md: "I filed t-644 and t-647 from this thread last week; both are on the shelf." },
+      { by: "birch", at: "12:44", md: "t-643 looks like a flake: the same test passed on Linux. I'm rerunning it once." },
       { by: "owner", at: "12:52", md: "OK. Design, can you answer t-644 today?" }] },
   { id: 303, day: "Today", at: "12:41", by: "yardd", y: 1, text: "t-641 merged (#1449): memory is stamped at write.", reps: [], n: 0, where: WH },
-  { id: 304, day: "Today", at: "12:47", by: "surveyor", text: "Spec chapter run.md: decision 4 now names the progress policy.", reps: ["design", "owner"], n: 3, last: "13:05", where: WH, att: [{ k: "Spec", n: "run.md, spec PR #83" }] },
+  { id: 304, day: "Today", at: "12:47", by: "alder", text: "Spec chapter run.md: decision 4 now names the progress policy.", reps: ["design", "owner"], n: 3, last: "13:05", where: WH, att: [{ k: "Spec", n: "run.md, spec PR #83" }] },
   { id: 305, day: "Today", at: "12:58", by: "yardd", y: 1, text: "t-644 is stopped: the builder has questions before it can go on. It waits on Design.", reps: [], n: 0, where: WH },
-  { id: 306, day: "Today", at: "13:02", by: "flywheel", text: "t-643: CI failed on the macOS job. Rerunning once before I call it a flake.", reps: ["coordinator"], n: 1, last: "13:09", where: WH },
+  { id: 306, day: "Today", at: "13:02", by: "birch", text: "t-643: CI failed on the macOS job. Rerunning once before I call it a flake.", reps: ["coordinator"], n: 1, last: "13:09", where: WH },
   { id: 307, day: "Today", at: "13:10", by: "design", text: "Lane usage for 12-09 to 12-13: checks used 14% of the box and 4% of the Mac, with 108 disk clears.", reps: ["owner"], n: 1, last: "13:14", unread: true, where: WH, att: [{ k: "Report", n: "Lane usage, 12-09 to 12-13" }] },
 ];
-{ const who = ["switchyard", "coordinator", "owner", "switchyard", "design"], steps = ["Partitioned the second disk", "Installed the base image", "Created the lane users", "Copied the worker config", "Started yard-worker under systemd", "First check slot built main", "sccache warmed from the Mac's cache", "Disk clear freed 41 G", "Second check slot built main", "Lane box-3 took t-631"];
-  const ps = [{ by: "switchyard", at: "09:00", md: "Box install log. I'll post each step here as it lands so the coordinator can follow." }];
+{ const who = ["cedar", "coordinator", "owner", "cedar", "design"], steps = ["Partitioned the second disk", "Installed the base image", "Created the lane users", "Copied the worker config", "Started yard-worker under systemd", "First check slot built main", "sccache warmed from the Mac's cache", "Disk clear freed 41 G", "Second check slot built main", "Lane box-3 took t-631"];
+  const ps = [{ by: "cedar", at: "09:00", md: "Box install log. I'll post each step here as it lands so the coordinator can follow." }];
   for (let i = 0; i < 90; i++) { const m = 1 + i * 4, at = `${String(9 + Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`, b = who[i % 5];
-    ps.push({ by: b, at, md: b === "switchyard" ? `Step ${i + 1}: ${steps[i % 10]}. ${i % 3 ? "Took " + (3 + i % 7) + " min." : "Output is in the install log, lines " + (i * 40) + "–" + (i * 40 + 39) + "."}` : b === "coordinator" ? (i % 2 ? `Seen. yard.toml has the box's slot ${1 + i % 4} now.` : "Lane count on the box is still 2 until the second slot builds.") : b === "owner" ? (i % 2 ? "Thanks, keep going." : "How long until the box takes real tickets?") : "The repos.md slot paths match what you made. No change needed." }); }
-  FT.push({ id: 308, day: "Today", at: "09:00", by: "switchyard", text: "Box install log. I'll post each step here as it lands so the coordinator can follow.", reps: ["coordinator", "owner", "design"], n: ps.length - 1, last: "15:00", where: WH, att: [{ k: "Doc", n: "box-install.log" }], ps }); }
+    ps.push({ by: b, at, md: b === "cedar" ? `Step ${i + 1}: ${steps[i % 10]}. ${i % 3 ? "Took " + (3 + i % 7) + " min." : "Output is in the install log, lines " + (i * 40) + "–" + (i * 40 + 39) + "."}` : b === "coordinator" ? (i % 2 ? `Seen. yard.toml has the box's slot ${1 + i % 4} now.` : "Lane count on the box is still 2 until the second slot builds.") : b === "owner" ? (i % 2 ? "Thanks, keep going." : "How long until the box takes real tickets?") : "The repos.md slot paths match what you made. No change needed." }); }
+  FT.push({ id: 308, day: "Today", at: "09:00", by: "cedar", text: "Box install log. I'll post each step here as it lands so the coordinator can follow.", reps: ["coordinator", "owner", "design"], n: ps.length - 1, last: "15:00", where: WH, att: [{ k: "Doc", n: "box-install.log" }], ps }); }
 const TK = [
   { id: "t-631", t: "Hub refuses a run with no budget", st: "Checking", c: "", at: "lane box-3" },
   { id: "t-647", t: "Approvals survive a hub restart", st: "In review, round 2", c: "", at: "lane mac-1" },
@@ -244,9 +244,9 @@ let railOn = true, railDrop = !!QS.get("rail");
 const IC = { Goal: "◎", Doc: "▤", Spec: "§", Mock: "▢", Report: "▥", Screenshot: "▣" };
 const AF = [
   { pin: 1, k: "Goal", n: "Fiber 0.0.2 first batch", w: "Done when 5 tickets merge. 1 of 5 merged. Pinned by You.", src: 300 },
-  { pin: 1, k: "Doc", n: "first-batch.md", w: "The plan. Pinned by Surveyor, updated 12:30.", src: 302 },
+  { pin: 1, k: "Doc", n: "first-batch.md", w: "The plan. Pinned by Alder, updated 12:30.", src: 302 },
   { k: "Report", n: "Lane usage, 12-09 to 12-13", w: "Design, 13:10", src: 307 },
-  { k: "Spec", n: "run.md, spec PR #83", w: "Surveyor, 12:47. Merged.", src: 304 },
+  { k: "Spec", n: "run.md, spec PR #83", w: "Alder, 12:47. Merged.", src: 304 },
   { k: "Mock", n: "mock-mac.html?pill=1", w: "Design, 12:12", src: 301 },
   { k: "Screenshot", n: "pill-1280.png", w: "Design, 12:12", src: 301 },
 ];
@@ -256,13 +256,13 @@ const side3 = () => !!open || (SV === "artifacts" && shelf && place === W);
 // Threads in #console, oldest first. Done threads are drawn exactly as open ones.
 const T = [
   { id: 1, day: "Saturday 6 December", at: "16:02", by: "design", title: "Amendment 19: one quiet bar", done: true,
-    text: "The thread's bar is **one row**: the place, the title, the members and `⋯`.\n- No rule under it\n- A soft shadow once scrolled", reps: ["owner", "surveyor"], n: 6, last: "Sat 17:40" },
+    text: "The thread's bar is **one row**: the place, the title, the members and `⋯`.\n- No rule under it\n- A soft shadow once scrolled", reps: ["owner", "alder"], n: 6, last: "Sat 17:40" },
   { id: 2, day: "Sunday 7 December", at: "10:15", by: "coordinator", title: "Console 31 merged", done: true,
     text: "Console 31 (#812) is merged at `133becd3`. Channel reads now page by root id.", reps: [], n: 0 },
   { id: 3, day: "Sunday 7 December", at: "11:48", by: "owner", title: "The phone's bars feel heavy",
-    text: "On the phone the top and bottom bars take a lot of room. Can they float over the list like Messages does?", reps: ["design", "surveyor"], n: 11, last: "Sun 19:02", done: true },
-  { id: 4, day: "Today", at: "09:31", by: "surveyor", title: "Console 59: spacing lands today",
-    text: "t-391 is in review. Day lines and entries follow **Spacing**; the root text clamps to three lines.", reps: ["flywheel"], n: 2, last: "10:05" },
+    text: "On the phone the top and bottom bars take a lot of room. Can they float over the list like Messages does?", reps: ["design", "alder"], n: 11, last: "Sun 19:02", done: true },
+  { id: 4, day: "Today", at: "09:31", by: "alder", title: "Console 59: spacing lands today",
+    text: "t-391 is in review. Day lines and entries follow **Spacing**; the root text clamps to three lines.", reps: ["birch"], n: 2, last: "10:05" },
   { id: 5, day: "Today", at: "14:20", by: "design", title: "Slack style throughout", needs: true,
     text: "The console started as a forum and became a chat, and some forum rules are still in force:\n- done threads dim\n- entries are plain text cut at 600 bytes\n- the box starts with `#general` or `@role` typed in\n\nShould a done thread look like any other?", reps: ["owner"], n: 3, last: "15:12", unread: true },
 ];
@@ -272,26 +272,26 @@ const POSTS = [
   { by: "design", at: "15:12", md: "Then a thread is done when its work finishes, and nothing about its entry changes.", q: { q: "Where does Mark done live?", opts: ["Only in ⋯ (recommended)", "A button in the bar", "Nowhere: yard sets it"] } },
 ];
 // ?dm=tag: a role joins a direct thread by being tagged; ?dm=group: a chat with several roles is its own row under Direct; &pick=1 shows the "New chat" sheet.
-const DM = ["tag", "group"].includes(QS.get("dm")) ? QS.get("dm") : "", GRP = ["surveyor", "flywheel"];
+const DM = ["tag", "group"].includes(QS.get("dm")) ? QS.get("dm") : "", GRP = ["alder", "birch"];
 let pick = DM === "group" && QS.get("pick") === "1"; const picked = new Set(GRP);
 if (DM === "group") PLACES.push({ id: "grp", kind: "grp", roles: GRP, needs: 0 });
-const SF = "Surveyor, Flywheel", MEM3 = ["owner", "surveyor", "flywheel"];
-const DMT = DM === "tag" ? { "@surveyor": [
-  { id: 100, day: "Sunday 7 December", at: "17:05", by: "surveyor", text: "Fiber 0.0.2's spec is in: 14 of 22 tickets are done, and the rest are filed against the lens order.", reps: ["owner"], n: 2, last: "Sun 18:10", where: "Surveyor" },
-  { id: 101, day: "Today", at: "11:20", by: "owner", text: "Fiber 0.0.2 looks like it slips past Friday. **@Flywheel**, can t-196 go ahead of the Settings tickets so the date holds?", reps: ["surveyor", "flywheel"], n: 2, last: "12:04", unread: true, where: SF, mem: MEM3,
-    ps: [{ by: "owner", at: "11:20" }, { ev: "Flywheel added by You", at: "11:20" },
-      { by: "surveyor", at: "11:34", md: "Friday holds only if t-196 merges by Thursday noon. The spec work is done; the date hangs on that one ticket." },
-      { by: "flywheel", at: "12:04", md: "t-196 is parked on spend. I can move it ahead of Settings 1 and 3 and start it at 14:00; it should merge Thursday morning." }] },
-  { id: 102, day: "Today", at: "13:02", by: "surveyor", needs: true, text: "Fiber 0.0.2: which lens first? A question with three options, waiting on you.", reps: [], n: 0, where: "Surveyor" }] }
+const SF = "Alder, Birch", MEM3 = ["owner", "alder", "birch"];
+const DMT = DM === "tag" ? { "@alder": [
+  { id: 100, day: "Sunday 7 December", at: "17:05", by: "alder", text: "Fiber 0.0.2's spec is in: 14 of 22 tickets are done, and the rest are filed against the lens order.", reps: ["owner"], n: 2, last: "Sun 18:10", where: "Alder" },
+  { id: 101, day: "Today", at: "11:20", by: "owner", text: "Fiber 0.0.2 looks like it slips past Friday. **@Birch**, can t-196 go ahead of the Settings tickets so the date holds?", reps: ["alder", "birch"], n: 2, last: "12:04", unread: true, where: SF, mem: MEM3,
+    ps: [{ by: "owner", at: "11:20" }, { ev: "Birch added by You", at: "11:20" },
+      { by: "alder", at: "11:34", md: "Friday holds only if t-196 merges by Thursday noon. The spec work is done; the date hangs on that one ticket." },
+      { by: "birch", at: "12:04", md: "t-196 is parked on spend. I can move it ahead of Settings 1 and 3 and start it at 14:00; it should merge Thursday morning." }] },
+  { id: 102, day: "Today", at: "13:02", by: "alder", needs: true, text: "Fiber 0.0.2: which lens first? A question with three options, waiting on you.", reps: [], n: 0, where: "Alder" }] }
   : DM === "group" ? { grp: [
-  { id: 200, day: "Sunday 7 December", at: "18:20", by: "owner", text: "A chat for the 0.0.2 release: dates, scope cuts, and what flywheel needs from the spec.", reps: ["surveyor", "flywheel"], n: 4, last: "Sun 19:02", where: SF, mem: MEM3 },
-  { id: 201, day: "Today", at: "11:20", by: "owner", text: "Fiber 0.0.2 looks like it slips past Friday. What would it take to hold the date?", reps: ["surveyor", "flywheel"], n: 2, last: "12:04", unread: true, where: SF, mem: MEM3,
+  { id: 200, day: "Sunday 7 December", at: "18:20", by: "owner", text: "A chat for the 0.0.2 release: dates, scope cuts, and what birch needs from the spec.", reps: ["alder", "birch"], n: 4, last: "Sun 19:02", where: SF, mem: MEM3 },
+  { id: 201, day: "Today", at: "11:20", by: "owner", text: "Fiber 0.0.2 looks like it slips past Friday. What would it take to hold the date?", reps: ["alder", "birch"], n: 2, last: "12:04", unread: true, where: SF, mem: MEM3,
     ps: [{ by: "owner", at: "11:20" },
-      { by: "surveyor", at: "11:34", md: "Friday holds only if t-196 merges by Thursday noon. The spec work is done; the date hangs on that one ticket." },
-      { by: "flywheel", at: "12:04", md: "t-196 is parked on spend. I can move it ahead of Settings 1 and 3 and start it at 14:00; it should merge Thursday morning." }] },
-  { id: 202, day: "Today", at: "14:30", by: "flywheel", text: "t-196 is unparked and building on the Mac. Merge expected Thursday morning; I'll post here if it slips.", reps: ["surveyor"], n: 1, last: "14:41", where: SF, mem: MEM3 }] } : {};
+      { by: "alder", at: "11:34", md: "Friday holds only if t-196 merges by Thursday noon. The spec work is done; the date hangs on that one ticket." },
+      { by: "birch", at: "12:04", md: "t-196 is parked on spend. I can move it ahead of Settings 1 and 3 and start it at 14:00; it should merge Thursday morning." }] },
+  { id: 202, day: "Today", at: "14:30", by: "birch", text: "t-196 is unparked and building on the Mac. Merge expected Thursday morning; I'll post here if it slips.", reps: ["alder"], n: 1, last: "14:41", where: SF, mem: MEM3 }] } : {};
 const ALLT = [...T, ...FT, ...Object.values(DMT).flat()];
-let place = W, open = null, menuEl = null, full = !!QS.get("full"); const RX = { 'e4': { '👍': ['flywheel'] }, 'p1': { '✅': ['design'] } };
+let place = W, open = null, menuEl = null, full = !!QS.get("full"); const RX = { 'e4': { '👍': ['birch'] }, 'p1': { '✅': ['design'] } };
 const rxHtml = k => { const r = RX[k] || {}; const ks = Object.keys(r).filter(e => r[e].length); return ks.length ? `<div class="rx">${ks.map(e => `<button class="${r[e].includes('owner') ? 'me' : ''}" data-react="${e}" title="${r[e].map(NAME).join(', ')}">${e} <span class="num">${r[e].length}</span></button>`).join('')}</div>` : ''; };
 const P = id => PLACES.find(p => p.id === id);
 const placeName = p => p.kind === "ch" ? "#" + p.name : p.kind === "grp" ? p.roles.map(NAME).join(", ") : NAME(p.role);
@@ -387,9 +387,9 @@ function thread() {
   return top + `<div class="tbody"><div class="tmain">${rest.slice(0, j)}${rest.slice(j)}</div>${rail}</div>`;
 }
 function needs() {
-  const dm = { id: 0, by: "surveyor", at: "13:02", needs: true, text: "Fiber 0.0.2: which lens first? A question with three options, waiting on you.", reps: [], n: 0 };
-  const nd = [...T.filter(t => t.needs).map(t => entry(t, { ch: "#console" })), entry(dm, { ch: "Surveyor" }).replace('data-open="0"', 'data-go="@surveyor"')];
-  const un = [{ ...T[3], lastBy: "flywheel", lastText: "Merged at 10:05. The day lines now match Spacing on both shells." }, { ...T[2], lastBy: "design", lastText: "Floating bars it is: the phone mock shows one pill and a capsule box." }].map(t => entry(t, { ch: "#console", c2: true }));
+  const dm = { id: 0, by: "alder", at: "13:02", needs: true, text: "Fiber 0.0.2: which lens first? A question with three options, waiting on you.", reps: [], n: 0 };
+  const nd = [...T.filter(t => t.needs).map(t => entry(t, { ch: "#console" })), entry(dm, { ch: "Alder" }).replace('data-open="0"', 'data-go="@alder"')];
+  const un = [{ ...T[3], lastBy: "birch", lastText: "Merged at 10:05. The day lines now match Spacing on both shells." }, { ...T[2], lastBy: "design", lastText: "Floating bars it is: the phone mock shows one pill and a capsule box." }].map(t => entry(t, { ch: "#console", c2: true }));
   return `<div class="top"><div class="tp"><h1>Inbox</h1><span class="sub">${nd.length} need you, ${un.length} unread</span></div></div><div class="scroll"><div class="col"><div class="h2">Needs you</div>${nd.join("")}<div class="h2">Unread</div>${un.join("")}</div></div>`;
 }
 function home() {
@@ -408,11 +408,11 @@ function render() {
   app.querySelectorAll(".scroll").forEach(s => s.onscroll = () => s.previousElementSibling?.classList.toggle("scrolled", s.scrollTop > 0));
   app.querySelectorAll(".box").forEach(b => { const ta = b.querySelector("textarea"); ta.oninput = () => {
     b.classList.toggle("has", !!ta.value.trim()); const b0 = 22; ta.style.height = b0 + "px"; ta.style.height = Math.min(176, Math.max(b0, ta.scrollHeight)) + "px";
-    const m = ta.value.match(/@(surveyor|flywheel|switchyard|coordinator|design)\b/gi);
+    const m = ta.value.match(/@(alder|birch|cedar|coordinator|design)\b/gi);
     b.querySelector(".hint").innerHTML = m && !open ? `Also sends to <b>${[...new Set(m)].map(x => NAME(x.slice(1).toLowerCase())).join(", ")}</b>` : ""; }; });
   app.insertAdjacentHTML("beforeend", gh("s", "Resize sidebar") + (side3() && !(open && full) ? gh("t", "Resize thread") : "")); applyW();
   if (pick) app.insertAdjacentHTML("beforeend", `<div class="scrim" data-scrim><div class="sheet" role="dialog" aria-modal="true" aria-labelledby="nc-t"><h2 id="nc-t">New chat</h2>
-    ${["surveyor", "flywheel", "switchyard", "coordinator", "design"].map(r => `<button class="rl${picked.has(r) ? " on" : ""}" role="checkbox" aria-checked="${picked.has(r)}" data-pr="${r}">${mk(r)}<span class="n">${NAME(r)}</span><span class="cb">${picked.has(r) ? "✓" : ""}</span></button>`).join("")}
+    ${["alder", "birch", "cedar", "coordinator", "design"].map(r => `<button class="rl${picked.has(r) ? " on" : ""}" role="checkbox" aria-checked="${picked.has(r)}" data-pr="${r}">${mk(r)}<span class="n">${NAME(r)}</span><span class="cb">${picked.has(r) ? "✓" : ""}</span></button>`).join("")}
     <div class="acts"><button data-cancel>Cancel</button><button class="pri" data-start>Start chat</button></div></div></div>`);
 }
 // Widths live in memory only. Sidebar 180-340px, channel at least 320px, thread card at least 460px.
@@ -473,7 +473,7 @@ document.addEventListener("click", e => {
 });
 document.addEventListener("contextmenu", e => { const c = e.target.closest("[data-ctx]"); if (!c) return; e.preventDefault(); menu(e.clientX, e.clientY, "post"); });
 document.addEventListener("keydown", e => { if (e.key === "Escape") { if (railDrop) { railDrop = false; render(); } else if (menuEl) { menuEl.remove(); menuEl = null; } else if (open) { open = null; render(); } } });
-if (DM === "tag") { place = "@surveyor"; open = 101; } if (DM === "group") place = "grp";
+if (DM === "tag") { place = "@alder"; open = 101; } if (DM === "group") place = "grp";
 if (V === "b") place = "home"; if (QS.get("inbox")) place = "needs";
 const O = new URLSearchParams(location.search).get("open"); if (O) open = +O;
 render();
