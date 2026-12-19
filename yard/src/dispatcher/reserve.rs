@@ -94,7 +94,7 @@ impl Dispatcher {
     /// this tick) that could take one, each with a host it could start on:
     /// the host the ticket is held by, placed on or marked for, else every
     /// host that serves its repo, is connected, is of a kind its
-    /// `host_for_label` allows, bars it by no mark and has the repo under
+    /// `host_for_label` allows, bars it by no mark, can run every step of its pipeline and has the repo under
     /// its own lane ceiling. Only the repos holding lanes on some host are looked at. A ticket
     /// stopped, held or blocked, of a paused repo, or new while its repo's
     /// open ticket PRs are at their limit (and not the fix for its main),
@@ -114,6 +114,7 @@ impl Dispatcher {
         let started = self.store.started()?;
         let paused = self.shared.lock().paused_repos.clone();
         let mut full: BTreeMap<String, bool> = BTreeMap::new();
+        let mut fits = HashMap::new();
         let in_flight = in_flight(&self.store, &self.config, &self.shared, None)?;
         let awaiting = self.shared.lock().awaiting.clone();
         for (id, held_on, _) in ordered {
@@ -145,25 +146,41 @@ impl Dispatcher {
                     .and_then(|settings| settings.lanes)
                     .is_none_or(|most| repo_lanes(&in_flight, host, &ticket.repo) < most as usize)
             };
-            let named = match held_on {
+            // A ticket held by a host or placed on one waits there, barred
+            // only by its repo's `host_for_label` (launch.rs). Any other, a
+            // marked one too, is placed as `placement` places it: on a host
+            // it is not barred from that can run a step of every one of its
+            // pipeline's entries.
+            let placed = match held_on {
                 Some(host) => Some(host.clone()),
-                None => pinned(&self.store.events(*id)?, &self.config)
-                    .or_else(|| ticket.host_mark.clone()),
+                None => pinned(&self.store.events(*id)?, &self.config),
             };
-            let hosts: Vec<String> = match named {
-                Some(host) => vec![host],
+            let rule = kinds::kind_rule(&self.config, &ticket);
+            let hosts: Vec<String> = match placed {
+                Some(host) => {
+                    let barred = self.config.hosts.contains_key(&host)
+                        && rule
+                            .bars_placed(&host, kinds::host_kind(&self.config, &self.shared, &host))
+                            .is_some();
+                    match barred {
+                        true => Vec::new(),
+                        false => vec![host],
+                    }
+                }
                 None => {
-                    let rule = kinds::kind_rule(&self.config, &ticket);
+                    let tiers = self.tiers(&ticket)?;
                     self.config
                         .host_order()
                         .into_iter()
                         .filter(|host| {
-                            connected(&self.config, &self.shared, host)
+                            ticket.host_mark.as_ref().is_none_or(|mark| mark == *host)
+                                && connected(&self.config, &self.shared, host)
                                 && !awaiting.contains(host.as_str())
                                 && serves(&self.config, &self.shared, host, &ticket.repo)
                                 && rule.admits(kinds::host_kind(&self.config, &self.shared, host))
                                 && mark_bars(&self.config, &self.shared, &ticket, host, false)
                                     .is_none()
+                                && self.fit_of(&mut fits, &ticket, tiers, host) == Fit::Fits
                         })
                         .cloned()
                         .collect()

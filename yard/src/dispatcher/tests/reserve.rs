@@ -12,6 +12,8 @@ const OTHER: &str = "example/other";
 /// starts stay running.
 #[derive(Default)]
 struct Gate {
+    /// Whether every host's harness refuses a step (a gap in the fit).
+    gap: std::sync::atomic::AtomicBool,
     open: std::sync::Mutex<BTreeSet<TicketId>>,
     moved: std::sync::Condvar,
 }
@@ -42,6 +44,17 @@ impl Lanes for Gate {
 
     fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
         Ok(BaseCi::Green)
+    }
+
+    fn harness_gap(
+        &self,
+        ticket: TicketId,
+        _: &str,
+        _: crate::ports::job_runner::JobKind,
+        _: crate::types::Tier,
+    ) -> Option<bool> {
+        // Only the holder's tickets (the lowest ids in these tests) lack a fit.
+        Some(self.gap.load(std::sync::atomic::Ordering::SeqCst) && ticket == TicketId(1))
     }
 
     fn adopt(
@@ -154,6 +167,53 @@ fn a_hold_is_lent_when_the_holders_ticket_cannot_start_on_the_host() {
     rig.store
         .set_host_mark(away, Some("elsewhere"), "surveyor")
         .unwrap();
+    let first = rig.ticket_of("first", OTHER);
+    let second = rig.ticket_of("second", OTHER);
+    assert_eq!(rig.dispatcher.tick().unwrap(), [first, second]);
+    rig.gate.open(first);
+    rig.gate.open(second);
+}
+
+/// A holding repo whose waiting ticket is placed on this host but barred
+/// from it by its repo's `host_for_label` (it waits there, runs nowhere)
+/// keeps no lane from the other repo.
+#[test]
+fn a_hold_is_lent_when_the_holders_placed_ticket_is_barred_by_its_kind() {
+    let wrong = match crate::config::HostKind::of(crate::config::own_os()) {
+        Some(crate::config::HostKind::Mac) => crate::config::HostKind::Linux,
+        _ => crate::config::HostKind::Mac,
+    };
+    let mut rig = rig("reserve-kind", 1, |config| {
+        config
+            .repos
+            .get_mut(HELD)
+            .unwrap()
+            .host_for_label
+            .insert("area:app".to_string(), wrong);
+    });
+    let host = rig.dispatcher.config.service.host.clone();
+    let away = rig.ticket_of("away", HELD);
+    rig.store.label(away, "area:app", false).unwrap();
+    rig.store
+        .append_event(away, PLACED, &json!({ "host": host }))
+        .unwrap();
+    let first = rig.ticket_of("first", OTHER);
+    let second = rig.ticket_of("second", OTHER);
+    assert_eq!(rig.dispatcher.tick().unwrap(), [first, second]);
+    rig.gate.open(first);
+    rig.gate.open(second);
+}
+
+/// A holding repo whose waiting ticket's pipeline no harness on the host
+/// can run (it is not placed there) keeps no lane from the other repo.
+#[test]
+fn a_hold_is_lent_when_the_holders_pipeline_does_not_fit_the_host() {
+    let mut rig = rig("reserve-fit", 1, |_| {});
+    let unfit = rig.ticket_of("unfit", HELD);
+    assert_eq!(unfit, TicketId(1));
+    rig.gate
+        .gap
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     let first = rig.ticket_of("first", OTHER);
     let second = rig.ticket_of("second", OTHER);
     assert_eq!(rig.dispatcher.tick().unwrap(), [first, second]);
