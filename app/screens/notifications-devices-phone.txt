@@ -1,0 +1,41 @@
+notifications "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Notifications" 68 14 306 21 bg=#e0e0e0 ink=#202020
+notifications-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
+notifications-turn-on "" 16 60 152 24 bg=#e0e0e0 ink=#202020 label="Turn on notifications"
+- "Turn on notifications" 28 62 128 20 bg=#e0e0e0 ink=#202020
+- "Send a notification when" 0 84 390 32 bg=#e0e0e0 ink=#808080
+- "A role asks to run a command" 16 122 310 20 bg=#e0e0e0 ink=#202020
+notifications-switch-permission "" 338 124 36 16 bg=#e0e0e0 ink=#4080c0 label="A role asks to run a command"
+- "A thread needs you: a question, a post that tags you, a record to confirm" 16 154 310 40 bg=#e0e0e0 ink=#202020
+notifications-switch-needs_you "" 338 166 36 16 bg=#e0e0e0 ink=#4080c0 label="A thread needs you: a question, a post that tags you, a record to confirm"
+- "An alert" 16 206 310 20 bg=#e0e0e0 ink=#202020
+notifications-switch-alerts "" 338 208 36 16 bg=#e0e0e0 ink=#4080c0 label="An alert"
+- "Every reply in my threads" 16 238 310 20 bg=#e0e0e0 ink=#202020
+notifications-switch-replies "" 338 240 36 16 bg=#e0e0e0 ink=#e0e0e0 label="Every reply in my threads"
+- "Devices" 0 264 390 32 bg=#e0e0e0 ink=#808080
+notifications-device-1 "" 0 296 390 50 bg=#e0e0e0 ink=#202020
+- "iPhone, Safari" 16 304 276 20 bg=#e0e0e0 ink=#202020
+- "Home Screen page · Last sent to 2 Dec 12:10" 16 326 276 12 bg=#e0e0e0 ink=#606060
+notifications-remove-1 "" 300 304 74 24 bg=#e0e0e0 ink=#a04040 label="Remove iPhone, Safari"
+- "Remove" 312 306 50 20 bg=#e0e0e0 ink=#a04040
+notifications-device-2 "" 0 346 390 62 bg=#e0e0e0 ink=#202020
+- "Mac, Safari" 16 354 276 20 bg=#e0e0e0 ink=#202020
+- "Home Screen page · Nothing sent yet. Sends are failing" 16 376 276 24 bg=#e0e0e0 ink=#a04040
+notifications-remove-2 "" 300 354 74 24 bg=#e0e0e0 ink=#a04040 label="Remove Mac, Safari"
+- "Remove" 312 356 50 20 bg=#e0e0e0 ink=#a04040
+- "iPhone" 16 416 276 20 bg=#e0e0e0 ink=#202020
+- "Yard app · Nothing sent yet" 16 438 276 12 bg=#e0e0e0 ink=#606060
+- "Remove" 312 418 50 20 bg=#e0e0e0 ink=#a04040
+notifications-test "" 16 470 94 24 bg=#e0e0e0 ink=#202020 label="Send a test"
+- "Send a test" 28 472 70 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
