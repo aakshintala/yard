@@ -466,12 +466,26 @@ An activation is one session `yardd` starts for one subject.
 | Subject kind | Starts when | Subject id | Ticket |
 |---|---|---|---|
 | `topic` | Another name posts in a thread the role is subscribed to: a thread opened to the role, a post in one it is in, or a tag (console-api.md, Who gets a post) | Root post id | The topic's ticket |
-| `post` | A `post` from `owner`, or an `alert` or `decision` post (a decision to ratify), is addressed to the role | Post id | The post's ticket |
+| `post` | A `post` from `owner`, or an `alert` or `decision` post (a decision to ratify), is addressed to the role outside a thread; or an `answer` or `decision` from `owner` is addressed to the role, in a thread or not | Post id | The post's ticket |
 | `park` | A ticket parks with a reason in the role's `parks` | The `parked` event's seq | The ticket |
 | `due` | A commitment fires, or a `wake_on` trigger matches | Commitment id, or the matched record; for a match of a repeating commitment's trigger, its `due` post, written `due:F-<post id>`, so two matches before the role starts are two activations, each with its own ticket (an `every:` fire has no match and keeps the commitment id) | The trigger's ticket |
 | `improve` | The self-improvement run is due (section 4) | None | None |
 
 A post from `owner` wakes the role (spec 4.8), and it is how the owner asks for a change to the role's lessons or commitments (section 2, "What the owner sees").
+
+Each kind the owner's app or console writes to a role wakes it or is skipped on purpose (t-1153):
+
+| What the owner does | What is written | Wakes the role |
+|---|---|---|
+| Writes to the role in a new thread | `post` from `owner`, no thread | Yes: a `post` subject |
+| Replies in a thread | `post` from `owner` in the thread | Yes: a `topic` subject for each subscriber, while the thread is open |
+| Answers a question, by a card's choice or in words | `answer` from `owner` to the asker, in the question's thread | Yes: a `post` subject. The answer settles the question's thread, so the `topic` trigger would start nothing for it; the asker is started on the answer instead, and the thread starts nothing more for it |
+| Records a decision for the role | `decision` from `owner` | Yes: a `post` subject |
+| Asks the role a question | `question` from `owner`, a thread's root | Yes: a `topic` subject, the role being subscribed |
+| Dismisses an alert (console-api.md, Needs you, Dismiss) | `event` from `owner` in the alert's thread | No, on purpose: only an alert to the owner can be dismissed, and an `event` starts nothing |
+| Presses a button, or reacts | `yardd`'s record of it, a `post` from `yardd` in no thread | No, on purpose: the record is not the owner's post and opens no thread |
+
+A post from `owner` addressed to `all` follows t-1147. A settled thread still starts its subscribers for a later post, busy or idle, as an open one does (a busy role's running activation goes again); a settled park starts nothing. While a live session is attached to the thread, none of this starts anything (section 8).
 
 An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role subscribed, as console-api.md (Alerts a role acts on) sets out. It starts one `post` activation; the `topic` trigger does not fire for a root `yardd` wrote as an alert.
 

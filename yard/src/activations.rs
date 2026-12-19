@@ -3860,6 +3860,100 @@ mod tests {
     }
 
     #[test]
+    fn an_owner_answer_to_a_roles_question_starts_the_role_with_the_answer_as_subject() {
+        let h = harness("");
+        let question = h.post(ROLE, "owner", PostKind::Question, None);
+        let answer = h
+            .store
+            .new_post(&NewPost {
+                sender: "owner".to_string(),
+                addressee: Some(ROLE.to_string()),
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question),
+                body: "yes".to_string(),
+            })
+            .unwrap()
+            .id;
+        h.tick();
+        let subjects: Vec<_> = h.rows().iter().map(|r| r.subject.clone()).collect();
+        assert!(subjects.contains(&format!("post:{answer}")), "{subjects:?}");
+    }
+
+    /// `sender`'s `kind` post to `to`, a reply to `reply_to`.
+    fn reply_to_role(h: &Harness, sender: &str, to: &str, kind: PostKind, reply_to: i64) -> i64 {
+        h.store
+            .new_post(&NewPost {
+                sender: sender.to_string(),
+                addressee: Some(to.to_string()),
+                kind,
+                ticket: None,
+                reply_to: Some(reply_to),
+                body: "text".to_string(),
+            })
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn an_owner_decision_in_a_thread_starts_the_role_with_the_decision_as_subject() {
+        let h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.tick();
+        let reply = h.post("surveyor", ROLE, PostKind::Post, Some(root));
+        h.tick();
+        let decision = reply_to_role(&h, "owner", ROLE, PostKind::Decision, reply);
+        let subjects: Vec<_> = h.rows().iter().map(|r| r.subject.clone()).collect();
+        assert!(
+            subjects.contains(&format!("post:{decision}")),
+            "{subjects:?}"
+        );
+    }
+
+    #[test]
+    fn an_owner_answer_in_an_attached_topic_starts_nothing() {
+        let h = harness("attach_stale_secs = 60");
+        let question = h.post(ROLE, "owner", PostKind::Question, None);
+        h.store.attach_topic(question, ROLE).unwrap();
+        let before = h.rows().len();
+        reply_to_role(&h, "owner", ROLE, PostKind::Answer, question);
+        assert_eq!(h.rows().len(), before);
+    }
+
+    #[test]
+    fn a_reply_to_a_role_in_a_settled_thread_starts_it_when_idle() {
+        let h = harness("");
+        let question = h.post(ROLE, "owner", PostKind::Question, None);
+        reply_to_role(&h, "owner", ROLE, PostKind::Answer, question);
+        for row in h.rows() {
+            h.store.stop_activation(row.id).unwrap();
+        }
+        h.tick();
+        let reply = h.post("surveyor", ROLE, PostKind::Post, Some(question));
+        let queued = h
+            .rows()
+            .into_iter()
+            .filter(|r| r.state == ActivationState::Queued);
+        let subjects: Vec<_> = queued.map(|r| r.subject).collect();
+        assert_eq!(subjects, vec![format!("topic:{question}")], "reply {reply}");
+    }
+
+    #[test]
+    fn a_reply_to_a_role_in_a_settled_thread_queues_it_while_the_role_is_busy() {
+        let h = harness("");
+        h.jobs.hold(true);
+        let question = h.post(ROLE, "owner", PostKind::Question, None);
+        reply_to_role(&h, "owner", ROLE, PostKind::Answer, question);
+        h.tick();
+        h.post("surveyor", ROLE, PostKind::Post, Some(question));
+        let subjects: Vec<_> = h.rows().into_iter().map(|r| r.subject).collect();
+        assert!(
+            subjects.contains(&format!("topic:{question}")),
+            "{subjects:?}"
+        );
+    }
+
+    #[test]
     fn a_job_that_finished_before_yardd_saw_the_limit_is_not_a_timeout() {
         let h = harness("activation_max_minutes = 10");
         h.jobs.hold(true);
