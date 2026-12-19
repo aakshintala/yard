@@ -245,19 +245,95 @@ fn an_entry_outside_a_workspace_folder_fails_the_local_check() {
     assert!(!String::from_utf8_lossy(&out.stdout).contains("would run tests"));
 }
 
-/// t-1051: size never gates. Nothing in CI or the local check reads file size,
-/// so a change that grows a file past 800 lines selects the same parts as any
-/// other change.
+fn git(root: &Path, args: &[&str]) {
+    let output = hermetic::command("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+}
+
+/// t-1051: size never gates. A clone of the repo gets a commit that grows a
+/// Rust, a JS and a Markdown file past 800 lines, and the real check entry
+/// points run on it: the repo-wide scans, the quarantine check and the local
+/// check's dry run. Each must pass, and none may name a size.
 #[test]
-fn a_file_grown_past_800_lines_gates_nothing() {
-    let root = Path::new(CRATE).parent().unwrap();
+fn a_file_grown_past_800_lines_passes_every_check() {
+    let repo = Path::new(CRATE).parent().unwrap();
     let dir = hermetic::TempDir::new("check-select", "size-gate");
-    let big = dir.path().join("big.rs");
-    std::fs::write(&big, "// line\n".repeat(1200)).unwrap();
-    let big = big.to_str().unwrap();
-    let grown = would_run(&["yard/src/conductor/mod.rs", big]);
-    assert!(!grown.contains("size"), "{grown}");
-    // CI: no step, and no script, reads file size.
+    let clone = dir.path().join("clone");
+    git(
+        dir.path(),
+        &[
+            "clone",
+            "-q",
+            "--no-hardlinks",
+            repo.to_str().unwrap(),
+            "clone",
+        ],
+    );
+    let big = "// line\n".repeat(1200);
+    for file in [
+        "yard/src/zz_big.rs",
+        "yard/src/zz_big.js",
+        "yard/docs/zz_big.md",
+    ] {
+        std::fs::write(clone.join(file), &big).unwrap();
+    }
+    git(&clone, &["add", "-A"]);
+    git(&clone, &["commit", "-q", "-m", "grow files"]);
+
+    let run = |program: &str, args: &[&str], env: &[(&str, &str)]| {
+        let mut command = hermetic::command(program);
+        command.args(args).current_dir(&clone);
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let output = command.output().unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{program} {args:?}\n{text}");
+        assert!(!text.to_lowercase().contains("size"), "{program}\n{text}");
+    };
+    run(
+        "sh",
+        &[
+            "yard/scripts/repo-checks.sh",
+            "leak-scan",
+            "deploy",
+            "briefs",
+            "fixtures",
+            "hermetic",
+        ],
+        &[],
+    );
+    run(
+        "bash",
+        &["yard/scripts/quarantine-check.sh"],
+        &[("QUARANTINE_BASE", "HEAD~1")],
+    );
+    run(
+        "bash",
+        &[
+            "yard/scripts/local-check.sh",
+            "--dry-run",
+            "yard/src/zz_big.rs",
+            "yard/src/zz_big.js",
+            "yard/docs/zz_big.md",
+        ],
+        &[],
+    );
+}
+
+/// The CI workflow and the scripts name no size gate.
+#[test]
+fn ci_and_the_scripts_hold_no_size_gate() {
+    let root = Path::new(CRATE).parent().unwrap();
     let workflow = std::fs::read_to_string(root.join(".github/workflows/yard.yml")).unwrap();
     for word in ["file-size", "file_size", "ceilings", "wc -l"] {
         assert!(!workflow.contains(word), "yard.yml mentions {word}");
@@ -266,5 +342,9 @@ fn a_file_grown_past_800_lines_gates_nothing() {
         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
         assert!(!name.contains("file-size"), "{name}");
     }
-    assert!(!Path::new(CRATE).join("file-size-ceilings.txt").exists());
+    assert!(
+        !Path::new(CRATE)
+            .join("scripts/file-size-ceilings.txt")
+            .exists()
+    );
 }
