@@ -2190,7 +2190,18 @@ impl JobRunner for EndsBuild<'_> {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
-        self.runner.resume(key, from, spec, prompt)
+        // The build resumes the question pass's session (t-1083): it runs
+        // in the same worktree and records its end as a started build does.
+        let spec = JobSpec {
+            models: None,
+            worktree: self.worktree.clone(),
+            ..spec.clone()
+        };
+        let job = self.runner.resume(key, from, &spec, prompt)?;
+        if spec.kind == JobKind::Build {
+            (self.ends)(key);
+        }
+        Ok(job)
     }
 }
 
@@ -2449,9 +2460,11 @@ fn a_fix_after_a_build_is_one_session_with_two_jobs() {
         "the fix runs in the build's session"
     );
     assert!(build.usage.session_id.is_some());
+    // The question pass ran on no model, so the build cannot resume its
+    // session (t-1083) and starts the lane's anew.
     assert_eq!(
         sessions_picked(&world, ticket, JobKind::Build),
-        [("new".to_string(), None)]
+        [("new".to_string(), Some("model".to_string()))]
     );
     assert_eq!(
         sessions_picked(&world, ticket, JobKind::Fix),
@@ -2498,6 +2511,116 @@ fn a_fix_after_a_build_is_one_session_with_two_jobs() {
             .iter()
             .all(|(from, _)| Some(from.0.as_str()) == build.handle.as_deref())
     );
+}
+
+/// The handle of each job of `kind` on `ticket`, oldest first.
+fn handles(world: &World, ticket: TicketId, kind: JobKind) -> Vec<String> {
+    world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == kind)
+        .filter_map(|job| job.handle)
+        .collect()
+}
+
+/// t-1083: the question pass is a `continue` node. It starts the lane's
+/// author session, and a build on the same model resumes it instead of
+/// reading the ticket, docs and code again.
+#[test]
+fn questions_then_a_build_on_the_same_model_are_one_session() {
+    let world = World::new("lane-questions");
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Questions, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    let ticket = world.ticket();
+    world.reviews_approve(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- Refuses."));
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Questions),
+        [("new".to_string(), None)]
+    );
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Build),
+        [("resumed".to_string(), None)]
+    );
+    let questions = handles(&world, ticket, JobKind::Questions);
+    let resumed = world.jobs.resumed();
+    assert_eq!(resumed.len(), 1, "{resumed:?}");
+    assert_eq!(resumed[0].0.0, questions[0]);
+    let jobs = world.store.jobs(ticket).unwrap();
+    let session = |kind| {
+        jobs.iter()
+            .find(|job| job.kind == kind)
+            .and_then(|job| job.usage.session_id.clone())
+    };
+    assert!(session(JobKind::Questions).is_some());
+    assert_eq!(session(JobKind::Questions), session(JobKind::Build));
+    // The build is sent its own brief without the ticket again.
+    let spec = &world.jobs.resumed_specs()[0];
+    assert_eq!(spec.kind, JobKind::Build);
+    let news = spec.lane.news.as_deref().unwrap();
+    assert!(!news.contains("A full widget drops items."), "{news}");
+}
+
+/// t-1083: an answered question pass runs again by resuming its own
+/// session, which holds what it read, and the build resumes it after.
+#[test]
+fn an_answered_question_pass_resumes_the_questions_session() {
+    let world = World::new("lane-questions-answer");
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Questions, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    let ticket = world.ticket_of(TicketKind::Task);
+    let form = json!({"questions": ["Refuse or drop a fifth item?"], "estimate": 100});
+    world.ends_with(JobKind::Questions, ticket, "done", form.to_string());
+    let Outcome::Park(park) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(park.reason, ParkReason::Questions, "{}", park.seen);
+
+    // What `yard answer` writes.
+    let answered = Event::QuestionAnswered {
+        by: "surveyor".to_string(),
+        then: None,
+    };
+    let (name, payload) = answered.to_row().unwrap();
+    world.store.append_event(ticket, &name, &payload).unwrap();
+    world
+        .store
+        .append_event(ticket, "unparked", &json!({"by": "surveyor"}))
+        .unwrap();
+    world.no_questions(ticket);
+    world.reviews_approve(ticket);
+    world.ends_with(JobKind::Build, ticket, "done", done_form("- Refuses."));
+
+    let report = world.run(ticket);
+
+    assert_eq!(report.outcome, Outcome::Done, "{report:?}");
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Questions),
+        [("new".to_string(), None), ("resumed".to_string(), None)]
+    );
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Build),
+        [("resumed".to_string(), None)]
+    );
+    let questions = handles(&world, ticket, JobKind::Questions);
+    let resumed: Vec<String> = world
+        .jobs
+        .resumed()
+        .into_iter()
+        .map(|(from, _)| from.0)
+        .collect();
+    assert_eq!(resumed, [questions[0].clone(), questions[1].clone()]);
+    let specs = world.jobs.resumed_specs();
+    assert_eq!(specs[0].kind, JobKind::Questions);
+    assert!(specs[0].lane.resume.is_some());
 }
 
 /// pipeline.md section 4: a fix whose pick lands on another model cannot
@@ -3060,8 +3183,13 @@ fn a_failed_check_resumes_the_authors_session() {
     assert_eq!(resumed[0].kind, JobKind::Build);
     assert!(resumed[0].repair.is_some());
     assert!(resumed[0].lane.news.is_some());
+    // The build starts anew from the question pass's session, which ran on
+    // no model (t-1083); the repair resumes the build's.
     assert_eq!(
         sessions_picked(&world, ticket, JobKind::Build),
-        [("new".to_string(), None), ("resumed".to_string(), None)]
+        [
+            ("new".to_string(), Some("model".to_string())),
+            ("resumed".to_string(), None)
+        ]
     );
 }
