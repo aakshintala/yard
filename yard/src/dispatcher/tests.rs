@@ -23,6 +23,7 @@ mod quota_feed;
 mod stops;
 mod test_slots;
 mod wait_rows;
+mod wakes;
 
 use super::*;
 use crate::ports::PortError;
