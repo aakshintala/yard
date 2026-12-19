@@ -32,6 +32,9 @@ pub(super) struct Copier {
     service: Service,
     /// Whether the push thread is running; read when `files/` is to be synced.
     push_busy: Arc<AtomicBool>,
+    /// A test's pause just before the sync decides.
+    #[cfg(test)]
+    before_sync: Option<Box<dyn Fn() + Send>>,
 }
 
 /// A test's stand-in for the copy `tick` starts.
@@ -120,6 +123,8 @@ impl Dispatcher {
                         store,
                         service,
                         push_busy,
+                        #[cfg(test)]
+                        before_sync: None,
                     };
                     write(&copier, now)
                 });
@@ -171,10 +176,22 @@ impl Dispatcher {
     /// its own, as the backup's thread does.
     #[cfg(test)]
     pub(super) fn write_backup(&self, now: Timestamp) -> Result<PathBuf, DispatchError> {
+        self.write_backup_pausing(now, None)
+    }
+
+    /// [`Dispatcher::write_backup`] running `pause` just before the copy
+    /// decides whether to sync `files/`.
+    #[cfg(test)]
+    pub(super) fn write_backup_pausing(
+        &self,
+        now: Timestamp,
+        pause: Option<Box<dyn Fn() + Send>>,
+    ) -> Result<PathBuf, DispatchError> {
         let copier = Copier {
             store: Store::open_configured(&self.file, self.clock.clone())?,
             service: self.config.service.clone(),
             push_busy: self.push_busy.clone(),
+            before_sync: pause,
         };
         copier.write(now)
     }
@@ -232,6 +249,10 @@ impl Copier {
         // One `files/` beside the copies, synced after each (D-318-1 part 2).
         // While a push reads `files/` it is left as it is: the push thread
         // syncs before it reads, so a pushed copy's files are all there.
+        #[cfg(test)]
+        if let Some(pause) = &self.before_sync {
+            pause();
+        }
         if !self.push_busy.load(Ordering::SeqCst) {
             crate::store::sync_files(&self.store.files_dir()?, &dir.join("files"))?;
         }
