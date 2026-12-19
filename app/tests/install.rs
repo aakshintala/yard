@@ -1327,7 +1327,7 @@ fn a_notification_extension_profile_for_another_identifier_is_refused() {
     assert!(!ok);
     assert!(
         err.contains(
-            "The notification extension profile is for identifier org.test.yard; \
+            "The iPhone notification extension profile is for identifier org.test.yard; \
              it must be org.test.yard.notify"
         ),
         "{err}"
@@ -1346,7 +1346,7 @@ fn a_missing_notification_extension_profile_is_refused() {
     );
     assert!(!ok);
     assert!(
-        err.contains("The notification extension profile is not at"),
+        err.contains("The iPhone notification extension profile is not at"),
         "{err}"
     );
     std::fs::remove_dir_all(file.parent().unwrap()).ok();
@@ -1371,9 +1371,100 @@ fn a_matching_notification_extension_profile_passes_the_settings_check() {
     std::fs::remove_dir_all(file.parent().unwrap()).ok();
 }
 
+/// The Mac's `[mac] notify_profile` is checked as the iPhone's is, against the Mac: one made for
+/// the iPhone, or for the app's own identifier, is refused before the build and says so.
+#[test]
+fn a_mac_notification_extension_profile_for_the_iphone_or_another_identifier_is_refused() {
+    let file = with_notify_profile("mac-notify-differs", "ABCDE12345.org.test.yard.notify");
+    std::fs::write(
+        &file,
+        SETTINGS.replace(
+            "profile = \"mac.provisionprofile\"\n",
+            "profile = \"mac.provisionprofile\"\nnotify_profile = \"mac-notify.provisionprofile\"\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        file.with_file_name("mac-notify.provisionprofile"),
+        phone_profile("ABCDE12345", "ABCDE12345.org.test.yard"),
+    )
+    .unwrap();
+    let (ok, err) = install(
+        &["mac", "--check", "--settings", file.to_str().unwrap()],
+        &[],
+    );
+    assert!(!ok);
+    assert!(
+        err.contains("The Mac notification extension profile is for iOS, not the Mac"),
+        "{err}"
+    );
+    assert!(
+        err.contains(
+            "The Mac notification extension profile is for identifier org.test.yard; \
+             it must be org.test.yard.notify"
+        ),
+        "{err}"
+    );
+    std::fs::remove_dir_all(file.parent().unwrap()).ok();
+}
+
+/// A matching Mac extension profile adds no problem of its own.
+#[test]
+fn a_matching_mac_notification_extension_profile_passes_the_settings_check() {
+    let file = with_notify_profile("mac-notify-matches", "ABCDE12345.org.test.yard.notify");
+    std::fs::write(
+        &file,
+        SETTINGS.replace(
+            "profile = \"mac.provisionprofile\"\n",
+            "profile = \"mac.provisionprofile\"\nnotify_profile = \"mac-notify.provisionprofile\"\n",
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        file.with_file_name("mac-notify.provisionprofile"),
+        profile("ABCDE12345", "ABCDE12345.org.test.yard.notify"),
+    )
+    .unwrap();
+    let (ok, err) = install(
+        &["mac", "--check", "--settings", file.to_str().unwrap()],
+        &[],
+    );
+    assert!(!err.contains("notification extension"), "{err}");
+    if !cfg!(target_os = "macos") {
+        assert!(!ok);
+        assert_eq!(
+            err.trim(),
+            "install.py mac: refused:\n- The app is built and signed only on a Mac"
+        );
+    }
+    std::fs::remove_dir_all(file.parent().unwrap()).ok();
+}
+
 /// Bundles for the iPhone with `notify` and returns what the script printed: the signings in
 /// order, each `path entitlements-json`, then the extension's Info.plist as JSON when there is one.
 fn iphone_bundle(tag: &str, notify: &str) -> (PathBuf, Vec<String>) {
+    bundle_with("iphone", tag, notify)
+}
+
+/// Bundles for `platform` (mac or iphone) with `notify`, as [`iphone_bundle`] says. The
+/// extension's files are read where that platform keeps them: on the Mac under the appex's
+/// Contents, its executable under Contents/MacOS.
+fn bundle_with(platform: &str, tag: &str, notify: &str) -> (PathBuf, Vec<String>) {
+    let (appex, inner, exe, embedded) = if platform == "mac" {
+        (
+            "app / 'Contents' / 'PlugIns' / 'YardNotify.appex'",
+            "appex / 'Contents'",
+            "appex / 'Contents' / 'MacOS' / 'yard-notify'",
+            "embedded.provisionprofile",
+        )
+    } else {
+        (
+            "app / 'PlugIns' / 'YardNotify.appex'",
+            "appex",
+            "appex / 'yard-notify'",
+            "embedded.mobileprovision",
+        )
+    };
     let dir = scratch(tag);
     std::fs::write(dir.join("yard-app"), b"app").unwrap();
     std::fs::write(dir.join("yard-notify"), b"extension").unwrap();
@@ -1385,13 +1476,13 @@ fn iphone_bundle(tag: &str, notify: &str) -> (PathBuf, Vec<String>) {
              install.info_plist = lambda *a: {{'CFBundleShortVersionString': '1.2', 'CFBundleVersion': '7'}}\n\
              install.add_icon = lambda *a: None\n\
              install.sign = lambda identity, ents, path: print('SIGN', path.name, json.dumps(ents, sort_keys=True))\n\
-             app = install.bundle('iphone', {{'bundle_id': 'org.test.yard', 'team': 'ABCDE12345', \
+             app = install.bundle('{platform}', {{'bundle_id': 'org.test.yard', 'team': 'ABCDE12345', \
              'console_host': 'h'}}, pathlib.Path({binary:?}), 'ID', 'c', b'APP', {notify})\n\
-             appex = app / 'PlugIns' / 'YardNotify.appex'\n\
+             appex = {appex}\n\
              if appex.exists():\n\
-             \x20   print('INFO', json.dumps(plistlib.loads((appex / 'Info.plist').read_bytes()), sort_keys=True))\n\
-             \x20   print('EXE', (appex / 'yard-notify').read_bytes().decode())\n\
-             \x20   print('PROFILE', (appex / 'embedded.mobileprovision').read_bytes().decode())\n",
+             \x20   print('INFO', json.dumps(plistlib.loads(({inner} / 'Info.plist').read_bytes()), sort_keys=True))\n\
+             \x20   print('EXE', ({exe}).read_bytes().decode())\n\
+             \x20   print('PROFILE', ({inner} / '{embedded}').read_bytes().decode())\n",
             dir = dir.to_str().unwrap(),
             binary = dir.join("yard-app").to_str().unwrap(),
         ),
@@ -1455,6 +1546,62 @@ fn the_principal_class_is_the_one_the_extension_registers() {
 #[test]
 fn the_iphone_bundle_without_an_extension_profile_has_no_extension() {
     let (dir, lines) = iphone_bundle("bundle-no-notify", "None");
+    let signs: Vec<&String> = lines.iter().filter(|l| l.starts_with("SIGN ")).collect();
+    assert_eq!(signs.len(), 1, "{lines:#?}");
+    assert!(signs[0].starts_with("SIGN Yard.app "), "{lines:#?}");
+    assert!(!lines.iter().any(|l| l.starts_with("INFO ")), "{lines:#?}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// With the Mac's extension profile, the Mac bundle holds the extension in Contents/PlugIns, laid
+/// out as a Mac bundle, signed before the app under its own identifier and in the App Sandbox,
+/// which the system requires of a Mac extension; the app and the extension list the same
+/// Keychain group, and the app stays outside the sandbox.
+#[test]
+fn the_mac_bundle_holds_the_notification_extension_signed_first() {
+    let (dir, lines) = bundle_with("mac", "mac-bundle-notify", "b'NOTIFY'");
+    let signs: Vec<&String> = lines.iter().filter(|l| l.starts_with("SIGN ")).collect();
+    assert_eq!(signs.len(), 2, "{lines:#?}");
+    let group = r#""keychain-access-groups": ["ABCDE12345.org.test.yard"]"#;
+    assert!(signs[0].starts_with("SIGN YardNotify.appex "), "{lines:#?}");
+    assert!(
+        signs[0]
+            .contains(r#""com.apple.application-identifier": "ABCDE12345.org.test.yard.notify""#),
+        "{lines:#?}"
+    );
+    assert!(
+        signs[0].contains(r#""com.apple.security.app-sandbox": true"#),
+        "{lines:#?}"
+    );
+    assert!(signs[0].contains(group), "{lines:#?}");
+    assert!(signs[1].starts_with("SIGN Yard.app "), "{lines:#?}");
+    assert!(signs[1].contains(group), "{lines:#?}");
+    assert!(!signs[1].contains("app-sandbox"), "{lines:#?}");
+    let info = lines.iter().find_map(|l| l.strip_prefix("INFO ")).unwrap();
+    let info: serde_json::Value = serde_json::from_str(info).unwrap();
+    assert_eq!(info["CFBundleIdentifier"], "org.test.yard.notify");
+    assert_eq!(info["CFBundleExecutable"], "yard-notify");
+    assert_eq!(info["CFBundlePackageType"], "XPC!");
+    assert_eq!(info["CFBundleVersion"], "7");
+    assert_eq!(info["LSMinimumSystemVersion"], "13.0");
+    assert!(info.get("UIDeviceFamily").is_none(), "{info}");
+    assert_eq!(
+        info["NSExtension"]["NSExtensionPointIdentifier"],
+        "com.apple.usernotifications.service"
+    );
+    assert_eq!(
+        info["NSExtension"]["NSExtensionPrincipalClass"],
+        "YardNotificationService"
+    );
+    assert!(lines.contains(&"EXE extension".to_owned()), "{lines:#?}");
+    assert!(lines.contains(&"PROFILE NOTIFY".to_owned()), "{lines:#?}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// With no Mac extension profile, the Mac bundle has no extension and only the app is signed.
+#[test]
+fn the_mac_bundle_without_an_extension_profile_has_no_extension() {
+    let (dir, lines) = bundle_with("mac", "mac-bundle-no-notify", "None");
     let signs: Vec<&String> = lines.iter().filter(|l| l.starts_with("SIGN ")).collect();
     assert_eq!(signs.len(), 1, "{lines:#?}");
     assert!(signs[0].starts_with("SIGN Yard.app "), "{lines:#?}");

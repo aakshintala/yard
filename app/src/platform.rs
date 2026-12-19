@@ -5,7 +5,7 @@
 //! Mac's character palette (`mac.rs`), and the passkey prompts, signing and making one
 //! (`passkey.rs`). Tests answer Rune's scripted dialog and a fake passkey (`fixtures::Passkeys`).
 //! Notifications and the push address are `notify.rs`; the notification key's private half in the
-//! Keychain is `keychain.rs`, on the iPhone only (D-1123-1).
+//! Keychain is `keychain.rs`.
 
 use std::sync::Arc;
 
@@ -19,7 +19,7 @@ use rune::PhotoPickerOptions;
 use rune::{AppHandle, FileDialogOptions, Tx};
 use serde_json::Value;
 
-#[cfg(all(target_os = "ios", not(test)))]
+#[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
 mod keychain;
 #[cfg(all(target_os = "macos", not(test)))]
 mod mac;
