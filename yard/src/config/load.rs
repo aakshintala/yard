@@ -998,6 +998,9 @@ impl Config {
                 }
             }
         }
+        for (name, host) in &config.hosts {
+            check_reserve(name, host, &config.repos).map_err(serde::de::Error::custom)?;
+        }
         if config.service.worker_listen.is_none()
             && let Some((name, _)) = config
                 .hosts
@@ -1315,6 +1318,29 @@ impl Config {
     pub fn job_timeout(&self) -> Duration {
         Duration::from_secs(self.jobs.job_timeout_secs)
     }
+}
+
+/// Why `[hosts.<name>] reserve` does not load: a repo the config does not
+/// name, or holds that sum past the host's `lanes` (repos.md section 5,
+/// "Lanes held for a repo").
+pub(super) fn check_reserve(
+    name: &str,
+    host: &Host,
+    repos: &BTreeMap<String, Repo>,
+) -> Result<(), String> {
+    if let Some(repo) = host.reserve.keys().find(|repo| !repos.contains_key(*repo)) {
+        return Err(format!(
+            "[hosts.{name}] reserve names {repo}, which is not a configured repo"
+        ));
+    }
+    let held: u64 = host.reserve.values().map(|n| u64::from(*n)).sum();
+    if held > u64::from(host.lanes) {
+        return Err(format!(
+            "[hosts.{name}] reserve holds {held} lanes, more than the host's {} lanes",
+            host.lanes
+        ));
+    }
+    Ok(())
 }
 
 /// The keys of `[hosts]` or `[roles]`, in the order the file gives them.

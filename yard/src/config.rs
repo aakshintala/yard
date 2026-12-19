@@ -345,6 +345,8 @@ pub(crate) mod testing {
 mod alerts_tests;
 #[cfg(test)]
 mod cpu_tests;
+#[cfg(test)]
+mod reserve_tests;
 
 #[cfg(test)]
 mod tests;

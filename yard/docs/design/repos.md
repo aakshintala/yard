@@ -212,8 +212,19 @@ A repo that runs only some jobs on the pull request and the rest after merge lis
 |---|---|---|
 | Host | `[hosts.<name>] lanes`, `builds`, `jobs`; the worker's `capacity` (`lanes`, `builds`, `jobs`); any role through `yard caps --lanes`, `--builds`, `--jobs` | Everything on the host. `jobs` counts model jobs running at once, beside the lanes; with none set it is the lane cap (worker.md section 6a) |
 | Repo on a host | `[repos.<name>] lanes`, `builds` | This repo's most on any one host. A repo with no value may use the whole host |
+| Lanes held for a repo | `[hosts.<name>] reserve`; any role through `yard caps --reserve` | This repo's least on the host, while it has a ticket waiting (below) |
 
 The dispatcher places a ticket only when both the host's cap and the repo's have room. A small repo sharing a host with a large one sets nothing; the large one's ceiling is what keeps a slot free for the small one.
+
+### Lanes held for a repo
+
+A ceiling keeps one repo from taking a whole host; it does not keep a lane for the other. `[hosts.<name>] reserve = { "<owner/repo>" = <n> }` holds n of the host's lanes for that repo (t-1149, D-reserve). The holds on a host sum to at most its `lanes`, and each names a configured repo; a config that breaks either is refused at load.
+
+A hold is a floor that lends. Each tick the dispatcher notes the repos with a ticket waiting for a lane that could start: not stopped, held or blocked, its repo not paused, and not a new ticket held by its repo's open pull requests (order.md section 3). A ticket held by a host, placed on one or marked for one waits for that host; any other waits for any host. A hold counts only while its repo has such a ticket. Then it holds what of its n the repo's tickets on the host do not already take, and admission refuses another repo's ticket when the lanes in use plus the lanes held for the others reach the host's cap, with the wait reason `lane_cap` and the detail "held for other repos' waiting tickets". Placement counts the held lanes as taken. While the repo has no such ticket its held lanes go to any repo's ticket.
+
+Nothing is stopped for a hold: a lane lent out stays with the ticket that took it until that ticket gives it up, and the holding repo takes the next lane that frees on the host ahead of every other repo. ci-throughput.md's eviction rules are unchanged. A close and the fix for a red main that may pass the cap (order.md section 4) pass a hold too. The waiting repos are read once a tick, so a ticket that arrives between ticks is held for from the next.
+
+`yard caps --host <h> --reserve <owner/repo>=<n>` changes one hold while the service runs, in place of the config's for that repo; 0 holds none. It is refused when the holds would sum past the host's lanes, as is a `--lanes` lowered below the holds. A changed hold is kept in the store's `lane_reserves`. `yard status` shows each host's holds with the lanes held and the lanes the repo's tickets use there (`reserve[]` of `repo`, `held`, `used`, and the text line `reserve: <repo> uses <used> of <held> held`).
 
 `yard caps --host <h> --lanes <n> --builds <n> --jobs <n>` changes a host's caps while the service runs (#184, D25); any role or admin raises or lowers them. A cap never takes effect above the host's ceiling: its worker's `capacity`, or for a host that runs in process its `[hosts.<name>] lanes`, `builds` and `jobs` (for jobs, `capacity.jobs`, else `capacity.lanes`; in process, `jobs`, else `lanes`: worker.md section 6a). `yard caps` prints the effective cap beside the one asked for when they differ.
 
@@ -303,6 +314,7 @@ Choosing a model by quota. Lanes on the large repo are paced by quota across sev
 | contracts.md Config (t-940); ci-throughput.md section 3 | `[repos.<name>] mac_checks`; a `mac_checks`-only failure sends `fix_ci` to a connected Mac host |
 | contracts.md Conductor (t-656) | With `rerun_failed_checks = false`, a failed check asks for no rerun once main is in the branch |
 | `src/conductor/` and `src/conductor/event.rs` (t-847) | After the rerun, yardd's own CI fix round and `ci_fix.sent`; the shared-failure park |
+| contracts.md Config and Service (t-1149) | `[hosts.<name>] reserve`; `yard caps --reserve`; `yard status` `reserve[]` per host |
 | contracts.md Service | Main is red by `main_checks`; the host guards as wait conditions, `host:<name>:cpu` included; `yard caps`; `yard cache clear` |
 | `src/conductor/event.rs`, `check.started` | Adds `slot` |
 | contracts.md Config and Service (t-917) | `[[repos.<name>.host_checks]]`; the `merge` wait cause `host_check`; `yard status` `host_check[]` |

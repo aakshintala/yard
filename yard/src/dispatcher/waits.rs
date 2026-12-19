@@ -58,6 +58,14 @@ pub enum Refusal {
         host: String,
         lanes: u32,
     },
+    /// The host's free lanes are held for other repos with a ticket
+    /// waiting (repos.md section 5, "Lanes held for a repo"): `held` of its
+    /// `lanes`.
+    Reserved {
+        host: String,
+        lanes: u32,
+        held: u32,
+    },
     RepoLanes {
         host: String,
         repo: String,
@@ -122,6 +130,11 @@ impl fmt::Display for Refusal {
                 )
             }
             Refusal::LaneCap { host, lanes } => write!(f, "all {lanes} lanes on {host} are taken"),
+            Refusal::Reserved { host, lanes, held } => write!(
+                f,
+                "the free lanes on {host} are held for other repos' waiting tickets: \
+                 {held} of its {lanes} lanes are held"
+            ),
             Refusal::RepoLanes { host, repo, most } => {
                 write!(f, "{repo} has its {most} lanes on {host}")
             }
@@ -159,7 +172,7 @@ impl Refusal {
             | Refusal::RunMarked(_)
             | Refusal::Held(_)
             | Refusal::Blocked { .. } => None,
-            Refusal::LaneCap { .. } => Some(Reason::LaneCap),
+            Refusal::LaneCap { .. } | Refusal::Reserved { .. } => Some(Reason::LaneCap),
             Refusal::RepoLanes { .. } => Some(Reason::RepoLanes),
             Refusal::OpenPrs { .. } => Some(Reason::OpenPrs),
             Refusal::Guard { limit, .. } => Some(limit_reason(*limit)),
@@ -187,6 +200,7 @@ impl Refusal {
             | Refusal::NotListed { host, .. }
             | Refusal::Marked { host, .. }
             | Refusal::LaneCap { host, .. }
+            | Refusal::Reserved { host, .. }
             | Refusal::RepoLanes { host, .. }
             | Refusal::Unread(host)
             | Refusal::Guard { host, .. }

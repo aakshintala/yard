@@ -370,12 +370,25 @@ impl Server {
         )))
     }
 
+    /// `--reserve <owner/repo>=<n>` read: a configured repo and a count.
+    fn reserve_asked(&self, asked: &str) -> Result<(String, u32), CliError> {
+        let usage = || {
+            CliError::Usage(format!(
+                "--reserve {asked}: give <owner/repo>=<n>, as --reserve example/widgets=1"
+            ))
+        };
+        let (repo, held) = asked.rsplit_once('=').ok_or_else(usage)?;
+        let held: u32 = held.trim().parse().map_err(|_| usage())?;
+        Ok((self.configured_repo(repo.trim())?, held))
+    }
+
     pub(super) fn caps_command(&self, command: &Command) -> Result<Output, CliError> {
         let Command::Caps(CapsArgs {
             host: on,
             lanes,
             builds,
             jobs,
+            reserve,
         }) = command
         else {
             return Err(crate::cli::not_this_command(command));
@@ -385,6 +398,10 @@ impl Server {
             return Err(CliError::Service(format!(
                 "host {on} is not in yardd's [hosts]"
             )));
+        };
+        let reserve = match reserve {
+            Some(asked) => Some(self.reserve_asked(asked)?),
+            None => None,
         };
         let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let set = store.caps(on)?.unwrap_or(crate::store::Caps {
@@ -398,9 +415,27 @@ impl Server {
         // Only what the role set is stored: `--jobs` alone leaves the
         // host's configured lanes and builds as they are, so a later
         // change to them in the config still takes effect.
+        // The holds on a host sum to at most its lane cap, as asked now
+        // (repos.md section 5, "Lanes held for a repo").
+        if reserve.is_some() || lanes.is_some() {
+            let mut holds = dispatcher::reserves(&store, &config, on)?;
+            if let Some((repo, held)) = &reserve {
+                holds.insert(repo.clone(), *held);
+            }
+            let sum: u64 = holds.values().map(|n| u64::from(*n)).sum();
+            if sum > u64::from(asked.lanes) {
+                return Err(CliError::Usage(format!(
+                    "{on} would hold {sum} lanes for repos, more than its {} lanes",
+                    asked.lanes
+                )));
+            }
+        }
         store.joined(|| {
             if lanes.is_some() || builds.is_some() {
                 store.set_caps(on, asked)?;
+            }
+            if let Some((repo, held)) = &reserve {
+                store.set_reserve(on, repo, *held)?;
             }
             match jobs {
                 Some(jobs) => store.set_job_cap(on, *jobs),
@@ -430,10 +465,19 @@ impl Server {
                 count(job_caps.cap)
             ));
         }
+        let holds = dispatcher::reserves(&store, &config, on)?;
+        if !holds.is_empty() {
+            let named: Vec<String> = holds
+                .iter()
+                .map(|(repo, held)| format!("{repo} {held}"))
+                .collect();
+            text.push_str(&format!("; reserve {}", named.join(", ")));
+        }
         let value = json!({
             "host": on,
             "asked": { "lanes": asked.lanes, "builds": asked.builds, "jobs": job_caps.asked },
             "effective": { "lanes": effective.lanes, "builds": effective.builds, "jobs": job_caps.cap },
+            "reserve": holds,
         });
         Ok(Output {
             value,

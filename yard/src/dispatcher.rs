@@ -77,6 +77,7 @@ mod main_fix;
 mod main_read;
 mod moves;
 mod passes;
+mod reserve;
 mod serving;
 mod upkeep;
 pub use admits::{
@@ -103,6 +104,8 @@ pub(crate) use passes::{admitted_row, write_wait};
 use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
 #[cfg(test)]
 use passes::{median, no_model_notice};
+use reserve::held_from;
+pub use reserve::{reserve_use, reserves};
 
 /// A day, in ms.
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;

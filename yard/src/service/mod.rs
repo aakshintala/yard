@@ -267,6 +267,13 @@ pub struct State {
     /// ticket's start does. Memory only.
     #[serde(skip)]
     pub harness_resumed: BTreeSet<TicketId>,
+    /// The repos with a ticket waiting for a lane, each with the host it is
+    /// placed on or held by, `None` for one any host may take: a repo's
+    /// held lanes on a host are lent while it is not here for that host
+    /// (repos.md section 5, "Lanes held for a repo"). Set by each tick's
+    /// launch, before it admits. Memory only.
+    #[serde(skip)]
+    pub lane_wanted: BTreeSet<(Option<String>, String)>,
     /// The `NoModel` wait each ticket's last pass ended in, so it is told to
     /// the operator once, not on every pass.
     #[serde(skip)]
