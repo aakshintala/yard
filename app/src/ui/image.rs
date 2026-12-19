@@ -73,7 +73,9 @@ thread_local! {
 pub fn forget(handle: Option<&AppHandle<State>>) {
     let cache = handle.map(|h| {
         let h = h.clone();
-        ImageCache::new(Arc::new(move || h.update(|_, _| {}))).with_default_limits(LIMITS)
+        // Each landing trims the tiles: an image still being read counts no bytes, so the budget
+        // is met only as the tiles come in.
+        ImageCache::new(Arc::new(move || h.update(|_, _| trim()))).with_default_limits(LIMITS)
     });
     CACHE.with(|c| *c.borrow_mut() = cache);
     TILES.with(|t| *t.borrow_mut() = Tiles::default());
@@ -141,6 +143,22 @@ pub fn full_failed(origin: &str, id: u64) -> bool {
     full(origin, id).1
 }
 
+/// Whether reading the tile of image `id` of `origin` failed.
+#[cfg(test)]
+pub fn tile_failed(origin: &str, id: u64) -> bool {
+    TILES.with(|t| t.borrow().get(&(origin.to_owned(), id)).is_some_and(|i| i.error().is_some()))
+}
+
+/// The width and height the tile of image `id` of `origin` was decoded at.
+#[cfg(test)]
+pub fn tile_size(origin: &str, id: u64) -> Option<(u32, u32)> {
+    TILES.with(|t| {
+        let t = t.borrow();
+        let image = t.get(&(origin.to_owned(), id))?;
+        image.size().map(|[w, h]| (w, h))
+    })
+}
+
 /// The width and height the full-size image of `origin` and `id` was decoded at.
 #[cfg(test)]
 pub fn full_size(origin: &str, id: u64) -> Option<(u32, u32)> {
@@ -151,13 +169,22 @@ pub fn full_size(origin: &str, id: u64) -> Option<(u32, u32)> {
     })
 }
 
-/// Keeps a tile, letting go of the oldest while the decoded tiles hold more than
-/// [`TILE_BYTES`]. One that is let go is asked for again when it next nears the screen.
+/// Keeps a tile, then trims the tiles.
 fn keep(at: Key, image: Picture) {
     TILES.with(|t| {
         let mut t = t.borrow_mut();
         t.held.retain(|(k, _)| *k != at);
         t.held.push_back((at, image));
+    });
+    trim();
+}
+
+/// Lets go of the oldest tile while the decoded tiles hold more than [`TILE_BYTES`]. One that is
+/// let go is asked for again when it next nears the screen. It runs as a tile is kept and as each
+/// read lands: an image still being read holds no bytes yet.
+fn trim() {
+    TILES.with(|t| {
+        let mut t = t.borrow_mut();
         let mut bytes: usize = t.held.iter().map(|(_, i)| i.decoded_bytes()).sum();
         while bytes > TILE_BYTES && t.held.len() > 1 {
             let Some((_, old)) = t.held.pop_front() else {
@@ -479,6 +506,47 @@ mod tests {
             TILES.with(|t| t.borrow().get(&key(1)).is_none()),
             "it is asked for again when it nears"
         );
+        forget(None);
+    }
+
+    #[test]
+    fn tiles_still_being_read_are_trimmed_as_each_one_lands() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        forget(None);
+        let cache = ImageCache::new(Arc::new(|| {}));
+        let png: Arc<[u8]> =
+            Arc::from(crate::pictures::tests::picture(2048, 2048, false, ::image::ImageFormat::Png));
+        // Every read waits on the gate, so each tile is kept while it holds no pixels.
+        let gate = Arc::new(AtomicBool::new(false));
+        let key = |id| ("https://yard.example".to_owned(), id);
+        let n = 8_u64;
+        let tiles: Vec<Picture> = (1..=n)
+            .map(|id| {
+                let (gate, png) = (Arc::clone(&gate), Arc::clone(&png));
+                let image = cache.fetch_keyed_scaled(image_id(&key(id)), 2048.0, 1.0, move |_| {
+                    while !gate.load(Ordering::SeqCst) {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    Ok(Arc::clone(&png))
+                });
+                keep(key(id), image.clone());
+                image
+            })
+            .collect();
+        assert_eq!(TILES.with(|t| t.borrow().held.len()), n as usize, "none has bytes to count yet");
+        gate.store(true, Ordering::SeqCst);
+        for t in &tiles {
+            t.wait().unwrap();
+        }
+        // Rune wakes the app as each lands, and the waker trims.
+        trim();
+        let held = TILES.with(|t| t.borrow().held.len());
+        let bytes: usize =
+            TILES.with(|t| t.borrow().held.iter().map(|(_, i)| i.decoded_bytes()).sum());
+        assert!(held < n as usize, "the oldest are let go: {held} held");
+        assert!(bytes <= TILE_BYTES, "{bytes} bytes held");
+        assert!(loaded("https://yard.example", n), "the newest stays");
+        assert!(!loaded("https://yard.example", 1));
         forget(None);
     }
 }

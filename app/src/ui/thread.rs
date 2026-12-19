@@ -3079,6 +3079,35 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_picture_over_8192_a_side_is_read_and_scaled_down_as_a_tile_and_at_full_size() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        fake.file(7, &png(9000, 100));
+        let mut rt = opened(&fake, PHONE, 500);
+        until(&mut rt, |_| image::loaded(KEPT, 7));
+        let (w, h) = image::tile_size(KEPT, 7).expect("the tile is read");
+        assert!(w <= 1200 && w > 1000 && h < 20, "a tile scaled to its side: {w}x{h}");
+        image_open(&mut rt);
+        let (w, h) = image::full_size(KEPT, 7).expect("the full-size image is read");
+        assert!(w <= 8192 && w > 8000 && h < 100, "scaled to the texture limit: {w}x{h}");
+    }
+
+    #[test]
+    fn a_tile_that_failed_is_read_again_when_it_nears_the_screen() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, PHONE, 500);
+        // The fake holds no bytes for file 12: the tile's read fails, as it does offline.
+        until(&mut rt, |_| image::tile_failed(KEPT, 12));
+        assert!(!image::loaded(KEPT, 12));
+        fake.file(12, &png(100, 100));
+        // It nears the screen again.
+        rt.update(|st, _| image::want(st, KEPT, 12));
+        until(&mut rt, |_| image::loaded(KEPT, 12));
+        assert!(!image::tile_failed(KEPT, 12));
+    }
+
+    #[test]
     fn an_image_that_cannot_be_read_says_so_and_retry_reads_it_again() {
         let fake = Arc::new(Fake::console());
         with_files(&fake);
