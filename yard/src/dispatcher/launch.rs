@@ -199,6 +199,22 @@ impl Dispatcher {
                         // already placed runs where it is, to park `host_fit` at
                         // the step its host refuses; a close needs no model.
                         let judged = pinned.is_none() && !closing.contains(&id);
+                        // A row that does not parse fails the ticket as a pass
+                        // error does, before placement reads it as Unread.
+                        if judged
+                            && let Err(error @ StoreError::BadEvent { .. }) =
+                                self.stop_target(&ticket)
+                        {
+                            super::passes::unread_failed(
+                                &*self.lanes,
+                                &self.shared,
+                                &self.clock,
+                                &self.config,
+                                id,
+                                &error,
+                            );
+                            continue;
+                        }
                         let mut unfit = |host: &str| match judged {
                             true => self.fit_of(&mut fits, &ticket, tiers, host),
                             false => Fit::Fits,

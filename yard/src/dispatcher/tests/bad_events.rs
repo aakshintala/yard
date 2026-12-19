@@ -114,3 +114,35 @@ fn a_bad_row_counts_toward_the_pass_failed_park() {
     assert!(dispatcher.tick().unwrap().is_empty());
     assert!(parked(&store));
 }
+
+/// A bad row that does not pin the ticket to a host is read in placement:
+/// the stop target errors, and repeated ticks park the ticket as pass errors
+/// do, rather than leaving it placed nowhere for ever.
+#[test]
+fn an_unplaced_ticket_with_a_bad_row_parks_after_the_pass_error_limit() {
+    let (mut config, _dir) = config("bad-row-unpinned");
+    config.limits.pass_errors = 2;
+    let config = one_build_entry(config, 4);
+    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let dyn_clock: Arc<dyn Clock> = clock.clone();
+    let store = Store::open(&config.database, dyn_clock.clone()).unwrap();
+    let bad = ticket(&store, "bad", &[]).id;
+    store
+        .append_event(bad, "build.done", &json!({"bogus": 1}))
+        .unwrap();
+    let lanes = Arc::new(Noting(Mutex::new(Vec::new())));
+    let shared = Arc::new(Shared::new(4));
+    let mut dispatcher = Dispatcher::new(config.clone(), dyn_clock, lanes, shared).unwrap();
+    let parked = |store: &Store| {
+        store
+            .events(bad)
+            .unwrap()
+            .iter()
+            .any(|event| event.name == "parked")
+    };
+    assert!(dispatcher.tick().unwrap().is_empty());
+    assert!(!parked(&store));
+    clock.advance(Duration::from_secs(config.service.wait_secs + 1));
+    assert!(dispatcher.tick().unwrap().is_empty());
+    assert!(parked(&store));
+}

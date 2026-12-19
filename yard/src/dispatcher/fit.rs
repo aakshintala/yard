@@ -264,7 +264,10 @@ impl Dispatcher {
     /// A review or verify is under the node its configured pipeline runs it
     /// as, as the conductor records a stop (`Pipeline::reviewer_node`).
     /// A row that does not parse is an error, so the fit is unread (t-1090).
-    fn stop_target(&self, ticket: &Ticket) -> Result<Option<(JobKind, String)>, StoreError> {
+    pub(super) fn stop_target(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<Option<(JobKind, String)>, StoreError> {
         let events = crate::conductor::event_read::strict(&self.store.events(ticket.id)?)?;
         let facts = Facts::fold(&events);
         let shape = self.config.shape(ticket);
