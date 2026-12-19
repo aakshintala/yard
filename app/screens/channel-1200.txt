@@ -42,11 +42,11 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-channel "" 300 36 892 756 bg=#e0e0e0 ink=#202020
-- "Identities" 316 52 75 21 bg=#e0e0e0 ink=#202020
-channel-counts "4 threads, 1 needs you" 399 56 117 12 bg=#e0e0e0 ink=#808080
-- "More" 1132 52 32 20 bg=#e0e0e0 ink=#202020
-channel-list "" 300 89 892 550 bg=#e0e0e0 ink=#202020
+channel "" 301 36 890 756 bg=#e0e0e0 ink=#202020
+- "Identities" 317 52 75 21 bg=#e0e0e0 ink=#202020
+channel-counts "4 threads, 1 needs you" 400 56 117 12 bg=#e0e0e0 ink=#808080
+- "More" 1131 52 32 20 bg=#e0e0e0 ink=#202020
+channel-list "" 301 89 890 550 bg=#e0e0e0 ink=#202020
 - "2 Dec" 731 63 30 12 bg=#e0e0e0 ink=#e0e0e0
 - "Reply" 339 113 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 332 87 28 28 bg=#e0e0e0 ink=#202020
