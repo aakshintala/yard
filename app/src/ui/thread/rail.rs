@@ -701,6 +701,23 @@ mod tests {
     }
 
     #[test]
+    fn pressing_a_shelf_file_row_or_link_row_opens_its_address() {
+        for (title, address) in [
+            ("Disk prices", "https://example.com/disks".to_owned()),
+            ("queue.log", crate::client::files::viewer(crate::ui_tests::KEPT, 2)),
+        ] {
+            let fake = Arc::new(Fake::console());
+            served(&fake);
+            let mut rt = opened(&fake, WIDE, 500);
+            rt.click("thread-rail");
+            rt.frame(1.0 / 60.0);
+            let at = rows(&rt).iter().position(|l| l == title).expect(title);
+            rt.click(&format!("rail-row-{at}"));
+            assert_eq!(rt.take_url_requests(), [address], "{title}");
+        }
+    }
+
+    #[test]
     fn pressing_a_shelf_ticket_row_opens_the_ticket() {
         let fake = Arc::new(Fake::console());
         let mut thread: serde_json::Value =

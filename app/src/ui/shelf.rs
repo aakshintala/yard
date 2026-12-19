@@ -78,29 +78,38 @@ pub(crate) fn toggle(st: &mut State, channel: Channel, name: String) {
     reread(st, st.next - 1);
 }
 
-/// Reads the shelf at stack id `at` again. A read that fails keeps a shelf already drawn.
+/// Reads the shelf at stack id `at` again. A read that fails keeps a shelf already drawn, and a
+/// read that lands after a newer one was asked for is dropped.
 fn reread(st: &mut State, at: u64) {
-    let Some(Screen::Shelf(s)) = st.screens.iter_mut().find(|(i, _)| *i == at).map(|(_, s)| s) else {
-        return;
-    };
-    s.seq += 1;
-    let (origin, channel, seq) = (s.origin.clone(), s.channel.clone(), s.seq);
+    let Some((origin, channel, seq)) = begin(st, at) else { return };
     super::run(
         st,
         move |f| client::get(f, &origin, &channel),
-        move |st, answer, _: &mut Tx| {
-            if let Some((_, Screen::Shelf(s))) = st.screens.iter_mut().find(|(i, _)| *i == at) {
-                if s.seq != seq {
-                    return;
-                }
-                match answer {
-                    Ok(shelf) => s.read = Read::Ready(shelf),
-                    Err(_) if matches!(s.read, Read::Ready(_)) => {}
-                    Err(_) => s.read = Read::Failed,
-                }
-            }
-        },
+        move |st, answer, _: &mut Tx| land(st, at, seq, answer),
     );
+}
+
+/// Counts a read of the shelf at `at`: what it reads and its number.
+fn begin(st: &mut State, at: u64) -> Option<(String, Channel, u64)> {
+    let Some(Screen::Shelf(s)) = st.screens.iter_mut().find(|(i, _)| *i == at).map(|(_, s)| s) else {
+        return None;
+    };
+    s.seq += 1;
+    Some((s.origin.clone(), s.channel.clone(), s.seq))
+}
+
+/// Read number `seq` of the shelf at `at` answered.
+fn land(st: &mut State, at: u64, seq: u64, answer: Result<client::Shelf, crate::client::ReadError>) {
+    if let Some((_, Screen::Shelf(s))) = st.screens.iter_mut().find(|(i, _)| *i == at) {
+        if s.seq != seq {
+            return;
+        }
+        match answer {
+            Ok(shelf) => s.read = Read::Ready(shelf),
+            Err(_) if matches!(s.read, Read::Ready(_)) => {}
+            Err(_) => s.read = Read::Failed,
+        }
+    }
 }
 
 /// Reads every open shelf of `channel` again.
@@ -359,27 +368,6 @@ pub(super) fn ask(st: &mut State, what: Put, ticket: Option<u64>) {
     });
 }
 
-/// The Markdown link opening at `cs[at]`, `[`: its address, its words and where it ends.
-fn markdown_link(cs: &[char], code: &[bool], at: usize) -> Option<(String, String, usize)> {
-    let close = (at + 1..cs.len()).find(|&j| cs[j] == ']' || code[j])?;
-    if cs[close] != ']' || code[close] || cs.get(close + 1) != Some(&'(') {
-        return None;
-    }
-    let mut depth = 0;
-    let end = (close + 1..cs.len()).find(|&j| {
-        match cs[j] {
-            '(' => depth += 1,
-            ')' => depth -= 1,
-            _ => {}
-        }
-        depth == 0
-    })?;
-    let url: String = cs[close + 2..end].iter().collect();
-    let url = url.split_whitespace().next().unwrap_or("").to_owned();
-    let title: String = cs[at + 1..close].iter().collect();
-    Some((url, title.trim().to_owned(), end + 1))
-}
-
 /// "Put on shelf" for a post's `links`: the one link, or a choice among them first.
 pub(super) fn ask_links(st: &mut State, mut links: Vec<Put>) {
     let Some(first) = links.first().cloned() else { return };
@@ -390,88 +378,92 @@ pub(super) fn ask_links(st: &mut State, mut links: Vec<Put>) {
 }
 
 /// The web addresses in a post's words, in order, each with its title: a Markdown link's words,
-/// else the address without its scheme. Code (fenced or inline) holds none, a Markdown link's
-/// address may hold balanced parentheses, and a bare address does not end on a stray `)`.
+/// else the address without its scheme. Read as the rendered post is read (CommonMark), so code
+/// of any form (fenced with backticks or tildes, indented, or inline) holds none, a link's
+/// address may be in angle brackets or hold balanced parentheses, and a bare address does not
+/// end on a stray `)`.
 pub(super) fn links(words: &str) -> Vec<(String, String)> {
-    let cs: Vec<char> = words.chars().collect();
-    let mut code = vec![false; cs.len()];
-    let (mut i, mut fenced) = (0, false);
-    while i < cs.len() {
-        let line_start = i == 0 || cs[i - 1] == '\n';
-        if cs[i] == '`' {
-            let n = cs[i..].iter().take_while(|c| **c == '`').count();
-            if n >= 3 && line_start || fenced {
-                if n >= 3 {
-                    fenced = !fenced;
-                }
-                code[i..i + n.max(1)].fill(true);
-                i += n.max(1);
-                continue;
-            }
-            // An inline span runs to the next run of as many backticks, else is plain text.
-            let close = (i + n..cs.len()).find(|&j| {
-                cs[j] == '`' && cs[j..].iter().take_while(|c| **c == '`').count() == n
-            });
-            if let Some(j) = close {
-                code[i..j + n].fill(true);
-                i = j + n;
-            } else {
-                i += n;
-            }
-            continue;
-        }
-        code[i] = fenced;
-        i += 1;
-    }
-    let web = |at: usize| {
-        ["https://", "http://"]
-            .iter()
-            .any(|s| cs[at..].iter().take(s.len()).copied().eq(s.chars()))
-    };
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     let mut out: Vec<(String, String)> = Vec::new();
     let mut add = |url: String, title: Option<String>| {
-        if out.iter().all(|(u, _)| *u != url) {
-            let title = title.filter(|t| !t.is_empty()).unwrap_or_else(|| {
+        let web = url.starts_with("https://") || url.starts_with("http://");
+        if web && out.iter().all(|(u, _)| *u != url) {
+            let title = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty() && *t != url);
+            let title = title.unwrap_or_else(|| {
                 url.split_once("://").map_or(url.clone(), |(_, rest)| rest.to_owned())
             });
             out.push((url, title));
         }
     };
-    let mut i = 0;
-    while i < cs.len() {
-        if code[i] {
-            i += 1;
-            continue;
-        }
-        let link = if cs[i] == '[' { markdown_link(&cs, &code, i) } else { None };
-        if let Some((url, title, end)) = link {
-            if url.starts_with("https://") || url.starts_with("http://") {
-                add(url, Some(title));
-            }
-            i = end;
-            continue;
-        }
-        if web(i) {
-            let end = (i..cs.len())
-                .find(|&j| cs[j].is_whitespace() || matches!(cs[j], '<' | '>' | '"') || code[j])
-                .unwrap_or(cs.len());
-            let mut url: String = cs[i..end].iter().collect();
-            loop {
-                let before = url.len();
-                url = url.trim_end_matches(['.', ',', ';', ':', '!', '?']).to_owned();
-                let (o, c) = (url.matches('(').count(), url.matches(')').count());
-                if c > o && url.ends_with(')') {
-                    url.pop();
-                }
-                if url.len() == before {
-                    break;
-                }
-            }
+    // The text since the last event that was not text, scanned for bare addresses.
+    let mut run = String::new();
+    let mut link: Option<(String, String)> = None;
+    let mut code = false;
+    let flush = |run: &mut String, add: &mut dyn FnMut(String, Option<String>)| {
+        for url in bare(run) {
             add(url, None);
-            i = end;
-            continue;
         }
-        i += 1;
+        run.clear();
+    };
+    for event in Parser::new(words) {
+        match event {
+            Event::Text(t) if link.is_some() => {
+                if let Some((_, title)) = &mut link {
+                    title.push_str(&t);
+                }
+            }
+            Event::Text(t) if !code => run.push_str(&t),
+            Event::Code(t) => {
+                flush(&mut run, &mut add);
+                if let Some((_, title)) = &mut link {
+                    title.push_str(&t);
+                }
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                flush(&mut run, &mut add);
+                link = Some((dest_url.to_string(), String::new()));
+            }
+            Event::End(TagEnd::Link) => {
+                if let Some((url, title)) = link.take() {
+                    add(url, Some(title));
+                }
+            }
+            Event::Start(Tag::CodeBlock(_)) => {
+                flush(&mut run, &mut add);
+                code = true;
+            }
+            Event::End(TagEnd::CodeBlock) => code = false,
+            Event::SoftBreak | Event::HardBreak if link.is_none() && !code => run.push('\n'),
+            _ => flush(&mut run, &mut add),
+        }
+    }
+    flush(&mut run, &mut add);
+    out
+}
+
+/// The bare web addresses in `text`, each ending before whitespace, with trailing punctuation
+/// and an unmatched `)` left off.
+fn bare(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(at) = ["https://", "http://"].iter().filter_map(|s| rest.find(s)).min() {
+        let tail = &rest[at..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"'))
+            .unwrap_or(tail.len());
+        let mut url = tail[..end].to_owned();
+        loop {
+            let before = url.len();
+            url = url.trim_end_matches(['.', ',', ';', ':', '!', '?']).to_owned();
+            if url.matches(')').count() > url.matches('(').count() && url.ends_with(')') {
+                url.pop();
+            }
+            if url.len() == before {
+                break;
+            }
+        }
+        out.push(url);
+        rest = &tail[end..];
     }
     out
 }

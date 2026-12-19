@@ -293,20 +293,34 @@ fn every_row_says_who_added_it_and_when_a_ticket_after_its_state() {
 fn an_older_read_landing_after_a_newer_one_is_dropped() {
     let fake = Arc::new(Fake::console());
     let mut rt = shelf(&fake, WIDE);
-    serve_edited(&fake, |s| s["items"] = json!([]));
-    rt.update(|st, _| {
+    let older = client::Shelf::default();
+    let newer = client::Shelf {
+        pinned: vec![
+            serde_json::from_value(json!({"id": 9, "kind": "link", "ref": "https://e.test/", "title": "T",
+                "by": "owner", "at": 0, "pinned_by": "owner"}))
+            .unwrap(),
+        ],
+        ..Default::default()
+    };
+    rt.update(move |st, _| {
         let at = st.screens.iter().find(|(_, s)| matches!(s, Screen::Shelf(_))).unwrap().0;
-        reread(st, at);
-        // A newer read is asked for before the first one answers.
-        if let Some((_, Screen::Shelf(s))) = st.screens.iter_mut().find(|(i, _)| *i == at) {
-            s.seq += 1;
-        }
+        // Two reads are asked for; the newer answers first, then the older.
+        let (_, _, first) = begin(st, at).unwrap();
+        let (_, _, second) = begin(st, at).unwrap();
+        land(st, at, second, Ok(newer.clone()));
+        land(st, at, first, Ok(older.clone()));
     });
-    for _ in 0..120 {
-        rt.frame(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
-    assert!(read(&mut rt, |st| sections(st).is_some_and(|[_, _, items]| items == [4, 3, 2, 1])), "the stale answer is dropped");
+    assert!(read(&mut rt, |st| sections(st) == Some([vec![9], vec![], vec![]])), "the newer read stands");
+}
+
+#[test]
+fn a_file_row_and_a_link_row_open_their_address() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = shelf(&fake, WIDE);
+    rt.click("shelf-row-4");
+    assert_eq!(rt.take_url_requests(), [files::viewer(KEPT, 2)]);
+    rt.click("shelf-row-7");
+    assert_eq!(rt.take_url_requests(), ["https://example.com/passkeys/rollout"]);
 }
 
 #[test]
@@ -322,6 +336,17 @@ fn links_are_found_in_order_outside_code_and_keep_balanced_parentheses() {
     assert_eq!(
         links("```\nhttps://fenced.test/x\n```\n(see https://example.test/y)"),
         [("https://example.test/y".to_owned(), "example.test/y".to_owned())]
+    );
+    assert_eq!(
+        links("~~~\nhttps://tilde.test/x\n~~~\n\n  ```\n  https://indented.test/x\n  ```\n\n    https://fourspace.test/x\n\nhttps://after.test/y"),
+        [("https://after.test/y".to_owned(), "after.test/y".to_owned())]
+    );
+    assert_eq!(
+        links("[guide](<https://example.test/guide>) and <https://example.test/auto>"),
+        [
+            ("https://example.test/guide".to_owned(), "guide".to_owned()),
+            ("https://example.test/auto".to_owned(), "example.test/auto".to_owned()),
+        ]
     );
     assert_eq!(links("At https://example.com/a/b."), [("https://example.com/a/b".to_owned(), "example.com/a/b".to_owned())]);
     assert!(links("No link here").is_empty());
