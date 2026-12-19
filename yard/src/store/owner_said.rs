@@ -380,8 +380,8 @@ impl Store {
             };
             take(&post);
         } else {
-            let parked = crate::store::last_record(rows)
-                .map(Event::from_row)
+            let parked = crate::store::open_stop(rows)
+                .map(|at| Event::from_row(&rows[at]))
                 .and_then(Result::ok);
             match parked {
                 Some(Event::Parked(report)) if report.reason == ParkReason::Question => {

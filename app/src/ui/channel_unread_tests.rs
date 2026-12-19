@@ -218,7 +218,7 @@ fn an_entry_taller_than_the_view_is_read_once_its_foot_has_shown_for_a_second() 
 fn opening_a_thread_drops_the_count_by_one() {
     let (_, mut rt) = eval_with(|_| {});
     assert_eq!(channel(&mut rt, Channel::unseen).len(), 12);
-    rt.click("entry-12");
+    crate::ui_tests::tap(&mut rt, "entry-12");
     rt.frame(1.0 / 60.0);
     assert_eq!(channel(&mut rt, Channel::unseen).len(), 11);
 }
@@ -235,7 +235,7 @@ fn mark_all_read_clears_the_count_and_the_pill() {
         EVAL,
         crate::fixtures::topics::page(&read.to_string(), "work=eval"),
     );
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |st| {
         st.screens
             .iter()
@@ -250,7 +250,7 @@ fn mark_all_read_clears_every_unread_mark_before_the_console_answers() {
     let (fake, mut rt) = eval_with(|_| {});
     assert!(has(&rt, "new-replies"));
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
     for _ in 0..5 {
         rt.frame(1.0 / 60.0);
@@ -279,7 +279,7 @@ fn mark_all_read_clears_the_left_column_at_the_press() {
     let (fake, mut rt) = eval_with(|_| {});
     set_left_count(&mut rt, 12);
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     rt.frame(1.0 / 60.0);
     assert_eq!(left_count(&mut rt), 0, "the channel's bold and count go at the press");
     fake.release_writes();
@@ -290,7 +290,7 @@ fn a_read_that_lands_before_the_answer_brings_no_mark_back() {
     let (fake, mut rt) = eval_with(|_| {});
     set_left_count(&mut rt, 12);
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
     // The console has not marked the channel yet: its pages and nav still say every thread is unread.
     let reads = channel(&mut rt, |c| c.reads);
@@ -328,7 +328,7 @@ fn mark_all_read_clears_every_drawn_mark_in_the_frame_of_the_press() {
     set_left_count(&mut rt, 12);
     assert!(has(&rt, "new-12") && has(&rt, "unread-pill"));
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     rt.frame(1.0 / 60.0);
     for id in 1..=12 {
         assert!(!has(&rt, &format!("new-{id}")), "the dot of {id} is drawn");
@@ -343,7 +343,7 @@ fn a_read_before_the_answer_hides_the_cleared_threads_whatever_its_count_is() {
     let (fake, mut rt) = eval_with(|_| {});
     set_left_count(&mut rt, 12);
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
     // Another client read thread 1 meanwhile: the console says 11, and has not marked the rest.
     read_with(&fake, &mut rt, |t| t["unread"] = (t["id"] != 1).into());
@@ -379,7 +379,7 @@ fn a_page_of_older_threads_read_before_the_press_brings_no_dot_back() {
         rt.frame(1.0 / 60.0);
     }
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
     rt.update(|st, _| super::top_shown(st));
     until(&mut rt, |st| {
@@ -394,7 +394,7 @@ fn a_thread_opened_while_mark_all_read_is_out_stays_read_when_it_fails() {
     let (fake, mut rt) = eval_with(|_| {});
     set_left_count(&mut rt, 12);
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
     rt.update(|st, _| super::unread::read_one(st, 12));
     fake.answer_writes(500, "{}");
@@ -412,7 +412,7 @@ fn a_thread_opened_while_mark_all_read_is_out_stays_read_when_it_fails() {
 fn a_failure_after_a_read_saw_the_consoles_count_adds_nothing_to_it() {
     let (fake, mut rt) = eval_with(|_| {});
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
     // The console has marked the channel, but its answer is lost.
     read_with(&fake, &mut rt, |t| t["unread"] = false.into());
@@ -432,7 +432,7 @@ fn a_nav_read_out_at_the_answer_does_not_bring_the_left_count_back() {
     let mut read: Value = serde_json::from_str(&many(12)).unwrap();
     read["topics"].as_array_mut().unwrap().iter_mut().for_each(|t| t["unread"] = false.into());
     fake.after_write("POST /api/seen?in=eval", EVAL, crate::fixtures::topics::page(&read.to_string(), "work=eval"));
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.all.is_none())));
     rt.update(|st, _| super::find(st).unwrap().nav_hold = true);
     set_left_count(&mut rt, 12);
@@ -446,7 +446,7 @@ fn a_failed_mark_all_read_puts_every_mark_back_and_says_why() {
     let (fake, mut rt) = eval_with(|_| {});
     set_left_count(&mut rt, 12);
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
     assert!(channel(&mut rt, Channel::unseen).is_empty());
     fake.answer_writes(500, "{}");
@@ -574,7 +574,7 @@ fn mark_all_read_keeps_a_thread_that_gained_a_post_before_its_answer() {
     // Once the console has marked everything, only the thread that gained a post is unread.
     fake.after_write("POST /api/seen?in=eval", EVAL, page(false));
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
     // A refresh lands before the answer: thread 12 has a newer post, and is unread.
     fake.serve(EVAL, page(true));
@@ -650,7 +650,7 @@ fn mark_all_read_keeps_an_unread_thread_on_a_page_not_loaded_when_a_refresh_land
     }
     let after = crate::fixtures::topics::page(&after.to_string(), "work=eval");
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
     // A refresh lands before the answer, and says thread 3 is unread.
     fake.serve(EVAL, after);
@@ -700,7 +700,7 @@ fn mark_all_read_does_not_hide_a_new_reply_when_a_refresh_leaves_stale_rows_behi
     }
     let after = crate::fixtures::topics::page(&after.to_string(), "work=eval");
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
     // A refresh lands before the answer: rows 1..5 are not on its page, and stay as they were.
     fake.serve(EVAL, after);
@@ -823,7 +823,7 @@ fn the_pill_floats_at_the_top_of_the_channel_centred_and_lets_presses_through() 
 /// The font weight the left column draws eval's name in: the longest text inside its row.
 fn left_name_weight(rt: &Runtime<State>) -> f32 {
     let [x, y, w, h] = rect(rt, "channel-eval");
-    rt.elements()
+    crate::ui_tests::on_screen(rt)
         .into_iter()
         .filter(|e| !e.exiting && e.rect[0] >= x && e.rect[1] >= y && e.rect[0] + e.rect[2] <= x + w + 0.5 && e.rect[1] + e.rect[3] <= y + h + 0.5)
         .filter_map(|e| Some((e.text?, e.text_style?.weight)))
@@ -846,7 +846,7 @@ fn every_mark_is_gone_from_the_channel_and_the_left_column_in_the_frame_of_the_p
     assert!(has(&rt, "new-12") && has(&rt, "unread-pill"), "the dots and the pill are drawn");
     let bold = left_name_weight(&rt);
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     rt.frame(1.0 / 60.0);
     for id in 1..=12 {
         assert!(!has(&rt, &format!("new-{id}")), "the dot of {id} is drawn");
@@ -877,7 +877,7 @@ fn an_older_thread_that_gained_a_post_before_the_press_read_stays_unread() {
         rt.frame(1.0 / 60.0);
     }
     fake.hold_writes();
-    rt.click("mark-all-read");
+    crate::ui_tests::tap(&mut rt, "mark-all-read");
     until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
     rt.update(|st, _| super::top_shown(st));
     until(&mut rt, |st| {

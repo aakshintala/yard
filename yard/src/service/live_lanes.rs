@@ -57,6 +57,8 @@ impl Lanes for LiveLanes {
         keys: Option<&[String]>,
         shared: &Shared,
     ) -> Result<(), ServiceError> {
+        // yardd opened the store configured, which migrated it with a copy
+        // first; the plain open only refuses a store with a migration pending.
         let store = Store::open(&self.config.get().database, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let host = &ticket_host(&store, &self.config.get(), ticket)?;
@@ -647,7 +649,7 @@ impl LiveLanes {
                 false => local(jobs),
             })
         };
-        let fresh = FreshJobs::new(&self.config, &build, file.clone())?;
+        let fresh = FreshJobs::new(&self.config, &build, file.clone())?.waking(&shared.wake);
         let jobs: &dyn JobRunner = &fresh;
         // Routed by the store at each launch, so a `trust-on` during the
         // pass takes effect without ending it.
@@ -655,7 +657,8 @@ impl LiveLanes {
             let now = crate::settings::in_force(file, store)?;
             Ok(Box::new(self.review_jobs(&now, repo)?))
         };
-        let review = FreshJobs::new(&self.config, &build_review, file.clone())?;
+        let review =
+            FreshJobs::new(&self.config, &build_review, file.clone())?.waking(&shared.wake);
         let routed = ReviewRouter {
             lanes: jobs,
             review,

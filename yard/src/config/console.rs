@@ -433,6 +433,10 @@ pub struct Service {
     /// How often the dispatcher looks for work, in seconds.
     #[serde(default = "default_tick_secs")]
     pub tick_secs: u64,
+    /// The shortest wait between a tick and the next one a wake brings
+    /// forward, in seconds (pipeline.md, "Tick cadence").
+    #[serde(default = "default_wake_floor_secs")]
+    pub wake_floor_secs: u64,
     /// How long after a pass ends in a wait, or an error, before it runs
     /// again, in seconds. A rate limit waits as long as GitHub asked.
     #[serde(default = "default_wait_secs")]
@@ -535,6 +539,10 @@ fn at_least_two_minutes<'de, D: serde::Deserializer<'de>>(
 
 fn default_tick_secs() -> u64 {
     30
+}
+
+fn default_wake_floor_secs() -> u64 {
+    2
 }
 
 fn default_wait_secs() -> u64 {

@@ -1275,7 +1275,8 @@ fn status_with_a_role_sets_its_status_and_without_one_needs_yardd() {
 #[test]
 fn status_takes_the_roles_the_config_names() {
     let mut world = World::new("role-status-config");
-    let text = testing::text("yard.db") + "\n[roles.coordinator]\n\n[roles.design]\n";
+    let text = testing::text("yard.db")
+        + "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\n\n[roles.design]\n";
     world.config.roles = Config::parse(&text, Path::new("")).unwrap().roles;
     let set = world.yard(&["status", "--role", "coordinator", "--doing", "x"]);
     assert_eq!(set.unwrap().text, "coordinator: x");

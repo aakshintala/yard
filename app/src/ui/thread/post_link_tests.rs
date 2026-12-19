@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use rune::Runtime;
-use rune::accesskit::Action;
+use rune::rune_a11y::Action;
 use serde_json::json;
 
 use crate::fixtures::Fake;
@@ -246,7 +246,7 @@ fn copy_link_copies_the_post_number_from_a_right_click_on_the_mac() {
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "menu-link"), "{:?}", texts(&rt));
-    rt.click("menu-link");
+    crate::ui_tests::tap(&mut rt, "menu-link");
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.take_copy_request().map(|c| c.content().text().to_owned()).as_deref(), Some("#1"));
     rt.frame(1.0 / 60.0);
@@ -268,7 +268,7 @@ fn copy_link_copies_the_post_number_from_a_long_press_on_iphone() {
     rt.touch(1, rune::TouchPhase::Ended, x, y, t + 0.8);
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "menu-link"), "{:?}", texts(&rt));
-    rt.click("menu-link");
+    crate::ui_tests::tap(&mut rt, "menu-link");
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.take_copy_request().map(|c| c.content().text().to_owned()).as_deref(), Some("#1"));
 }

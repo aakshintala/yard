@@ -320,3 +320,22 @@ fn the_check_refuses_a_post_whose_first_line_is_no_headline() {
     assert!(check("yard post --from surveyor --kind nonsense --text x").is_err());
     assert_eq!(words(r#"a "b c" 'd\e' f\ g"#), ["a", "b c", "d\\e", "f g"]);
 }
+
+#[test]
+fn the_owner_enrol_help_names_the_app_sheet_and_the_console_page() {
+    let mut root = Cli::command();
+    let help = root
+        .find_subcommand_mut("owner")
+        .unwrap()
+        .find_subcommand_mut("enroll")
+        .unwrap()
+        .render_long_help()
+        .to_string();
+    let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        help.contains(
+            "enrols one passkey: in the Yard app's \"Enrol with a code\" sheet, or on the console's /enrol page"
+        ),
+        "{help}"
+    );
+}

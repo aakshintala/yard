@@ -305,11 +305,16 @@ impl JobRunner for LiveJobRunner {
                     .cloned()
                     .collect(),
             };
+            let exit = read(&dir.join("exit"))?
+                .unwrap_or_default()
+                .trim()
+                .to_string();
             return Ok(JobResult {
                 log: dir.join("stdout").display().to_string(),
                 tokens: None,
                 usage: Usage {
                     build: self.check_measure(key),
+                    failure: (exit != "0").then(|| exit.clone()),
                     ..Usage::default()
                 },
                 errors: None,
@@ -317,10 +322,7 @@ impl JobRunner for LiveJobRunner {
                 output: JobOutput::Check {
                     failed,
                     failed_on_base,
-                    exit: read(&dir.join("exit"))?
-                        .unwrap_or_default()
-                        .trim()
-                        .to_string(),
+                    exit,
                     flaky,
                     running,
                     base_timed_out,
@@ -347,8 +349,12 @@ impl JobRunner for LiveJobRunner {
             None => return Err(failed(format!("job {key} has not ended"))),
             Some(Err(_)) => {
                 let mut result = failed_launch("stderr");
-                result.cut =
-                    read(&dir.join("exit"))?.is_some_and(|exit| exit.trim() == supervise::LOST);
+                let exit = read(&dir.join("exit"))?;
+                let exit = exit
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|exit| !exit.is_empty());
+                result.cut = exit == Some(supervise::LOST);
                 // A stopped, timed out or lease-lost job still has the turns
                 // it ran: its supervisor kept them in the record. One whose
                 // supervisor died before writing the record has them in its
@@ -361,6 +367,15 @@ impl JobRunner for LiveJobRunner {
                     result.usage = logged_usage(&used, picked.as_ref());
                 }
                 result.usage = named(result.usage);
+                // How the harness ended: `timeout` when this runner stopped
+                // it past its limit (its supervisor then writes `stopped`),
+                // else as its supervisor wrote it: `timeout`, `exit <n>`,
+                // `signal`, `lost` or `stopped`.
+                let failure = match read(&dir.join(TIMED_OUT))? {
+                    Some(_) => "timeout",
+                    None => exit.unwrap_or(supervise::LOST),
+                };
+                result.usage.failure = Some(failure.to_string());
                 return Ok(result);
             }
             Some(Ok(record)) => record,
@@ -397,17 +412,27 @@ impl JobRunner for LiveJobRunner {
             }
             _ => None,
         };
+        // The supervisor ended clean, yet its harness may not have: a
+        // timeout, a cut, an idle kill, a limit or a harness's exit code.
+        let cut = record.is_some_and(builtin::cut_in);
+        let failure = match &timed_out {
+            Some(_) => Some("timeout".to_string()),
+            None => record.and_then(builtin::failure_in),
+        };
         Ok(JobResult {
             log: log.display().to_string(),
             tokens: record.and_then(|record| tokens(record).ok().flatten()),
-            usage: named(record.map(usage).unwrap_or_default()),
+            usage: Usage {
+                failure,
+                ..named(record.map(usage).unwrap_or_default())
+            },
             output: output.unwrap_or(JobOutput::None),
             // The harness's error or limit message is in `stderr` alone; the job's text never holds it.
             errors: dir
                 .join("stderr")
                 .is_file()
                 .then(|| dir.join("stderr").display().to_string()),
-            cut: record.is_some_and(builtin::cut_in),
+            cut,
         })
     }
 }

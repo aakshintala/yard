@@ -340,7 +340,11 @@ fn ci_and_the_scripts_hold_no_size_gate() {
     }
     for entry in std::fs::read_dir(Path::new(CRATE).join("scripts")).unwrap() {
         let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-        assert!(!name.contains("file-size"), "{name}");
+        // The daily report lists big files and gates nothing (t-1054).
+        assert!(
+            !name.contains("file-size") || name == "file-size-report.sh",
+            "{name}"
+        );
     }
     assert!(
         !Path::new(CRATE)

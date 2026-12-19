@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use rune::rune_json::Value;
 
 #[path = "../src/access_walk.rs"]
 mod access_walk;
@@ -41,7 +41,7 @@ fn drawn(scale: f32, dir: &Path) -> Value {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    serde_json::from_slice(&std::fs::read(&tree).unwrap()).unwrap()
+    rune::rune_json::parse_owned(&std::fs::read_to_string(&tree).unwrap()).unwrap()
 }
 
 fn height_of(tree: &Value, words: &str) -> f64 {
