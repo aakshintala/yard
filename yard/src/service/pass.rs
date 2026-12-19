@@ -826,7 +826,7 @@ pub(super) fn failed(message: String) -> PortError {
 /// job or check starts, so a reload between two of a pass's jobs is seen by
 /// the second. The runner a job started on goes on serving it.
 #[allow(clippy::type_complexity)]
-pub(super) struct FreshJobs<'a> {
+pub(crate) struct FreshJobs<'a> {
     live: &'a crate::config::Live,
     build: &'a dyn Fn(&Config) -> Result<Box<dyn JobRunner>, ConductorError>,
     current: std::cell::RefCell<(Arc<Config>, Rc<dyn JobRunner>)>,
@@ -837,7 +837,7 @@ pub(super) struct FreshJobs<'a> {
 
 impl<'a> FreshJobs<'a> {
     #[allow(clippy::type_complexity)]
-    pub(super) fn new(
+    pub(crate) fn new(
         live: &'a crate::config::Live,
         build: &'a dyn Fn(&Config) -> Result<Box<dyn JobRunner>, ConductorError>,
         config: Arc<Config>,
@@ -852,7 +852,7 @@ impl<'a> FreshJobs<'a> {
     }
 
     /// Raise `wake` whenever a wait sees a job end.
-    pub(super) fn waking(self, wake: &'a crate::dispatcher::Wake) -> FreshJobs<'a> {
+    pub(crate) fn waking(self, wake: &'a crate::dispatcher::Wake) -> FreshJobs<'a> {
         FreshJobs {
             wake: Some(wake),
             ..self
