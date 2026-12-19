@@ -2400,7 +2400,10 @@
 2017 yard/docs/design/console-api.md
 # t-1001: the Mac box's placeholder tests (a list or quote mark, a pick, a paste, a file, a send, a Direct conversation with its paste, pick and send) and the pixel check the iPhone box's tests share
 # t-1001: grew 1750 -> 1819 lines
-1819 app/src/ui/mac_box.rs
+# t-1055: grew 1819 -> 1890 lines
+1890 app/src/ui/mac_box.rs
+# t-1055: the radius assertions in the Send inset test grew 1890 -> 1900 lines
+1900 app/src/ui/mac_box.rs
 # t-917: merge of main; the Gated literal of the console write tests names the host_check field
 2452 yard/src/service/console/tests/writes.rs
 # t-917: merge of main; the end-to-end world's Conductor literal names the others field and the host_checks module is declared here
