@@ -118,24 +118,27 @@ impl Conductor<'_> {
     /// Merge main into the worktree before a check runs again: a clean
     /// merge is recorded as [`Event::MainMergedBeforeRerun`], and a conflict
     /// goes to the merge repair, the merge left in progress for its job, or
-    /// waits at `step` for an overlapping ticket ahead.
+    /// waits at `step` for an overlapping ticket ahead. `failed` is what
+    /// failed in CI on the head when CI's failure is the reason, recorded
+    /// with the merge (t-1104); empty otherwise.
     /// `false` when the branch already holds main's head.
     pub(super) fn merge_main_before_rerun(
         &self,
         ticket: TicketId,
         step: Step,
         worktree: &Worktree,
+        failed: Vec<String>,
     ) -> Result<bool, Halt> {
         self.settle_overlap(ticket)?;
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
                 self.append_new_merge(ticket, worktree, &commit, |commit| {
-                    Event::MainMergedBeforeRerun { commit }
+                    Event::MainMergedBeforeRerun { commit, failed }
                 })?;
                 Ok(true)
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket, step, worktree, main, paths)?;
+                self.start_merge_repair(ticket, step, worktree, main, paths, failed)?;
                 Ok(true)
             }
             MergeMain::UpToDate => Ok(false),
@@ -195,7 +198,7 @@ impl Conductor<'_> {
                 (commit, Some(base))
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, step, worktree, main, paths)?;
+                self.start_merge_repair(ticket.id, step, worktree, main, paths, Vec::new())?;
                 return Ok(false);
             }
         };
@@ -296,6 +299,7 @@ impl Conductor<'_> {
         if base.is_some() {
             rows.push(row(&Event::MainMergedBeforeRerun {
                 commit: commit.clone(),
+                failed: Vec::new(),
             })?);
             if let Some(resolved) = self.merge_resolved(worktree, &commit)? {
                 rows.push(row(&resolved)?);
@@ -352,6 +356,7 @@ impl Conductor<'_> {
         worktree: &Worktree,
         main: CommitSha,
         files: Vec<String>,
+        failed: Vec<String>,
     ) -> Result<(), Halt> {
         self.overlap_gate(ticket, step, worktree, &files)?;
         let generated = self.generated_files(&files);
@@ -365,6 +370,7 @@ impl Conductor<'_> {
                 main,
                 files,
                 after_job,
+                failed,
             },
         )?;
         if !generated.is_empty() {

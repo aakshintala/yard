@@ -279,6 +279,11 @@ path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # idle_secs = 300
 # Optional: the same while a tool the model called runs. Default 1800.
 # tool_idle_secs = 1800
+# Optional: the transcript size, in tokens, under which a session past its
+# harness's cache_ttl_minutes is still resumed; over it, the next turn starts
+# fresh with a handoff (docs/design/pipeline.md, section 4, "The session-age
+# rule"). Default 100000.
+resume_max_tokens = 100000
 
 # The program each model's jobs run in. Every model of every list, the
 # model steps below and the roles' own, is served by exactly one harness:
@@ -290,11 +295,17 @@ path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # refuse_harness (deploy/INSTALL.md).
 # Optional: carries_env = false marks a harness whose jobs do not get the
 # caller's environment. Default true.
+# Optional: cache_ttl_minutes is how long the provider keeps a session's
+# prompt cache warm after its last turn: inside it a session is resumed,
+# past it only under [jobs] resume_max_tokens (docs/design/pipeline.md,
+# section 4, "The session-age rule"). Unset, claude is 60, codex 30, and any
+# other harness (pi among them) 5 until measured.
 # The lists below name placeholder models, model-a and model-b, which claude
 # serves here: name your own.
 [harness.claude]
 program = "claude"
 models = ["claude-", "model-a", "model-b"]
+cache_ttl_minutes = 60
 
 # Fiber's sessions run in its hub, a daemon reached over a socket
 # ($FIBER_HOME/run/hub), so they do not get the job's environment.
@@ -400,6 +411,9 @@ socket = "yardd.sock"
 host = "lane-host"
 # Optional: how often yardd looks for work, in seconds. Default 30.
 tick_secs = 30
+# Optional: the shortest wait, in seconds, between a tick and the next one
+# brought forward by a wake (a job's end, a command, a reload). Default 2.
+wake_floor_secs = 2
 # Optional: how long after a pass ends in a wait before it runs again, in
 # seconds. Default 60.
 wait_secs = 60
@@ -543,11 +557,12 @@ worker_token_days = 30
 # A name is lowercase letters, digits, - and _, and not owner, admin, all or yardd.
 # Absent, the roles are surveyor, flywheel and switchyard, with defaults.
 # Two settings sit in [roles] itself, here (docs/design/roles.md,
-# section 4): the role that chairs the stand-up, default flywheel, which
-# must have a table; and the minutes after the stand-up opens
-# that the chair starts though the others have not all ended, default 30.
+# section 4): the role that chairs the stand-up, which must have a table
+# (unset, the only role with a table chairs; with two or more it must be
+# set); and the minutes after the stand-up opens that the chair starts
+# though the others have not all ended, default 30.
 # [roles]
-# standup_chair = "flywheel"
+# standup_chair = "coordinator"
 # standup_wait_minutes = 30
 # The authority file, the owner's alone: carried whole before the charter in
 # every brief, and yard role charter apply never writes it. Required once a

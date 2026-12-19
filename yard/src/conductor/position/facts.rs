@@ -128,6 +128,12 @@ pub struct Facts {
     pub rerun: Option<CommitSha>,
     /// The failed tests that rerun's first attempt named.
     pub rerun_tests: Vec<String>,
+    /// The pushed head CI failed on that wait_ci merged main onto, with what
+    /// failed there (`wait_ci.merged_main_before_rerun`'s `failed`): a
+    /// failure on a later head naming one of them again is a repeat, sent to
+    /// the fix with no second merge of main or rerun (t-1104). Cleared by a
+    /// build, a fix, a pass of CI, and a merge of main that names no failure.
+    pub ci_merged_failure: Option<(CommitSha, Vec<String>)>,
     /// The failed checks that rerun was asked for.
     pub rerun_checks: Vec<String>,
     /// The Actions runs rerun on that commit, each with the attempt asked for.
@@ -263,6 +269,9 @@ pub struct Facts {
     pub noted: bool,
     pub issue_closed: bool,
     pub worktree_removed: bool,
+    /// The hosts whose worktrees of the ticket the close removed besides
+    /// its own host's, where a host check ran (`after_merge.check_worktree_removed`).
+    pub check_worktrees_removed: Vec<String>,
     pub pr_closed: bool,
     pub branch_deleted: bool,
     /// The unused save the close found and noted, before its delete of the
@@ -565,6 +574,9 @@ pub struct MergeRepair {
     /// The ticket's newest job when the repair started; see
     /// [`Event::MergeRepairStarted`].
     pub after_job: Option<JobId>,
+    /// What failed in CI when this merge began; see
+    /// [`Event::MergeRepairStarted`].
+    pub failed: Vec<String>,
 }
 
 /// A merge of main a fix job finished (`merge.repaired`).

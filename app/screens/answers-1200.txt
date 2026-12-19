@@ -3,8 +3,8 @@ home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
 - "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 28 75 209 20 bg=#e0e0e0 ink=#606060
-- "⌘K" 247 79 25 12 bg=#e0e0e0 ink=#808080
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
 home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
 needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
@@ -69,6 +69,7 @@ confirm-state-D-118-2 "Holds" 328 350 46 16 bg=#e0e0e0 ink=#008020
 - "Recorded by" 328 489 96 20 bg=#e0e0e0 ink=#606060
 - "Surveyor, said 2 Dec 11:13" 436 489 728 20 bg=#e0e0e0 ink=#202020
 - "Not what I said" 340 519 92 20 bg=#e0e0e0 ink=#202020
+- "End" 464 519 24 20 bg=#e0e0e0 ink=#202020
 - "Not what I said" 328 581 94 16 bg=#e0e0e0 ink=#a04040
 - "Which disk should nightly backups go to?" 328 605 836 20 bg=#e0e0e0 ink=#202020
 - "Use the second disk for backups." 328 633 836 22 bg=#e0e0e0 ink=#202020
@@ -88,3 +89,4 @@ confirm-state-D-118-2 "Holds" 328 350 46 16 bg=#e0e0e0 ink=#008020
 - "Recorded by" 328 918 96 20 empty
 - "Surveyor, said 10 Sep 00:26" 436 918 728 20 empty
 - "Not what I said" 340 948 92 20 empty
+- "End" 464 948 24 20 empty

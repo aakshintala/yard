@@ -34,7 +34,13 @@ fn token_cap_key(role: &str, day: &str) -> String {
 
 /// The key of the failed-activation alert of `role` on `subject`: the
 /// next activation that starts on it ends the alert.
-fn failed_key(role: &str, subject: Subject) -> String {
+///
+/// A subject that is no park, post or topic (a commitment, a `wake_on`
+/// match) is keyed by its ticket when it has one (D-1075-1, 3).
+fn failed_key(role: &str, subject: Subject, ticket: Option<TicketId>) -> String {
+    if let (SubjectKind::Due | SubjectKind::Improve, Some(ticket)) = (subject.kind, ticket) {
+        return format!("{}ticket:{ticket}", failed_prefix(role));
+    }
     // A topic and its root post are one subject, as `session_before` and
     // `queue_activation` read them: both are keyed as the topic.
     let subject = match subject.kind {
@@ -148,6 +154,10 @@ pub enum EndReason {
     /// The harness compacted its session and `restore` did not record it
     /// (section 10): its session is reset and it is restarted once.
     Compacted,
+    /// `yardd` found it still running when it started, and its job had
+    /// been cut off with no exit recorded (`lost`) by the restart
+    /// (D-1114-1): restarted, never counted toward "failed twice".
+    Interrupted,
 }
 
 impl EndReason {
@@ -155,7 +165,11 @@ impl EndReason {
     pub fn retried(self) -> bool {
         matches!(
             self,
-            EndReason::Unsettled | EndReason::Timeout | EndReason::Failed | EndReason::Compacted
+            EndReason::Unsettled
+                | EndReason::Timeout
+                | EndReason::Failed
+                | EndReason::Compacted
+                | EndReason::Interrupted
         )
     }
 }
@@ -363,6 +377,9 @@ pub enum Exit {
     /// Stopped because its session was compacted and `restore` did not
     /// record it (section 10).
     Compacted,
+    /// Its job was cut off by a restart of `yardd`, which found it still
+    /// running when it started (D-1114-1).
+    Interrupted,
 }
 
 /// What the engine read of the job when it ended.
@@ -1137,7 +1154,7 @@ impl Store {
         self.joined(|| {
             let row = self.activation(id)?;
             let back = format!("{} started again on this", super::cards::cap(&row.role));
-            let key = failed_key(&row.role, row.subject()?);
+            let key = failed_key(&row.role, row.subject()?, row.ticket);
             self.end_alerts(&key, &back)?;
             self.conn.execute(
                 "UPDATE role_alerts SET closed_by = NULL WHERE key = ?1",
@@ -1268,6 +1285,7 @@ impl Store {
             Exit::Stopped => EndReason::Stopped,
             Exit::Timeout => EndReason::Timeout,
             Exit::Compacted => EndReason::Compacted,
+            Exit::Interrupted => EndReason::Interrupted,
             Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
         };
         let now = self.now();
@@ -1299,7 +1317,14 @@ impl Store {
         // A request its session put to the owner can no longer be answered
         // (D-283-1, 1).
         self.expire_permissions(Some(id), super::ExpiredWhy::SessionEnded)?;
-        self.session_ended(row.session_id, now)?;
+        let run = crate::session_age::TranscriptSize::of_run(
+            ended.last_context,
+            ended
+                .log
+                .as_deref()
+                .and_then(crate::session_age::transcript_bytes),
+        );
+        self.session_ended(row.session_id, now, run, row.resumed)?;
         let subject = row.subject()?;
         // A compacted session lost its state: the subject starts again
         // fresh, and the role is told what the activation wrote (section 10).
@@ -1328,17 +1353,35 @@ impl Store {
         // An event came while it ran: whatever it ended as, it starts a
         // fresh one (section 5). A stop dropped the ones before it.
         let mut follow_up = row.again;
-        if reason.retried() {
+        // Its ticket or subject is over, or is itself a failure alert: a
+        // failed end alerts no one and restarts nothing (D-1075-1).
+        let over = reason.retried() && self.subject_settled(&row, subject)?;
+        if over {
+            follow_up = false;
+        } else if reason.retried() {
             // A restart of a resume that failed is the activation's first
-            // fresh start, not a second try: it gets its own restart.
-            let second_try = match row.retry_of {
-                Some(earlier) => {
-                    let earlier = self.activation(earlier)?;
-                    !(earlier.resumed && earlier.end_reason == Some(EndReason::Failed))
+            // fresh start, not a second try: it gets its own restart. An
+            // interrupted activation is skipped in the count: it is no
+            // failure, and does not reset it either (D-1114-1, 3).
+            let second_try = reason != EndReason::Interrupted && {
+                let mut earlier = row.retry_of;
+                loop {
+                    let Some(id) = earlier else {
+                        break false;
+                    };
+                    let earlier_row = self.activation(id)?;
+                    if earlier_row.end_reason == Some(EndReason::Interrupted) {
+                        earlier = earlier_row.retry_of;
+                        continue;
+                    }
+                    break !(earlier_row.resumed
+                        && earlier_row.end_reason == Some(EndReason::Failed));
                 }
-                None => false,
             };
             match second_try {
+                // A failure alert's own activation alerts no one, however
+                // it ends twice, and restarts no more (D-1075-1, 4).
+                true if self.subject_is_alert(subject)? => {}
                 true => {
                     let reason = text(&reason)?;
                     let looker = self
@@ -1373,7 +1416,7 @@ impl Store {
                             more = list.more;
                         }
                     }
-                    let key = failed_key(&row.role, subject);
+                    let key = failed_key(&row.role, subject, row.ticket);
                     let post = self.raise_alert(super::alerts::Raise {
                         kind: super::alerts::AlertKind::ActivationFailed,
                         key: key.clone(),
@@ -1437,6 +1480,63 @@ impl Store {
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// Whether the work of `row` is over (D-1075-1): its ticket is closed,
+    /// or its subject is closed or answered. A failed end of it raises no
+    /// alert and restarts nothing.
+    fn subject_settled(&self, row: &Activation, subject: Subject) -> Result<bool, StoreError> {
+        if let Some(ticket) = row.ticket
+            && self.ticket(ticket)?.state == TicketState::Closed
+        {
+            return Ok(true);
+        }
+        let Some(id) = subject.id else {
+            return Ok(false);
+        };
+        Ok(match subject.kind {
+            SubjectKind::Topic | SubjectKind::Post => {
+                let post = self.post(id)?;
+                let root = post.topic.unwrap_or(id);
+                self.refuse_settled(root).is_err()
+                    || self.conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                                        AND (reply_to = ?2 OR topic = ?2))",
+                        params![row.role, id],
+                        |row| row.get(0),
+                    )?
+            }
+            SubjectKind::Park => match row.ticket {
+                Some(ticket) => self.conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND seq > ?2
+                                    AND name IN ('unparked', 'close.requested'))",
+                    params![ticket.0, id],
+                    |row| row.get(0),
+                )?,
+                None => false,
+            },
+            SubjectKind::Due if subject.wake.is_none() => matches!(
+                self.commitment(id)?.state,
+                CommitmentState::Done | CommitmentState::Dropped
+            ),
+            SubjectKind::Due | SubjectKind::Improve => false,
+        })
+    }
+
+    /// Whether `subject` is a failure alert, or a thread of one: no alert
+    /// is raised about an alert (D-1075-1, 4).
+    fn subject_is_alert(&self, subject: Subject) -> Result<bool, StoreError> {
+        let Some(id) = subject.id else {
+            return Ok(false);
+        };
+        Ok(match (subject.kind, subject.wake) {
+            (SubjectKind::Topic | SubjectKind::Post, _) | (SubjectKind::Due, Some(Wake::Post)) => {
+                let post = self.post(id)?;
+                post.kind == PostKind::Alert
+                    || self.post(post.topic.unwrap_or(id))?.kind == PostKind::Alert
+            }
+            _ => false,
+        })
     }
 
     /// Section 3's end reason of a job that exited.

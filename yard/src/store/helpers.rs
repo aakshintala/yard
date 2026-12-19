@@ -188,7 +188,7 @@ impl Store {
             let (tokens, usage) = usage;
             self.finish_job_using(id, state, log, tokens, usage)?;
             self.conn.execute(
-                "UPDATE jobs SET reason = ?2 WHERE id = ?1",
+                "UPDATE jobs SET reason = COALESCE(?2, reason) WHERE id = ?1",
                 params![id.0, reason],
             )?;
         }

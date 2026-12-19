@@ -378,7 +378,7 @@ fn an_activating_role_with_no_daily_budget_is_warned_about_and_a_long_session_is
     let config = Config::parse(&full, Path::new("")).unwrap();
     assert!(config.warnings().is_empty());
     assert!(config.park_routing().unbudgeted.is_empty());
-    let tables = "\n[roles.reviewer]\n\n[roles.builder]\nmax_tokens_per_day = 500000\n\
+    let tables = "\n[roles]\nstandup_chair = \"reviewer\"\n\n[roles.reviewer]\n\n[roles.builder]\nmax_tokens_per_day = 500000\n\
                       \n[roles.session]\nactivations = false\n";
     let config = Config::parse(&(full + tables), Path::new("")).unwrap();
     assert!(config.role("reviewer").activations);
@@ -517,7 +517,7 @@ fn workflows_is_the_one_grant_switchyards_by_default() {
     assert_eq!(grants(&config, "flywheel"), Some(vec![]));
     assert_eq!(grants(&config, "switchyard"), Some(vec![Workflows]));
     assert_eq!(grants(&config, "coordinator"), None);
-    let tables = "\n[roles.coordinator]\nmay = [\"workflows\"]\n\n\
+    let tables = "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\nmay = [\"workflows\"]\n\n\
                       [roles.switchyard]\nmay_not = [\"workflows\"]\n";
     let config = Config::parse(&(full.clone() + tables), Path::new("")).unwrap();
     assert_eq!(grants(&config, "coordinator"), Some(vec![Workflows]));
@@ -574,15 +574,46 @@ fn the_built_ins_are_roles_whether_or_not_the_table_names_them() {
     assert_eq!(names(""), "surveyor flywheel switchyard");
     assert_eq!(names("\n[roles]\n"), "surveyor flywheel switchyard");
     assert_eq!(
-        names("\n[roles.design]\n\n[roles.coordinator]\n"),
+        names("\n[roles]\nstandup_chair = \"design\"\n\n[roles.design]\n\n[roles.coordinator]\n"),
         "design coordinator surveyor flywheel switchyard"
     );
     assert_eq!(
-        names("\n[roles.flywheel]\n\n[roles.coordinator]\n"),
+        names(
+            "\n[roles]\nstandup_chair = \"flywheel\"\n\n[roles.flywheel]\n\n[roles.coordinator]\n"
+        ),
         "flywheel coordinator surveyor switchyard"
     );
     assert_eq!(
-        names("\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n"),
+        names(
+            "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n"
+        ),
         "coordinator switchyard surveyor flywheel"
     );
+}
+
+/// t-1088: a harness's cache TTL is its `cache_ttl_minutes`, else claude 60,
+/// codex 30 and any other 5 until measured; `[jobs] resume_max_tokens`
+/// defaults to 100000. The example sets both to those defaults.
+#[test]
+fn the_cache_ttl_and_the_resume_limit_default_and_the_example_names_them() {
+    let config = Config::load(Path::new("yard.example.toml")).unwrap();
+    assert_eq!(config.jobs.resume_max_tokens, 100_000);
+    assert_eq!(config.harness["claude"].cache_ttl_minutes, Some(60));
+    let min = |minutes: u64| Duration::from_secs(minutes * 60);
+    let mut unset = config.harness["claude"].clone();
+    unset.cache_ttl_minutes = None;
+    assert_eq!(unset.cache_ttl("claude"), min(60));
+    assert_eq!(unset.cache_ttl("codex"), min(30));
+    assert_eq!(unset.cache_ttl("pi"), min(5));
+    unset.cache_ttl_minutes = Some(7);
+    assert_eq!(unset.cache_ttl("codex"), min(7));
+
+    let text = testing::text("yard.db");
+    let omitted: String = text
+        .lines()
+        .filter(|line| !line.starts_with("resume_max_tokens"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let config = Config::parse(&omitted, Path::new("")).unwrap();
+    assert_eq!(config.jobs.resume_max_tokens, 100_000);
 }

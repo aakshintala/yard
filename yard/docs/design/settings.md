@@ -36,6 +36,8 @@ A new number in code that fits none of these is a review finding. contracts.md, 
 
 Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] start_command`, the command System shows to start `yardd` while it is not answering (console-api.md (System); none by default); `[console] time_zone`, an IANA name such as `Europe/Berlin` that the times in a card's text are written in (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check`, `check_tests` and `format` commands, its `park_clean` and `park_clean_after` (repos.md section 3, Idle worktrees), which decide what `yardd` deletes and when, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's labels, logins and import rules; the pipelines (pipeline.md). These are permissions, identities, places, or commands. The file is still the owner's. `roles.d` is kept too (roles.md (Where a role's table lives)): each role's table, `roles.d/<name>.toml`, and its charter, `roles.d/<name>.md`, beside `yard.toml`, are files only, written by admin (by hand, or with `yard role add` and moved aside with `yard role remove`) and in force at a reload; config load reads them after `yard.toml`. `[owner] once_days` (default 7) is kept too: it decides how long a `once` owner answer on a topic, and a `pending` one, approve, so it is part of what the owner's answers mean (identities.md section 4a).
 
+`[roles] standup_chair` is kept and has no default name (roles.md section 4, t-1066): a load with one role table and no `standup_chair` makes that role the chair; with two or more and none, the load fails with a message naming the key and the roles, saying to set it; a chair that names no configured role fails the load, at `yardd`'s start and at `yard role add` alike.
+
 Pipelines are kept although a change to a pipeline rule is the team's to decide: a pipeline says which checks and reviews stand between a change and `main`, and removing a node is loosening a guard. The team decides and ratifies the change; admin applies it with the file and a reload.
 
 Operating settings, the whole list:
@@ -126,7 +128,7 @@ Rejected: rereading on a signal. The caller gets no error back when the file is 
 
 A check's `PATH` and environment are settings too, and today part of them is nobody's: a check inherits the `PATH` of whatever shell started `yardd`. A restart from a shell without the toolchain's directory has made every check fail with "command not found".
 
-- A job and a check run with `[jobs] path` as their `PATH` and with `check_env`, and inherit neither from `yardd`'s own environment. On a worker host the worker's file gives both.
+- A job and a check run with `[jobs] path` as their `PATH`, behind the directory of the `yard` build the runner runs (t-1105), and with `check_env`, and inherit neither from `yardd`'s own environment. On a worker host the worker's file gives both.
 - `yard doctor` runs each repo's `check` program lookup against that `PATH` and names a program it cannot find.
 - These stay kept settings: they decide what is executed.
 

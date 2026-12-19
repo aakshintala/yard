@@ -60,6 +60,7 @@ use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod amend;
 mod checks;
 mod ci_fix;
+mod ci_repeat;
 mod ci_verdict;
 pub(crate) use ci_verdict::{Decider, Posted};
 mod close;
@@ -1243,6 +1244,10 @@ fn why_said(why: &str) -> &'static str {
         "harness" => "this job runs in another harness",
         "reset" => "a role reset it",
         "cut" => "its last job was cut short",
+        "size" => {
+            "it went past its harness's cache TTL with a transcript over `[jobs] \
+             resume_max_tokens`"
+        }
         _ => "the harness could not resume it",
     }
 }

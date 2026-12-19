@@ -88,7 +88,7 @@ pub(super) fn ci_failure(commit: &CommitSha, logs: &[FailedLog]) -> String {
     if logs.is_empty() {
         text.push_str("\nGitHub gave no failed job's log.\n");
     }
-    for FailedLog { job, log } in logs {
+    for FailedLog { job, log, .. } in logs {
         let tail = match log.is_empty() {
             true => "(GitHub no longer has this log)".to_string(),
             false => last_lines(log, CI_LOG_LINES),
@@ -130,7 +130,7 @@ pub(super) fn ci_fix_round(fix: &CiFix, logs: &[FailedLog]) -> String {
          change no file. Leave your changes uncommitted: yard commits them. There are no \
          findings for this fix: give no `claims`.\n"
     ));
-    for FailedLog { job, log } in logs {
+    for FailedLog { job, log, .. } in logs {
         let tail = match log.is_empty() {
             true => "(GitHub no longer has this log)".to_string(),
             false => last_lines(log, CI_LOG_LINES),

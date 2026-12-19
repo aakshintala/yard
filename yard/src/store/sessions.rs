@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
 
 use super::{Activation, Store, StoreError, Subject, SubjectKind};
+use crate::session_age::TranscriptSize;
 use crate::types::{TicketId, Timestamp};
 
 /// One compaction as `yard activation restore` records it.
@@ -21,8 +22,9 @@ pub struct Compaction {
     pub mark: Option<String>,
     /// The `writes` sequence number the restore read the store at.
     pub shown_seq: i64,
-    /// The hash of the brief's fixed part the restore's text carried: the
-    /// session now holds that part, whatever it held before.
+    /// The record of the brief's fixed part the restore's text carried
+    /// (`Brief::fixed_record`): the session now holds that part, whatever
+    /// it held before.
     pub fixed_hash: Option<String>,
 }
 
@@ -39,10 +41,15 @@ pub struct RoleSession {
     /// The harness conversation's handle; None before the first activation
     /// and after a reset.
     pub job: Option<String>,
-    /// The stable part the session last saw.
+    /// The record of the stable part the session last saw: its hash, then
+    /// each piece's (`Brief::fixed_record`), or a bare hash from before
+    /// pieces were recorded.
     pub fixed_hash: Option<String>,
     /// The write sequence number its last prompt read the store at.
     pub shown_seq: Option<i64>,
+    /// The newest ticket event seq when its last prompt was built: events
+    /// after it are new to the session. None before it was kept.
+    pub shown_event: Option<i64>,
     pub last_ended_at: Option<Timestamp>,
     pub compactions: i64,
     pub reset_at: Option<Timestamp>,
@@ -53,7 +60,7 @@ pub struct RoleSession {
 
 /// A lane's session (kind `lane`) has no role: it reads as `""`.
 const COLUMNS: &str = "id, COALESCE(role, ''), kind, key, job, fixed_hash, shown_seq, last_ended_at, \
-     compactions, reset_at, reset_by, reset_why, created_at";
+     compactions, reset_at, reset_by, reset_why, created_at, shown_event";
 
 fn row_session(row: &Row<'_>) -> rusqlite::Result<RoleSession> {
     let at = |index: usize| -> rusqlite::Result<Option<Timestamp>> {
@@ -73,6 +80,7 @@ fn row_session(row: &Row<'_>) -> rusqlite::Result<RoleSession> {
         reset_by: row.get(10)?,
         reset_why: row.get(11)?,
         created_at: Timestamp(row.get(12)?),
+        shown_event: row.get(13)?,
     })
 }
 
@@ -374,6 +382,17 @@ impl Store {
             })?)
     }
 
+    /// The newest ticket event's seq now, 0 with none: a prompt built from
+    /// here on has shown every event up to it. Events keep their own
+    /// sequence, apart from `writes`.
+    pub fn event_seq(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
+                row.get(0)
+            })?)
+    }
+
     /// The write sequence number the store stood at, at `at`: the cursor of
     /// a session that ran before cursors were kept.
     pub fn write_seq_at(&self, at: Timestamp) -> Result<i64, StoreError> {
@@ -384,19 +403,42 @@ impl Store {
         )?)
     }
 
+    /// Whether an earlier activation of `session` ran on `subject`: its
+    /// prompt carried the subject already.
+    pub fn session_had_subject(
+        &self,
+        session: i64,
+        subject: crate::store::Subject,
+    ) -> Result<bool, StoreError> {
+        let text = subject.to_string();
+        let (kind, id) = match text.split_once(':') {
+            Some((kind, id)) => (kind.to_string(), Some(id.to_string())),
+            None => (text, None),
+        };
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM activations
+             WHERE session_id = ?1 AND state = 'ended' AND started_at IS NOT NULL
+               AND subject_kind = ?2 AND subject_id IS ?3)",
+            params![session, kind, id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Record a prompt the session was given: the sequence number it read
-    /// the store at, the stable part it carried or the session already had,
+    /// the store at, the newest event it read, the stable part it carried or the session already had,
     /// and the harness conversation it went to.
     pub fn record_prompt(
         &self,
         session: i64,
         shown_seq: i64,
+        shown_event: Option<i64>,
         fixed_hash: &str,
         job: &str,
     ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE sessions SET shown_seq = ?2, fixed_hash = ?3, job = ?4 WHERE id = ?1",
-            params![session, shown_seq, fixed_hash, job],
+            "UPDATE sessions SET shown_seq = ?2, shown_event = ?3, fixed_hash = ?4, job = ?5
+             WHERE id = ?1",
+            params![session, shown_seq, shown_event, fixed_hash, job],
         )?;
         Ok(())
     }
@@ -464,19 +506,65 @@ impl Store {
         Ok(count as u64)
     }
 
-    /// Mark the session of an activation that ended.
+    /// Mark the session of an activation that ended: the time of its last
+    /// turn and its transcript size after `run`, for the session-age rule.
     pub(super) fn session_ended(
         &self,
         session: Option<i64>,
         at: Timestamp,
+        run: Option<TranscriptSize>,
+        resumed: bool,
     ) -> Result<(), StoreError> {
         if let Some(session) = session {
-            self.conn.execute(
-                "UPDATE sessions SET last_ended_at = ?2 WHERE id = ?1",
-                params![session, at.0],
-            )?;
+            self.session_turn_ended(session, at, run, resumed)?;
         }
         Ok(())
+    }
+
+    /// Record that a turn of session `id` ended at `at`, its run's size
+    /// `run`: a resumed run's size goes on from the session's
+    /// ([`TranscriptSize::after_resume`]); a new conversation's is its own.
+    pub fn session_turn_ended(
+        &self,
+        id: i64,
+        at: Timestamp,
+        run: Option<TranscriptSize>,
+        resumed: bool,
+    ) -> Result<(), StoreError> {
+        let size = match resumed {
+            true => TranscriptSize::after_resume(self.session_transcript(id)?, run),
+            false => run,
+        };
+        self.conn.execute(
+            "UPDATE sessions SET last_ended_at = ?2, transcript_tokens = ?3,
+                 transcript_estimated = ?4
+             WHERE id = ?1",
+            params![
+                id,
+                at.0,
+                size.map(|size| size.tokens as i64),
+                size.map(|size| size.estimated)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Session `id`'s transcript size as its last turn left it; `None` when
+    /// not known.
+    pub fn session_transcript(&self, id: i64) -> Result<Option<TranscriptSize>, StoreError> {
+        let (tokens, estimated): (Option<i64>, Option<bool>) = self
+            .conn
+            .query_row(
+                "SELECT transcript_tokens, transcript_estimated FROM sessions WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or((None, None));
+        Ok(tokens.map(|tokens| TranscriptSize {
+            tokens: tokens.max(0) as u64,
+            estimated: estimated.unwrap_or(true),
+        }))
     }
 
     /// `yard session reset`: the session's next activation starts a new

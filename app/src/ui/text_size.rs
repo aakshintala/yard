@@ -25,8 +25,7 @@ pub fn first(phone: bool) -> u32 {
 
 /// The step kept in `prefs`, or the device's `first`.
 pub fn kept(prefs: &Prefs, first: u32) -> u32 {
-    prefs
-        .get::<u32>(KEY)
+    crate::prefs::get::<u32>(prefs, KEY)
         .filter(|s| STEPS.contains(s))
         .unwrap_or(first)
 }
@@ -283,7 +282,7 @@ mod tests {
         let mut rt = home(&fake, kept(KEPT), PHONE);
         settings_open(&mut rt);
         assert!(shows(&rt, "100%"), "{:?}", texts(&rt));
-        rt.click("settings-text-size");
+        crate::ui_tests::tap(&mut rt, "settings-text-size");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "text-size"));
         for s in STEPS {
@@ -291,7 +290,7 @@ mod tests {
         }
         compare(&mut rt, "text-size-phone");
         let before = rect(&rt, "text-size-sample")[3];
-        rt.click("text-size-150");
+        crate::ui_tests::tap(&mut rt, "text-size-150");
         rt.frame(1.0 / 60.0);
         assert_eq!(step(&mut rt), 150);
         assert_eq!(stored(&mut rt), Some(150));
@@ -424,5 +423,12 @@ mod tests {
         assert_eq!(super::kept(&prefs, 100), 100);
         assert_eq!(room(85), (true, false));
         assert_eq!(room(200), (false, true));
+    }
+
+    /// D-943-1: the step saved by the old pin is the step read after the move.
+    #[test]
+    fn old_step_reads() {
+        let prefs = crate::prefs::tests::old_prefs("text-size");
+        assert_eq!(super::kept(&prefs, 100), 130);
     }
 }

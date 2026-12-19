@@ -83,6 +83,108 @@ impl Store {
             .map(JobId))
     }
 
+    /// The hosts a host check of `ticket` made a scratch checkout on, each
+    /// once, in order: those an `host_check.worktree_made` names, recorded
+    /// before the check runs so one that never passed counts, and those its
+    /// checks left a receipt on (a ticket from before the event). Whether
+    /// the repo's config still names the host does not matter (t-1065).
+    pub fn check_hosts(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT json_extract(payload, '$.host') FROM events
+               WHERE ticket_id = ?1 AND name = 'host_check.worktree_made'
+             UNION
+             SELECT check_receipts.host FROM check_receipts
+               JOIN jobs ON jobs.id = check_receipts.job
+               JOIN runs ON runs.id = jobs.run_id
+               WHERE runs.ticket_id = ?1
+             ORDER BY 1",
+        )?;
+        let hosts = statement
+            .query_map([ticket.0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(hosts)
+    }
+
+    /// The hosts a `host_check.worktree_made` event names for `ticket`, and
+    /// no receipt: a ticket from before the event has none, and a later
+    /// check of it must still record one (t-1065).
+    pub fn made_hosts(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT json_extract(payload, '$.host') FROM events
+             WHERE ticket_id = ?1 AND name = 'host_check.worktree_made'",
+        )?;
+        let hosts = statement
+            .query_map([ticket.0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(hosts)
+    }
+
+    /// Every host a host check of any ticket made a checkout on, as
+    /// [`Store::check_hosts`] reads them.
+    pub fn all_check_hosts(&self) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT json_extract(payload, '$.host') FROM events
+               WHERE name = 'host_check.worktree_made'
+             UNION SELECT host FROM check_receipts ORDER BY 1",
+        )?;
+        let hosts = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(hosts)
+    }
+
+    /// The closed tickets a host check made a checkout of on `host`, as
+    /// [`Store::check_hosts`] reads them and no `after_merge.check_worktree_removed`
+    /// for `host` says are gone, oldest first, each with its repo.
+    pub fn closed_checked_on(&self, host: &str) -> Result<Vec<(TicketId, String)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT tickets.id, tickets.repo FROM tickets
+             WHERE tickets.state = 'closed' AND NOT EXISTS (
+               SELECT 1 FROM events WHERE events.ticket_id = tickets.id
+                 AND events.name = 'after_merge.check_worktree_removed'
+                 AND json_extract(events.payload, '$.host') = ?1) AND (
+               EXISTS (SELECT 1 FROM events WHERE events.ticket_id = tickets.id
+                 AND events.name = 'host_check.worktree_made'
+                 AND json_extract(events.payload, '$.host') = ?1)
+               OR EXISTS (SELECT 1 FROM check_receipts
+                 JOIN jobs ON jobs.id = check_receipts.job
+                 JOIN runs ON runs.id = jobs.run_id
+                 WHERE runs.ticket_id = tickets.id AND check_receipts.host = ?1))
+             ORDER BY tickets.id",
+        )?;
+        let tickets = statement
+            .query_map([host], |row| Ok((TicketId(row.get(0)?), row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(tickets)
+    }
+
+    /// The closed tickets that ran a check job and that no
+    /// `after_merge.check_worktree_removed` for `host` covers, oldest first,
+    /// each with its repo: a ticket from before `host_check.worktree_made`,
+    /// whose host check may have left a checkout on `host` with no receipt
+    /// to show it (t-1065).
+    pub fn closed_with_check_jobs_unswept_on(
+        &self,
+        host: &str,
+    ) -> Result<Vec<(TicketId, String)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT tickets.id, tickets.repo FROM tickets
+             WHERE tickets.state = 'closed'
+               AND NOT EXISTS (
+                 SELECT 1 FROM events WHERE events.ticket_id = tickets.id
+                   AND events.name = 'after_merge.check_worktree_removed'
+                   AND json_extract(events.payload, '$.host') = ?1)
+               AND EXISTS (
+                 SELECT 1 FROM jobs JOIN runs ON runs.id = jobs.run_id
+                 WHERE runs.ticket_id = tickets.id AND jobs.kind = 'check')
+             ORDER BY tickets.id",
+        )?;
+        let tickets = statement
+            .query_map([host], |row| Ok((TicketId(row.get(0)?), row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(tickets)
+    }
+
     /// Delete the receipts `ticket`'s checks wrote, and return how many.
     pub fn forget_receipts(&self, ticket: TicketId) -> Result<usize, StoreError> {
         self.ticket(ticket)?;
@@ -100,6 +202,7 @@ mod tests {
     use super::*;
     use crate::ports::job_runner::JobKind;
     use crate::store::testing::{store, ticket};
+    use serde_json::json;
 
     const DAYS_3: Duration = Duration::from_secs(3 * 24 * 60 * 60);
 
@@ -177,5 +280,107 @@ mod tests {
         assert_eq!(store.receipt(&key("a"), DAYS_3).unwrap(), None);
         assert_eq!(store.receipt(&key("b"), DAYS_3).unwrap(), Some(kept));
         assert_eq!(store.forget_receipts(first).unwrap(), 0);
+    }
+
+    #[test]
+    fn check_hosts_lists_each_host_a_ticket_s_checks_passed_on_once() {
+        let (store, _) = store();
+        let first = ticket(&store, "T", &[]).id;
+        let second = ticket(&store, "U", &[]).id;
+        let job = check_job(&store, first);
+        store.write_receipt(&key("mac"), job).unwrap();
+        let other_tree = ReceiptKey {
+            tree: "t2".to_string(),
+            ..key("mac")
+        };
+        store.write_receipt(&other_tree, job).unwrap();
+        store.write_receipt(&key("box"), job).unwrap();
+        store
+            .write_receipt(&key("other"), check_job(&store, second))
+            .unwrap();
+        assert_eq!(store.check_hosts(first).unwrap(), ["box", "mac"]);
+    }
+
+    #[test]
+    fn a_checkout_event_names_its_host_with_no_receipt() {
+        let (store, _) = store();
+        let ticket = ticket(&store, "T", &[]).id;
+        store
+            .append_event(
+                ticket,
+                "host_check.worktree_made",
+                &serde_json::json!({"host": "mac"}),
+            )
+            .unwrap();
+        assert_eq!(store.check_hosts(ticket).unwrap(), ["mac"]);
+        assert_eq!(store.all_check_hosts().unwrap(), ["mac"]);
+        assert!(store.closed_checked_on("mac").unwrap().is_empty());
+        store.close_ticket(ticket).unwrap();
+        assert_eq!(
+            store.closed_checked_on("mac").unwrap(),
+            [(ticket, "example/widgets".to_string())]
+        );
+    }
+
+    #[test]
+    fn closed_checked_on_names_only_closed_tickets_checked_on_the_host() {
+        let (store, _) = store();
+        let closed = ticket(&store, "T", &[]).id;
+        let open = ticket(&store, "U", &[]).id;
+        let elsewhere = ticket(&store, "V", &[]).id;
+        store
+            .write_receipt(&key("mac"), check_job(&store, closed))
+            .unwrap();
+        store
+            .write_receipt(&key("mac"), check_job(&store, open))
+            .unwrap();
+        store
+            .write_receipt(&key("box"), check_job(&store, elsewhere))
+            .unwrap();
+        store.close_ticket(closed).unwrap();
+        store.close_ticket(elsewhere).unwrap();
+        assert_eq!(
+            store.closed_checked_on("mac").unwrap(),
+            [(closed, "example/widgets".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_removal_event_takes_a_ticket_out_of_both_sweep_lists() {
+        let (store, _) = store();
+        let old = ticket(&store, "Old", &[]).id;
+        check_job(&store, old);
+        let plain = ticket(&store, "Plain", &[]).id;
+        let made = ticket(&store, "Made", &[]).id;
+        store
+            .append_event(made, "host_check.worktree_made", &json!({"host": "mac"}))
+            .unwrap();
+        for id in [old, plain, made] {
+            store.close_ticket(id).unwrap();
+        }
+        // A check job with no receipt and no event is a legacy candidate;
+        // a ticket that ran none is not; `made_hosts` reads events only.
+        let legacy = store.closed_with_check_jobs_unswept_on("mac").unwrap();
+        assert_eq!(legacy, [(old, "example/widgets".to_string())]);
+        assert!(store.made_hosts(old).unwrap().is_empty());
+        assert_eq!(store.made_hosts(made).unwrap(), ["mac"]);
+        assert_eq!(
+            store.closed_checked_on("mac").unwrap(),
+            [(made, "example/widgets".to_string())]
+        );
+
+        let removed = json!({"host": "mac"});
+        for id in [old, made] {
+            store
+                .append_event(id, "after_merge.check_worktree_removed", &removed)
+                .unwrap();
+        }
+        assert!(
+            store
+                .closed_with_check_jobs_unswept_on("mac")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(store.closed_checked_on("mac").unwrap().is_empty());
     }
 }

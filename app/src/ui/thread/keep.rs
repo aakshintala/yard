@@ -40,3 +40,20 @@ pub(in crate::ui) fn restore(t: &Thread, y: f32, tx: &mut Tx) -> bool {
 pub(in crate::ui) fn is_away(t: &Thread) -> bool {
     t.away
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Unsure, unsure_key};
+
+    /// D-943-1: a thread's unsure send saved by the old pin reads as `Unsure` after the move.
+    #[test]
+    fn old_unsure_send_reads() {
+        let prefs = crate::prefs::tests::old_prefs("thread-unsure");
+        let u = crate::prefs::get::<Unsure>(&prefs, &unsure_key("https://yard.example", 10))
+            .expect("the kept send reads");
+        assert_eq!(
+            (u.draft.as_str(), u.words.as_str(), u.attached, u.at, u.send),
+            ("Yes and more", "Yes", 1, 1765900001, 3)
+        );
+    }
+}

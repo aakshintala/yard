@@ -574,6 +574,13 @@ pub struct Usage {
     /// measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_build_mb: Option<u32>,
+    /// How the job's harness or command ended when it did not end well:
+    /// `timeout`, `exit <n>`, `signal`, `lost`, `cut` or `stopped`. `None`
+    /// for a clean end, or from a runner that predates it. The store names a
+    /// failed job's `jobs.reason` from it (`docs/design/pipeline.md`,
+    /// "Why a job failed").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
 }
 
 /// What a build measured as it ran (repos.md section 6); a field it did not

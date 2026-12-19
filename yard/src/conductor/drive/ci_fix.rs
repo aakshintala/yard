@@ -73,7 +73,7 @@ impl Conductor<'_> {
                     .any(|found| found.job == check.name && !found.log.trim().is_empty())
         });
         let mut tests: Vec<String> = Vec::new();
-        for FailedLog { job, log } in &logs {
+        for FailedLog { job, log, .. } in &logs {
             if !failed.iter().any(|check| &check.name == job) {
                 continue;
             }

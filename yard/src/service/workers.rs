@@ -509,7 +509,11 @@ impl Listener {
                         self.shared.workers.heard(&host, &message);
                         self.keep_worker(|store| store.worker_threads(&host, *test_threads));
                     }
-                    connection.receive(message)
+                    let finished = matches!(message, Message::Finished { .. });
+                    connection.receive(message);
+                    if finished {
+                        self.shared.wake.raise();
+                    }
                 })
                 .is_none()
             {
@@ -669,7 +673,13 @@ impl Listener {
                 if review {
                     self.receipt(receipt_store, connection, &message);
                 }
+                let finished = matches!(message, Message::Finished { .. });
                 connection.receive(message);
+                // A job's end frees what it held: the dispatcher looks at
+                // once (worker.md section 1, `finished`).
+                if finished {
+                    self.shared.wake.raise();
+                }
                 if capacity && !review {
                     self.apply_ceiling(host);
                 }
@@ -869,7 +879,9 @@ impl Listener {
     }
 
     /// Send `remove_worktree` for each ticket `yard host forget` took from
-    /// `host` and each that `yard ticket mark` moved off it, each answered before the next, ahead of any other call. A
+    /// `host`, each that `yard ticket mark` moved off it and each closed one's
+    /// host check worktrees ([`super::hosts::left_on`]), each answered before
+    /// the next, ahead of any other call. A
     /// heartbeat is acked; any other line is returned, for the connection
     /// once it is in place. A failed removal ends the registration, so the
     /// worker connects again and the removal is retried: the connection is
@@ -891,22 +903,27 @@ impl Listener {
         let dead = || "the worker's token is no longer live".to_string();
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|e| e.to_string())?;
-        let mut tickets = super::hosts::forgotten_on(&store, host).map_err(|e| e.to_string())?;
-        for ticket in super::hosts::moved_from(&store, host).map_err(|e| e.to_string())? {
-            if !tickets.contains(&ticket) {
-                tickets.push(ticket);
-            }
-        }
+        let (tickets, checked) =
+            super::hosts::left_on(&store, &self.config.get(), host).map_err(|e| e.to_string())?;
         let mut early = Vec::new();
         let mut beats_store = None;
         for ticket in tickets {
             let repo = store.ticket(ticket).map_err(|e| e.to_string())?.repo;
+            // A returned ticket keeps its worktree here: its scratch
+            // checkout alone goes.
+            let call = match checked.contains(&ticket)
+                && super::hosts::keeps_worktree_on(&store, ticket, host)
+                    .map_err(|e| e.to_string())?
+            {
+                true => GitCall::RemoveScratchCheckout { repo },
+                false => GitCall::RemoveWorktree { repo },
+            };
             let id = connection.next_id();
             let call = Message::Git {
                 id,
                 ticket,
                 base_branch: "main".to_string(),
-                call: GitCall::RemoveWorktree { repo },
+                call,
                 token: None,
             };
             connection
@@ -959,7 +976,7 @@ impl Listener {
                             }
                             Message::Reply { id: got, .. } if got == id => Ok(true),
                             Message::Error { id: got, error } if got == id => Err(format!(
-                                "removing forgotten {ticket}'s worktree on {host}: {}",
+                                "removing {ticket}'s left worktree on {host}: {}",
                                 error.message
                             )),
                             other => {
@@ -973,6 +990,8 @@ impl Listener {
                     break;
                 }
             }
+            super::hosts::note_removed(&store, &checked, ticket, host)
+                .map_err(|e| e.to_string())?;
         }
         Ok(early)
     }
@@ -2187,6 +2206,29 @@ mod tests {
         stream.write_all(finished("t-1-check-1-1").as_bytes()).ok();
         assert!(!connection.has_finished("t-1-check-1-1"));
         gone(&shared);
+    }
+
+    /// A worker's `finished` raises the dispatcher's wake, so the next tick
+    /// need not wait out `tick_secs` (pipeline.md, "Tick cadence").
+    #[test]
+    fn a_finished_wakes_the_dispatcher() {
+        let (_dir, addr, shared, config) = issued_listener("finished-wakes", true);
+        issue(&config, "worker:lane-host", ISSUED, None);
+        let (mut stream, mut reader, line) = link(&addr, ISSUED);
+        assert!(line.contains("registered"), "{line}");
+        stream.write_all(beat(1).as_bytes()).unwrap();
+        assert!(reply(&mut reader, "ack").contains("heartbeat_ack"));
+        let connection = held(&shared);
+        assert!(!shared.wake.raised(), "a heartbeat wakes nothing");
+
+        let finished = finished("t-1-check-1-1");
+        stream
+            .write_all(format!("{finished}{}", beat(2)).as_bytes())
+            .unwrap();
+        // The heartbeat after it is answered once the finished is taken.
+        assert!(reply(&mut reader, "ack").contains("heartbeat_ack"));
+        assert!(connection.has_finished("t-1-check-1-1"));
+        assert!(shared.wake.raised());
     }
 
     /// A connection to a socket pair: yardd's end, for [`Connection`], and the

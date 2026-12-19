@@ -151,6 +151,9 @@ pub struct Outcome {
     /// The model id the stream gives.
     pub model: Option<String>,
     pub clean_exit: bool,
+    /// The harness process's exit code; `None` when a signal ended it or it
+    /// never started.
+    pub exit_code: Option<i32>,
     /// The tail of the harness's stderr.
     pub stderr: String,
     pub ended: Ended,

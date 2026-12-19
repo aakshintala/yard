@@ -18,6 +18,7 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::Kind;
+use crate::session_age::Verdict;
 use crate::store::{
     Activation, ActivationState, CANCELLED, EndReason, Ended, Exit, Helper, Started, Store,
     StoreError, Subject, SubjectKind, TicketKind,
@@ -95,12 +96,16 @@ fn end_if_over(
         (true, _, _) => Exit::Stopped,
         // A job the supervisor cancelled at its limit while yardd was down
         // ended `failed`, but the limit is what ended it.
+        // A job cut off with no exit recorded, of an activation started
+        // before this run of yardd: the restart ended it, not the role
+        // (D-1114-1, 2). One cut while yardd stays up is a real failure.
         (false, Some(JobState::Failed), Some(handle)) => {
-            let read = read(jobs, handle)?;
+            let (read, cut) = read_cut(jobs, handle)?;
             let timed_out = read.0.log.as_deref().is_some_and(log_timed_out);
             ended = Some(read);
             match timed_out {
                 true => Exit::Timeout,
+                false if cut && found_at_start(store, row)? => Exit::Interrupted,
                 false => Exit::Job { succeeded: false },
             }
         }
@@ -111,6 +116,8 @@ fn end_if_over(
         // Marked running but never started: the start crashed.
         (false, None, None) => Exit::Job { succeeded: false },
         (false, None, Some(handle)) => {
+            // Alive after this start: a loss later is not the start's.
+            store.note_seen_running(row.id);
             match jobs.reported_tokens(handle) {
                 Ok(Some(tokens)) => store
                     .record_running_tokens(row.id, tokens)
@@ -158,6 +165,7 @@ fn end_if_over(
         Exit::Timeout => "timeout",
         Exit::Job { .. } => "its session exited",
         Exit::Compacted => "compacted",
+        Exit::Interrupted => "a restart of yardd cut it off",
     };
     cancel_helpers(store, jobs, row.id, why)?;
     store
@@ -193,6 +201,28 @@ fn handle(jobs: &dyn JobRunner, row: &Activation) -> Result<Option<JobHandle>, S
 /// compactions its session showed, from the harness's own transcript or
 /// stream, else from the count in its record.
 fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>), String> {
+    read_cut(jobs, handle).map(|(read, _)| read)
+}
+
+/// Whether `row` started before the newest run of `yardd` did and this run
+/// never saw it running: that run found it cut off when it started (D-1114-1, 2).
+fn found_at_start(store: &Store, row: &Activation) -> Result<bool, String> {
+    // One this run saw alive survived the start: its loss is a fault.
+    if store.was_seen_running(row.id) {
+        return Ok(false);
+    }
+    let run = store.yardd_run_now().map_err(|error| error.to_string())?;
+    Ok(match (run, row.started_at) {
+        (Some(run), Some(started)) => started.0 < run.started_at.0,
+        _ => false,
+    })
+}
+
+/// [`read`], and whether the job was cut short with no end recorded.
+fn read_cut(
+    jobs: &dyn JobRunner,
+    handle: &JobHandle,
+) -> Result<((Ended, Option<u32>), bool), String> {
     let result = jobs.result(handle).map_err(|error| error.to_string())?;
     let seen = match jobs.compactions_confirmed(handle, true) {
         Ok(Some(seen)) => Some(seen),
@@ -214,7 +244,7 @@ fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>)
         cost_per_session: result.usage.cost_per_session,
         last_context: result.usage.last_context,
     };
-    Ok((ended, seen))
+    Ok(((ended, seen), result.cut))
 }
 
 /// The brief `name` gets for `subject` from the store as it is now.
@@ -277,7 +307,9 @@ fn activation_brief(
 /// What `yard activation restore` prints for activation `id` after a
 /// compaction (section 10): the brief as built now, with the subject header
 /// in place of part 6, the sequence number the store was read at and the
-/// hash of the brief's fixed part the text carries. It records nothing: the caller records the compaction with [`restored`]
+/// record of the brief's fixed part the text carries
+/// ([`crate::brief::Brief::fixed_record`]). It records nothing: the caller
+/// records the compaction with [`restored`]
 /// once the text has been printed, so a restore that never reached the
 /// harness is not counted as one that did.
 pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, String), String> {
@@ -296,7 +328,7 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
         + &store
             .restore_tail(row.session_id)
             .map_err(|error| error.to_string())?;
-    Ok((text, shown_seq, brief.stable_hash()))
+    Ok((text, shown_seq, brief.fixed_record()))
 }
 
 /// Record the compaction of activation `id` that [`restore`]'s text put
@@ -388,6 +420,65 @@ pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Opt
     }
 }
 
+/// What the session-age rule says of resuming role session `session`, whose
+/// last turn ran on `was`, on the model `name` (`crate::session_age`).
+fn session_age(
+    store: &Store,
+    config: &Config,
+    session: &crate::store::RoleSession,
+    was: Option<&str>,
+    name: &str,
+) -> Result<Verdict, String> {
+    let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
+    let next = serving(Some(name));
+    let ttl = next.map_or(
+        Duration::from_secs(crate::session_age::UNMEASURED_TTL_MINUTES * 60),
+        |(harness, table)| table.cache_ttl(harness),
+    );
+    let size = store
+        .session_transcript(session.id)
+        .map_err(|error| error.to_string())?;
+    Ok(crate::session_age::decide(
+        &crate::session_age::LastTurn {
+            model: was,
+            harness: serving(was).map(|(harness, _)| harness),
+            at: session.last_ended_at,
+            size,
+        },
+        &crate::session_age::NextTurn {
+            model: Some(name),
+            harness: next.map(|(harness, _)| harness),
+            now: store.now(),
+            ttl,
+            max_tokens: config.jobs.resume_max_tokens,
+        },
+    ))
+}
+
+/// The handoff a role session started fresh for its size is sent: `before`'s
+/// final text whole, and the unsettled findings of its ticket's PR.
+fn activation_handoff(store: &Store, before: &Activation) -> Result<String, String> {
+    let final_text = before
+        .log
+        .as_deref()
+        .and_then(|log| std::fs::read_to_string(log).ok())
+        .unwrap_or_default();
+    let findings = match before.ticket {
+        Some(ticket) => store
+            .open_findings(ticket)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|finding| (finding.id.0, finding.body))
+            .collect(),
+        None => Vec::new(),
+    };
+    let label = format!("A-{}", before.id);
+    Ok(crate::session_age::handoff(
+        Some((&label, &final_text)),
+        &findings,
+    ))
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 fn start(
     store: &Store,
@@ -445,15 +536,35 @@ fn start(
             .is_none_or(|context| context > role.compact_window_tokens / 2),
         _ => false,
     };
+    // The session-age rule (`crate::session_age`): another model or
+    // harness starts fresh; past the harness's cache TTL, a transcript over
+    // `[jobs] resume_max_tokens` starts fresh with a handoff.
+    let age = match (&before, &session) {
+        (Some(before), Some(session)) => Some(session_age(
+            store,
+            config,
+            session,
+            before.model.as_deref(),
+            &name,
+        )?),
+        _ => None,
+    };
+    // The session-age rule decides: inside the TTL, or under the limit, a
+    // session is resumed, whatever the window (D-tokens-1).
+    let past_half = past_half && age != Some(Verdict::Resume);
     let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
         let session = session.as_ref().filter(|session| session.job.is_some())?;
         let ended_well = matches!(
             before.end_reason,
-            Some(EndReason::Waiting | EndReason::Settled)
+            Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
         );
         let handle = before.handle.clone().map(JobHandle)?;
-        (ended_well && before.model.as_deref() == Some(name.as_str()) && jobs.can_resume(&handle))
-            .then_some((before, session, handle))
+        (ended_well
+            && age == Some(Verdict::Resume)
+            && before.model.as_deref() == Some(name.as_str())
+            && jobs.same_harness(&handle, &name)
+            && jobs.can_resume(&handle))
+        .then_some((before, session, handle))
     });
     // A stand-up turn whose topic session has no conversation yet, and none
     // reset (`yard session reset` and an unrestored compaction both stamp
@@ -470,6 +581,19 @@ fn start(
             improve_to_adopt(store, config, jobs, &role, standup, &row.role, model)?
         }
         _ => None,
+    };
+    // A session the rule starts fresh for its size is sent its own final
+    // text whole and the PR's unsettled findings, not the cut final text
+    // alone of the returning-subject block.
+    let text = match (&before, age) {
+        (Some(before), Some(Verdict::Handoff)) => {
+            let handoff = activation_handoff(store, before)?;
+            match handoff.is_empty() {
+                true => text,
+                false => format!("{}\n\n{handoff}", text.trim_end()),
+            }
+        }
+        _ => text,
     };
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;
@@ -576,20 +700,29 @@ fn start(
                 ended_at: before.ended_at.unwrap_or(before.queued_at),
                 session: session.id,
                 shown_seq,
+                shown_event: session.shown_event,
                 fixed_hash: session.fixed_hash.clone().or(before.stable_hash.clone()),
             };
-            let prompt =
-                crate::brief::resume_prompt(store, &row.role, &role, &brief, subject, &last)
+            let (prompt, listed) =
+                crate::brief::resume_prompt_shown(store, &row.role, &role, &brief, subject, &last)
                     .map_err(|error| error.to_string())?;
-            Some((before.id, from, prompt))
+            // The cursor moves only to an event the prompt lists.
+            Some((before.id, from, prompt, listed.or(session.shown_event)))
         }
-        None => {
-            adopt.map(|(run, from)| (run.id, from, crate::standup::adopt_prompt(run.id, &brief)))
-        }
+        // The adopt prompt lists no events: the cursor stays where it was.
+        None => adopt.map(|(run, from)| {
+            let prompt = crate::standup::adopt_prompt(run.id, &brief);
+            (
+                run.id,
+                from,
+                prompt,
+                session.as_ref().and_then(|s| s.shown_event),
+            )
+        }),
     };
-    let resumed = attempt.and_then(|(from_id, from, prompt)| {
+    let resumed = attempt.and_then(|(from_id, from, prompt, event)| {
         match jobs.resume(&key, &from, &spec, &prompt) {
-            Ok(handle) => Some((handle, prompt)),
+            Ok(handle) => Some((handle, prompt, event)),
             Err(error) => {
                 eprintln!(
                     "yardd: resuming A-{from_id} for A-{}: {error}; starting it fresh",
@@ -603,18 +736,19 @@ fn start(
     // brief's: a later turn sends this one as changed.
     let fixed_hash = match (&resumed, adopted) {
         (Some(_), Some(hash)) => hash,
-        _ => brief.stable_hash(),
+        _ => brief.fixed_record(),
     };
-    let (handle, shown) = match resumed {
-        Some((handle, prompt)) => {
+    let (handle, shown, shown_event) = match resumed {
+        Some((handle, prompt, event)) => {
             store
                 .set_activation_resumed(row.id)
                 .map_err(|error| error.to_string())?;
-            (handle, crate::brief::shown_posts(&prompt))
+            (handle, crate::brief::shown_posts(&prompt), event)
         }
         None => (
             jobs.start(&key, &spec).map_err(|error| error.to_string())?,
             brief.posts.clone(),
+            brief.shown_event,
         ),
     };
     store
@@ -629,7 +763,7 @@ fn start(
     // the session now holds and the conversation it went to.
     if let Some(session) = &session {
         store
-            .record_prompt(session.id, shown_seq, &fixed_hash, &handle.0)
+            .record_prompt(session.id, shown_seq, shown_event, &fixed_hash, &handle.0)
             .map_err(|error| error.to_string())?;
     }
     // The role has the posts its brief or prompt shows once its job runs.
@@ -1269,7 +1403,11 @@ mod tests {
         }
 
         fn park(&self, ticket: TicketId) -> i64 {
-            let payload = json!({"step": "build", "reason": "job_failed"});
+            self.park_saying(ticket, "job_failed")
+        }
+
+        fn park_saying(&self, ticket: TicketId, reason: &str) -> i64 {
+            let payload = json!({"step": "build", "reason": reason});
             self.store
                 .append_event(ticket, "parked", &payload)
                 .unwrap()
@@ -1306,6 +1444,8 @@ mod tests {
             &format!("briefs = {:?}", briefs.display().to_string()),
             1,
         ) + &crate::config::testing::authority(dir.path())
+            // Two roles or more need a chair named (roles.md section 4).
+            + &format!("standup_chair = \"{ROLE}\"\n")
             + &format!(
                 "\n[roles.{ROLE}]\ncharter = {:?}\n\
              model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n{role}\n",
@@ -1499,6 +1639,454 @@ mod tests {
         assert!(alert.contains(&format!("A-{second}")) && alert.contains("twice"));
         assert!(h.tick().is_empty());
         assert_eq!(h.rows().len(), 2);
+    }
+
+    /// `yardd` stops and starts again a minute later: a new run.
+    fn restart_yardd(h: &Harness) {
+        h.clock.advance(Duration::from_secs(60));
+        h.store.start_yardd_run().unwrap();
+    }
+
+    /// t-1114: an activation left running across a restart of `yardd`,
+    /// whose job the restart cut off, ends `interrupted`: after an
+    /// unsettled one on the same subject it raises no "failed twice"
+    /// alert and is queued again.
+    #[test]
+    fn an_activation_cut_off_by_a_restart_after_an_unsettled_one_is_queued_again_with_no_alert() {
+        let h = harness("");
+        h.store.start_yardd_run().unwrap();
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        // The first exits without posting: unsettled, and started again.
+        let [first] = h.tick().try_into().unwrap();
+        // The restart is running when yardd restarts, and its job is lost.
+        h.jobs.script_cut(JobKind::Activation);
+        let [second] = h.tick().try_into().unwrap();
+        h.jobs.hold(true);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(second).state, ActivationState::Running);
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+        assert_eq!(h.row(second).retry_of, Some(first));
+        restart_yardd(&h);
+        h.jobs.hold(false);
+        let [third] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Interrupted));
+        assert_eq!(h.row(third).retry_of, Some(second));
+        assert!(h.alerts().is_empty(), "{:?}", h.alerts());
+        // A real failure after it is the second in a row: the interrupted
+        // one is skipped, so it alerts (D-1114-1, 3).
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(third).end_reason, Some(EndReason::Unsettled));
+        let [alert] = h.alerts().try_into().unwrap();
+        assert!(alert.contains(&format!("A-{third}")) && alert.contains("twice"));
+    }
+
+    /// D-1114-1, 2: a job the new run saw still running, that ends lost
+    /// later while yardd stays up, is a real failure and alerts.
+    #[test]
+    fn a_job_that_survived_the_restart_and_is_lost_later_fails_and_alerts() {
+        let h = harness("");
+        h.store.start_yardd_run().unwrap();
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.jobs.script_cut(JobKind::Activation);
+        let [second] = h.tick().try_into().unwrap();
+        h.jobs.hold(true);
+        assert!(h.tick().is_empty());
+        restart_yardd(&h);
+        // The new run finds it still running.
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(second).state, ActivationState::Running);
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+        let [alert] = h.alerts().try_into().unwrap();
+        assert!(alert.contains(&format!("A-{second}")) && alert.contains("twice"));
+    }
+
+    /// D-1114-1, 2: a job lost while yardd stays up is a real failure, and
+    /// a second one in a row still alerts.
+    #[test]
+    fn a_job_lost_while_yardd_stays_up_fails_and_a_second_alerts() {
+        let h = harness("");
+        h.store.start_yardd_run().unwrap();
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        h.jobs.script_cut(JobKind::Activation);
+        h.jobs.script_cut(JobKind::Activation);
+        let [first] = h.tick().try_into().unwrap();
+        let [second] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+        let [alert] = h.alerts().try_into().unwrap();
+        assert!(alert.contains(&format!("A-{second}")) && alert.contains("twice"));
+    }
+
+    /// t-1075: a ticket closed while its park activation fails a second
+    /// time raises no "failed twice" alert, and nothing restarts.
+    #[test]
+    fn closing_a_ticket_with_two_failed_activations_on_it_raises_no_alert() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        for _ in 0..2 {
+            h.jobs
+                .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        }
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let [second] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+        h.store.close_ticket(t1).unwrap();
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+        assert!(h.alerts().iter().all(|alert| !alert.contains("twice")));
+        assert!(h.tick().is_empty());
+        assert_eq!(h.rows().len(), 2);
+    }
+
+    /// D-1075-1: a topic closed before its activation fails a second time
+    /// raises no alert; an open one still does.
+    #[test]
+    fn a_topic_closed_before_the_second_failure_raises_no_alert() {
+        let h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        for _ in 0..4 {
+            h.jobs
+                .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        }
+        let [_first] = h.tick().try_into().unwrap();
+        let [second] = h.tick().try_into().unwrap();
+        h.store.resolve_topic(root, "yardd", Some("done")).unwrap();
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+        assert!(h.alerts().iter().all(|alert| !alert.contains("twice")));
+
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        h.tick();
+        h.tick();
+        h.tick();
+        let [alert] = h.alerts().try_into().unwrap();
+        assert!(alert.contains("twice"), "{alert}");
+    }
+
+    impl Harness {
+        /// Script `n` failed activation jobs.
+        fn fail(&self, n: usize) {
+            for _ in 0..n {
+                self.jobs
+                    .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+            }
+        }
+
+        /// The open "failed twice" alert keys.
+        fn failed_keys(&self) -> Vec<String> {
+            self.store
+                .open_alert_keys(crate::store::alerts::AlertKind::ActivationFailed)
+                .unwrap()
+        }
+    }
+
+    /// D-1075-1: a park released while its activation runs raises no
+    /// alert on its second failure; an open one does.
+    #[test]
+    fn a_park_released_before_the_second_failure_raises_no_alert() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let t2 = ticket(&h.store, "two", &[]).id;
+        h.fail(4);
+        h.park(t1);
+        h.tick();
+        h.tick();
+        h.tick();
+        assert_eq!(h.failed_keys().len(), 1);
+        h.park(t2);
+        h.tick();
+        h.tick();
+        h.store.append_event(t2, "unparked", &json!({})).unwrap();
+        h.tick();
+        assert_eq!(h.failed_keys().len(), 1);
+    }
+
+    /// D-1075-1: a post the role answered raises no alert on a second
+    /// failure, and restarts nothing.
+    #[test]
+    fn a_post_answered_before_the_failure_raises_no_alert_and_restarts_nothing() {
+        let h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.fail(2);
+        let [first] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+        assert!(h.failed_keys().is_empty());
+        assert_eq!(h.rows().len(), 1);
+    }
+
+    /// D-1075-1: a ticket closed while the first activation runs gets no
+    /// restart when it fails.
+    #[test]
+    fn a_ticket_closed_during_the_first_failure_restarts_nothing() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.fail(1);
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        h.store.close_ticket(t1).unwrap();
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+        assert_eq!(h.rows().len(), 1);
+        assert!(h.failed_keys().is_empty());
+    }
+
+    /// D-1075-1, 1 and 2: after the alert ends, closed by its role's topic
+    /// or by the owner's card, one new failure raises nothing and two raise
+    /// exactly one more.
+    #[test]
+    fn a_resolved_alert_restarts_the_count() {
+        for role_closes in [true, false] {
+            let h = harness("");
+            // With its role present the alert goes to it; with none, to
+            // the owner's card.
+            if role_closes {
+                h.store.waiter_opened("switchyard", None).unwrap();
+            }
+            let t1 = ticket(&h.store, "one", &[]).id;
+            h.fail(6);
+            h.park(t1);
+            h.tick();
+            h.tick();
+            h.tick();
+            let [key] = h.failed_keys().try_into().unwrap();
+            match role_closes {
+                true => {
+                    let filter = PostFilter {
+                        addressee: "switchyard",
+                        after: 0,
+                        kind: Some(PostKind::Alert),
+                        open_questions: false,
+                    };
+                    let [alert] = h.store.read_posts(&filter).unwrap().try_into().unwrap();
+                    h.store
+                        .resolve_topic(alert.id, "switchyard", Some("seen"))
+                        .unwrap();
+                }
+                false => {
+                    h.store.end_alerts(&key, "closed").unwrap();
+                }
+            }
+            assert!(h.failed_keys().is_empty(), "{key}");
+            // One new failure raises nothing yet; its retry's makes one.
+            h.store.append_event(t1, "unparked", &json!({})).unwrap();
+            h.park(t1);
+            h.tick();
+            h.tick();
+            assert!(h.failed_keys().is_empty());
+            h.tick();
+            assert_eq!(h.failed_keys().len(), 1);
+        }
+    }
+
+    impl Harness {
+        /// A commitment of the role on `ticket`, fired at once by a merge.
+        fn fire(&self, ticket: TicketId) -> i64 {
+            let id = self
+                .store
+                .add_commitment(ROLE, &format!("ticket:{ticket}:merged"), "follow up", 30)
+                .unwrap()
+                .id;
+            self.store
+                .append_event(ticket, "merge.done", &json!({}))
+                .unwrap();
+            id
+        }
+
+        /// Run a fired activation through its failure and its retry's.
+        fn fail_twice(&self) {
+            self.tick();
+            self.tick();
+            self.tick();
+        }
+    }
+
+    /// D-1075-1: a commitment done or dropped before its activation fails
+    /// a second time raises no alert; an open one does.
+    #[test]
+    fn a_commitment_done_or_dropped_before_the_second_failure_raises_no_alert() {
+        use crate::store::CommitmentState::{Done, Dropped};
+        for state in [Some(Done), Some(Dropped), None] {
+            let h = harness("");
+            let t1 = ticket(&h.store, "one", &[]).id;
+            h.fail(2);
+            let commitment = h.fire(t1);
+            h.tick();
+            h.tick();
+            if let Some(state) = state {
+                h.store
+                    .close_commitment(commitment, state, Some("done with it"))
+                    .unwrap();
+            }
+            h.tick();
+            let want = usize::from(state.is_none());
+            assert_eq!(h.failed_keys().len(), want, "{state:?}");
+        }
+    }
+
+    /// D-1075-1, 3: failures of commitments on one ticket share a key, and
+    /// another ticket's is its own.
+    #[test]
+    fn commitments_on_one_ticket_share_a_failed_alert_key() {
+        let h = harness("");
+        let (t1, t2) = (
+            ticket(&h.store, "one", &[]).id,
+            ticket(&h.store, "two", &[]).id,
+        );
+        h.fail(6);
+        h.fire(t1);
+        h.fail_twice();
+        assert_eq!(h.failed_keys().len(), 1);
+        h.fire(t1);
+        h.fail_twice();
+        assert_eq!(h.failed_keys().len(), 1);
+        h.fire(t2);
+        h.fail_twice();
+        assert_eq!(h.failed_keys().len(), 2);
+    }
+
+    /// D-1075-2, 4969: a post the role answers while its retry runs raises no
+    /// alert when that retry fails; an unanswered one still does.
+    #[test]
+    fn a_post_answered_while_the_retry_runs_raises_no_alert_when_it_fails() {
+        for answered in [true, false] {
+            let h = harness("");
+            let root = h.post("surveyor", ROLE, PostKind::Post, None);
+            h.fail(2);
+            h.jobs.hold(true);
+            h.tick();
+            h.jobs.hold(false);
+            let [retry] = h.tick().try_into().unwrap();
+            h.jobs.hold(true);
+            if answered {
+                h.post(ROLE, "", PostKind::Post, Some(root));
+            }
+            h.jobs.hold(false);
+            h.tick();
+            assert_eq!(h.row(retry).end_reason, Some(EndReason::Failed));
+            assert_eq!(h.failed_keys().len(), usize::from(!answered), "{answered}");
+            assert_eq!(h.rows().len(), 2, "{answered}");
+        }
+    }
+
+    /// D-1075-2, 4970: wake_on matches and a commitment on one ticket share
+    /// one key per role; another role or ticket has its own.
+    #[test]
+    fn wake_matches_and_commitments_share_a_key_per_role_and_ticket() {
+        let wake = "wake_on = [\"ticket:*:merged\"]\n";
+        let h = harness(&format!(
+            "{wake}[roles.surveyor]\ncharter = {{CHARTER}}\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
+             max_tokens_per_day = 100000000\n{wake}"
+        ));
+        let (t1, t2) = (
+            ticket(&h.store, "one", &[]).id,
+            ticket(&h.store, "two", &[]).id,
+        );
+        let drain = || {
+            for _ in 0..8 {
+                h.tick();
+            }
+        };
+        let keys = |role: &str, t: TicketId| {
+            h.failed_keys()
+                .iter()
+                .filter(|key| **key == format!("activation-failed {role} ticket:{t}"))
+                .count()
+        };
+        // One wake match for each role: two keys, one each.
+        h.fail(4);
+        h.store.append_event(t1, "merge.done", &json!({})).unwrap();
+        drain();
+        assert_eq!(h.failed_keys().len(), 2);
+        assert_eq!((keys(ROLE, t1), keys("surveyor", t1)), (1, 1));
+        // A commitment and another wake match on t1 fail on the same keys.
+        h.fail(6);
+        h.fire(t1);
+        drain();
+        assert_eq!(h.failed_keys().len(), 2);
+        // Another ticket is its own key for each role.
+        h.fail(4);
+        h.store.append_event(t2, "merge.done", &json!({})).unwrap();
+        drain();
+        assert_eq!(h.failed_keys().len(), 4);
+        assert_eq!((keys(ROLE, t2), keys("surveyor", t2)), (1, 1));
+    }
+
+    /// D-1075-1, 2: after the alert ends, two new failures on the same key
+    /// raise it once more, and one raises nothing; whether its role closed
+    /// the topic or yardd ended it.
+    #[test]
+    fn a_resolved_alert_is_raised_again_on_the_same_key_by_two_new_failures() {
+        for role_closes in [true, false] {
+            let h = harness("");
+            if role_closes {
+                h.store.waiter_opened("switchyard", None).unwrap();
+            }
+            let t1 = ticket(&h.store, "one", &[]).id;
+            h.fail(6);
+            h.fire(t1);
+            h.fail_twice();
+            let [key] = h.failed_keys().try_into().unwrap();
+            match role_closes {
+                true => {
+                    let filter = PostFilter {
+                        addressee: "switchyard",
+                        after: 0,
+                        kind: Some(PostKind::Alert),
+                        open_questions: false,
+                    };
+                    let [alert] = h.store.read_posts(&filter).unwrap().try_into().unwrap();
+                    h.store
+                        .resolve_topic(alert.id, "switchyard", Some("seen"))
+                        .unwrap();
+                }
+                false => {
+                    h.store.end_alerts(&key, "closed").unwrap();
+                }
+            }
+            assert!(h.failed_keys().is_empty());
+            h.fire(t1);
+            h.tick();
+            h.tick();
+            assert!(h.failed_keys().is_empty());
+            h.tick();
+            assert_eq!(h.failed_keys(), vec![key]);
+        }
+    }
+
+    /// D-1075-1: a new event that came while the retry ran starts nothing
+    /// when the ticket closed meanwhile.
+    #[test]
+    fn a_ticket_closed_while_the_retry_ran_with_a_new_event_starts_no_follow_up() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        h.fail(2);
+        h.jobs.hold(true);
+        h.tick();
+        h.jobs.hold(false);
+        let [retry] = h.tick().try_into().unwrap();
+        h.jobs.hold(true);
+        // A park moved to the role comes while its retry runs: the live
+        // activation on the same park subject is marked to run again.
+        h.store
+            .append_event(t1, "park.moved", &json!({ "to": ROLE }))
+            .unwrap();
+        assert!(h.row(retry).again);
+        h.store.close_ticket(t1).unwrap();
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(retry).end_reason, Some(EndReason::Failed));
+        assert_eq!(h.rows().len(), 2);
+        assert!(h.failed_keys().is_empty());
     }
 
     #[test]
@@ -2668,14 +3256,27 @@ mod tests {
                 h.tick();
                 next = again(&h);
             }
+            EndReason::Interrupted => {
+                h.jobs.script_cut(JobKind::Activation);
+                h.jobs.hold(true);
+                h.park(t1);
+                [first] = h.tick().try_into().unwrap();
+                restart_yardd(&h);
+                h.jobs.hold(false);
+                [next] = h.tick().try_into().unwrap();
+            }
         }
         assert_eq!(h.row(first).end_reason, Some(end));
         (h, first, next)
     }
 
     #[test]
-    fn the_next_activation_resumes_the_session_only_after_waiting_or_settled() {
-        for end in [EndReason::Waiting, EndReason::Settled] {
+    fn the_next_activation_resumes_the_session_only_after_waiting_settled_or_interrupted() {
+        for end in [
+            EndReason::Waiting,
+            EndReason::Settled,
+            EndReason::Interrupted,
+        ] {
             let (h, first, next) = next_after(end);
             let [(from, _)] = h.jobs.resumed().try_into().unwrap();
             assert_eq!(Some(from.0), h.row(first).handle, "{end:?}");
@@ -2685,7 +3286,7 @@ mod tests {
     }
 
     #[test]
-    fn the_next_activation_starts_fresh_after_unsettled_timeout_failed_stopped_or_compacted() {
+    fn the_next_activation_starts_fresh_after_any_other_end() {
         for end in [
             EndReason::Unsettled,
             EndReason::Timeout,
@@ -2697,7 +3298,8 @@ mod tests {
             assert!(h.jobs.resumed().is_empty(), "{end:?}");
             let row = h.row(next);
             assert_eq!((row.resumes, row.resumed), (Some(first), false), "{end:?}");
-            if end != EndReason::Timeout {
+            // A timeout's and a cut job's are not scripted with a text.
+            if !matches!(end, EndReason::Timeout) {
                 let brief = h.jobs.started().last().unwrap().brief.clone();
                 let text = format!("A-{first}'s final text:\nearlier words");
                 assert!(brief.contains(&text), "{end:?}\n{brief}");
@@ -2712,6 +3314,141 @@ mod tests {
         let park = h.row(next).subject;
         let seq = park.strip_prefix("park:").unwrap();
         assert!(prompt.contains(&format!("Park E-{seq}")), "{prompt}");
+    }
+
+    /// A resume on a second park of the same ticket sends only what the
+    /// session was not shown (roles.md section 10, Boundaries): the events
+    /// after the first activation's prompt and the new park's report, never
+    /// the first park, the events before it or the ticket's lead again.
+    #[test]
+    fn a_resume_on_a_second_park_sends_only_the_events_since_and_the_new_park() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let old = h
+            .store
+            .append_event(t1, "note", &json!({"text": "OLD-EVENT"}))
+            .unwrap()
+            .seq;
+        h.jobs.hold(true);
+        let first_park = h.park_saying(t1, "FIRST-REPORT");
+        let [first] = h.tick().try_into().unwrap();
+        // Written while the first activation runs: after its prompt.
+        let new = h
+            .store
+            .append_event(t1, "note", &json!({"text": "NEW-EVENT"}))
+            .unwrap()
+            .seq;
+        h.store.append_event(t1, "unparked", &json!({})).unwrap();
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Settled));
+        let session = h
+            .store
+            .role_session(h.row(first).session_id.unwrap())
+            .unwrap();
+        let shown = session.shown_event.unwrap();
+        assert!(old < shown && first_park <= shown && new > shown, "{shown}");
+        let second_park = h.park_saying(t1, "SECOND-REPORT");
+        h.jobs.hold(true);
+        let [_] = h.tick().try_into().unwrap();
+        let prompt = h.jobs.resumed().last().unwrap().1.clone();
+        let subject = section(&prompt, "Subject");
+        assert!(subject.contains("SECOND-REPORT"), "{prompt}");
+        assert!(!prompt.contains("FIRST-REPORT"), "{prompt}");
+        assert!(
+            subject.contains(&format!("Park E-{second_park}")),
+            "{prompt}"
+        );
+        assert!(subject.contains(&format!("- E-{new} ")), "{prompt}");
+        assert!(subject.contains("NEW-EVENT"), "{prompt}");
+        assert!(subject.contains(" unparked: "), "{prompt}");
+        assert!(!prompt.contains("OLD-EVENT"), "{prompt}");
+        assert!(!prompt.contains(&format!("E-{first_park}")), "{prompt}");
+        assert!(!prompt.contains(&format!("E-{old} ")), "{prompt}");
+        // The ticket's lead and done-when list were sent with the first.
+        assert!(!prompt.contains("Done when:"), "{prompt}");
+        // Every event since is listed, and nothing else in the part.
+        let listed = subject
+            .lines()
+            .filter(|line| line.starts_with("- E-"))
+            .count();
+        assert_eq!(listed, 2, "{prompt}");
+    }
+
+    /// A park's report is sent to a session that was never on that park,
+    /// even when the event cursor is past it: the first prompt listed the
+    /// park as one event line.
+    #[test]
+    fn a_second_park_that_existed_at_the_first_prompt_still_gets_its_report() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park_saying(t1, "FIRST-REPORT");
+        let second = h.park_saying(t1, "SECOND-REPORT");
+        let [first] = h.tick().try_into().unwrap();
+        h.store.append_event(t1, "unparked", &json!({})).unwrap();
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Settled));
+        // The second park's activation follows the first and resumes it.
+        let prompt = h.jobs.resumed().last().unwrap().1.clone();
+        let subject = section(&prompt, "Subject");
+        assert!(subject.contains(&format!("Park E-{second}")), "{prompt}");
+        assert!(subject.contains("SECOND-REPORT"), "{prompt}");
+    }
+
+    /// A post activation shows no ticket events, so a later park resume
+    /// has not been shown them: it gets the whole subject part.
+    #[test]
+    fn a_park_resume_after_a_post_activation_still_sends_the_old_events() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.store
+            .append_event(t1, "note", &json!({"text": "OLD-EVENT"}))
+            .unwrap();
+        let root = h.post_on("surveyor", ROLE, t1);
+        h.jobs.hold(true);
+        let [post] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(post).end_reason, Some(EndReason::Waiting));
+        let prompt = h.resumed_park(t1);
+        assert!(
+            section(&prompt, "Subject").contains("OLD-EVENT"),
+            "{prompt}"
+        );
+        // That prompt listed the events: the next park resume sends none of them.
+        h.store.append_event(t1, "unparked", &json!({})).unwrap();
+        h.jobs.hold(false);
+        h.tick();
+        let again = h.resumed_park(t1);
+        assert!(!again.contains("OLD-EVENT"), "{again}");
+    }
+
+    /// A post subject resumed in the ticket's session is its post, not the
+    /// earlier activations' final text the session holds already.
+    #[test]
+    fn a_post_resumed_in_a_ticket_session_leaves_out_the_earlier_final_text() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let first = h.post_on("surveyor", ROLE, t1);
+        h.post_on("surveyor", ROLE, t1);
+        h.jobs.hold(true);
+        let [a] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(first));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(a).end_reason, Some(EndReason::Waiting));
+        let prompt = h.jobs.resumed().last().unwrap().1.clone();
+        let subject = section(&prompt, "Subject");
+        assert!(subject.contains("about the ticket"), "{prompt}");
+        assert!(!subject.contains("final text"), "{prompt}");
+        assert!(!subject.contains("Earlier activations"), "{prompt}");
     }
 
     #[test]
@@ -3924,6 +4661,31 @@ mod tests {
             assert_eq!(row.subject, format!("post:{}", alert.id));
         }
 
+        /// D-1075-1, 4: a role woken by `post:alert` for an alert sent to
+        /// another role raises no failure alert when its activation fails.
+        #[test]
+        fn a_wake_on_alert_activation_that_ends_failed_twice_posts_nothing() {
+            let h = harness("wake_on = [\"post:alert\"]");
+            for _ in 0..2 {
+                h.jobs
+                    .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+            }
+            // An alert to everyone reaches the role as a wake match.
+            let alert = h.post("yardd", "all", PostKind::Alert, None);
+            let [row] = h.rows().try_into().unwrap();
+            assert_eq!(row.subject, format!("due:P-{alert}"));
+            h.tick();
+            h.tick();
+            h.tick();
+            assert_eq!(h.rows().len(), 2);
+            assert!(
+                h.store
+                    .open_alert_keys(AlertKind::ActivationFailed)
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+
         #[test]
         fn a_start_on_the_topic_ends_the_failed_alert_written_for_its_root_post() {
             let h = harness("[alerts]\nactivation_failed = \"switchyard\"\n");
@@ -4208,6 +4970,34 @@ mod tests {
                 Some("Box is reachable again")
             );
             assert_eq!(to(&h, "owner").len(), 1);
+        }
+
+        /// D-1075-1, 4: an activation whose subject is an alert never
+        /// raises a failure alert of its own.
+        #[test]
+        fn an_alert_activation_that_ends_failed_twice_posts_nothing() {
+            let h = harness("wake_on = [\"post:alert\"]\n[alerts]\nhost = \"flywheel\"\n");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            for _ in 0..2 {
+                h.jobs
+                    .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+            }
+            raise(&h, AlertKind::Host, "host box", None);
+            let [first] = h.tick().try_into().unwrap();
+            let [second] = h.tick().try_into().unwrap();
+            assert!(h.tick().is_empty());
+            assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+            assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+            assert!(to(&h, "switchyard").is_empty());
+            assert!(to(&h, "owner").is_empty());
+            assert!(
+                h.store
+                    .open_alert_keys(AlertKind::ActivationFailed)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(h.tick().is_empty());
+            assert_eq!(h.rows().len(), 2);
         }
     }
 
@@ -4628,6 +5418,97 @@ mod tests {
         assert!(!second.contains("newest rule first"), "{second}");
     }
 
+    /// One turn of a resumable session on topic `root`: it runs and ends
+    /// waiting on its own reply.
+    fn waiting_turn(h: &Harness, root: i64) {
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+    }
+
+    fn always_lesson(text: &str, evidence: i64, replaces: Option<i64>) -> NewLesson {
+        NewLesson {
+            role: ROLE.to_string(),
+            kind: LessonKind::Fact,
+            scopes: vec!["always".to_string()],
+            evidence: format!("P-{evidence}"),
+            text: text.to_string(),
+            replaces,
+        }
+    }
+
+    #[test]
+    fn a_changed_always_lesson_reaches_a_resumed_session_alone() {
+        let h = harness("");
+        h.jobs.resumable();
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        let kept = h
+            .store
+            .add_lesson(&always_lesson("KEPT-LESSON stays", root, None), 8000)
+            .unwrap()
+            .id;
+        let old = h
+            .store
+            .add_lesson(&always_lesson("OLD-LESSON goes", root, None), 8000)
+            .unwrap()
+            .id;
+        waiting_turn(&h, root);
+        let new = h
+            .store
+            .add_lesson(&always_lesson("NEW-LESSON comes", root, Some(old)), 8000)
+            .unwrap()
+            .id;
+        h.post("surveyor", "", PostKind::Post, Some(root));
+        waiting_turn(&h, root);
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        let fixed = section(&prompt, "Lessons, always: what changed");
+        assert!(
+            fixed.contains(&format!("- L-{new}: NEW-LESSON comes")),
+            "{prompt}"
+        );
+        assert!(fixed.contains(&format!("L-{old}")), "{prompt}");
+        assert!(!prompt.contains(&format!("L-{kept}")), "{prompt}");
+        assert!(!prompt.contains("KEPT-LESSON"), "{prompt}");
+        let charter = std::fs::read_to_string(h.config.role(ROLE).charter.unwrap()).unwrap();
+        let line = charter
+            .lines()
+            .rfind(|line| !line.trim().is_empty())
+            .unwrap();
+        assert!(!prompt.contains(line), "{prompt}");
+        assert!(!prompt.contains("## Charter"), "{prompt}");
+        assert!(!prompt.contains("## Authority"), "{prompt}");
+        assert!(!prompt.contains("## How an activation works"), "{prompt}");
+        assert!(prompt.contains("replaces the earlier one"), "{prompt}");
+    }
+
+    #[test]
+    fn a_changed_charter_reaches_a_resumed_session_without_the_rest_of_the_fixed_part() {
+        let h = harness("");
+        h.jobs.resumable();
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.store
+            .add_lesson(&always_lesson("KEPT-LESSON stays", root, None), 8000)
+            .unwrap();
+        waiting_turn(&h, root);
+        std::fs::write(
+            h.config.role(ROLE).charter.unwrap(),
+            "# Flywheel\n\nLand tickets, newest rule first.\n",
+        )
+        .unwrap();
+        h.post("surveyor", "", PostKind::Post, Some(root));
+        waiting_turn(&h, root);
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(prompt.contains("## Charter"), "{prompt}");
+        assert!(prompt.contains("newest rule first"), "{prompt}");
+        assert!(!prompt.contains("KEPT-LESSON"), "{prompt}");
+        assert!(!prompt.contains("## Lessons, always"), "{prompt}");
+        assert!(!prompt.contains("## Authority"), "{prompt}");
+        assert!(!prompt.contains("## How an activation works"), "{prompt}");
+    }
+
     #[test]
     fn a_session_reset_starts_fresh_with_the_returning_subject_block() {
         let h = harness("");
@@ -5018,8 +5899,15 @@ mod tests {
     }
 
     #[test]
-    fn with_compaction_hooks_off_a_session_past_half_the_window_is_not_resumed() {
-        for (context, resumed) in [(60_000, false), (40_000, true)] {
+    fn with_compaction_hooks_off_the_session_age_rule_decides_not_the_window() {
+        // (context, seconds after the last turn, resumed): inside the TTL or
+        // under the limit a session resumes, past half the window or not.
+        for (context, later, resumed) in [
+            (60_000, 0, true),
+            (60_000, 7_200, true),
+            (200_000, 0, true),
+            (200_000, 7_200, false),
+        ] {
             let h = harness("compaction_hooks = false\ncompact_window_tokens = 100000");
             h.jobs.resumable();
             let t1 = ticket(&h.store, "one", &[]).id;
@@ -5029,11 +5917,97 @@ mod tests {
             });
             h.settled_park(t1);
             h.jobs.use_usage(Usage::default());
+            h.clock.advance(Duration::from_secs(later));
             h.park(t1);
             h.jobs.hold(true);
             h.tick();
-            assert_eq!(h.jobs.resumed().len() == 1, resumed, "{context}");
+            assert_eq!(h.jobs.resumed().len() == 1, resumed, "{context} {later}");
         }
+    }
+
+    #[test]
+    fn a_session_whose_harness_changed_on_the_same_model_starts_fresh() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.settled_park(t1);
+        h.jobs.change_harness();
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        assert_eq!(h.jobs.resumed(), Vec::new());
+    }
+
+    #[test]
+    fn a_session_past_the_ttl_over_the_limit_starts_fresh_with_the_whole_final_text_and_findings() {
+        use crate::store::{Cause, Held, ReviewKind};
+        use crate::types::CommitSha;
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let lease = Duration::from_secs(3_600);
+        h.store.claim(t1, "lane-a", lease).unwrap();
+        let run = h.store.start_run(t1, "lane-host").unwrap();
+        let review = h.store.new_job(run, t1, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        let (_, ids) = h
+            .store
+            .record_review(
+                Held {
+                    ticket: t1,
+                    holder: "lane-a",
+                    lease,
+                },
+                ReviewKind::Code,
+                &commit,
+                review,
+                &[(
+                    "the cache is never warmed".to_string(),
+                    Cause::Implementation,
+                )],
+                |id, ids| {
+                    crate::conductor::Event::Reviewed {
+                        node: None,
+                        job: review,
+                        review: id,
+                        commit: commit.clone(),
+                        findings: ids.to_vec(),
+                        kind: ReviewKind::Code,
+                        causes: vec![Cause::Implementation; ids.len()],
+                    }
+                    .to_row()
+                },
+            )
+            .unwrap();
+        let long = format!("{}END-OF-FINAL-TEXT", "y".repeat(3_000));
+        h.jobs.script_text(
+            JobKind::Activation,
+            JobState::Succeeded,
+            JobOutput::None,
+            &long,
+        );
+        h.jobs.use_usage(Usage {
+            last_context: Some(200_000),
+            ..Usage::default()
+        });
+        h.settled_park(t1);
+        h.jobs.use_usage(Usage::default());
+        h.clock.advance(Duration::from_secs(7_200));
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        assert_eq!(h.jobs.resumed(), Vec::new());
+        let started = h.jobs.started();
+        let brief = &started.last().unwrap().brief;
+        assert!(
+            brief.contains("## Handoff from the earlier session"),
+            "{brief}"
+        );
+        assert!(brief.contains(&long), "{brief}");
+        assert!(
+            brief.contains(&format!("- F-{}: the cache is never warmed", ids[0].0)),
+            "{brief}"
+        );
     }
 
     #[test]

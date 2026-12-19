@@ -1275,7 +1275,8 @@ fn status_with_a_role_sets_its_status_and_without_one_needs_yardd() {
 #[test]
 fn status_takes_the_roles_the_config_names() {
     let mut world = World::new("role-status-config");
-    let text = testing::text("yard.db") + "\n[roles.coordinator]\n\n[roles.design]\n";
+    let text = testing::text("yard.db")
+        + "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\n\n[roles.design]\n";
     world.config.roles = Config::parse(&text, Path::new("")).unwrap().roles;
     let set = world.yard(&["status", "--role", "coordinator", "--doing", "x"]);
     assert_eq!(set.unwrap().text, "coordinator: x");
@@ -2484,4 +2485,28 @@ fn a_split_by_hand_as_admin_files_the_slices() {
     );
     let filed = world.store.split_by_hand(TicketId(1), "admin", &slices);
     assert_eq!(filed.unwrap().len(), 2);
+}
+
+/// t-1109: a slice is filed with the parent's `host:` and `not-harness:` marks.
+#[test]
+fn a_split_slices_carry_the_parents_marks() {
+    let world = parked_too_big("split-marks");
+    world
+        .store
+        .set_host_mark(TicketId(1), Some("mac"), "admin")
+        .unwrap();
+    world
+        .store
+        .set_not_harness(TicketId(1), "claude", false, "admin")
+        .unwrap();
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let filed = world
+        .store
+        .split_by_hand(TicketId(1), "admin", &json!([slice("a"), slice("b")]))
+        .unwrap();
+    for id in filed {
+        let ticket = world.store.ticket(id).unwrap();
+        assert_eq!(ticket.host_mark.as_deref(), Some("mac"), "{id:?}");
+        assert_eq!(ticket.not_harness, vec!["claude".to_string()], "{id:?}");
+    }
 }

@@ -1,4 +1,5 @@
-//! Checks on a request's command before it runs: reserved names, paths, and the names a command claims.
+//! Checks on a request's command before it runs: reserved names, paths, and the names a command claims;
+//! and whether one that ran wakes the dispatcher.
 
 use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
@@ -419,4 +420,29 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
         } => by.as_deref(),
         _ => None,
     }
+}
+
+/// Whether `command`, once it has run, changes what a dispatcher tick acts
+/// on, so the dispatcher's wake is raised (pipeline.md, "Tick cadence").
+/// A config reload raises it itself, from any caller.
+pub(super) fn wakes_dispatcher(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Claim(_)
+            | Command::Unpark(_)
+            | Command::Answer(_)
+            | Command::Settle(_)
+            | Command::Approve(_)
+            | Command::Pause(_)
+            | Command::Resume(_)
+            | Command::Park {
+                command: ParkCommand::Move { .. }
+            }
+            | Command::Ticket {
+                command: TicketCommand::New(_)
+                    | TicketCommand::Close(_)
+                    | TicketCommand::Block(_)
+                    | TicketCommand::Unblock(_)
+            }
+    )
 }

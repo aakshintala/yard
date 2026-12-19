@@ -510,6 +510,12 @@ pub enum Event {
         /// same main, parked and unparked, is not adopted.
         #[serde(default)]
         after_job: Option<JobId>,
+        /// What failed in CI on the head when CI's failure is why main was
+        /// merged, as `wait_ci.merged_main_before_rerun`'s `failed` has it
+        /// (t-1104); the repaired merge (`merge.repaired`) carries it on.
+        /// Empty otherwise, and in records from before it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<String>,
     },
     /// Merging main conflicted in `files`, which the repo's `generated` does
     /// not match and which the pushed head of `behind`, an open ticket ahead of
@@ -617,8 +623,16 @@ pub enum Event {
     /// the lane's last build or fix as the head's job, with one check repair of
     /// its own, separate from the round's. A repair made when no verify is
     /// pending is code no review read: both reviews run again on it (#89).
+    /// `failed` names what failed in CI on the head merged onto, each a test
+    /// or `job:<check>` for a failed check whose log names no test, when CI's
+    /// failure was the reason: a failure on `commit` that names one of them
+    /// again goes to the fix, with no second merge of main (t-1104).
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
-    MainMergedBeforeRerun { commit: CommitSha },
+    MainMergedBeforeRerun {
+        commit: CommitSha,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<String>,
+    },
     /// `test` failed on `commit` and passed when rerun: in CI (`source` and
     /// `host` both `ci`) or in the local check on the conductor's `host`
     /// (`source` `local`, with `job`). A sighting with neither `host` nor
@@ -952,6 +966,20 @@ pub enum Event {
     /// are gone.
     #[serde(rename = "after_merge.worktree_removed")]
     WorktreeRemoved { path: std::path::PathBuf },
+    /// A host check is about to make its `<ticket>-check` scratch checkout on
+    /// `host`: recorded before it runs, so a check that never passes still
+    /// leaves the host named for the close and the sweeps to clean (repos.md
+    /// section 2, t-1065).
+    #[serde(rename = "host_check.worktree_made")]
+    CheckWorktreeMade { host: String },
+    /// After merge or close, beside the worktree's removal: the ticket's
+    /// worktrees on `host`, where one of the repo's `host_checks` ran for it,
+    /// are gone, its `<ticket>-check` scratch checkout with them (repos.md
+    /// section 2, t-1065). Appended by the close, or by the sweep at the
+    /// host's next registration, or yardd's next start for a host it runs
+    /// in-process, when the host did not answer at the close.
+    #[serde(rename = "after_merge.check_worktree_removed")]
+    CheckWorktreeRemoved { host: String },
     /// After merge, before the branch's delete removes its wip ref: that ref
     /// held a save commit, `commit`, the last pushed head does not hold.
     /// Appended with a yardd `note` "Saved work <sha> was not used" to the
@@ -1057,9 +1085,13 @@ pub enum Event {
     /// (`docs/design/models.md`, section 3). `revision` is the ticket revision
     /// the job's brief was built from; absent on a record from before it. With
     /// `session` `new`, `why` says why the lane's session could not be resumed:
-    /// `model` (the job runs on another model), `host`, `worktree` (its path
-    /// changed), `refused` (the runner cannot resume it: its session file is
-    /// gone) or `reset` (`yard session reset`); no `why` for the lane's first.
+    /// `model` (the job runs on another model), `harness` (another harness),
+    /// `host`, `worktree` (its path changed), `refused` (the runner cannot
+    /// resume it: its session file is gone), `reset` (`yard session reset`),
+    /// `cut` (the retry of a cut-short job) or `size` (past its harness's
+    /// cache TTL with a transcript over `[jobs] resume_max_tokens`,
+    /// `docs/design/pipeline.md` section 4, "The session-age rule"); no `why`
+    /// for the lane's first.
     /// A `fresh` session is every review and verify, and the question pass.
     ///
     /// Appended before the job starts; it neither joins nor breaks a
