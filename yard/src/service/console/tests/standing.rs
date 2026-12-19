@@ -142,6 +142,7 @@ fn a_reply_to_a_direct_message_starts_its_thread_and_reads_apart() {
     assert_eq!(ids.len(), 3, "{thread}");
     assert_eq!(ids[..2], [message, answer]);
     assert_eq!(thread["direct_in"], standing);
+    assert_eq!(thread["direct_role"], "flywheel", "{thread}");
     // Seeing the conversation's newest message leaves the thread unread;
     // seeing the thread reads it.
     ok(

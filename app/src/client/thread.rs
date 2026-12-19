@@ -177,6 +177,9 @@ pub struct Thread {
     /// On a thread inside a Direct conversation, the standing topic it is in (D-998-1).
     #[serde(default)]
     pub direct_in: Option<u64>,
+    /// With `direct_in`, that standing topic's role: the conversation the thread is in.
+    #[serde(default)]
+    pub direct_role: Option<String>,
     /// The ticket it is about.
     #[serde(default)]
     pub ticket: Option<String>,
@@ -262,9 +265,21 @@ impl Ref {
 }
 
 impl Thread {
-    /// The role of a Direct thread: no channel, the owner and one role, and not a triage note
-    /// whose root tags a role (console-api.md, `topics[].triage_note`).
+    /// The role of a Direct thread. A thread inside a Direct conversation (`direct_in`) is that
+    /// conversation's, whatever its replies were addressed to: `direct_role`, or from a server
+    /// without it the first subscriber other than the owner, the conversation's own
+    /// (subscribers come in the order they subscribed). Any other: no channel, the owner and one
+    /// role, and not a triage note whose root tags a role (console-api.md,
+    /// `topics[].triage_note`).
     pub fn direct_role(&self) -> Option<&str> {
+        if self.direct_in.is_some() {
+            return self.direct_role.as_deref().or_else(|| {
+                self.members
+                    .iter()
+                    .map(String::as_str)
+                    .find(|m| *m != "owner")
+            });
+        }
         let tagged = self.triage_note && self.root_tags.iter().any(|n| n != "owner");
         if self.work.is_some() || self.members.len() != 2 || tagged {
             return None;
