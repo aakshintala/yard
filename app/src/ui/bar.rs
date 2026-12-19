@@ -730,7 +730,8 @@ mod tests {
         );
         assert!(plus[0] > PHONE.0 / 2.0, "at the right: {plus:?}");
         click(&mut rt, "home-new");
-        assert!(matches!(rt.state.top(), Screen::Stub(s) if s.name == "New thread"));
+        assert!(rt.state.new_thread, "it opens the menu of places");
+        assert!(!matches!(rt.state.top(), Screen::Stub(_)));
     }
 
     #[test]

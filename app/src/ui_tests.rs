@@ -41,6 +41,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
     Device {
         phone: size == PHONE,
         formatting: true,
+        new_thread: false,
         profile,
         info: Info {
             version: "7.8.9".into(),
@@ -1406,22 +1407,18 @@ fn a_mark_is_drawn_for_each_role() {
 #[test]
 fn a_row_opens_its_channel_role_page_or_thread() {
     let mut rt = home_ready(PHONE);
-    for (key, name, stub) in [
-        ("channel-general", "General", false),
-        ("channel-eval", "eval", false),
-        ("role-surveyor", "Surveyor", false),
-        ("home-new", "New thread", true),
+    // Home's "+" opens a menu of places, not a screen: `new_thread.rs` tests it.
+    for (key, name) in [
+        ("channel-general", "General"),
+        ("channel-eval", "eval"),
+        ("role-surveyor", "Surveyor"),
     ] {
         rt.click(key);
         rt.frame(1.0 / 60.0);
-        let shown = if stub {
-            shown_stub(&mut rt).unwrap_or_default()
-        } else {
-            read(&mut rt, |st| match st.top() {
-                Screen::Channel(c) => c.place.title(),
-                _ => String::new(),
-            })
-        };
+        let shown = read(&mut rt, |st| match st.top() {
+            Screen::Channel(c) => c.place.title(),
+            _ => String::new(),
+        });
         assert!(shown.eq_ignore_ascii_case(name), "{key} opened {shown}");
         assert_eq!(read(&mut rt, State::depth), 2);
         rt.click("back");
