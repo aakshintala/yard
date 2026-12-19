@@ -51,3 +51,26 @@ fn an_unpark_after_a_held_close_with_nothing_pushed_records_no_sha() {
         assert!(row.payload.get("pushed").is_none(), "{:?}", row.payload);
     }
 }
+
+/// A role's unpark with a ruling of a pushed `workflow_edit` park succeeds
+/// and the ruling is the reason (t-1061).
+#[test]
+fn a_ruling_unparks_a_pushed_workflow_edit_park() {
+    let (store, id, _) = held_close(Some("c1"));
+    let held = json!({"commit": "c1", "branch": "yard/t-1", "paths": [], "permissions": [], "question": null, "remote": null});
+    store.append_event(id, PUSH_HELD, &held).unwrap();
+    let parked = json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
+    store.append_event(id, "parked", &parked).unwrap();
+    let result = store.unpark_with_ruling(
+        id,
+        crate::store::DecisionKind::Role,
+        "coordinator",
+        "pushed it",
+        None,
+        None,
+        false,
+        None,
+        || Ok(()),
+    );
+    assert!(result.is_ok(), "{result:?}");
+}
