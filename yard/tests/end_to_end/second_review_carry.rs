@@ -169,6 +169,74 @@ fn surveyor_posts(world: &World) -> Vec<yard::store::Post> {
         .collect()
 }
 
+/// t-1158: a head that replaces the one an alert was posted for settles that
+/// alert on whatever step the ticket is on, before merge is reached.
+#[test]
+fn a_new_head_settles_the_old_alert_before_merge() {
+    let world = second_review_world(&[("b-1", "b")]);
+    let conductor = second_review_conductor(&world);
+    world.git.set_changed_paths(&[".github/workflows/ci.yml"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    drive_with(&world, &conductor, ticket);
+    drive_with(&world, &conductor, ticket);
+    let head = pushed_head(&world, ticket);
+    let posts = surveyor_posts(&world);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(world.store.topic(posts[0].id).unwrap().open);
+
+    // A hand-pushed head: the ticket goes back to review, not to merge.
+    append(
+        &world,
+        ticket,
+        &Event::HeadAdopted {
+            from: sha(&head),
+            commit: sha("h2"),
+            by: "owner".to_string(),
+            note: "a fix".to_string(),
+            rewritten: false,
+            abandoned: None,
+        },
+    );
+    drive_with(&world, &conductor, ticket);
+    assert!(!world.store.topic(posts[0].id).unwrap().open);
+}
+
+/// t-1158: a second review recorded as due before alerts existed (its due
+/// event is in the log, its alert is not) still posts its alert.
+#[test]
+fn a_due_recorded_before_the_alert_existed_still_posts() {
+    let world = second_review_world(&[("b-1", "b")]);
+    let conductor = second_review_conductor(&world);
+    world.git.set_changed_paths(&[".github/workflows/ci.yml"]);
+    // A first ticket shows the head and the due a second one will reach.
+    let first = world.ticket(TicketKind::Task, &[]);
+    drive_with(&world, &conductor, first);
+    drive_with(&world, &conductor, first);
+    let head = pushed_head(&world, first);
+    assert_eq!(surveyor_posts(&world).len(), 1);
+
+    // The fake git numbers its commits: the next ticket pushes the next one.
+    let next = format!("c{}", head[1..].parse::<u32>().unwrap() + 1);
+    let second = world.ticket(TicketKind::Task, &[]);
+    append(
+        &world,
+        second,
+        &Event::SecondReviewDue {
+            head: sha(&next),
+            paths: Vec::new(),
+            check: vec![".github/workflows/ci.yml".to_string()],
+            role: "surveyor".to_string(),
+        },
+    );
+    for _ in 0..3 {
+        drive_with(&world, &conductor, second);
+    }
+    assert_eq!(pushed_head(&world, second), next);
+    let posts = surveyor_posts(&world);
+    assert_eq!(posts.len(), 2, "{posts:?}");
+    assert_eq!(posts[1].ticket, Some(second));
+}
+
 /// t-1158: a head that changes a workflow waits on the role's approval and
 /// posts exactly one alert to the role, naming the ticket, the head, the
 /// file and the `yard approve` line; a new head that needs approval posts
