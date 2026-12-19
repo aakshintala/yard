@@ -40,8 +40,6 @@ pub struct Home {
     pill: bool,
     /// A pull reads once, and again only after the list is back at the top.
     armed: bool,
-    /// The list's height, as last laid out.
-    height: f32,
     /// The last read got no answer from `yardd`: set by a failed read, cleared by one that lands.
     /// It outlives a read that kept the last lists, and the Loading of a retry.
     down: bool,
@@ -88,7 +86,6 @@ impl Home {
             pull: Rc::default(),
             pill: false,
             armed: true,
-            height: 0.0,
             down: false,
             want_inbox: false,
             opened: false,
@@ -976,14 +973,10 @@ fn list(home: &Home, body: El, least: f32) -> El {
         .grow(1.0)
         .min_h(least)
         .scroll(ScrollSpec::default())
+        // A list whose rows fit still pans on a pull, so a short list can be pulled.
+        .always_bounce_y(true)
         .on_scroll_offset(move |at: ScrollPos| pull.set(at.offset[1]))
-        .on_layout(|st: &mut State, r: [f32; 4]| {
-            if let Some(home) = find(st) {
-                home.height = r[3];
-            }
-        })
-        // Rune pans no list whose rows fit; one point more lets a short list be pulled.
-        .child(body.min_h(home.height + 1.0))
+        .child(body)
 }
 
 /// Yard paused or not answering: what the health dot shows beside Home's tab and the System row
