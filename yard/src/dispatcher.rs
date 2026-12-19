@@ -256,7 +256,70 @@ impl Dispatcher {
             quota_feed: quota_feed::Reader::live(),
         };
         dispatcher.start_releases();
+        dispatcher.sweep_check_worktrees(false);
         Ok(dispatcher)
+    }
+
+    /// At start, remove the worktrees host checks left on each host yardd
+    /// runs in-process for tickets already closed, the `<ticket>-check`
+    /// scratch checkout with them (repos.md section 2, t-1065). A host with
+    /// a worker has its own removed at its registration, and, while it is
+    /// connected, at each tick, which also takes a returned ticket's
+    /// (`yard return` closes with none of the conductor's steps). A failed
+    /// removal is logged and tried again at the next tick or start.
+    fn sweep_check_worktrees(&self, connected: bool) {
+        let mut hosts = match self.store.all_check_hosts() {
+            Ok(hosts) => hosts,
+            Err(error) => {
+                eprintln!("yardd: listing hosts with check worktrees: {error}");
+                return;
+            }
+        };
+        hosts.extend(
+            self.file
+                .repos
+                .values()
+                .flat_map(|repo| repo.host_checks.iter().map(|check| check.host.clone())),
+        );
+        hosts.sort_unstable();
+        hosts.dedup();
+        let reachable = |host: &str| {
+            !self.file.remote(host) || (connected && self.shared.workers.get(host).is_some())
+        };
+        for host in hosts.iter().filter(|host| reachable(host)) {
+            let left =
+                crate::service::hosts::check_worktrees_left_on(&self.store, &self.file, host);
+            let left = match left {
+                Ok(left) => left,
+                Err(error) => {
+                    eprintln!("yardd: listing check worktrees left on {host}: {error}");
+                    continue;
+                }
+            };
+            for ticket in left {
+                let removed = self
+                    .store
+                    .ticket(ticket)
+                    .map_err(|error| error.to_string())
+                    .and_then(|row| {
+                        let scratch_only =
+                            crate::service::hosts::keeps_worktree_on(&self.store, ticket, host)
+                                .map_err(|error| error.to_string())?;
+                        match scratch_only {
+                            true => self.lanes.remove_scratch_checkout(host, &row.repo, ticket),
+                            false => self.lanes.remove_worktree(host, &row.repo, ticket),
+                        }
+                        .map_err(|error| error.to_string())
+                    })
+                    .and_then(|()| {
+                        crate::service::hosts::check_worktree_removed(&self.store, ticket, host)
+                            .map_err(|error| error.to_string())
+                    });
+                if let Err(error) = removed {
+                    eprintln!("yardd: removing {ticket}'s check worktree on {host}: {error}");
+                }
+            }
+        }
     }
 
     /// Send the "placed nowhere" lines to `sink` instead of stderr.
@@ -402,6 +465,7 @@ impl Dispatcher {
             &self.shared,
             &self.config.service.host,
         ));
+        self.sweep_check_worktrees(true);
         self.activate();
         self.summarise();
         if let Err(error) = self.release_idle_holders() {
