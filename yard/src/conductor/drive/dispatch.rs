@@ -63,6 +63,16 @@ impl Conductor<'_> {
         {
             brief = answered_placement(self.store, ticket.id, node, decision, brief)?;
         }
+        // A head that replaced the one a second-review alert was posted for
+        // settles that alert at once, whatever step the ticket is on
+        // (t-1158).
+        if let Some(head) = &facts.head {
+            self.store.resolve_second_reviews(
+                ticket.id,
+                Some(&head.0),
+                &format!("A new head, {head}, replaced this one"),
+            )?;
+        }
         let event = match step {
             Step::Claim => {
                 // The host goes in the record before anything touches its
