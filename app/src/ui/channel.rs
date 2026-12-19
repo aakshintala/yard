@@ -1407,6 +1407,21 @@ pub(crate) mod tests {
         }
     }
 
+    /// Return makes a new line in the iPhone new-thread box and starts no thread (t-1141).
+    #[test]
+    fn return_inserts_newline_in_the_phone_new_thread_box_and_sends_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        crate::ui_tests::tap(&mut rt, "compose-text");
+        rt.frame(1.0 / 60.0);
+        typed(&mut rt, "Hi");
+        press(&mut rt, Key::Enter);
+        rt.frame(1.0 / 60.0);
+        let text = channel(&mut rt, |c| c.draft.text().to_owned());
+        assert_eq!(text, "Hi\n", "Return made a new line");
+        assert!(sent(&fake).is_empty(), "nothing was sent");
+    }
+
     #[test]
     fn tab_picks_the_marked_role_in_the_mac_box_and_leaves_focus_where_it_is() {
         let fake = Arc::new(Fake::console());
@@ -1466,7 +1481,8 @@ pub(crate) mod tests {
         rt.frame(1.0 / 60.0);
         press(&mut rt, Key::End);
         typed(&mut rt, "hello");
-        press(&mut rt, Key::Enter);
+        // On iPhone Return makes a new line; Send sends (t-1141).
+        crate::ui_tests::tap(&mut rt, "compose-send");
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.sending));
         assert_eq!(
             sent(&fake),

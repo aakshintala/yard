@@ -383,6 +383,20 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::BranchLines { worktree })
     }
 
+    fn lines_between(
+        &self,
+        worktree: &Worktree,
+        from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<Vec<FileLines>, PortError> {
+        let (from, to) = (from.clone(), to.clone());
+        self.in_worktree(worktree, |worktree| GitCall::LinesBetween {
+            worktree,
+            from,
+            to,
+        })
+    }
+
     fn restore_saved(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::RestoreSaved { worktree })
     }

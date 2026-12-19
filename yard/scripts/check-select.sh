@@ -14,7 +14,7 @@
 # It prints one line per choice, sorted and unique:
 #   all                  every test of yard's crates (yard and harness)
 #   lib <module>::       yard's lib tests under that top-level module
-#   test <name>          yard's integration test binary tests/<name>.rs
+#   test <name>          yard's integration test binary tests/<name>.rs or tests/<name>/main.rs
 #   harness              the harness crate's tests
 #   build-script         the test binaries that include build.rs
 #   app                  the app's fmt, clippy and tests (its own workspace)
@@ -83,7 +83,7 @@ map_yard() {
       rest="${path#yard/tests/}"
       name="${rest%%/*}"
       name="${name%.rs}"
-      if [ -f "yard/tests/$name.rs" ]; then
+      if [ -f "yard/tests/$name.rs" ] || [ -f "yard/tests/$name/main.rs" ]; then
         choose "test $name"
       else
         choose all

@@ -89,6 +89,15 @@ fn opened(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
+/// Sends the reply box's draft: Send on iPhone, where Return makes a new line (t-1141), and
+/// Return on the Mac.
+fn send_reply(rt: &mut Runtime<State>, phone: bool) {
+    match phone {
+        true => crate::ui_tests::tap(rt, "send"),
+        false => press(rt, Key::Enter),
+    }
+}
+
 fn typed(rt: &mut Runtime<State>, s: &str) {
     for c in s.chars() {
         press(rt, Key::Text(c.to_string()));
@@ -135,7 +144,8 @@ fn a_send_from_the_box_shows_at_the_foot_of_the_conversation() {
     rt.frame(1.0 / 60.0);
     press(&mut rt, Key::End);
     typed(&mut rt, "Good.");
-    press(&mut rt, Key::Enter);
+    // On iPhone Return makes a new line; Send sends (t-1141).
+    crate::ui_tests::tap(&mut rt, "compose-send");
     until(&mut rt, |st| {
         st.screens
             .iter()
@@ -180,7 +190,8 @@ fn the_seen_tell_reaching_yardd_before_a_send_does_not_show_the_send() {
     crate::ui_tests::tap(&mut rt, "compose-text");
     rt.frame(1.0 / 60.0);
     typed(&mut rt, "Good.");
-    press(&mut rt, Key::Enter);
+    // On iPhone Return makes a new line; Send sends (t-1141).
+    crate::ui_tests::tap(&mut rt, "compose-send");
     until(&mut rt, |st| {
         st.screens
             .iter()
@@ -247,7 +258,8 @@ fn lost_send(fake: &Arc<Fake>, stored_page: String) -> Runtime<State> {
     rt.frame(1.0 / 60.0);
     press(&mut rt, Key::End);
     typed(&mut rt, "Good.");
-    press(&mut rt, Key::Enter);
+    // On iPhone Return makes a new line; Send sends (t-1141).
+    crate::ui_tests::tap(&mut rt, "compose-send");
     rt
 }
 
@@ -619,6 +631,7 @@ fn dm_thread(replies: &[(u64, i64, &str, &str)]) -> String {
     t["title"] = THREE[0].3.into();
     t["replies"] = replies.len().into();
     t["direct_in"] = 90.into();
+    t["direct_role"] = "coordinator".into();
     t.to_string()
 }
 
@@ -689,10 +702,18 @@ fn a_reply_to_a_direct_message_starts_its_thread_at_the_messages_place() {
         crate::ui_tests::tap(&mut rt, "reply");
         rt.frame(1.0 / 60.0);
         typed(&mut rt, "Which ticket?");
-        press(&mut rt, Key::Enter);
+        send_reply(&mut rt, size == PHONE);
         until(&mut rt, |_| {
             fake.written().iter().any(|(_, url, _)| url == &format!("{KEPT}/api/topics/91/reply"))
         });
+        // A reply in a Direct thread is to its role (t-1147).
+        let sent: Vec<Value> = fake
+            .written()
+            .into_iter()
+            .filter(|(_, url, _)| url == &format!("{KEPT}/api/topics/91/reply"))
+            .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+            .collect();
+        assert_eq!(sent[0]["to"], json!("coordinator"), "{size:?}: a Direct reply names its role");
         threaded(&fake, &replies);
         rt.update(|st, _| crate::ui::back(st));
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
@@ -722,7 +743,7 @@ fn a_reply_to_a_direct_message_starts_its_thread_at_the_messages_place() {
         crate::ui_tests::tap(&mut rt, "reply");
         rt.frame(1.0 / 60.0);
         typed(&mut rt, "The second one.");
-        press(&mut rt, Key::Enter);
+        send_reply(&mut rt, size == PHONE);
         let url = format!("{KEPT}/api/topics/91/reply");
         until(&mut rt, |_| fake.written().iter().filter(|(_, u, _)| u == &url).count() == 2);
         let sent: Vec<Value> = fake
