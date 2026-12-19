@@ -1059,6 +1059,44 @@ mod tests {
         assert!(!reports_status(JobKind::Activation, &none));
     }
 
+    /// An activation's order, run through `run` with a stand-in harness,
+    /// gives its session the prompt as written: no status instruction.
+    #[test]
+    fn an_activations_prompt_has_no_status_instruction() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testing::TempDir::new("builtin", "activation-prompt");
+        let job = dir.path().join("t-0-activation-1");
+        fs::create_dir_all(&job).unwrap();
+        let program = dir.path().join("fake-claude");
+        fs::write(
+            &program,
+            format!("#!/bin/sh\nhead -n 1 > {}/stdin\nexit 0\n", job.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(job.join("prompt.md"), "do the subject").unwrap();
+        let order = json!({
+            "kind": "activation",
+            "worktree": dir.path(),
+            "findings": [],
+            "harness": {
+                "name": "claude",
+                "program": program,
+                "model": "claude-sonnet-5-5",
+                "idle_secs": 30,
+                "tool_idle_secs": 30,
+            },
+        });
+        fs::write(job.join(ORDER), order.to_string()).unwrap();
+        let _ = run(&job, None, None, false, None);
+        let sent = fs::read_to_string(job.join("stdin")).unwrap();
+        assert!(sent.contains("do the subject"), "{sent}");
+        assert!(
+            !sent.contains(harness::status::INSTRUCTION.trim()),
+            "{sent}"
+        );
+    }
+
     #[test]
     fn the_ending_section_is_the_orders_brief_filled_in() {
         let dir = crate::testing::TempDir::new("builtin", "ending");

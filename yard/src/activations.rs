@@ -625,6 +625,13 @@ fn start(
             store
                 .set_activation_resumed(row.id)
                 .map_err(|error| error.to_string())?;
+            // The one line shows no decision: the session has read what
+            // the earlier activation had, no more.
+            if let Some(before) = &one_line {
+                store
+                    .carry_seen(row.id, before.id)
+                    .map_err(|error| error.to_string())?;
+            }
             (handle, crate::brief::shown_posts(&prompt), event)
         }
         None => (
@@ -2082,6 +2089,29 @@ mod tests {
         assert!(h.row(retry).resumed);
         let s = h.store.role_session(sid).unwrap();
         assert_eq!((s.shown_seq, s.fixed_hash), (seq, hash));
+    }
+
+    /// The one-line resume shows no decision, so its decision horizon is the
+    /// first activation's, and a decision recorded between them is guarded
+    /// until read.
+    #[test]
+    fn an_unsettled_resume_keeps_the_decision_horizon() {
+        let mut h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let seen = h.store.seen_at_of(first);
+        assert!(seen.is_some());
+        h.decide(t1, "Cut it.");
+        let [retry] = h.tick().try_into().unwrap();
+        assert!(h.row(retry).resumed);
+        assert_eq!(h.store.seen_at_of(retry), seen);
+        // The retry's own decision is refused until it reads the earlier one.
+        h.writing(Some(retry));
+        let refused =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.decide(t1, "Keep it.")));
+        assert!(refused.is_err());
     }
 
     /// The resume of an `unsettled` end that fails after it launched starts
