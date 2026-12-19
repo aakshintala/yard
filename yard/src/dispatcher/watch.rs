@@ -4,7 +4,7 @@
 //!
 //! | Condition | Holds while |
 //! |---|---|
-//! | `stall:<ticket>` | the open ticket, not stopped and held by no other wait condition, is claimed or has a PR open, and its last event is [`STALL_MINUTES`] old |
+//! | `stall:<ticket>` | the open ticket, not stopped and held by no other wait condition, has a running job or a PR open and no hold, and its last event is [`STALL_MINUTES`] old |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
 //! | `idle:<host>` | the connected host has a lane free while a ticket it may take has waited on a lane [`IDLE_MINUTES`] |
 //!
@@ -188,10 +188,10 @@ impl Dispatcher {
             .filter(|open| (now.0 - open.since.0) / 60_000 < STALL_MINUTES)
             .flat_map(|open| open.tickets)
             .collect();
-        let mut claimed = BTreeSet::new();
-        for host in self.config.hosts.keys() {
-            claimed.extend(self.store.claimed_by(&holder(host))?);
-        }
+        // Only a running job or an open PR can stall (t-1160): a claim row
+        // alone proves no job runs, as a hand run, a run mark or a lapsed
+        // claim leaves one.
+        let running = running_jobs(&self.config, &self.shared);
         let waits = self.store.open_waits()?;
         let open: Vec<Ticket> = self
             .store
@@ -207,7 +207,8 @@ impl Dispatcher {
             }
             if stopped(&events).is_some()
                 || waiting.contains(&id)
-                || !(claimed.contains(&id) || pr_open(&events))
+                || !(running.contains(&id) || pr_open(&events))
+                || self.store.is_held(id)?
             {
                 continue;
             }
