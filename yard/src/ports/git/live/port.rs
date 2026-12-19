@@ -1026,12 +1026,16 @@ impl Git for LiveGit {
             .collect();
         // No external diff and no color: a configured `diff.external` or
         // `color.diff` must not blank or decorate what the reviewer reads.
+        // `--no-textconv --binary`: the text is the stored bytes, so a lossy
+        // textconv driver cannot make two different changes read alike (t-1062).
         let diff = self.git(
             path,
             &[
                 "diff",
                 "--no-renames",
                 "--no-ext-diff",
+                "--no-textconv",
+                "--binary",
                 "--no-color",
                 merge,
                 head,
