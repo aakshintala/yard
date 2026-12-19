@@ -404,33 +404,35 @@ impl Server {
             None => None,
         };
         let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
-        let set = store.caps(on)?.unwrap_or(crate::store::Caps {
-            lanes: configured.lanes,
-            builds: configured.builds,
-        });
-        let asked = crate::store::Caps {
-            lanes: lanes.unwrap_or(set.lanes),
-            builds: builds.unwrap_or(set.builds),
-        };
         // Only what the role set is stored: `--jobs` alone leaves the
         // host's configured lanes and builds as they are, so a later
         // change to them in the config still takes effect.
-        // The holds on a host sum to at most its lane cap, as asked now
-        // (repos.md section 5, "Lanes held for a repo").
-        if reserve.is_some() || lanes.is_some() {
-            let mut holds = dispatcher::reserves(&store, &config, on)?;
-            if let Some((repo, held)) = &reserve {
-                holds.insert(repo.clone(), *held);
+        // Checked in the transaction that stores it, so two asks at once
+        // cannot each pass against the old holds.
+        let asked = store.joined(|| {
+            let set = store.caps(on)?.unwrap_or(crate::store::Caps {
+                lanes: configured.lanes,
+                builds: configured.builds,
+            });
+            let asked = crate::store::Caps {
+                lanes: lanes.unwrap_or(set.lanes),
+                builds: builds.unwrap_or(set.builds),
+            };
+            // The holds on a host sum to at most its lane cap, as asked now
+            // (repos.md section 5, "Lanes held for a repo").
+            if reserve.is_some() || lanes.is_some() {
+                let mut holds = dispatcher::reserves(&store, &config, on)?;
+                if let Some((repo, held)) = &reserve {
+                    holds.insert(repo.clone(), *held);
+                }
+                let sum: u64 = holds.values().map(|n| u64::from(*n)).sum();
+                if sum > u64::from(asked.lanes) {
+                    return Err(CliError::Usage(format!(
+                        "{on} would hold {sum} lanes for repos, more than its {} lanes",
+                        asked.lanes
+                    )));
+                }
             }
-            let sum: u64 = holds.values().map(|n| u64::from(*n)).sum();
-            if sum > u64::from(asked.lanes) {
-                return Err(CliError::Usage(format!(
-                    "{on} would hold {sum} lanes for repos, more than its {} lanes",
-                    asked.lanes
-                )));
-            }
-        }
-        store.joined(|| {
             if lanes.is_some() || builds.is_some() {
                 store.set_caps(on, asked)?;
             }
@@ -440,7 +442,8 @@ impl Server {
             match jobs {
                 Some(jobs) => store.set_job_cap(on, *jobs),
                 None => Ok(()),
-            }
+            }?;
+            Ok::<_, CliError>(asked)
         })?;
         let effective = dispatcher::apply_caps(&store, &self.config.get(), &self.shared, on)?;
         let job_caps = dispatcher::job_caps(

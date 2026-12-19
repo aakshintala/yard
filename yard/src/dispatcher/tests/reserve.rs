@@ -8,17 +8,64 @@ use crate::ports::clock::fake::FakeClock;
 const HELD: &str = "example/widgets";
 const OTHER: &str = "example/other";
 
+/// Passes that hold their lane until the test opens them, so a tick's
+/// starts stay running.
+#[derive(Default)]
+struct Gate {
+    open: std::sync::Mutex<BTreeSet<TicketId>>,
+    moved: std::sync::Condvar,
+}
+
+impl Gate {
+    fn open(&self, id: TicketId) {
+        self.open.lock().unwrap().insert(id);
+        self.moved.notify_all();
+    }
+}
+
+impl Lanes for Gate {
+    fn pass(&self, id: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        let mut open = self.open.lock().unwrap();
+        while !open.contains(&id) {
+            let (next, timeout) = self
+                .moved
+                .wait_timeout(open, std::time::Duration::from_secs(20))
+                .unwrap();
+            open = next;
+            assert!(!timeout.timed_out(), "pass of {id:?} never opened");
+        }
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: "cannot lock ref".to_string(),
+        }))
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
 struct Rig {
-    config: Config,
     store: Store,
     shared: Arc<Shared>,
+    gate: Arc<Gate>,
     dispatcher: Dispatcher,
     _dir: TempDir,
 }
 
-/// The service host with 2 lanes, one held for `example/widgets`, and a
-/// second repo, `example/other`, with no hold.
-fn rig(name: &str) -> Rig {
+/// The service host with 2 lanes, `held` of them held for `example/widgets`,
+/// and a second repo, `example/other`, with no hold.
+fn rig(name: &str, held: u32, edit: impl FnOnce(&mut Config)) -> Rig {
     let (config, dir) = config(name);
     let mut config = one_build_entry(config, 2);
     let host = config.service.host.clone();
@@ -27,21 +74,22 @@ fn rig(name: &str) -> Rig {
         .get_mut(&host)
         .unwrap()
         .reserve
-        .insert(HELD.to_string(), 1);
+        .insert(HELD.to_string(), held);
     let other = config.repos[HELD].clone();
     config.repos.insert(OTHER.to_string(), other);
+    edit(&mut config);
     let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let store = Store::open(&config.database, clock.clone()).unwrap();
     let shared = Arc::new(Shared::new(1));
     shared
         .slots(&host)
         .set_gauges(Some(crate::gauges::Gauges::default()));
-    let dispatcher =
-        Dispatcher::new(config.clone(), clock, Arc::new(Failing), shared.clone()).unwrap();
+    let gate = Arc::new(Gate::default());
+    let dispatcher = Dispatcher::new(config, clock, gate.clone(), shared.clone()).unwrap();
     Rig {
-        config,
         store,
         shared,
+        gate,
         dispatcher,
         _dir: dir,
     }
@@ -54,109 +102,89 @@ impl Rig {
         self.store.new_ticket(&new).unwrap().id
     }
 
-    /// What the tick does with its waiting tickets: note the repos that
-    /// want a lane.
-    fn waiting(&self, ids: &[TicketId]) {
-        let ordered: Vec<_> = ids
-            .iter()
-            .enumerate()
-            .map(|(at, id)| (*id, None, key(*id, at)))
-            .collect();
-        let wanted = self.dispatcher.lane_wanted(&ordered).unwrap();
-        self.shared.lock().lane_wanted = wanted;
-    }
-
-    fn admit(&self, id: TicketId) -> Result<String, Refusal> {
-        admission(
-            &self.store,
-            &self.config,
-            &Failing,
-            &self.shared,
-            id,
-            None,
-            &mut Default::default(),
-        )
-        .unwrap()
-    }
-
-    /// Admit `id` and count it running, as the tick does when it starts.
-    fn start(&self, id: TicketId) {
-        assert_eq!(self.admit(id), Ok(self.config.service.host.clone()));
-        self.shared.lock().running.insert(id);
-    }
-}
-
-fn key(id: TicketId, at: usize) -> LaneKey {
-    LaneKey {
-        level: None,
-        not_fix: true,
-        fixes_main_at: None,
-        lead: false,
-        unplaced: true,
-        resumed: None,
-        at,
-        urgent_at: None,
-        milestone: 0,
-        id,
+    /// Let `id`'s pass end and wait until its lane is free again.
+    fn finish(&self, id: TicketId) {
+        self.gate.open(id);
+        for _ in 0..2000 {
+            if !self.shared.lock().running.contains(&id) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("{id:?} still running");
     }
 }
 
 /// With no ticket of the holding repo waiting, another repo takes both
 /// lanes, the held one too. Once a ticket of the holding repo waits, the
-/// next lane that frees goes to it, and the other repo's next ticket is
-/// refused there with `Reserved`. No running ticket is stopped for it.
+/// next lane that frees goes to it, not to the other repo's older ticket,
+/// which waits on the hold. No running ticket is stopped for it.
 #[test]
 fn a_held_lane_is_lent_while_idle_and_returned_at_the_next_free_lane() {
-    let rig = rig("reserve-lend");
-    let host = rig.config.service.host.clone();
+    let mut rig = rig("reserve-lend", 1, |_| {});
     let first = rig.ticket_of("first", OTHER);
     let second = rig.ticket_of("second", OTHER);
-    rig.waiting(&[first, second]);
-    assert!(rig.shared.lock().lane_wanted.is_empty());
-    rig.start(first);
-    rig.start(second);
+    assert_eq!(rig.dispatcher.tick().unwrap(), [first, second]);
 
     let third = rig.ticket_of("third", OTHER);
     let own = rig.ticket_of("own", HELD);
-    rig.waiting(&[third, own]);
-    assert_eq!(
-        rig.shared.lock().lane_wanted,
-        BTreeSet::from([(None, HELD.to_string())])
-    );
-    // Both lanes are taken: no eviction, so both wait on the cap.
-    let cap = Refusal::LaneCap {
-        host: host.clone(),
-        lanes: 2,
-    };
-    assert_eq!(rig.admit(own), Err(cap.clone()));
-    assert_eq!(rig.admit(third), Err(cap));
-
-    rig.shared.lock().running.remove(&first);
-    let refused = rig.admit(third).unwrap_err();
-    assert_eq!(
-        refused,
-        Refusal::Reserved {
-            host: host.clone(),
-            lanes: 2,
-            held: 1,
-        }
-    );
-    assert_eq!(refused.reason(), Some(crate::store::Reason::LaneCap));
-    rig.start(own);
+    // Both lanes are taken: no eviction, nothing starts.
+    assert!(rig.dispatcher.tick().unwrap().is_empty());
+    assert!(rig.shared.lock().running.contains(&first));
     assert!(rig.shared.lock().running.contains(&second));
 
-    // The hold is met: the holding repo's lane in use holds nothing more.
-    rig.shared.lock().running.remove(&second);
-    assert_eq!(rig.admit(third), Ok(host));
+    rig.finish(first);
+    assert_eq!(rig.dispatcher.tick().unwrap(), [own]);
+    assert!(rig.shared.lock().running.contains(&second));
+    assert!(!rig.shared.lock().running.contains(&third));
+
+    // The hold is met: the next free lane goes to the waiting repo.
+    rig.finish(second);
+    assert_eq!(rig.dispatcher.tick().unwrap(), [third]);
+    rig.gate.open(own);
+    rig.gate.open(third);
+}
+
+/// A holding repo whose only waiting ticket is marked for a host this one
+/// is not keeps no lane from the other repo.
+#[test]
+fn a_hold_is_lent_when_the_holders_ticket_cannot_start_on_the_host() {
+    let mut rig = rig("reserve-mark", 1, |_| {});
+    let away = rig.ticket_of("away", HELD);
+    rig.store
+        .set_host_mark(away, Some("elsewhere"), "surveyor")
+        .unwrap();
+    let first = rig.ticket_of("first", OTHER);
+    let second = rig.ticket_of("second", OTHER);
+    assert_eq!(rig.dispatcher.tick().unwrap(), [first, second]);
+    rig.gate.open(first);
+    rig.gate.open(second);
+}
+
+/// A hold larger than the repo's own lane ceiling holds no more than the
+/// ceiling lets it use: its second ticket waits on the ceiling, so the lane
+/// goes to the other repo.
+#[test]
+fn a_hold_past_the_repos_own_ceiling_is_lent() {
+    let mut rig = rig("reserve-ceiling", 2, |config| {
+        config.repos.get_mut(HELD).unwrap().lanes = Some(1);
+    });
+    let one = rig.ticket_of("one", HELD);
+    let two = rig.ticket_of("two", HELD);
+    let other = rig.ticket_of("other", OTHER);
+    assert_eq!(rig.dispatcher.tick().unwrap(), [one, other]);
+    assert!(!rig.shared.lock().running.contains(&two));
+    rig.gate.open(one);
+    rig.gate.open(other);
 }
 
 /// A hold changed with `yard caps --reserve` takes the config's place, and
 /// a hold of 0 holds nothing.
 #[test]
 fn a_hold_set_live_replaces_the_configs_and_zero_drops_it() {
-    let rig = rig("reserve-live");
-    let host = rig.config.service.host.clone();
-    let held = |rig: &Rig| reserves(&rig.store, &rig.config, &host).unwrap();
+    let rig = rig("reserve-live", 1, |_| {});
+    let host = rig.dispatcher.config.service.host.clone();
+    let held = |rig: &Rig| reserves(&rig.store, &rig.dispatcher.config, &host).unwrap();
     assert_eq!(held(&rig), BTreeMap::from([(HELD.to_string(), 1)]));
     rig.store.set_reserve(&host, OTHER, 1).unwrap();
     rig.store.set_reserve(&host, HELD, 0).unwrap();

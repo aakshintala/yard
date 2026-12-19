@@ -154,3 +154,36 @@ fn caps_reserve_sets_a_hold_live_within_the_hosts_lanes() {
     assert_eq!(dropped.value["reserve"], json!({}));
     assert!(!dropped.text.contains("reserve"), "{}", dropped.text);
 }
+
+/// Two asks at once cannot each pass against the old state: a hold raised
+/// while the lanes are lowered leaves the holds within the lanes, as one
+/// of them is refused (t-1149).
+#[test]
+fn caps_asks_at_once_keep_the_holds_within_the_lanes() {
+    let (config, _dir) = config("caps-race", None);
+    let first = server(&config);
+    let second = server(&config);
+    let store = Store::open_configured(&config, first.clock.clone()).unwrap();
+    for _ in 0..20 {
+        caps(&first, Some(2), Some("example/widgets=0")).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let (hold, lower) = std::thread::scope(|scope| {
+            let hold = scope.spawn(|| {
+                barrier.wait();
+                caps(&first, None, Some("example/widgets=2"))
+            });
+            let lower = scope.spawn(|| {
+                barrier.wait();
+                caps(&second, Some(1), None)
+            });
+            (hold.join().unwrap(), lower.join().unwrap())
+        });
+        assert!(hold.is_err() || lower.is_err(), "both were taken");
+        let lanes = store.caps(HOST).unwrap().unwrap().lanes;
+        let held: u32 = crate::dispatcher::reserves(&store, &config, HOST)
+            .unwrap()
+            .values()
+            .sum();
+        assert!(held <= lanes, "{held} lanes held of {lanes}");
+    }
+}

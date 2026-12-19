@@ -75,29 +75,34 @@ pub(super) fn held_from(
         return Ok(0);
     }
     let wanted = shared.lock().lane_wanted.clone();
-    let wants = |other: &String| {
-        wanted.contains(&(Some(host.to_string()), other.clone()))
-            || wanted.contains(&(None, other.clone()))
-    };
+    let wants = |other: &String| wanted.contains(&(host.to_string(), other.clone()));
     Ok(holds
         .iter()
         .filter(|(other, _)| other.as_str() != repo && wants(other))
-        .map(|(other, lanes)| lanes.saturating_sub(repo_lanes(in_flight, host, other) as u32))
+        .map(|(other, lanes)| {
+            // Past the repo's own ceiling on the host its hold is no more
+            // use than the ceiling lets it take.
+            let ceiling = config.repos.get(other).and_then(|settings| settings.lanes);
+            let lanes = ceiling.map_or(*lanes, |most| (*lanes).min(most));
+            lanes.saturating_sub(repo_lanes(in_flight, host, other) as u32)
+        })
         .sum())
 }
 
 impl Dispatcher {
     /// The repos with a ticket in `ordered` (the tickets waiting for a lane
-    /// this tick) that could take one, each with the host the ticket is
-    /// held by, placed on or marked for, `None` when any host may take it.
-    /// Only the repos holding lanes on some host are looked at. A ticket
+    /// this tick) that could take one, each with a host it could start on:
+    /// the host the ticket is held by, placed on or marked for, else every
+    /// host that serves its repo, is connected, is of a kind its
+    /// `host_for_label` allows, bars it by no mark and has the repo under
+    /// its own lane ceiling. Only the repos holding lanes on some host are looked at. A ticket
     /// stopped, held or blocked, of a paused repo, or new while its repo's
     /// open ticket PRs are at their limit (and not the fix for its main),
     /// could not start, so it keeps no hold.
     pub(super) fn lane_wanted(
         &self,
         ordered: &[(TicketId, Option<String>, LaneKey)],
-    ) -> Result<BTreeSet<(Option<String>, String)>, StoreError> {
+    ) -> Result<BTreeSet<(String, String)>, StoreError> {
         let mut holding = BTreeSet::new();
         for host in self.config.hosts.keys() {
             holding.extend(reserves(&self.store, &self.config, host)?.into_keys());
@@ -109,6 +114,8 @@ impl Dispatcher {
         let started = self.store.started()?;
         let paused = self.shared.lock().paused_repos.clone();
         let mut full: BTreeMap<String, bool> = BTreeMap::new();
+        let in_flight = in_flight(&self.store, &self.config, &self.shared, None)?;
+        let awaiting = self.shared.lock().awaiting.clone();
         for (id, held_on, _) in ordered {
             let ticket = self.store.ticket(*id)?;
             if !holding.contains(&ticket.repo)
@@ -131,12 +138,42 @@ impl Dispatcher {
                     continue;
                 }
             }
-            let host = match held_on {
+            let under_ceiling = |host: &str| {
+                self.config
+                    .repos
+                    .get(&ticket.repo)
+                    .and_then(|settings| settings.lanes)
+                    .is_none_or(|most| repo_lanes(&in_flight, host, &ticket.repo) < most as usize)
+            };
+            let named = match held_on {
                 Some(host) => Some(host.clone()),
                 None => pinned(&self.store.events(*id)?, &self.config)
                     .or_else(|| ticket.host_mark.clone()),
             };
-            wanted.insert((host, ticket.repo));
+            let hosts: Vec<String> = match named {
+                Some(host) => vec![host],
+                None => {
+                    let rule = kinds::kind_rule(&self.config, &ticket);
+                    self.config
+                        .host_order()
+                        .into_iter()
+                        .filter(|host| {
+                            connected(&self.config, &self.shared, host)
+                                && !awaiting.contains(host.as_str())
+                                && serves(&self.config, &self.shared, host, &ticket.repo)
+                                && rule.admits(kinds::host_kind(&self.config, &self.shared, host))
+                                && mark_bars(&self.config, &self.shared, &ticket, host, false)
+                                    .is_none()
+                        })
+                        .cloned()
+                        .collect()
+                }
+            };
+            for host in hosts {
+                if under_ceiling(&host) {
+                    wanted.insert((host, ticket.repo.clone()));
+                }
+            }
         }
         Ok(wanted)
     }
