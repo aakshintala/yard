@@ -879,7 +879,9 @@ impl Listener {
     }
 
     /// Send `remove_worktree` for each ticket `yard host forget` took from
-    /// `host` and each that `yard ticket mark` moved off it, each answered before the next, ahead of any other call. A
+    /// `host`, each that `yard ticket mark` moved off it and each closed one's
+    /// host check worktrees ([`super::hosts::left_on`]), each answered before
+    /// the next, ahead of any other call. A
     /// heartbeat is acked; any other line is returned, for the connection
     /// once it is in place. A failed removal ends the registration, so the
     /// worker connects again and the removal is retried: the connection is
@@ -901,22 +903,27 @@ impl Listener {
         let dead = || "the worker's token is no longer live".to_string();
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
             .map_err(|e| e.to_string())?;
-        let mut tickets = super::hosts::forgotten_on(&store, host).map_err(|e| e.to_string())?;
-        for ticket in super::hosts::moved_from(&store, host).map_err(|e| e.to_string())? {
-            if !tickets.contains(&ticket) {
-                tickets.push(ticket);
-            }
-        }
+        let (tickets, checked) =
+            super::hosts::left_on(&store, &self.config.get(), host).map_err(|e| e.to_string())?;
         let mut early = Vec::new();
         let mut beats_store = None;
         for ticket in tickets {
             let repo = store.ticket(ticket).map_err(|e| e.to_string())?.repo;
+            // A returned ticket keeps its worktree here: its scratch
+            // checkout alone goes.
+            let call = match checked.contains(&ticket)
+                && super::hosts::keeps_worktree_on(&store, ticket, host)
+                    .map_err(|e| e.to_string())?
+            {
+                true => GitCall::RemoveScratchCheckout { repo },
+                false => GitCall::RemoveWorktree { repo },
+            };
             let id = connection.next_id();
             let call = Message::Git {
                 id,
                 ticket,
                 base_branch: "main".to_string(),
-                call: GitCall::RemoveWorktree { repo },
+                call,
                 token: None,
             };
             connection
@@ -969,7 +976,7 @@ impl Listener {
                             }
                             Message::Reply { id: got, .. } if got == id => Ok(true),
                             Message::Error { id: got, error } if got == id => Err(format!(
-                                "removing forgotten {ticket}'s worktree on {host}: {}",
+                                "removing {ticket}'s left worktree on {host}: {}",
                                 error.message
                             )),
                             other => {
@@ -983,6 +990,8 @@ impl Listener {
                     break;
                 }
             }
+            super::hosts::note_removed(&store, &checked, ticket, host)
+                .map_err(|e| e.to_string())?;
         }
         Ok(early)
     }
