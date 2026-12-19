@@ -89,23 +89,13 @@ impl Conductor<'_> {
     /// the job's commits after it, the renumber is a commit of its own on
     /// top (t-802). With no renumber needed, or none that can be done
     /// mechanically, the head stays `head` and a clash fails the check as
-    /// before. First, when `merged` changed the ceilings file, its entries
-    /// above their files' sizes are clamped, in an amend of the merge when
-    /// it is the head and in a commit on top otherwise (t-896; pipeline.md
-    /// section 5), which the renumber then amends or builds on in turn.
+    /// before.
     pub(super) fn renumber(
         &self,
         worktree: &Worktree,
         merged: &CommitSha,
         head: &CommitSha,
     ) -> Result<(CommitSha, Vec<Event>), ConductorError> {
-        // Amended when the merge is the head, else on top of the job's commits.
-        let clamped = self.git.clamp_ceilings(worktree, merged)?;
-        let (merged, head) = match &clamped {
-            Some(clamped) if merged == head => (clamped, clamped),
-            Some(clamped) => (merged, clamped),
-            None => (merged, head),
-        };
         let Some(migrations) = &self.started().migrations() else {
             return Ok((head.clone(), Vec::new()));
         };
@@ -188,8 +178,7 @@ impl Conductor<'_> {
         let (commit, base) = match self.git.merge_main(worktree)? {
             MergeMain::UpToDate => (pushed.clone(), None),
             MergeMain::Merged(commit) => {
-                // A merge that renumbers the branch's migrations, or clamps
-                // its ceilings, is a head GitHub's merge of the pushed one
+                // A merge that renumbers the branch's migrations is a head GitHub's merge of the pushed one
                 // would not give: it is recorded, and checked, pushed and
                 // merged in its turn.
                 let (head, renumbered) = self.renumber(worktree, &commit, &commit)?;

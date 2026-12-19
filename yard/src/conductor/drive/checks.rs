@@ -727,11 +727,6 @@ impl Conductor<'_> {
         if self.merge_main_before_rerun(ticket.id, Step::Check, worktree)? {
             return Ok(());
         }
-        // A check failed on file size alone gets yard's own raise of the
-        // ceilings, not a repair (pipeline.md section 5).
-        if self.raise_ceilings(ticket, facts, job, &commit, &result.output, &result.log)? {
-            return Ok(());
-        }
         // A merge of main (clean or repaired) that fails the check sends the
         // lane's last build or fix back once, whatever the failed tests do on the
         // base: the merge's own grant (D-241-1). With that spent it is the

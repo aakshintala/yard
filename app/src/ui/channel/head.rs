@@ -54,7 +54,8 @@ fn counts(c: &Channel) -> String {
 }
 
 /// Back when a screen is under it, then the place's name over the quiet line of counts once
-/// the threads are read; in a card the counts follow the name on its line.
+/// the threads are read, the line held blank until then; in a card the counts follow the name
+/// on its line.
 pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> El {
     let mut bar = card::bar(device);
     if back {
@@ -79,11 +80,16 @@ pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> 
         }
         return bar.child(words);
     }
-    let mut words = col().grow(1.0).min_w(0.0).child(name);
-    if let Some(counts) = counts {
-        words = words.child(counts);
-    }
-    bar.child(words)
+    // Outside a card the counts sit under the name, so while the read is out (or failed) the
+    // line is held blank at the counts' height: the name does not move when they land (t-1056).
+    // Blank, not a placeholder, which would read as a value.
+    let counts = counts.unwrap_or_else(|| {
+        text(" ")
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .fit(k)
+    });
+    bar.child(col().grow(1.0).min_w(0.0).child(name).child(counts))
 }
 
 #[cfg(test)]
