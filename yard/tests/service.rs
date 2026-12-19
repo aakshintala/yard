@@ -71,7 +71,8 @@ impl Lanes for FakeLanes {
                 message: "cannot lock ref".to_string(),
             }));
         }
-        let store = Store::open(&self.config.database, self.clock.clone())?;
+        let store = Store::open(&self.config.database, self.clock.clone())?
+            .with_routing(self.config.park_routing());
         let github = self.github.lock().unwrap();
         let jobs = self.jobs.lock().unwrap();
         let git = self.git.lock().unwrap();
@@ -135,7 +136,8 @@ impl Lanes for FakeLanes {
             self.stop_errors.fetch_sub(1, Ordering::SeqCst);
             return Err(ServiceError::UnknownHost("database is busy".to_string()));
         }
-        let store = Store::open(&self.config.database, self.clock.clone())?;
+        let store = Store::open(&self.config.database, self.clock.clone())?
+            .with_routing(self.config.park_routing());
         let jobs = self.jobs.lock().unwrap();
         let host = &self.config.service.host;
         yard::service::stop_jobs(&store, host, shared, &*jobs, ticket, keys)
@@ -172,7 +174,8 @@ impl Lanes for FakeLanes {
         note: &str,
         rewritten: bool,
     ) -> Result<Vec<yard::store::EventRow>, ConductorError> {
-        let store = Store::open(&self.config.database, self.clock.clone())?;
+        let store = Store::open(&self.config.database, self.clock.clone())?
+            .with_routing(self.config.park_routing());
         let github = self.github.lock().unwrap();
         let git = self.git.lock().unwrap();
         yard::conductor::adopt(&store, &*git, &*github, ticket, by, note, rewritten)
@@ -299,7 +302,9 @@ impl World {
             "socket path is {socket} bytes, over the sockaddr_un limit"
         );
         let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
-        let store = Store::open(&config.database, clock.clone()).unwrap();
+        let store = Store::open(&config.database, clock.clone())
+            .unwrap()
+            .with_routing(config.park_routing());
         let lanes = Arc::new(FakeLanes {
             turns: Turns::default(),
             live: config.clone().into(),

@@ -213,7 +213,7 @@ impl Store {
         // Admin passes every role check (identities.md, section 1).
         if by != taker && by != super::ADMIN {
             return Err(refuse(format!(
-                "{ticket} is parked too_big: only {taker}, the repo's triage role, splits it"
+                "{ticket} is parked too_big: only {taker}, its park's taker, splits it"
             )));
         }
         let filed = self.file_slices(ticket, &[], &slices, 0, |filed| {

@@ -24,6 +24,14 @@ impl Generated {
 pub struct Repo {
     /// The branch lanes merge in and PRs are opened against.
     pub base_branch: String,
+    /// The role that owns the repo: it takes every park of a ticket of the
+    /// repo that no fixed route or role's `parks` list takes
+    /// (`docs/design/parks.md`, section 2), and triages its imported issues
+    /// when `[repos.<name>.import] triage` is unset. Config load fails when
+    /// it is missing or names no configured role. Read through
+    /// [`crate::config::Config::repo_role`].
+    #[serde(default)]
+    pub role: Option<String>,
     /// The bare local check, run as a shell command in the worktree. Unset
     /// in a repo that splits its check into `check_build` and `check_test`;
     /// one of the two forms is required (ci-throughput.md section 5).
@@ -803,10 +811,10 @@ pub struct Import {
     /// A regex: a sentence or list item it matches is a blocking sentence.
     #[serde(default = "default_blocked_marker")]
     pub blocked_marker: String,
-    /// The role that triages the repo: takes the parks of unmapped issues
-    /// and gates, its bugs' milestone asks and its unclaimed `spec_gap`
-    /// parks. Unset, `[console] triage` does; read it through
-    /// [`crate::config::Config::repo_triage`] (D-741-1).
+    /// The role that triages the repo's imported issues: takes the parks of
+    /// unmapped issues and gates and its bugs' milestone asks. Unset, the
+    /// repo's `role` does; read it through
+    /// [`crate::config::Config::repo_triage`] (D-741-1, D-1064-1).
     #[serde(default)]
     pub triage: Option<String>,
     /// The role that takes a park file's park when it names none.

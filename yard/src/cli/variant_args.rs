@@ -415,8 +415,8 @@ pub struct TicketCloseArgs {
     /// Split a ticket parked `too_big` by hand: a JSON list of 2 or 3 slices,
     /// each {"title", "body", "leaves"}. yardd files them in order, each
     /// blocked by the one before, makes whatever waited on this ticket wait on
-    /// the last, and closes this one, all in one write. Only the triage role,
-    /// and only at that park (pipeline.md, "Splitting a big ticket").
+    /// the last, and closes this one, all in one write. Only the park's
+    /// taker, and only at that park (pipeline.md, "Splitting a big ticket").
     #[arg(long, conflicts_with = "into")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<String>,

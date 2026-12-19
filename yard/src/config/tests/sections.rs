@@ -319,30 +319,72 @@ fn the_triage_role_needs_room_for_its_instructions() {
 /// surveyor.
 #[test]
 fn park_routing_carries_each_repos_import_triage() {
+    // D-1064-1: unset, a repo's import triage is the repo's role.
     let text = testing::text("yard.db");
     let config = Config::parse(&text, Path::new("")).unwrap();
-    assert_eq!(config.repo_triage("example/widgets"), "surveyor");
-    assert_eq!(
-        config.park_routing().repo_triage["example/widgets"],
-        "surveyor"
-    );
-    let console =
-        format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"switchyard\"\n");
-    let config = Config::parse(&console, Path::new("")).unwrap();
-    assert_eq!(config.repo_triage("example/widgets"), "switchyard");
-    assert_eq!(
-        config.park_routing().repo_triage["example/widgets"],
-        "switchyard"
-    );
-    assert_eq!(config.repo_triage("example/unlisted"), "switchyard");
-    let named = format!("{console}\n[repos.\"example/widgets\".import]\ntriage = \"flywheel\"\n");
-    let config = Config::parse(&named, Path::new("")).unwrap();
+    assert_eq!(config.repo_role("example/widgets"), Some("flywheel"));
     assert_eq!(config.repo_triage("example/widgets"), "flywheel");
     assert_eq!(
         config.park_routing().repo_triage["example/widgets"],
         "flywheel"
     );
+    assert_eq!(
+        config.park_routing().repo_roles["example/widgets"],
+        "flywheel"
+    );
+    // `[console] triage` takes only a repo no config lists.
+    let console =
+        format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"switchyard\"\n");
+    let config = Config::parse(&console, Path::new("")).unwrap();
+    assert_eq!(config.repo_triage("example/widgets"), "flywheel");
+    assert_eq!(config.repo_triage("example/unlisted"), "switchyard");
+    let named = format!("{console}\n[repos.\"example/widgets\".import]\ntriage = \"surveyor\"\n");
+    let config = Config::parse(&named, Path::new("")).unwrap();
+    assert_eq!(config.repo_triage("example/widgets"), "surveyor");
+    assert_eq!(
+        config.park_routing().repo_triage["example/widgets"],
+        "surveyor"
+    );
+    assert_eq!(
+        config.park_routing().repo_roles["example/widgets"],
+        "flywheel"
+    );
     assert_eq!(config.triage(), "switchyard");
+}
+
+/// parks.md section 2 (D-1064-1): every repo names its role, and the
+/// role must be configured; the load error names the repo.
+#[test]
+fn a_repo_without_a_configured_role_fails_the_load_naming_it() {
+    let text = testing::text("yard.db");
+    let unnamed = text.replace("role = \"flywheel\"\n", "");
+    assert_ne!(unnamed, text, "the example names its repo's role");
+    let error = Config::parse(&unnamed, Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[repos.\"example/widgets\"] has no role"),
+        "{error}"
+    );
+
+    let gadgets =
+        format!("{text}\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\ncheck = \"true\"\n");
+    let error = Config::parse(&gadgets, Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[repos.\"example/gadgets\"] has no role"),
+        "{error}"
+    );
+
+    let ghost = text.replace("role = \"flywheel\"", "role = \"ghost\"");
+    let error = Config::parse(&ghost, Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("[repos.\"example/widgets\"] role = \"ghost\" names no configured role"),
+        "{error}"
+    );
 }
 
 #[test]

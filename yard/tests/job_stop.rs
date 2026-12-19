@@ -89,7 +89,12 @@ impl World {
         World {
             clock: clock.clone(),
             passes,
-            store: Store::in_memory(clock).unwrap(),
+            store: Store::in_memory(clock)
+                .unwrap()
+                .with_routing(yard::store::ParkRouting {
+                    repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
+                    ..yard::store::ParkRouting::default()
+                }),
             github: FakeGitHub::new(),
             git: FakeGit::new(),
         }
@@ -664,8 +669,8 @@ fn stopped_jobs(world: &World, ticket: TicketId) -> Vec<yard::types::JobId> {
 }
 
 /// Identities ticket 17: a stop says why, records what the worktree held,
-/// and reports to flywheel, which the ticket parks `stopped` for when no
-/// `parks` list holds `stopped`.
+/// and reports to flywheel, the repo's role, which the ticket parks
+/// `stopped` for when no `parks` list holds `stopped` (D-1064-1).
 #[test]
 fn a_stop_records_its_reason_and_the_worktree_and_reports_to_flywheel() {
     use yard::ports::git::WorktreeState;
@@ -836,7 +841,7 @@ fn the_stop_report_goes_to_the_role_that_takes_the_stopped_park() {
 }
 
 /// A `stopped` park goes to the role whose `parks` list holds `stopped`,
-/// and to flywheel when no list holds it.
+/// and to the repo's role when no list holds it (D-1064-1).
 #[test]
 fn a_stopped_park_goes_to_the_role_a_parks_list_names() {
     use std::collections::BTreeMap;
@@ -844,7 +849,9 @@ fn a_stopped_park_goes_to_the_role_a_parks_list_names() {
     use yard::store::ParkRouting;
 
     let roles = vec!["flywheel".to_string(), "switchyard".to_string()];
+    let repo_roles = BTreeMap::from([("example/widgets".to_string(), "flywheel".to_string())]);
     let routed = ParkRouting {
+        repo_roles: repo_roles.clone(),
         roles: roles.clone(),
         parks: BTreeMap::from([
             ("stopped".to_string(), "switchyard".to_string()),
@@ -852,13 +859,15 @@ fn a_stopped_park_goes_to_the_role_a_parks_list_names() {
         ]),
         ..ParkRouting::default()
     };
-    assert_eq!(routed.taker("stopped", None), "switchyard");
+    let widgets = Some("example/widgets");
+    assert_eq!(routed.taker_in("stopped", None, widgets), "switchyard");
     let unrouted = ParkRouting {
         roles,
+        repo_roles,
         parks: BTreeMap::from([("job_failed".to_string(), "switchyard".to_string())]),
         ..ParkRouting::default()
     };
-    assert_eq!(unrouted.taker("stopped", None), "flywheel");
+    assert_eq!(unrouted.taker_in("stopped", None, widgets), "flywheel");
 
     let mut world = World::new("taker");
     let plain = std::mem::replace(
@@ -883,7 +892,7 @@ fn the_stop_report_goes_to_the_taker_an_open_stopped_park_keeps() {
 
     let mut world = World::new("taker");
     let ticket = world.ticket();
-    // Parked while no list holds `stopped`: flywheel takes it.
+    // Parked while no list holds `stopped`: the repo's role, flywheel, takes it.
     yard::dispatcher::park_here(&world.store, ticket, ParkReason::Stopped, "by hand".into())
         .unwrap();
     assert_eq!(world.store.parks().unwrap()[0].taker, "flywheel");

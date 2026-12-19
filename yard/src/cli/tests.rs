@@ -77,7 +77,9 @@ impl World {
         let config = Config::load(&path).unwrap();
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         World {
-            store: Store::open(&config.database, clock.clone()).unwrap(),
+            store: Store::open(&config.database, clock.clone())
+                .unwrap()
+                .with_routing(config.park_routing()),
             clock,
             config,
             dir,
@@ -95,6 +97,7 @@ impl World {
     fn yard_as(&self, caller: &str, args: &[&str]) -> Result<Output, CliError> {
         let store = Store::open(&self.config.database, self.clock.clone())
             .unwrap()
+            .with_routing(self.config.park_routing())
             .with_caller(caller);
         let env = Env {
             store: &store,
@@ -124,6 +127,7 @@ impl World {
     fn yard_in(&self, id: i64, role: &str, args: &[&str]) -> Result<Output, CliError> {
         let store = Store::open(&self.config.database, self.clock.clone())
             .unwrap()
+            .with_routing(self.config.park_routing())
             .with_caller(role)
             .with_activation(id, role);
         let env = Env {

@@ -594,7 +594,7 @@ impl Store {
             _ => {}
         }
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
-        // Only the triage role rules a `too_big` ticket whole, and only at
+        // Only the park's taker rules a `too_big` ticket whole, and only at
         // that park (pipeline.md, "Splitting a big ticket", D-955-4). Admin
         // passes every role check (identities.md, section 1).
         let too_big = open_park(&rows) == Some(ParkReason::TooBig);
@@ -605,7 +605,7 @@ impl Store {
                 return Err(StoreError::Refused {
                     ticket,
                     reason: format!(
-                        "{ticket} is parked too_big: only {taker}, the repo's triage role, \
+                        "{ticket} is parked too_big: only {taker}, its park's taker, \
                          rules that it stays whole"
                     ),
                 });

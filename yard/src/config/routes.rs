@@ -209,8 +209,8 @@ fn present_minutes() -> u32 {
 }
 
 /// `[questions]` (pipeline.md section 2): the role a job's question of each
-/// kind parks for, in place of a `parks` list holding `question` and the
-/// default. The kinds are fixed; naming another fails the load.
+/// kind parks for, ahead of a `parks` list holding `question` and the
+/// ticket's repo's role. The kinds are fixed; naming another fails the load.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Questions {

@@ -929,7 +929,7 @@ pub enum Event {
         slices: Vec<TicketId>,
         estimate: u32,
     },
-    /// The triage role ruled at a `too_big` park that the ticket stays
+    /// The park's taker ruled at a `too_big` park that the ticket stays
     /// whole, saying why in `ruling`: the size backstop passes it from here
     /// on. Appended with the `unparked` that releases the park.
     #[serde(rename = "ticket.whole")]

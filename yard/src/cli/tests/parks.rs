@@ -863,7 +863,7 @@ fn a_confirmed_cause_builds_with_its_reproduction_in_the_brief() {
     );
 }
 
-/// review-rounds.md section 2c: a `no_ci_job` park is surveyor's; a
+/// review-rounds.md section 2c: a `no_ci_job` park is the repo's role's; a
 /// ruling alone, `--ci-job` without a ruling, or both moves at once is
 /// refused, writing nothing. `--ci-job` with a ruling records the job
 /// on `unparked`, and the build runs.
@@ -871,7 +871,7 @@ fn a_confirmed_cause_builds_with_its_reproduction_in_the_brief() {
 fn a_no_ci_job_park_takes_exactly_one_of_a_ci_job_and_a_waiver() {
     let world = parked_on_no_ci_job("no-ci-job");
     let record = world.store.events(TicketId(1)).unwrap();
-    assert_eq!(record.last().unwrap().payload["for"], "surveyor");
+    assert_eq!(record.last().unwrap().payload["for"], "flywheel");
     // A ruling alone and a CI job with no ruling reach the command and
     // are refused there; both moves at once clap refuses.
     let refused: [&[&str]; 3] = [
@@ -1056,7 +1056,7 @@ fn a_cause_not_found_parks_until_a_ruling_sends_it_to_build() {
         "no cause found; ruled out: the parser"
     );
     let record = world.store.events(TicketId(1)).unwrap();
-    assert_eq!(record.last().unwrap().payload["for"], "surveyor");
+    assert_eq!(record.last().unwrap().payload["for"], "flywheel");
     let error = world
         .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
         .unwrap_err();
@@ -1387,7 +1387,7 @@ fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
     assert_eq!(park.value["report"]["step"], "fix");
     assert_eq!(
         park.value["report"]["seen"],
-        "spec gap for surveyor: [1] which unit is the timeout in"
+        "spec gap for flywheel: [1] which unit is the timeout in"
     );
     let fixes = || {
         let started = world.jobs.started().into_iter();
@@ -1404,7 +1404,7 @@ fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
         .filter(|post| post.kind == PostKind::Alert && post.sender == "yardd")
         .collect();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert_eq!(alerts[0].addressee, "surveyor");
+    assert_eq!(alerts[0].addressee, "flywheel");
     assert_eq!(alerts[0].ticket, Some(TicketId(1)));
     assert!(
         alerts[0].body.contains("[1] which unit"),
@@ -1506,11 +1506,11 @@ fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
 }
 
 /// A verify that gives a finding the cause `environment` parks the
-/// ticket at `fix` for switchyard before any second fix, with the
+/// ticket at `fix` for the repo's role before any second fix, with the
 /// finding and what yard knows of the verify. A bare unpark runs the
 /// verify again, and no fix job is sent the finding.
 #[test]
-fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_again() {
+fn an_environment_finding_parks_for_the_repos_role_and_its_unpark_runs_the_verify_again() {
     let world = World::new("environment-finding");
     world.new_ticket("Work", &[]);
     let review = JobOutput::Review {
@@ -1560,7 +1560,7 @@ fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_ag
     let seen = park.value["report"]["seen"].as_str().unwrap();
     assert!(
         seen.starts_with(&format!(
-            "environment for switchyard: [1] the widget test fails\n  failed: {FAILED}\n"
+            "environment for flywheel: [1] the widget test fails\n  failed: {FAILED}\n"
         )),
         "{seen}"
     );

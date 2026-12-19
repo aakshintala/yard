@@ -1182,6 +1182,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         migrations: None,
         generated: Vec::new(),
         base_branch: "main".to_string(),
+        role: Some("flywheel".to_string()),
         check: "true".to_string(),
         check_build: None,
         check_test: None,
