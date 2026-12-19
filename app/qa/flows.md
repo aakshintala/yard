@@ -6,7 +6,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 
 ## 1. Inbox and Unread
 
-1. `store work qa-inbox`, `store thread qa-inbox Inbox thread`, `store ask Pick a window`, `frames 620`.
+1. `store work qa-inbox`, `store thread qa-inbox Inbox thread` (answers the thread's `id`), `store note <id> A reply from flywheel` (a thread is unread only when someone else posted last), `store ask Pick a window`, `frames 620`.
 2. `size iphone`, `tap bar-inbox` (shot).
    - Expected: "Inbox", "<n> need you, <m> unread"; Needs you first, then Unread (api.md:1316-1324, Inbox; api.md:842-869, Needs you and Unread). The bar's count is Needs you's alone (api.md:1324). Drawing: `inbox-unread.txt`, `needs-select.txt`.
 3. Tap the Unread entry of "Inbox thread", then `back` (shot).
@@ -40,9 +40,9 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 1. `store dm A message to the owner`, `frames 620`.
 2. `size iphone`, `tap role-flywheel` (shot).
    - Expected: the role's page is one conversation (app.md:306-320, Direct). Drawing: `direct-phone.txt`.
-3. `swipe entry-<id> 100` (shot).
+3. `swipe entry-<id> 40`: under the commit distance, nothing opens (app.md:63); `elements` still lists `entry-<id>`.
+4. `swipe entry-<id> 100` (shot).
    - Expected: a swipe right replies, commits past 64 points, and opens the message's thread with its reply box (app.md:63, app.md:312); no visible Reply control on iPhone (app.md:63). The thread is rooted at that message, not another (app.md:312, t-1017).
-4. `swipe entry-<id> 40`: under the commit distance, nothing opens (app.md:63).
 5. `type reply-box Got it\n`, `back` (shot). Drawing: `direct-sent-phone.txt`.
 
 ## 5. Question and permission cards, Show all
@@ -61,7 +61,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 
 1. `size iphone`, `tap home-settings` (shot).
    - Expected: the groups and rows of api.md:1799-1812 (Settings), each row opening a screen of its own (api.md:1803). Drawing: `settings-phone.txt`.
-2. For each row, tap it, shot it, then `back`:
+2. A row below the fold is reached with `scroll-to <key>` (the list scrolls until the row is fully visible), then tapped by its key from `elements`. For each row, tap it, shot it, then `back`:
    - "Text size": the seven steps, the current one checked, a sample line (app.md:140-152; drawing `text-size-phone.txt`);
    - "Notifications" (app.md:267-280; `notifications-off-phone.txt`);
    - "Hidden channels" (api.md:1808);
@@ -70,8 +70,8 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
    - "Files", "Roles" (`section-files-phone.txt`, `section-roles-phone.txt`);
    - "Answers recorded for you": the confirm card (app.md:332; `section-answers-phone.txt`);
    - "Backups" (`section-backups-phone.txt`);
-   - "Restart a role", "Stop a lane", "Restart the workers": each a sheet, the last two red (api.md:1811; `stop-lane-phone.txt`). Close each sheet without confirming.
-3. The foot: version, `yardd` and the address, and "Change address" (app.md:198; api.md:1812).
+   - "Restart a role", "Stop a lane", "Restart the workers": each a sheet, the last two red (api.md:1811; `stop-lane-phone.txt`). Close each sheet with `back`, which dismisses an open sheet, without confirming.
+3. The foot: `scroll-to` its last element, then read the version, `yardd` and the address, and "Change address" (app.md:198; api.md:1812).
 4. `size mac`, Settings from the left column's gear (shot): a card from 900 points (app.md:128). Drawing: `settings-mac.txt`.
 
 ## 7. Mac panes
@@ -89,6 +89,6 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 
 1. `size narrow` (320 by 568, the narrowest iPhone the app lays out for; `app/src/ui/cards.rs`, D-788-10) (shot).
    - Expected: the bar, Home and its rows fit the width; nothing runs past a side; labels truncate or wrap as at 390 (app.md:153-159, Accessibility).
-2. Walk flows 3 to 6 at this size, a shot at each screen.
+2. Walk flows 3 to 6 at this size: in each, send `size narrow` where the flow says `size iphone` (it starts the app again on Home, so flow 3 first opens a channel and a thread as flow 2's steps 1 and 2 do), and take a shot at each screen.
    - Expected: the permission card shows four command lines with Allow once and Deny on the first screen (`app/src/ui/cards.rs`, D-788-1); the box takes the whole width (app.md:347-360); the thread's top keeps Back and ⋯ reachable (api.md:1292).
 3. `type reply-box` with a long line of text: the focused box grows up to 40% of the screen's height (app.md:354).

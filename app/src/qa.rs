@@ -11,7 +11,6 @@ use std::io::{BufRead, Write};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::process::Child;
-use std::time::Duration;
 
 use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime, TouchPhase};
 use serde_json::{Map, Value, json};
@@ -35,6 +34,15 @@ const FRAME: f64 = 1.0 / 60.0;
 /// The frames drawn after each input, so what it changed is drawn before the reply.
 const SETTLE: usize = 10;
 
+/// The frames a scroll is drawn for, so its glide has ended before the reply.
+const GLIDE: usize = 40;
+
+/// The most frames one `frames` command draws: `frames 620` is the longest wait a flow needs.
+const MAX_FRAMES: usize = 1200;
+
+/// The scroll steps `scroll-to` takes before it gives up.
+const SCROLL_STEPS: usize = 12;
+
 type Reply = Result<Map<String, Value>, String>;
 
 /// The app on a live `yardd`, and what the store steps started.
@@ -45,6 +53,8 @@ pub(crate) struct Driver {
     shots: PathBuf,
     /// The `yard activation permission ask` processes still waiting on the owner.
     askers: Vec<Child>,
+    /// The permission requests those askers made.
+    requests: Vec<String>,
     sent: usize,
 }
 
@@ -61,7 +71,12 @@ impl Driver {
     /// Starts `yardd` on a store of its own and the app on it at the iPhone's size. `shot`
     /// writes its PNGs to `shots`.
     pub(crate) fn start(shots: PathBuf) -> Driver {
-        let live = Live::start("qa");
+        // The store's directory is named for the run, so two drivers in one process (the tests)
+        // never share one.
+        let name = shots
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        let live = Live::start(&format!("qa-{name}"));
         let rt = live.app(PHONE);
         Driver {
             live,
@@ -69,6 +84,7 @@ impl Driver {
             size: PHONE,
             shots,
             askers: Vec::new(),
+            requests: Vec::new(),
             sent: 0,
         }
     }
@@ -102,10 +118,15 @@ impl Driver {
             "elements" => Ok(fields(json!({ "elements": self.elements() }))),
             "tap" => self.tap(rest),
             "swipe" => self.swipe(rest),
+            "scroll" => self.scroll(rest),
+            "scroll-to" => self.scroll_to(rest),
             "type" => self.type_text(rest),
             "back" => self.back(),
             "frames" => {
                 let n: usize = rest.parse().map_err(|_| "frames takes a count")?;
+                if n > MAX_FRAMES {
+                    return Err(format!("frames takes at most {MAX_FRAMES}"));
+                }
                 self.frames(n);
                 Ok(Map::new())
             }
@@ -136,33 +157,48 @@ impl Driver {
         self.size != MAC
     }
 
-    /// Draws `n` frames, each a frame's time apart, letting reads off the UI thread land.
+    /// Draws `n` frames, each a frame's time apart. A read off the UI thread lands on whichever
+    /// frame it is ready by; the caller waits on what it reads, not on the clock.
     fn frames(&mut self, n: usize) {
         for _ in 0..n {
             self.rt.frame(FRAME);
-            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
-    /// Each element drawn now that has a key or a label, visible and with a non-zero rect
-    /// (D-943-2): not leaving, not faded out, and at least partly inside the window.
-    fn visible(&self) -> Vec<ElementInfo> {
+    /// The part of `e` that shows: what its ancestors' clips leave of it (a scrolled list's
+    /// edge, a pane's), inside the window. Empty when it is all cut off.
+    fn part(&self, e: &ElementInfo) -> [f32; 4] {
+        let [vx, vy, vw, vh] = e.visible;
         let (w, h) = self.size;
+        let (x0, y0) = (vx.max(0.0), vy.max(0.0));
+        let (x1, y1) = ((vx + vw).min(w), (vy + vh).min(h));
+        [x0, y0, (x1 - x0).max(0.0), (y1 - y0).max(0.0)]
+    }
+
+    /// Each element drawn now that has a key or a label, visible and with a non-zero rect
+    /// (D-943-2): not leaving, not faded out, and with some part showing inside the window and
+    /// every clip above it.
+    fn visible(&self) -> Vec<ElementInfo> {
+        self.shown()
+            .into_iter()
+            .filter(|e| e.key.is_some() || label(e).is_some())
+            .collect()
+    }
+
+    /// Every element that shows, named or not.
+    fn shown(&self) -> Vec<ElementInfo> {
         self.rt
             .elements()
             .into_iter()
             .filter(|e| {
-                let [x, y, ew, eh] = e.rect;
+                let [_, _, pw, ph] = self.part(e);
                 !e.exiting
-                    && ew > 0.0
-                    && eh > 0.0
+                    && e.rect[2] > 0.0
+                    && e.rect[3] > 0.0
                     && e.opacity * e.layer_opacity > 0.0
-                    && x < w
-                    && y < h
-                    && x + ew > 0.0
-                    && y + eh > 0.0
+                    && pw > 0.0
+                    && ph > 0.0
             })
-            .filter(|e| e.key.is_some() || label(e).is_some())
             .collect()
     }
 
@@ -173,15 +209,14 @@ impl Driver {
             .collect()
     }
 
-    /// The centre of the visible element keyed `key`.
+    /// The centre of the part showing of the visible element keyed `key`.
     fn centre(&self, key: &str) -> Result<(f32, f32), String> {
         let found = self
             .visible()
             .into_iter()
             .find(|e| e.key.as_deref() == Some(key));
-        let [x, y, w, h] = found
-            .ok_or_else(|| format!("no visible element {key:?}"))?
-            .rect;
+        let found = found.ok_or_else(|| format!("no visible element {key:?}"))?;
+        let [x, y, w, h] = self.part(&found);
         Ok((x + w / 2.0, y + h / 2.0))
     }
 
@@ -233,7 +268,82 @@ impl Driver {
         self.rt.frame(0.0);
         self.rt.settle_all();
         self.frames(SETTLE);
-        Ok(Map::new())
+        Ok(fields(json!({ "at": [x, y] })))
+    }
+
+    /// Scrolls the scrollable `view` at its centre by `dy` points, positive down, as a wheel
+    /// does, and draws the glide out.
+    fn wheel(&mut self, view: &ElementInfo, dy: f32) {
+        let [x, y, w, h] = self.part(view);
+        self.rt.settle_all();
+        // The wheel's delta is the content's: positive moves it down, the view up.
+        self.rt.wheel(x + w / 2.0, y + h / 2.0, -dy);
+        self.frames(GLIDE);
+    }
+
+    /// `scroll <key> <dy>`: scrolls the scrollable element `key`, or the innermost scrollable
+    /// under it, by `dy` points, positive down.
+    fn scroll(&mut self, rest: &str) -> Reply {
+        let (key, dy) = rest.split_once(' ').ok_or("scroll takes a key and dy")?;
+        let dy: f32 = dy.trim().parse().map_err(|_| "scroll's dy is points")?;
+        let (cx, cy) = self.centre(key)?;
+        let under: Vec<ElementInfo> = self
+            .shown()
+            .into_iter()
+            .filter(|e| e.scroll_axes[1])
+            .filter(|e| {
+                let [x, y, w, h] = self.part(e);
+                cx >= x && cx <= x + w && cy >= y && cy <= y + h
+            })
+            .collect();
+        let own = under.iter().find(|e| e.key.as_deref() == Some(key));
+        let view = own
+            .or_else(|| {
+                under
+                    .iter()
+                    .min_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])))
+            })
+            .cloned()
+            .ok_or_else(|| format!("no scrollable under {key:?}"))?;
+        self.wheel(&view, dy);
+        let [x, y, w, h] = self.part(&view);
+        Ok(fields(json!({ "at": [x + w / 2.0, y + h / 2.0] })))
+    }
+
+    /// `scroll-to <key>`: scrolls the nearest scrollable holding `key` until it is fully
+    /// visible; "not found" when none holds it.
+    fn scroll_to(&mut self, key: &str) -> Reply {
+        if key.is_empty() {
+            return Err("scroll-to takes a key".into());
+        }
+        for _ in 0..SCROLL_STEPS {
+            let all = self.rt.elements();
+            let target = all
+                .iter()
+                .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+                .ok_or("not found")?;
+            let mut up = target.parent;
+            let view = loop {
+                let Some(at) = up else {
+                    return Err("not found".into());
+                };
+                if all[at].scroll_axes[1] && !all[at].exiting {
+                    break &all[at];
+                }
+                up = all[at].parent;
+            };
+            let [_, ty, _, th] = target.rect;
+            let [_, vy, _, vh] = self.part(view);
+            let (top, bottom) = (vy, vy + vh);
+            if ty >= top && ty + th <= bottom {
+                let [px, py, pw, ph] = self.part(target);
+                return Ok(fields(json!({ "at": [px + pw / 2.0, py + ph / 2.0] })));
+            }
+            let dy = if ty < top { ty - top } else { ty + th - bottom };
+            let view = view.clone();
+            self.wheel(&view, dy);
+        }
+        Err(format!("{key:?} did not come fully into view"))
     }
 
     /// `type <key> <text>`: taps the element, then sends each character as a key; `\n` is
@@ -257,12 +367,24 @@ impl Driver {
             self.rt.frame(FRAME);
         }
         self.frames(SETTLE);
-        Ok(Map::new())
+        Ok(fields(json!({ "at": [x, y] })))
     }
 
-    /// `back`: the iPhone's and iPad's edge swipe, the Mac's Escape; an error when there is
+    /// `back`: an open sheet or dialog closes first; else the iPhone's and iPad's edge swipe, the Mac's Escape; an error when there is
     /// nothing to go back to.
     fn back(&mut self) -> Reply {
+        if self.shown().iter().any(|e| e.role == "dialog") {
+            // A sheet or dialog is open: back closes it and leaves the screens behind it.
+            self.rt.key(KeyEvent {
+                key: Key::Escape,
+                mods: Mods::default(),
+            });
+            self.frames(SETTLE);
+            if self.shown().iter().any(|e| e.role == "dialog") {
+                return Err("the sheet did not close".into());
+            }
+            return Ok(Map::new());
+        }
         if self.touch() {
             let depth = crate::ui_tests::read(&mut self.rt, State::depth);
             if depth <= 1 {
@@ -355,8 +477,9 @@ impl Driver {
                     _ => args.replace("\\n", "\n"),
                 };
                 let mut asker = live.ask_permission(&command);
-                let (thread, request) = live.waiting_permission(&mut asker);
+                let (thread, request) = live.waiting_permission(&mut asker, &self.requests);
                 self.askers.push(asker);
+                self.requests.push(request.clone());
                 return Ok(fields(json!({ "thread": thread, "request": request })));
             }
             _ => {
@@ -438,14 +561,17 @@ mod tests {
     }
 
     /// Sends `frames 30` and `elements` until `done` holds of the elements, as an agent waits on
-    /// a read: the last `elements` reply.
+    /// a read: the last `elements` reply. A read lands off the UI thread, so each try waits for
+    /// it, up to 30 s.
     fn wait(d: &mut Driver, what: &str, done: impl Fn(&Value) -> bool) -> Value {
-        for _ in 0..40 {
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_secs(30) {
             assert_eq!(d.line("frames 30")["ok"], true);
             let reply = d.line("elements");
             if done(&reply) {
                 return reply;
             }
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         panic!("{what} never showed: {}", d.line("elements"));
     }
@@ -538,5 +664,122 @@ mod tests {
         assert!(lines[2]["error"].as_str().unwrap().contains("bogus"));
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn scroll_and_scroll_to_reach_a_row_below_the_fold_and_clipped_rows_are_not_listed() {
+        let dir = std::env::temp_dir().join(format!("yard-qa-scroll-{}", std::process::id()));
+        let mut d = Driver::start(dir);
+        ok(&mut d, "size narrow");
+        wait(&mut d, "Home's gear", |r| keyed(r, "home-settings"));
+        ok(&mut d, "tap home-settings");
+        let first = wait(&mut d, "Settings read", |r| {
+            keyed(r, "settings-list") && !labelled(r, "Reading")
+        });
+
+        // Nothing listed lies outside the list that clips it, whatever the window shows.
+        let list: Vec<f64> = serde_json::from_value(
+            first["elements"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| e["key"] == "settings-list")
+                .unwrap()["rect"]
+                .clone(),
+        )
+        .unwrap();
+        let listed = |r: &Value, key: &str| keyed(r, key);
+        assert!(
+            !listed(&first, "settings-restart-workers"),
+            "the last row is below the fold"
+        );
+        let before = ok(&mut d, "scroll-to settings-restart-workers");
+        assert!(before["at"].is_array());
+        let after = ok(&mut d, "elements");
+        assert!(listed(&after, "settings-restart-workers"));
+        for e in after["elements"].as_array().unwrap() {
+            if e["key"] == "settings-restart-workers" {
+                let r: Vec<f64> = serde_json::from_value(e["rect"].clone()).unwrap();
+                assert!(
+                    r[1] >= list[1] && r[1] + r[3] <= list[1] + list[3] + 0.5,
+                    "{e}"
+                );
+            }
+        }
+
+        // Rows scrolled out above the list's top are clipped, though inside the window: none is
+        // listed.
+        for e in after["elements"].as_array().unwrap() {
+            let key = e["key"].as_str().unwrap_or("");
+            let row = key.starts_with("settings-")
+                && ![
+                    "settings-list",
+                    "settings-foot",
+                    "settings-version",
+                    "settings-yardd",
+                ]
+                .contains(&key)
+                && !["settings-origin", "settings-address"].contains(&key);
+            if row {
+                let r: Vec<f64> = serde_json::from_value(e["rect"].clone()).unwrap();
+                assert!(
+                    r[1] + r[3] > list[1] && r[1] < list[1] + list[3],
+                    "{e} is clipped"
+                );
+            }
+        }
+
+        // `scroll` goes up with a negative dy and the top row comes back.
+        ok(&mut d, "scroll settings-list -4000");
+        let top = ok(&mut d, "elements");
+        assert!(!listed(&top, "settings-restart-workers"));
+        let down = ok(&mut d, "scroll settings-list 120");
+        assert!(down["at"].is_array());
+        assert!(ok(&mut d, "elements")["elements"].as_array().unwrap().len() > 1);
+
+        assert_eq!(d.line("scroll-to no-such-key")["error"], "not found");
+        assert_eq!(d.line("scroll-to settings-foot")["error"], "not found");
+        assert_eq!(d.line("scroll nothing 10")["ok"], false);
+    }
+
+    #[test]
+    fn a_second_permission_is_the_new_request_and_back_closes_a_sheet_first() {
+        let dir = std::env::temp_dir().join(format!("yard-qa-perm-{}", std::process::id()));
+        let mut d = Driver::start(dir);
+        let one = ok(&mut d, "store permission git push origin v1.2");
+        let two = ok(
+            &mut d,
+            "store permission line 1\\nline 2\\nline 3\\nline 4\\nline 5\\nline 6",
+        );
+        assert_ne!(one["request"], two["request"], "{one} {two}");
+        assert_ne!(one["thread"], two["thread"], "{one} {two}");
+
+        let slug = ok(&mut d, "store work QA sheet")["slug"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let id = ok(&mut d, &format!("store thread {slug} A thread"))["id"]
+            .as_u64()
+            .unwrap();
+        let channel = format!("channel-{slug}");
+        wait(&mut d, "the channel on Home", |r| keyed(r, &channel));
+        ok(&mut d, &format!("tap {channel}"));
+        let entry = format!("entry-{id}");
+        wait(&mut d, "the thread's entry", |r| keyed(r, &entry));
+        ok(&mut d, &format!("tap {entry}"));
+        wait(&mut d, "the thread", |r| keyed(r, "thread-more"));
+        let typed = ok(&mut d, "type reply-box hi");
+        assert!(typed["at"].is_array());
+        ok(&mut d, "tap thread-more");
+        wait(&mut d, "the sheet", |r| labelled(r, "Rename"));
+        // Back closes the sheet and stays in the thread.
+        ok(&mut d, "back");
+        let after = ok(&mut d, "elements");
+        assert!(
+            !labelled(&after, "Rename") && keyed(&after, "thread-more"),
+            "{after}"
+        );
+        assert_eq!(d.line("frames 1201")["ok"], false);
+        assert_eq!(d.line("frames 18446744073709551615")["ok"], false);
     }
 }

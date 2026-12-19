@@ -19,7 +19,7 @@ tail -f "$TMPDIR/qa.in" | yard slot run -- env QA_SHOTS="$TMPDIR/qa" \
   cargo test --lib qa::drive_from_stdin -- --ignored --exact --nocapture > "$TMPDIR/qa.out" 2>&1 &
 ```
 
-Wait for `{"ok":true,"ready":true}` in `$TMPDIR/qa.out` (the first build takes minutes). Then send one command at a time, `echo 'elements' >> "$TMPDIR/qa.in"`, and read its reply, the newest line of `$TMPDIR/qa.out` that starts with `{`. Read each reply before sending the next command. Never run frames in a loop to wait: `frames 620` is the longest wait a flow needs. When you are done, stop the `tail` and the test.
+Wait for `{"ok":true,"ready":true}` in `$TMPDIR/qa.out` (the first build takes minutes). Then send one command at a time, `echo 'elements' >> "$TMPDIR/qa.in"`, and read its reply, the newest line of `$TMPDIR/qa.out` that starts with `{`. Read each reply before sending the next command. Never run frames in a loop to wait: `frames 620` is the longest wait a flow needs, and the driver refuses more than 1,200 in one command. `frames` does not wait on the clock: a read off the UI thread lands on a later frame, so send `elements` again, after a short `frames`, when a screen has not filled yet. When you are done, stop the `tail` and the test.
 
 ## The run
 
@@ -38,7 +38,7 @@ Wait for `{"ok":true,"ready":true}` in `$TMPDIR/qa.out` (the first build takes m
    ```sh
    yard ticket new --repo <owner/name> --kind bug --label area:app \
      --title "App: <what is wrong, where>" --body-file "$TMPDIR/bug.md"
-   yard post --kind post --ticket <the new ticket> --file "$TMPDIR/qa/<shot>.png" --text "The shot of <step>"
+   yard post --from <the role running the run> --kind post --ticket <the new ticket> --file "$TMPDIR/qa/<shot>.png" --text "The shot of <step>"
    ```
 
    `<owner/name>` is this repo's, as `git remote get-url origin` names it. The body has four parts:
@@ -46,7 +46,7 @@ Wait for `{"ok":true,"ready":true}` in `$TMPDIR/qa.out` (the first build takes m
    - **Expected**: the app.md or console-api.md line, cited as `app.md:N`, and the drawing if there is one.
    - **Actual**: what the driver answered and the shot showed.
    - **Seen**: "Seen in the headless render on Linux, at <size>". Write no host or user name, and no path outside the repo.
-5. Post the run's report once, at the end, to the owner: `yard post --kind post --to owner --text-file "$TMPDIR/report.md"`. Its headline is "App QA run: <n> filed, <m> more". The body lists:
+5. Post the run's report once, at the end, to the owner: `yard post --from <the role running the run> --kind post --to owner --text-file "$TMPDIR/report.md"`. Its headline is "App QA run: <n> filed, <m> more". The body lists:
    - each flow walked, and whether it passed;
    - each ticket filed;
    - each duplicate, with the ticket it duplicates;

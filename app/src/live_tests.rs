@@ -236,15 +236,20 @@ impl Live {
         child
     }
 
-    /// The thread and request id of the permission waiting on the owner, once `yardd` has it.
-    pub(crate) fn waiting_permission(&self, asker: &mut Child) -> (u64, String) {
+    /// The thread and request id of a permission waiting on the owner, once `yardd` has it,
+    /// leaving out the requests in `known`: the one a new asker made is the one not known.
+    pub(crate) fn waiting_permission(&self, asker: &mut Child, known: &[String]) -> (u64, String) {
         let start = Instant::now();
         loop {
             let owed = needs_you::get(&*self.http, &self.origin).unwrap();
             for topic in &owed.topics {
                 let read = thread::get(&*self.http, &self.origin, topic.id).unwrap();
-                let card = read.posts.iter().find_map(|p| p.permission.as_ref());
-                if let Some(card) = card.filter(|c| c.state == "waiting") {
+                let card = read
+                    .posts
+                    .iter()
+                    .filter_map(|p| p.permission.as_ref())
+                    .find(|c| c.state == "waiting" && !known.contains(&c.key()));
+                if let Some(card) = card {
                     return (topic.id, card.key());
                 }
             }
@@ -436,7 +441,7 @@ fn each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd() {
     // App 7: a permission request from a running activation, allowed, and the process that
     // asked it hears the answer.
     let mut asker = live.ask_permission("git push origin v1.2");
-    let (topic, request) = live.waiting_permission(&mut asker);
+    let (topic, request) = live.waiting_permission(&mut asker, &[]);
     let read = thread::get(fetch, origin, topic).unwrap();
     let card = read
         .posts

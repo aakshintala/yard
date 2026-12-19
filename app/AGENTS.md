@@ -79,14 +79,16 @@ Every reply is `{"ok":true,...}` with the fields below, or `{"ok":false,"error":
 | `elements` | Lists what is on screen | `elements`: `[{key,label,rect:[x,y,w,h]}]` |
 | `tap <key>` | Taps the element's centre | `at`: `[x,y]` |
 | `tap <x> <y>` | Taps a point | `at` |
-| `swipe <key> <dx>` | Drags from the element's centre by `dx` points, right when positive, by touch at every size | `at` |
+| `swipe <key> <dx>` | Drags from the element's centre by `dx` points, right when positive, by touch at every size; it is horizontal only | `at` |
+| `scroll <key> <dy>` | Scrolls the scrollable element `key`, or the innermost scrollable under it, by `dy` points, positive down, through the wheel input (D-1027-2) | `at`: where the wheel was sent |
+| `scroll-to <key>` | Scrolls the nearest scrollable holding `key` until it is fully visible; refused with "not found" when no element has the key or no scrollable holds it | `at`: the element's centre |
 | `type <key> <text>` | Taps the element, then types the text; `\n` in it is Return | `at` |
-| `back` | The platform's back: on iPhone and iPad the back gesture, a swipe from the left edge; on the Mac Escape. With nothing to go back to it is refused, "nothing to go back to" | |
-| `frames <n>` | Runs `n` frames of 1/60 s | |
+| `back` | The platform's back. An open sheet or dialog closes first, on every size, and the screens stay. Else on iPhone and iPad the back gesture, a swipe from the left edge; on the Mac Escape. With nothing to go back to it is refused, "nothing to go back to" | |
+| `frames <n>` | Runs `n` frames of 1/60 s, at most 1,200 a command; it does not wait on the clock, so a read off the UI thread lands on a later frame and the caller reads `elements` again | |
 | `shot <name>` | Writes `<name>.png` (letters, digits, `-` and `_`) under `QA_SHOTS`, else a `yard-qa-shots` directory in the system's temporary directory, through `shots::write` | `path` |
 | `store <step>` | Changes the store while the app runs (below) | as below |
 
-elements lists only visible elements with a non-zero rect (D-943-2): an element leaving, transparent, or outside the window is not listed, nor one with no key and no name, label or text. `label` is its accessible name, else its label, else its text. Tap, swipe and type run 10 frames after the input, so what they open has settled; `key` is the first visible element with that key.
+elements lists only visible elements with a non-zero rect (D-943-2): an element leaving, transparent, or outside the window is not listed, nor one that a scrolling list or pane clips away, nor one with no key and no name, label or text. `label` is its accessible name, else its label, else its text. Tap, swipe and type run 10 frames after the input, so what they open has settled; `key` is the first visible element with that key, and a tap on it lands at the centre of the part that shows.
 
 | Store step | Adds | Answers |
 |---|---|---|
@@ -98,7 +100,7 @@ elements lists only visible elements with a non-zero rect (D-943-2): an element 
 | `dm <text>` | A Direct message from flywheel to the owner, on flywheel's page | `id` |
 | `permission [command]` | A permission request from flywheel, waiting on the owner; `\n` in the command is a line break, and more than four lines or 2,000 bytes shows "Show all" | `thread`, `request` |
 
-Home reads every 10 s of frame time, so `frames 620` after a store step lets it show. A run takes at most 300 commands (`qa::BUDGET`); after that every command is refused. The render is the tests' headless one, Linux's rasteriser with the fonts of Check a screen, so a finding says it was seen headless; what needs the real device stays with the owner's install.
+Home reads every 10 s of frame time, so `frames 620` after a store step lets it show; the permission step answers the request it just made, so two in a row give two requests. A run takes at most 300 commands (`qa::BUDGET`); after that every command is refused. The render is the tests' headless one, Linux's rasteriser with the fonts of Check a screen, so a finding says it was seen headless; what needs the real device stays with the owner's install.
 
 ## Where code goes
 
