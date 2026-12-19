@@ -454,7 +454,7 @@ A role's usage per UTC day and its activations in those days (`docs/design/roles
 | `rows[].id` | string | `A-<id>`; each activation queued or ended in the range, newest first, so every activation a day's totals count is listed | activations.id |
 | `rows[].subject` | string | Its subject as `yard activation list` prints it: `<kind>` or `<kind>:<id>` | activations.subject_kind, subject_id |
 | `rows[].ticket` | string or null | `t-<n>` | activations.ticket |
-| `rows[].end_reason` | string or null | `settled`, `waiting`, `unsettled`, `timeout`, `failed`, `stopped`; `null` until it ends | activations.end_reason |
+| `rows[].end_reason` | string or null | `settled`, `waiting`, `unsettled`, `timeout`, `failed`, `stopped`, `compacted`, `interrupted` (roles.md, How an activation ends); `null` until it ends | activations.end_reason |
 | `rows[].resumed` | bool | Whether it resumed an earlier harness session | activations.resumed |
 | `rows[].started_at` | ms or null | When it started | activations.started_at |
 | `rows[].tokens_in`, `rows[].cache_read`, `rows[].cache_write`, `rows[].tokens_out`, `rows[].wall_ms` | integer or null | From its job record; `null` when the record lacks it | activations |

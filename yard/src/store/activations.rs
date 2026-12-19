@@ -154,6 +154,10 @@ pub enum EndReason {
     /// The harness compacted its session and `restore` did not record it
     /// (section 10): its session is reset and it is restarted once.
     Compacted,
+    /// `yardd` found it still running when it started, and its job had
+    /// been cut off with no exit recorded (`lost`) by the restart
+    /// (D-1114-1): restarted, never counted toward "failed twice".
+    Interrupted,
 }
 
 impl EndReason {
@@ -161,7 +165,11 @@ impl EndReason {
     pub fn retried(self) -> bool {
         matches!(
             self,
-            EndReason::Unsettled | EndReason::Timeout | EndReason::Failed | EndReason::Compacted
+            EndReason::Unsettled
+                | EndReason::Timeout
+                | EndReason::Failed
+                | EndReason::Compacted
+                | EndReason::Interrupted
         )
     }
 }
@@ -369,6 +377,9 @@ pub enum Exit {
     /// Stopped because its session was compacted and `restore` did not
     /// record it (section 10).
     Compacted,
+    /// Its job was cut off by a restart of `yardd`, which found it still
+    /// running when it started (D-1114-1).
+    Interrupted,
 }
 
 /// What the engine read of the job when it ended.
@@ -1274,6 +1285,7 @@ impl Store {
             Exit::Stopped => EndReason::Stopped,
             Exit::Timeout => EndReason::Timeout,
             Exit::Compacted => EndReason::Compacted,
+            Exit::Interrupted => EndReason::Interrupted,
             Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
         };
         let now = self.now();
@@ -1340,21 +1352,29 @@ impl Store {
         if over {
             follow_up = false;
         } else if reason.retried() {
-            // A resume that failed starts fresh: the restart of a failed
-            // resume is the activation's first fresh start, not a second
-            // try, and gets its own restart. The resume of an `unsettled`
-            // end is that end's one restart, so a failure of it starts
-            // fresh and the fresh start's end is the second in a row.
+            // A restart of a resume that failed is the activation's first
+            // fresh start, not a second try: it gets its own restart. The
+            // resume of an `unsettled` end is that end's one restart, so a
+            // failure of it starts fresh and the fresh start's end is the
+            // second in a row. An interrupted activation is skipped in the
+            // count: it is no failure, and does not reset it either
+            // (D-1114-1, 3).
             let failed_resume = row.resumed && reason == EndReason::Failed;
-            let second_try = match row.retry_of {
-                Some(_) if failed_resume => false,
-                Some(earlier) => {
-                    let earlier = self.activation(earlier)?;
-                    !(earlier.resumed
-                        && earlier.end_reason == Some(EndReason::Failed)
-                        && earlier.retry_of.is_none())
+            let second_try = reason != EndReason::Interrupted && !failed_resume && {
+                let mut earlier = row.retry_of;
+                loop {
+                    let Some(id) = earlier else {
+                        break false;
+                    };
+                    let earlier_row = self.activation(id)?;
+                    if earlier_row.end_reason == Some(EndReason::Interrupted) {
+                        earlier = earlier_row.retry_of;
+                        continue;
+                    }
+                    break !(earlier_row.resumed
+                        && earlier_row.end_reason == Some(EndReason::Failed)
+                        && earlier_row.retry_of.is_none());
                 }
-                None => false,
             };
             match second_try {
                 // A failure alert's own activation alerts no one, however
