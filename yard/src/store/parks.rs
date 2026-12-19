@@ -218,10 +218,14 @@ pub struct ParkRouting {
     /// beside the owner (console-api.md, "Pieces of work and streams").
     pub triage: String,
     /// Each configured repo's triage role as `Config::repo_triage` resolves
-    /// it: it takes a `spec_gap` park on a ticket of that repo no role filed
-    /// (parks.md section 2) and the repo's milestone asks (order.md
-    /// section 7). Read it through [`ParkRouting::repo_triage`].
+    /// it: it triages the repo's imported issues and takes its milestone
+    /// asks (order.md section 7). Read it through
+    /// [`ParkRouting::repo_triage`].
     pub repo_triage: BTreeMap<String, String>,
+    /// Each configured repo's `[repos.<name>] role`: the taker of a park on
+    /// a ticket of that repo that no fixed route or `parks` list takes
+    /// (parks.md section 2, D-1064-1).
+    pub repo_roles: BTreeMap<String, String>,
     /// The roles with `activations` on, a charter and a model, and what the
     /// store needs of each (`docs/design/roles.md`, sections 3 and 5).
     pub activating: BTreeMap<String, super::Activating>,
@@ -259,6 +263,7 @@ impl Default for ParkRouting {
             starting: Vec::new(),
             triage: crate::config::DEFAULT_TRIAGE.to_string(),
             repo_triage: BTreeMap::new(),
+            repo_roles: BTreeMap::new(),
             activating: BTreeMap::new(),
             attach_stale_secs: BTreeMap::new(),
             charters: BTreeMap::new(),
@@ -268,72 +273,55 @@ impl Default for ParkRouting {
 }
 
 impl ParkRouting {
-    /// The taker of a park with `reason` on a ticket `filed_by` filed: the
-    /// role whose `parks` list holds the reason, else section 2's table. A
-    /// `host_fit` park is `[alerts] host`'s whatever a `parks` list holds
-    /// (models.md M6), as its alert is.
-    pub fn taker(&self, reason: &str, filed_by: Option<&str>) -> String {
-        self.taker_in(reason, filed_by, None)
-    }
-
-    /// The role that triages `repo`, as `Config::repo_triage` resolved it;
-    /// `triage` for a repo the config does not name (D-741-1).
+    /// The role that triages `repo`'s imported issues, as
+    /// `Config::repo_triage` resolved it; `triage` for a repo the config
+    /// does not name (D-741-1).
     pub fn repo_triage(&self, repo: &str) -> &str {
         self.repo_triage.get(repo).unwrap_or(&self.triage)
     }
 
-    /// As `taker`, for a ticket of `repo`: a `spec_gap` park no role's
-    /// filing claims goes to the repo's triage role when that is a
-    /// configured role, else surveyor (parks.md section 2, yard#1244,
-    /// D-741-1).
+    /// The taker of a park with `reason` on a ticket of `repo` that
+    /// `filed_by` filed (parks.md section 2, D-1064-1), in this order:
+    ///
+    /// 1. a fixed route: `host_fit` to `[alerts] host`, `workflow_edit` to
+    ///    the first holder of the `workflows` grant (`owner` with none);
+    /// 2. for `spec_gap`, the filer when it is the repo's role;
+    /// 3. the role whose `parks` list holds the reason;
+    /// 4. the repo's role, `[repos.<name>] role`.
+    ///
+    /// A park of a repo the config does not name, which no step above
+    /// takes, is the owner's. A `question`'s `[questions]` route is read
+    /// before this, in [`Store::park_taker`].
     pub fn taker_in(&self, reason: &str, filed_by: Option<&str>, repo: Option<&str>) -> String {
-        // A `spec_gap` park goes to the filer whatever a `parks` list holds
-        // (review-rounds.md, section 1d): the filer is the role that can rule.
-        // A stop by hand follows a `parks` list like any other reason, and
-        // the stop's report goes to the same role (identities.md ticket 17).
-        if !matches!(reason, "spec_gap" | "host_fit")
-            && let Some(role) = self.parks.get(reason)
-        {
-            return role.clone();
-        }
-        let taker = match reason {
-            "questions" => filed_by
-                .filter(|filer| self.is_role(filer))
-                .unwrap_or("surveyor"),
-            "spec_gap" => filed_by
-                .filter(|filer| self.is_role(filer))
-                .or_else(|| {
-                    Some(repo.map_or(self.triage.as_str(), |repo| self.repo_triage(repo)))
-                        .filter(|triage| self.is_role(triage))
-                })
-                .unwrap_or("surveyor"),
-            // pipeline.md, "Splitting a big ticket": the triage role splits
-            // the ticket or rules it stays whole.
-            "too_big" => Some(repo.map_or(self.triage.as_str(), |repo| self.repo_triage(repo)))
-                .filter(|triage| self.is_role(triage))
-                .unwrap_or("surveyor"),
-            "surveyor" | "no_ci_job" | "cause_not_found" | "pr_closed" | "nothing_built" => {
-                "surveyor"
-            }
-            "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost"
-            | "ready_failed" => "switchyard",
-            // ci-throughput.md section 6: yardd unparks it itself; the
-            // switchyard looks only when one stays.
-            "evicted" => "switchyard",
+        let owner = repo.and_then(|repo| self.repo_roles.get(repo));
+        match reason {
             // models.md M6: the host's harness refusals are the host
             // role's to cure.
-            "host_fit" => self.alerts.host.first(),
-            "workflow_edit" => self.workflows.first().map_or(super::OWNER, String::as_str),
-            // Merges are the coordinator's area (t-909, D-909-1).
-            "merge_workflow" => "coordinator",
-            // job_failed, finding_stuck, ci_failed, merge_conflict,
-            // merge_refused, head_moved, round_limit, no_progress,
-            // spend.stopped, stopped, pipeline_changed (pipeline.md), and a
-            // reason this build does not know:
-            // the lane cannot go on.
-            _ => "flywheel",
-        };
-        taker.to_string()
+            "host_fit" => return self.alerts.host.first().to_string(),
+            // A permission, not a choice of role (identities.md).
+            "workflow_edit" => {
+                return self
+                    .workflows
+                    .first()
+                    .map_or(super::OWNER, String::as_str)
+                    .to_string();
+            }
+            // review-rounds.md, section 1d: the filer can rule, while it
+            // still owns the repo; else the `parks` list and the repo's role
+            // decide as for any reason.
+            "spec_gap" => {
+                if let Some(filer) = filed_by
+                    .filter(|filer| owner.is_some_and(|o| o == filer) && self.is_role(filer))
+                {
+                    return filer.to_string();
+                }
+            }
+            _ => {}
+        }
+        if let Some(role) = self.parks.get(reason) {
+            return role.clone();
+        }
+        owner.map_or(super::OWNER, String::as_str).to_string()
     }
 
     fn is_role(&self, name: &str) -> bool {
@@ -491,26 +479,14 @@ impl Store {
     /// routed now.
     pub fn park_taker(&self, reason: &str, ticket: TicketId) -> Result<String, StoreError> {
         // A job's question goes to the role `[questions]` names for its
-        // kind, else to a role whose `parks` list holds `question`, else to
-        // the kind's default role (`docs/design/pipeline.md`, section 2).
+        // kind, then as any park (`docs/design/pipeline.md`, section 2).
         if reason == "question"
             && let Some(asked) = self.newest_question(ticket)?
+            && let Some(role) = self.routing.questions.role(asked.text("kind"))
         {
-            let kind = asked.text("kind");
-            let role = self.routing.questions.role(kind).or_else(|| {
-                (!self.routing.parks.contains_key(reason))
-                    .then(|| super::handoffs::question_role(kind))
-                    .flatten()
-            });
-            if let Some(role) = role {
-                return Ok(role.to_string());
-            }
+            return Ok(role.to_string());
         }
-        let repo = if matches!(reason, "spec_gap" | "too_big") {
-            self.ticket_repo(ticket)?
-        } else {
-            None
-        };
+        let repo = self.ticket_repo(ticket)?;
         Ok(self
             .routing
             .taker_in(reason, self.filed_by(ticket)?.as_deref(), repo.as_deref()))

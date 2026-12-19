@@ -65,46 +65,55 @@ Rejected: a park after a wait has lasted too long. It turns one outage into one 
 
 ## 2. Every park has one taker
 
-The `parked` event gains `for`: who takes it, a role in every case but the one the table marks. The conductor does not choose it; the store call that appends `parked` fills it from the table below, so every park, whoever writes it, has one.
+The `parked` event gains `for`: who takes it, a role in every case but the one the table marks. The conductor does not choose it; the store call that appends `parked` fills it by the rule below, so every park, whoever writes it, has one.
 
-| Reason | Taker | Why that role |
+Every repo names the role that owns it, `[repos.<name>] role` (repos.md section 2); config load fails when a repo has none, or names a role that is not configured, and names the repo. One role per repo (the 12-19 ruling), so a park goes to the ticket's repo's role (D-1064-1):
+
+1. A fixed route: a `question` to the role `[questions]` names for its kind (pipeline.md section 2), `host_fit` (models.md (A host that cannot run a ticket's steps)) to the role `[alerts] host` names, and `workflow_edit` to the `workflows` grant's first holder, since that is a permission, not a choice of role.
+2. For `spec_gap`, the role that filed the ticket, while that role is still the repo's role.
+3. A role whose `parks` list (roles.md section 1) holds the reason.
+4. Otherwise the repo's role. A ticket on a repo no config lists goes to `owner`.
+
+The `parks` lists keep today's routing on deploy, and come out when the roles merge. The triage role (`[repos.<name>.import] triage`, `[console] triage`) decides no park: it only triages imported issues, and defaults to the repo's role.
+
+| Reason | Taker | What it asks |
 |---|---|---|
-| `questions` | The role that filed the ticket; the ticket's repo's role (`[repos.<name>] role`) when no role did | The filer knows what was meant |
-| `question` (pipeline.md (A job ends through a tool)) | The role `[questions]` names for its `kind`, else the ticket's repo's role | The role that owns the kind of answer. `yard park move` hands it on when it is another's |
-| `pipeline_changed` (pipeline.md, P7) | the ticket's repo's role | The ticket's last node is gone from its pipeline: a role places it at a node with `yard ticket place`, under a decision |
-| `spec_gap` (review-rounds.md) | The role that filed the ticket; when no role did, the ticket's repo's role | The same |
-| `surveyor` (records from before review-rounds.md; the reason keeps its old name) | the ticket's repo's role | |
-| `no_ci_job` (review-rounds.md) | the ticket's repo's role | Waiving a proof is a judgement about the ticket |
-| `cause_not_found` (review-rounds.md) | the ticket's repo's role | Whether to rule on the cause, diagnose again or close is a judgement about the ticket |
-| `too_big` (pipeline.md, "Splitting a big ticket"; t-955) | The ticket's repo's role | At PR open the branch changes over twice `split_lines`. `seen` holds the size and the biggest paths. The role splits the ticket with `yard ticket close <ticket> --split <json>` (pipeline.md), or rules it whole with `yard unpark --ruling`; that ruling records `ticket.whole` and the PR opens. Only that role may rule it |
-| `pr_closed` | the ticket's repo's role | Whether the ticket still stands |
-| `nothing_built` (#124) | the ticket's repo's role | The ticket is done already, or says too little to build |
-| `job_failed` | the ticket's repo's role | A lane that cannot go on |
-| `finding_stuck` (review-rounds.md, #141) | the ticket's repo's role | A finding two verifies left open: the lane cannot go on |
-| `ci_failed` | the ticket's repo's role | The same. It parks after yardd's own CI fix round (repos.md, `rerun_failed_checks`): when the round's head fails CI again, the fix job says the failure is not the change's, or no failed check is an Actions job. Or on a shared failure: a failing test also failed in the last 6 hours on another ticket's unrelated head, and `seen` names the tests and tickets |
-| `merge_conflict` | the ticket's repo's role | A merge repair failed: the job failed, left uncommitted changes, made no merge commit or left markers, or the repaired merge fails the local check after the one repair it sends the lane's last build or fix; `seen` names the way. Or the conflict was at the claim step, the one place that gets no repair (contracts.md, Conductor). Every conflict elsewhere is repaired, with no cap; the taker also gets a `report` at a ticket's third repair and every third after |
-| `merge_refused` | the ticket's repo's role | |
-| `head_moved` | the ticket's repo's role | Someone pushed to the lane's branch |
-| `round_limit` | the ticket's repo's role | A brake |
-| `no_progress` | the ticket's repo's role | A brake |
-| `no_issue` (repos.md section 2) | the ticket's repo's role | The repo's `pr_title` or `commit_message` names `{issue}` and the ticket has no linked issue; `seen` names the ticket and the key. The taker gives the ticket an issue or has the key changed, then unparks |
-| `branch_missing` (move.md section 4) | the ticket's repo's role | The ticket's branch is gone from the remote. `seen` names it; the taker pushes it back and unparks, or closes the ticket |
-| `spend.stopped` | the ticket's repo's role | A brake: the ticket's cost passed eight times the upper median cost of its repo's merged tickets of the same effective tier, or of all its repo's merged tickets when fewer than 3 share its tier (`median_of` `tier` or `all`, `median_tier` naming the tier). It catches a ticket costing far more than its peers; a ticket that keeps looping parks through `round_limit` and `no_progress`. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). After an unpark the brake is armed again: it stops the ticket once more when its cost passes its cost at the last `spend.stopped` plus the same limit, so each unpark grants one more limit's worth and no more (t-350 ran $257 past one unpark; DECISION-spend-1). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
-| `stopped` (console-api.md, the stop-lane button) | the ticket's repo's role | Someone stopped the job by hand; `seen` names who. A role whose `parks` list holds `stopped` takes it, as for any reason; with none, the ticket's repo's role. The stop's `report` goes to the same role, and none is sent when that role is the stopper |
-| `ci_missing` | the ticket's repo's role | CI did not start: tooling. `seen` says why, below |
-| `environment` (review-rounds.md) | the ticket's repo's role | The host or a tool failed, not the change |
-| `denied` | the ticket's repo's role | A guard refused a command the job needed. Rules below |
-| `pass_failed` | the ticket's repo's role | The conductor itself failed three times: a defect in yard or its host |
-| `host_lost` (worker.md) | the ticket's repo's role | A host failed, not the change: `yard host forget` gave up the host the ticket was placed on, and its worktree with it |
-| `ready_failed` (move.md (Draft pull requests)) | the ticket's repo's role | GitHub would not mark a draft PR ready at the merge step: it refused (403, 404, 422), or an error that may clear failed again after one retry. `seen` holds GitHub's status and message. Usually the App's installation lacks `pull_requests: write`, which `yard doctor` reports; widening it is the owner's |
-| `merge_workflow` (t-909) | coordinator | Merges are its area. A PR that edits `.github/workflows/` passed every gate, and GitHub refused the App's merge with 403: the App lacks `workflows`, and is never given it. It parks at once, with no retry. `seen` names the PR, GitHub's message and the hand merge with the head pinned (`gh pr merge <pr> --repo <repo> --<method> --match-head-commit <head>`). Next: merge the PR by hand so, then unpark. The unpark runs the merge pass again, with no path of its own: a merged PR finishes as any merged PR does, and one still open meets the 403 and parks `merge_workflow` again. The owner is not the taker |
+| `questions` | The repo's role | The questions step found what the ticket does not settle |
+| `question` (pipeline.md (A job ends through a tool)) | `[questions]`'s role for the question's `kind` (`design`, `process`, `tools`); with none set, as any reason | The role that owns the kind of answer. `yard park move` hands it on when it is another's |
+| `pipeline_changed` (pipeline.md, P7) | The repo's role | The ticket's last node is gone from its pipeline: a role places it at a node with `yard ticket place`, under a decision |
+| `spec_gap` (review-rounds.md) | The role that filed the ticket while it is the repo's role; otherwise as any reason | The filer knows what was meant |
+| `surveyor` (records from before review-rounds.md) | The repo's role | |
+| `no_ci_job` (review-rounds.md) | The repo's role | Waiving a proof is a judgement about the ticket |
+| `cause_not_found` (review-rounds.md) | The repo's role | Whether to rule on the cause, diagnose again or close is a judgement about the ticket |
+| `too_big` (pipeline.md, "Splitting a big ticket"; t-955) | The repo's role | At PR open the branch changes over twice `split_lines`. `seen` holds the size and the biggest paths. The role splits the ticket with `yard ticket close <ticket> --split <json>` (pipeline.md), or rules it whole with `yard unpark --ruling`; that ruling records `ticket.whole` and the PR opens. Only that role may rule it |
+| `pr_closed` | The repo's role | Whether the ticket still stands |
+| `nothing_built` (#124) | The repo's role | The ticket is done already, or says too little to build |
+| `job_failed` | The repo's role | A lane that cannot go on |
+| `finding_stuck` (review-rounds.md, #141) | The repo's role | A finding two verifies left open: the lane cannot go on |
+| `ci_failed` | The repo's role | The same. It parks after yardd's own CI fix round (repos.md, `rerun_failed_checks`): when the round's head fails CI again, the fix job says the failure is not the change's, or no failed check is an Actions job. Or on a shared failure: a failing test also failed in the last 6 hours on another ticket's unrelated head, and `seen` names the tests and tickets |
+| `merge_conflict` | The repo's role | A merge repair failed: the job failed, left uncommitted changes, made no merge commit or left markers, or the repaired merge fails the local check after the one repair it sends the lane's last build or fix; `seen` names the way. Or the conflict was at the claim step, the one place that gets no repair (contracts.md, Conductor). Every conflict elsewhere is repaired, with no cap; the taker also gets a `report` at a ticket's third repair and every third after |
+| `merge_refused` | The repo's role | |
+| `head_moved` | The repo's role | Someone pushed to the lane's branch |
+| `round_limit` | The repo's role | A brake |
+| `no_progress` | The repo's role | A brake |
+| `no_issue` (repos.md section 2) | The repo's role | The repo's `pr_title` or `commit_message` names `{issue}` and the ticket has no linked issue; `seen` names the ticket and the key. The taker gives the ticket an issue or has the key changed, then unparks |
+| `branch_missing` (move.md section 4) | The repo's role | The ticket's branch is gone from the remote. `seen` names it; the taker pushes it back and unparks, or closes the ticket |
+| `spend.stopped` | The repo's role | A brake: the ticket's cost passed eight times the upper median cost of its repo's merged tickets of the same effective tier, or of all its repo's merged tickets when fewer than 3 share its tier (`median_of` `tier` or `all`, `median_tier` naming the tier). It catches a ticket costing far more than its peers; a ticket that keeps looping parks through `round_limit` and `no_progress`. A job with no cost recorded counts at the median cost of the repo's jobs of its step and the tier it ran under, else of its step, else $0; the payload's `estimated_jobs` and `jobs_at_zero` count those jobs (models.md section 3). After an unpark the brake is armed again: it stops the ticket once more when its cost passes its cost at the last `spend.stopped` plus the same limit, so each unpark grants one more limit's worth and no more (t-350 ran $257 past one unpark; DECISION-spend-1). The record is `spend.stopped`, not `parked`; it gets a taker and a topic the same way |
+| `stopped` (console-api.md, the stop-lane button) | The repo's role | Someone stopped the job by hand; `seen` names who. A role whose `parks` list holds `stopped` takes it, as for any reason; with none, the repo's role. The stop's `report` goes to the same role, and none is sent when that role is the stopper |
+| `ci_missing` | The repo's role | CI did not start: tooling. `seen` says why, below |
+| `environment` (review-rounds.md) | The repo's role | The host or a tool failed, not the change |
+| `denied` | The repo's role | A guard refused a command the job needed. Rules below |
+| `pass_failed` | The repo's role | The conductor itself failed three times: a defect in yard or its host |
+| `host_lost` (worker.md) | The repo's role | A host failed, not the change: `yard host forget` gave up the host the ticket was placed on, and its worktree with it |
+| `ready_failed` (move.md (Draft pull requests)) | The repo's role | GitHub would not mark a draft PR ready at the merge step: it refused (403, 404, 422), or an error that may clear failed again after one retry. `seen` holds GitHub's status and message. Usually the App's installation lacks `pull_requests: write`, which `yard doctor` reports; widening it is the owner's |
+| `merge_workflow` (t-909) | The repo's role | A PR that edits `.github/workflows/` passed every gate, and GitHub refused the App's merge with 403: the App lacks `workflows`, and is never given it. It parks at once, with no retry. `seen` names the PR, GitHub's message and the hand merge with the head pinned (`gh pr merge <pr> --repo <repo> --<method> --match-head-commit <head>`). Next: merge the PR by hand so, then unpark. The unpark runs the merge pass again, with no path of its own: a merged PR finishes as any merged PR does, and one still open meets the 403 and parks `merge_workflow` again. The owner is not the taker |
 | `workflow_edit` (identities.md) | The first role in config order that holds the `workflows` grant; `owner` when none does | Only a holder can push the change; with no holder, only the owner can |
 
-Two routes stay fixed: `spec_gap` goes first to the role that filed the ticket, else to the ticket's repo's role, and `host_fit` (models.md (A host that cannot run a ticket's steps)) goes to the role `[alerts] host` names, whatever a role's `parks` lists. A `question` park goes first to the role `[questions]` names for its kind (pipeline.md section 2).
-
-Every default taker is the ticket's repo's role, `[repos.<name>] role` (roles.md section 1, Areas), whatever the park's reason; the chief of staff, which runs with `activations = false`, takes none by default.
+Every default taker is the ticket's repo's role, `[repos.<name>] role` (roles.md section 1, Areas), whatever the park's reason, unless a role's `parks` list holds the reason (section 2's order); the chief of staff, which runs with `activations = false`, takes none by default.
 
 Amended: owner 2026-12-19, one role per repo. Default takers that named a scheduling, design, tooling or triage role now name the repo's role or the chief of staff.
+
+Before a deploy of this routing the coordinator runs `yard config check` with the new build against the live `yard.toml`: it prints each park reason's taker for each repo that differs from where the reason went before the repo's role, and exits 1 when any does (D-1064-3). The coordinator logs on the ticket that none differs, and a difference blocks the deploy.
 
 Three reasons get more than a taker:
 
@@ -132,7 +141,7 @@ An author job ends through `yard job end` (pipeline.md (A job ends through a too
 
 The conductor reads the first word after `BLOCKED`: `environment:` or `denied:` gives the `blocked` result of that kind, with the rest of the line as `text`. A `denied:` line is split on the labelled markers ` | cwd: ` and ` | refused by: `, at the last occurrence of each, so a pipe inside the command survives, into `command`, `cwd` and `refused`. A `denied:` line missing a part parks `denied` with the whole line in `text` and the parts it did give; it never falls to `job_failed`. Any other `STATUS: BLOCKED` line is a failed job, as today.
 
-What the conductor adds. The taker should not have to ask, so the park's `seen` also carries what yard already knows: the host, the job's id, its model with the family and provider the job's row records, the worktree path, the head and the job log's path. The job row does not record the harness (config's `harness` is read by the `not-harness` mark only, move.md section 9), so `seen` names none until it does. An `environment` park adds a reading of the host that ran the job, taken by that host when the job's result is read, not by yardd: available memory, free swap, and free disk on the filesystem of the lane worktrees. A worker's reading is the worker's; a result from a host that sends none says `not read`. A build killed for memory prints no error of its own, and the reading is then the only evidence. An `environment` park raised by a verify finding has a `seen` of one line per finding in `spec_gap`'s form (review-rounds.md section 1d), then all of the above: the host, the verify job's id, its model with family and provider, the worktree path, the head, the job log's path and the host reading. The taker, switchyard, does not have to search the store for the machine or the log.
+What the conductor adds. The taker should not have to ask, so the park's `seen` also carries what yard already knows: the host, the job's id, its model with the family and provider the job's row records, the worktree path, the head and the job log's path. The job row does not record the harness (config's `harness` is read by the `not-harness` mark only, move.md section 9), so `seen` names none until it does. An `environment` park adds a reading of the host that ran the job, taken by that host when the job's result is read, not by yardd: available memory, free swap, and free disk on the filesystem of the lane worktrees. A worker's reading is the worker's; a result from a host that sends none says `not read`. A build killed for memory prints no error of its own, and the reading is then the only evidence. An `environment` park raised by a verify finding has a `seen` of one line per finding in `spec_gap`'s form (review-rounds.md section 1d), then all of the above: the host, the verify job's id, its model with family and provider, the worktree path, the head, the job log's path and the host reading. The taker does not have to search the store for the machine or the log.
 
 When the owner is the taker. A `workflow_edit` park with no grant holder, and any park moved to `owner`, has its notice in the owner's Needs you. Two console writes end it, both signed (identities.md section 4):
 
@@ -143,7 +152,7 @@ When the owner is the taker. A `workflow_edit` park with no grant holder, and an
 
 A ruling, a new ticket body or a model choice stays a role's: the owner who wants one moves the park to the role with the reason.
 
-The table is the default. A role's `parks` list in config (roles.md section 1) moves a reason to that role; when two roles list one reason, config load fails naming both. So a reason is never on no list and never on two.
+A role's `parks` list in config (roles.md section 1) moves a reason to that role ahead of the repo's role, for every repo; when two roles list one reason, config load fails naming both. So a reason is never on two lists.
 
 When `parked` is appended, in the same transaction, `yardd` writes the park's notice to the taker (console-api.md, A stop's notice). A park opens no thread:
 
@@ -458,6 +467,7 @@ Rejected: counting blocked time as a reason in `ticket_waits`. Its rows are writ
 | identities.md section 5, the `workflows` permission | Points here for the two cases |
 | contracts.md Events, reasons (t-955) | Adds `too_big`; `ticket.whole` on its ruling |
 | roles.md section 1, `parks` | A reason on no role's list takes the default of section 2; two roles listing one reason fail config load |
+| contracts.md Config, repos.md section 2 (D-1064-1) | `[repos.<name>] role` is required and names a configured role; a reason on no `parks` list goes to the repo's role; the triage role decides no park |
 
 ## Old amendment numbers
 

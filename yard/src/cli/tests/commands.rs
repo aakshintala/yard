@@ -86,7 +86,7 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
         "check = \"cargo test\"\n",
         "check = \"cargo test\"\nbriefs = \"own-briefs\"\n",
         1,
-    ) + "\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\ncheck = \"true\"\n";
+    ) + "\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\nrole = \"surveyor\"\ncheck = \"true\"\n";
     let mut config = Config::parse(&text, &dir).unwrap();
     config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let own = dir.join("own-briefs");

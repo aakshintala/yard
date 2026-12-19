@@ -208,12 +208,19 @@ impl Store {
                 "{ticket} is not parked too_big: only a ticket parked too_big is split by hand"
             )));
         }
-        let repo = self.ticket(ticket)?.repo;
-        let taker = self.routing.taker_in("too_big", None, Some(&repo));
+        // The recorded taker: a park moved by hand, or opened before a
+        // routing change, is split by the role holding it.
+        let taker = match self.open_park(ticket)? {
+            Some(park) => park.addressee,
+            None => {
+                let repo = self.ticket(ticket)?.repo;
+                self.routing.taker_in("too_big", None, Some(&repo))
+            }
+        };
         // Admin passes every role check (identities.md, section 1).
         if by != taker && by != super::ADMIN {
             return Err(refuse(format!(
-                "{ticket} is parked too_big: only {taker}, the repo's triage role, splits it"
+                "{ticket} is parked too_big: only {taker}, its park's taker, splits it"
             )));
         }
         let filed = self.file_slices(ticket, &[], &slices, 0, |filed| {

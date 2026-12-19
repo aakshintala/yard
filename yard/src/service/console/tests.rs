@@ -214,9 +214,18 @@ fn world_from(
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
+    // The tickets here are filed on repos no config lists: each repo's role
+    // takes its parks (D-1064-1).
+    let mut routing = config.park_routing();
+    for (repo, role) in [("example/yard", "flywheel"), ("example/fiber", "surveyor")] {
+        routing
+            .repo_roles
+            .entry(repo.to_string())
+            .or_insert_with(|| role.to_string());
+    }
     let store = Store::open(&config.database, clock.clone())
         .unwrap()
-        .with_routing(config.park_routing());
+        .with_routing(routing);
     // yardd's first configured open reads the milestone list once; do it
     // here so no command's answer is charged with that one-time write.
     store.seed_milestones(&config.milestones()).unwrap();

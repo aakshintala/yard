@@ -468,6 +468,12 @@ pub enum ConfigCommand {
     /// listen` is refused, naming the key: those take a restart. Appends
     /// `config.reloaded`, naming the keys that changed. Admin only.
     Reload,
+    /// Load the config this command runs with and say where each park reason
+    /// goes for each repo, against where it went before parks followed the
+    /// repo's role (parks.md section 2). Exits 1, naming each reason that
+    /// moved; the coordinator runs it with the new build against the live
+    /// yard.toml before a deploy, and a difference blocks the deploy.
+    Check,
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]

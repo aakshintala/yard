@@ -1,6 +1,6 @@
 //! t-955: a ticket expected to be big is split into ordered slices at its
 //! questions step, and a built branch over twice `split_lines` parks
-//! `too_big` until its triage role splits it or rules it whole.
+//! `too_big` until its park's taker splits it or rules it whole.
 
 use super::*;
 use yard::ports::job_runner::Slice;
@@ -111,11 +111,14 @@ fn a_2000_line_branch_parks_too_big_and_a_whole_ruling_lets_it_go_on() {
         "the branch changes 2000 lines, over 1600 (twice split_lines)\n\
          paths: src/widget.rs (2000)"
     );
-    // Only the repo's triage role rules it whole.
+    // Only the park's taker, the repo's role, rules it whole.
     let refused = rule_whole(&world, ticket, "flywheel").unwrap_err();
-    assert!(refused.to_string().contains("triage role"), "{refused}");
+    assert!(
+        refused.to_string().contains("its park's taker"),
+        "{refused}"
+    );
     assert!(!world.store.is_whole(ticket).unwrap());
-    let triage = ParkRouting::default().taker_in("too_big", None, Some(REPO));
+    let triage = world.store.park_taker("too_big", ticket).unwrap();
     rule_whole(&world, ticket, &triage).unwrap();
     assert!(world.store.is_whole(ticket).unwrap());
 
@@ -225,13 +228,16 @@ fn a_hand_split_at_the_too_big_park_files_slices_that_stay_slices_and_keeps_depe
         {"title": "the store", "body": "Build it.", "leaves": "main green"},
         {"title": "the step", "body": "Use it.", "leaves": "main green"},
     ]);
-    // Only the repo's triage role splits.
+    // Only the park's taker, the repo's role, splits.
     let refused = world
         .store
         .split_by_hand(parent, "flywheel", &slices)
         .unwrap_err();
-    assert!(refused.to_string().contains("triage role"), "{refused}");
-    let triage = ParkRouting::default().taker_in("too_big", None, Some(REPO));
+    assert!(
+        refused.to_string().contains("its park's taker"),
+        "{refused}"
+    );
+    let triage = world.store.park_taker("too_big", parent).unwrap();
     let filed = world.store.split_by_hand(parent, &triage, &slices).unwrap();
 
     assert_eq!(filed.len(), 2);

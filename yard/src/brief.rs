@@ -4300,7 +4300,7 @@ mod tests {
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(!text.contains("running"), "{text}");
         assert!(
-            text.contains("parked t-1: questions for surveyor, 0 min"),
+            text.contains("parked t-1: questions for flywheel, 0 min"),
             "{text}"
         );
     }
@@ -4318,7 +4318,7 @@ mod tests {
             .unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(
-            text.contains("parked t-1: questions for surveyor"),
+            text.contains("parked t-1: questions for flywheel"),
             "{text}"
         );
         assert!(
@@ -4326,7 +4326,7 @@ mod tests {
             "{text}"
         );
         store
-            .move_park(t1, "switchyard", "surveyor", Some("a guard"), || Ok(()))
+            .move_park(t1, "switchyard", "flywheel", Some("a guard"), || Ok(()))
             .unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(
@@ -4343,7 +4343,7 @@ mod tests {
             factory.contains("- parked t-2: ci_failed for flywheel,"),
             "{factory}"
         );
-        assert!(!factory.contains("for surveyor"), "{factory}");
+        assert!(!factory.contains("questions for flywheel"), "{factory}");
     }
 
     #[test]
