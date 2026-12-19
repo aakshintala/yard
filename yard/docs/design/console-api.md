@@ -1051,6 +1051,7 @@ The same table routes the condition alerts of parks.md section 1, which are not 
 | `ci:<repo>` | `ci = "<chief of staff>"` |
 | `fit:<step>` | `fit`, unset: the role `host` names |
 | `github` | `github = ["<chief of staff>"]`, and every repo's role gets a copy |
+| `stall:<ticket>`, `churn:<ticket>`, `idle:<host>` (pipeline.md section 8, the watch) | `stall`, `churn`, `idle`, each `"<chief of staff>"`; the deployed config names the coordinator |
 | A failed check outside the repo's main checks (dispatcher) | `check_outside_main`, unset: the repo's role (`[repos.<name>] role`) |
 
 The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.

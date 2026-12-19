@@ -395,6 +395,18 @@ A wake signal ends the pause early (t-1101). It is raised by:
 
 A woken pause returns once `[service] wake_floor_secs` (default 2, never above `tick_secs`) has passed since the last tick ended, so a burst of commands cannot spin the dispatcher. The signal is one flag, not a count: any number of wakes during a tick or its pause make one following tick, and the flag is cleared as that tick starts, so a wake raised while it runs makes one more. With no wake, ticks stay `tick_secs` apart.
 
+## 8. The watch
+
+Some faults raise no event: a job that died on a host leaves its ticket silent, a loop of parks or main merges goes round without a new kind of event, and a free lane stays free while tickets wait. Each tick, at most once a minute, `yardd` reads these itself, with no model session, and opens a wait condition for each that holds (D-1148-1; `src/dispatcher/watch.rs`). Its alert goes at once to the role `[alerts]` names for its key, which defaults to the `coordinator` role when the config configures one, else `flywheel` (roles.md section 9, "The coordinator's watch duties").
+
+| Condition | Holds while | Key |
+|---|---|---|
+| `stall:<ticket>` | The open ticket has a claim row on a host, its lease lapsed or not (a job that died leaves the row), or has a PR open (an `open_pr.done` with no `merge.done` or `after_merge.pr_closed` after it), and its last event is 45 minutes old. A stopped ticket is not stalled: its park is with a role already. Nor is one another wait condition holds while that condition is under 45 minutes old: its alert names what it waits on, and past that the ticket is stalled too | `stall` |
+| `churn:<ticket>` | The open ticket is parked and its last two `parked` events have the same `reason` (an `unparked` ends the episode), or 3 or more of `wait_ci.merged_main`, `wait_ci.merged_main_before_rerun` and `merge.repair_started` came after its last `wait_ci.done` | `churn` |
+| `idle:<host>` | The host's worker is connected, its lane cap is above the lanes taken, and a ticket the host may take (its marks, its repo served by the host, a host of its kind, not pinned to another host) has had an open `lane_cap` or `outranked` wait for 10 minutes. A paused launch writes `paused` rows, so it raises none | `idle` |
+
+One alert per condition until it clears. A condition holds no ticket, so a park cannot release it; the watch closes it, with the clearing line on its alert's topic, the first pass it no longer holds: an event on the stalled ticket, a stop or a close, a green head or a different park reason, a lane taken. A watch with nothing holding writes nothing and starts no activation, so it is never an activation that ended badly. Quota pacing is not watched: the spend brake holds a ticket at a cap.
+
 ## Cost
 
 - The engine: the fold walks a table where it now matches an enum. The 30 rules of contracts.md keep their code and move under a node type.
@@ -416,6 +428,7 @@ A woken pause returns once `[service] wake_floor_secs` (default 2, never above `
 - `yard.example.toml`: `[pipeline]`, `[forms]`; `[service] wake_floor_secs` beside `tick_secs` (section 7).
 - Splitting a big ticket (t-955): repos.md `split_lines`; parks.md reason `too_big`; contracts.md `ticket.split`, `ticket.whole` and the git port's `branch_lines`.
 - A verify resuming its reviewer (t-1086): the git port's `lines_between`.
+- The watch (t-1148): `[alerts]` gains `stall`, `churn` and `idle`; console-api.md's table of condition routes gains their rows.
 
 ## Decided
 
@@ -426,3 +439,4 @@ A woken pause returns once `[service] wake_floor_secs` (default 2, never above `
 5. One author session per lane, resumed by every author node. A new one starts only when the old cannot be resumed. Reviewers are always fresh; a verify resumes its reviewer for a fix of no more than 200 lines in the files that reviewer's findings name, never for `second_review`.
 6. After a compaction the brief is put back, not a handoff.
 7. The local check is yard's step. A pass leaves a receipt keyed by tree, command, tools and host, good for a few days; a failure resumes the author; exit 75 is a rerun.
+8. What no event reports, `yardd` watches with no model session (D-1148-1): a stall, churn and idle lanes, each raised as a condition alert only while it holds. No timer wakes a role. Rejected: a coordinator activation every 30 minutes; a watch of quota pacing.

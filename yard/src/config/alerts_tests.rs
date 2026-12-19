@@ -54,3 +54,22 @@ fn alerts_name_configured_roles_and_wait_at_least_a_minute_for_the_owner() {
         assert!(error.contains(&format!("{key} is 0")), "{error}");
     }
 }
+
+/// A config with a coordinator routes the watch's keys it leaves unset to
+/// the coordinator; one that sets a key keeps it (pipeline.md section 8).
+#[test]
+fn the_watch_keys_default_to_a_configured_coordinator() {
+    let text = testing::text("yard.db");
+    let none = Config::parse(&text, Path::new("")).unwrap().alerts;
+    assert_eq!(none.stall.first(), "flywheel");
+    let with = format!("{text}\n[roles.coordinator]\n\n[alerts]\nchurn = \"surveyor\"\n");
+    let alerts = Config::parse(&with, Path::new("")).unwrap().alerts;
+    assert_eq!(
+        (
+            alerts.stall.first(),
+            alerts.churn.first(),
+            alerts.idle.first()
+        ),
+        ("coordinator", "surveyor", "coordinator")
+    );
+}
