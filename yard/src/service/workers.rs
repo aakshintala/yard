@@ -509,7 +509,11 @@ impl Listener {
                         self.shared.workers.heard(&host, &message);
                         self.keep_worker(|store| store.worker_threads(&host, *test_threads));
                     }
-                    connection.receive(message)
+                    let finished = matches!(message, Message::Finished { .. });
+                    connection.receive(message);
+                    if finished {
+                        self.shared.wake.raise();
+                    }
                 })
                 .is_none()
             {
@@ -669,7 +673,13 @@ impl Listener {
                 if review {
                     self.receipt(receipt_store, connection, &message);
                 }
+                let finished = matches!(message, Message::Finished { .. });
                 connection.receive(message);
+                // A job's end frees what it held: the dispatcher looks at
+                // once (worker.md section 1, `finished`).
+                if finished {
+                    self.shared.wake.raise();
+                }
                 if capacity && !review {
                     self.apply_ceiling(host);
                 }
@@ -2187,6 +2197,29 @@ mod tests {
         stream.write_all(finished("t-1-check-1-1").as_bytes()).ok();
         assert!(!connection.has_finished("t-1-check-1-1"));
         gone(&shared);
+    }
+
+    /// A worker's `finished` raises the dispatcher's wake, so the next tick
+    /// need not wait out `tick_secs` (pipeline.md, "Tick cadence").
+    #[test]
+    fn a_finished_wakes_the_dispatcher() {
+        let (_dir, addr, shared, config) = issued_listener("finished-wakes", true);
+        issue(&config, "worker:lane-host", ISSUED, None);
+        let (mut stream, mut reader, line) = link(&addr, ISSUED);
+        assert!(line.contains("registered"), "{line}");
+        stream.write_all(beat(1).as_bytes()).unwrap();
+        assert!(reply(&mut reader, "ack").contains("heartbeat_ack"));
+        let connection = held(&shared);
+        assert!(!shared.wake.raised(), "a heartbeat wakes nothing");
+
+        let finished = finished("t-1-check-1-1");
+        stream
+            .write_all(format!("{finished}{}", beat(2)).as_bytes())
+            .unwrap();
+        // The heartbeat after it is answered once the finished is taken.
+        assert!(reply(&mut reader, "ack").contains("heartbeat_ack"));
+        assert!(connection.has_finished("t-1-check-1-1"));
+        assert!(shared.wake.raised());
     }
 
     /// A connection to a socket pair: yardd's end, for [`Connection`], and the

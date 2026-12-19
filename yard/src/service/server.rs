@@ -42,7 +42,7 @@ pub use status::{gh_token, settings, status};
 
 use checks::{
     adds_for_a_role, claimed_name, command_word, command_words, names_a_path, refuse_reserved,
-    uploads_a_file,
+    uploads_a_file, wakes_dispatcher,
 };
 use status::record_gh_token;
 
@@ -333,6 +333,9 @@ impl Server {
                 _ => self.execute(&request, &caller, from, gone),
             }
         });
+        if result.is_ok() && wakes_dispatcher(&request.command) {
+            self.shared.wake.raise();
+        }
         match result {
             Ok(output) => Response::Ok(output),
             Err(error) => {

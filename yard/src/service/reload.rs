@@ -89,6 +89,9 @@ pub(super) fn reload_held(
     shared.workers.set_pinning(new.tools.is_some());
     live.replace(new, file);
     shared.lock().keys = keys;
+    // The next tick takes the new config at once (pipeline.md, "Tick
+    // cadence").
+    shared.wake.raise();
     Ok(changed)
 }
 
