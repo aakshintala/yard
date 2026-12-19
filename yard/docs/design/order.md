@@ -219,7 +219,7 @@ When both causes are on, both must clear before an unmarked ticket merges.
 #### What a role and the owner see
 
 - A ticket held at its merge waits with reason `merge` and cause `release_red`, and holds the condition `release:<repo>`.
-- The condition alerts flywheel as `main:<repo>` does (parks.md): at once when the hold starts, with the run, linked, and the names of its failed jobs. Its headline is "The nightly release is red on <repo>, so merges are held". It closes itself with "A release run passed on <repo>. Merges go on."
+- The condition alerts the repo's role (`[alerts] release`) as `main:<repo>` does (parks.md): at once when the hold starts, with the run, linked, and the names of its failed jobs. Its headline is "The nightly release is red on <repo>, so merges are held". It closes itself with "A release run passed on <repo>. Merges go on."
 - `yard status` prints, under the repo, `release: red since <time>, run <id>, <n> merges held`. `GET /api/system` `mains[].note` reads "The release run is red, so merges are held", or names both causes when main is red too.
 - A merge made under the mark during this hold appends `main.hold_passed` with `cause: "release"`, which Activity shows as above with "while the release run is red".
 
@@ -255,7 +255,7 @@ A later milestone's tickets are not imported as `low`: the milestone key of sect
 
 A ticket with no milestone sorts after every ranked milestone (section 3), so a confirmed bug in shared code with none would wait behind every feature ticket built on the code it names.
 
-Every bug in a repo with a `milestones` list is triaged when it is filed, by the repo's triage role. It leaves triage in one of these ways:
+Every bug in a repo with a `milestones` list is triaged when it is filed, by the repo's role (`[repos.<name>] role`). It leaves triage in one of these ways:
 
 | Finding | Outcome |
 |---|---|
@@ -276,7 +276,7 @@ Bugs are still filed every time: a sighting not filed is lost, and the second si
 
 A ticket with no milestone is therefore a ticket nobody has triaged yet, not a decision to leave it for last:
 
-- A bug filed by the conductor, from a review finding or a flake, in a repo with a `milestones` list and with no milestone after 24 hours, gets one post to the repo's triage role, naming the ticket and this section. Setting a milestone or closing the ticket ends it; the post is not repeated for the same ticket.
+- A bug filed by the conductor, from a review finding or a flake, in a repo with a `milestones` list and with no milestone after 24 hours, gets one post to the repo's role, naming the ticket and this section. Setting a milestone or closing the ticket ends it; the post is not repeated for the same ticket.
 - `yard ticket ready` marks a bug with no milestone as "untriaged".
 
 ### Not built: goals and streams

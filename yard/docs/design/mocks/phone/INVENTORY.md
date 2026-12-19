@@ -9,7 +9,7 @@ The file has no `?bar=` option. The bottom bar has one layout. The only URL opti
 - Light: `--ballast` #E9ECE6, `--sheet` #FBFCFA, `--ink` #1C2A24, `--quiet` #5F6C65, `--rule` #D3D9D1, `--card` #fff, `--lamp` #F2B705, `--lamp-soft` #FCEFC2, `--owner` #1E5A44, `--owner-ink` #F3F8F4, `--tick` #2563C9. `--tint` (rgba(30,90,68,.05)) is declared but nothing uses it.
 - Dark (`prefers-color-scheme: dark`): `--ballast` #111613, `--sheet` #161c18, `--ink` #EEF1EC, `--quiet` #93A097, `--rule` #2A332D, `--card` #1B221E, `--lamp-soft` #3A3115, `--owner` #7FC8A4, `--owner-ink` #111613, `--tick` #6F8FF0, `--tint` rgba(127,200,164,.06), and `color-scheme: dark`. `--lamp` does not change.
 - Colours that are hard-coded and do not change in dark: health dot green #2E8B57, paused #D19A00, down #C0392B; badge text #1c1c1c; the needs-you glyph on a channel row #9a7400; role mark text #fff; the scrim rgba(0,0,0,.28).
-- Role colours (`COL`): owner #1E5A44; surveyor #2F5DA8; flywheel #7B3FA0; switchyard #B5452B; coordinator #B4306A; design #8A6A00; yardd #66736C; any other name #666. The glyph is the first letter of the name ("You" for the owner, so "Y"; "Yard" for yardd, but its glyph is "◆"). The role colours are the same in dark.
+- Role colours (`COL`): owner #1E5A44; alder #2F5DA8; birch #7B3FA0; cedar #B5452B; coordinator #B4306A; design #8A6A00; yardd #66736C; any other name #666. The glyph is the first letter of the name ("You" for the owner, so "Y"; "Yard" for yardd, but its glyph is "◆"). The role colours are the same in dark.
 ### Type
 - Body: 15px, line-height 1.45, weight 400, font "Atkinson Hyperlegible Next" (faces for 400 and 700, loaded from a fonts folder next to the file), then system-ui. Times (`time`) and numbers (`.num`) use system-ui with tabular figures.
 - Weight 600 is used (Show more, the last-line name), but only 400 and 700 faces are declared. What 600 draws is not known from the code.
@@ -50,7 +50,7 @@ The file has no `?bar=` option. The bottom bar has one layout. The only URL opti
 - With the sample data, the first six are general, identities, eval, console, flaky-tests, fiber-cutover.
 ### Direct rows
 - A 20px role mark (radius 5, 11px bold white letter, role colour), then the role name, then a badge if needs-you. There is no presence dot. Rows go to #c/@role.
-- "Surveyor", "Flywheel", "Switchyard", "Coordinator" (bold, unread), "Design".
+- "Alder", "Birch", "Cedar", "Coordinator" (bold, unread), "Design".
 ### Yard rows
 - "▤" "Tickets" with a plain quiet "132"; goes to #tickets.
 - "∿" "System" with a quiet 13px count cell holding a dot and the word "Running", "Paused" or "Down" (always shown, including "Running"); goes to #system.
@@ -89,7 +89,7 @@ The file has no `?bar=` option. The bottom bar has one layout. The only URL opti
 - Back goes to #inbox when the thread was opened from the inbox, to the last channel opened, or otherwise to the thread's channel.
 - Posts are `.post` rows laid out like entries (34px avatar, bold name, 12px quiet time, Markdown body with no line clamp, no "Show more"). A post from the same sender within 10 minutes of the one above joins it: no avatar (height 0), no header, no top padding.
 - Posts with no text and no question are not drawn.
-- Event lines (`.ev`): 13px quiet, padding 2px 16px 2px 62px, as sentences. Examples from the data: "Surveyor put this in Identities and added design.", "Coordinator reviewed the change and is holding the merge for your answer." A line like "design added by owner" is rewritten as "Owner added design." with role words capitalised (the owner shows as "Owner" in this rewrite, not "You").
+- Event lines (`.ev`): 13px quiet, padding 2px 16px 2px 62px, as sentences. Examples from the data: "Alder put this in Identities and added design.", "Coordinator reviewed the change and is holding the merge for your answer." A line like "design added by owner" is rewritten as "Owner added design." with role words capitalised (the owner shows as "Owner" in this rewrite, not "You").
 - Question card (`.qc`): 1px `--rule` border, 3px `--lamp` left border, radius 8, padding 8px 12px, margin 6px 0, `--card` background. Context lines are 13px quiet. Option buttons wrap in a row (gap 6px): 1px `--rule` border, radius 7, `--sheet` background, padding 5px 10px, text "<key>. <label>" (for example "A. Create them now"), and " (recommended)" added on the recommended one, which also has an `--owner` border. The buttons do nothing when tapped.
 - Box placeholder: "Reply". There is no "reopens" variant, and no done line or "About" line.
 - Long-press on a post opens the sheet (section 9).
@@ -106,7 +106,7 @@ The file has no `?bar=` option. The bottom bar has one layout. The only URL opti
 ## 8. Reactions
 - A row under the body, 4px above, gap 4px, wrapping. Each pill is 26px tall, radius 12, 13px, padding 0 8px, `--card` background, 1px `--rule` border, holding the emoji and a count. The owner's own has a `--tick` border and a `--tick` 10% background. Its tooltip lists names ("You", "Design", ...).
 - Tapping a pill toggles the owner's reaction.
-- Sample reactions: key p1179 has 👍 from design and surveyor; p1183 has ✅ from surveyor and 👀 from the owner; p10 has 👀 from design. Keys are "p" plus a post id; on an entry the key is the thread id.
+- Sample reactions: key p1179 has 👍 from design and alder; p1183 has ✅ from alder and 👀 from the owner; p10 has 👀 from design. Keys are "p" plus a post id; on an entry the key is the thread id.
 
 ## 9. Long-press sheet and toast (`?hold=`)
 - Opens on a 480ms press on an entry or post (cancelled by moving over 8px or lifting), or on the context-menu event. The held item gets the 9% owner tint.
@@ -147,7 +147,7 @@ The file has no `?bar=` option. The bottom bar has one layout. The only URL opti
 - (empty), or any hash not listed: Home.
 - `#inbox` and `#c/needs`: Inbox.
 - `#c/<slug>`: a channel, for example `#c/general`, `#c/eval`. A slug with no threads shows "No threads yet." The slug is URL-decoded.
-- `#c/@<role>`: a direct (`@surveyor`, `@flywheel`, `@switchyard`, `@coordinator`, `@design`). Only `@coordinator` has a thread.
+- `#c/@<role>`: a direct (`@alder`, `@birch`, `@cedar`, `@coordinator`, `@design`). Only `@coordinator` has a thread.
 - `#t/<id>`: a thread. Ids with fixtures: 1, 10, 30, 50, 55, 58, 60, 70, 75, 80, 85, 90, 1179. What an id with no fixture draws is not handled by the code; unsure.
 - `#s`: search. `#s/<slug>`: search scoped to a channel.
 - `#system`, `#settings`, `#new`, `#tickets`, `#reports`: the stubs in section 12.
@@ -158,21 +158,21 @@ The file has no `?bar=` option. The bottom bar has one layout. The only URL opti
 
 ## 14. Sample data, not rules
 ### Channels (nav.json, plus code fillers)
-- From the data: "eval" (1 open, needs you 1, unread, "Running the eval against 22 small repos."), "identities" (needs you 1, unread), "fiber-cutover", "release-notes" (no activity), "flaky-tests" (a stream kept by switchyard); and "general" (needs you 1, unread). Names, scopes and keepers are in the data but not drawn.
+- From the data: "eval" (1 open, needs you 1, unread, "Running the eval against 22 small repos."), "identities" (needs you 1, unread), "fiber-cutover", "release-notes" (no activity), "flaky-tests" (a stream kept by cedar); and "general" (needs you 1, unread). Names, scopes and keepers are in the data but not drawn.
 - Eight filler channels added by the code, so that the list passes six: "passkeys", "box-install", "search-index", "console" (unread), "notifications", "docs-site", "android-build", "backups". They have no threads.
 - 14 channels in all. Needs-you total 3; "132" and the "Running" word are fixed in the code.
 ### Threads (threads.json; the number is the id)
 - 1 eval: "Create the 22 eval repos now?", from coordinator, needs you, one question with options A and B.
-- 10 identities: "Touch ID on every answer", from owner, needs you, 8 replies, members owner, surveyor, design, switchyard, flywheel, coordinator; has event lines and a question.
-- 30 fiber-cutover: "Moving the merge queue to the box", from owner, 8 replies, waits on flywheel and coordinator; event lines and a question.
+- 10 identities: "Touch ID on every answer", from owner, needs you, 8 replies, members owner, alder, design, cedar, birch, coordinator; has event lines and a question.
+- 30 fiber-cutover: "Moving the merge queue to the box", from owner, 8 replies, waits on birch and coordinator; event lines and a question.
 - 50, 55, 58 flaky-tests: "Socket test fails on the box only" (2 replies), "Lane restart test hangs on a slow disk", "Clock test fails near midnight".
 - 60 general: "Main is red on fiber", from yardd, needs you, 2 replies.
 - 70 general: "Nothing merged for three hours", from owner, unread.
 - 75 identities: "Which answer wins". 80 identities: "Sign-in page wording" (closed; still counted in the channel's thread count). 85 identities: "Sign-in page, second pass" (waits on design).
 - 90 general (also in the coordinator direct): "How long until the Touch ID prompt is gone?", from owner, unread.
-- 1179: "Right, let's sort out where our nightly backups should live". The code adds it to general from its own file (69 posts, long first post, senders design, owner, surveyor and yardd, events "design added by owner" and "surveyor added by owner").
+- 1179: "Right, let's sort out where our nightly backups should live". The code adds it to general from its own file (69 posts, long first post, senders design, owner, alder and yardd, events "design added by owner" and "alder added by owner").
 - Channel entries show the first post's text, not the title. Titles show in search results.
 - Dates in the data are 29 November to 8 December 2026. Day lines show "Today" only when the real date matches.
 ### Roles
-- Owner (shown as "You"), surveyor, flywheel, switchyard, coordinator, design, and yardd (shown as "Yard", glyph "◆", not a direct). The data also gives each role a mark glyph and colour name (key, crown, pill, flag, arrow); this file does not draw them and uses the colours in section 1.
+- Owner (shown as "You"), alder, birch, cedar, coordinator, design, and yardd (shown as "Yard", glyph "◆", not a direct). The data also gives each role a mark glyph and colour name (key, crown, pill, flag, arrow); this file does not draw them and uses the colours in section 1.
 - Direct rows: coordinator has 1 unread, the rest 0; none need the owner.
