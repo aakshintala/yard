@@ -181,3 +181,147 @@ fn a_plain_reason_is_the_ruling_and_an_old_why_reads_as_one() {
     assert!(!crate::conductor::names_decision("CI was down"));
     assert!(crate::conductor::names_decision("D-12-3"));
 }
+
+/// A ticket parked `workflow_edit` at the push step, holding `c1`, whose
+/// branch the role has pushed: the remote reads `c1`.
+fn parked_on_a_pushed_workflow_edit(name: &str) -> World {
+    let mut world = World::new(name);
+    world.new_ticket("Edit a workflow", &[]);
+    let head = Some(crate::types::CommitSha("c1".to_string()));
+    world.store = world
+        .store
+        .with_branch_heads(std::sync::Arc::new(move |_, _| Ok(head.clone())));
+    world
+        .store
+        .append_event(
+            TicketId(1),
+            "build.done",
+            &json!({"job": 1, "commit": "c1"}),
+        )
+        .unwrap();
+    let held = json!({"commit": "c1", "branch": "yard/t-1", "paths": [], "permissions": [],
+        "question": null, "remote": "c0"});
+    world
+        .store
+        .append_event(TicketId(1), crate::store::PUSH_HELD, &held)
+        .unwrap();
+    let parked = json!({"step": "push", "reason": "workflow_edit", "seen": "s", "logs": []});
+    world
+        .store
+        .append_event(TicketId(1), "parked", &parked)
+        .unwrap();
+    world
+}
+
+/// A role that pushed a `workflow_edit` park's held head unparks it in one
+/// command, bare or with a ruling: each records the push and goes on, and a
+/// ruling is the unpark's reason, not a send-back (t-1061).
+#[test]
+fn a_role_unparks_a_pushed_workflow_edit_park_bare_or_with_a_ruling() {
+    for (name, extra) in [
+        ("workflow-bare", &[][..]),
+        ("workflow-ruling", &["--ruling", "pushed it"]),
+    ] {
+        let world = parked_on_a_pushed_workflow_edit(name);
+        let args = [&["unpark", "t-1", "--by", "surveyor"][..], extra].concat();
+        world.yard(&args).unwrap();
+        let record = world.store.events(TicketId(1)).unwrap();
+        let done = record.iter().rfind(|row| row.name == "push.done").unwrap();
+        assert_eq!(done.payload["commit"], "c1", "{name}");
+        let (row, line) = last_line(&world);
+        assert_eq!(row.name, "unparked", "{name}");
+        assert_eq!(row.payload["pushed"], "c1", "{name}");
+        // Folded, the record owes no send-back: the head is pushed and no
+        // workflow_edit fix job is owed.
+        let events: Vec<Event> = world
+            .store
+            .events(TicketId(1))
+            .unwrap()
+            .iter()
+            .map(|row| Event::from_row(row).unwrap())
+            .collect();
+        let facts = crate::conductor::Facts::fold(&events);
+        assert_eq!(facts.fix_owed, None, "{name}");
+        assert_eq!(facts.answering, None, "{name}");
+        assert_eq!(facts.pushed, facts.head, "{name}");
+        assert_eq!(
+            facts.pushed,
+            Some(crate::types::CommitSha("c1".to_string())),
+            "{name}"
+        );
+        // The ticket goes on past the push: it is neither sent to a fix job
+        // nor parked again.
+        let derived = crate::conductor::position(
+            crate::conductor::Shape::from(crate::store::TicketKind::Task),
+            &events,
+            None,
+        );
+        assert!(
+            !matches!(
+                derived.position,
+                crate::conductor::Position::Run(crate::conductor::Step::Fix)
+                    | crate::conductor::Position::Park(_)
+            ),
+            "{name}: {:?}",
+            derived.position
+        );
+        let decisions = world.store.decisions(TicketId(1)).unwrap();
+        match extra.is_empty() {
+            true => {
+                assert!(decisions.is_empty(), "{name}");
+                assert_eq!(line, "Unparked by surveyor, c1 pushed by hand", "{name}");
+            }
+            false => {
+                assert_eq!(decisions.len(), 1, "{name}");
+                assert_eq!(decisions[0].text, "pushed it", "{name}");
+                assert_eq!(row.payload["ruling"], decisions[0].name(), "{name}");
+            }
+        }
+    }
+}
+
+/// A held close's park (at `after_merge`) checks no remote head when
+/// unparked, so a role's bare unpark of it is refused until the close's
+/// commit is on its ref; given a reason it goes on as for any park (t-1061).
+#[test]
+fn a_bare_unpark_of_a_held_close_park_needs_the_close_pushed() {
+    for (name, remote, bare_ok) in [
+        ("close-none", None, false),
+        ("close-pushed", Some("s1"), true),
+    ] {
+        let mut world = World::new(name);
+        world.new_ticket("Close with a workflow edit", &[]);
+        let head = remote.map(|sha| crate::types::CommitSha(sha.to_string()));
+        world.store = world
+            .store
+            .with_branch_heads(std::sync::Arc::new(move |_, _| Ok(head.clone())));
+        let held = json!({"commit": "s1", "paths": []});
+        let append = |name: &str, payload: &serde_json::Value| {
+            world
+                .store
+                .append_event(TicketId(1), name, payload)
+                .unwrap();
+        };
+        append(crate::store::CLOSE_HELD, &held);
+        append(
+            "parked",
+            &json!({"step": "after_merge", "reason": "workflow_edit", "seen": "s", "logs": []}),
+        );
+        let bare = world.yard(&["unpark", "t-1", "--by", "surveyor"]);
+        assert_eq!(bare.is_ok(), bare_ok, "{name}: {bare:?}");
+        if !bare_ok {
+            let error = bare.unwrap_err().to_string();
+            assert!(error.contains("needs --ruling"), "{name}: {error}");
+            world
+                .yard(&[
+                    "unpark",
+                    "t-1",
+                    "--by",
+                    "surveyor",
+                    "--why",
+                    "closing anyway",
+                ])
+                .unwrap();
+        }
+    }
+}
