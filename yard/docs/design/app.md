@@ -274,7 +274,7 @@ The table is the unencrypted notification. An encrypted one adds the title and t
 |---|---|
 | Words | The role's name, and one of three fixed lines: "wants to run a command" for a permission card, "Test notification" for "Send a test" (whose role is `yard`), and "needs you" for every other, a thread-less alert to all and a record naming no thread included. Unencrypted, never the thread's title, never an alert's headline. Never the post's text or the command (D-301-1) |
 | Opening | A press opens the thread. A notification with no thread (the test, an alert to all, a record naming no thread) opens the app at home |
-| Buttons | Unencrypted, none: Allow and Deny are pressed on the card, in the app |
+| Buttons | Unencrypted, none: Allow and Deny are pressed on the card, in the app. Encrypted, a permission card's notification has "Allow once" and "Deny", which write the answer as the card does (Encrypted notifications). A write that fails posts one notification of the app's own with a fixed line, and the card stays unanswered in the app (D-1124-1): 409 is "Not sent: already answered"; 401, or no saved session, is "Not sent: sign in to Yard"; no answer, a timeout or a 5xx is "Not sent: Yard unreachable"; 404, 400, 403, a saved session the locked device can not read, and a press while another console's device is still remembered (which writes nothing) are "Not sent: open Yard to answer" |
 | Badge | The Needs you count, on the icon |
 | On the Mac | The same, through the Mac's notification centre, once a Rune pin carries its hooks (The toolkit) |
 
@@ -295,7 +295,10 @@ The table is the unencrypted notification. An encrypted one adds the title and t
 - The extension opens `ct` with the kept key and shows the title as the body under the role. With a `card_id` it adds `card_id` to the notification's user info for the buttons. With no `ct` or `enc`, no key, or a decryption that fails, it changes nothing, so the role-only line shows.
 - The Mac sends no key and keeps the role-only line until its own ticket adds its extension, app identifier and profile (D-1123-1). The subscription code is shared: that ticket adds the target and the key, nothing else.
 - `yardd` encrypts the thread's title to a key the device registered, and the extension shows it. Where it cannot, the role-only line shows.
-- A permission card's notification has "Allow once" and "Deny". Each needs the device unlocked, and each writes the answer as the card does.
+- A permission card's notification has "Allow once" and "Deny" (t-1124). The app registers the `permission` category itself at launch, on the iPhone, with the two buttons `allow` and `deny`, each needing the device unlocked and neither opening the app: `rune-notify` names no category and gives its buttons no options, and it replaces the app's categories only when a notification is posted with its own buttons, which the app never does (`platform/notify.rs`).
+- A press wakes the app, which writes the answer as the card does: with the saved session, it reads the thread that holds the `card_id` post (`GET /api/topics/<card_id>`) for the post's permission request, since the request's id is not the post's, then sends `POST /api/permissions/<request id>` with `{"answer": "allow" | "deny", "note": ""}`. Deny carries an empty note. The console decides whether the request still waits: the app sends, and a 409 says it was answered (`ui/notify_buttons.rs`).
+- A card's id means something only to the console that sent it. While another console's device is still remembered, a press writes nothing; so does a notification with no `card_id`. Each says "Not sent: open Yard to answer".
+- A failed read or write posts one notification of the app's own, with the line the Buttons row names, and no buttons. Nothing in the app changes: the card shows its real state when the owner opens it.
 
 How `yardd` encrypts (D-311-1, t-1122):
 
