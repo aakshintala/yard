@@ -1349,3 +1349,31 @@ fn a_verify_brief_offers_slot_run_only_when_the_token_permits_it() {
         "the brief offers `yard slot run` but the reviewer token refuses it"
     );
 }
+
+/// Anyone reads a shelf; only a role, the owner or admin changes one. Its
+/// rows hold under every `enforce` value.
+#[test]
+fn only_a_role_the_owner_or_admin_changes_a_shelf_and_anyone_reads_it() {
+    let facts = holding();
+    //                         oasfslwru
+    row(&["shelf", "ls", "kiln"], &facts, "yyyyyyyy-");
+    for args in [
+        &["shelf", "put", "kiln", "--ticket", "t-1"][..],
+        &[
+            "shelf",
+            "put",
+            "--general",
+            "--url",
+            "https://x.io",
+            "--title",
+            "X",
+        ][..],
+        &["shelf", "pin", "3"][..],
+        &["shelf", "unpin", "3"][..],
+        &["shelf", "rm", "3"][..],
+    ] {
+        row(args, &facts, "yyyyy----");
+        assert!(always_applied(&command(args)), "{args:?}");
+    }
+    assert!(always_applied(&command(&["shelf", "ls", "kiln"])));
+}

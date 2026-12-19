@@ -231,3 +231,185 @@ fn a_shelf_holds_one_row_per_ref_and_a_ref_may_be_on_many_shelves() {
         vec![None, Some("kiln".to_string())]
     );
 }
+
+fn code(error: StoreError) -> &'static str {
+    match error {
+        StoreError::Shelf { code, .. } => code,
+        error => panic!("not a shelf refusal: {error}"),
+    }
+}
+
+fn link(url: &str, title: &str) -> ShelfPut {
+    ShelfPut::Link {
+        url: url.to_string(),
+        title: title.to_string(),
+    }
+}
+
+#[test]
+fn a_ticket_or_a_link_is_put_on_a_shelf_once() {
+    let world = world("put");
+    let store = &world.store;
+    open_work(store, "kiln");
+    let ticket = store.new_ticket(&new_ticket("Fire the kiln")).unwrap();
+    let put = ShelfPut::Ticket(ticket.id.to_string());
+    let item = store.put_on_shelf(Some("kiln"), &put, "flywheel").unwrap();
+    assert_eq!(item.kind, ShelfKind::Ticket);
+    assert_eq!(item.reference, ticket.id.to_string());
+    assert_eq!(item.title, "Fire the kiln");
+    assert_eq!(item.by, "flywheel");
+    assert_eq!(item.topic, None);
+    let url = link("https://example.com/glaze", "Glazes");
+    let item = store.put_on_shelf(None, &url, "owner").unwrap();
+    assert_eq!(
+        (item.kind, item.work, item.title.as_str()),
+        (ShelfKind::Link, None, "Glazes")
+    );
+    // One row per shelf and ref; another shelf takes the same ref.
+    assert_eq!(
+        code(store.put_on_shelf(Some("kiln"), &put, "owner").unwrap_err()),
+        "duplicate"
+    );
+    assert_eq!(
+        code(store.put_on_shelf(None, &url, "owner").unwrap_err()),
+        "duplicate"
+    );
+    store.put_on_shelf(None, &put, "owner").unwrap();
+    assert_eq!(store.shelf(None).unwrap().len(), 2);
+}
+
+#[test]
+fn a_put_is_refused_for_an_unknown_ticket_a_bad_url_a_blank_title_or_slug() {
+    let world = world("put-refused");
+    let store = &world.store;
+    for (work, put, want) in [
+        (None, ShelfPut::Ticket("t-404".to_string()), "ref"),
+        (None, ShelfPut::Ticket("404".to_string()), "ref"),
+        (None, link("ftp://example.com/x", "X"), "ref"),
+        (None, link("javascript:alert(1)", "X"), "ref"),
+        (None, link("https://", "X"), "ref"),
+        (None, link("https://?x", "X"), "ref"),
+        (None, link("https://#fragment", "X"), "ref"),
+        (None, link("https://[invalid", "X"), "ref"),
+        (None, link("https://:443", "X"), "ref"),
+        (None, link("ftp://example.com", ""), "title"),
+        (None, link("https://example.com/a b", "X"), "ref"),
+        (None, link("https://example.com", " "), "title"),
+        (None, link("https://example.com", ""), "title"),
+        (Some("nowhere"), link("https://example.com", "X"), "work"),
+    ] {
+        assert_eq!(
+            code(store.put_on_shelf(work, &put, "owner").unwrap_err()),
+            want,
+            "{put:?}"
+        );
+    }
+    assert!(store.shelf(None).unwrap().is_empty());
+    store
+        .put_on_shelf(None, &link("HTTP://example.com", "Upper"), "owner")
+        .unwrap();
+}
+
+#[test]
+fn pinning_and_unpinning_are_idempotent_and_removing_takes_the_row() {
+    let world = world("pin");
+    let store = &world.store;
+    let id = store
+        .put_on_shelf(None, &link("https://example.com", "Ex"), "owner")
+        .unwrap()
+        .id;
+    let pinned = store.pin_shelf_item(id, true, "flywheel").unwrap();
+    assert_eq!(pinned.pinned_by.as_deref(), Some("flywheel"));
+    assert!(pinned.pinned_at.is_some());
+    world.clock.advance(std::time::Duration::from_secs(60));
+    let again = store.pin_shelf_item(id, true, "owner").unwrap();
+    assert_eq!(again, pinned, "a second pin keeps the first");
+    let unpinned = store.pin_shelf_item(id, false, "owner").unwrap();
+    assert_eq!((unpinned.pinned_by, unpinned.pinned_at), (None, None));
+    store.pin_shelf_item(id, false, "owner").unwrap();
+    let removed = store.remove_shelf_item(id).unwrap();
+    assert_eq!(removed.id, id);
+    assert!(store.shelf(None).unwrap().is_empty());
+    for result in [
+        store.remove_shelf_item(id),
+        store.pin_shelf_item(id, true, "owner"),
+        store.shelf_item(id),
+    ] {
+        assert_eq!(code(result.unwrap_err()), "missing");
+    }
+}
+
+fn handle(db: &std::path::Path, clock: &Arc<FakeClock>) -> Store {
+    Store::open(db, clock.clone()).unwrap()
+}
+
+/// Six connections put one URL at once: one wins and the rest are told
+/// `duplicate`, never a database error.
+#[test]
+fn a_racing_put_of_one_url_has_one_winner_and_the_rest_duplicate() {
+    let world = world("race-put");
+    let (db, clock) = (world.dir.join("yard.db"), world.clock.clone());
+    for round in 0..10 {
+        let url = format!("https://example.com/{round}");
+        let barrier = std::sync::Barrier::new(6);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..6)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let store = handle(&db, &clock);
+                        barrier.wait();
+                        store.put_on_shelf(None, &link(&url, "X"), "owner")
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|job| job.join().unwrap()).collect()
+        });
+        let won = results.iter().filter(|result| result.is_ok()).count();
+        assert_eq!(won, 1, "round {round}: {results:?}");
+        for error in results.into_iter().filter_map(Result::err) {
+            assert_eq!(code(error), "duplicate", "round {round}");
+        }
+    }
+}
+
+/// Six connections pin one item at once: every answer, and the row, carry
+/// the one first pin.
+#[test]
+fn racing_pins_keep_the_one_first_pin() {
+    let world = world("race-pin");
+    let (db, clock) = (world.dir.join("yard.db"), world.clock.clone());
+    for round in 0..10 {
+        let id = world
+            .store
+            .put_on_shelf(
+                None,
+                &link(&format!("https://example.com/{round}"), "X"),
+                "owner",
+            )
+            .unwrap()
+            .id;
+        let barrier = std::sync::Barrier::new(6);
+        let items: Vec<_> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..6)
+                .map(|n| {
+                    let (barrier, db, clock) = (&barrier, &db, &clock);
+                    scope.spawn(move || {
+                        let store = handle(db, clock);
+                        barrier.wait();
+                        store.pin_shelf_item(id, true, &format!("role{n}")).unwrap()
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|job| job.join().unwrap()).collect()
+        });
+        let row = world.store.shelf_item(id).unwrap();
+        for item in &items {
+            assert_eq!(
+                (&item.pinned_by, item.pinned_at),
+                (&row.pinned_by, row.pinned_at),
+                "round {round}"
+            );
+        }
+        world.store.remove_shelf_item(id).unwrap();
+    }
+}

@@ -31,6 +31,7 @@ mod parks;
 mod recipients;
 mod red_main_verify;
 mod ruling_reason;
+mod shelf;
 mod spec_gap_ruling;
 mod split_answer;
 mod subscriptions;

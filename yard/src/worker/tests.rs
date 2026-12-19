@@ -273,7 +273,7 @@ impl FakeYardd {
 fn check_order(lane: &Path) -> Order {
     Order {
         kind: JobKind::Check,
-        ticket: TicketId(1),
+        ticket: Some(TicketId(1)),
         worktree: lane.to_path_buf(),
         findings: Vec::new(),
         prompt: None,

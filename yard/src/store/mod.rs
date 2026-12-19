@@ -103,7 +103,7 @@ mod service;
 mod session_log;
 mod session_read;
 mod shelf;
-pub use shelf::{ShelfItem, ShelfKind};
+pub use shelf::{ShelfItem, ShelfKind, ShelfPut};
 mod severity;
 mod supersede;
 #[cfg(test)]
@@ -435,6 +435,10 @@ pub enum StoreError {
     /// A file was refused: `code` is `kind`, `size`, `files` or `missing`.
     #[error("{reason}")]
     File { code: &'static str, reason: String },
+    /// A shelf write was refused (console-api.md, The channel's shelf):
+    /// `code` is `ref`, `title`, `duplicate`, `work` or `missing`.
+    #[error("{reason}")]
+    Shelf { code: &'static str, reason: String },
     /// `files/` beside the database could not be read or written.
     #[error("files: {0}")]
     Files(String),
