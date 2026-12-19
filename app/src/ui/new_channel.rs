@@ -66,6 +66,12 @@ fn slug(name: &str) -> String {
     words.join("-")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many answers `done` has handled on this thread; lets a test wait for one.
+    static DONE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
 /// What a send came to.
 enum Outcome {
     /// The channel exists, made by this send or found by its slug.
@@ -108,18 +114,20 @@ fn send(fetch: &dyn crate::client::Fetch, origin: &str, name: &str, body: &str, 
             Found::No => {}
         }
     }
-    match picture::write(fetch, Method::Json, &format!("{origin}/api/works"), body.as_bytes()) {
-        Ok(_) => Outcome::Made,
-        Err(WriteError::NoAnswer) => match read_back(fetch, origin, &slug) {
+    let post = fetch
+        .send_with(Method::Json, &format!("{origin}/api/works"), body.as_bytes(), &[])
+        .map_err(|_| WriteError::NoAnswer);
+    match post {
+        Ok(answer) if unanswered && answer.status == 409 => Outcome::Made,
+        Ok(answer) => match picture::read_reply(answer) {
+            Ok(_) => Outcome::Made,
+            Err(e) => Outcome::Failed(e),
+        },
+        Err(_) => match read_back(fetch, origin, &slug) {
             Found::Yes => Outcome::Made,
             Found::No => Outcome::NotSent,
             Found::Unknown => Outcome::Maybe,
         },
-        Err(e @ WriteError::Refused(_)) if unanswered => match read_back(fetch, origin, &slug) {
-            Found::Yes => Outcome::Made,
-            _ => Outcome::Failed(e),
-        },
-        Err(e) => Outcome::Failed(e),
     }
 }
 
@@ -151,6 +159,8 @@ fn create_at(st: &mut State, id: u64, again: bool) {
 }
 
 fn done(st: &mut State, id: u64, name: String, outcome: Outcome, again: bool) {
+    #[cfg(test)]
+    DONE.with(|n| n.set(n.get() + 1));
     let open = match sheet(st, id) {
         Some(s) => {
             s.sending = false;
@@ -366,10 +376,11 @@ mod tests {
         rt.click("new-channel-create");
         until(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.sending));
         // It was made after all, and the retry's read-back is told so only by the conflict.
+        // The read-back still says 404 (or says nothing): the 409 alone opens the channel.
         fake.answer_writes(409, r#"{"ok": false, "error": "fiber-cutover exists"}"#);
-        fake.fail_reads("/api/works/fiber-cutover/shelf", None);
         rt.click("new-channel-create");
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+        assert_eq!(posts(&fake), 1, "the first post never arrived; the retry posted and got the conflict");
     }
 
     #[test]
@@ -386,11 +397,15 @@ mod tests {
         rt.frame(1.0 / 60.0);
         fill(&mut rt, "Second", "Draft.");
         let depth = read(&mut rt, State::depth);
+        let done_before = DONE.with(|n| n.get());
         fake.release_writes();
-        for _ in 0..60 {
+        let start = std::time::Instant::now();
+        while DONE.with(|n| n.get()) == done_before {
             rt.frame(1.0 / 60.0);
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "the answer never landed");
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        rt.frame(1.0 / 60.0);
         assert_eq!(read(&mut rt, State::depth), depth);
         assert!(read(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if s.name.text == "Second" && !s.sending)), "the second form keeps its draft");
     }
