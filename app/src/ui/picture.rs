@@ -127,7 +127,7 @@ fn choose(st: &mut State, tx: &mut Tx) {
     if find(st).is_none_or(|p| p.busy) {
         return;
     }
-    platform::pick_picture(tx, st.handle.as_ref(), picked);
+    platform::pick_picture(tx, picked);
 }
 
 fn picked(st: &mut State, picked: Picked) {

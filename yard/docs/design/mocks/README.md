@@ -6,7 +6,7 @@ These are the final mock rounds of the console's look, from December 2026. They 
 
 - `console-api.md` decides behaviour: what a screen holds, what a control does, what the API returns. Where a mock and the doc differ, the doc wins. The role names in the mocks and their INVENTORY files (alder, birch, cedar) are sample names, since the real role names are not chosen (roles.md section 1, Naming).
 - The mock decides the look the doc leaves open: sizes, spacing, weights, colours and the order things sit in on screen.
-- A look ticket's PR puts its screenshots at 390px and 1280px (`shots.sh`) beside the matching mock, and the reviewer compares them.
+- A look ticket's PR puts its screenshots at 390px and 1280px beside the matching mock, and the reviewer compares them.
 
 `mac/INVENTORY.md` and `phone/INVENTORY.md` list every size, colour token and rule the mocks draw, with the words on screen quoted exactly. Use them for numbers instead of measuring the HTML.
 

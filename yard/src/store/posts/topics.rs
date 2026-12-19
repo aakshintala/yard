@@ -94,7 +94,9 @@ impl Store {
     /// The owner dismisses the alerts whose roots are `roots`
     /// (console-api.md, Needs you, Dismiss): one `event` from `owner` in each
     /// thread still owed by the owner, which takes it out of Needs you and
-    /// leaves it unresolved. All or nothing: `Board` when `roots` is empty or
+    /// leaves it unresolved. The owner's read mark moves to that event, so
+    /// the thread is not unread by anything before it, opened or not
+    /// (t-1143); a later reply is unread as before. All or nothing: `Board` when `roots` is empty or
     /// names a post that is not an alert root addressed to `owner`, and then
     /// nothing is written. One already dismissed, resolved or closed changes
     /// nothing. Returns how many left Needs you.
@@ -128,7 +130,7 @@ impl Store {
                     continue;
                 }
                 let body = "You dismissed this alert".to_string();
-                self.insert_post(Post {
+                let event = self.insert_post(Post {
                     id: 0,
                     at: self.now(),
                     sender: OWNER.to_string(),
@@ -145,6 +147,8 @@ impl Store {
                     card_text: None,
                     card_answer: None,
                 })?;
+                // Seen: dismissed from the list, it is not unread (t-1143).
+                self.mark_read(topic.root.id, event.id)?;
                 // Count only a thread that left: one still owed through
                 // another obligation (an open question) stays in Needs you.
                 if self.topic(topic.root.id)?.needs(OWNER).is_none() {

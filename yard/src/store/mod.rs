@@ -61,6 +61,7 @@ mod lessons;
 pub mod major;
 mod marks;
 mod merge_holds;
+mod migrate;
 mod model_pins;
 pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
 pub use model_pins::ModelPin;
@@ -289,18 +290,6 @@ pub use works::{NewWork, Work};
 /// `## squash` line in `migrations/replaced.txt`; replace the `testdata/pre_squash*`
 /// fixtures with ones the build before writes (contracts.md, Migrations).
 const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
-
-/// The part of a migration SQL cannot say, run in its transaction right
-/// after its SQL: by the migration's name.
-fn data_step(tx: &Transaction<'_>, name: &str, now: Timestamp) -> Result<(), StoreError> {
-    match name {
-        baseline::BASELINE => {
-            baseline::set_generation(tx, baseline::squashes().len())?;
-            blocks::start_record(tx, now)
-        }
-        _ => Ok(()),
-    }
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
@@ -854,7 +843,7 @@ impl Store {
             )?;
             if !applied {
                 tx.execute_batch(sql)?;
-                data_step(&tx, name, self.now())?;
+                migrate::data_step(&tx, name, self.now())?;
                 tx.execute(
                     "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
                     rusqlite::params![name, self.now().0],

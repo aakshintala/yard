@@ -1825,7 +1825,6 @@ name = "yard-app"
 version = "0.1.0"
 dependencies = [
  "base64",
- "block2",
  "emojis",
  "image",
  "objc2",
