@@ -170,7 +170,7 @@ impl Rig {
     /// A ticket with a worktree on lane-host and one job that ended now.
     fn worktree(&self, title: &str) -> TicketId {
         let id = ticket(&self.store, title, &[]).id;
-        self.event(id, "claim.done", json!({}));
+        self.event(id, "claim.done", claimed());
         self.event(id, "placed", json!({ "host": "lane-host" }));
         let run = self.store.start_run(id, "lane-host").unwrap();
         let job = self.store.new_job(run, id, JobKind::Build).unwrap();
@@ -185,7 +185,11 @@ impl Rig {
     }
 
     fn park(&self, id: TicketId) {
-        self.event(id, "parked", json!({ "reason": "needs_owner" }));
+        self.event(
+            id,
+            "parked",
+            json!({"reason": "needs_owner", "step": "build", "seen": "", "logs": []}),
+        );
     }
 
     fn disk(&self, free_gb: u64) {
@@ -225,7 +229,11 @@ fn a_park_clears_after_a_day_and_a_close_at_once() {
     rig.worktree("waiting");
     let closing = rig.worktree("closing");
     rig.park(parked);
-    rig.event(closing, "close.requested", json!({}));
+    rig.event(
+        closing,
+        "close.requested",
+        json!({"reason": "abandon", "by": "owner"}),
+    );
     assert_eq!(rig.clear(), vec![closing]);
     rig.advance(23 * HOUR);
     assert_eq!(rig.clear(), Vec::<TicketId>::new());
@@ -312,7 +320,11 @@ fn an_unpark_before_park_clean_after_clears_nothing() {
 fn a_clear_that_deleted_nothing_is_recorded_once() {
     let rig = rig("builds-nothing", 0);
     let id = rig.worktree("closing");
-    rig.event(id, "close.requested", json!({}));
+    rig.event(
+        id,
+        "close.requested",
+        json!({"reason": "abandon", "by": "owner"}),
+    );
     let skip = |_: TicketId, paths: Option<&[String]>| {
         Ok(listed(paths)
             .iter()
@@ -365,7 +377,11 @@ fn a_path_skipped_at_a_park_is_tried_again_at_close() {
     rig.advance(HOUR);
     assert_eq!(rig.clear(), vec![id]);
     assert_eq!(rig.clear(), Vec::<TicketId>::new());
-    rig.event(id, "close.requested", json!({}));
+    rig.event(
+        id,
+        "close.requested",
+        json!({"reason": "abandon", "by": "owner"}),
+    );
     assert_eq!(rig.clear(), vec![id]);
     assert_eq!(rig.clear(), Vec::<TicketId>::new());
 }
@@ -621,16 +637,28 @@ fn a_worktree_made_before_its_claim_was_done_is_cleared_too() {
 fn a_cancelled_close_request_does_not_keep_a_ticket_closing() {
     let rig = rig("builds-cancelled", 0);
     let id = rig.worktree("cancelled close");
-    rig.event(id, "close.requested", json!({}));
+    rig.event(
+        id,
+        "close.requested",
+        json!({"reason": "abandon", "by": "owner"}),
+    );
     // The close's own park: its save failed at `after_merge`.
     let park = json!({ "reason": "job_failed", "step": "after_merge" });
     rig.event(id, "parked", park);
     rig.event(id, "unparked", json!({}));
     assert_eq!(rig.clear(), Vec::<TicketId>::new());
     let reopened = rig.worktree("reopened");
-    rig.event(reopened, "close.requested", json!({}));
+    rig.event(
+        reopened,
+        "close.requested",
+        json!({"reason": "abandon", "by": "owner"}),
+    );
     let other = rig.worktree("parked by another pass");
-    rig.event(other, "close.requested", json!({}));
+    rig.event(
+        other,
+        "close.requested",
+        json!({"reason": "abandon", "by": "owner"}),
+    );
     rig.park(other);
     rig.event(other, "unparked", json!({}));
     assert_eq!(rig.clear(), vec![reopened, other]);
@@ -739,7 +767,7 @@ fn a_clear_on_one_host_counts_for_a_host_sharing_its_disk() {
         .insert("other-host".to_string(), first);
     let a = rig.worktree("first host's");
     let b = ticket(&rig.store, "second host's", &[]).id;
-    rig.event(b, "claim.done", json!({}));
+    rig.event(b, "claim.done", claimed());
     rig.event(b, "placed", json!({ "host": "other-host" }));
     let run = rig.store.start_run(b, "other-host").unwrap();
     let job = rig.store.new_job(run, b, JobKind::Build).unwrap();
@@ -775,7 +803,7 @@ fn a_host_clearing_at_the_same_time_waits_for_the_credit_on_a_shared_disk() {
         .insert("other-host".to_string(), first);
     let a = rig.worktree("first host's");
     let b = ticket(&rig.store, "second host's", &[]).id;
-    rig.event(b, "claim.done", json!({}));
+    rig.event(b, "claim.done", claimed());
     rig.event(b, "placed", json!({ "host": "other-host" }));
     let run = rig.store.start_run(b, "other-host").unwrap();
     let job = rig.store.new_job(run, b, JobKind::Build).unwrap();
@@ -822,4 +850,12 @@ fn a_host_clearing_at_the_same_time_waits_for_the_credit_on_a_shared_disk() {
     rig.clearing(&clear).low_disk("lane-host");
     second.take().unwrap().join().unwrap();
     assert_eq!(*rig.lanes.cleared.lock().unwrap(), vec![a]);
+}
+
+/// A `claim.done` payload that parses.
+fn claimed() -> serde_json::Value {
+    json!({
+        "holder": "earlier",
+        "worktree": {"path": "worktrees/earlier", "branch": "yard/earlier"},
+    })
 }

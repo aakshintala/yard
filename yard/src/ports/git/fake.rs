@@ -86,6 +86,9 @@ pub struct FakeGit {
     read_paths: RefCell<Vec<std::path::PathBuf>>,
     /// What `branch_lines` returns.
     branch_lines: RefCell<Vec<FileLines>>,
+    /// What `lines_between` returns, whatever the commits; unset, it
+    /// fails, so a verify is not resumed unless a test sets a fix's diff.
+    lines_between: RefCell<Option<Vec<FileLines>>>,
     /// `pushed_paths` for one commit, over the list above.
     pushed_paths_of: RefCell<HashMap<String, Vec<String>>>,
     workflows: RefCell<Vec<String>>,
@@ -310,6 +313,7 @@ impl FakeGit {
             barred: RefCell::new(None),
             read_paths: RefCell::new(Vec::new()),
             branch_lines: RefCell::new(Vec::new()),
+            lines_between: RefCell::new(None),
             pushed_paths_of: RefCell::new(HashMap::new()),
             workflows: RefCell::new(Vec::new()),
             workflow_files: RefCell::new(Vec::new()),
@@ -696,6 +700,21 @@ impl FakeGit {
                 deleted: *deleted,
             })
             .collect();
+    }
+
+    /// What `lines_between` returns from now on, for any two commits:
+    /// `(path, added, deleted)`.
+    pub fn set_lines_between(&self, files: &[(&str, u32, u32)]) {
+        *self.lines_between.borrow_mut() = Some(
+            files
+                .iter()
+                .map(|(path, added, deleted)| FileLines {
+                    path: path.to_string(),
+                    added: *added,
+                    deleted: *deleted,
+                })
+                .collect(),
+        );
     }
 
     /// The files `main_dir` reads in `dir` from now on, as name and text.
@@ -1337,6 +1356,21 @@ impl Git for FakeGit {
 
     fn branch_lines(&self, _worktree: &Worktree) -> Result<Vec<FileLines>, PortError> {
         Ok(self.branch_lines.borrow().clone())
+    }
+
+    fn lines_between(
+        &self,
+        _worktree: &Worktree,
+        _from: &CommitSha,
+        _to: &CommitSha,
+    ) -> Result<Vec<FileLines>, PortError> {
+        self.lines_between
+            .borrow()
+            .clone()
+            .ok_or_else(|| PortError::Failed {
+                port: "git",
+                message: "the fake was given no fix diff".to_string(),
+            })
     }
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {

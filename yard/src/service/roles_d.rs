@@ -1232,7 +1232,7 @@ mod tests {
         let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
         let request = self::store(&live);
         let parked = serde_json::json!({"step": "build", "reason": "spec_gap"});
-        assert_eq!(request.park_taker("spec_gap", ticket).unwrap(), "surveyor");
+        assert_eq!(request.park_taker("spec_gap", ticket).unwrap(), "flywheel");
         request.append_event(ticket, "parked", &parked).unwrap();
         // Keep the directory for the test's length.
         std::mem::forget(dir);
@@ -1264,7 +1264,7 @@ mod tests {
         assert!(error.contains("scout was removed as a role"), "{error}");
         // Nothing of the refused writes stayed.
         assert_eq!(request.parks().unwrap().len(), 1);
-        assert_eq!(request.parks().unwrap()[0].taker, "surveyor");
+        assert_eq!(request.parks().unwrap()[0].taker, "flywheel");
         let open = [CommitmentState::Open];
         assert!(
             request

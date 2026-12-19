@@ -117,17 +117,7 @@ pub fn pass(
         // Another pass over the ticket is at work, or the claim went (a
         // close request drops it): neither is this pass failing.
         Err(error) if uncounted(error) => None,
-        Err(error) => {
-            let (since, count) = state.errors.entry(id).or_insert((0, 0));
-            // An unpark since the last error starts the count again.
-            if let Some((unparked, _)) = stored
-                && unparked != *since
-            {
-                (*since, *count) = (unparked, 0);
-            }
-            *count = (*count + 1).max(stored.map_or(0, |(_, count)| count));
-            (*count >= config.limits.pass_errors).then(|| error.to_string())
-        }
+        Err(error) => count_error(&mut state, config, id, stored, &error.to_string()),
         Ok(_) => {
             state.errors.remove(&id);
             None
@@ -164,6 +154,56 @@ pub fn pass(
     result
 }
 
+/// Count one error of `id`'s passes; the error's text when it is the
+/// `limits.pass_errors`th in a row, which parks the ticket.
+fn count_error(
+    state: &mut crate::service::State,
+    config: &Config,
+    id: TicketId,
+    stored: Option<(i64, u32)>,
+    error: &str,
+) -> Option<String> {
+    let (since, count) = state.errors.entry(id).or_insert((0, 0));
+    // An unpark since the last error starts the count again.
+    if let Some((unparked, _)) = stored
+        && unparked != *since
+    {
+        (*since, *count) = (unparked, 0);
+    }
+    *count = (*count + 1).max(stored.map_or(0, |(_, count)| count));
+    (*count >= config.limits.pass_errors).then(|| error.to_string())
+}
+
+/// A ticket the tick cannot judge because a row of its record does not parse
+/// (t-1090) fails as a pass would: it waits the configured wait, the error
+/// counts in its streak, and the `pass_errors`th in a row parks it
+/// `pass_failed`. No pass runs.
+pub(super) fn unread_failed(
+    lanes: &dyn Lanes,
+    shared: &Shared,
+    clock: &Arc<dyn Clock>,
+    config: &Config,
+    id: TicketId,
+    error: &StoreError,
+) {
+    eprintln!("yardd: {id} not launched: {error}");
+    let stored = stored_errors(config, clock, id).ok();
+    let again = clock.monotonic() + Duration::from_secs(config.service.wait_secs);
+    let mut state = shared.lock();
+    state.not_before.insert(id, again);
+    let Some(text) = count_error(&mut state, config, id, stored, &error.to_string()) else {
+        return;
+    };
+    drop(state);
+    match park_failed(config, clock, id, &text) {
+        Ok(()) => {
+            shared.lock().errors.remove(&id);
+            stop_jobs(lanes, shared, id, None);
+        }
+        Err(park) => eprintln!("yardd: parking {id}: {park}"),
+    }
+}
+
 impl Dispatcher {
     /// Whether a ready ticket's first job has no entry that may run on
     /// quota's account, with why each provider is out: the first job its
@@ -174,68 +214,69 @@ impl Dispatcher {
     /// is not judged here: a ticket that can ask its questions asks them, and
     /// its build waits on its own pass. `None` when the first job has an
     /// entry that may run, or has none for a reason that is not quota's.
+    /// A row of `events` that does not parse is an error, never a skipped
+    /// row (t-1090).
     pub(super) fn out_of_quota(
         &self,
         quota: &crate::ports::job_runner::QuotaView,
         ticket: &Ticket,
         events: &[EventRow],
         host: &str,
-    ) -> Option<(JobKind, Vec<String>)> {
+    ) -> Result<Option<(JobKind, Vec<String>)>, StoreError> {
         if quota.is_clear() {
-            return None;
+            return Ok(None);
         }
-        let events: Vec<Event> = events
-            .iter()
-            .filter_map(|row| Event::from_row(row).ok())
-            .collect();
+        let events = crate::conductor::event_read::strict(events)?;
         let facts = Facts::fold(&events);
-        let step = match place(self.config.shape(ticket), &facts, None).position {
-            Position::Run(step) | Position::Wait { step, .. } => step,
-            _ => return None,
-        };
-        let kind = match step {
-            Step::Claim | Step::Questions => JobKind::Questions,
-            Step::Diagnose => JobKind::Diagnose,
-            Step::Build => JobKind::Build,
-            _ => return None,
-        };
-        let tier = facts.tier(ticket.tier);
-        let list = self.config.models.of(kind)?.get(tier);
-        // By the list and the marks alone: the entries left and the reasons
-        // quota gives for the rest.
-        let mut out: Vec<String> = Vec::new();
-        let mut free = false;
-        for entry in list {
-            let marked = entry
-                .harness
-                .as_ref()
-                .is_some_and(|harness| ticket.not_harness.contains(harness));
-            match (
-                marked,
-                quota.bar(&entry.provider(), entry.quota_key.as_deref()),
-            ) {
-                (true, _) => {}
-                (false, Some(why)) if !out.contains(why) => out.push(why.clone()),
-                (false, Some(_)) => {}
-                (false, None) => free = true,
+        Ok((|| {
+            let step = match place(self.config.shape(ticket), &facts, None).position {
+                Position::Run(step) | Position::Wait { step, .. } => step,
+                _ => return None,
+            };
+            let kind = match step {
+                Step::Claim | Step::Questions => JobKind::Questions,
+                Step::Diagnose => JobKind::Diagnose,
+                Step::Build => JobKind::Build,
+                _ => return None,
+            };
+            let tier = facts.tier(ticket.tier);
+            let list = self.config.models.of(kind)?.get(tier);
+            // By the list and the marks alone: the entries left and the reasons
+            // quota gives for the rest.
+            let mut out: Vec<String> = Vec::new();
+            let mut free = false;
+            for entry in list {
+                let marked = entry
+                    .harness
+                    .as_ref()
+                    .is_some_and(|harness| ticket.not_harness.contains(harness));
+                match (
+                    marked,
+                    quota.bar(&entry.provider(), entry.quota_key.as_deref()),
+                ) {
+                    (true, _) => {}
+                    (false, Some(why)) if !out.contains(why) => out.push(why.clone()),
+                    (false, Some(_)) => {}
+                    (false, None) => free = true,
+                }
             }
-        }
-        if !free {
-            return (!out.is_empty()).then_some((kind, out));
-        }
-        // An entry is left by the marks: the host's refusals and the job's
-        // own pick decide whether one may run.
-        let pick = self.lanes.pick(ticket.id, host, kind, tier, quota)?;
-        if pick.chosen.is_some() {
-            return None;
-        }
-        let mut out: Vec<String> = Vec::new();
-        for (_, why) in &pick.skipped {
-            if quota.gives(why) && !out.contains(why) {
-                out.push(why.clone());
+            if !free {
+                return (!out.is_empty()).then_some((kind, out));
             }
-        }
-        (!out.is_empty()).then_some((kind, out))
+            // An entry is left by the marks: the host's refusals and the job's
+            // own pick decide whether one may run.
+            let pick = self.lanes.pick(ticket.id, host, kind, tier, quota)?;
+            if pick.chosen.is_some() {
+                return None;
+            }
+            let mut out: Vec<String> = Vec::new();
+            for (_, why) in &pick.skipped {
+                if quota.gives(why) && !out.contains(why) {
+                    out.push(why.clone());
+                }
+            }
+            (!out.is_empty()).then_some((kind, out))
+        })())
     }
 }
 
@@ -482,12 +523,9 @@ pub fn park_here(
     seen: String,
 ) -> Result<(), StoreError> {
     let ticket = store.ticket(id)?;
-    // An unreadable event is no reason not to park: it may be the error.
-    let events: Vec<Event> = store
-        .events(id)?
-        .iter()
-        .filter_map(|row| Event::from_row(row).ok())
-        .collect();
+    // An unreadable event is no reason not to park: it may be the error. It
+    // is logged and counted, and left out.
+    let events = crate::conductor::event_read::lenient(&store.events(id)?);
     let step = match place(Shape::from(&ticket), &Facts::fold(&events), None).position {
         Position::Run(step) | Position::Wait { step, .. } => step,
         Position::Park(report) => report.step,

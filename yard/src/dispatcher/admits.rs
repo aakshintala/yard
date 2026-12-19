@@ -216,13 +216,9 @@ pub fn admission(
             }));
         }
     }
-    let about = Facts::fold(
-        &events
-            .iter()
-            .filter_map(|row| Event::from_row(row).ok())
-            .collect::<Vec<_>>(),
-    )
-    .ci_fix_note(&[]);
+    // A row that does not parse is an error for the ticket, not a skipped
+    // row: the brake must not read a partial record (t-1090).
+    let about = Facts::fold(&crate::conductor::event_read::strict(&events)?).ci_fix_note(&[]);
     if brake_noting(
         store,
         id,

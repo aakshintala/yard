@@ -166,7 +166,7 @@ fn a_builtin_job_is_held_by_the_supervisor() {
 /// The idle watchdog kills a harness that went quiet after its closing text
 /// began, and the job fails with the note the conductor reads: a handoff
 /// recorded before the kill is what then decides the job
-/// (`tests/job_end.rs`, which scripts this very note).
+/// (`tests/job_end/`, which scripts this very note).
 #[test]
 fn the_idle_watchdog_kills_a_quiet_harness_and_ends_the_job_failed_with_its_note() {
     let setup = Setup::new("idle-watchdog");

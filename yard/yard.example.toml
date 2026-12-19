@@ -21,6 +21,11 @@ worktrees = "worktrees"
 [repos."example/widgets"]
 # The branch lanes merge in and PRs are opened against.
 base_branch = "main"
+# The role that owns the repo, a configured role. It takes every park of the
+# repo's tickets that no fixed route and no role's `parks` list takes, and
+# triages its imported issues unless [repos.<name>.import] triage names
+# another (docs/design/parks.md, section 2). Required.
+role = "flywheel"
 # The local check, run with /bin/sh -c in the worktree. Yard's own repo runs
 # its scans, clippy, the build of every test target and the tests of the
 # modules the change touches (docs/design/ci-throughput.md section 4):
@@ -119,7 +124,7 @@ merge_full_review_lines = 30
 # Optional: a ticket whose questions job expects its change to hold more
 # lines than this, generated files, lockfiles and snapshots left out, is
 # split into 2 or 3 slices instead of built; a built branch over twice it
-# parks `too_big` for the triage role (at least 1). Default 800.
+# parks `too_big` for the repo's role (at least 1). Default 800.
 # split_lines = 800
 # Optional: globs of files whose lines a resolution's counts leave out, such
 # as lockfiles and snapshots. A glob with no `/` matches a file's name at any
@@ -701,8 +706,9 @@ absent_minutes = 30
 # check_outside_main = "flywheel"
 
 # Who takes a question park, by its kind (docs/design/pipeline.md, section 2).
-# A kind named here wins over a role whose `parks` lists `question`; the
-# kinds are design, process and tools.
+# A kind named here wins over a role whose `parks` lists `question`; a kind
+# not named goes to that role, else to the ticket's repo's role. The kinds
+# are design, process and tools.
 # [questions]
 # design = "surveyor"
 # process = "flywheel"

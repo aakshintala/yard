@@ -18,5 +18,7 @@ fn main() {
     };
     rune::prewarm_gpu();
     rune::set_app_id(APP_ID);
+    // A press on a notification that launches the iPhone app reaches the app (app.md, Notifications).
+    yard_app::platform::notify::prepare();
     ui::start(Arc::new(Http::new()), Device::this(), flags).run();
 }

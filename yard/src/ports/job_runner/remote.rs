@@ -1094,6 +1094,10 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).same_harness(job, model)
     }
 
+    fn finished_at(&self, job: &JobHandle) -> Option<crate::types::Timestamp> {
+        self.by_key(&job.0).finished_at(job)
+    }
+
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
         self.by_kind(Some(kind)).recorded_by(kind)
     }

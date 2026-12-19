@@ -3,8 +3,8 @@
    it has started, such as Chrome's DevToolsActivePort. Its writer may not write it whole at once, so a reader that
    goes as soon as the file exists can see part of it (t-421, t-429). Every test reads a ready file through
    readyFile, which waits until `parse` makes something of the content. `parse` returns undefined while the content is
-   not complete. An AbortSignal ends the wait early, rejecting. browser.test.js requires this file; the Rust test that runs files_browser.js writes it beside that
-   script. */
+   not complete. An AbortSignal ends the wait early, rejecting. The Rust test that runs files_browser.js writes this file
+   beside that script. */
 const fs = require("node:fs");
 const path = require("node:path");
 

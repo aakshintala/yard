@@ -157,13 +157,16 @@ impl Conductor<'_> {
             None => None,
         };
         let cut_retry = self.last_retried_for(spec, CUT, Some(job.id))?;
-        let plan = self.lane_plan(
-            spec,
-            node,
-            session.as_ref(),
-            model.as_ref().map(|(model, ..)| model.model.as_str()),
-            cut_retry,
-        );
+        let model_name = model.as_ref().map(|(model, ..)| model.model.as_str());
+        // A fix's verify may resume the reviewer whose findings it judges
+        // (`docs/design/pipeline.md`, section 4, "Reviewers").
+        let plan = match spec.kind {
+            JobKind::Verify => {
+                let pipeline = self.shape(&ticket).pipeline;
+                self.verify_plan(spec, job.id, pipeline, model_name)?
+            }
+            _ => self.lane_plan(spec, node, session.as_ref(), model_name, cut_retry),
+        };
         // A job that an earlier pass started on an entry in `barred`, and
         // left with its inputs written, is discarded as it is for another
         // revision, since the supervisor would take those inputs as they are.
@@ -192,6 +195,12 @@ impl Conductor<'_> {
                 self.mark_briefed(job, &mut started)?;
                 if let Some(node) = node {
                     self.lane_brief(&plan, node, session.as_ref(), ticket, &mut started)?;
+                }
+                // A verify that resumes its reviewer is sent the fix in place
+                // of the ticket; it holds no lane session.
+                if let (JobKind::Verify, LanePlan::Resume(from)) = (spec.kind, &plan) {
+                    started.lane.news = Some(verify_resume::verify_news(&started.brief));
+                    started.lane.resume = Some(from.clone());
                 }
                 // A job an earlier pass recorded the start of, on this
                 // revision and this model, and that a host's job cap held
@@ -237,7 +246,8 @@ impl Conductor<'_> {
     /// lane's `session` resumed, or a new one, and why, when it cannot be:
     /// another model, another host or worktree path (a harness finds a
     /// session by the directory it ran in), a session the runner cannot
-    /// resume (its file is gone), or a `yard session reset`.
+    /// resume (its file is gone; why `cut` for the retry of a cut job), or a
+    /// `yard session reset`.
     pub(super) fn lane_plan(
         &self,
         spec: &JobSpec,
@@ -247,16 +257,11 @@ impl Conductor<'_> {
         cut_retry: bool,
     ) -> LanePlan {
         if node.is_none_or(|node| node.session == Some(Session::Fresh)) {
-            return LanePlan::Fresh;
+            return LanePlan::Fresh(None);
         }
         let Some(session) = session else {
             return LanePlan::New(None);
         };
-        // The retry of a cut job is a fresh job with the full brief, not a
-        // resume that is sent only what is new.
-        if cut_retry {
-            return LanePlan::New(Some("cut"));
-        }
         let Some(from) = &session.job else {
             // A session given up because the harness refused it after the
             // job started has no job and no reset.
@@ -282,8 +287,11 @@ impl Conductor<'_> {
         if model.is_some_and(|model| !self.jobs.same_harness(&from_job, model)) {
             return LanePlan::New(Some("harness"));
         }
+        // The retry of a cut job resumes the session as any author job does
+        // when the harness can; a cut that left no session to resume starts
+        // new, why `cut` (t-1085).
         if !self.jobs.can_resume(&from_job) {
-            return LanePlan::New(Some("refused"));
+            return LanePlan::New(Some(if cut_retry { "cut" } else { "refused" }));
         }
         if verdict == Verdict::Handoff {
             return LanePlan::New(Some("size"));
@@ -296,6 +304,19 @@ impl Conductor<'_> {
     /// model, the TTL the next one's and the limit `[jobs]
     /// resume_max_tokens`.
     fn session_age(&self, session: &LaneSession, model: Option<&str>) -> Verdict {
+        let (at, size) = (session.last_ended_at, session.transcript);
+        self.turn_age(session.model.as_deref(), at, size, model)
+    }
+
+    /// What the session-age rule says of resuming, on `model`, a session
+    /// whose last turn ran on `last` and ended `at` with transcript `size`.
+    pub(super) fn turn_age(
+        &self,
+        last: Option<&str>,
+        at: Option<Timestamp>,
+        size: Option<crate::session_age::TranscriptSize>,
+        model: Option<&str>,
+    ) -> Verdict {
         let config = self.settings().config();
         let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
         let next = serving(model);
@@ -305,10 +326,10 @@ impl Conductor<'_> {
         );
         crate::session_age::decide(
             &LastTurn {
-                model: session.model.as_deref(),
-                harness: serving(session.model.as_deref()).map(|(name, _)| name),
-                at: session.last_ended_at,
-                size: session.transcript,
+                model: last,
+                harness: serving(last).map(|(name, _)| name),
+                at,
+                size,
             },
             &NextTurn {
                 model,
@@ -333,7 +354,7 @@ impl Conductor<'_> {
         ticket: &Ticket,
         started: &mut JobSpec,
     ) -> Result<(), StoreError> {
-        if *plan == LanePlan::Fresh {
+        if let LanePlan::Fresh(_) = plan {
             return Ok(());
         }
         started.lane.restore = Some(restore_brief(self.store, ticket)?);
@@ -399,9 +420,17 @@ impl Conductor<'_> {
 
     /// The pick of `job` said it resumes the lane's session and the runner
     /// refused at once, so a new one started: record the pick again as that,
-    /// `session` `new` and why `refused`, so the record names the session
-    /// the job ran in. The latest `job.model_picked` of a job is the one read.
-    pub(super) fn lane_restarted(&self, ticket: TicketId, job: JobId) -> Result<(), Halt> {
+    /// `session` `new` and why `why` (`refused`, or `cut` for the retry of a
+    /// cut job), so the record names the session the job ran in; for a
+    /// verify that was to resume its reviewer, not `lane`, `fresh`. The
+    /// latest `job.model_picked` of a job is the one read.
+    pub(super) fn lane_restarted(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        lane: bool,
+        why: &str,
+    ) -> Result<(), Halt> {
         let picked = self
             .events(ticket)?
             .into_iter()
@@ -431,8 +460,8 @@ impl Conductor<'_> {
                     revision,
                     list,
                     chosen_by,
-                    session: Some("new".to_string()),
-                    why: Some("refused".to_string()),
+                    session: Some(if lane { "new" } else { "fresh" }.to_string()),
+                    why: Some(why.to_string()),
                 },
             )?;
         }

@@ -251,67 +251,99 @@ fn taker(store: &Store, id: TicketId, row: &EventRow) -> String {
     root.addressee
 }
 
-#[test]
-fn each_reason_parks_to_its_default_taker() {
-    let (store, _) = store();
-    let table = [
-        ("questions", "surveyor"),
-        // A `question` with no job's question recorded: the filer's
-        // table has no row, so flywheel, as any reason it does not know.
-        ("question", "flywheel"),
-        ("spec_gap", "surveyor"),
-        ("surveyor", "surveyor"),
-        ("no_ci_job", "surveyor"),
-        ("pr_closed", "surveyor"),
-        ("nothing_built", "surveyor"),
-        ("job_failed", "flywheel"),
-        ("finding_stuck", "flywheel"),
-        ("ci_failed", "flywheel"),
-        ("merge_conflict", "flywheel"),
-        ("merge_refused", "flywheel"),
-        ("head_moved", "flywheel"),
-        ("round_limit", "flywheel"),
-        ("no_progress", "flywheel"),
-        ("stopped", "flywheel"),
-        ("pipeline_changed", "flywheel"),
-        ("ci_missing", "switchyard"),
-        ("environment", "switchyard"),
-        ("denied", "switchyard"),
-        ("pass_failed", "switchyard"),
-        ("host_lost", "switchyard"),
-        ("ready_failed", "switchyard"),
-        ("workflow_edit", "switchyard"),
-        // `[alerts] host`, whose default is switchyard (models.md M6).
-        ("host_fit", "switchyard"),
-        ("no_issue", "flywheel"),
-    ];
-    for (reason, expected) in table {
-        let id = ticket(&store, reason, &[]).id;
-        let row = park(&store, id, reason, "seen");
-        assert_eq!(taker(&store, id, &row), expected, "{reason}");
-    }
-    let id = ticket(&store, "spend", &[]).id;
-    let row = store
-        .append_event(
-            id,
-            "spend.stopped",
-            &json!({"tokens": 9, "median_tokens": 1}),
-        )
-        .unwrap();
-    assert_eq!(taker(&store, id, &row), "flywheel");
+/// Every reason a park is filed for: each `ParkReason`, as the config's
+/// route check lists them, not a list kept here (a reason added to the
+/// enum is tested at once). `spend.stopped` is an event of its own, parked
+/// by the test apart.
+fn reasons() -> Vec<String> {
+    crate::config::route_check::reasons()
+        .into_iter()
+        .filter(|reason| reason != "spend.stopped")
+        .collect()
+}
 
-    // A `stopped` park goes to the role whose `parks` list holds it, and
-    // to flywheel when no list does.
-    let roles = ["surveyor", "flywheel", "switchyard"];
-    for (parks, expected) in [
-        (&[("stopped", "switchyard")][..], "switchyard"),
-        (&[("job_failed", "switchyard")][..], "flywheel"),
-    ] {
-        let (routed, _) = crate::store::testing::store();
-        let routed = routed.with_routing(routing(&roles, &[], parks));
-        let id = ticket(&routed, "stop", &[]).id;
-        let row = park(&routed, id, "stopped", "by hand");
-        assert_eq!(taker(&routed, id, &row), expected, "{parks:?}");
+/// parks.md section 2 (D-1064-1): every reason with no fixed route goes
+/// to the ticket's repo's role, so two repos with different roles send
+/// the same reason to different takers; `host_fit` and `workflow_edit`
+/// keep their fixed routes in both.
+#[test]
+fn each_reason_parks_to_its_repos_role() {
+    let mut routed = routing(&["alpha", "beta", "hosts", "keys"], &["keys"], &[]);
+    routed.alerts.host = crate::config::RoleList::of(&["hosts"]);
+    routed.repo_roles = [
+        ("example/a".to_string(), "alpha".to_string()),
+        ("example/b".to_string(), "beta".to_string()),
+    ]
+    .into();
+    let (store, _) = store();
+    let store = store.with_routing(routed);
+    let reasons = reasons();
+    // The ones the old hand list left out (finding 5077).
+    for reason in ["branch_missing", "cause_not_found"] {
+        assert!(reasons.iter().any(|each| each == reason), "{reason}");
+    }
+    for (repo, role) in [("example/a", "alpha"), ("example/b", "beta")] {
+        for reason in reasons.iter().map(String::as_str) {
+            let expected = match reason {
+                "host_fit" => "hosts",
+                "workflow_edit" => "keys",
+                _ => role,
+            };
+            let mut new = crate::store::testing::new_ticket(reason, &[]);
+            new.repo = repo.to_string();
+            let id = store.new_ticket(&new).unwrap().id;
+            let row = park(&store, id, reason, "seen");
+            assert_eq!(taker(&store, id, &row), expected, "{repo} {reason}");
+        }
+        let mut new = crate::store::testing::new_ticket("spend", &[]);
+        new.repo = repo.to_string();
+        let id = store.new_ticket(&new).unwrap().id;
+        let row = store
+            .append_event(
+                id,
+                "spend.stopped",
+                &json!({"tokens": 9, "median_tokens": 1}),
+            )
+            .unwrap();
+        assert_eq!(taker(&store, id, &row), role, "{repo} spend");
+    }
+
+    // A repo no config lists has no role: its parks go to the owner.
+    let mut new = crate::store::testing::new_ticket("unlisted", &[]);
+    new.repo = "example/other".to_string();
+    let id = store.new_ticket(&new).unwrap().id;
+    let row = park(&store, id, "job_failed", "seen");
+    assert_eq!(taker(&store, id, &row), OWNER);
+}
+
+/// D-1064-1: a reason on a role's `parks` list goes to that role ahead
+/// of the repo's role, in every repo.
+#[test]
+fn a_reason_on_a_roles_list_wins_ahead_of_the_repos_role() {
+    let mut routed = routing(
+        &["alpha", "beta", "tools"],
+        &[],
+        &[("stopped", "tools"), ("pass_failed", "tools")],
+    );
+    routed.repo_roles = [
+        ("example/a".to_string(), "alpha".to_string()),
+        ("example/b".to_string(), "beta".to_string()),
+    ]
+    .into();
+    let (store, _) = store();
+    let store = store.with_routing(routed);
+    for (repo, role) in [("example/a", "alpha"), ("example/b", "beta")] {
+        for (reason, expected) in [
+            ("stopped", "tools"),
+            ("pass_failed", "tools"),
+            ("job_failed", role),
+        ] {
+            let mut new = crate::store::testing::new_ticket(reason, &[]);
+            new.repo = repo.to_string();
+            let id = store.new_ticket(&new).unwrap().id;
+            let row = park(&store, id, reason, "seen");
+            assert_eq!(taker(&store, id, &row), expected, "{repo} {reason}");
+        }
     }
 }
 
@@ -323,7 +355,7 @@ fn routing(roles: &[&str], workflows: &[&str], parks: &[(&str, &str)]) -> ParkRo
             .map(|(reason, role)| (reason.to_string(), role.to_string()))
             .collect(),
         workflows: workflows.iter().map(|role| role.to_string()).collect(),
-        ..Default::default()
+        ..crate::store::testing::routing()
     }
 }
 
@@ -358,124 +390,83 @@ fn workflow_edit_goes_to_the_first_grant_holder_and_to_owner_with_none() {
 fn a_host_fit_park_goes_to_the_alerts_host_whatever_a_parks_list_holds() {
     let routing = ParkRouting {
         parks: [("host_fit".to_string(), "surveyor".to_string())].into(),
-        ..Default::default()
+        ..crate::store::testing::routing()
     };
     assert_eq!(routing.alerts.host, "switchyard");
-    assert_eq!(routing.taker("host_fit", None), "switchyard");
-    assert_eq!(routing.taker("job_failed", None), "flywheel");
+    let widgets = Some("example/widgets");
+    assert_eq!(routing.taker_in("host_fit", None, widgets), "switchyard");
+    assert_eq!(routing.taker_in("job_failed", None, widgets), "flywheel");
 }
 
-/// Review-rounds section 1d: the filer is asked whatever a `parks` list
-/// holds, and surveyor when the filer is no role.
+/// Review-rounds section 1d, parks.md section 2 (D-1064-1): a
+/// `spec_gap` park goes to the role that filed the ticket while that role
+/// owns the repo, ahead of a `parks` list; else to the role whose list holds
+/// `spec_gap`, else to the repo's role.
 #[test]
-fn a_spec_gap_park_goes_to_the_filer_whatever_a_parks_list_holds() {
-    let (store, _) = store();
-    let roles = ["surveyor", "flywheel", "switchyard"];
-    let store = store.with_routing(routing(&roles, &[], &[("spec_gap", "switchyard")]));
-    let new = crate::store::testing::new_ticket("one", &[]);
-    let filed = store.new_ticket_by(Some("flywheel"), &new).unwrap().id;
-    assert_eq!(store.park_taker("spec_gap", filed).unwrap(), "flywheel");
-    let row = park(&store, filed, "spec_gap", "spec gap");
-    assert_eq!(taker(&store, filed, &row), "flywheel");
-    let unknown = store.new_ticket_by(Some("owner"), &new).unwrap().id;
-    assert_eq!(store.park_taker("spec_gap", unknown).unwrap(), "surveyor");
-}
-
-/// parks.md section 2 (yard#1244): a `spec_gap` park on a ticket no
-/// role filed goes to its repo's triage role, surveyor when that is not a
-/// configured role; a role's filing still takes it first.
-#[test]
-fn a_spec_gap_park_on_an_unfiled_ticket_goes_to_the_repos_triage_role() {
-    let roles = ["surveyor", "flywheel", "switchyard", "design"];
-    let mut routed = routing(&roles, &[], &[]);
-    routed
-        .repo_triage
-        .insert("example/yard".to_string(), "design".to_string());
-    routed
-        .repo_triage
-        .insert("example/widgets".to_string(), "surveyor".to_string());
-    routed
-        .repo_triage
-        .insert("example/ghost".to_string(), "nonexistent".to_string());
+fn a_spec_gap_park_goes_to_the_filer_while_it_owns_the_repo() {
+    let roles = ["alpha", "beta", "tools"];
+    let mut routed = routing(&roles, &[], &[("spec_gap", "tools")]);
+    routed.repo_roles = [
+        ("example/a".to_string(), "alpha".to_string()),
+        ("example/b".to_string(), "beta".to_string()),
+    ]
+    .into();
     let (store, _) = store();
     let store = store.with_routing(routed);
-    let mut yard = crate::store::testing::new_ticket("yard gap", &[]);
-    yard.repo = "example/yard".to_string();
-    let admin = store.new_ticket_by(Some("admin"), &yard).unwrap().id;
-    assert_eq!(store.park_taker("spec_gap", admin).unwrap(), "design");
-    let row = park(&store, admin, "spec_gap", "spec gap");
-    assert_eq!(taker(&store, admin, &row), "design");
+    let mut a = crate::store::testing::new_ticket("a gap", &[]);
+    a.repo = "example/a".to_string();
+    let mut b = crate::store::testing::new_ticket("b gap", &[]);
+    b.repo = "example/b".to_string();
 
-    let widgets = crate::store::testing::new_ticket("widgets gap", &[]);
-    let admin = store.new_ticket_by(Some("admin"), &widgets).unwrap().id;
-    let row = park(&store, admin, "spec_gap", "spec gap");
-    assert_eq!(taker(&store, admin, &row), "surveyor");
-
-    let mut other = crate::store::testing::new_ticket("unlisted gap", &[]);
-    other.repo = "example/other".to_string();
-    let admin = store.new_ticket_by(Some("admin"), &other).unwrap().id;
-    assert_eq!(store.park_taker("spec_gap", admin).unwrap(), "surveyor");
-
-    // A repo whose triage role is not configured falls back to surveyor.
-    let mut ghost = crate::store::testing::new_ticket("ghost gap", &[]);
-    ghost.repo = "example/ghost".to_string();
-    let admin = store.new_ticket_by(Some("admin"), &ghost).unwrap().id;
-    let row = park(&store, admin, "spec_gap", "spec gap");
-    assert_eq!(taker(&store, admin, &row), "surveyor");
-
-    let filed = store.new_ticket_by(Some("flywheel"), &yard).unwrap().id;
+    let filed = store.new_ticket_by(Some("alpha"), &a).unwrap().id;
+    assert_eq!(store.park_taker("spec_gap", filed).unwrap(), "alpha");
     let row = park(&store, filed, "spec_gap", "spec gap");
-    assert_eq!(taker(&store, filed, &row), "flywheel");
+    assert_eq!(taker(&store, filed, &row), "alpha");
 
-    // A `questions` park keeps its own row: the filer, else surveyor.
-    let admin = store.new_ticket_by(Some("admin"), &yard).unwrap().id;
-    assert_eq!(store.park_taker("questions", admin).unwrap(), "surveyor");
-}
+    // Filed by alpha in beta's repo: alpha no longer owns it.
+    let elsewhere = store.new_ticket_by(Some("alpha"), &b).unwrap().id;
+    let row = park(&store, elsewhere, "spec_gap", "spec gap");
+    assert_eq!(taker(&store, elsewhere, &row), "tools");
 
-/// D-741-1: a repo the routing does not list falls back to `[console]
-/// triage`, not to surveyor.
-#[test]
-fn a_spec_gap_park_in_an_unlisted_repo_goes_to_the_console_triage_role() {
-    let roles = ["surveyor", "flywheel", "switchyard"];
-    let mut routed = routing(&roles, &[], &[]);
-    routed.triage = "switchyard".to_string();
-    let (store, _) = store();
-    let store = store.with_routing(routed);
+    // Filed by no role: the list that holds spec_gap.
+    let admin = store.new_ticket_by(Some("admin"), &b).unwrap().id;
+    assert_eq!(store.park_taker("spec_gap", admin).unwrap(), "tools");
+    let owner = store.new_ticket_by(Some("owner"), &a).unwrap().id;
+    assert_eq!(store.park_taker("spec_gap", owner).unwrap(), "tools");
+
+    // With no list holding it, the repo's role.
+    let mut bare = routing(&roles, &[], &[]);
+    bare.repo_roles = [("example/b".to_string(), "beta".to_string())].into();
+    let store2 = crate::store::testing::store().0.with_routing(bare);
+    let admin = store2.new_ticket_by(Some("alpha"), &b).unwrap().id;
+    assert_eq!(store2.park_taker("spec_gap", admin).unwrap(), "beta");
+
+    // In a repo with no role and no list holding it, the owner.
+    let store = store2;
     let mut other = crate::store::testing::new_ticket("unlisted gap", &[]);
     other.repo = "example/other".to_string();
-    let admin = store.new_ticket_by(Some("admin"), &other).unwrap().id;
-    let row = park(&store, admin, "spec_gap", "spec gap");
-    assert_eq!(taker(&store, admin, &row), "switchyard");
+    let admin = store.new_ticket_by(Some("alpha"), &other).unwrap().id;
+    assert_eq!(store.park_taker("spec_gap", admin).unwrap(), OWNER);
 }
 
+/// D-1064-1: a `questions` park goes to the repo's role whoever filed
+/// the ticket.
 #[test]
-fn a_reason_on_a_roles_list_goes_to_that_role() {
-    let (store, _) = store();
-    let roles = ["surveyor", "flywheel", "switchyard"];
-    let store = store.with_routing(routing(&roles, &[], &[("pass_failed", "flywheel")]));
-    let id = ticket(&store, "one", &[]).id;
-    let row = park(&store, id, "pass_failed", "three errors");
-    assert_eq!(taker(&store, id, &row), "flywheel");
-}
-
-#[test]
-fn a_questions_park_goes_to_the_role_that_filed_the_ticket() {
+fn a_questions_park_goes_to_the_repos_role_whoever_filed_it() {
     let (store, _) = store();
     let new = crate::store::testing::new_ticket("filed", &[]);
-    let id = store.new_ticket_by(Some("flywheel"), &new).unwrap().id;
-    let row = park(&store, id, "questions", "what is meant");
-    assert_eq!(taker(&store, id, &row), "flywheel");
-    // A filer that is not a role, such as the owner, gives surveyor.
-    let id = store.new_ticket_by(Some("owner"), &new).unwrap().id;
-    let row = park(&store, id, "questions", "what is meant");
-    assert_eq!(taker(&store, id, &row), "surveyor");
+    for filer in ["surveyor", "owner"] {
+        let id = store.new_ticket_by(Some(filer), &new).unwrap().id;
+        let row = park(&store, id, "questions", "what is meant");
+        assert_eq!(taker(&store, id, &row), "flywheel", "{filer}");
+    }
 }
 
 /// pipeline.md section 2: `[questions]` takes a kind it names, a
 /// `parks` list holding `question` the kinds it leaves out, and with
-/// neither each kind goes to today's role.
+/// neither the repo's role takes every kind.
 #[test]
-fn a_question_goes_to_the_questions_role_then_a_parks_list_then_its_kinds_default() {
+fn a_question_goes_to_the_questions_role_then_a_parks_list_then_the_repos_role() {
     use crate::ports::job_runner::JobKind;
     let asking = |store: &Store, kind: &str| {
         let id = ticket(store, kind, &[]).id;
@@ -488,12 +479,8 @@ fn a_question_goes_to_the_questions_role_then_a_parks_list_then_its_kinds_defaul
         store.park_taker("question", id).unwrap()
     };
     let (store, _) = store();
-    for (kind, role) in [
-        ("design", "surveyor"),
-        ("process", "flywheel"),
-        ("tools", "switchyard"),
-    ] {
-        assert_eq!(asking(&store, kind), role, "today's default");
+    for kind in ["design", "process", "tools"] {
+        assert_eq!(asking(&store, kind), "flywheel", "the repo's role");
     }
     let roles = ["surveyor", "flywheel", "switchyard", "ops", "pace"];
     let mut routed = routing(&roles, &[], &[("question", "pace")]);
@@ -641,12 +628,12 @@ fn the_same_reason_again_keeps_the_taker_and_a_new_reason_tells_it_anew() {
         Some(new.headline().as_str()),
         Some("t-1 stopped in build: Yard itself failed three times on this")
     );
-    assert_eq!(taker(&store, id, &row), "switchyard");
+    assert_eq!(taker(&store, id, &row), "flywheel");
     let parks = store.parks().unwrap();
     assert_eq!(parks.len(), 1);
     assert_eq!(
         (parks[0].reason.as_str(), parks[0].taker.as_str()),
-        ("pass_failed", "switchyard")
+        ("pass_failed", "flywheel")
     );
     assert_eq!(parks[0].since, row.at);
 }
@@ -699,6 +686,9 @@ fn a_park_move_tells_the_new_taker_in_no_thread() {
 #[test]
 fn park_moves_are_counted_per_reason_and_pair_of_roles_in_the_window() {
     let (store, clock) = store();
+    let roles = ["surveyor", "flywheel", "switchyard"];
+    let parks = [("questions", "surveyor"), ("ci_missing", "switchyard")];
+    let store = store.with_routing(routing(&roles, &["switchyard"], &parks));
     let id = ticket(&store, "one", &[]).id;
     park(&store, id, "questions", "q");
     let mv = |to: &str| {
@@ -1535,4 +1525,80 @@ fn the_last_record_looks_past_a_block_and_the_other_triage_records() {
             "{name} hides the park"
         );
     }
+}
+
+/// D-1064-1: the factory lines of a role's brief (`Store::factory_lines`,
+/// "The factory now") name the repo's role as each park's taker. The
+/// stand-up's own brief reads no parks, so this branch does not change it.
+#[test]
+fn the_factory_lines_name_each_repos_own_role_as_its_parks_taker() {
+    let mut routed = routing(&["alpha", "beta"], &[], &[]);
+    routed.repo_roles = [
+        ("example/a".to_string(), "alpha".to_string()),
+        ("example/b".to_string(), "beta".to_string()),
+    ]
+    .into();
+    let store = crate::store::testing::store().0.with_routing(routed);
+    let mut a = crate::store::testing::new_ticket("a stopped", &[]);
+    a.repo = "example/a".to_string();
+    let mut b = crate::store::testing::new_ticket("b stopped", &[]);
+    b.repo = "example/b".to_string();
+    let a = store.new_ticket_by(Some("owner"), &a).unwrap().id;
+    let b = store.new_ticket_by(Some("owner"), &b).unwrap().id;
+    park(&store, a, "too_big", "big");
+    park(&store, b, "too_big", "big");
+    let lines = store.factory_lines(None).unwrap().join("\n");
+    assert!(
+        lines.contains(&format!("parked {a}: too_big for alpha")),
+        "{lines}"
+    );
+    assert!(
+        lines.contains(&format!("parked {b}: too_big for beta")),
+        "{lines}"
+    );
+}
+
+/// D-1064-1: a park wakes its taker, the repo's role, and the improve
+/// run's `parks` input of each role (`improve::input_text`) holds the
+/// parks of its own repo and none of the other's.
+#[test]
+fn each_roles_improve_parks_input_holds_only_its_own_repos_parks() {
+    let activating = || crate::store::Activating {
+        wake_on: Vec::new(),
+        max_parallel: 4,
+        max_minutes: 60,
+        max_tokens_per_day: None,
+        improve_every_hours: 0,
+        always_max_bytes: 8000,
+    };
+    let mut routed = routing(&["alpha", "beta"], &[], &[]);
+    routed.repo_roles = [
+        ("example/a".to_string(), "alpha".to_string()),
+        ("example/b".to_string(), "beta".to_string()),
+    ]
+    .into();
+    routed.activating = [
+        ("alpha".to_string(), activating()),
+        ("beta".to_string(), activating()),
+    ]
+    .into();
+    let store = crate::store::testing::store().0.with_routing(routed);
+    let mut a = crate::store::testing::new_ticket("a stopped", &[]);
+    a.repo = "example/a".to_string();
+    let mut b = crate::store::testing::new_ticket("b stopped", &[]);
+    b.repo = "example/b".to_string();
+    let a = store.new_ticket_by(Some("owner"), &a).unwrap().id;
+    let b = store.new_ticket_by(Some("owner"), &b).unwrap().id;
+    park(&store, a, "too_big", "big");
+    park(&store, b, "too_big", "big");
+    let input = |role: &str| crate::improve::input_text(&store, role, "parks").unwrap();
+    let (alpha, beta) = (input("alpha"), input("beta"));
+    assert!(
+        alpha.contains(&format!("{a} ")) && !alpha.contains(&format!("{b} ")),
+        "{alpha}"
+    );
+    assert!(
+        beta.contains(&format!("{b} ")) && !beta.contains(&format!("{a} ")),
+        "{beta}"
+    );
 }

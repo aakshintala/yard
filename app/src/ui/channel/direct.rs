@@ -248,7 +248,7 @@ pub(super) fn message(
                 direct: true,
             };
             let root = markdown(p, at, nav, k);
-            el().w_full().child(entry_with(&as_row(p, t), origin, nav, k, Some(root)))
+            el().w_full().child(entry_with(&as_row(p, t), None, origin, nav, k, Some(root)))
         }
         None => alone(p, standing, origin, nav, k),
     };
@@ -329,7 +329,7 @@ pub(in crate::ui) fn add_quote(st: &mut State, quote: &str, tx: &mut Tx) {
 }
 
 /// A post's text as the thread draws it: Markdown, with each reference a link to its thing.
-fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
+pub(super) fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
     let shown = links::link(&p.text, &links::Known::of(nav, None, p.repo.as_deref()));
     el().key(format!("body-{}", p.id))
         .w_full()

@@ -44,10 +44,11 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 
 ## 2. Settings a repo owns
 
-`[repos."<owner>/<name>"]` gains the keys below. Each falls back to the global value, or to the default shown, so a config that sets none keeps the global behaviour.
+`[repos."<owner>/<name>"]` gains the keys below. Each but `role` falls back to the global value, or to the default shown, so a config that sets none keeps the global behaviour.
 
 | Key | Default | Use |
 |---|---|---|
+| `role` | none: required | The role that owns the repo (the 12-19 ruling: one role per repo). It takes the repo's parks no fixed route or `parks` list takes (parks.md section 2) and triages its imported issues unless `[repos.<name>.import] triage` names another. Config load fails when a repo has none, or names a role that is not configured, and names the repo (D-1064-1) |
 | `check_build`, `check_test` | none | A check split in two (ci-throughput.md section 5): `check_build` builds the tests and ends in an archive of their binaries at `{archive}` (a nextest archive, for one), and `check_test` runs the tests from that archive against the checkout `{source}`. Both must be set, both must name `{archive}`, and `check` is then left unset; set together with `check`, or one without the other, either fails config load. Section 3 says how they run. Unset, the repo's `check` runs as one command |
 | `check_timeout_secs` | `[jobs] check_timeout_secs` | The check's timeout for this repo; a split check's each half gets it |
 | `base_timeout_secs` | `check_timeout_secs` | The base run's own timeout (section 3) |
@@ -295,6 +296,7 @@ Choosing a model by quota. Lanes on the large repo are paced by quota across sev
 | contracts.md Config, Conductor (t-948) | `overlap_wait_minutes`; a conflict with an overlapping open ticket ahead waits for it before the repair |
 | contracts.md Conductor (t-910) | The regenerate commit's body lists the files that differ from main's copy; `Git::differ_from` |
 | contracts.md Config, Conductor (t-863) | `fix_cancel_after_secs`, `fix_cancel_max_fraction`; the fix's pass cancels other tickets' runs and theirs requeue them |
+| contracts.md Config; parks.md section 2 (t-1064) | `[repos.<name>] role`, required; a park goes to it when no fixed route or `parks` list takes the reason |
 | contracts.md Config, Conductor and Events (t-955) | `split_lines`; the questions step's split and `ticket.split`; the `too_big` park at PR open and `ticket.whole`; `Git::branch_lines` |
 | contracts.md Conductor | CI is green by section 4's rule; the merge step judges the checks again; with `ci_verdict`, by `yard/ci` |
 | contracts.md Configuration | `[repos.<name>] ci_verdict`, `ci_test_jobs` |

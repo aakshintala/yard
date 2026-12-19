@@ -150,10 +150,8 @@ jobs:
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-nextest@0.9.152
-      # The whole suite on macOS, so the Apple-only code paths are tested before merge. It
-      # includes ios_selectors: every selector the iPhone code sends is in the iPhone SDK's
-      # headers, by its receiver's class, which the Linux job skips for want of the SDK (t-727).
-      # Under cargo-nextest, as in `app`.
+      # The whole suite on macOS, so the Apple-only code paths are tested before merge. Under
+      # cargo-nextest, as in `app`.
       - run: cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh app --nextest)"
       # binaries.json beside junit.xml: nextest's full test list, so the yard/ci verdict
       # knows which binaries had a test to run and can map a JUnit case to its binary

@@ -715,6 +715,35 @@ pub struct Resuming {
     pub fixed_hash: Option<String>,
 }
 
+/// The whole prompt an `unsettled` activation's session is resumed with
+/// once (roles.md section 3): one line naming its subject, `ticket` being
+/// the activation's, and what would settle it.
+pub fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
+    let id = subject.id.unwrap_or_default();
+    match subject.kind {
+        SubjectKind::Park => {
+            let ticket = ticket.map_or_else(|| "The ticket".to_string(), |t| t.to_string());
+            format!("{ticket}'s park is still open: unpark it, answer it, or post why you can't.")
+        }
+        SubjectKind::Post => {
+            format!("P-{id} is not answered yet: reply to it, or post why you can't.")
+        }
+        SubjectKind::Topic => {
+            format!("P-{id} is still open and not handled yet: act on it, or post why you can't.")
+        }
+        SubjectKind::Due if subject.wake.is_some() => format!(
+            "What woke you ({subject}) is not handled yet: act on it, or post why you can't."
+        ),
+        SubjectKind::Due => format!(
+            "C-{id} is still open: do it and run `yard commitment done C-{id}`, drop it, or post \
+             why you can't."
+        ),
+        SubjectKind::Improve => "Your improve report is not written yet: write it with the \
+                                 command your brief names, or post why you can't."
+            .to_string(),
+    }
+}
+
 /// The boundary prompt a resumed session gets in place of `brief` (roles.md
 /// section 10, "Boundaries"). It opens with how long ago the session last
 /// ran and the line to read again what it read before. Then: the pieces of
@@ -4593,7 +4622,7 @@ mod tests {
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(!text.contains("running"), "{text}");
         assert!(
-            text.contains("parked t-1: questions for surveyor, 0 min"),
+            text.contains("parked t-1: questions for flywheel, 0 min"),
             "{text}"
         );
     }
@@ -4611,7 +4640,7 @@ mod tests {
             .unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(
-            text.contains("parked t-1: questions for surveyor"),
+            text.contains("parked t-1: questions for flywheel"),
             "{text}"
         );
         assert!(
@@ -4619,7 +4648,7 @@ mod tests {
             "{text}"
         );
         store
-            .move_park(t1, "switchyard", "surveyor", Some("a guard"), || Ok(()))
+            .move_park(t1, "switchyard", "flywheel", Some("a guard"), || Ok(()))
             .unwrap();
         let text = store.factory_lines(None).unwrap().join("\n");
         assert!(
@@ -4636,7 +4665,7 @@ mod tests {
             factory.contains("- parked t-2: ci_failed for flywheel,"),
             "{factory}"
         );
-        assert!(!factory.contains("for surveyor"), "{factory}");
+        assert!(!factory.contains("questions for flywheel"), "{factory}");
     }
 
     #[test]

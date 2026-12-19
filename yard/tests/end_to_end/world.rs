@@ -112,8 +112,13 @@ pub(crate) fn use_pipelines(
 }
 
 impl World {
+    /// A world whose repo's role, switchyard, takes every park no fixed
+    /// route takes (D-1064-1).
     pub(crate) fn new() -> World {
-        World::routed(ParkRouting::default())
+        World::routed(ParkRouting {
+            repo_roles: [(REPO.to_string(), "switchyard".to_string())].into(),
+            ..ParkRouting::default()
+        })
     }
 
     /// A world with `routing` as who takes parks and missing-part notes.

@@ -61,6 +61,7 @@ mod lessons;
 pub mod major;
 mod marks;
 mod merge_holds;
+mod migrate;
 mod model_pins;
 pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
 pub use model_pins::ModelPin;
@@ -194,8 +195,8 @@ pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOP
 pub use fuel::{Fuel, reset_words};
 pub use github_calls::GithubCall;
 pub use handoffs::{
-    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, SESSION_NODES, earlier_handoffs_section,
-    finding_key, form, node_of, question_role, reviewer_claims, validate,
+    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, SESSION_NODES,
+    earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
 };
 pub use helpers::{CANCELLED, Delegated, Helper};
 pub use host_workers::HostWorker;
@@ -290,18 +291,6 @@ pub use works::{NewWork, Work};
 /// fixtures with ones the build before writes (contracts.md, Migrations).
 const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
 
-/// The part of a migration SQL cannot say, run in its transaction right
-/// after its SQL: by the migration's name.
-fn data_step(tx: &Transaction<'_>, name: &str, now: Timestamp) -> Result<(), StoreError> {
-    match name {
-        baseline::BASELINE => {
-            baseline::set_generation(tx, baseline::squashes().len())?;
-            blocks::start_record(tx, now)
-        }
-        _ => Ok(()),
-    }
-}
-
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("sqlite: {0}")]
@@ -347,6 +336,15 @@ pub enum StoreError {
     BeforeBaseline(String),
     #[error("the database has migration {0} applied, which this build does not know: it is newer")]
     UnknownMigration(String),
+    /// A ticket's event row that does not parse, read by a brake or a stop
+    /// (t-1090).
+    #[error("ticket {ticket}'s event {seq} ({name}) cannot be read: {source}")]
+    BadEvent {
+        ticket: TicketId,
+        seq: i64,
+        name: String,
+        source: serde_json::Error,
+    },
     #[error("ticket {0} does not exist")]
     NoTicket(TicketId),
     #[error("ticket {0} is closed")]
@@ -845,7 +843,7 @@ impl Store {
             )?;
             if !applied {
                 tx.execute_batch(sql)?;
-                data_step(&tx, name, self.now())?;
+                migrate::data_step(&tx, name, self.now())?;
                 tx.execute(
                     "INSERT INTO migrations (name, applied_at) VALUES (?1, ?2)",
                     rusqlite::params![name, self.now().0],
@@ -1248,8 +1246,20 @@ pub(crate) mod testing {
 
     pub(crate) fn store() -> (Store, Arc<FakeClock>) {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-        let store = Store::in_memory(clock.clone()).unwrap();
+        let store = Store::in_memory(clock.clone())
+            .unwrap()
+            .with_routing(routing());
         (store, clock)
+    }
+
+    /// The routing of a config with no `[roles]` table whose one repo,
+    /// `example/widgets` as in `yard.example.toml`, names flywheel its
+    /// role: a park on a [`new_ticket`] goes to flywheel.
+    pub(crate) fn routing() -> super::ParkRouting {
+        super::ParkRouting {
+            repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
+            ..Default::default()
+        }
     }
 
     pub(crate) fn new_ticket(title: &str, blocked_by: &[TicketId]) -> NewTicket {

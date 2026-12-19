@@ -808,6 +808,25 @@ impl Store {
         Ok(Some(id))
     }
 
+    /// `role`'s newest ended `improve` run of stand-up `standup`, the
+    /// conversation its stand-up turn may go on from (section 4).
+    pub fn standup_improve_run(
+        &self,
+        standup: i64,
+        role: &str,
+    ) -> Result<Option<Activation>, StoreError> {
+        let id: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM activations WHERE standup = ?1 AND role = ?2
+                   AND subject_kind = 'improve' AND state = 'ended' ORDER BY id DESC LIMIT 1",
+                params![standup, role],
+                |row| row.get(0),
+            )
+            .optional()?;
+        id.map(|id| self.activation(id)).transpose()
+    }
+
     /// The stand-up whose topic `root` is, if any.
     pub fn standup_of_topic(&self, root: i64) -> Result<Option<i64>, StoreError> {
         Ok(self

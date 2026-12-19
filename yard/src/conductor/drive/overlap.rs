@@ -22,7 +22,8 @@ fn open_overlap(rows: &[EventRow]) -> Option<OpenOverlap> {
         .iter()
         .rev()
         .find(|row| row.name == "merge.overlap_wait" || row.name == "merge.overlap_done")?;
-    match Event::from_row(last).ok()? {
+    // A row that does not parse is logged and counted: no open wait read.
+    match crate::conductor::event_read::lenient_one(last)? {
         Event::MergeOverlapWait { behind, files } => Some(OpenOverlap {
             behind,
             files,

@@ -230,7 +230,7 @@ fn a_repo_at_its_ceiling_leaves_a_host_lane_for_another_repo() {
         )
         .replacen(
             "\n[hosts.lane-host]\n",
-            "\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\ncheck = \"true\"\n\n[hosts.lane-host]\n",
+            "\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\nrole = \"flywheel\"\ncheck = \"true\"\n\n[hosts.lane-host]\n",
             1,
         )
     });

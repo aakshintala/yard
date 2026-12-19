@@ -209,7 +209,11 @@ fn a_forgotten_ticket_is_admitted_with_its_service_host_worker_gone() {
     assert!(waits.contains("has not registered"), "{waits}");
 
     store
-        .append_event(id, "parked", &json!({"reason": HOST_LOST}))
+        .append_event(
+            id,
+            "parked",
+            &json!({"reason": HOST_LOST, "step": "build", "seen": "", "logs": []}),
+        )
         .unwrap();
     let close = json!({"reason": "its host is gone", "by": "switchyard"});
     store.append_event(id, "close.requested", &close).unwrap();

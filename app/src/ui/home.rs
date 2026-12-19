@@ -54,6 +54,8 @@ pub struct Home {
     waited: bool,
     /// Needs you's Dismiss, while the Mac's main column draws it from this read.
     pub(super) dismiss: needs::Dismissing,
+    /// The phone's Channels shows all, not six: "More channels" was pressed.
+    more: bool,
 }
 
 // Home holds one; its size does not matter.
@@ -92,6 +94,7 @@ impl Home {
             opened: false,
             waited: false,
             dismiss: Default::default(),
+            more: false,
         }
     }
 
@@ -513,7 +516,7 @@ fn count(n: u32, k: &Kit) -> El {
     text(n.to_string()).font(k.ty.small_medium).color(k.c.text_base)
 }
 
-fn heading(words: &str, k: &Kit) -> El {
+pub(super) fn heading(words: &str, k: &Kit) -> El {
     text(words.to_owned())
         .font(k.ty.small_medium)
         .color(k.c.text_faint)
@@ -839,32 +842,26 @@ fn direct(nav: &Nav, k: &Kit) -> El {
     out
 }
 
-/// General, then pieces of work, then streams, each by latest post; hidden ones are left out.
-fn channels(nav: &Nav, k: &Kit, hover: bool) -> El {
-    let mut rows: Vec<(&str, Channel, String, String, u32)> = vec![(
-        "general",
-        Channel::General,
-        "#".into(),
-        "General".into(),
-        nav.general.unread,
-    )];
+/// General, then pieces of work, then streams, each by latest post; hidden ones are left out. On the
+/// phone (`more` is `Some`) those that need the owner or hold an unread post come first, then the
+/// rest by latest post, and six are shown before "More channels" (console-api.md, The phone).
+fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
+    let g = &nav.general;
+    let mut rows = vec![("general", Channel::General, "#", "General".to_string(), g.unread, g.needs_you, g.last_at)];
     for kind in ["work", "stream"] {
-        let mut works: Vec<_> = nav
-            .works
-            .iter()
-            .filter(|w| w.kind == kind && !w.hidden)
-            .collect();
+        let mut works: Vec<_> = nav.works.iter().filter(|w| w.kind == kind && !w.hidden).collect();
         works.sort_by_key(|w| std::cmp::Reverse(w.last_at));
         let sign = if kind == "work" { "◇" } else { "≈" };
-        rows.extend(
-            works
-                .into_iter()
-                .map(|w| {
-                    let channel = Channel::Work(w.slug.clone());
-                    (w.slug.as_str(), channel, sign.into(), w.name.clone(), w.unread)
-                }),
-        );
+        rows.extend(works.into_iter().map(|w| {
+            let channel = Channel::Work(w.slug.clone());
+            (w.slug.as_str(), channel, sign, w.name.clone(), w.unread, w.needs_you, w.last_at)
+        }));
     }
+    if more.is_some() {
+        rows.sort_by_key(|r| (r.4 == 0 && r.5 == 0, std::cmp::Reverse(r.6)));
+    }
+    let (long, n) = (rows.len() > 6, if more == Some(false) { 6 } else { usize::MAX });
+    let rows = rows.into_iter().take(n);
     // The heading, with "+" for a new channel beside it (app.md, "New channel").
     let add = super::icons::glyph(&super::icons::PLUS, "New channel")
         .on_press(super::new_channel::open)
@@ -882,7 +879,7 @@ fn channels(nav: &Nav, k: &Kit, hover: bool) -> El {
     if hover {
         out = out.hover_group();
     }
-    for (slug, channel, sign, shown, unread) in rows {
+    for (slug, channel, sign, shown, unread, _, _) in rows {
         let place = Place::Channel(channel, shown.clone());
         let open = move |st: &mut State| channel::open(st, place.clone());
         let mut line = press_row(format!("channel-{slug}"), shown.clone(), open)
@@ -904,6 +901,14 @@ fn channels(nav: &Nav, k: &Kit, hover: bool) -> El {
             line = line.child(count(unread, k));
         }
         out = out.child(line);
+    }
+    if let Some(more) = more.filter(|_| long) {
+        let label = if more { "Fewer channels" } else { "More channels" };
+        let flip = |st: &mut State| find(st).into_iter().for_each(|h| h.more = !h.more);
+        out = out.child(
+            press_row("channels-more".into(), label.into(), flip)
+                .child(text(label).font(k.ty.ui).color(k.c.text_muted).grow(1.0).fit(k)),
+        );
     }
     if nav.works.iter().any(|w| w.hidden) {
         out = out.child(
@@ -1107,7 +1112,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
             .w_full()
             .pb(foot)
             .child(header(home, true, k))
-            .child(channels(&lists.nav, k, !device.phone))
+            .child(channels(&lists.nav, Some(home.more), k, !device.phone))
             .child(direct(&lists.nav, k))
             .child(yard(Some(lists), health, k)),
         // Down, with no lists to draw: the System row stays the way to System.
@@ -1138,19 +1143,16 @@ const TITLE_GONE: f32 = 46.0;
 /// The pill on the left once "Yard" has scrolled under the top: Yard's mark and "Yard". It does
 /// nothing when tapped (console-api.md, "The phone, under 900px", Home).
 fn yard_pill(k: &Kit) -> El {
-    row()
+    let pill = row()
         .key("home-pill")
         .gap(6.0)
         .px(10.0)
         .py(6.0)
         .center_y()
         .radius(18.0)
-        .fill(k.c.bg_base)
-        .border(1.0, k.c.border_muted)
-        .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
         .child(mark::view(None, None, "yardd", 20.0, false, k).a11y_hidden())
-        .child(text("Yard").font(k.ty.ui).color(k.c.text_base))
-        .pin(Some(16.0), Some(8.0), None, None)
+        .child(text("Yard").font(k.ty.ui).color(k.c.text_base));
+    super::bar::panel(pill, k).pin(Some(16.0), Some(8.0), None, None)
 }
 
 /// The search capsule under "Yard" and its health line in the left column (console-api.md,
@@ -1216,7 +1218,7 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .w_full()
                 .pb(16.0)
                 .child(inbox)
-                .child(channels(&lists.nav, k, true))
+                .child(channels(&lists.nav, None, k, true))
                 .child(direct(&lists.nav, k))
                 .child(yard(Some(lists), health, k))
         }
@@ -1290,6 +1292,50 @@ mod tests {
 
     fn kept_place(rt: &mut Runtime<State>) -> Option<String> {
         read(rt, |st| st.prefs.get::<String>(PLACE))
+    }
+
+    #[test]
+    fn the_phone_lists_six_channels_unread_first_then_more_channels_and_fewer_channels() {
+        let mut rt = opened(kept(KEPT), PHONE);
+        rt.update(|st, _| {
+            let Some(Home { read: Read::Ready(l), .. }) = find(st) else { panic!("read") };
+            for (i, unread) in [0, 0, 3].into_iter().enumerate() {
+                l.nav.works.push(crate::client::nav::Work { slug: format!("w{i}"), name: format!("W{i}"), kind: "work".into(), open: 0, needs_you: 0, unread, last_at: Some(i as i64), hidden: false });
+            }
+        });
+        rt.frame(1.0 / 60.0);
+        let rows = |rt: &Runtime<State>| rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.key).filter(|k| k.starts_with("channel-")).collect::<Vec<_>>();
+        let first = rows(&rt);
+        assert_eq!(first.len(), 6, "{first:?}");
+        assert!(has(&rt, "channel-w2") && !has(&rt, "channel-w0"), "the unread one is in the six: {first:?}");
+        assert!(crate::ui_tests::texts(&rt).contains(&"More channels".to_string()));
+        rt.click("channels-more");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rows(&rt).len(), 9);
+        assert!(crate::ui_tests::texts(&rt).contains(&"Fewer channels".to_string()));
+        rt.click("channels-more");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rows(&rt), first, "Fewer channels cuts to the same six");
+    }
+
+    #[test]
+    fn the_phone_orders_channels_needs_you_or_unread_first_then_by_latest_post() {
+        let mut rt = opened(kept(KEPT), PHONE);
+        rt.update(|st, _| {
+            let Some(Home { read: Read::Ready(l), .. }) = find(st) else { panic!("read") };
+            l.nav.general.unread = 0;
+            l.nav.general.needs_you = 0;
+            l.nav.general.last_at = Some(0);
+            l.nav.works.clear();
+            // (slug, needs_you, unread, last_at)
+            for (slug, needs_you, unread, last) in [("a", 0, 0, 1), ("b", 2, 0, 5), ("c", 0, 4, 3), ("d", 0, 0, 9), ("e", 0, 0, 8), ("f", 0, 0, 7), ("g", 0, 0, 6)] {
+                l.nav.works.push(crate::client::nav::Work { slug: slug.into(), name: slug.to_uppercase(), kind: "work".into(), open: 0, needs_you, unread, last_at: Some(last), hidden: false });
+            }
+        });
+        rt.frame(1.0 / 60.0);
+        let rows: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.key).filter(|k| k.starts_with("channel-")).collect();
+        // b is promoted by needs-you alone, c by unread; then the rest by latest post.
+        assert_eq!(rows, ["channel-b", "channel-c", "channel-d", "channel-e", "channel-f", "channel-g"]);
     }
 
     #[test]

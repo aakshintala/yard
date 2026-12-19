@@ -214,9 +214,18 @@ fn world_from(
     });
     let fake = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let clock: Arc<dyn Clock> = fake.clone();
+    // The tickets here are filed on repos no config lists: each repo's role
+    // takes its parks (D-1064-1).
+    let mut routing = config.park_routing();
+    for (repo, role) in [("example/yard", "flywheel"), ("example/fiber", "surveyor")] {
+        routing
+            .repo_roles
+            .entry(repo.to_string())
+            .or_insert_with(|| role.to_string());
+    }
     let store = Store::open(&config.database, clock.clone())
         .unwrap()
-        .with_routing(config.park_routing());
+        .with_routing(routing);
     // yardd's first configured open reads the milestone list once; do it
     // here so no command's answer is charged with that one-time write.
     store.seed_milestones(&config.milestones()).unwrap();
@@ -328,9 +337,9 @@ fn only_the_console_assets_are_served_with_cache_control_no_cache() {
     assert_eq!(header(&post, "cache-control"), None, "{post}");
 }
 
-/// The app is called Yard wherever a name is shown: the tab, the header and
-/// the home screen, and no screen text calls it the console
-/// (console-cards.md, The name).
+/// The app is called Yard wherever a name is shown: the tab and the home
+/// screen, and no screen text calls it the console (console-cards.md, The
+/// name).
 #[test]
 fn the_served_pages_name_the_app_yard() {
     let world = world("name", Duration::from_secs(5));
@@ -345,19 +354,36 @@ fn the_served_pages_name_the_app_yard() {
         assert!(page.contains(r#"<meta name="apple-mobile-web-app-title" content="Yard">"#));
         assert!(!page.to_lowercase().contains("console"), "{page}");
     }
-    // The header is drawn by the script into the nav column.
-    let script = body(&get(world.addr, "/app.js")).to_string();
-    assert!(script.contains(r##"$("#nav").innerHTML = `<h1>Yard</h1>"##));
-    assert!(script.contains(r#"document.title = n ? `(${n}) Yard` : "Yard";"#));
+}
+
+/// `/` is one static page: a line saying the page moved to the Yard app, and
+/// links to the break-glass pages, with no script (console-api.md, The
+/// page's end). The deleted page's files are gone.
+#[test]
+fn the_root_links_the_break_glass_pages_and_runs_no_script() {
+    let world = world("home", Duration::from_secs(5));
+    let home = get(world.addr, "/");
+    assert_eq!(status(&home), "200");
+    let home = body(&home).to_string();
+    assert!(home.contains("moved to the Yard app"), "{home}");
+    assert!(home.contains(r#"<a href="enrol">"#), "{home}");
+    assert!(home.contains(r#"<a href="pause">"#), "{home}");
+    assert!(!home.contains(r#"href="files/""#), "{home}");
+    assert!(home.contains("files/&lt;id&gt;"), "{home}");
+    assert!(!home.contains("<script"), "{home}");
+    for gone in ["/app.js", "/app.css", "/index.html"] {
+        assert_eq!(status(&get(world.addr, gone)), "404", "{gone}");
+    }
+    // The links resolve.
+    assert_eq!(status(&get(world.addr, "/enrol")), "200");
 }
 
 #[test]
 fn the_page_and_its_files_are_served_with_their_types() {
     let world = world("files", Duration::from_secs(5));
     for (path, content_type, text) in [
-        ("/", "text/html; charset=utf-8", INDEX),
-        ("/app.js", "text/javascript; charset=utf-8", APP_JS),
-        ("/app.css", "text/css; charset=utf-8", APP_CSS),
+        ("/", "text/html; charset=utf-8", HOME),
+        ("/enrol", "text/html; charset=utf-8", ENROL),
         ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
         ("/sw.js", "text/javascript; charset=utf-8", SW_JS),
         (
@@ -385,7 +411,7 @@ fn the_page_and_its_files_are_served_with_their_types() {
     assert_eq!(status(&head), "200");
     assert_eq!(
         header(&head, "content-length"),
-        Some(INDEX.len().to_string().as_str())
+        Some(HOME.len().to_string().as_str())
     );
     assert_eq!(body(&head), "");
     assert_eq!(status(&get(world.addr, "/fixtures/system.json")), "404");
@@ -402,13 +428,10 @@ fn the_page_and_its_files_are_served_with_their_types() {
     assert_eq!(&icon[at + 4..], ICON);
     assert!(MANIFEST.contains(r#""display": "standalone""#));
     assert!(MANIFEST.contains(r#""src": "icon.png""#));
-    assert!(INDEX.contains(r#"<link rel="manifest" href="manifest.webmanifest">"#));
-    assert!(INDEX.contains(r#"<link rel="apple-touch-icon" href="icon.png">"#));
-    // Both pages load the notice that sends a loopback reader to the origin.
-    for page in [INDEX, ENROL] {
-        assert!(page.contains(r#"<script src="origin.js"></script>"#));
-        assert!(page.contains(r#"id="origin-notice""#));
-    }
+    // The enrol page loads the notice that sends a loopback reader to the
+    // origin, where its passkey works.
+    assert!(ENROL.contains(r#"<script src="origin.js"></script>"#));
+    assert!(ENROL.contains(r#"id="origin-notice""#));
 }
 
 #[test]
@@ -437,17 +460,12 @@ fn the_typeface_is_served_by_yardd() {
             Some(bytes.len().to_string().as_str())
         );
     }
-    // The stylesheet names only these files, by a path on this origin.
-    for url in APP_CSS.split("url(").skip(1) {
-        let url = url.split(')').next().unwrap().trim_matches(['"', '\'']);
-        assert!(url.starts_with("fonts/"), "{url}");
-    }
 }
 
 #[test]
 fn every_answer_denies_framing_and_the_referrer() {
     let world = world("frames", Duration::from_secs(5));
-    for path in ["/", "/app.js", "/api/system", "/nope"] {
+    for path in ["/", "/enrol.js", "/api/system", "/nope"] {
         let answer = get(world.addr, path);
         let csp = header(&answer, "content-security-policy").unwrap();
         for directive in [
