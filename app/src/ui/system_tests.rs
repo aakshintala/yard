@@ -15,7 +15,9 @@ use crate::ui_tests::{
 };
 
 fn settled(st: &State) -> bool {
-    find_ref(st).is_some_and(|s| !matches!(s.read, Read::Loading) && !s.busy() && !s.acting)
+    find_ref(st).is_some_and(|s| {
+        !matches!(s.read, Read::Loading) && !s.busy() && s.rounds_landed() && !s.acting
+    })
 }
 
 fn find_ref(st: &State) -> Option<&super::system::System> {
@@ -135,6 +137,12 @@ fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
         for (size, on) in [(PHONE, "phone"), (WIDE, "mac")] {
             for dark in [false, true] {
                 let (_, mut rt) = system(body, size);
+                // Both reads landed whole: a read taken as failed would draw the page dimmed.
+                assert!(
+                    read(&mut rt, |st| find_ref(st)
+                        .is_some_and(|s| s.failed_at.is_none() && !s.rounds_failed)),
+                    "{name} {on}: a read failed before the drawing"
+                );
                 rt.set_system_dark(dark);
                 rt.frame(1.0 / 60.0);
                 let shade = if dark { "dark" } else { "light" };
