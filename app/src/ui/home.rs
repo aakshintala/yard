@@ -254,14 +254,18 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
             return;
         };
         home.reading = None;
-        if let Ok(nav) = answer {
-            let count = super::mac::count(&nav);
-            if let Read::Ready(lists) = &mut home.read {
-                lists.tickets = nav.open_tickets.or(lists.tickets);
-                lists.nav = nav;
+        match answer {
+            Ok(nav) => {
+                let count = super::mac::count(&nav);
+                if let Read::Ready(lists) = &mut home.read {
+                    lists.tickets = nav.open_tickets.or(lists.tickets);
+                    lists.nav = nav;
+                }
+                channel::nav_landed(st);
+                super::thread::nav_landed(st);
+                super::mac::badge(st, count);
             }
-            channel::nav_landed(st);
-            super::mac::badge(st, count);
+            Err(e) => eprintln!("yard-app: the nav failed to read: {e:?}"),
         }
     });
     true
@@ -320,11 +324,17 @@ fn reread(st: &mut State) {
                     home.want_inbox = false;
                 }
                 channel::nav_landed(st);
+                super::thread::nav_landed(st);
                 super::mac::badge(st, count);
             }
-            // A read that fails after one that landed keeps what is drawn.
-            Err(_) if matches!(home.read, Read::Ready(_)) => {}
-            Err(_) => home.read = Read::Failed,
+            // A read that fails after one that landed keeps what is drawn; either way it is said,
+            // and read again at the next tick (`due` is already set).
+            Err(e) => {
+                eprintln!("yard-app: the nav failed to read, read again in {EVERY} s: {e:?}");
+                if !matches!(home.read, Read::Ready(_)) {
+                    home.read = Read::Failed;
+                }
+            }
         }
         if let Some(home) = find(st)
             && home.down

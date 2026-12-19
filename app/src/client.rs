@@ -341,13 +341,32 @@ pub(crate) fn read<T: DeserializeOwned>(fetch: &dyn Fetch, url: &str) -> Result<
     if answer.status != 200 {
         return Err(ReadError::NotYard);
     }
-    serde_json::from_str(&answer.body).map_err(|_| ReadError::NotYard)
+    // A body that does not decode is said, with serde's reason, so a field the app does not
+    // know yet shows in the log rather than as a screen gone quiet (t-1155).
+    serde_json::from_str(&answer.body).map_err(|e| {
+        eprintln!("yard-app: {} did not decode: {e}", path_of(url));
+        ReadError::NotYard
+    })
+}
+
+/// The path of `url`, without its origin or query: what a log line names, so no host goes in it.
+fn path_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let path = rest.find('/').map_or("/", |i| &rest[i..]);
+    path.split('?').next().unwrap_or(path)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fixtures::{self, Fake};
+
+    #[test]
+    fn a_log_line_names_the_path_of_a_read_and_no_host() {
+        assert_eq!(path_of("http://box.example:7070/api/nav?x=1"), "/api/nav");
+        assert_eq!(path_of("https://h/api/topics/8918"), "/api/topics/8918");
+        assert_eq!(path_of("https://h"), "/");
+    }
 
     const ORIGIN: &str = "https://yard.example.ts.net";
 

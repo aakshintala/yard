@@ -61,7 +61,9 @@ pub struct Thread {
     /// The title the row that opened it gave, until the read lands.
     pub(super) title: String,
     pub read: Read,
-    /// The marks and pictures, from Home's nav when the thread opened.
+    /// The marks, pictures and roles of `@`: Home's nav when the thread opened, and each nav
+    /// Home reads after ([`nav_landed`]), so a thread opened before Home's nav landed still gets
+    /// one (t-1155).
     nav: Option<Nav>,
     /// The oldest post in the window: it runs from here to the newest, or to `last`. Kept
     /// across refreshes.
@@ -257,6 +259,21 @@ fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: ca
     kept.retain(|(p, _)| *p != post);
     kept.push((post, sent));
     st.put(&key, &kept);
+}
+
+/// Gives every thread of Home's console the nav Home just read: a thread that opened while Home
+/// had none (Loading, or Failed) would else keep none, and its `@` list would be empty (t-1155).
+pub(in crate::ui) fn nav_landed(st: &mut State) {
+    let (Some(origin), Some(nav)) = (home::origin(st), home::nav(st).cloned()) else {
+        return;
+    };
+    for (_, s) in st.screens.iter_mut() {
+        if let Screen::Thread(t) = s
+            && t.origin == origin
+        {
+            t.nav = Some(nav.clone());
+        }
+    }
 }
 
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
@@ -1626,6 +1643,25 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 10);
         assert_eq!(draft_text(&mut rt), "");
         assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Message #identities"));
+    }
+
+    #[test]
+    fn the_at_list_names_the_roles_when_the_thread_opened_before_the_nav_was_read() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        // Home has not read its nav when the thread opens: the thread holds none.
+        rt.update(move |st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle())
+        });
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| {
+            let id = shown(st).unwrap().id;
+            mention::open(st, id);
+        });
+        let listed = read(&mut rt, |st| roles(shown(st).unwrap().nav.as_ref()).len());
+        assert!(listed > 0, "the @ list is empty: the thread's nav is never read again");
     }
 
     fn kept_draft(rt: &mut Runtime<State>, id: u64) -> Option<String> {
