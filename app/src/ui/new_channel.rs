@@ -21,8 +21,9 @@ pub struct NewChannel {
     /// The one line under the fields: what was wrong, or why the console refused it.
     error: Option<String>,
     sending: bool,
-    /// The last post got no answer: the next send reads the channel back by its slug first.
-    unanswered: bool,
+    /// The slug of the last post that got no answer: a send for that same slug reads the channel
+    /// back first. Editing the name to another slug makes it a new request.
+    unanswered: Option<String>,
 }
 
 /// "Channels" with its "+", named "New channel". The page draws the Mac's "+" only while the
@@ -43,7 +44,7 @@ pub(super) fn heading(k: &Kit) -> El {
 }
 
 pub fn open(st: &mut State) {
-    let sheet = NewChannel { name: TextEdit::new(String::new()), scope: TextEdit::new(String::new()), error: None, sending: false, unanswered: false };
+    let sheet = NewChannel { name: TextEdit::new(String::new()), scope: TextEdit::new(String::new()), error: None, sending: false, unanswered: None };
     super::push(st, Screen::NewChannel(sheet));
 }
 
@@ -104,14 +105,14 @@ fn read_back(fetch: &dyn crate::client::Fetch, origin: &str, slug: &str) -> Foun
 }
 
 /// The post, with the read-back rule of D-309-1: after a send that got no answer the read-back
-/// comes first, and a refusal then opens the channel if it exists.
+/// comes first (found: opens it), then the post, whose 409 opens the channel too.
 fn send(fetch: &dyn crate::client::Fetch, origin: &str, name: &str, body: &str, unanswered: bool) -> Outcome {
     let slug = slug(name);
     if unanswered {
         match read_back(fetch, origin, &slug) {
             Found::Yes => return Outcome::Made,
-            Found::Unknown => return Outcome::Maybe,
-            Found::No => {}
+            // No read-back either: still post, where a 409 says the channel exists.
+            Found::Unknown | Found::No => {}
         }
     }
     let post = fetch
@@ -148,7 +149,7 @@ fn create_at(st: &mut State, id: u64, again: bool) {
         return;
     }
     (s.sending, s.error) = (true, None);
-    let unanswered = s.unanswered;
+    let unanswered = s.unanswered.as_deref() == Some(slug(&name).as_str());
     let body = json!({ "name": name, "scope": scope }).to_string();
     let sent = name.clone();
     let work = move |fetch: &dyn crate::client::Fetch| send(fetch, &origin, &sent, &body, unanswered);
@@ -189,13 +190,13 @@ fn done(st: &mut State, id: u64, name: String, outcome: Outcome, again: bool) {
         Outcome::Failed(e) => said(st, id, e.line()),
         Outcome::NotSent => {
             if let Some(s) = sheet(st, id) {
-                s.unanswered = true;
+                s.unanswered = Some(slug(&name));
             }
             said(st, id, WriteError::NoAnswer.line());
         }
         Outcome::Maybe => {
             if let Some(s) = sheet(st, id) {
-                s.unanswered = true;
+                s.unanswered = Some(slug(&name));
             }
             said(st, id, "Yard did not answer; the channel may have been made".into());
         }
@@ -381,6 +382,39 @@ mod tests {
         rt.click("new-channel-create");
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
         assert_eq!(posts(&fake), 1, "the first post never arrived; the retry posted and got the conflict");
+    }
+
+    #[test]
+    fn a_retry_whose_read_back_gets_no_answer_still_posts_and_a_conflict_opens_the_channel() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(true);
+        fake.fail_reads("/api/works/", Some(0));
+        let mut rt = sheet_ready(&fake);
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.sending));
+        // The read-back stays down; the post is answered with the conflict.
+        fake.lose_writes(false);
+        fake.answer_writes(409, r#"{"ok": false, "error": "fiber-cutover exists"}"#);
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+        assert_eq!(posts(&fake), 2, "the retry posted despite the failed read-back");
+    }
+
+    #[test]
+    fn editing_the_name_after_no_answer_is_a_new_request_not_a_read_back_of_the_old_one() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(false);
+        fake.fail_reads("/api/works/fiber-cutover/shelf", Some(404));
+        let mut rt = sheet_ready(&fake);
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.sending));
+        // Another name whose slug already exists: it must be posted, not read back and opened.
+        fake.answer_writes(200, r#"{"ok": true}"#);
+        fake.serve("/api/works/other/shelf", "{}");
+        fill(&mut rt, "Other", "Again.");
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+        assert_eq!(posts(&fake), 1, "the new name was posted");
     }
 
     #[test]
