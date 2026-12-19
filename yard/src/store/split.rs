@@ -165,10 +165,10 @@ impl Store {
     /// File `slices` for the split of the held ticket, in one transaction
     /// with `rows` on it: each slice in the parent's repo, kind and tier,
     /// filed by the parent's filer, blocked by the slice before it, with the
-    /// parent's priority and milestone. `ticket.split` goes on each slice and
-    /// then on the parent, after `rows`; `close` is called with the slice ids
-    /// for the parent's last rows (its close request). Returns the slices in
-    /// order.
+    /// parent's priority, milestone, `host:` and `not-harness:` marks.
+    /// `ticket.split` goes on each slice and then on the parent, after
+    /// `rows`; `close` is called with the slice ids for the parent's last rows
+    /// (its close request). Returns the slices in order.
     pub fn file_split(
         &self,
         held: Held<'_>,
@@ -275,6 +275,14 @@ impl Store {
                      WHERE id = ?1",
                     [ticket.id.0, parent.id.0],
                 )?;
+                // A slice runs where its parent may (t-1109): the parent's
+                // `host:` and `not-harness:` marks go on it as it is filed.
+                if parent.host_mark.is_some() {
+                    self.set_host_mark(ticket.id, parent.host_mark.as_deref(), &parent.filed_by)?;
+                }
+                for harness in &parent.not_harness {
+                    self.set_not_harness(ticket.id, harness, false, &parent.filed_by)?;
+                }
                 filed.push(ticket.id);
             }
             // Whatever waited on the parent now waits on the last slice: the

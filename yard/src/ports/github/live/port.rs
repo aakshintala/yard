@@ -667,7 +667,12 @@ impl GitHub for LiveGitHub {
                     true => answer.body,
                     false => String::new(),
                 };
-                logs.push(FailedLog { job: job.name, log });
+                logs.push(FailedLog {
+                    run: run.id,
+                    workflow: run.name.clone(),
+                    job: job.name,
+                    log,
+                });
             }
         }
         Ok(logs)
