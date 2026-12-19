@@ -1,6 +1,6 @@
 # Console API
 
-The front end in `yard/console/` reads this API, and runs against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
+The Yard app (app.md) reads this API, and its tests run against `yard/console/fixtures/`. Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
 
 The console is a chat app over the board: channels and Direct conversations in a left column, a channel's threads, and one open thread. `console-sketch.html` beside this file is the reference for layout, type and colour; it is a static page with made-up content, and shows each state when the address ends in that state's name after a `#`. Where a picture and this text disagree, the text decides.
 
@@ -16,7 +16,7 @@ This page is the first client of the API, and the API is written so a second cli
 
 ## The page's end
 
-The page in `yard/console/` takes no new work. A ticket that would add to it is moved to the app or closed, and the page is fixed only where one of the break-glass pages below breaks. The sections on screens stay as the layout the app follows.
+The page in `yard/console/` is deleted (t-1128): its script, stylesheet, markup and tests are gone. The sections on screens stay as the layout the app follows.
 
 The page is deleted, with its tests and its notifications (`sw.js`, the manifest), once both hold:
 
@@ -32,6 +32,8 @@ Three break-glass pages stay, served by `yardd` from plain HTML with no framewor
 | `/enrol` | Trades a one-time code from `yard owner enroll` for a passkey on this device, as today |
 | `/pause` | Passkey sign-in (the page itself, without a session), then launching's state in one line ("Running", or "Paused by <who> since <time>: <reason>"), Pause with an optional reason (`POST /api/actions/pause`) and Resume (`POST /api/actions/resume`, with its confirm step) |
 | `/files/{id}` | The file viewer (Files on a post), which the app opens in the browser |
+
+`/` serves one small static page with no script (D-1128-1): one line says the page moved to the Yard app, then links to `/enrol` and `/pause` and a line naming the viewer's address, `/files/<id>`. It needs no session, as the pages it names sign in for themselves. A 404 at `/` would read as a broken `yardd` to an owner who opens the old address in a crisis. Each break-glass page carries its own style inline; none loads a shared stylesheet, so `sw.js`, the manifest, the icon, the typeface and the vendored parser are still served but used by no page.
 
 The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
 
