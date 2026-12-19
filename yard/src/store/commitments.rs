@@ -764,7 +764,8 @@ impl Store {
 
     /// Close an open or fired commitment as `done` or `dropped`, by its
     /// role, with `text`. Refused, writing nothing, on any other state, a
-    /// blank text for a drop, and a text over [`TEXT_MAX_BYTES`].
+    /// blank text for a drop, a text over [`TEXT_MAX_BYTES`], and `done` on
+    /// a time trigger that has not fired.
     pub fn close_commitment(
         &self,
         id: i64,
@@ -794,6 +795,19 @@ impl Store {
                  `yard commitment drop {} --why <reason>`",
                 commitment.name(),
                 commitment.name()
+            )));
+        }
+        // A time trigger's time is the point: finishing it early is not
+        // keeping it, so `done` waits for the fire; `drop` does not (t-1070).
+        if state == CommitmentState::Done
+            && commitment.state == CommitmentState::Open
+            && let Some(due) = commitment.fire_at
+        {
+            return Err(StoreError::NotFired(format!(
+                "{} is due at {} and has not fired; finish it after it fires, or drop it \
+                 with --why",
+                commitment.name(),
+                format_at(due)
             )));
         }
         tx.execute(
@@ -1459,6 +1473,55 @@ mod tests {
         assert_eq!(added.trigger, "at:1970-01-01T00:03Z");
         assert_eq!(added.fire_at, Some(Timestamp(180_000)));
         assert_eq!(added.ticket, None);
+    }
+
+    /// `done` on a time trigger waits for its fire; `drop` and `done` on a
+    /// ticket trigger do not (t-1070).
+    #[test]
+    fn done_on_an_unfired_time_trigger_is_refused_until_it_fires() {
+        let (store, clock) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let at = store
+            .add_commitment("surveyor", "at:1970-01-01T00:10Z", "remind", CAP)
+            .unwrap();
+        let refused = store
+            .close_commitment(at.id, CommitmentState::Done, None)
+            .unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            format!(
+                "C-{} is due at 1970-01-01T00:10Z and has not fired; finish it after it \
+                 fires, or drop it with --why",
+                at.id
+            )
+        );
+        assert_eq!(
+            store.commitment(at.id).unwrap().state,
+            CommitmentState::Open
+        );
+
+        clock.advance(Duration::from_secs(600));
+        assert_eq!(store.fire_due().unwrap().len(), 1);
+        let done = store
+            .close_commitment(at.id, CommitmentState::Done, Some("reminded"))
+            .unwrap();
+        assert_eq!(done.state, CommitmentState::Done);
+
+        let later = store
+            .add_commitment("surveyor", "in:10m", "remind again", CAP)
+            .unwrap();
+        let dropped = store
+            .close_commitment(later.id, CommitmentState::Dropped, Some("moot"))
+            .unwrap();
+        assert_eq!(dropped.state, CommitmentState::Dropped);
+
+        let on_ticket = store
+            .add_commitment("surveyor", &format!("ticket:{id}:merged"), "rebase", CAP)
+            .unwrap();
+        let early = store
+            .close_commitment(on_ticket.id, CommitmentState::Done, None)
+            .unwrap();
+        assert_eq!(early.state, CommitmentState::Done);
     }
 
     fn note(store: &Store, from: &str, to: &str, ticket: Option<TicketId>) -> Post {
