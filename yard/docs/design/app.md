@@ -294,6 +294,14 @@ The table is the unencrypted notification. An encrypted one adds the title and t
 - `yardd` encrypts the thread's title to a key the device registered, and the extension shows it. Where it cannot, the role-only line shows.
 - A permission card's notification has "Allow once" and "Deny". Each needs the device unlocked, and each writes the answer as the card does.
 
+How `yardd` encrypts (D-311-1, t-1122):
+
+- The app makes a P-256 key pair on the device and sends its public half as `key` with its subscription (`POST /api/push/subscriptions`, Server): the raw uncompressed point in X9.63 form (65 bytes, `04` then X then Y) in standard base64 with padding. A `key` that does not decode to such a point is refused 400 `key`. The key is stored with the subscription; a subscription sent again replaces it, and one sent with no `key` clears it. No app sends a key before the extension is built, so until then every device gets the role-only notification.
+- The encryption is HPKE (RFC 9180) in base mode with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-128-GCM, the info string `yard notification v1` and no associated data, by an existing Rust implementation (the `hpke` crate), never one written here.
+- The plaintext is JSON: `{"title", "card_id"}`. `title` is what the console's notification shows as its body: the thread's title cut at 120 bytes, the thread's title for a permission card too (its visible alert keeps "wants to run a command"), "Test notification" for the test; `card_id` is the thread's id (for a permission card, the card's post) as a string, or null with no thread.
+- The payload to a keyed device adds `"mutable-content": 1` in `aps`, so the extension runs, and `ct` (the ciphertext) and `enc` (the encapsulated key), both in standard base64, beside `thread`. A permission card's also sets `aps.category` to `permission`, the category the app registers with Allow once and Deny; no other notification has a category. The visible alert stays the role-only line (Words), which the device shows when the extension does not run.
+- A device with no key, or one whose encryption fails, gets today's role-only payload with no `mutable-content`, `ct`, `enc` or category.
+
 `yardd` sends to Apple's push service with a key the owner places in its key directory: `[console] apns_key_file`, `apns_key_id`, `apns_team_id` and `apns_topic`, kept settings with no default. Apple's two push hosts join `[console] push_hosts`.
 
 A device registered at development signing has an address only Apple's sandbox push host accepts, so a subscription records its `environment` and `yardd` picks the host by it.
@@ -310,7 +318,8 @@ A device that holds both the installed page and the app would be sent each notif
 |---|---|
 | `/auth/login` | A body with `"token": true` is answered with `"token"` and `"expires_at"` (Unix ms) and no cookie: a new session of the cookie's kind, ended by `session_days`, `POST /auth/logout` sent with it, and `yard owner revoke`. `Authorization: Bearer` is accepted wherever the session cookie is: a request with it is authenticated by it alone, the cookie unread; a live session's token is not held to the `Origin` rule, and any other value is 401 even with a good cookie. A role's or a worker's token is no console session, and a console session's token is unknown to `/v1/command` |
 | `GET /.well-known/apple-app-site-association` | The `webcredentials` list from `[console] app_ids`, as `application/json` with no redirect; 404 while it is unset. Besides the hosts every path takes, `Host` may be the `rp_id` host bare or on port 443, so the file can be forwarded from port 443 when `origin` names another port (`console-api.md`, #115) |
-| `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label"}` beside the Web Push form; `environment` is `sandbox` or `production` |
+| `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label", "key"}` beside the Web Push form; `environment` is `sandbox` or `production`; `key`, optional, is the device's P-256 public key, raw X9.63 in base64, stored with the subscription and refused 400 `key` when malformed (Encrypted notifications) |
+| APNs payload | To a device with a key: the role-only alert plus `mutable-content` 1, `ct` and `enc` (HPKE of `{title, card_id}`), and `category` `permission` for a permission card. With no key, or when encryption fails, the role-only payload alone |
 | Config | `[console] app_ids`, `apns_key_file`, `apns_key_id`, `apns_team_id`, `apns_topic`: kept settings |
 
 ## Direct
