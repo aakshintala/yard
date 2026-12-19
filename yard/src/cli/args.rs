@@ -627,7 +627,9 @@ pub enum TokenCommand {
     /// Issue a token and print it. It is shown this once; yardd keeps only
     /// its hash. Admin only.
     Issue {
-        /// surveyor, flywheel, switchyard, worker:<host> or worker:review.
+        /// Who holds the token: role:<name>, worker:<host> or worker:review.
+        /// A bare role name is refused. A role token also needs --bind-uid,
+        /// for example `yard token issue --identity role:surveyor --bind-uid 501`.
         #[arg(long)]
         identity: String,
         /// The only Unix uid the token is accepted from.

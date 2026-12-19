@@ -7,6 +7,7 @@
 //! It takes the calls the worker takes from yardd (`launch`, `find`,
 //! `result`, `fetch`, `cancel`, `git`), plus `jobs`, which lists its job dirs
 //! for `register.jobs`, `repos`, which lists its clones for `capacity.repos`,
+//! `cargo`, which `yard doctor` sends to learn what a build gets,
 //! and it sends `ended` when a job ends, which the
 //! worker forwards as `finished`.
 //!
@@ -52,6 +53,7 @@ use crate::ports::job_runner::{
 };
 use crate::types::TicketId;
 
+mod cargo;
 mod remove;
 
 /// How long `watch` gives a job dir's supervisor to take its lock.
@@ -339,6 +341,7 @@ impl Runner {
                     .map(Answer::Value)
                     .map_err(|e| failed(e.to_string())),
             ),
+            Message::Cargo { id, repos } => (id, self.cargo(&repos)),
             Message::ToolsTree {
                 id,
                 repo,
