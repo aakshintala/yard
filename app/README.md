@@ -81,7 +81,7 @@ python3 app/bump-rune.py            # to the tip of dev; or name a commit
 
 It moves every Rune `rev` in `Cargo.toml` to the commit, makes `[patch.crates-io]` the list in Rune's own `Cargo.toml` there (and removes the table when Rune lists none), and sets `rust-toolchain.toml` to Rune's version. Then it builds for this host and, on a Mac, for the iPhone and its simulator, runs clippy, and runs the tests with `UPDATE_SCREENS=1`, so a screen that moved is rewritten in `screens/` rather than failing. On a Mac it runs the start check, `yard-app --start-check`, once a file under `src/` names that flag and the host build passed (`yard/docs/design/app.md`, ticket 9): it checks that Rune's application delegate can still take the app's two push-address methods. Run it on a Mac, so every platform is built; on another host it skips what needs a Mac, says the bump is incomplete, and exits 3.
 
-It writes `target/rune-bump.md` for the pull request: each step's result, what changed in the app's pin, the diff of the rendered screens, and what changed in Rune between the two commits (the entries its `CHANGELOG.md` and `changelog/` gained, and its commits). Say in the pull request why each screen moved.
+It writes `target/rune-bump.md` for the pull request's body: each step's result, what changed in the app's pin, the diff of the rendered screens, and what changed in Rune between the two commits (the compare link, the count of commits, the lines its `CHANGELOG.md` gained, and each file `changelog/` gained by its first heading, newest first). The report is at most 60,000 characters, under GitHub's cap on a body; titles that do not fit are counted in its last line, `and K more`, with the compare link. `target/rune-bump-full.md` holds the whole: each changelog file's text and every commit. Say in the pull request why each screen moved.
 
 It exits 1 when a step failed, 3 when none failed but a step that needs a Mac was skipped, and still writes the report. Fix what the bump broke, then run it again naming the old commit, since `Cargo.toml` now holds the new one; the report still shows the pin, patch list and toolchain the first run changed, which it reads from `target/rune-bump.json`:
 
@@ -89,4 +89,4 @@ It exits 1 when a step failed, 3 when none failed but a step that needs a Mac wa
 python3 app/bump-rune.py <new commit> --from <old commit>
 ```
 
-It keeps a clone of Rune in `target/rune-src`.
+It keeps a full clone of Rune in `target/rune-src`, and clones again in full over a partial clone (`--filter=blob:none`) an earlier version left, since reading a blob such a clone lacks has to fetch it and can fail.
