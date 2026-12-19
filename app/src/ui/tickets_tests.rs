@@ -5,7 +5,7 @@ use rune::Runtime;
 use super::*;
 use crate::client::Fetch;
 use crate::fixtures::Fake;
-use crate::ui_tests::{KEPT, MAC, PHONE, WIDE, NOW, compare, has, rect, home_settled, kept, read, runtime, texts, until};
+use crate::ui_tests::{click, KEPT, MAC, PHONE, WIDE, NOW, compare, has, rect, home_settled, kept, read, runtime, texts, until};
 
 /// The width the ticket's rendered tests name for the Mac.
 const WIDEST: (f32, f32) = (1280.0, 800.0);
@@ -27,12 +27,6 @@ fn listed(size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
-fn click(rt: &mut Runtime<State>, key: &str) {
-    assert!(has(rt, key), "no {key}: {:?}", texts(rt));
-    rt.click(key);
-    rt.frame(1.0 / 60.0);
-    rt.frame(1.0 / 60.0);
-}
 
 fn shows(rt: &Runtime<State>, words: &str) -> bool {
     texts(rt).iter().any(|t| t == words)
@@ -40,7 +34,7 @@ fn shows(rt: &Runtime<State>, words: &str) -> bool {
 
 /// The ids of the rows drawn, in order.
 fn rows(rt: &Runtime<State>) -> Vec<String> {
-    rt.elements()
+    crate::ui_tests::on_screen(rt)
         .into_iter()
         .filter(|e| !e.exiting)
         .filter_map(|e| e.key)
@@ -361,7 +355,7 @@ fn the_urgent_chip_says_why_to_a_screen_reader_and_in_a_tooltip() {
     assert_eq!(own, "urgent, set by surveyor: the backup test fails every ticket's check");
     let inherited = rows.iter().find(|x| x.id == "t-47").unwrap().urgent_why();
     assert_eq!(inherited, "urgent, as t-52 is");
-    let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.label).collect();
+    let labels: Vec<String> = crate::ui_tests::on_screen(&rt).into_iter().filter_map(|e| e.label).collect();
     assert!(labels.contains(&own) && labels.contains(&inherited), "{labels:?}");
 }
 

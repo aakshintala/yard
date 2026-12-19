@@ -262,6 +262,39 @@ fn a_harness_error_is_kept_to_stderr() {
     assert!(end["text"].as_str().unwrap().contains(error), "{end}");
     let result = runner.result(&job).unwrap();
     assert!(!format!("{result:?}").contains(error));
+    // t-1094: a harness that exited unclean is failed with its exit code.
+    assert_eq!(result.usage.failure.as_deref(), Some("exit 1"));
+}
+
+/// t-1094: how a builtin job's harness ended is the job's failure: a kill
+/// with no result is a cut, a clean exit with no result the harness's
+/// error, and a clean end has none.
+#[test]
+fn a_builtin_jobs_failure_names_how_its_harness_ended() {
+    let failure_of = |name: &str, stdout: &str, exit: &str| {
+        let setup = Setup::new(name);
+        fs::write(setup.bin("claude.stdout"), stdout).unwrap();
+        fs::write(setup.bin("claude.exit"), exit).unwrap();
+        let runner = LiveJobRunner::new(setup.harnessed(&[]));
+        let job = runner
+            .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+            .unwrap();
+        runner.wait_for(&job, wait::bound()).unwrap();
+        runner.result(&job).unwrap().usage.failure
+    };
+    assert_eq!(
+        failure_of("failure-killed", "not a stream line\n", "137").as_deref(),
+        Some("cut")
+    );
+    // A clean exit with no result line is the harness's own error.
+    assert_eq!(
+        failure_of("failure-no-result", "not a stream line\n", "0").as_deref(),
+        Some("harness error")
+    );
+    assert_eq!(
+        failure_of("failure-clean", &recorded("clean-end.stdout"), "0"),
+        None
+    );
 }
 
 /// The supervisor removes secrets before it writes an event: the lane's

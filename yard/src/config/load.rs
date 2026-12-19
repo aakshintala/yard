@@ -66,8 +66,9 @@ pub const DEFAULT_STANDUP_WAIT_MINUTES: u64 = 30;
 /// `[roles] standup_chair` and `standup_wait_minutes` (roles.md section 4).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standup {
-    /// The role that chairs the stand-up; `flywheel`, whose area it is,
-    /// when unset.
+    /// The role that chairs the stand-up. Unset, config load makes it the
+    /// only configured role, refuses two or more, and leaves it empty, no
+    /// chair, when no role has a table.
     pub chair: String,
     /// Minutes after the stand-up opens that the chair's activation starts
     /// though the others have not all ended.
@@ -77,7 +78,7 @@ pub struct Standup {
 impl Default for Standup {
     fn default() -> Standup {
         Standup {
-            chair: "flywheel".to_string(),
+            chair: String::new(),
             wait_minutes: DEFAULT_STANDUP_WAIT_MINUTES,
         }
     }
@@ -740,19 +741,36 @@ impl Config {
         }
         config.role_order = table_order(text, "roles")?;
         config.role_order.retain(|name| !authority::is_key(name));
-        // A chair named must be a configured role (roles.md section 4).
-        if chair_given
-            && !config
-                .roles
-                .iter()
-                .flatten()
-                .any(|(name, _)| *name == config.standup.chair)
-        {
-            return Err(serde::de::Error::custom(format!(
-                "[roles] standup_chair {:?} is not a configured role: name one with a \
-                 [roles.<name>] table",
-                config.standup.chair
-            )));
+        // One rule for the chair, at yardd's start and at role add alike
+        // (roles.md section 4): named, it must be a configured role; unset,
+        // the only role chairs, two or more need it named, none need none.
+        let configured: Vec<&str> = config
+            .roles
+            .iter()
+            .flatten()
+            .map(|(n, _)| n.as_str())
+            .collect();
+        if chair_given {
+            if !configured.contains(&config.standup.chair.as_str()) {
+                return Err(serde::de::Error::custom(format!(
+                    "[roles] standup_chair {:?} is not a configured role: name one with a \
+                     [roles.<name>] table",
+                    config.standup.chair
+                )));
+            }
+        } else {
+            match configured.as_slice() {
+                [] => config.standup.chair = String::new(),
+                [only] => config.standup.chair = only.to_string(),
+                many => {
+                    return Err(serde::de::Error::custom(format!(
+                        "[roles] standup_chair is not set and {} roles are configured: name \
+                         the one that chairs the stand-up, one of {}",
+                        many.len(),
+                        many.join(", ")
+                    )));
+                }
+            }
         }
         // With two moved roles a stand-up runs, and its chair must be one of
         // them: else each stand-up would close with no chair's turn, measure

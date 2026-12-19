@@ -52,7 +52,13 @@ pub const QUERY_TABLES: &[&str] = &[
     "session_events",
     "reviews",
     "findings",
+    "jobs",
 ];
+
+/// Columns of a listed table that `yard query` reads as NULL: the review
+/// worker's launch nonce, which proves a review's answer came from its
+/// order (`docs/design/identities.md`), is not for a reader to copy.
+pub const BLANKED_COLUMNS: &[(&str, &str)] = &[("jobs", "review_nonce")];
 
 /// Tables that hold who may act and how: tokens, sign-ins, passkeys and the
 /// audit of them. Never listed; named in the refusal.
@@ -515,6 +521,17 @@ fn run_query(
             let why = why.clone();
             let reader = reader.clone();
             conn.authorizer(Some(move |context: AuthContext<'_>| {
+                if let AuthAction::Read {
+                    table_name,
+                    column_name,
+                } = context.action
+                    && BLANKED_COLUMNS.iter().any(|(table, column)| {
+                        table.eq_ignore_ascii_case(table_name)
+                            && column.eq_ignore_ascii_case(column_name)
+                    })
+                {
+                    return Authorization::Ignore;
+                }
                 match refused(&context, reader.as_deref(), &hidden, &stored) {
                     None => Authorization::Allow,
                     Some(reason) => {
@@ -961,6 +978,56 @@ mod tests {
         };
         assert!(started.elapsed() < Duration::from_secs(8));
         assert!(why.contains("ran past 5 seconds"), "{why}");
+    }
+
+    /// t-1094: failed jobs can be counted by their reason through `yard
+    /// query`; a job that succeeded has none.
+    #[test]
+    fn a_query_counts_failed_jobs_by_reason() {
+        use crate::ports::job_runner::{JobKind, JobState, Usage};
+        let (store, _files) = on_disk("reasons");
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        for failure in [Some("timeout"), Some("timeout"), Some("exit 1"), None] {
+            let job = store.new_job(run, id, JobKind::Review).unwrap().id;
+            let usage = Usage {
+                failure: failure.map(String::from),
+                ..Usage::default()
+            };
+            let state = match failure {
+                Some(_) => JobState::Failed,
+                None => JobState::Succeeded,
+            };
+            store
+                .finish_job_using(job, state, "log", None, &usage)
+                .unwrap();
+        }
+        let store = store.with_caller("owner");
+        let rows = store
+            .query(
+                "select reason, count(*) from jobs where state='failed' \
+                 group by reason order by reason",
+            )
+            .unwrap();
+        assert_eq!(
+            rows.rows,
+            [
+                vec![serde_json::json!("exit 1"), serde_json::json!(1)],
+                vec![serde_json::json!("timeout"), serde_json::json!(2)],
+            ]
+        );
+        // The review worker's nonce is read as NULL.
+        store
+            .conn
+            .execute("UPDATE jobs SET review_nonce = 'secret'", [])
+            .unwrap();
+        let rows = store
+            .query("select count(*), max(review_nonce) from jobs")
+            .unwrap();
+        assert_eq!(
+            rows.rows,
+            [vec![serde_json::json!(4), serde_json::Value::Null]]
+        );
     }
 
     #[test]

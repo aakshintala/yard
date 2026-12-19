@@ -255,7 +255,7 @@ fn clipped<S: 'static>(rt: &Runtime<S>, meant_cut: Option<&[String]>) -> Seen {
 
 #[test]
 fn an_unnamed_control_fails_the_walk() {
-    let tree = serde_json::json!({
+    let tree = rune::rune_json::json!({
         "role": "window",
         "children": [
             {"role": "button", "key": "send", "name": "Send"},
@@ -329,8 +329,7 @@ fn a_drawn_unnamed_field_fails_the_walk() {
 fn text_follows_the_devices_text_size() {
     let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
     let height = |rt: &Runtime<State>| {
-        let roles = rt
-            .elements()
+        let roles = crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| e.text.as_deref() == Some("Direct"));
         roles

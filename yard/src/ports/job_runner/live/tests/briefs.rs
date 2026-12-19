@@ -186,7 +186,10 @@ fn every_brief_with_the_ticket_fills_the_docs_section() {
         ..setup.spec(JobKind::Build)
     };
     let prompt = runner.prepare(&spec).unwrap().prompt.unwrap();
-    assert!(prompt.contains(&format!("{docs}\n## Ticket\n")), "{prompt}");
+    assert!(
+        prompt.contains(&format!("{docs}\n## Ticket t-3\n")),
+        "{prompt}"
+    );
     let prompt = runner
         .prepare(&setup.spec(JobKind::Build))
         .unwrap()
@@ -309,6 +312,11 @@ fn the_question_brief_is_short() {
             .expect("the question brief ends through the tool");
         let words = body.split_whitespace().count();
         assert!(words < limit, "{kind:?}: {words} words");
+        // The ticket's own part comes after the ending lines (t-1079).
+        let (end, ticket) = end
+            .split_once("## Ticket t-3")
+            .expect("the ticket line comes last");
+        assert!(ticket.trim().is_empty(), "{kind:?}: {ticket}");
         let words = end.split_whitespace().count();
         assert!(words < 325, "{kind:?}: how to end: {words} words");
     }
@@ -320,7 +328,11 @@ fn only_a_task_question_brief_holds_the_two_more_checks() {
     let section =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/questions-task.md"))
             .unwrap();
-    assert!(question_prompt(TicketKind::Task).contains(section.trim_end()));
+    let task = question_prompt(TicketKind::Task);
+    assert!(
+        task.contains(&format!("{}\n\n## How to end", section.trim_end())),
+        "{task}"
+    );
     for kind in [TicketKind::Bug, TicketKind::Sweep] {
         assert!(
             !question_prompt(kind).contains("Two more checks"),
@@ -461,7 +473,7 @@ fn a_repo_with_its_own_build_brief_gets_it_and_an_edit_reaches_the_next_job() {
     let prompt = repo.prepare(&build).unwrap().prompt.unwrap();
     assert!(prompt.starts_with("# OWN-1 t-3"), "{prompt}");
     let prompt = other.prepare(&build).unwrap().prompt.unwrap();
-    assert!(prompt.starts_with("# Build t-3"), "{prompt}");
+    assert!(prompt.starts_with("# Build a ticket"), "{prompt}");
     // A file the repo's directory lacks is `[jobs] briefs`'.
     let prompt = repo
         .prepare(&setup.spec(JobKind::Fix))

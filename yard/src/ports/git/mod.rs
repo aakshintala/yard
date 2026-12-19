@@ -615,8 +615,10 @@ pub trait Git {
     ) -> Result<Vec<String>, PortError>;
 
     /// The paths each commit a push of `source` would send changes: those
-    /// of `source` that `origin/<main>` (as last fetched) lacks, each
-    /// against every parent, so an edit a later commit reverts is seen. A
+    /// of `source` that `origin/<main>` (as last fetched) lacks, each on its
+    /// own, so an edit a later commit reverts is seen. A merge counts only
+    /// what it changed past git's own merge of its parents (an evil edit, a
+    /// conflict's resolution), not what a merge of main brought in. A
     /// full sha the worktree lacks is fetched from origin first: it may be
     /// another ticket's push. An error when `source` is still not a commit
     /// the worktree can read.

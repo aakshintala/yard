@@ -44,6 +44,9 @@ pub struct RoleSession {
     pub fixed_hash: Option<String>,
     /// The write sequence number its last prompt read the store at.
     pub shown_seq: Option<i64>,
+    /// The newest ticket event seq when its last prompt was built: events
+    /// after it are new to the session. None before it was kept.
+    pub shown_event: Option<i64>,
     pub last_ended_at: Option<Timestamp>,
     pub compactions: i64,
     pub reset_at: Option<Timestamp>,
@@ -54,7 +57,7 @@ pub struct RoleSession {
 
 /// A lane's session (kind `lane`) has no role: it reads as `""`.
 const COLUMNS: &str = "id, COALESCE(role, ''), kind, key, job, fixed_hash, shown_seq, last_ended_at, \
-     compactions, reset_at, reset_by, reset_why, created_at";
+     compactions, reset_at, reset_by, reset_why, created_at, shown_event";
 
 fn row_session(row: &Row<'_>) -> rusqlite::Result<RoleSession> {
     let at = |index: usize| -> rusqlite::Result<Option<Timestamp>> {
@@ -74,6 +77,7 @@ fn row_session(row: &Row<'_>) -> rusqlite::Result<RoleSession> {
         reset_by: row.get(10)?,
         reset_why: row.get(11)?,
         created_at: Timestamp(row.get(12)?),
+        shown_event: row.get(13)?,
     })
 }
 
@@ -375,6 +379,17 @@ impl Store {
             })?)
     }
 
+    /// The newest ticket event's seq now, 0 with none: a prompt built from
+    /// here on has shown every event up to it. Events keep their own
+    /// sequence, apart from `writes`.
+    pub fn event_seq(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT COALESCE(MAX(seq), 0) FROM events", [], |row| {
+                row.get(0)
+            })?)
+    }
+
     /// The write sequence number the store stood at, at `at`: the cursor of
     /// a session that ran before cursors were kept.
     pub fn write_seq_at(&self, at: Timestamp) -> Result<i64, StoreError> {
@@ -385,19 +400,42 @@ impl Store {
         )?)
     }
 
+    /// Whether an earlier activation of `session` ran on `subject`: its
+    /// prompt carried the subject already.
+    pub fn session_had_subject(
+        &self,
+        session: i64,
+        subject: crate::store::Subject,
+    ) -> Result<bool, StoreError> {
+        let text = subject.to_string();
+        let (kind, id) = match text.split_once(':') {
+            Some((kind, id)) => (kind.to_string(), Some(id.to_string())),
+            None => (text, None),
+        };
+        Ok(self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM activations
+             WHERE session_id = ?1 AND state = 'ended' AND started_at IS NOT NULL
+               AND subject_kind = ?2 AND subject_id IS ?3)",
+            params![session, kind, id],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Record a prompt the session was given: the sequence number it read
-    /// the store at, the stable part it carried or the session already had,
+    /// the store at, the newest event it read, the stable part it carried or the session already had,
     /// and the harness conversation it went to.
     pub fn record_prompt(
         &self,
         session: i64,
         shown_seq: i64,
+        shown_event: Option<i64>,
         fixed_hash: &str,
         job: &str,
     ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE sessions SET shown_seq = ?2, fixed_hash = ?3, job = ?4 WHERE id = ?1",
-            params![session, shown_seq, fixed_hash, job],
+            "UPDATE sessions SET shown_seq = ?2, shown_event = ?3, fixed_hash = ?4, job = ?5
+             WHERE id = ?1",
+            params![session, shown_seq, shown_event, fixed_hash, job],
         )?;
         Ok(())
     }

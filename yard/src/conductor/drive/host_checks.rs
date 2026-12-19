@@ -208,7 +208,7 @@ impl Conductor<'_> {
         // pass that waits on CI writes none: left open, the next pass would
         // adopt this job for a new base. A check is judged on its result.
         self.store
-            .finish_job_using(job, state, &result.log, None, &Default::default())?;
+            .finish_job_using(job, state, &result.log, None, &result.usage)?;
         if state != JobState::Failed {
             return Ok(Some(Ran::Passed(job)));
         }

@@ -76,6 +76,10 @@ pub const CTL: &str = "ctl";
 /// does not carry its environment.
 pub const TOKEN_FILE: &str = "token";
 /// Between the stop signal and the kill.
+/// The heading where `ending.md`'s job text starts: the text before it is
+/// the same for every job and goes before the brief (t-1079).
+const ENDING_JOB: &str = "## Ending this job";
+
 const GRACE: Duration = Duration::from_secs(10);
 
 fn invalid(message: String) -> io::Error {
@@ -230,14 +234,22 @@ pub fn run(
         // and `job end` is a command of the `yard` CLI beside it.
         let yard = crate::ports::git::live::cli_binary(&std::env::current_exe()?);
         let var = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
-        if let Some(lines) = ending(dir, &var, &yard, order.ending.as_deref())? {
-            spec.prompt = format!("{}\n\n{lines}", spec.prompt.trim_end());
+        if let Some((rules, job)) = ending(dir, &var, &yard, order.ending.as_deref())? {
+            // The static rules go before the brief, so they share its
+            // prefix across tickets; the job's own facts and commands go
+            // last (t-1079).
+            spec.prompt = match rules.is_empty() {
+                true => format!("{}\n\n{job}", spec.prompt.trim_end()),
+                false => format!("{rules}\n\n{}\n\n{job}", spec.prompt.trim_end()),
+            };
         }
     }
-    // The foreground rule goes on every harness and comes last, after the
-    // ending's lines (`docs/design/harness.md`, section 1).
+    // The foreground rule goes on every harness and comes first: it is the
+    // same for every job, so prompts share it as a cached prefix, and the
+    // job's own lines, the ending's among them, come after it
+    // (`docs/design/harness.md`, section 1; t-1079).
     if let Some(section) = order.every_job.as_deref() {
-        spec.prompt = format!("{}\n\n{}\n", spec.prompt.trim_end(), section.trim_end());
+        spec.prompt = format!("{}\n\n{}", section.trim_end(), spec.prompt);
     }
     // Where the worktree was before the session: a head that moved is a
     // commit the job made, which the format run amends.
@@ -421,14 +433,15 @@ fn reports_status(kind: super::JobKind, var: &dyn Fn(&str) -> Option<String>) ->
 /// the one that runs a build in a slot (`yard slot run`), which needs the
 /// same four. `var` reads the supervisor's environment. The token's value is never in
 /// the text. `template` is the order's `ending` brief (`briefs/ending.md`)
-/// with `{{facts}}`, `{{command}}` and `{{build}}` filled in. `None` for a
+/// with `{{facts}}`, `{{command}}` and `{{build}}` filled in, as the rules
+/// that go before the brief and the job text that goes after it. `None` for a
 /// job with no key, such as an activation.
 fn ending(
     dir: &Path,
     var: &dyn Fn(&str) -> Option<String>,
     yard: &Path,
     template: Option<&str>,
-) -> io::Result<Option<String>> {
+) -> io::Result<Option<(String, String)>> {
     let Some(key) = var("YARD_JOB") else {
         return Ok(None);
     };
@@ -472,9 +485,15 @@ fn ending(
         quote(&key)
     );
     let build = format!("{yard_with} slot run --job {} -- <command>", quote(&key));
-    Ok(Some(
+    // The template's text before `## Ending this job` is the same for every
+    // job; a template with no such heading, such as a repo's own, is all
+    // job text.
+    let (rules, job) = template
+        .find(ENDING_JOB)
+        .map_or(("", template), |at| template.split_at(at));
+    let fill = |text: &str| {
         crate::briefs::fill(
-            template,
+            text,
             &[
                 ("facts", &facts.join("\n")),
                 ("command", &command),
@@ -482,8 +501,9 @@ fn ending(
             ],
         )
         .trim_end()
-        .to_string(),
-    ))
+        .to_string()
+    };
+    Ok(Some((fill(rules), fill(job))))
 }
 
 /// Remove the token file from the job dir `dir`; there being none is not an
@@ -647,8 +667,39 @@ fn record(
             "compactions": compactions,
             "lastContext": last_context,
             "cut": cut(finished),
+            "ended": ended_name(finished.last.ended),
+            "cleanExit": finished.last.clean_exit,
+            "exitCode": finished.last.exit_code,
+            "limit": finished.last.limit,
+            "error": finished.last.error.is_some(),
         },
     })
+}
+
+/// How `record`'s harness ended when it did not end well, for a job's
+/// `reason` (`docs/design/pipeline.md`, "Why a job failed"): `cut`, `idle`,
+/// `tool_idle`, `limit`, `exit <n>`, `signal` or `harness error`. `None`
+/// for a clean end, and for a record that predates these fields.
+pub fn failure_in(record: &Value) -> Option<String> {
+    let yard = record.get("yard")?;
+    let flag = |name: &str| yard.get(name).and_then(Value::as_bool);
+    if cut_in(record) {
+        return Some("cut".to_string());
+    }
+    match yard.get("ended").and_then(Value::as_str) {
+        Some("exited") | None => {}
+        Some(ended) => return Some(ended.to_string()),
+    }
+    if flag("limit") == Some(true) {
+        return Some("limit".to_string());
+    }
+    if flag("cleanExit") == Some(false) {
+        return Some(match yard.get("exitCode").and_then(Value::as_i64) {
+            Some(code) => format!("exit {code}"),
+            None => "signal".to_string(),
+        });
+    }
+    (flag("error") == Some(true)).then(|| "harness error".to_string())
 }
 
 /// Whether the harness's process died with no result of its own: it exited
@@ -1012,7 +1063,9 @@ mod tests {
             _ => None,
         };
         let yard = Path::new("/bin/yard");
-        let text = ending(&dir, &env, yard, Some(template)).unwrap().unwrap();
+        // A template with no `## Ending this job` heading is all job text.
+        let (rules, text) = ending(&dir, &env, yard, Some(template)).unwrap().unwrap();
+        assert_eq!(rules, "");
         assert!(
             text.starts_with("FACTS\n- the `yard` program: `/bin/yard`\n"),
             "{text}"
@@ -1035,6 +1088,12 @@ mod tests {
         );
         assert!(!text.contains("yard_lane_secret"), "{text}");
         assert!(dir.join(TOKEN_FILE).exists());
+        // The text before the heading is rules, filled but job-free, and
+        // the heading starts the job text.
+        let split = "STATIC\n\n## Ending this job\nEND {{command}}\n";
+        let (rules, job) = ending(&dir, &env, yard, Some(split)).unwrap().unwrap();
+        assert_eq!(rules, "STATIC");
+        assert!(job.starts_with("## Ending this job\nEND env -u"), "{job}");
         // No key: no section, whatever the order carries.
         assert_eq!(ending(&dir, &|_| None, yard, None).unwrap(), None);
         // A key and no brief in the order is an error, not a silent gap.

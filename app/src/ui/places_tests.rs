@@ -7,7 +7,7 @@ use super::channel::{self, Place};
 use super::thread::Read as ThreadRead;
 use super::{Screen, State, home, thread};
 use crate::fixtures::Fake;
-use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_settled, kept, read, rect, runtime};
+use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_settled, kept, read, rect, runtime, tap};
 
 fn home(size: (f32, f32)) -> Runtime<State> {
     home_with(&std::sync::Arc::new(Fake::console()), size)
@@ -28,7 +28,7 @@ fn channel_ready(st: &State) -> bool {
 
 /// Opens the place Home lists as `key` and waits for its threads.
 fn go(rt: &mut Runtime<State>, key: &str) {
-    rt.click(key);
+    tap(rt, key);
     rt.frame(1.0 / 60.0);
     until(rt, channel_ready);
     rt.frame(1.0 / 60.0);
@@ -78,7 +78,7 @@ fn thread_ready(id: u64) -> impl Fn(&State) -> bool {
 /// Opens the first thread the channel on screen lists, and waits for its read.
 fn open_first(rt: &mut Runtime<State>) -> u64 {
     let id = first_row(rt);
-    rt.click(&format!("entry-{id}"));
+    tap(rt, &format!("entry-{id}"));
     rt.frame(1.0 / 60.0);
     until(rt, thread_ready(id));
     rt.frame(1.0 / 60.0);

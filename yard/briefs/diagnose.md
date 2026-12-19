@@ -1,4 +1,4 @@
-# Diagnose {{ticket}}
+# Diagnose a ticket
 
 You are diagnosing a bug in this worktree. Do not commit. Edit no file, with one exception: when you found the cause and no existing test or command fails because of it, you may add one test that does, and change nothing else. Run it and see it fail before you report it. Name it in `reproduce.test`, and set `reproduce.written` to `true`. Do not delegate further.
 
@@ -6,11 +6,6 @@ Find the cause of the bug below. Report the cause and the evidence for it: the c
 
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && <the test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
-
-{{docs}}
-## Ticket
-
-{{brief}}
 
 ## How to end
 
@@ -45,3 +40,8 @@ For example:
 ```json
 {"verdict": "not_found", "symptoms": "A full widget drops its fourth item.", "ruled_out": ["the parser: widget::parses_full_list passes on the reported input"]}
 ```
+
+{{docs}}
+## Ticket {{ticket}}
+
+{{brief}}

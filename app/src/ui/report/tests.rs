@@ -44,7 +44,7 @@ fn report_read(st: &State) -> bool {
 /// Presses the row `key` and waits for the report it opens to be read.
 pub(crate) fn open(rt: &mut Runtime<State>, key: &str) {
     assert!(has(rt, key), "no {key} in {:?}", texts(rt));
-    rt.click(key);
+    crate::ui_tests::tap(rt, key);
     until(rt, report_read);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
@@ -57,7 +57,7 @@ fn shows(rt: &Runtime<State>, words: &str) -> bool {
 
 /// The text of the element keyed `key`.
 fn said(rt: &Runtime<State>, key: &str) -> String {
-    rt.elements()
+    crate::ui_tests::on_screen(rt)
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key))
         .and_then(|e| e.text)
@@ -65,7 +65,7 @@ fn said(rt: &Runtime<State>, key: &str) -> String {
 }
 
 fn label(rt: &Runtime<State>, key: &str) -> Option<String> {
-    rt.elements()
+    crate::ui_tests::on_screen(rt)
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key))
         .and_then(|e| e.label)
@@ -92,8 +92,7 @@ fn the_list_shows_each_standing_report_with_its_age_and_the_week() {
         Some("Where yard stands, 20 minutes ago")
     );
     // Fiber's report is good but three days old: its row carries the watch mark.
-    let marks: Vec<String> = rt
-        .elements()
+    let marks: Vec<String> = crate::ui_tests::on_screen(&rt)
         .into_iter()
         .filter(|e| e.role == "img")
         .filter_map(|e| e.label)
@@ -144,7 +143,7 @@ fn a_standing_report_opens_pushed_on_iphone_whole() {
     assert!(has(&rt, "finding-0-doing"));
     assert!(texts(&rt).iter().any(|t| t.contains("Quarantining it in")));
     compare(&mut rt, "report-standing-phone");
-    rt.click("back");
+    crate::ui_tests::tap(&mut rt, "back");
     until(&mut rt, |st| matches!(st.top(), Screen::Reports(_)));
 }
 
@@ -154,13 +153,13 @@ fn a_finding_and_a_detail_row_open_and_fold() {
     let mut rt = list(&fake, PHONE);
     open(&mut rt, "reports-example-yard");
     assert!(!has(&rt, "finding-0-body"));
-    rt.click("finding-0");
+    crate::ui_tests::tap(&mut rt, "finding-0");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "finding-0-body"));
-    rt.click("finding-0");
+    crate::ui_tests::tap(&mut rt, "finding-0");
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "finding-0-body"));
-    rt.click("report-detail-0");
+    crate::ui_tests::tap(&mut rt, "report-detail-0");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "report-detail-0-body"));
     assert!(!has(&rt, "report-detail-1-body"));
@@ -260,7 +259,7 @@ fn each_range_reads_its_own_days_and_the_choice_is_not_kept() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, PHONE);
     open(&mut rt, "reports-week");
-    rt.click("range-30d");
+    crate::ui_tests::tap(&mut rt, "range-30d");
     until(&mut rt, report_read);
     assert!(
         texts(&rt).iter().any(|t| t.contains(" in the last 30 days; ")),
@@ -269,12 +268,12 @@ fn each_range_reads_its_own_days_and_the_choice_is_not_kept() {
     );
     assert!(has(&rt, "flow-day-29") && !has(&rt, "flow-day-30"));
     assert!(said(&rt, "chart-flow-box").starts_with("30 days: "));
-    rt.click("range-90d");
+    crate::ui_tests::tap(&mut rt, "range-90d");
     until(&mut rt, report_read);
     assert!(texts(&rt).iter().any(|t| t.contains(" in the last 90 days; ")));
     assert!(has(&rt, "flow-day-89"));
     // Back and in again: the week opens on this week.
-    rt.click("back");
+    crate::ui_tests::tap(&mut rt, "back");
     until(&mut rt, |st| matches!(st.top(), Screen::Reports(_)));
     open(&mut rt, "reports-week");
     assert!(shows(&rt, WEEK[0]));
@@ -331,7 +330,7 @@ fn on_a_wide_mac_the_report_opens_beside_the_list() {
     assert!(rx >= lx + lw - 1.0, "the report is beside the list");
     compare(&mut rt, "reports-wide");
     // Another report takes the open one's place.
-    rt.click("reports-week");
+    crate::ui_tests::tap(&mut rt, "reports-week");
     until(&mut rt, report_read);
     let reports = read(&mut rt, |st| {
         st.open()
@@ -374,7 +373,7 @@ fn home_opens_reports_on_iphone_and_on_the_mac() {
     for _ in 0..40 {
         rt.frame(1.0 / 60.0);
     }
-    rt.click("home-reports");
+    crate::ui_tests::tap(&mut rt, "home-reports");
     until(&mut rt, |st| matches!(st.top(), Screen::Reports(_)));
     let mut rt = runtime(&fake, kept(KEPT), WIDE);
     rt.update(|st, _| super::super::home::refresh(st));
@@ -382,7 +381,7 @@ fn home_opens_reports_on_iphone_and_on_the_mac() {
     assert!(has(&rt, "home-reports"));
     rt.update(|_, tx| tx.scroll_into_view_in("home-list", "home-reports"));
     rt.frame(1.0 / 60.0);
-    rt.click("home-reports");
+    crate::ui_tests::tap(&mut rt, "home-reports");
     until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Reports(_))));
 }
 
@@ -414,7 +413,7 @@ fn on_iphone_a_day_of_ninety_can_be_held() {
     let fake = Arc::new(Fake::console());
     let mut rt = list(&fake, PHONE);
     open(&mut rt, "reports-week");
-    rt.click("range-90d");
+    crate::ui_tests::tap(&mut rt, "range-90d");
     until(&mut rt, report_read);
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
@@ -476,7 +475,7 @@ fn choosing_another_place_closes_the_open_report() {
     for size in [WIDE, MAC] {
         let mut rt = list(&fake, size);
         open(&mut rt, "reports-example-yard");
-        rt.click("channel-general");
+        crate::ui_tests::tap(&mut rt, "channel-general");
         for _ in 0..40 {
             rt.frame(1.0 / 60.0);
         }
@@ -491,8 +490,7 @@ fn choosing_another_place_closes_the_open_report() {
 
 /// The texts keyed as a value of `chart`'s days, as (day, series, text).
 fn values_of(rt: &Runtime<State>, chart: &str) -> Vec<(usize, usize, String)> {
-    let mut out: Vec<_> = rt
-        .elements()
+    let mut out: Vec<_> = crate::ui_tests::on_screen(rt)
         .into_iter()
         .filter_map(|e| {
             let rest = e.key.as_deref()?.strip_prefix(chart)?.strip_prefix("-value-")?.to_owned();
@@ -523,7 +521,7 @@ fn thirty_and_ninety_days_label_the_highest_bar_and_the_latest_day_only() {
     ] {
         let mut rt = list(&fake, PHONE);
         open(&mut rt, "reports-week");
-        rt.click(range);
+        crate::ui_tests::tap(&mut rt, range);
         until(&mut rt, report_read);
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
@@ -649,7 +647,7 @@ fn the_latest_days_value_sits_over_its_bar_at_text_sizes_1_and_1_5() {
             for (range, n) in [("range-30d", 30), ("range-90d", 90)] {
                 let mut rt = list(&fake, size);
                 open(&mut rt, "reports-week");
-                rt.click(range);
+                crate::ui_tests::tap(&mut rt, range);
                 until(&mut rt, report_read);
                 rt.set_system_text_scale(scale);
                 for _ in 0..30 {
