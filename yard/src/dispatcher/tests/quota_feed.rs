@@ -160,12 +160,14 @@ fn the_feed_is_read_every_refresh_secs_between_ticks() {
         .to_string())
     });
     let shared = Arc::new(Shared::new(4));
-    let mut dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), shared).unwrap();
+    let mut dispatcher = Dispatcher::new(config, clock, Arc::new(Failing), shared.clone()).unwrap();
     dispatcher.read_quota_feed_with(fetch);
 
     dispatcher.tick().unwrap();
     dispatcher.settle();
-    dispatcher.pause(|step| {
+    // The pass's end raised the wake; this test is about the whole pause.
+    shared.wake.take();
+    dispatcher.pause(|step, _| {
         fake.advance(step);
         // Let a read that was started finish before the next turn.
         std::thread::sleep(Duration::from_millis(5));

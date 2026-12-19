@@ -45,6 +45,7 @@ mod sccache;
 mod sends;
 mod sessions;
 mod setup;
+mod shared_prefix;
 mod slots;
 mod split;
 mod stale_lock;

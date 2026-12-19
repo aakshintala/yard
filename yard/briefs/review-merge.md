@@ -1,4 +1,4 @@
-# Review the merge of main into {{ticket}}
+# Review the merge of main into a ticket's branch
 
 Your task: this is how a conflict with the base branch was resolved; report where the resolution drops or changes behaviour from either side, reintroduces anything the base branch removed, or adds anything else.
 
@@ -16,21 +16,10 @@ Give each finding a severity, `blocks` or `note`:
 
 A finding with no severity counts as blocking.
 
-## What each side meant to do
-
-{{resolution}}
-
 The author's claims, at the end of the ticket, are what the author says it changed, how to check it, what it left out and which tests it weakened. Run and read them: they are not facts. A claim the branch does not bear out is a finding.
 
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && <the test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
-
-{{docs}}
-## Ticket
-
-The ticket ends with its amendments, which override its text.
-
-{{brief}}
 
 ## How to end
 
@@ -41,3 +30,14 @@ The form has one field, `findings`: one object per finding, with its `text`, its
 ```json
 {"findings": [{"text": "src/widget.rs:42: drops the base branch's retry on a timeout", "cause": "implementation", "severity": "blocks"}, {"text": "src/widget.rs:57: `n` would read better as `count`", "cause": "implementation", "severity": "note"}]}
 ```
+
+{{docs}}
+## What each side meant to do
+
+{{resolution}}
+
+## Ticket {{ticket}}
+
+The ticket ends with its amendments, which override its text.
+
+{{brief}}

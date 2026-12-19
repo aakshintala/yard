@@ -647,6 +647,30 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
     assert_eq!(json_of(&world, "/api/nav")["merged_today"], 1);
 }
 
+/// `open_tickets` on `GET /api/nav` counts every ticket not closed, a blocked
+/// or held one included, so Home need not read the whole list (t-1095).
+#[test]
+fn nav_counts_the_open_tickets() {
+    let world = world("nav-open-tickets", Duration::from_secs(5));
+    let open = || {
+        json_of(&world, "/api/nav")["open_tickets"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(open(), 0);
+    let first = super::tickets::ticket(&world, "example/yard", "First", "", None);
+    let held = super::tickets::ticket(&world, "example/yard", "Held", "", None);
+    let until = crate::types::Timestamp(1_796_601_600_000);
+    world
+        .store
+        .hold(held, &crate::store::Hold::Date { until })
+        .unwrap();
+    let blocked = crate::store::testing::ticket(&world.store, "Blocked", &[first]).id;
+    assert_eq!(open(), 3);
+    world.store.close_ticket(first).unwrap();
+    assert_eq!(open(), 2, "{blocked} is still open");
+}
+
 #[test]
 fn the_list_queries_select_by_work_general_needs_and_all() {
     let (world, phone) = enrolled_with("threads-queries", false);

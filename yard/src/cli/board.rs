@@ -465,22 +465,28 @@ pub(super) fn answer_command(
     if answer.trim().is_empty() {
         return Err(CliError::Service("the answer is blank".to_string()));
     }
-    // Only a ticket whose last record is the question pass's park,
-    // or a job's `question` park, takes an answer: the park and
-    // `questions.done` go in together, so an answer cannot land
-    // between them and be parked over.
-    let last_park = |rows: &[EventRow]| match crate::store::last_record(rows).map(Event::from_row) {
-        Some(Ok(Event::Parked(report)))
-            if matches!(report.reason, ParkReason::Questions | ParkReason::Question) =>
-        {
-            Ok(report.reason)
+    // Only a ticket whose open park is the question pass's park, or a
+    // job's `question` park, takes an answer: the park and
+    // `questions.done` go in together, so an answer cannot land between
+    // them and be parked over. The open park is read as `yard unpark`
+    // reads it, the last stop with no release after it, so a move or any
+    // other record after the park leaves it answerable (t-1073).
+    let last_park = |rows: &[EventRow]| {
+        let open =
+            crate::store::open_stop(rows).map(|at| (rows[at].seq, Event::from_row(&rows[at])));
+        match open {
+            Some((seq, Ok(Event::Parked(report))))
+                if matches!(report.reason, ParkReason::Questions | ParkReason::Question) =>
+            {
+                Ok((seq, report.reason))
+            }
+            _ => Err(format!(
+                "{ticket} has no unanswered questions: it is not parked on questions \
+                 or a question"
+            )),
         }
-        _ => Err(format!(
-            "{ticket} has no unanswered questions: its last record is not a questions \
-             or question park"
-        )),
     };
-    let reason = last_park(&store.events(*ticket)?).map_err(CliError::Service)?;
+    let (park, reason) = last_park(&store.events(*ticket)?).map_err(CliError::Service)?;
     // A default answer runs the node that asked again: it is
     // recorded as that node, so a head an earlier send-back left
     // standing cannot read the node as done.
@@ -527,7 +533,7 @@ pub(super) fn answer_command(
     // Checked again in the write's transaction: the park read above
     // may have been released since.
     let before = |rows: &[EventRow]| match last_park(rows) {
-        Ok(now) if now == reason => Ok(Vec::new()),
+        Ok(now) if now == (park, reason) => Ok(Vec::new()),
         Ok(_) => Err(format!(
             "{ticket}'s park changed while the answer was written"
         )),

@@ -815,6 +815,84 @@ fn worker_config_path<'a>(named: Option<&'a Path>, installed: &'a Path) -> Optio
     named.or_else(|| installed.exists().then_some(installed))
 }
 
+/// The mode INSTALL.md gives a lane host's `worker.toml`: the worker's
+/// group reads it, and no other user can, since it may hold the worker's
+/// token.
+const WORKER_CONFIG_MODE: u32 = 0o640;
+
+/// The worker config's mode and owner, by stat alone, so a user that cannot
+/// read the file still checks it. It fails when the group can write it or
+/// another user can read or write it; the note names its owner and group.
+/// When this user cannot read it, the note says the worker token's and the
+/// runner's cargo lines, which need its contents, were not checked.
+fn worker_config_check(path: &Path, open: &OpenFn) -> Check {
+    use std::os::unix::fs::MetadataExt;
+    let name = format!("worker config {}", path.display());
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) => return Check::new(name, Err(format!("{}: {error}", path.display()))),
+    };
+    let mode = meta.mode() & 0o7777;
+    let owner = crate::accounts::user_name(meta.uid()).unwrap_or_else(|| meta.uid().to_string());
+    let group = crate::accounts::group_name(meta.gid()).unwrap_or_else(|| meta.gid().to_string());
+    let problem = worker_config_problem(mode, meta.uid(), &group)
+        .map_err(|problem| format!("{}: {problem}", path.display()));
+    let unreadable = refused_to_read(open(path));
+    let note = match unreadable {
+        false => format!("{owner}:{group} {mode:04o}"),
+        true => format!(
+            "{owner}:{group} {mode:04o}; not readable by this user, so the worker token's \
+             and the runner's cargo lines were not checked"
+        ),
+    };
+    Check {
+        note: Some(note),
+        ..Check::new(name, problem)
+    }
+}
+
+/// The group INSTALL.md gives a lane host's `worker.toml`.
+const WORKER_CONFIG_GROUP: &str = "yard-worker";
+
+/// How doctor tries to open a file; a test swaps in a refusal.
+type OpenFn = dyn Fn(&Path) -> std::io::Result<()>;
+
+fn open_file(path: &Path) -> std::io::Result<()> {
+    fs::File::open(path).map(drop)
+}
+
+/// Whether opening a file was refused for permission.
+fn refused_to_read(opened: std::io::Result<()>) -> bool {
+    matches!(opened, Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// Whether a worker config's owner, group and permission bits are the
+/// install's: owned by root, group `yard-worker`, the group reads it, the
+/// group does not write it and others have nothing.
+fn worker_config_problem(mode: u32, uid: u32, group: &str) -> Result<(), String> {
+    let wants = format!("wants {WORKER_CONFIG_MODE:04o} (owner root, group {WORKER_CONFIG_GROUP})");
+    match (mode & 0o027, mode & 0o040) {
+        (0, 0o040) => {}
+        (0, _) => {
+            return Err(format!(
+                "mode {mode:04o} gives the group no read, so the worker cannot start from it; \
+                 {wants}"
+            ));
+        }
+        _ => {
+            return Err(format!(
+                "mode {mode:04o} lets other users read or write it; {wants}"
+            ));
+        }
+    }
+    if uid != 0 || group != WORKER_CONFIG_GROUP {
+        return Err(format!(
+            "owned by uid {uid} group {group}, so a user other than root can read it; {wants}"
+        ));
+    }
+    Ok(())
+}
+
 /// Whether the user `uid` can create, rename and remove files in `dir`: write
 /// and search permission through the directory's owner, group or others.
 pub fn can_write_dir(dir: &Path, uid: u32) -> bool {
@@ -1027,10 +1105,17 @@ struct Args {
 /// `yard doctor`: print every check, `ok` or `FAIL` with its reason, and
 /// return 1 when any failed. Run it as the user yardd runs as.
 pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
-    run(args, &mut std::io::stdout())
+    cli_to(args, &mut std::io::stdout(), &open_file)
 }
 
+/// `cli`, writing its report to `out`.
+#[cfg(test)]
 fn run(args: impl IntoIterator<Item = OsString>, out: &mut impl Write) -> u8 {
+    cli_to(args, out, &open_file)
+}
+
+/// `cli`, writing its report to `out`, opening files with `open`.
+fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write, open: &OpenFn) -> u8 {
     let args = Args::parse_from(args);
     let config = match Config::load(&args.config) {
         Ok(config) => config,
@@ -1044,15 +1129,27 @@ fn run(args: impl IntoIterator<Item = OsString>, out: &mut impl Write) -> u8 {
     let (from_env, installed) = host_worker_config();
     let named = args.worker_config.or(from_env);
     let worker_path = worker_config_path(named.as_deref(), installed);
-    let worker = match worker_path.map(crate::worker::WorkerConfig::load) {
+    // Its mode and owner come from a stat, which needs no read: the install's
+    // 0640 root:yard-worker file is one the user `yard` cannot read.
+    let mode_check = worker_path.map(|path| worker_config_check(path, open));
+    let worker = match worker_path.filter(|path| !refused_to_read(open(path))) {
         None => None,
-        Some(Ok(worker)) => Some(worker),
-        Some(Err(error)) => {
-            let _ = writeln!(out, "FAIL worker config: {error}");
-            return 1;
-        }
+        Some(path) => match crate::worker::WorkerConfig::load(path) {
+            Ok(worker) => Some(worker),
+            Err(error) => {
+                for check in mode_check.iter() {
+                    let _ = match &check.problem {
+                        None => writeln!(out, "ok   {}", check.name),
+                        Some(problem) => writeln!(out, "FAIL {}: {problem}", check.name),
+                    };
+                }
+                let _ = writeln!(out, "FAIL worker config: {error}");
+                return 1;
+            }
+        },
     };
     let mut checks = all_checks(&config);
+    checks.extend(mode_check);
     checks.extend(token_checks(&config, worker.as_ref()));
     // Builds run in this host's runner, as its user: cargo is asked of it.
     if let Some(worker) = &worker {
