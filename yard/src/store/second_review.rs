@@ -131,6 +131,23 @@ impl Store {
         }
         Ok(())
     }
+
+    /// Resolve only the alert for `head` of `ticket`: an approval of one
+    /// head must not close the alert a newer head posted meanwhile.
+    pub fn resolve_second_review_of(
+        &self,
+        ticket: TicketId,
+        head: &str,
+        why: &str,
+    ) -> Result<(), StoreError> {
+        let key = second_review_key(ticket, head);
+        for (found, root) in self.open_cards_to(None, &second_review_prefix(ticket))? {
+            if found == key {
+                self.resolve_topic(root, super::commitments::YARDD, Some(why))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -231,5 +248,34 @@ mod tests {
             .resolve_second_reviews(ticket, None, "surveyor approved abc")
             .unwrap();
         assert_eq!(end(&store), Some(EndReason::Settled));
+    }
+
+    /// Approving an old head resolves only that head's alert.
+    #[test]
+    fn resolving_one_head_leaves_a_newer_heads_alert_open() {
+        let (store, _clock) = store();
+        let store = activating(store);
+        let ticket = store.new_ticket(&new_ticket("t", &[])).unwrap().id;
+        let check = vec![".github/workflows/ci.yml".to_string()];
+        let old = store
+            .second_review_alert(&ask(ticket, "abc", &check))
+            .unwrap()
+            .unwrap();
+        // A newer head's alert posted while the old head's approval lands.
+        let new = store
+            .card_once(
+                PostKind::Alert,
+                "surveyor",
+                Some(ticket),
+                &second_review_key(ticket, "def"),
+                second_review_card(&ask(ticket, "def", &check)),
+            )
+            .unwrap()
+            .unwrap();
+        store
+            .resolve_second_review_of(ticket, "abc", "approved")
+            .unwrap();
+        assert!(!store.topic(old.id).unwrap().open);
+        assert!(store.topic(new.id).unwrap().open);
     }
 }

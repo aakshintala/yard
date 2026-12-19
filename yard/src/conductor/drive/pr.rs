@@ -153,6 +153,13 @@ impl Conductor<'_> {
         let paths = crate::config::paths_under(&gate.paths, &changed);
         let check = crate::config::paths_under(&gate.check_paths, &changed);
         if paths.is_empty() && check.is_empty() {
+            // A head that needs no approval settles the alerts of the
+            // heads it replaced (t-1158).
+            self.store.resolve_second_reviews(
+                ticket,
+                None,
+                &format!("{head} needs no second review"),
+            )?;
             return Ok(false);
         }
         let counts = |role: &String| *role == gate.role || role == crate::store::ADMIN;
@@ -190,21 +197,22 @@ impl Conductor<'_> {
             check,
             role: gate.role.clone(),
         };
+        // Posted on every pass that finds the review due: the key stops a
+        // second post for the head, and a due recorded before the alert
+        // existed still wakes the role (t-1158). Written before the event
+        // so a pass that fails between them posts on the next.
+        let title = self.store.ticket(ticket)?.title;
+        self.store
+            .second_review_alert(&crate::store::second_review::SecondReviewAsk {
+                ticket,
+                title: &title,
+                pr: facts.pr,
+                head: &due.head.0,
+                paths: &due.paths,
+                check: &due.check,
+                role: &due.role,
+            })?;
         if facts.second_review.as_ref() != Some(&due) {
-            // The role is woken by one post per head, written before the
-            // event so a pass that fails between them posts on the next
-            // (t-1158).
-            let title = self.store.ticket(ticket)?.title;
-            self.store
-                .second_review_alert(&crate::store::second_review::SecondReviewAsk {
-                    ticket,
-                    title: &title,
-                    pr: facts.pr,
-                    head: &due.head.0,
-                    paths: &due.paths,
-                    check: &due.check,
-                    role: &due.role,
-                })?;
             self.append(
                 ticket,
                 &Event::SecondReviewDue {

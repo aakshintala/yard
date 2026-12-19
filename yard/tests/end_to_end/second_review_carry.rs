@@ -175,6 +175,31 @@ fn surveyor_posts(world: &World) -> Vec<yard::store::Post> {
 /// a second and resolves the first; approving that head resolves it, which
 /// settles the activation it started.
 #[test]
+fn a_gated_head_replaced_by_an_ungated_one_resolves_its_alert() {
+    let world = second_review_world(&[("b-1", "b")]);
+    let conductor = second_review_conductor(&world);
+    world.git.set_changed_paths(&[".github/workflows/ci.yml"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    drive_with(&world, &conductor, ticket);
+    drive_with(&world, &conductor, ticket);
+    let head = pushed_head(&world, ticket);
+    let posts = surveyor_posts(&world);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(world.store.topic(posts[0].id).unwrap().open);
+
+    // The new head no longer touches a named path.
+    conflict_on(&world, &head);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.git.set_branch_diff(&sha(&head), "the first diff\n");
+    world.git.set_branch_diff(&sha("m1"), "another diff\n");
+    world.git.set_changed_paths(&["src/lib.rs"]);
+    drive_with(&world, &conductor, ticket);
+    drive_with(&world, &conductor, ticket);
+    assert_eq!(pushed_head(&world, ticket), "m1");
+    assert!(!world.store.topic(posts[0].id).unwrap().open);
+}
+
+#[test]
 fn a_second_review_posts_once_per_head_and_approval_resolves_it() {
     let world = second_review_world(&[("b-1", "b")]);
     let conductor = second_review_conductor(&world);
