@@ -176,7 +176,7 @@ impl Rig {
                 .claim(id, &holder(host), Duration::from_secs(3600))
                 .unwrap();
         }
-        let park = json!({"reason": "nothing_built", "step": "build"});
+        let park = json!({"reason": "nothing_built", "step": "build", "seen": "", "logs": []});
         self.store.append_event(id, "parked", &park).unwrap();
         self.store
             .append_event(id, UNPARKED, &json!({ "by": "yard unpark" }))
@@ -370,7 +370,7 @@ fn no_bounce_before_a_second_full_wait() {
     rig.store
         .claim(id, &holder(&to), Duration::from_secs(3600))
         .unwrap();
-    let park = json!({"reason": "nothing_built", "step": "build"});
+    let park = json!({"reason": "nothing_built", "step": "build", "seen": "", "logs": []});
     rig.store.append_event(id, "parked", &park).unwrap();
     rig.store
         .append_event(id, UNPARKED, &json!({ "by": "yard unpark" }))

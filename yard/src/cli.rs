@@ -2211,10 +2211,8 @@ fn approve(
     }
     let head = crate::types::CommitSha(head.trim().to_string());
     let check = |rows: &[EventRow]| {
-        let events: Vec<Event> = rows
-            .iter()
-            .filter_map(|row| Event::from_row(row).ok())
-            .collect();
+        // A row that does not parse is logged and counted, and left out.
+        let events = conductor::event_read::lenient(rows);
         let facts = conductor::Facts::fold(&events);
         match (facts.head, facts.pushed) {
             (Some(current), _) if current != head => Err(format!(

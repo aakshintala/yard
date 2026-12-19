@@ -8,6 +8,7 @@ mod adopt;
 mod describe;
 mod drive;
 mod event;
+pub mod event_read;
 mod evidence;
 mod fix_quotes;
 mod hand_verdict;

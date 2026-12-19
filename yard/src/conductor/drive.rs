@@ -452,10 +452,8 @@ pub fn queue_sighting<'a>(rows: &'a [EventRow], head: &str) -> Option<&'a EventR
 /// queued, by the sighting [`queue_sighting`] gives: `ci_queued`, not `ci`
 /// (`docs/design/worker.md`, section 6b).
 pub fn checks_queued(rows: &[EventRow]) -> bool {
-    let events: Vec<Event> = rows
-        .iter()
-        .filter_map(|row| Event::from_row(row).ok())
-        .collect();
+    // A row that does not parse is logged and counted, and left out.
+    let events = crate::conductor::event_read::lenient(rows);
     Facts::fold(&events)
         .pushed
         .is_some_and(|head| queue_sighting(rows, &head.0).is_some())
@@ -1160,7 +1158,7 @@ const NOTHING_BUILT_LINES: usize = 20;
 fn started_at(rows: &[crate::store::EventRow], job: JobId) -> Option<i64> {
     rows.iter()
         .rev()
-        .filter_map(|row| Event::from_row(row).ok())
+        .filter_map(crate::conductor::event_read::lenient_one)
         .find_map(|event| match event {
             Event::JobModelPicked {
                 job: id, revision, ..
@@ -1175,7 +1173,7 @@ fn started_at(rows: &[crate::store::EventRow], job: JobId) -> Option<i64> {
 fn picked_model(rows: &[crate::store::EventRow], job: JobId) -> Option<String> {
     rows.iter()
         .rev()
-        .filter_map(|row| Event::from_row(row).ok())
+        .filter_map(crate::conductor::event_read::lenient_one)
         .find_map(|event| match event {
             Event::JobModelPicked { job: id, model, .. } if id == job => Some(Some(model)),
             Event::JobStarted { job: id, .. } if id == job => Some(None),
