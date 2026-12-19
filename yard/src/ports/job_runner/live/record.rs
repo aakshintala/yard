@@ -20,6 +20,24 @@ pub const REPAIR_BRIEF: &str = "repair.md";
 /// The heading a brief's ending lines start under.
 pub(super) const HOW_TO_END: &str = "## How to end";
 
+/// A brief's ending lines alone: from [`HOW_TO_END`] to the next heading or
+/// placeholder line. A brief puts its static text first and the job's own
+/// part, `{{docs}}` on, after its ending lines (t-1079), so a resumed
+/// session is not sent the ticket again. Empty when the brief has none.
+pub(super) fn how_to_end(template: &str) -> &str {
+    let Some(at) = template.find(HOW_TO_END) else {
+        return "";
+    };
+    let section = &template[at..];
+    let body = HOW_TO_END.len();
+    let stop = ["\n## ", "\n{{"]
+        .iter()
+        .filter_map(|mark| section[body..].find(mark))
+        .min()
+        .map_or(section.len(), |end| body + end + 1);
+    &section[..stop]
+}
+
 /// What a resumed session is told in place of the ticket, in the briefs
 /// dir: `{{news}}` is what is new on it since the session's last prompt,
 /// empty when nothing is.

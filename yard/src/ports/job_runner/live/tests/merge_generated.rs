@@ -61,7 +61,7 @@ fn a_merge_with_no_generated_files_says_nothing_of_them() {
     let setup = Setup::new("merge-no-generated");
     let prompt = merge_prompt(&setup, Vec::new());
     assert!(
-        prompt.contains("Conflicted files:\n\n- `app/src/ui.rs`\n\nResolve each conflict"),
+        prompt.contains("Conflicted files:\n\n- `app/src/ui.rs`\n\n## Ticket t-3\n"),
         "{prompt}"
     );
     assert!(!prompt.contains("generated"), "{prompt}");

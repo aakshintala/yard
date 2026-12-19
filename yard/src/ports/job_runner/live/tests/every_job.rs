@@ -41,10 +41,10 @@ fn activation(setup: &Setup) -> JobSpec {
 }
 
 /// A job kind's prompt on a harness that carries the environment, one on a
-/// harness that does not, and an activation's all end with the section, in
-/// the order and not only as prepared.
+/// harness that does not, and an activation's all carry the section in the
+/// order, beside the prompt and not in it.
 #[test]
-fn every_model_sessions_prompt_ends_with_the_foreground_rule() {
+fn every_model_sessions_order_carries_the_foreground_rule() {
     let setup = Setup::new("every-job");
     let section = section(&setup);
     assert!(section.contains("in the foreground"), "{section}");
@@ -72,7 +72,7 @@ fn every_model_sessions_prompt_ends_with_the_foreground_rule() {
 
 /// What the harness is sent as its prompt: the stand-in keeps its first
 /// stdin line, a message whose longest string is the prompt.
-fn delivered(setup: &Setup, n: u32) -> String {
+pub(super) fn delivered(setup: &Setup, n: u32) -> String {
     fn longest(value: &serde_json::Value, best: &mut String) {
         match value {
             serde_json::Value::String(text) if text.len() > best.len() => *best = text.clone(),
@@ -90,18 +90,19 @@ fn delivered(setup: &Setup, n: u32) -> String {
     prompt
 }
 
-/// The prompt a harness gets ends with the section on a harness that
-/// carries the environment and on one that does not, where it comes after
-/// the ending's lines; a resumed session and an activation get it too.
+/// The prompt a harness gets starts with the section on a harness that
+/// carries the environment and on one that does not, where the ending's
+/// lines come last; a resumed session and an activation get it too. It is
+/// the same for every job, so it leads the shared prefix (t-1079).
 #[test]
-fn the_prompt_the_harness_gets_ends_with_the_section_on_every_harness() {
+fn the_prompt_the_harness_gets_starts_with_the_section_on_every_harness() {
     for carries_env in [true, false] {
         let setup = Setup::new(if carries_env {
             "every-job-env"
         } else {
             "every-job-no-env"
         });
-        let tail = format!("{}\n", section(&setup));
+        let head = format!("{}\n\n", section(&setup));
         setup.record("DONE", "Done.");
         let runner = runner(&setup, carries_env);
         let mut build = setup.spec(JobKind::Build);
@@ -111,16 +112,21 @@ fn the_prompt_the_harness_gets_ends_with_the_section_on_every_harness() {
         let job = runner.start("t-3-build-1-1", &build).unwrap();
         runner.wait_for(&job, wait::bound()).unwrap();
         let sent = delivered(&setup, 1);
-        assert!(sent.ends_with(&tail), "{sent}");
+        assert!(
+            sent.starts_with(&format!("{head}# Build a ticket\n")),
+            "{sent}"
+        );
         assert_eq!(sent.contains("this job's key:"), !carries_env, "{sent}");
-        // A resume replaces the prepared prompt, and still ends with it.
+        if !carries_env {
+            assert!(sent.find("## Ticket t-3") < sent.find("## Ending this job"));
+        }
+        // A resume replaces the prepared prompt, and still starts with it.
         let resumed = runner
             .resume("t-3-build-1-2", &job, &build, "Carry on.")
             .unwrap();
         runner.wait_for(&resumed, wait::bound()).unwrap();
         let sent = delivered(&setup, 2);
-        assert!(sent.starts_with("Carry on."), "{sent}");
-        assert!(sent.ends_with(&tail), "{sent}");
+        assert!(sent.starts_with(&format!("{head}Carry on.")), "{sent}");
         // An activation's. On a harness that does not carry the
         // environment an activation fails before this change (`ending`
         // finds no brief in its order), so only the first is run.
@@ -130,7 +136,11 @@ fn the_prompt_the_harness_gets_ends_with_the_section_on_every_harness() {
                 .unwrap();
             runner.wait_for(&job, wait::bound()).unwrap();
             // The harness adds its status-line instruction after the prompt.
-            assert!(delivered(&setup, 3).contains(&tail));
+            let sent = delivered(&setup, 3);
+            assert!(
+                sent.starts_with(&format!("{head}## How an activation works")),
+                "{sent}"
+            );
         }
     }
 }

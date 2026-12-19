@@ -18,7 +18,7 @@ impl LiveJobRunner {
         // Every model session yardd starts, on every harness, is told to
         // run its commands in the foreground (harness.md, section 1). It
         // rides beside the prompt, not in it: a resume replaces the prompt,
-        // and the supervisor puts the section last, after `ending`.
+        // and the supervisor puts the section first, before the brief and `ending`.
         if order.prompt.is_some() {
             let every = self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?;
             // The CPU rule reaches every lane: a repo's `every-job.md`
@@ -170,7 +170,7 @@ impl LiveJobRunner {
             (None, None) => format!("{}.md", spec.kind),
         };
         let briefs = &self.config.briefs;
-        let template = briefs.read(&name).map_err(failed)?;
+        let mut template = briefs.read(&name).map_err(failed)?;
         order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
         let generated = match spec.conflict.as_ref().map(|conflict| &conflict.generated) {
@@ -180,9 +180,12 @@ impl LiveJobRunner {
             }
             _ => String::new(),
         };
+        // The task section is static, so it joins the brief's static text
+        // before its ending lines, not the ticket after them (t-1079).
         if spec.kind == JobKind::Questions && spec.ticket_kind == TicketKind::Task {
             let section = briefs.read(TASK_QUESTIONS_BRIEF).map_err(failed)?;
-            spec.brief = format!("{}\n\n{}", spec.brief, section.trim_end());
+            let at = template.find(HOW_TO_END).unwrap_or(template.len());
+            template.insert_str(at, &format!("{}\n\n", section.trim_end()));
         }
         order.restore = spec.lane.restore.clone();
         order.compact_window_tokens = spec.lane.compact_window_tokens;
@@ -199,8 +202,12 @@ impl LiveJobRunner {
             // sent the failure, what is new and how to end: it holds the
             // ticket and its own work already.
             if let Some(news) = &spec.lane.news {
-                let end = template.find(HOW_TO_END).map_or("", |at| &template[at..]);
-                let end = fill(end, &spec, &self.config.base_branch, &generated);
+                let end = fill(
+                    how_to_end(&template),
+                    &spec,
+                    &self.config.base_branch,
+                    &generated,
+                );
                 order.prompt = Some(format!(
                     "{section}\n\n{}\n\n{end}",
                     resumed_brief(briefs, news)?.trim_end()

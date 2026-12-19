@@ -110,11 +110,12 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
 
     let prompt = fs::read_to_string(setup.root.join("state/t-3-fix-1-1/prompt.md")).unwrap();
     assert!(
-        prompt.contains("# Finish the merge of main into t-3"),
+        prompt.contains("# Finish the merge of main into a ticket's branch\n"),
         "{prompt}"
     );
-    assert!(prompt.contains("(abc123)"));
+    assert!(prompt.contains("Main is at abc123."));
     assert!(prompt.contains("- `src/lib.rs`\n- `README.md`\n"));
+    assert!(prompt.contains("## Ticket t-3\n"), "{prompt}");
     assert!(!prompt.contains("Fix review findings"));
     assert!(!prompt.contains("{{"));
 }
@@ -136,7 +137,7 @@ fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section
 
     let prompt = fs::read_to_string(setup.root.join("state/t-3-review-1-1/prompt.md")).unwrap();
     assert!(
-        prompt.contains("# Review the merge of main into t-3"),
+        prompt.contains("# Review the merge of main into a ticket's branch\n"),
         "{prompt}"
     );
     assert!(prompt.contains("this is how a conflict with the base branch was resolved"));

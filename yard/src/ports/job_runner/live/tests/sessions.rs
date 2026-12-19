@@ -102,6 +102,8 @@ fn a_resumed_node_is_sent_its_ask_its_input_what_is_new_and_how_to_end() {
     assert!(prompt.contains("NEWS-4c1"), "{prompt}");
     assert!(prompt.contains("## How to end"), "{prompt}");
     assert!(!prompt.contains("# Build"), "{prompt}");
+    // The ending lines alone: the ticket after them in the brief is not sent.
+    assert!(!prompt.contains("## Ticket"), "{prompt}");
     assert!(!prompt.contains("It should hold three items."), "{prompt}");
     assert!(!prompt.contains("{{"), "{prompt}");
 }
