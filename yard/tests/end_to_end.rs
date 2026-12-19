@@ -79,6 +79,8 @@ mod rewritten;
 mod ruled_parks;
 #[path = "end_to_end/saved_work.rs"]
 mod saved_work;
+#[path = "end_to_end/second_review_carry.rs"]
+mod second_review_carry;
 #[path = "end_to_end/split_receipts.rs"]
 mod split_receipts;
 #[path = "end_to_end/verify_and_close.rs"]
@@ -105,7 +107,9 @@ use merge_repairs::{EditAtPick, file_world};
 use models_and_titles::{
     conflict_in_widget, conflict_on, conflicting_at_ci_wait, entry, from_repair, verify_files,
 };
-use nodes_and_second_review::{drive_on, second_review_conductor, second_review_world};
+use nodes_and_second_review::{
+    approve, drive_on, pushed_head, second_review_conductor, second_review_world,
+};
 use publish_first::PUBLISH_FIRST;
 use receipts::{
     append, check_key_command, drive, drive_with, earlier_receipt, empty_report,

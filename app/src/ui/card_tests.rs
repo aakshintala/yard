@@ -870,3 +870,84 @@ fn inbox_header_text_is_inked_in_light_and_dark() {
         }
     }
 }
+
+/// t-1050: the channel's card keeps its hairline on both sides the whole height, beside an open
+/// thread as beside the post list, in light and dark, with the posts scrolled and not. Each of
+/// the four cases gets a fresh pane, so no case starts where the last one left the posts.
+#[test]
+fn the_channel_card_keeps_its_side_borders_beside_an_open_thread() {
+    let mut bad = vec![];
+    for dark in [false, true] {
+        for scrolled in [false, true] {
+            let mut pane = thread(WIDE);
+            pane.rt.set_system_dark(dark);
+            frames(&mut pane.rt, 3);
+            let card = rect(&pane.rt, "main-card");
+            let before = rect(&pane.rt, "entry-75")[1];
+            if scrolled {
+                pane.rt
+                    .wheel(card[0] + card[2] / 2.0, card[1] + card[3] / 2.0, 300.0);
+                frames(&mut pane.rt, 20);
+                assert_ne!(
+                    rect(&pane.rt, "entry-75")[1],
+                    before,
+                    "the posts scrolled (dark {dark})"
+                );
+            } else {
+                assert_eq!(rect(&pane.rt, "entry-75")[1], before);
+            }
+            let root = rect(&pane.rt, "kit-root");
+            let (w, h, rgba) = pane
+                .rt
+                .capture_subtree_pixels("kit-root")
+                .expect("renders")
+                .to_rgba()
+                .expect("pixels");
+            let scale = w as f32 / root[2];
+            let px = |x: u32, y: u32| {
+                assert!(x < w && y < h);
+                let i = ((y * w + x) * 4) as usize;
+                [rgba[i], rgba[i + 1], rgba[i + 2]]
+            };
+            let dist = |a: [u8; 3], b: [u8; 3]| -> i32 {
+                (0..3)
+                    .map(|c| (i32::from(a[c]) - i32::from(b[c])).abs())
+                    .sum()
+            };
+            // The hairline is `scale` pixels wide: every pixel column of it, on each side.
+            let wide = scale.round().max(1.0) as u32;
+            let left = (card[0] * scale).round() as u32;
+            let right = ((card[0] + card[2]) * scale).round() as u32 - 1;
+            let top = (card[1] * scale).round() as u32;
+            let bottom = ((card[1] + card[3]) * scale).round() as u32;
+            let radius = (14.0 * scale).ceil() as u32;
+            let mid = top + radius + 4;
+            for (name, edge_x, step) in [("left", left, 1i64), ("right", right, -1)] {
+                let col = |k: u32, y: u32| px((edge_x as i64 + step * i64::from(k)) as u32, y);
+                let edge = col(0, mid);
+                let fill = col(wide + 3, mid);
+                assert_ne!(edge, fill, "the border shows by the header (dark {dark})");
+                // The straight part, below the top corner and above the bottom one, every row.
+                for y in top + radius + 2..=bottom - radius - 2 {
+                    for k in 0..wide {
+                        if col(k, y) != edge {
+                            bad.push((dark, scrolled, name, "straight", k, y));
+                        }
+                    }
+                }
+                // The rounded corners: each row has a pixel nearer the hairline's colour than
+                // the card's fill, within a radius of the side.
+                for y in (top..top + radius + 2).chain(bottom - radius - 1..bottom) {
+                    let near = (0..radius + wide).any(|k| {
+                        let c = col(k, y);
+                        dist(c, edge) < dist(c, fill)
+                    });
+                    if !near {
+                        bad.push((dark, scrolled, name, "corner", 0, y));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "the border is gone at {bad:?}");
+}
