@@ -1385,7 +1385,7 @@ Every channel, General included, has one shelf: the files, tickets and links wor
 | Sections | Pinned, then Tickets, then "From threads, newest first". Tickets lists each ticket on the shelf that is not pinned, open first, as a live card: its title, id, state and lane or time. The last section holds the files and links that are not pinned. An empty section is not drawn |
 | A row | The kind's glyph, the title, the kind in grey, and under it who added it and when; a pinned row adds "Pinned by <name>". Pressing a file or link row opens it; a ticket row opens the ticket's side card |
 | Pin | Any item can be pinned or unpinned from its ⋯, by anyone. Pinned items sit in Pinned, oldest pin first |
-| Put on shelf | A ticket's page and a post's link offer "Put on shelf", which asks for a channel, the current one first. A ticket can be on many shelves; its page lists them under "On the shelf" |
+| Put on shelf | A ticket's page and a post's links offer "Put on shelf", which asks for a channel, the current one first; a post with several links first asks which one, and links in code are not offered. A ticket can be on many shelves; its page lists them under "On the shelf" |
 | Remove | "Remove from shelf" in an item's ⋯. Removing a file leaves it on its post |
 | Where it shows | The channel's bar has a Shelf control, a shelf glyph, after the subscribers. From 900px it opens the shelf in the right panel when no thread is open, and shows as pressed; opening a thread replaces it, and closing the thread brings it back. Below 900px it is the first line of the channel's ⋯ sheet and opens the shelf as a full sheet |
 

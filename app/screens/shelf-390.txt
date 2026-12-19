@@ -1,0 +1,38 @@
+shelf "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Identities shelf" 68 14 306 21 bg=#e0e0e0 ink=#202020
+shelf-body "" 0 48 390 730 bg=#e0e0e0 ink=#202020
+- "Pinned" 0 48 390 26 bg=#e0e0e0 ink=#606060
+- "Passkey rollout checklist" 44 82 267 20 bg=#e0e0e0 ink=#202020
+- "Link" 317 82 21 20 bg=#e0e0e0 ink=#808080
+- "You · 2 Dec 08:26 · Pinned by You" 44 102 294 12 bg=#e0e0e0 ink=#606060
+- "Tickets" 0 122 390 26 bg=#e0e0e0 ink=#606060
+- "Replay a Mac lane's events after a network break" 44 156 256 40 bg=#e0e0e0 ink=#202020
+- "Ticket" 306 156 32 40 bg=#e0e0e0 ink=#808080
+- "t-44 · running · mac · You · 2 Dec 11:30" 44 196 294 12 bg=#e0e0e0 ink=#606060
+- "Lane hosts connect out to yardd for launch orders" 44 224 256 40 bg=#e0e0e0 ink=#202020
+- "Ticket" 306 224 32 40 bg=#e0e0e0 ink=#808080
+- "t-42 · done · 2 Dec 09:50 · Planner · 2 Dec 09:50" 44 264 294 12 bg=#e0e0e0 ink=#606060
+- "From threads, newest first" 0 284 390 26 bg=#e0e0e0 ink=#606060
+- "timeline.html" 44 318 270 20 bg=#e0e0e0 ink=#202020
+- "File" 320 318 18 20 bg=#e0e0e0 ink=#808080
+- "You · 2 Dec 11:21" 44 338 294 12 bg=#e0e0e0 ink=#606060
+- "rollout-plan.pdf" 44 366 270 20 bg=#e0e0e0 ink=#202020
+- "File" 320 366 18 20 bg=#e0e0e0 ink=#808080
+- "Design · 2 Dec 11:14" 44 386 294 12 bg=#e0e0e0 ink=#606060
+- "front-door.png" 44 414 270 20 bg=#e0e0e0 ink=#202020
+- "File" 320 414 18 20 bg=#e0e0e0 ink=#808080
+- "Design · 2 Dec 11:14" 44 434 294 12 bg=#e0e0e0 ink=#606060
+- "queue-depth.png" 44 462 270 20 bg=#e0e0e0 ink=#202020
+- "File" 320 462 18 20 bg=#e0e0e0 ink=#808080
+- "Design · 2 Dec 11:14" 44 482 294 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
