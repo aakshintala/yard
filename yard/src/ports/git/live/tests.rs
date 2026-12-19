@@ -119,6 +119,13 @@ impl Sandbox {
         self.run(&other, &["push", "--quiet", "origin", "main"]);
     }
 
+    /// Main moves to the branch's pushed head, as a fast-forward merge does.
+    fn fast_forward_main_to_branch(&self, branch: &str) {
+        let remote = self.root.join("remote.git");
+        let head = self.run(&remote, &["rev-parse", branch]);
+        self.run(&remote, &["update-ref", "refs/heads/main", head.as_str()]);
+    }
+
     fn remote_head(&self, branch: &str) -> String {
         self.run(&self.root.join("remote.git"), &["rev-parse", branch])
     }

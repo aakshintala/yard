@@ -612,11 +612,12 @@ pub trait Git {
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
-    /// Whether main (`origin/<main>` as last fetched) carries the branch's
-    /// change already: the branch has a commit of its own that is no merge,
-    /// and its diff against main, the pull request's, holds no file. `None`
-    /// when the diff holds a file or the branch has no commit of its own.
-    /// No fetch.
+    /// Whether current main carries the branch's change already: after a
+    /// fetch of main, a merge of main into the branch would change nothing
+    /// (the branch's diff, the pull request's, is empty). `None` when it
+    /// would, or conflicts. Commits of the branch's own are not required: a
+    /// head main already reaches is on main. The caller calls it only with a
+    /// head a build recorded.
     fn already_on_main(&self, worktree: &Worktree) -> Result<Option<OnMain>, PortError>;
 
     /// The paths the worktree changes against its head, as `git status`

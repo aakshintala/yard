@@ -783,6 +783,11 @@ impl Conductor<'_> {
                 },
                 _ => position,
             };
+            // A PR waiting on CI is looked at again: another PR may have
+            // landed its change since the push (t-1125).
+            if self.closed_on_main_while_waiting(ticket.id, &position, &facts)? {
+                continue;
+            }
             let outcome = match position {
                 Position::Finished => Outcome::Done,
                 // A host check runs while CI does, so the merge waits for the

@@ -89,3 +89,24 @@ fn an_empty_diff_with_no_main_commit_found_closes_without_naming_one() {
         [(PrNumber(1), body.to_string())]
     );
 }
+
+#[test]
+fn a_pushed_pr_waiting_on_ci_closes_once_another_pr_lands_its_change() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    assert!(world.record(ticket).iter().any(|name| name == "push.done"));
+    // Main lands the same change while the PR waits on CI.
+    world.git.set_already_on_main(Some(OnMain {
+        commit: Some(sha("main1")),
+    }));
+
+    assert_eq!(world.run(ticket), done());
+
+    assert_eq!(
+        close_reason(&world, ticket),
+        "already_on_main: the branch's diff against main is empty; main carries the change in main1"
+    );
+    assert!(!world.record(ticket).iter().any(|name| name == "merge.done"));
+}

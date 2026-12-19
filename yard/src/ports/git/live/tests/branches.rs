@@ -27,34 +27,59 @@ fn a_fast_forward_to_main_is_a_main_merge() {
     );
 }
 
-/// A branch is on main only once it has its own commit and its diff
-/// against main holds no file; main's commit that carries the change is the
-/// newest one touching the branch's own paths.
+/// A branch is on main once a merge of main into it would change nothing,
+/// merged or not; main's commit that carries the change is the first one
+/// touching the branch's own paths that holds the branch's files.
 #[test]
 fn already_on_main_names_mains_commit_once_the_branch_diff_is_empty() {
     let sandbox = Sandbox::new();
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
-    // A fresh branch has no commit of its own: not on main.
-    assert_eq!(sandbox.git.already_on_main(&worktree).unwrap(), None);
-
     sandbox.write(&worktree.path, "work", "one\n");
     sandbox.git.commit(&worktree, "t-7: work").unwrap();
     assert_eq!(sandbox.git.already_on_main(&worktree).unwrap(), None);
 
-    // Main lands the same change, then something unrelated.
+    // Main lands the same change, then something unrelated, none merged into the branch.
     sandbox.push_to_main("same", "work", "one\n");
     let carrier = sandbox.remote_head("main");
     sandbox.push_to_main("later", "upstream", "upstream\n");
-    let MergeMain::Merged(_) = sandbox.git.merge_main(&worktree).unwrap() else {
-        panic!("expected a clean merge");
-    };
-    let on_main = sandbox.git.already_on_main(&worktree).unwrap();
     assert_eq!(
-        on_main,
+        sandbox.git.already_on_main(&worktree).unwrap(),
         Some(OnMain {
             commit: Some(CommitSha(carrier))
         })
     );
+}
+
+/// Main landed the branch's commits whole (a merge or fast-forward, not a
+/// squash) and the branch merged main: no commit is exclusive to it, and it
+/// is still on main.
+#[test]
+fn already_on_main_holds_when_main_landed_the_branch_commits_whole() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "work", "one\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.fast_forward_main_to_branch(&worktree.branch);
+    sandbox.git.merge_main(&worktree).unwrap();
+    assert_eq!(
+        sandbox.git.already_on_main(&worktree).unwrap(),
+        Some(OnMain { commit: None })
+    );
+}
+
+/// Main reverting the change after the last fetch is seen: the branch
+/// differs again.
+#[test]
+fn already_on_main_fetches_main_and_sees_a_revert() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "work", "one\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.push_to_main("same", "work", "one\n");
+    assert!(sandbox.git.already_on_main(&worktree).unwrap().is_some());
+    sandbox.push_to_main("revert", "work", "zero\n");
+    assert_eq!(sandbox.git.already_on_main(&worktree).unwrap(), None);
 }
 
 #[test]

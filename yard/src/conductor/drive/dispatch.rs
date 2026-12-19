@@ -542,11 +542,40 @@ impl Conductor<'_> {
         Ok(self.append(ticket.id, &event)?)
     }
 
+    /// [`Self::close_if_on_main`] for a ticket whose `position` is a wait on
+    /// CI. Its own frame, so the loop that calls it stays small.
+    #[inline(never)]
+    pub(super) fn closed_on_main_while_waiting(
+        &self,
+        ticket: TicketId,
+        position: &Position,
+        facts: &Facts,
+    ) -> Result<bool, ConductorError> {
+        let (
+            Position::Wait {
+                step: Step::WaitCi, ..
+            },
+            Some(worktree),
+        ) = (position, &facts.worktree)
+        else {
+            return Ok(false);
+        };
+        match self.close_if_on_main(ticket, worktree) {
+            Ok(closed) => Ok(closed),
+            Err(Halt::Error(error)) => Err(error),
+            Err(_) => Ok(false),
+        }
+    }
+
     /// Request the ticket's close `already_on_main` when the branch's diff
     /// against main is empty, and say whether it did. Its own frame, so the
     /// close event is not on [`Self::step`]'s stack.
     #[inline(never)]
-    fn close_if_on_main(&self, ticket: TicketId, worktree: &Worktree) -> Result<bool, Halt> {
+    pub(super) fn close_if_on_main(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+    ) -> Result<bool, Halt> {
         let Some(on_main) = self.git.already_on_main(worktree)? else {
             return Ok(false);
         };
