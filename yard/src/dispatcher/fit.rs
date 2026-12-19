@@ -193,12 +193,8 @@ impl Dispatcher {
 
     /// `ticket`'s tiers now, as its passes read them.
     pub(super) fn tiers(&self, ticket: &Ticket) -> Result<Tiers, StoreError> {
-        let events: Vec<Event> = self
-            .store
-            .events(ticket.id)?
-            .iter()
-            .filter_map(|row| Event::from_row(row).ok())
-            .collect();
+        // A row that does not parse is logged and counted, and left out.
+        let events = crate::conductor::event_read::lenient(&self.store.events(ticket.id)?);
         let facts = Facts::fold(&events);
         let tier = facts.tier(ticket.tier);
         // A diagnosis a role ran again walks the `deep` list (D-155-1).
@@ -224,14 +220,22 @@ impl Dispatcher {
         let diagnoses = Shape::from(ticket).diagnoses();
         // Dispatch stops are read for the step the ticket is at, under the
         // node its pipeline runs it as; the others do not hold it.
-        let target = self.stop_target(ticket);
+        // A row that does not parse is the ticket's own error: it is
+        // returned before the shared cache is read or written (t-1090).
+        let target = match self.stop_target(ticket) {
+            Ok(target) => target,
+            Err(error) => {
+                eprintln!("yardd: {} fit unread: {error}", ticket.id);
+                return Fit::Unread;
+            }
+        };
         for kind in PIPELINE
             .into_iter()
             .filter(|kind| *kind != JobKind::Diagnose || diagnoses)
         {
             let tier = tiers.of(kind);
             let node = match &target {
-                Ok(Some((step, node))) if *step == kind => Some(node.as_str()),
+                Some((step, node)) if *step == kind => Some(node.as_str()),
                 _ => None,
             };
             let key = format!(
@@ -241,7 +245,6 @@ impl Dispatcher {
             let fit = *fits.entry(key).or_insert_with(|| {
                 match self.lanes.harness_gap(ticket.id, host, kind, tier) {
                     Some(true) => Fit::Gap(kind),
-                    Some(false) if target.is_err() => Fit::Unread,
                     Some(false) => match node {
                         Some(node) => self.stop_fit(ticket, host, kind, tier, node),
                         None => Fit::Fits,
@@ -260,13 +263,12 @@ impl Dispatcher {
     /// a dispatch stop is read for; `None` where its step runs no model job.
     /// A review or verify is under the node its configured pipeline runs it
     /// as, as the conductor records a stop (`Pipeline::reviewer_node`).
-    fn stop_target(&self, ticket: &Ticket) -> Result<Option<(JobKind, String)>, StoreError> {
-        let events: Vec<Event> = self
-            .store
-            .events(ticket.id)?
-            .iter()
-            .filter_map(|row| Event::from_row(row).ok())
-            .collect();
+    /// A row that does not parse is an error, so the fit is unread (t-1090).
+    pub(super) fn stop_target(
+        &self,
+        ticket: &Ticket,
+    ) -> Result<Option<(JobKind, String)>, StoreError> {
+        let events = crate::conductor::event_read::strict(&self.store.events(ticket.id)?)?;
         let facts = Facts::fold(&events);
         let shape = self.config.shape(ticket);
         let step = match place(shape, &facts, None).position {

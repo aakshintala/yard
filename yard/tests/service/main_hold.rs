@@ -506,7 +506,7 @@ fn a_marked_ticket_starts_over_a_full_cap_under_the_hosts_capacity_and_merges_wh
 fn release_workflow_edit(world: &World, ticket: TicketId, pushed: bool) {
     let store = &world.store;
     store
-        .append_event(ticket, "build.done", &json!({}))
+        .append_event(ticket, "build.done", &json!({"job": 1, "commit": "c1"}))
         .unwrap();
     let held = json!({"branch": "b", "commit": "c1", "paths": [], "remote": null});
     store.append_event(ticket, "push.held", &held).unwrap();

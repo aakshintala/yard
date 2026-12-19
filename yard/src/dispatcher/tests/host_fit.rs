@@ -215,7 +215,11 @@ fn two_unfit_tickets_share_one_condition_and_one_alert_and_leave_it_one_at_a_tim
     assert_eq!(fit_posts(&store).len(), 1, "{:?}", fit_posts(&store));
 
     store
-        .request_close(b, "close.requested", &json!({"reason": "abandon"}))
+        .request_close(
+            b,
+            "close.requested",
+            &json!({"reason": "abandon", "by": "owner"}),
+        )
         .unwrap();
     assert_eq!(dispatcher.tick().unwrap(), [b]);
     dispatcher.settle();
@@ -343,7 +347,11 @@ fn a_close_request_runs_on_a_ready_ticket_no_host_fits() {
     assert_eq!(dispatcher.tick().unwrap(), []);
     assert_eq!(store.open_conditions().unwrap().len(), 1);
     store
-        .request_close(id, "close.requested", &json!({"reason": "abandon"}))
+        .request_close(
+            id,
+            "close.requested",
+            &json!({"reason": "abandon", "by": "owner"}),
+        )
         .unwrap();
 
     assert_eq!(dispatcher.tick().unwrap(), [id]);
@@ -363,7 +371,7 @@ fn a_parked_ticket_asked_to_close_is_launched_by_the_next_tick() {
             Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let store = Store::open(&config.database, clock.clone()).unwrap();
         let id = ticket(&store, "parked", &[]).id;
-        let park = json!({"reason": "merge_conflict", "step": "check"});
+        let park = json!({"reason": "merge_conflict", "step": "check", "seen": "", "logs": []});
         let close = json!({"reason": "abandon", "by": "owner"});
         if park_first {
             store.append_event(id, "parked", &park).unwrap();

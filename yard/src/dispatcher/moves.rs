@@ -204,7 +204,7 @@ impl Dispatcher {
         } else {
             &gate.launching
         };
-        Ok(self.out_of_quota(view, ticket, &events, host).is_none())
+        Ok(self.out_of_quota(view, ticket, &events, host)?.is_none())
     }
 
     /// The host the "Where it goes" row sends `ticket` to from `from`: a
