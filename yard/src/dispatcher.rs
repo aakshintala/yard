@@ -1,8 +1,10 @@
 //! The dispatcher: the part of `yardd` that launches conductor passes.
 //!
-//! Each tick it makes a backup when one is due, fires the commitments whose
+//! Each tick it starts a backup on its own thread when one is due, fires the commitments whose
 //! time has come, reads main's CI for every repo, then, unless launching is paused, launches a pass on its own thread
-//! for each ticket that may run:
+//! for each ticket that may run (below). Between ticks it pauses `tick_secs`, or less
+//! when the [`Wake`] signal is raised (`docs/design/pipeline.md`, "Tick cadence").
+//! The tickets that may run:
 //!
 //! - A ticket this host holds the claim on (in flight, last pass ended in a
 //!   wait) runs again once its wait is over. It already holds a lane.
@@ -59,7 +61,9 @@ mod cpu;
 pub mod quota_feed;
 pub mod release;
 mod waits;
+pub mod wake;
 pub use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};
+pub use wake::Wake;
 
 mod admits;
 mod backup;
@@ -178,6 +182,14 @@ pub struct Dispatcher {
     /// The nightly push off the host, while one runs (contracts.md, the
     /// store, "Off-host push").
     push: Option<JoinHandle<()>>,
+    /// Set while the push thread runs, read by the backup's copy when it is
+    /// about to sync `files/`.
+    push_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// A test's stand-in for the hourly copy, run by `tick`.
+    #[cfg(test)]
+    backup_write: Option<backup::TestWrite>,
+    /// The hourly backup, while one runs on its own thread (t-1092).
+    backup: Option<backup::Running>,
     /// When the next backup is due, on the clock's monotonic reading: now
     /// when none was tried, `backup_secs` after one written,
     /// `backup_retry_secs` after one that failed.
@@ -231,6 +243,10 @@ impl Dispatcher {
             shared,
             passes: Vec::new(),
             push: None,
+            push_busy: Arc::default(),
+            #[cfg(test)]
+            backup_write: None,
+            backup: None,
             next_backup: None,
             last_span_delete: None,
             last_poll: HashMap::new(),
@@ -240,7 +256,70 @@ impl Dispatcher {
             quota_feed: quota_feed::Reader::live(),
         };
         dispatcher.start_releases();
+        dispatcher.sweep_check_worktrees(false);
         Ok(dispatcher)
+    }
+
+    /// At start, remove the worktrees host checks left on each host yardd
+    /// runs in-process for tickets already closed, the `<ticket>-check`
+    /// scratch checkout with them (repos.md section 2, t-1065). A host with
+    /// a worker has its own removed at its registration, and, while it is
+    /// connected, at each tick, which also takes a returned ticket's
+    /// (`yard return` closes with none of the conductor's steps). A failed
+    /// removal is logged and tried again at the next tick or start.
+    fn sweep_check_worktrees(&self, connected: bool) {
+        let mut hosts = match self.store.all_check_hosts() {
+            Ok(hosts) => hosts,
+            Err(error) => {
+                eprintln!("yardd: listing hosts with check worktrees: {error}");
+                return;
+            }
+        };
+        hosts.extend(
+            self.file
+                .repos
+                .values()
+                .flat_map(|repo| repo.host_checks.iter().map(|check| check.host.clone())),
+        );
+        hosts.sort_unstable();
+        hosts.dedup();
+        let reachable = |host: &str| {
+            !self.file.remote(host) || (connected && self.shared.workers.get(host).is_some())
+        };
+        for host in hosts.iter().filter(|host| reachable(host)) {
+            let left =
+                crate::service::hosts::check_worktrees_left_on(&self.store, &self.file, host);
+            let left = match left {
+                Ok(left) => left,
+                Err(error) => {
+                    eprintln!("yardd: listing check worktrees left on {host}: {error}");
+                    continue;
+                }
+            };
+            for ticket in left {
+                let removed = self
+                    .store
+                    .ticket(ticket)
+                    .map_err(|error| error.to_string())
+                    .and_then(|row| {
+                        let scratch_only =
+                            crate::service::hosts::keeps_worktree_on(&self.store, ticket, host)
+                                .map_err(|error| error.to_string())?;
+                        match scratch_only {
+                            true => self.lanes.remove_scratch_checkout(host, &row.repo, ticket),
+                            false => self.lanes.remove_worktree(host, &row.repo, ticket),
+                        }
+                        .map_err(|error| error.to_string())
+                    })
+                    .and_then(|()| {
+                        crate::service::hosts::check_worktree_removed(&self.store, ticket, host)
+                            .map_err(|error| error.to_string())
+                    });
+                if let Err(error) = removed {
+                    eprintln!("yardd: removing {ticket}'s check worktree on {host}: {error}");
+                }
+            }
+        }
     }
 
     /// Send the "placed nowhere" lines to `sink` instead of stderr.
@@ -253,32 +332,50 @@ impl Dispatcher {
         self.quota_feed = quota_feed::Reader::new(fetch);
     }
 
-    /// Tick forever, `tick_secs` apart. A tick that panics is logged and
-    /// the next tick runs as usual.
+    /// Tick forever: `tick_secs` apart, or sooner when the wake signal is
+    /// raised (pipeline.md, "Tick cadence"). A tick that panics is logged
+    /// and the next tick runs as usual.
     pub fn run(mut self) {
         hold_first_tick();
+        let shared = self.shared.clone();
         loop {
             match std::panic::catch_unwind(AssertUnwindSafe(|| self.tick())) {
                 Ok(Ok(_)) => {}
                 Ok(Err(error)) => eprintln!("yardd: dispatcher: {error}"),
                 Err(panic) => eprintln!("yardd: dispatcher: a tick panicked: {}", said(&*panic)),
             }
-            self.pause(std::thread::sleep);
+            self.pause(wait_step(&shared));
         }
     }
 
-    /// Wait out `tick_secs`, a second at a time, giving the quota feed's
+    /// Wait for the next tick, a second at a time, giving the quota feed's
     /// reader a turn after each: reads start every `[quota] refresh_secs`
     /// and finished ones are stored at once, whatever the tick's length.
-    fn pause(&mut self, mut sleep: impl FnMut(Duration)) {
-        let tick = Duration::from_secs(self.live.get().service.tick_secs);
+    ///
+    /// The wait is `tick_secs`, unless the wake signal is raised, before or
+    /// during it: then it ends once `wake_floor_secs` have passed since it
+    /// began. The wake is taken as the wait ends, so any number of raises
+    /// make one tick, and a raise during that tick makes the next. `sleep`
+    /// waits a step; `early` says it may end the step when a wake is raised.
+    /// Returns whether a wake ended the wait.
+    fn pause(&mut self, mut sleep: impl FnMut(Duration, bool)) -> bool {
+        let service = self.live.get().service.clone();
+        let tick = Duration::from_secs(service.tick_secs);
+        let floor = Duration::from_secs(service.wake_floor_secs).min(tick);
+        let shared = self.shared.clone();
         let start = self.clock.monotonic();
         loop {
             let waited = self.clock.monotonic().saturating_sub(start);
-            if waited >= tick {
-                return;
+            let woken = shared.wake.raised();
+            if waited >= tick || (woken && waited >= floor) {
+                shared.wake.take();
+                return woken && waited < tick;
             }
-            sleep(Duration::from_secs(1).min(tick - waited));
+            let left = match woken {
+                true => floor - waited,
+                false => tick - waited,
+            };
+            sleep(Duration::from_secs(1).min(left), !woken);
             let now = self.clock.monotonic();
             self.quota_feed.turn(&self.store, &self.config.quota, now);
         }
@@ -312,12 +409,13 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// Wait for every pass this dispatcher launched, and the backup push,
-    /// to end.
+    /// Wait for every pass this dispatcher launched, the hourly backup and
+    /// the backup push, to end; a backup that ends here starts its push.
     pub fn settle(&mut self) {
         for pass in self.passes.drain(..) {
             let _ = pass.join();
         }
+        let _ = self.finish_backup();
         if let Some(push) = self.push.take() {
             let _ = push.join();
         }
@@ -367,6 +465,7 @@ impl Dispatcher {
             &self.shared,
             &self.config.service.host,
         ));
+        self.sweep_check_worktrees(true);
         self.activate();
         self.summarise();
         if let Err(error) = self.release_idle_holders() {
@@ -459,3 +558,13 @@ fn hold_first_tick() {
 
 #[cfg(test)]
 mod tests;
+
+/// How [`Dispatcher::run`] waits out one step of a pause: on the wake
+/// signal while none is raised, so a raise ends the step at once, and by
+/// sleeping once one is (the floor's remainder).
+fn wait_step(shared: &Shared) -> impl FnMut(Duration, bool) + '_ {
+    move |step, early| match early {
+        true => shared.wake.wait(step),
+        false => std::thread::sleep(step),
+    }
+}

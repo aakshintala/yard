@@ -209,12 +209,12 @@ mod tests {
 
     /// Whether the focused element is inside the one keyed `key`.
     fn focused_in(rt: &Runtime<State>, key: &str) -> bool {
-        let path = rt.elements().into_iter().find(|e| e.focused).map(|e| e.path);
+        let path = crate::ui_tests::on_screen(rt).into_iter().find(|e| e.focused).map(|e| e.path);
         path.is_some_and(|p| p.contains(key))
     }
 
     fn count(rt: &Runtime<State>) -> String {
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| e.key.as_deref() == Some("find-count"))
             .and_then(|e| e.text)

@@ -10,6 +10,7 @@ pub mod client;
 pub mod flags;
 pub mod pictures;
 pub mod platform;
+pub mod prefs;
 pub mod profile;
 pub mod time;
 pub mod ui;
@@ -22,6 +23,8 @@ mod access_walk;
 mod fixture_audit;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod qa;
 #[cfg(test)]
 mod shots;
 #[cfg(test)]

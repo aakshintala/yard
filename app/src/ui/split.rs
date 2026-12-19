@@ -53,12 +53,10 @@ impl Widths {
     pub fn kept(prefs: &Prefs) -> Widths {
         Widths {
             held: None,
-            left: prefs
-                .get::<f32>(LEFT_KEY)
+            left: crate::prefs::get::<f32>(prefs, LEFT_KEY)
                 .filter(|w| w.is_finite())
                 .unwrap_or(LEFT),
-            thread: prefs
-                .get::<f32>(THREAD_KEY)
+            thread: crate::prefs::get::<f32>(prefs, THREAD_KEY)
                 .filter(|w| w.is_finite())
                 .unwrap_or(THREAD),
         }
@@ -249,8 +247,7 @@ fn drag(st: &mut State, edge: Edge, d: &mut Drag) {
 /// main column, and the thread beside it share the window's height.
 #[cfg(test)]
 pub(crate) fn level(rt: &rune::Runtime<State>, name: &str) {
-    let panes: Vec<(String, [f32; 4])> = rt
-        .elements()
+    let panes: Vec<(String, [f32; 4])> = crate::ui_tests::on_screen(rt)
         .into_iter()
         .filter_map(|e| match e.key.as_deref() {
             Some(k @ ("home" | "main" | "rail")) => Some((k.to_owned(), e.rect)),
@@ -309,7 +306,7 @@ mod tests {
 
     fn open_thread(rt: &mut rune::Runtime<State>) {
         crate::ui_tests::inbox(rt);
-        rt.click("owed-1");
+        crate::ui_tests::tap(rt, "owed-1");
         until(
             rt,
             |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
@@ -319,8 +316,8 @@ mod tests {
     fn stored(rt: &mut rune::Runtime<State>) -> (Option<f32>, Option<f32>) {
         read(rt, |st| {
             (
-                st.prefs.get::<f32>(LEFT_KEY),
-                st.prefs.get::<f32>(THREAD_KEY),
+                crate::prefs::get::<f32>(&st.prefs, LEFT_KEY),
+                crate::prefs::get::<f32>(&st.prefs, THREAD_KEY),
             )
         })
     }
@@ -467,8 +464,7 @@ mod tests {
     }
 
     fn line_fill(rt: &rune::Runtime<State>, key: &str) -> Option<rune::Color> {
-        let line = rt
-            .elements()
+        let line = crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| e.key.as_deref() == Some(key))
             .unwrap();
@@ -508,14 +504,17 @@ mod tests {
     }
 
     fn focused(rt: &rune::Runtime<State>) -> Option<String> {
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| e.focused)
             .and_then(|e| e.key)
     }
 
     fn value_of(rt: &rune::Runtime<State>, label: &str) -> (f64, f64, f64) {
-        fn find<'a>(n: &'a serde_json::Value, label: &str) -> Option<&'a serde_json::Value> {
+        fn find<'a>(
+            n: &'a rune::rune_json::Value,
+            label: &str,
+        ) -> Option<&'a rune::rune_json::Value> {
             if n["name"] == label {
                 return Some(n);
             }
@@ -639,5 +638,13 @@ mod tests {
                 "a thread stays open after the owner goes to another place"
             )
         });
+    }
+
+    /// D-943-1: the widths saved by the old pin are the widths read after the move.
+    #[test]
+    fn old_widths_read() {
+        let prefs = crate::prefs::tests::old_prefs("widths");
+        let w = Widths::kept(&prefs);
+        assert_eq!((w.left, w.thread), (200.0, 700.0));
     }
 }

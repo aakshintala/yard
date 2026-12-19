@@ -42,7 +42,7 @@ fn the_mac_keeps_an_empty_band_over_every_screen_and_the_phone_does_not() {
         let lights = Chrome::DEFAULT
             .traffic_light_rects()
             .expect("the Mac's buttons");
-        for e in rt.elements() {
+        for e in crate::ui_tests::on_screen(&rt) {
             let key = e.key.as_deref().unwrap_or("");
             if key == "window-band" || !(e.text.is_some() || e.focusable) {
                 continue;
@@ -64,7 +64,7 @@ fn the_mac_keeps_an_empty_band_over_every_screen_and_the_phone_does_not() {
 /// name, and the runtime showing it.
 fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     let click = |rt: &mut Runtime<State>, key: &str| {
-        rt.click(key);
+        crate::ui_tests::tap(rt, key);
         rt.frame(1.0 / 60.0);
     };
     // A few frames for what animates in. A screen that reads off the UI thread is first waited
@@ -85,7 +85,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
         for row in rows {
             for _ in 0..8 {
                 let at = |rt: &Runtime<State>, k: &str| {
-                    rt.elements()
+                    crate::ui_tests::on_screen(rt)
                         .into_iter()
                         .find(|e| e.key.as_deref() == Some(k))
                         .map(|e| e.rect)
@@ -100,7 +100,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
                 rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, dy);
                 rt.frame(1.0 / 60.0);
             }
-            rt.click(row);
+            crate::ui_tests::tap(&mut rt, row);
             rt.frame(1.0 / 60.0);
         }
         settled(&mut rt);
@@ -227,6 +227,10 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     });
     settled(&mut rt);
     out.push(("ticket-sheet", rt));
+    let mut rt = home_ready(size);
+    rt.update(|st, _| crate::ui::new_channel::open(st));
+    settled(&mut rt);
+    out.push(("new-channel", rt));
     out.push(("text-size", settings(&["settings-text-size"])));
     let mut rt = home_ready(size);
     rt.update(|st, _| {
@@ -242,10 +246,6 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     until(&mut rt, crate::ui::tickets::settled);
     settled(&mut rt);
     out.push(("tickets", rt));
-    let mut rt = home_ready(size);
-    rt.update(|st, _| crate::ui::new_channel::open(st));
-    settled(&mut rt);
-    out.push(("new-channel", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| {
         crate::ui::shelf::toggle(
@@ -308,7 +308,7 @@ fn in_the_band(elements: &[ElementInfo], width: f32, band: f32, image: bool) -> 
 #[test]
 fn the_band_check_reaches_a_focusable_element_inside_a_screens_content() {
     let rt = home_ready(WIDE);
-    let mut all = rt.elements();
+    let mut all = crate::ui_tests::on_screen(&rt);
     assert!(
         in_the_band(&all, WIDE.0, 28.0, false).is_empty(),
         "a real Home is clear"
@@ -402,10 +402,10 @@ fn no_screen_draws_anything_in_the_band() {
                     Screen::Shelf(_) => "shelf",
                     Screen::Ticket(_) => "ticket",
                     Screen::TicketSheet(_) => "ticket-sheet",
+                    Screen::NewChannel(_) => "new-channel",
                     Screen::TextSize(_) => "text-size",
                     Screen::NoPost(_) => "no-post",
                     Screen::Tickets(_) => "tickets",
-                    Screen::NewChannel(_) => "new-channel",
                 });
                 // From 900 points Home is the left column, with General open beside it.
                 let beside = name == "home" && size.0 >= crate::ui::WIDE;
@@ -415,7 +415,7 @@ fn no_screen_draws_anything_in_the_band() {
                 // The image covers the window with the buttons over it (D-430-1): it has no
                 // band, and only what it draws on top of the picture stays clear of them.
                 assert_eq!(has(&rt, "window-band"), !image, "{name} at {size:?}");
-                let all = rt.elements();
+                let all = crate::ui_tests::on_screen(&rt);
                 let seen = all
                     .iter()
                     .filter(|e| e.text.is_some() || e.focusable)
@@ -479,8 +479,8 @@ fn the_phone_has_no_band() {
 /// of a screen, one per line.
 fn layout_of(name: &str, rt: &Runtime<State>) -> String {
     let mut out = String::new();
-    for e in rt.elements() {
-        if e.exiting || !(e.text.is_some() || e.focusable || e.key.is_some()) {
+    for e in crate::ui_tests::on_screen(rt) {
+        if !(e.text.is_some() || e.focusable || e.key.is_some()) {
             continue;
         }
         let [x, y, w, h] = e.rect;

@@ -89,6 +89,9 @@ pub(super) fn reload_held(
     shared.workers.set_pinning(new.tools.is_some());
     live.replace(new, file);
     shared.lock().keys = keys;
+    // The next tick takes the new config at once (pipeline.md, "Tick
+    // cadence").
+    shared.wake.raise();
     Ok(changed)
 }
 
@@ -735,6 +738,61 @@ pub(crate) mod tests {
         let kinds: Vec<JobKind> = fake.started().iter().map(|spec| spec.kind).collect();
         assert!(kinds.contains(&JobKind::Check), "{kinds:?} {report:?}");
         assert_eq!(*checks.borrow(), ["make verify"], "{report:?}");
+    }
+
+    /// The production pass wiring raises the dispatcher's wake when a job
+    /// of the pass ends, inside the pass: run over fake git and GitHub, a
+    /// pass that starts and waits on a job leaves the wake raised, though
+    /// nothing else (no reload, no pass end) raised it.
+    #[test]
+    fn a_job_that_ends_inside_a_live_pass_raises_the_wake() {
+        let dir = TempDir::new("reload", "pass-wake");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let repo = "example/widgets";
+        let started = live.get();
+        let host = started.service.host.clone();
+        let store = Store::open(
+            &started.database,
+            Arc::new(crate::ports::clock::SystemClock),
+        )
+        .unwrap();
+        let mut new = crate::store::testing::new_ticket("t", &[]);
+        new.repo = repo.to_string();
+        let id = store.new_ticket(&new).unwrap().id;
+        let shared = Shared::new(1);
+        let lanes = super::super::LiveLanes {
+            config: live.clone(),
+            yard: PathBuf::from("yard"),
+            workers: Arc::new(super::super::Workers::default()),
+            tokens: Default::default(),
+            lane_tokens: Default::default(),
+        };
+        let fake = std::rc::Rc::new(crate::ports::job_runner::fake::FakeJobRunner::new());
+        let checks = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let github = crate::ports::github::fake::FakeGitHub::new();
+        let git = crate::ports::git::fake::FakeGit::new();
+        assert!(!shared.wake.raised());
+        let report = lanes.pass_on(
+            &store,
+            &started,
+            &started,
+            id,
+            &shared,
+            repo,
+            &host,
+            &github,
+            &git,
+            &|live| {
+                Box::new(OrdersChecks {
+                    live,
+                    fake: fake.clone(),
+                    checks: checks.clone(),
+                })
+            },
+        );
+        assert!(!fake.started().is_empty(), "no job started: {report:?}");
+        assert!(shared.wake.raised(), "{report:?}");
     }
 
     pub(super) fn spec(

@@ -3,14 +3,13 @@ home-title "Yard" 16 40 30 21 bg=#c0c0c0 ink=#202020
 home-health "" 54 44 14 14 bg=#006020 ink=#c0c0c0 label="Yard running"
 - "✓" 57 45 10 12 bg=#006020 ink=#c0c0c0
 side-search "" 16 69 268 32 bg=#a0a0a0 ink=#404040 label="Search"
-- "Search" 28 75 209 20 bg=#a0a0a0 ink=#404040
-- "⌘K" 247 79 25 12 bg=#a0a0a0 ink=#606060
+- "Search" 28 75 216 20 bg=#a0a0a0 ink=#404040
+- "⌘K" 254 79 18 12 bg=#a0a0a0 ink=#606060
 home-list "" 0 109 300 574 bg=#c0c0c0 ink=#202020
 needs-you "" 0 109 300 36 bg=#c0c0c0 ink=#202020 label="Inbox, 5"
 - "Inbox" 16 117 251 20 bg=#c0c0c0 ink=#202020
 - "5" 277 121 7 12 bg=#c0c0c0 ink=#604000
-- "Channels" 0 145 259 32 bg=#c0c0c0 ink=#606060
-- "+" 271 151 9 20 bg=#c0c0c0 ink=#202020
+- "Channels" 0 145 300 32 bg=#c0c0c0 ink=#606060
 - "#" 16 185 22 20 bg=#c0c0c0 ink=#606060
 - "General" 48 185 221 20 bg=#c0c0c0 ink=#202020
 - "1" 279 189 5 12 bg=#c0c0c0 ink=#202020

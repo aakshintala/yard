@@ -138,7 +138,7 @@ fn a_two_entry_channel_draws_against_the_box() {
             page.clone(),
         );
         let mut rt = home(&fake, size);
-        rt.click("channel-eval");
+        crate::ui_tests::tap(&mut rt, "channel-eval");
         rt.frame(1.0 / 60.0);
         until(&mut rt, |st| {
             st.screens.iter().any(|(_, s)| {

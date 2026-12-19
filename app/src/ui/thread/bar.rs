@@ -144,7 +144,7 @@ mod tests {
     /// The texts drawn inside the thread's bar.
     fn bar_texts(rt: &Runtime<State>) -> Vec<String> {
         let [x, y, w, h] = rect(rt, "thread-bar");
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .into_iter()
             .filter(|e| !e.exiting)
             .filter(|e| {
@@ -184,7 +184,7 @@ mod tests {
         // takes the main column and the thread stays in the rail.
         for (size, rail) in [(PHONE, false), (WIDE, true)] {
             let mut rt = opened(&fake, size, 10);
-            rt.click("thread-place");
+            crate::ui_tests::tap(&mut rt, "thread-place");
             rt.frame(1.0 / 60.0);
             let (channel, thread) = read(&mut rt, |st| {
                 let channel = st.open().any(|s| matches!(s, Screen::Channel(c) if c.place == identities));
@@ -210,7 +210,7 @@ mod tests {
             assert!(bar_texts(&rt).contains(&shown.to_owned()), "{shown}");
             assert!(texts(&rt).contains(&"About t-9.".to_owned()));
             assert!(!has(&rt, "thread-members"), "the first block holds no members");
-            rt.click("thread-place");
+            crate::ui_tests::tap(&mut rt, "thread-place");
             rt.frame(1.0 / 60.0);
             let opened = read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(c) if c.place == to)));
             assert!(opened, "{shown} opens {to:?}");

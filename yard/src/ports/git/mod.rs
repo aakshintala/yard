@@ -615,8 +615,10 @@ pub trait Git {
     ) -> Result<Vec<String>, PortError>;
 
     /// The paths each commit a push of `source` would send changes: those
-    /// of `source` that `origin/<main>` (as last fetched) lacks, each
-    /// against every parent, so an edit a later commit reverts is seen. A
+    /// of `source` that `origin/<main>` (as last fetched) lacks, each on its
+    /// own, so an edit a later commit reverts is seen. A merge counts only
+    /// what it changed past git's own merge of its parents (an evil edit, a
+    /// conflict's resolution), not what a merge of main brought in. A
     /// full sha the worktree lacks is fetched from origin first: it may be
     /// another ticket's push. An error when `source` is still not a commit
     /// the worktree can read.
@@ -736,6 +738,12 @@ pub trait Git {
     /// ticket, so this needs no record of having made it: a worktree that
     /// does not exist, or is already gone, is removed with success.
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
+
+    /// Delete the ticket's scratch checkout ([`Git::scratch_checkout`]) and
+    /// its Git registration, and nothing else: the ticket's own worktree and
+    /// branch stay, as a returned ticket's do. One that does not exist is
+    /// removed with success.
+    fn remove_scratch_checkout(&self, repo: &str, ticket: TicketId) -> Result<(), PortError>;
 
     /// Delete the build output in the ticket's worktree, found by repo and
     /// ticket: each of `paths` (the repo's `park_clean`, relative to the

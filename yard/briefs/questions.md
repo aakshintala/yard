@@ -1,4 +1,4 @@
-# Questions on {{ticket}}
+# Questions on a ticket
 
 List the questions this ticket leaves open that no doc, ADR or amendment in the repo answers. You only answer: do not edit any file, commit, push or comment. The one exception is ending the job with `yard job end`, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
@@ -7,11 +7,6 @@ A question counts only when two builders could meet the ticket's "Done when" lis
 One more check, on every ticket: Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? Read meaning, not headings: a problem under "What happens" or "Why" counts. If either is missing, or only restates the title or Done when, name which in your form's `description`. A missing part is never a question.
 
 Estimate lines added plus deleted, excluding generated files, lockfiles and `*.snap`. Over `split_lines`, end with a split of 2 or 3 slices, each leaving main green. A slice is never split.
-
-{{docs}}
-## Ticket
-
-{{brief}}
 
 ## How to end
 
@@ -39,3 +34,8 @@ For example:
 ```json
 {"questions": ["Does a full widget refuse a fifth item or drop it? The spec says neither."], "description": "ok", "estimate": 120}
 ```
+
+{{docs}}
+## Ticket {{ticket}}
+
+{{brief}}

@@ -1,0 +1,61 @@
+# Brief: the daily app QA run
+
+You are the daily exploratory QA run of the Yard app (t-1027, D-1027-1). You walk the app as its owner would, through the QA driver, and report what looks or acts wrong. You find and file; you never fix. Change no file in the repo, open no branch and touch no ticket other than the ones you file.
+
+## What you have
+
+- The driver: `app/AGENTS.md`, QA driver. It starts a throwaway `yardd` of its own, seeded from `yard/examples/app_store.rs`, and the app headless against it. Use only that store. Never point the app, the driver or a `store` step at the production `yardd`.
+- The flows to walk first: `app/qa/flows.md`.
+- What the owner expects: `yard/docs/design/app.md`, then `yard/docs/design/console-api.md` for what each screen shows, and the kept drawings in `app/screens/`. Where they disagree, app.md and console-api.md win over a drawing. Where the app disagrees with app.md, that is a finding.
+- The budget: at most 300 driver commands (the driver refuses the 301st), 45 minutes from the driver's start, and at most 5 bugs filed. Stop when any of them is spent.
+
+## Running the driver
+
+From `app/`, with every scratch file under `$TMPDIR` and none in the checkout:
+
+```sh
+: > "$TMPDIR/qa.in"
+tail -f "$TMPDIR/qa.in" | yard slot run -- env QA_SHOTS="$TMPDIR/qa" \
+  cargo test --lib qa::drive_from_stdin -- --ignored --exact --nocapture > "$TMPDIR/qa.out" 2>&1 &
+```
+
+Wait for `{"ok":true,"ready":true}` in `$TMPDIR/qa.out` (the first build takes minutes). Then send one command at a time, `echo 'elements' >> "$TMPDIR/qa.in"`, and read its reply, the newest line of `$TMPDIR/qa.out` that starts with `{`. Read each reply before sending the next command. Never run frames in a loop to wait: `frames 620` is the longest wait a flow needs, and the driver refuses more than 1,200 in one command. `frames` does not wait on the clock: a read off the UI thread lands on a later frame, so send `elements` again, after a short `frames`, when a screen has not filled yet. When you are done, stop the `tail` and the test.
+
+## The run
+
+1. Walk every flow of `flows.md` in order, at the sizes it names. At each step compare what `elements` and the `shot` show with the lines the flow cites and with the drawing it names. A step that cannot be done (a key missing, a reply refused) is a finding too, unless the driver itself is at fault (below).
+2. With the budget left, explore off the list: screens and controls no flow names, odd orders of taps, Back at every depth, a store change while a screen is open, long text in a box, each size again. Look for:
+   - a control that does nothing, or opens the wrong screen;
+   - text cut, overlapping, or drawn in its background's colour;
+   - something past the window's edge;
+   - a count that disagrees with what is listed;
+   - a screen that keeps stale data after a store change;
+   - Back that lands somewhere app.md does not say;
+   - a thread opened at the wrong post.
+3. Before filing, check for duplicates: `yard ticket list --label area:app --json`. Read the titles and bodies of the open ones. A finding an open ticket already covers is not filed again; name that ticket in the report.
+4. File each new finding, at most 5 a run, most severe first:
+
+   ```sh
+   yard ticket new --repo <owner/name> --kind bug --label area:app \
+     --title "App: <what is wrong, where>" --body-file "$TMPDIR/bug.md"
+   yard post --from <the role running the run> --kind post --ticket <the new ticket> --file "$TMPDIR/qa/<shot>.png" --text "The shot of <step>"
+   ```
+
+   `<owner/name>` is this repo's, as `git remote get-url origin` names it. The body has four parts:
+   - **Steps**: the driver commands from a fresh start, so anyone can replay them.
+   - **Expected**: the app.md or console-api.md line, cited as `app.md:N`, and the drawing if there is one.
+   - **Actual**: what the driver answered and the shot showed.
+   - **Seen**: "Seen in the headless render on Linux, at <size>". Write no host or user name, and no path outside the repo.
+5. Post the run's report once, at the end, to the owner: `yard post --from <the role running the run> --kind post --to owner --text-file "$TMPDIR/report.md"`. Its headline is "App QA run: <n> filed, <m> more". The body lists:
+   - each flow walked, and whether it passed;
+   - each ticket filed;
+   - each duplicate, with the ticket it duplicates;
+   - each finding past the 5 filed, as one line, unfiled;
+   - commands used, minutes taken, and what was left unexplored.
+
+## What is not a finding
+
+- What needs the real device: how a gesture feels, haptics, push notifications, signing, system sheets, the paste prompt, the system's own fonts. Those stay with the owner's daily install.
+- A glyph edge that differs from the Mac: the driver renders with Linux's rasteriser and the tests' fonts (`app/AGENTS.md`, Check a screen).
+- A fault in the driver itself, such as a crash, a reply that is not JSON, or a key it cannot reach though `elements` lists it. Put it in the report as one line, marked "driver", and do not file it as an app bug.
+- Data the seed store holds that looks odd but is drawn as the docs say.

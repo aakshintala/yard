@@ -4,8 +4,7 @@ home-title "Yard" 16 35 61 34 bg=#e0e0e0 ink=#202020
 home-health "" 85 45 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
 - "✓" 88 46 10 12 bg=#008020 ink=#e0e0e0
 home-settings "" 839 30 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Channels" 0 82 858 32 bg=#e0e0e0 ink=#808080
-- "+" 870 88 9 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 82 899 32 bg=#e0e0e0 ink=#808080
 - "#" 16 122 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 122 820 20 bg=#e0e0e0 ink=#202020
 - "1" 878 126 5 12 bg=#e0e0e0 ink=#202020

@@ -8,8 +8,8 @@ use crate::fixtures::{Fake, Passkeys};
 use crate::platform::PasskeyError;
 use crate::ui::{Screen, thread};
 use crate::ui_tests::{
-    KEPT, PHONE, compare, has, home_settled, kept, press, read, runtime, settings_open, texts,
-    until,
+    KEPT, PHONE, click, compare, has, home_settled, kept, press, read, runtime, settings_open,
+    texts, until,
 };
 
 const CREATE: &str = r#"{"publicKey":{"challenge":"c-make","rp":{"id":"yard.example.ts.net"}}}"#;
@@ -45,11 +45,6 @@ fn app(fake: &Arc<Fake>, passkey: &Arc<Passkeys>) -> Runtime<State> {
     rt.update(|st, _| super::super::home::refresh(st));
     until(&mut rt, home_settled);
     rt
-}
-
-fn click(rt: &mut Runtime<State>, key: &str) {
-    rt.click(key);
-    rt.frame(1.0 / 60.0);
 }
 
 /// Sends a reply on thread 10, which is refused for want of a session: the sign-in sheet opens.
@@ -271,7 +266,7 @@ fn add_a_device_opens_the_sheet_and_reads_the_passkeys_again_once_added() {
     let passkey = Arc::new(Passkeys::signing());
     let mut rt = app(&fake, &passkey);
     settings_open(&mut rt);
-    rt.click("settings-add-device");
+    crate::ui_tests::tap(&mut rt, "settings-add-device");
     rt.frame(1.0 / 60.0);
     assert!(read(&mut rt, |st| st.enrol.open
         && st.enrol.from == From::Settings));
