@@ -672,6 +672,28 @@ fn restore_subject(
     })
 }
 
+/// The one line the restart of a `timeout` or `failed` activation resumes
+/// its session with (roles.md section 3, How an activation ends): why the
+/// last run stopped and what settles `subject`, `ticket` being the
+/// activation's.
+pub fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) -> String {
+    let id = subject.id.unwrap_or_default();
+    let settles = match subject.kind {
+        SubjectKind::Park => {
+            let ticket = ticket.map_or_else(|| "the ticket".to_string(), |t| t.to_string());
+            format!("{ticket}'s park was unparked or answered")
+        }
+        SubjectKind::Post => format!("P-{id} was answered"),
+        SubjectKind::Topic => format!("the thread P-{id} was settled"),
+        SubjectKind::Due if subject.wake.is_some() => {
+            format!("what woke you ({subject}) was handled")
+        }
+        SubjectKind::Due => format!("C-{id} was done or dropped"),
+        SubjectKind::Improve => "your improve report was written".to_string(),
+    };
+    format!("Your last session stopped ({reason}) before {settles}; carry on.")
+}
+
 /// The session a resumed activation goes on from (roles.md section 10,
 /// "Boundaries").
 pub struct Resuming {
@@ -691,6 +713,35 @@ pub struct Resuming {
     /// The stable part the session last saw, if recorded: a
     /// [`Brief::fixed_record`], or a bare stable hash.
     pub fixed_hash: Option<String>,
+}
+
+/// The whole prompt an `unsettled` activation's session is resumed with
+/// once (roles.md section 3): one line naming its subject, `ticket` being
+/// the activation's, and what would settle it.
+pub fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
+    let id = subject.id.unwrap_or_default();
+    match subject.kind {
+        SubjectKind::Park => {
+            let ticket = ticket.map_or_else(|| "The ticket".to_string(), |t| t.to_string());
+            format!("{ticket}'s park is still open: unpark it, answer it, or post why you can't.")
+        }
+        SubjectKind::Post => {
+            format!("P-{id} is not answered yet: reply to it, or post why you can't.")
+        }
+        SubjectKind::Topic => {
+            format!("P-{id} is still open and not handled yet: act on it, or post why you can't.")
+        }
+        SubjectKind::Due if subject.wake.is_some() => format!(
+            "What woke you ({subject}) is not handled yet: act on it, or post why you can't."
+        ),
+        SubjectKind::Due => format!(
+            "C-{id} is still open: do it and run `yard commitment done C-{id}`, drop it, or post \
+             why you can't."
+        ),
+        SubjectKind::Improve => "Your improve report is not written yet: write it with the \
+                                 command your brief names, or post why you can't."
+            .to_string(),
+    }
 }
 
 /// The boundary prompt a resumed session gets in place of `brief` (roles.md

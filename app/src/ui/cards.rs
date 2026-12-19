@@ -51,7 +51,7 @@ fn over_shown(input: &str, k: &Kit, width: f32) -> bool {
 /// What the owner has done to a thread's cards and not sent.
 #[derive(Default)]
 pub struct Cards {
-    /// The option picked on the question the owner owes: Send becomes "Send answer".
+    /// The option picked on the question the owner owes: its card offers Send answer.
     pub pick: Option<(u64, String)>,
     /// Answered questions unfolded with Show.
     unfolded: HashSet<u64>,
@@ -954,14 +954,25 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
             );
         }
         // The note is the reply box's draft, sent with the option (`answer_of`): Add a note
-        // takes the owner there.
-        out = out.child(picks).child(
+        // takes the owner there. With an option picked, the card's own Send answer sends it;
+        // the box's Send never does (console-api.md, The question card).
+        let mut foot = row().w_full().gap(8.0).center_y().flex_wrap().child(
             Button::new("Add a note")
                 .variant(ButtonVariant::Ghost)
                 .on_press(|_: &mut State, tx: &mut Tx| tx.focus("reply", true))
                 .build(k)
                 .key(format!("add-note-{}", p.id)),
         );
+        if t.cards.pick.as_ref().is_some_and(|(post, _)| *post == p.id) {
+            foot = foot.child(el().grow(1.0)).child(
+                Button::new("Send answer")
+                    .disabled(t.sending || t.checking())
+                    .on_press(move |st: &mut State| super::thread::send_answer(st, id))
+                    .build(k)
+                    .key(format!("send-answer-{}", p.id)),
+            );
+        }
+        out = out.child(picks).child(foot);
     } else if let Some((a, o)) = a.as_ref().and_then(|a| Some((a, a.opt?))) {
         out = out.child(
             line(format!("{}: {}, {}", whose(a.post), o.key, o.label), k)
@@ -1397,8 +1408,8 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::fixtures::thread::THREADS;
     use crate::ui_tests::{
-        KEPT, PHONE, colours, compare, has, home_settled, kept, press, read, rect, runtime, texts,
-        until,
+        KEPT, MAC, PHONE, colours, compare, has, home_settled, kept, press, read, rect, runtime,
+        texts, until,
     };
 
     /// Tall enough that a thread's last posts and the reply box are all in sight.
@@ -1486,6 +1497,79 @@ mod tests {
     }
 
     #[test]
+    fn a_picked_option_is_sent_by_the_cards_own_send_answer_not_the_composers_send() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-B");
+        assert!(
+            has(&rt, "send-answer-18"),
+            "the card draws its own Send answer"
+        );
+        click(&mut rt, "send");
+        assert!(sent(&fake, "/api/questions/18/answer").is_empty());
+    }
+
+    /// With an option picked, the box's Send sends the draft as a plain reply and never the
+    /// answer; the card's own Send answer sends the option with the draft as its note.
+    fn only_the_cards_send_answer_answers(size: (f32, f32)) {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, size, 10);
+        assert!(!has(&rt, "send-answer-18"), "no Send answer before a pick");
+        click(&mut rt, "pick-18-B");
+        assert!(
+            has(&rt, "send-answer-18"),
+            "the card draws its own Send answer"
+        );
+        let card = rect(&rt, "question-18");
+        let go = rect(&rt, "send-answer-18");
+        assert!(
+            go[1] + go[3] <= card[1] + card[3],
+            "in the card: {card:?} {go:?}"
+        );
+        let send = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("send"));
+        assert!(
+            send.is_none_or(|e| e.disabled),
+            "the box offers no Send for a pick alone"
+        );
+        typed(&mut rt, "reply", "Thinking");
+        click(&mut rt, "send");
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty())
+        });
+        assert!(sent(&fake, "/api/questions/18/answer").is_empty());
+        assert_eq!(
+            sent(&fake, "/api/topics/10/reply").len(),
+            1,
+            "a plain reply"
+        );
+        assert_eq!(
+            read(&mut rt, |st| shown(st).unwrap().cards.pick.clone()),
+            Some((18, "B".into())),
+            "the pick stays for its card's Send answer"
+        );
+        typed(&mut rt, "reply", "Only for approvals");
+        click(&mut rt, "send-answer-18");
+        assert_eq!(
+            sent(&fake, "/api/questions/18/answer"),
+            [json!({"option": "B", "text": "Only for approvals"})]
+        );
+        assert_eq!(sent(&fake, "/api/topics/10/reply").len(), 1);
+    }
+
+    #[test]
+    fn on_iphone_only_the_cards_send_answer_answers_and_the_boxs_send_replies() {
+        only_the_cards_send_answer_answers(PHONE);
+    }
+
+    #[test]
+    fn on_the_mac_only_the_cards_send_answer_answers_and_the_boxs_send_replies() {
+        only_the_cards_send_answer_answers((MAC.0, 2400.0));
+    }
+
+    #[test]
     fn a_question_to_the_owner_answers_with_the_option_picked_and_the_reply_as_its_note() {
         let fake = Arc::new(Fake::console());
         let rt = opened(&fake, PHONE, 10);
@@ -1498,11 +1582,16 @@ mod tests {
             read(&mut rt, |st| shown(st).unwrap().cards.pick.clone()),
             Some((18, "B".into()))
         );
-        assert!(shows(&rt, "Send answer"));
-        // Add a note sits at the card's foot, under the choices, and takes the owner to the
-        // reply box, whose draft goes with the answer as its note.
+        // Add a note and Send answer sit at the card's foot, under the choices, inside it. Add
+        // a note takes the owner to the reply box, whose draft goes with the answer as its note.
         let (picks, note) = (rect(&rt, "pick-18-B"), rect(&rt, "add-note-18"));
         assert!(note[1] >= picks[1] + picks[3], "{picks:?} {note:?}");
+        let (card, go) = (rect(&rt, "question-18"), rect(&rt, "send-answer-18"));
+        assert!(go[1] >= picks[1] + picks[3], "{picks:?} {go:?}");
+        assert!(
+            go[1] + go[3] <= card[1] + card[3],
+            "in the card: {card:?} {go:?}"
+        );
         click(&mut rt, "add-note-18");
         let focused = rt
             .elements()
@@ -1511,7 +1600,7 @@ mod tests {
             .map(|e| e.path);
         assert!(focused.is_some_and(|p| p.contains("reply")));
         typed(&mut rt, "reply", "Only for approvals");
-        click(&mut rt, "send");
+        click(&mut rt, "send-answer-18");
         assert_eq!(
             sent(&fake, "/api/questions/18/answer"),
             [json!({"option": "B", "text": "Only for approvals"})]
@@ -1521,7 +1610,7 @@ mod tests {
             read(&mut rt, |st| shown(st).unwrap().cards.pick.clone()),
             None
         );
-        assert!(sent(&fake, "/api/topics/10/posts").is_empty());
+        assert!(sent(&fake, "/api/topics/10/reply").is_empty());
     }
 
     #[test]
@@ -1530,7 +1619,7 @@ mod tests {
         fake.answer_writes(409, r#"{"error":"the question was answered"}"#);
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-A");
-        click(&mut rt, "send");
+        click(&mut rt, "send-answer-18");
         assert!(has(&rt, "card-error-18"));
     }
 
@@ -2154,7 +2243,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-A");
-        assert!(shows(&rt, "Send answer"));
+        assert!(has(&rt, "send-answer-18"));
         fake.serve("/api/topics/10", edited(10, answered_elsewhere));
         rt.update(|st, _| refresh(st, 10));
         until(&mut rt, settled);
@@ -2162,7 +2251,7 @@ mod tests {
             read(&mut rt, |st| shown(st).unwrap().cards.pick.clone()),
             None
         );
-        assert!(!shows(&rt, "Send answer"), "the box offers Send again");
+        assert!(!has(&rt, "send-answer-18"), "no Send answer for it now");
         assert!(has(&rt, "chip-18"), "the question is its folded row");
     }
 
@@ -2173,7 +2262,7 @@ mod tests {
         fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_elsewhere));
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
-        click(&mut rt, "send");
+        click(&mut rt, "send-answer-18");
         assert!(
             !has(&rt, "card-error-18"),
             "no 'Not sent' for an answer that was taken"
@@ -2187,7 +2276,7 @@ mod tests {
         fake.lose_writes(false);
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-A");
-        click(&mut rt, "send");
+        click(&mut rt, "send-answer-18");
         assert!(has(&rt, "card-error-18"));
         assert!(
             shows(&rt, "Not sent: Yard did not answer"),
@@ -2203,7 +2292,7 @@ mod tests {
         fake.require_signing("/api/questions/18/answer");
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-A");
-        click(&mut rt, "send");
+        click(&mut rt, "send-answer-18");
         let asked: Value = serde_json::from_str(&fake.challenges()[0]).unwrap();
         assert_eq!(asked["path"], "/api/questions/18/answer");
         assert_eq!(asked["body"], r#"{"option":"A"}"#);
@@ -2464,7 +2553,7 @@ mod tests {
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
         typed(&mut rt, "reply", "Only for approvals");
-        click(&mut rt, "send");
+        click(&mut rt, "send-answer-18");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
         });
@@ -2485,7 +2574,7 @@ mod tests {
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
         typed(&mut rt, "reply", "Only for approvals");
-        click(&mut rt, "send");
+        click(&mut rt, "send-answer-18");
         assert!(
             shows(&rt, "Not sent: Yard did not answer"),
             "{:?}",
@@ -2501,7 +2590,7 @@ mod tests {
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
         typed(&mut rt, "reply", "Only for approvals");
-        click(&mut rt, "send");
+        click(&mut rt, "send-answer-18");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
         });
@@ -2551,7 +2640,7 @@ mod tests {
         fake.lose_writes(true);
         fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_with_note));
         fake.hold_writes();
-        crate::ui_tests::tap(&mut rt, "send");
+        crate::ui_tests::tap(&mut rt, "send-answer-18");
         rt.frame(1.0 / 60.0);
         rt.update(|st, _| crate::ui::back(st));
         // The write runs on a worker: only once the console has stored this answer and served

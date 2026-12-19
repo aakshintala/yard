@@ -92,7 +92,7 @@ thread-top "" 316 -288 660 16 empty
 - "A, Create them now" 378 448 574 20 bg=#e0e0e0 ink=#202020
 - "B, Create each repo when its task first runs" 378 490 574 20 bg=#e0e0e0 ink=#202020
 - "C, Create the first 5 now and the rest later" 378 532 574 20 bg=#e0e0e0 ink=#202020
-- "Add a note" 631 570 67 20 bg=#e0e0e0 ink=#202020
+- "Add a note" 378 570 67 20 bg=#e0e0e0 ink=#202020
 - "+1" 752 -252 14 20 empty
 - "👍" 792 -252 9 20 empty
 - "👀" 827 -252 9 20 empty

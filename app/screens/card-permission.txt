@@ -91,7 +91,7 @@ question-18 "" 54 1192 320 616 bg=#e0e0e0 ink=#202020
 - "One touch per approval, which is what you objected to." 94 1593 268 45 bg=#e0e0e0 ink=#202020
 - "A, Keep it off, and use the console in a browser no agent drives" 78 1654 272 40 bg=#e0e0e0 ink=#202020
 - "B, Keep the touch for approvals and buttons only" 78 1716 272 40 bg=#e0e0e0 ink=#202020
-- "Add a note" 180 1774 67 20 bg=#e0e0e0 ink=#202020
+- "Add a note" 78 1774 67 20 bg=#e0e0e0 ink=#202020
 - "Reply" 39 1950 29 12 bg=#e0e0e0 ink=#806000
 - "Switchyard" 54 1820 69 20 bg=#e0e0e0 ink=#202020
 - "12:02" 129 1824 28 12 bg=#e0e0e0 ink=#808080

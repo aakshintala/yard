@@ -320,6 +320,11 @@ struct Reply {
     /// Uploads to put on the post.
     #[serde(default)]
     files: Vec<i64>,
+    /// Whom the reply is to: in a Direct conversation, its role. `yardd`
+    /// stores a reply in a standing topic as to its role whatever this says
+    /// (t-1147); in another thread a name here is refused.
+    #[serde(default)]
+    to: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1106,6 +1111,7 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
         tags,
         seen,
         files,
+        to,
     } = parse(body)?;
     let id = post_id(id)?;
     // `reply_to` is named only after the Reply control, so it is the post the
@@ -1139,7 +1145,7 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
             .new_post_files(
                 &NewPost {
                     sender: OWNER.to_string(),
-                    addressee: None,
+                    addressee: to,
                     kind: PostKind::Post,
                     ticket: None,
                     reply_to: Some(reply_to),

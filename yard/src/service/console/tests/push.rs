@@ -483,6 +483,55 @@ fn a_pusher_follows_the_config_a_reload_puts_in_force() {
     );
 }
 
+/// The app may send its device key (app.md, Encrypted notifications): a
+/// P-256 point in base64 is stored with the subscription, sending again with
+/// no key clears it, and a key that is not such a point is refused 400
+/// `key` and stores nothing.
+#[test]
+fn the_app_may_send_a_device_key_and_a_malformed_one_is_refused() {
+    use hpke::{Kem as _, Serializable as _};
+    let (world, phone) = console("push-app-key", false);
+    let token = "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90";
+    let (_, public) = crate::push::apns::Kem::gen_keypair();
+    let key = base64::engine::general_purpose::STANDARD.encode(public.to_bytes());
+    let compressed = {
+        let mut bytes = public.to_bytes().to_vec();
+        bytes.truncate(33);
+        bytes[0] = 2;
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    };
+    for bad in [
+        "not base64!".to_string(),
+        base64::engine::general_purpose::STANDARD.encode([4u8; 65]),
+        compressed,
+        String::new(),
+    ] {
+        let app = json!({ "kind": "apns", "token": token, "environment": "sandbox",
+                          "label": "iPhone app", "key": bad });
+        let (code, reply) = write(&world, &phone.session, "/api/push/subscriptions", &app);
+        assert_eq!(code, "400", "{bad}: {reply}");
+        assert_eq!(reply["error"], "key", "{bad}: {reply}");
+    }
+    assert!(world.store.push_devices().unwrap().is_empty());
+
+    let app = json!({ "kind": "apns", "token": token, "environment": "sandbox",
+                      "label": "iPhone app", "key": key });
+    let (code, reply) = write(&world, &phone.session, "/api/push/subscriptions", &app);
+    assert_eq!(code, "200", "{reply}");
+    let devices = world.store.push_devices().unwrap();
+    assert_eq!(devices[0].device_key.as_deref(), Some(key.as_str()));
+    let (_, raw) = call(&world, &phone.session, "GET", "/api/push", "", "");
+    assert!(!raw.contains(&key), "{raw}");
+
+    let app = json!({ "kind": "apns", "token": token, "environment": "sandbox",
+                      "label": "iPhone app" });
+    let (code, reply) = write(&world, &phone.session, "/api/push/subscriptions", &app);
+    assert_eq!(code, "200", "{reply}");
+    let devices = world.store.push_devices().unwrap();
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0].device_key, None);
+}
+
 /// The Yard app subscribes by its token and environment, with no contact
 /// needed; the read lists it as `apns` and shows neither its token nor, while
 /// push to the app is off, anything but the line that names what is unset or

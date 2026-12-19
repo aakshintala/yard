@@ -485,7 +485,8 @@ impl Store {
 
     /// Queue the activations `post` starts (section 3): a `post` subject
     /// for a `post` from `owner`, or an `alert` or `decision` outside a
-    /// topic, addressed to the role; a `topic` subject for each role
+    /// topic, addressed to the role, and for an `answer` or `decision` from
+    /// `owner` to the role in a topic too; a `topic` subject for each role
     /// subscribed to its topic but its writer, unless a live session is
     /// attached to it; the park subject for a post in a parked ticket's
     /// park topic (D-169-1, 4); and a `due` subject for a `wake_on` match.
@@ -516,14 +517,36 @@ impl Store {
         // A post addressed to a role that starts it as a `post` subject is
         // one activation of it: its `wake_on` match adds none.
         let owner_note = post.kind == PostKind::Post && post.sender == OWNER;
-        let starts_addressee = post.topic.is_none()
-            && addressed
-            && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision));
+        // The owner's answer or decision to a role starts it in a topic too:
+        // an answer is in the question's topic, which it settles, so the
+        // topic would start nothing for it (t-1153).
+        let owner_reply =
+            post.sender == OWNER && matches!(post.kind, PostKind::Answer | PostKind::Decision);
+        let starts_addressee = addressed
+            && (owner_reply
+                || post.topic.is_none()
+                    && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision)));
         self.wake_on_post(post, starts_addressee.then_some(post.addressee.as_str()))?;
         // The role an owner's note started as a `post` subject: its topic
         // starts nothing more for it, but still starts each role the note
         // tags, who owe a reply too.
         let mut started: Option<&str> = None;
+        // While a live session is attached to the thread, nothing starts
+        // for it, an owner's answer included (section 8).
+        let attached = match post.topic {
+            Some(root) => self.attached_live(root)?.is_some(),
+            None => false,
+        };
+        if post.topic.is_some() && starts_addressee && !attached {
+            self.queue_activation(
+                &post.addressee,
+                subject(SubjectKind::Post),
+                post.ticket,
+                true,
+                YARDD,
+            )?;
+            started = Some(&post.addressee);
+        }
         if post.topic.is_none() {
             // A press of a button, and `yardd`'s item for a reaction, are
             // `post`s that start no thread.
@@ -545,7 +568,14 @@ impl Store {
             }
         }
         let topic = self.topic(post.id)?;
-        if !topic.open || post.kind == PostKind::Event {
+        if post.kind == PostKind::Event {
+            return Ok(());
+        }
+        // A settled thread still wakes its subscribers for a later post: a
+        // reply that tags or follows a role is a new ask of it, busy or
+        // idle (a busy role's running activation is marked to go again).
+        // A settled park starts nothing (t-1153).
+        if !topic.open && topic.root.kind == PostKind::Park {
             return Ok(());
         }
         // While a live session is attached, nothing starts for the topic,
@@ -1260,8 +1290,9 @@ impl Store {
 
     /// End a running activation, or a queued one whose start failed: record its end reason, read from the
     /// store, and what its job reported, in one transaction. An
-    /// `unsettled`, `timeout` or `failed` end queues one fresh restart; a
-    /// second in a row alerts `owner` instead. A `stopped` end starts
+    /// `unsettled`, `timeout` or `failed` end queues one restart (a
+    /// `timeout` or `failed` one's resumes its session when it may,
+    /// `crate::activations`); a second in a row alerts `owner` instead. A `stopped` end starts
     /// nothing. Another end with a new event on the subject while it ran
     /// queues a new activation.
     pub fn end_activation(
@@ -1360,10 +1391,14 @@ impl Store {
             follow_up = false;
         } else if reason.retried() {
             // A restart of a resume that failed is the activation's first
-            // fresh start, not a second try: it gets its own restart. An
-            // interrupted activation is skipped in the count: it is no
-            // failure, and does not reset it either (D-1114-1, 3).
-            let second_try = reason != EndReason::Interrupted && {
+            // fresh start, not a second try: it gets its own restart. The
+            // resume of an `unsettled` end is that end's one restart, so a
+            // failure of it starts fresh and the fresh start's end is the
+            // second in a row. An interrupted activation is skipped in the
+            // count: it is no failure, and does not reset it either
+            // (D-1114-1, 3).
+            let failed_resume = row.resumed && reason == EndReason::Failed;
+            let second_try = reason != EndReason::Interrupted && !failed_resume && {
                 let mut earlier = row.retry_of;
                 loop {
                     let Some(id) = earlier else {
@@ -1374,8 +1409,20 @@ impl Store {
                         earlier = earlier_row.retry_of;
                         continue;
                     }
+                    // A failed resume is the free one unless it resumed an
+                    // unsettled end: its predecessor, past any interrupted
+                    // one, is then a restart, not the first try.
+                    let mut before = earlier_row.retry_of;
+                    while let Some(id) = before {
+                        let row = self.activation(id)?;
+                        if row.end_reason != Some(EndReason::Interrupted) {
+                            break;
+                        }
+                        before = row.retry_of;
+                    }
                     break !(earlier_row.resumed
-                        && earlier_row.end_reason == Some(EndReason::Failed));
+                        && earlier_row.end_reason == Some(EndReason::Failed)
+                        && before.is_none());
                 }
             };
             match second_try {

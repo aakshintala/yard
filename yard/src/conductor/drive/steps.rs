@@ -356,6 +356,10 @@ impl Conductor<'_> {
             ..
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
+        // Another PR may have landed the change since the push (t-1125).
+        if self.close_if_on_main(ticket.id, worktree)? {
+            return Ok(());
+        }
         // A head the record does not give comes first: a merge a pass
         // made and died before recording, or a commit by hand.
         if self.unrecorded_head(ticket.id, worktree, need(&facts.head, "a commit")?)? {

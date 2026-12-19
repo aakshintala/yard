@@ -119,6 +119,14 @@ PRs of 1,000 lines and more are the pipeline's long tail: on 676 merged tickets 
 
 **The backstop at PR open.** Before `publish` opens the PR, a branch over twice `split_lines` parks `too_big` (parks.md) for its taker, the ticket's repo's role unless a role's `parks` lists `too_big`, its `seen` the size and the biggest paths. Slices are checked too. The role either splits the ticket by hand or rules that it stays whole, with `yard unpark --ruling` and the reason. That ruling records `ticket.whole` {`by`, `ruling`}, and the PR then opens; a ticket ruled whole skips the backstop from then on. Only the park's taker rules it, and only at that park: yardd refuses the ruling from anyone else. A split by hand is `yard ticket close <ticket> --split '<json>'`, the JSON the questions form's `split` list (2 or 3 slices, each `title`, `body`, `leaves`). It is one write, as a questions job's split is: the slices are filed in order, each blocked by the one before, with `ticket.split` on each slice and on the parent (`estimate` 0), so a slice is never split again by the questions step; whatever waited on the parent waits on the last slice; and the parent gets `close.requested` "split into t-a, t-b". Only the park's taker may, only while the ticket is parked `too_big`, and `--split` takes no `--into`; a close by hand with no `--split` would release the parent's dependents before the work lands.
 
+### Already on main
+
+A branch whose diff against main is empty has nothing to merge: main already carries its change, landed by another PR. CI on it can only fail, since a job that scopes itself by changed paths skips, and every rerun fails the same way (t-1125). So yard asks the git port's `already_on_main` before a head is pushed (the first build's and each merge of main's alike), and again at the `wait_ci` and rerun steps, since another PR may land the change after the push. The port first fetches main, so a decision never rests on a stale ref, then merges main into the branch's head in memory (`git merge-tree`): when the result is main's own tree, the diff is empty, whether or not main was merged in already and whatever main did to other files. It does not need a commit exclusive to the branch: a head that main already reaches (landed by a merge or fast-forward, not a squash) is on main. A conflict is not on main. The head is always one a build recorded, so a branch no build committed to is never asked.
+
+When it says so, the ticket's close is requested by yardd with the reason `already_on_main: the branch's diff against main is empty; main carries the change in <commit>`, where `<commit>` is the first main commit since the branch left it that touches a path the branch's own commits touched and holds the branch's version of each of them (a later unrelated edit of the file is not it); with no such commit found the reason stops after "empty". Nothing is pushed, and the close runs as any other: an open PR closes unmerged with the comment `Closed without a merge: <the reason's words after "already_on_main: ">.`, and the issue's resolution note says the same.
+
+A test job whose own scope step skips the suite is not a failure either. It still uploads its artifact, holding an empty report (no test, no binary), so the `yard/ci` verdict (ci-throughput.md, rule 3) reads zero tests where it would read a missing artifact. yard.yml does so for a change to docs only and app.yml for a change outside `app/`. The verdict stays fail-closed: a test job that ran and uploaded nothing still fails it.
+
 ### How the position is derived
 
 The rule is unchanged: the position is the first node the record does not show as done, walking the graph from its start. Each event a node writes gains two fields, `node` (its name) and `outcome`. Events keep their names by type: a `job` node with brief `build` writes `build.done`, a `review` node writes `review.done`, a `command` node writes `command.done` or `command.failed`. An event written before this design has no `node`; the fold reads it as the default pipeline's node of that type, with the outcome its name implies.
@@ -395,6 +403,18 @@ A wake signal ends the pause early (t-1101). It is raised by:
 
 A woken pause returns once `[service] wake_floor_secs` (default 2, never above `tick_secs`) has passed since the last tick ended, so a burst of commands cannot spin the dispatcher. The signal is one flag, not a count: any number of wakes during a tick or its pause make one following tick, and the flag is cleared as that tick starts, so a wake raised while it runs makes one more. With no wake, ticks stay `tick_secs` apart.
 
+## 8. The watch
+
+Some faults raise no event: a job that died on a host leaves its ticket silent, a loop of parks or main merges goes round without a new kind of event, and a free lane stays free while tickets wait. Each tick, at most once a minute, `yardd` reads these itself, with no model session, and opens a wait condition for each that holds (D-1148-1; `src/dispatcher/watch.rs`). Its alert goes at once to the role `[alerts]` names for its key, which defaults to the `coordinator` role when the config configures one, else `flywheel` (roles.md section 9, "The coordinator's watch duties").
+
+| Condition | Holds while | Key |
+|---|---|---|
+| `stall:<ticket>` | The open ticket has a claim row on a host, its lease lapsed or not (a job that died leaves the row), or has a PR open (an `open_pr.done` with no `merge.done` or `after_merge.pr_closed` after it), and its last event is 45 minutes old. A stopped ticket is not stalled: its park is with a role already. Nor is one another wait condition holds while that condition is under 45 minutes old: its alert names what it waits on, and past that the ticket is stalled too | `stall` |
+| `churn:<ticket>` | The open ticket is parked and its last two `parked` events have the same `reason` (an `unparked` ends the episode), or 3 or more of `wait_ci.merged_main`, `wait_ci.merged_main_before_rerun` and `merge.repair_started` came after its last `wait_ci.done` | `churn` |
+| `idle:<host>` | The host's worker is connected, its lane cap is above the lanes taken, and a ticket the host may take (its marks, its repo served by the host, a host of its kind, not pinned to another host) has had an open `lane_cap` or `outranked` wait for 10 minutes. A paused launch writes `paused` rows, so it raises none | `idle` |
+
+One alert per condition until it clears. A condition holds no ticket, so a park cannot release it; the watch closes it, with the clearing line on its alert's topic, the first pass it no longer holds: an event on the stalled ticket, a stop or a close, a green head or a different park reason, a lane taken. A watch with nothing holding writes nothing and starts no activation, so it is never an activation that ended badly. Quota pacing is not watched: the spend brake holds a ticket at a cap.
+
 ## Cost
 
 - The engine: the fold walks a table where it now matches an enum. The 30 rules of contracts.md keep their code and move under a node type.
@@ -416,6 +436,7 @@ A woken pause returns once `[service] wake_floor_secs` (default 2, never above `
 - `yard.example.toml`: `[pipeline]`, `[forms]`; `[service] wake_floor_secs` beside `tick_secs` (section 7).
 - Splitting a big ticket (t-955): repos.md `split_lines`; parks.md reason `too_big`; contracts.md `ticket.split`, `ticket.whole` and the git port's `branch_lines`.
 - A verify resuming its reviewer (t-1086): the git port's `lines_between`.
+- The watch (t-1148): `[alerts]` gains `stall`, `churn` and `idle`; console-api.md's table of condition routes gains their rows.
 
 ## Decided
 
@@ -426,3 +447,4 @@ A woken pause returns once `[service] wake_floor_secs` (default 2, never above `
 5. One author session per lane, resumed by every author node. A new one starts only when the old cannot be resumed. Reviewers are always fresh; a verify resumes its reviewer for a fix of no more than 200 lines in the files that reviewer's findings name, never for `second_review`.
 6. After a compaction the brief is put back, not a handoff.
 7. The local check is yard's step. A pass leaves a receipt keyed by tree, command, tools and host, good for a few days; a failure resumes the author; exit 75 is a rerun.
+8. What no event reports, `yardd` watches with no model session (D-1148-1): a stall, churn and idle lanes, each raised as a condition alert only while it holds. No timer wakes a role. Rejected: a coordinator activation every 30 minutes; a watch of quota pacing.

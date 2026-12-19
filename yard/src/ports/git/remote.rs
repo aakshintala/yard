@@ -11,7 +11,7 @@ use super::live::LiveGit;
 use super::live::bundle::{Bundled, Outgoing};
 use super::{
     ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
-    Renumbered, Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
+    OnMain, Renumbered, Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -345,6 +345,10 @@ impl Git for RemoteGit {
 
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::ChangedPaths { worktree })
+    }
+
+    fn already_on_main(&self, worktree: &Worktree) -> Result<Option<OnMain>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::AlreadyOnMain { worktree })
     }
 
     fn differ_from(

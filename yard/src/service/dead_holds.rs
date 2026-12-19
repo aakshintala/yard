@@ -186,6 +186,7 @@ mod tests {
                 first: false,
                 test_mem_mb: 0,
                 test_disk_gb: 0,
+                ..Need::default()
             };
             shared
                 .slots(host)
