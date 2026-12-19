@@ -249,6 +249,22 @@ fn a_role_unparks_a_pushed_workflow_edit_park_bare_or_with_a_ruling() {
             Some(crate::types::CommitSha("c1".to_string())),
             "{name}"
         );
+        // The ticket goes on past the push: it is neither sent to a fix job
+        // nor parked again.
+        let derived = crate::conductor::position(
+            crate::conductor::Shape::from(crate::store::TicketKind::Task),
+            &events,
+            None,
+        );
+        assert!(
+            !matches!(
+                derived.position,
+                crate::conductor::Position::Run(crate::conductor::Step::Fix)
+                    | crate::conductor::Position::Park(_)
+            ),
+            "{name}: {:?}",
+            derived.position
+        );
         let decisions = world.store.decisions(TicketId(1)).unwrap();
         match extra.is_empty() {
             true => {
