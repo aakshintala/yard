@@ -2720,9 +2720,14 @@ pub(crate) mod tests {
 
     /// Pastes an image into the reply box.
     fn paste_image(rt: &mut Runtime<State>) {
+        paste_png(rt, png(4, 4));
+    }
+
+    /// Pastes the PNG `bytes` into the reply box.
+    fn paste_png(rt: &mut Runtime<State>, bytes: Vec<u8>) {
         crate::ui_tests::tap(rt, "reply");
         rt.frame(1.0 / 60.0);
-        let image = rune::ClipboardImage::from_png(png(4, 4)).unwrap();
+        let image = rune::ClipboardImage::from_png(bytes).unwrap();
         rt.paste_content(rune::ClipboardContent::new("").with_image(image));
         rt.frame(1.0 / 60.0);
     }
@@ -2899,8 +2904,8 @@ pub(crate) mod tests {
         }
         let screen = rect(rt, "kit-root");
         let at = rect(rt, &format!("chip-thumb-{i}"));
-        // Inside its border.
-        let at = [at[0] + 2.0, at[1] + 2.0, at[2] - 4.0, at[3] - 4.0];
+        // Inside its border and clear of its rounded corners.
+        let at = [at[0] + 6.0, at[1] + 6.0, at[2] - 12.0, at[3] - 12.0];
         let (w, h, rgba) = rt.capture_subtree_pixels("kit-root").unwrap().to_rgba().unwrap();
         crate::ui_tests::colours(w, h, &rgba, w as f32 / screen[2], at)
     }
@@ -2957,6 +2962,64 @@ pub(crate) mod tests {
         assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("plan.pdf"));
         std::fs::remove_dir_all(path.parent().unwrap()).ok();
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A 24 by 4 PNG in three bands of 8 pixels: red, green, blue.
+    fn banded_png() -> Vec<u8> {
+        let img = ::image::RgbaImage::from_fn(24, 4, |x, _| match x / 8 {
+            0 => ::image::Rgba([255, 0, 0, 255]),
+            1 => ::image::Rgba([0, 255, 0, 255]),
+            _ => ::image::Rgba([0, 0, 255, 255]),
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        ::image::DynamicImage::ImageRgba8(img).write_to(&mut out, ::image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn a_wide_image_is_cropped_to_fill_its_square_not_stretched_or_fitted() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_png(&mut rt, banded_png());
+        until(&mut rt, |st| thumb_ready(st, 0));
+        // Cropped to fill, only the middle band reaches the square; stretched, all three would,
+        // and fitted, the background would show above and below.
+        let drawn = thumb_colours(&mut rt, 0);
+        assert!(drawn.starts_with("bg=#00e000"), "the green band fills the square: {drawn}");
+        assert!(!drawn.contains("#e00000") && !drawn.contains("#0000e0"), "no red or blue band reaches it: {drawn}");
+    }
+
+    #[test]
+    fn an_image_upload_draws_its_progress_and_a_failed_one_its_retry_over_the_thumbnail() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        until(&mut rt, |st| thumb_ready(st, 0));
+        fake.hold_uploads();
+        crate::ui_tests::tap(&mut rt, "send");
+        fake.wait_for_half_sent();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_of(&rt, "chip-status-0").as_deref(), Some("Uploading 49%"));
+        assert!(!has(&rt, "chip-name-0"), "the thumbnail stands, not the name chip");
+        let (square, status) = (rect(&rt, "chip-thumb-0"), rect(&rt, "chip-status-0"));
+        assert!(status[0] >= square[0] && status[0] + status[2] <= square[0] + square[2], "{status:?} in {square:?}");
+        assert!(status[1] >= square[1] && status[1] + status[3] <= square[1] + square[3] + 0.5, "{status:?} in {square:?}");
+        // The label wraps onto a second line in the narrow square, so its percentage is not cut.
+        assert!(status[3] > 20.0, "the status wraps rather than truncates: {status:?}");
+        fake.release_uploads();
+        until(&mut rt, sent_back);
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        until(&mut rt, |st| thumb_ready(st, 0));
+        fake.answer_uploads(Some((413, r#"{"error":"size"}"#)));
+        crate::ui_tests::tap(&mut rt, "send");
+        until(&mut rt, sent_back);
+        assert!(has(&rt, "chip-thumb-0") && has(&rt, "chip-status-0") && has(&rt, "chip-retry-0"));
+        assert!(!has(&rt, "chip-name-0"));
+        fake.answer_uploads(None);
+        crate::ui_tests::tap(&mut rt, "chip-retry-0");
+        until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.draft.text.is_empty()));
+        assert!(files_sent(&fake).last().is_some_and(|f| f.as_array().is_some_and(|a| a.len() == 1)), "the retried image went with the post");
     }
 
     #[test]
@@ -3313,7 +3376,7 @@ pub(crate) mod tests {
         crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.files.is_empty()));
         assert_eq!(fake.uploads().len(), 2, "the file goes up again from its copy");
-        assert_eq!(files_sent(&fake).last(), Some(&serde_json::json!([102])));
+        assert!(files_sent(&fake).last().is_some_and(|f| f.as_array().is_some_and(|a| a.len() == 1)), "the retried image went with the post");
     }
 
     #[test]

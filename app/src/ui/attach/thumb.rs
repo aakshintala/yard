@@ -187,16 +187,20 @@ pub fn chip(
         square = square.pixels_fit(p, SurfaceFit::Fill);
     }
     if let Some(line) = status {
-        square = square.child(
-            text(line)
-                .font(k.ty.text_xsmall)
-                .color(k.c.text_base)
-                .px(4.0)
-                .fill(k.c.bg_deep.alpha(0.85))
-                .fit(k)
-                .key(format!("chip-status-{i}"))
-                .pin(Some(0.0), None, Some(0.0), Some(0.0)),
-        );
+        let line = text(line)
+            .font(k.ty.text_xsmall)
+            .color(k.c.text_base)
+            .px(4.0)
+            .fill(k.c.bg_deep.alpha(0.85));
+        // Progress is a short line in a narrow square: it wraps, so its percentage always shows.
+        // A failure's reason is long and gives way to Retry: it truncates.
+        let line = if failed { line.fit(k) } else { line.wrap() };
+        square = square.child(line.key(format!("chip-status-{i}")).pin(
+            Some(0.0),
+            None,
+            Some(0.0),
+            Some(0.0),
+        ));
     }
     // The square sits OVER below the top and left of the right edge, room for the corner control.
     let mut out = el()
