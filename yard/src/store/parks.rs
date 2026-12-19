@@ -286,7 +286,7 @@ impl ParkRouting {
     /// 1. a fixed route: `host_fit` to `[alerts] host`, `workflow_edit` to
     ///    the first holder of the `workflows` grant (`owner` with none);
     /// 2. for `spec_gap`, the filer when it is the repo's role;
-    /// 3. the role whose `parks` list holds the reason (never `spec_gap`);
+    /// 3. the role whose `parks` list holds the reason;
     /// 4. the repo's role, `[repos.<name>] role`.
     ///
     /// A park of a repo the config does not name, which no step above
@@ -307,13 +307,14 @@ impl ParkRouting {
                     .to_string();
             }
             // review-rounds.md, section 1d: the filer can rule, while it
-            // still owns the repo; a `parks` list never takes it.
+            // still owns the repo; else the `parks` list and the repo's role
+            // decide as for any reason.
             "spec_gap" => {
-                return filed_by
-                    .filter(|filer| self.is_role(filer) && owner.is_some_and(|o| o == filer))
-                    .or(owner.map(String::as_str))
-                    .unwrap_or(super::OWNER)
-                    .to_string();
+                if let Some(filer) = filed_by
+                    .filter(|filer| owner.is_some_and(|o| o == filer) && self.is_role(filer))
+                {
+                    return filer.to_string();
+                }
             }
             _ => {}
         }

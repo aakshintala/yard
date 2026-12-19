@@ -419,7 +419,8 @@ fn a_host_fit_park_goes_to_the_alerts_host_whatever_a_parks_list_holds() {
 
 /// Review-rounds section 1d, parks.md section 2 (D-1064-1): a
 /// `spec_gap` park goes to the role that filed the ticket while that role
-/// owns the repo, whatever a `parks` list holds; else to the repo's role.
+/// owns the repo, ahead of a `parks` list; else to the role whose list holds
+/// `spec_gap`, else to the repo's role.
 #[test]
 fn a_spec_gap_park_goes_to_the_filer_while_it_owns_the_repo() {
     let roles = ["alpha", "beta", "tools"];
@@ -444,15 +445,23 @@ fn a_spec_gap_park_goes_to_the_filer_while_it_owns_the_repo() {
     // Filed by alpha in beta's repo: alpha no longer owns it.
     let elsewhere = store.new_ticket_by(Some("alpha"), &b).unwrap().id;
     let row = park(&store, elsewhere, "spec_gap", "spec gap");
-    assert_eq!(taker(&store, elsewhere, &row), "beta");
+    assert_eq!(taker(&store, elsewhere, &row), "tools");
 
-    // Filed by no role: the repo's role.
+    // Filed by no role: the list that holds spec_gap.
     let admin = store.new_ticket_by(Some("admin"), &b).unwrap().id;
-    assert_eq!(store.park_taker("spec_gap", admin).unwrap(), "beta");
+    assert_eq!(store.park_taker("spec_gap", admin).unwrap(), "tools");
     let owner = store.new_ticket_by(Some("owner"), &a).unwrap().id;
-    assert_eq!(store.park_taker("spec_gap", owner).unwrap(), "alpha");
+    assert_eq!(store.park_taker("spec_gap", owner).unwrap(), "tools");
 
-    // In a repo with no role, the owner.
+    // With no list holding it, the repo's role.
+    let mut bare = routing(&roles, &[], &[]);
+    bare.repo_roles = [("example/b".to_string(), "beta".to_string())].into();
+    let store2 = crate::store::testing::store().0.with_routing(bare);
+    let admin = store2.new_ticket_by(Some("alpha"), &b).unwrap().id;
+    assert_eq!(store2.park_taker("spec_gap", admin).unwrap(), "beta");
+
+    // In a repo with no role and no list holding it, the owner.
+    let store = store2;
     let mut other = crate::store::testing::new_ticket("unlisted gap", &[]);
     other.repo = "example/other".to_string();
     let admin = store.new_ticket_by(Some("alpha"), &other).unwrap().id;
@@ -1535,4 +1544,36 @@ fn the_last_record_looks_past_a_block_and_the_other_triage_records() {
             "{name} hides the park"
         );
     }
+}
+
+/// D-1064-1: what a role's stand-up and improve run read of the parks
+/// (`Store::parks`) names the repo's role as taker, so each role sees the
+/// parks of its own repos and none of the other's.
+#[test]
+fn parks_listed_for_the_stand_up_name_each_repos_own_role() {
+    let mut routed = routing(&["alpha", "beta"], &[], &[]);
+    routed.repo_roles = [
+        ("example/a".to_string(), "alpha".to_string()),
+        ("example/b".to_string(), "beta".to_string()),
+    ]
+    .into();
+    let store = crate::store::testing::store().0.with_routing(routed);
+    let mut a = crate::store::testing::new_ticket("a stopped", &[]);
+    a.repo = "example/a".to_string();
+    let mut b = crate::store::testing::new_ticket("b stopped", &[]);
+    b.repo = "example/b".to_string();
+    let a = store.new_ticket_by(Some("owner"), &a).unwrap().id;
+    let b = store.new_ticket_by(Some("owner"), &b).unwrap().id;
+    park(&store, a, "too_big", "big");
+    park(&store, b, "too_big", "big");
+    let listed = store.parks().unwrap();
+    let of = |role: &str| -> Vec<TicketId> {
+        listed
+            .iter()
+            .filter(|park| park.taker == role)
+            .map(|park| park.ticket)
+            .collect()
+    };
+    assert_eq!(of("alpha"), vec![a]);
+    assert_eq!(of("beta"), vec![b]);
 }
