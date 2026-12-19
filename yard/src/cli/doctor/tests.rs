@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use super::*;
 use crate::config::testing;
 
-fn temp_dir(name: &str) -> PathBuf {
+pub(super) fn temp_dir(name: &str) -> PathBuf {
     let dir = crate::testing::temp_path(&format!("doctor-{name}"));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -29,7 +29,7 @@ fn crate_briefs() -> PathBuf {
 /// its paths under `dir`, the crate's briefs, key files, each harness's
 /// program on `[jobs] path`, and a clone with an origin and a commit
 /// identity.
-fn install(dir: &Path) -> PathBuf {
+pub(super) fn install(dir: &Path) -> PathBuf {
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
     for (program, version) in [
