@@ -966,6 +966,20 @@ pub enum Event {
     /// are gone.
     #[serde(rename = "after_merge.worktree_removed")]
     WorktreeRemoved { path: std::path::PathBuf },
+    /// A host check is about to make its `<ticket>-check` scratch checkout on
+    /// `host`: recorded before it runs, so a check that never passes still
+    /// leaves the host named for the close and the sweeps to clean (repos.md
+    /// section 2, t-1065).
+    #[serde(rename = "host_check.worktree_made")]
+    CheckWorktreeMade { host: String },
+    /// After merge or close, beside the worktree's removal: the ticket's
+    /// worktrees on `host`, where one of the repo's `host_checks` ran for it,
+    /// are gone, its `<ticket>-check` scratch checkout with them (repos.md
+    /// section 2, t-1065). Appended by the close, or by the sweep at the
+    /// host's next registration, or yardd's next start for a host it runs
+    /// in-process, when the host did not answer at the close.
+    #[serde(rename = "after_merge.check_worktree_removed")]
+    CheckWorktreeRemoved { host: String },
     /// After merge, before the branch's delete removes its wip ref: that ref
     /// held a save commit, `commit`, the last pushed head does not hold.
     /// Appended with a yardd `note` "Saved work <sha> was not used" to the

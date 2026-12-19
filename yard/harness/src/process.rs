@@ -110,6 +110,7 @@ pub(crate) fn attempt(
     let watched = watch(child, &mut parser, Some(&stdin), spec, handle, clock, on);
     let mut out = parser.finish(watched.clean, watched.stderr, Some(&launched));
     out.ended = watched.ended;
+    out.exit_code = watched.code;
     out
 }
 
@@ -153,6 +154,8 @@ impl Stream for Parser {
 pub(crate) struct Watched {
     pub ended: Ended,
     pub clean: bool,
+    /// Its exit code; `None` when a signal ended it.
+    pub code: Option<i32>,
     /// The tail of its stderr.
     pub stderr: String,
 }
@@ -311,7 +314,9 @@ pub(crate) fn watch(
     for ev in stream.flush() {
         on(&ev);
     }
-    let clean = child.wait().map(|s| s.success()).unwrap_or(false);
+    let status = child.wait().ok();
+    let clean = status.is_some_and(|s| s.success());
+    let code = status.and_then(|s| s.code());
     let stderr = {
         let kept = kept.lock().unwrap_or_else(|e| e.into_inner());
         String::from_utf8_lossy(&kept).into_owned()
@@ -319,6 +324,7 @@ pub(crate) fn watch(
     Watched {
         ended,
         clean,
+        code,
         stderr,
     }
 }

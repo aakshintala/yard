@@ -3,8 +3,8 @@ home-title "Yard" 16 40 35 24 bg=#e0e0e0 ink=#202020
 home-health "" 59 45 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
 - "✓" 60 45 11 14 bg=#008020 ink=#e0e0e0
 side-search "" 16 72 268 32 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 28 77 205 23 bg=#e0e0e0 ink=#606060
-- "⌘K" 243 81 29 14 bg=#e0e0e0 ink=#808080
+- "Search" 28 77 213 23 bg=#e0e0e0 ink=#606060
+- "⌘K" 251 81 21 14 bg=#e0e0e0 ink=#808080
 home-list "" 0 112 300 568 bg=#e0e0e0 ink=#202020
 needs-you "" 0 112 300 39 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
 - "Inbox" 16 120 250 23 bg=#e0e0e0 ink=#202020
@@ -49,13 +49,13 @@ back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 text-size-sample "Yard keeps the threads, tickets and roles of the factory." 300 118 792 48 bg=#e0e0e0 ink=#202020
 - "Steps" 300 166 792 34 bg=#e0e0e0 ink=#808080
 text-size-steps "" 300 200 792 301 bg=#e0e0e0 ink=#202020
-- "85%" 316 210 748 23 bg=#e0e0e0 ink=#202020
-- "100%" 316 253 748 23 bg=#e0e0e0 ink=#202020
+- "85%" 316 210 752 23 bg=#e0e0e0 ink=#202020
+- "100%" 316 253 752 23 bg=#e0e0e0 ink=#202020
 - "115%" 316 296 739 23 bg=#e0e0e0 ink=#202020
 - "✓" 1063 296 13 23 bg=#e0e0e0 ink=#202020
-- "130%" 316 339 748 23 bg=#e0e0e0 ink=#202020
-- "150%" 316 382 748 23 bg=#e0e0e0 ink=#202020
-- "175%" 316 425 748 23 bg=#e0e0e0 ink=#202020
-- "200%" 316 468 748 23 bg=#e0e0e0 ink=#202020
+- "130%" 316 339 752 23 bg=#e0e0e0 ink=#202020
+- "150%" 316 382 752 23 bg=#e0e0e0 ink=#202020
+- "175%" 316 425 752 23 bg=#e0e0e0 ink=#202020
+- "200%" 316 468 752 23 bg=#e0e0e0 ink=#202020
 text-size-actual "" 316 509 102 28 bg=#e0e0e0 ink=#202020 label="Actual size"
 - "Actual size" 328 511 78 23 bg=#e0e0e0 ink=#202020

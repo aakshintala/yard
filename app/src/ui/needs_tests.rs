@@ -7,7 +7,7 @@ use super::*;
 use crate::client::Fetch;
 use crate::fixtures::Fake;
 use crate::fixtures::needs_you::NEEDS_YOU;
-use crate::ui_tests::{
+use crate::ui_tests::{click, 
     KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
 };
 
@@ -78,11 +78,6 @@ fn needs(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
-fn click(rt: &mut Runtime<State>, key: &str) {
-    assert!(has(rt, key), "no {key}: {:?}", texts(rt));
-    rt.click(key);
-    rt.frame(1.0 / 60.0);
-}
 
 fn sent(fake: &Fake) -> Vec<Value> {
     fake.written()
@@ -256,7 +251,7 @@ fn dismiss_is_disabled_with_none_chosen_and_select_all_chooses_every_alert() {
     let mut rt = needs(&fake, PHONE);
     click(&mut rt, "needs-select");
     assert!(texts(&rt).contains(&"Dismiss".to_owned()));
-    rt.click("dismiss-chosen");
+    crate::ui_tests::tap(&mut rt, "dismiss-chosen");
     rt.frame(1.0 / 60.0);
     assert!(sent(&fake).is_empty(), "disabled with none chosen");
     click(&mut rt, "select-all");
@@ -353,7 +348,7 @@ fn a_batch_out_freezes_the_mode_and_its_choice_and_a_refusal_retries_all_of_it()
     assert!(said(&rt, "Dismissing\u{2026}"), "{:?}", texts(&rt));
     // Nothing changes the choice or ends the mode while the write is out, and no second goes.
     for key in ["select-217", "select-216", "select-all", "needs-done", "dismiss-chosen"] {
-        rt.click(key);
+        crate::ui_tests::tap(&mut rt, key);
         rt.frame(1.0 / 60.0);
     }
     assert!(has(&rt, "needs-done") && has(&rt, "select-bar"));

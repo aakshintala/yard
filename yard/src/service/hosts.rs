@@ -66,6 +66,105 @@ pub fn moved_from(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError
     Ok(found)
 }
 
+/// The tickets whose worktrees a registering worker on `host` removes,
+/// each once, ahead of any other call: those [`forgotten_on`] it, those
+/// [`moved_from`] it, and those [`check_worktrees_left_on`] it, which come
+/// back apart too, as [`note_removed`] takes them.
+pub fn left_on(
+    store: &Store,
+    config: &Config,
+    host: &str,
+) -> Result<(Vec<TicketId>, Vec<TicketId>), StoreError> {
+    let mut tickets = forgotten_on(store, host)?;
+    let checked = check_worktrees_left_on(store, config, host)?;
+    for ticket in moved_from(store, host)?.into_iter().chain(checked.clone()) {
+        if !tickets.contains(&ticket) {
+            tickets.push(ticket);
+        }
+    }
+    Ok((tickets, checked))
+}
+
+/// Record `ticket`'s check worktrees on `host` removed when it is one of
+/// `checked`, the second list [`left_on`] gave, once its removal is done.
+pub fn note_removed(
+    store: &Store,
+    checked: &[TicketId],
+    ticket: TicketId,
+    host: &str,
+) -> Result<(), StoreError> {
+    match checked.contains(&ticket) {
+        true => check_worktree_removed(store, ticket, host),
+        false => Ok(()),
+    }
+}
+
+/// Every closed ticket whose worktrees on `host` a host check may have left
+/// and no `after_merge.check_worktree_removed` says are gone: one a host
+/// check made a checkout of on `host` (a recorded `host_check.worktree_made`,
+/// or a receipt), and, for a ticket from before that event, any that ran a
+/// check job in a repo whose `host_checks` name `host`, since a failed or
+/// interrupted check left no receipt (repos.md section 2, t-1065). The close
+/// removes them when the host answers; these are what a close could not
+/// reach, what a return left, or what was closed before closes removed them.
+/// A returned ticket keeps its own worktree where it is placed
+/// ([`keeps_worktree_on`]), so only its scratch checkout is taken there.
+pub fn check_worktrees_left_on(
+    store: &Store,
+    config: &Config,
+    host: &str,
+) -> Result<Vec<TicketId>, StoreError> {
+    let mut found: Vec<TicketId> = store
+        .closed_checked_on(host)?
+        .into_iter()
+        .map(|(ticket, _)| ticket)
+        .collect();
+    let legacy = config
+        .repos
+        .iter()
+        .any(|(_, repo)| repo.host_checks.iter().any(|check| check.host == host));
+    if legacy {
+        for (ticket, repo) in store.closed_with_check_jobs_unswept_on(host)? {
+            let named = config
+                .repos
+                .get(&repo)
+                .is_some_and(|repo| repo.host_checks.iter().any(|check| check.host == host));
+            if named && !found.contains(&ticket) {
+                found.push(ticket);
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Whether `ticket` was returned and is placed on `host`: it keeps its own
+/// worktree there, so only its scratch checkout is removed from that host.
+pub fn keeps_worktree_on(store: &Store, ticket: TicketId, host: &str) -> Result<bool, StoreError> {
+    let events = store.events(ticket)?;
+    let returned = events
+        .iter()
+        .any(|event| event.name == crate::store::TICKET_RETURNED);
+    Ok(returned && dispatcher::placed(&events) == Some(host))
+}
+
+/// The event that records a ticket's worktrees on a host check's host gone.
+pub const CHECK_WORKTREE_REMOVED: &str = "after_merge.check_worktree_removed";
+
+/// Record that `ticket`'s worktrees on `host` are gone, as its close would.
+pub fn check_worktree_removed(
+    store: &Store,
+    ticket: TicketId,
+    host: &str,
+) -> Result<(), StoreError> {
+    store
+        .append_event(
+            ticket,
+            CHECK_WORKTREE_REMOVED,
+            &serde_json::json!({"host": host}),
+        )
+        .map(|_| ())
+}
+
 /// When `host` went down, in ms since the epoch. `None` for a connected or
 /// in-process host. A host whose worker has not connected since `yardd`
 /// started counts as down from that start when a ticket is placed on it,

@@ -16,6 +16,9 @@ pub struct Nav {
     #[serde(default)]
     pub pending_answers: u32,
     pub merged_today: u32,
+    /// The tickets not closed, for Home's count; `None` from a `yardd` that does not send it.
+    #[serde(default)]
+    pub open_tickets: Option<u32>,
     pub works: Vec<Work>,
     pub general: Counts,
     pub direct: Vec<Direct>,

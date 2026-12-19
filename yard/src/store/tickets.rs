@@ -1524,6 +1524,17 @@ impl Store {
         Ok(ids)
     }
 
+    /// How many tickets are open, in every repo: the count Home draws beside
+    /// Tickets (`GET /api/nav`, `open_tickets`).
+    pub fn open_ticket_count(&self) -> Result<usize, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM tickets WHERE state = ?1",
+            params![text(&TicketState::Open)?],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
     /// How many open tickets of `repo` have an open pull request, by yard's
     /// own record: an `open_pr.done` with no `merge.done` or
     /// `after_merge.pr_closed` after it, and whose latest park or unpark is

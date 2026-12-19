@@ -187,6 +187,17 @@ Reason: a refused form is corrected in the same session in seconds, where a mis-
 
 Rejected: a schema passed to the harness for its final message. Only some harnesses take one, and it cannot refuse and ask again. Rejected: an MCP server in every job for this one call. A command works in every harness that runs a shell, and each job already has the CLI and a token.
 
+### Why a job failed
+
+A ticket job that ends `failed` records a short reason in `jobs.reason`; one that succeeds leaves it NULL (t-1094). `Store::finish_job_using` writes it with the end, taking the first that applies:
+
+- The job ended by form: the outcome it named (`question`, `findings`, ...), or `blocked: <kind>` for a `blocked` form (`blocked: environment`, `blocked: denied`, `blocked: main_red`, `blocked: other`). A `STATUS: BLOCKED` line from a job that has no form gives `blocked: environment` or `blocked: denied`.
+- How the harness or command ended, as the job runner reports it in `Usage.failure`: `timeout` (past the job's limit), `exit <n>` (the harness or check command exited with code n), `signal` (it died with no exit code), `cut` (the harness died with no result line: a kill, an out-of-memory stop), `idle` or `tool_idle` (the supervisor stopped a silent session), `limit` (the harness hit a usage limit), `harness error` (it exited clean but reported an error), `lost` (the job dir or `exit` file was gone) or `stopped`.
+- What `yardd` wrote when it ended the job itself, by the log's first word: `lost` (a worker or job lost), `stopped` (`yard stop`, a cancel), `discarded`, `not started` (a dispatch that never started).
+- Otherwise `no_result`: the job ended with no form and nothing above.
+
+So `yard query "select reason, count(*) from jobs where state='failed' group by reason"` tells a review that found problems (`findings`) from one that crashed. A helper job's reason is the one `yard job` gives it, else this one.
+
 ## 3. The handoff form
 
 The form a job submits with `yard job end` is its handoff: what it did, how to check it, and what the next session needs to carry on. It is written at every job end, whatever the outcome, and stored in `handoffs` (`job`, `ticket`, `node`, `outcome`, `form` as JSON, `at`).
@@ -345,6 +356,18 @@ The trial of this design needs these numbers, each from the store:
 
 `yard stats pipeline [--repo] [--since]` prints them. The design is kept if resumed tickets take no more rounds than the baseline, with no rise in repeated findings, at a token cost within one and a half times the baseline's; the figures are revisited with four weeks of tickets.
 
+## 7. Tick cadence
+
+The dispatcher ticks, then pauses. A tick runs every chore and starts each pass that is due; the pause sleeps out `[service] tick_secs` (default 30), which stays as the backstop for what nothing signals: CI state, PR changes and anything that fires by time.
+
+A wake signal ends the pause early (t-1101). It is raised by:
+
+- a job ending: a worker's `finished` message (worker.md section 2), the end of a wait on a job inside a pass (in process or on a worker), and a pass releasing its lane;
+- a socket command, once it succeeds, that changes what a tick acts on: `claim`, `unpark`, `answer`, `settle`, `approve`, `ticket new`, `ticket close`, `ticket block`, `ticket unblock`, `park move`, `pause` and `resume`;
+- `yard config reload`, once the new config is in force.
+
+A woken pause returns once `[service] wake_floor_secs` (default 2, never above `tick_secs`) has passed since the last tick ended, so a burst of commands cannot spin the dispatcher. The signal is one flag, not a count: any number of wakes during a tick or its pause make one following tick, and the flag is cleared as that tick starts, so a wake raised while it runs makes one more. With no wake, ticks stay `tick_secs` apart.
+
 ## Cost
 
 - The engine: the fold walks a table where it now matches an enum. The 30 rules of contracts.md keep their code and move under a node type.
@@ -363,7 +386,7 @@ The trial of this design needs these numbers, each from the store:
 - descriptions.md: the PR's description is built from `changed`, `check`, `left_out` and `weakened` of the newest author handoff.
 - review-rounds.md sections 1c and 3: the claim lines and `EVIDENCE` blocks become form fields; the limits are unchanged.
 - roles.md section 10: the sessions table gains the `lane` row.
-- `yard.example.toml`: `[pipeline]`, `[forms]`.
+- `yard.example.toml`: `[pipeline]`, `[forms]`; `[service] wake_floor_secs` beside `tick_secs` (section 7).
 - Splitting a big ticket (t-955): repos.md `split_lines`; parks.md reason `too_big`; contracts.md `ticket.split`, `ticket.whole` and the git port's `branch_lines`.
 
 ## Decided

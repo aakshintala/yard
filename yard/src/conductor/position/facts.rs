@@ -269,6 +269,9 @@ pub struct Facts {
     pub noted: bool,
     pub issue_closed: bool,
     pub worktree_removed: bool,
+    /// The hosts whose worktrees of the ticket the close removed besides
+    /// its own host's, where a host check ran (`after_merge.check_worktree_removed`).
+    pub check_worktrees_removed: Vec<String>,
     pub pr_closed: bool,
     pub branch_deleted: bool,
     /// The unused save the close found and noted, before its delete of the

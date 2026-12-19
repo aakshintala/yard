@@ -126,8 +126,8 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
         live.jobs.prepare(&spec).unwrap().prompt.unwrap()
     };
     assert!(prompt(Some("example/widgets")).starts_with("# OWN-1 t-1"));
-    assert!(prompt(Some("example/gadgets")).starts_with("# Build t-1"));
-    assert!(prompt(None).starts_with("# Build t-1"));
+    assert!(prompt(Some("example/gadgets")).starts_with("# Build a ticket\n"));
+    assert!(prompt(None).starts_with("# Build a ticket\n"));
     std::fs::write(own.join("build.md"), "# OWN-2 {{ticket}}\n").unwrap();
     assert!(prompt(Some("example/widgets")).starts_with("# OWN-2 t-1"));
     let _ = std::fs::remove_dir_all(&dir);
