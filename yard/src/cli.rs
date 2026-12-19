@@ -1197,6 +1197,7 @@ fn pipeline_command(
             match node.when {
                 Some(When::Diagnoses) => value["when"] = json!("diagnoses"),
                 Some(When::Bug) => value["when"] = json!("bug"),
+                Some(When::Label(label)) => value["when"] = json!({ "label": label }),
                 Some(When::SecondReview) => value["when"] = json!("second_review"),
                 None => {}
             }

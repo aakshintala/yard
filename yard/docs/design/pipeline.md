@@ -84,7 +84,39 @@ There are no expressions and no variables. An edge depends on one thing, the out
 
 The walk. The position is found by walking from the start. A node that is done is passed through along the edge of its recorded outcome, and the first node that is not done is the position. Whether a node is done is its type's rule, and this is where the state of the ticket enters, not the edges: `check`, `command`, `publish` and `wait_ci` are done only for the branch's newest commit, and a `review` node is done by the rule above. So after a fix the walk passes `build`, finds `check` not done on the new head, and later reaches the `review` node again, which runs its verify. One set of edges gives both the first pass and every fix round. In a cycle, a node's k-th visit is done only by its k-th record; a visit with no record left is the position.
 
-One setting covers the one case of a node that some tickets skip: `when = "bug"` or `when = "diagnose_first"` on a `job` node makes it run only for such a ticket. Any other ticket passes through it along its `done` edge. This is how the diagnose step is in the default pipeline for every kind.
+One setting covers the one case of a node that some tickets skip: `when` on a `job` node makes it run only for some tickets. Any other ticket passes through it along its `done` edge. It takes `"bug"` (a bug), `"diagnose_first"` (a bug or a ticket marked `diagnose_first`) or `{ label = "<label>" }` (a ticket carrying that label, whatever its kind; t-1150). Load refuses an empty label, any other word and any other key. `"diagnose_first"` is how the diagnose step is in the default pipeline for every kind.
+
+A worked example, Fiber's plan step, in Fiber's repo's own pipeline (yard's does not change). A ticket labelled `needs-plan` is planned, its plan checked by another model family, then built; any other ticket goes straight from `questions` to `build`:
+
+```toml
+[pipeline.fiber.questions]
+type = "job"
+brief = "questions"
+session = "fresh"
+done = "plan"
+
+[pipeline.fiber.plan]
+type = "job"
+brief = "plan"            # posts the plan on the ticket
+when = { label = "needs-plan" }
+done = "plan_verify"
+
+[pipeline.fiber.plan_verify]
+type = "job"
+brief = "plan-verify"     # its handoff form holds its notes; it writes nothing
+when = { label = "needs-plan" }
+session = "fresh"
+models = "verify"         # a [models] step of another family than the planner's
+done = "build"
+
+[pipeline.fiber.build]
+type = "job"
+brief = "build"
+session = "fresh"         # plan defaults to continue; without this build would resume the planner's session
+done = "check"
+```
+
+`plan_verify` sits after `plan`, so an unlabelled ticket passes `plan` along its `done` edge into `plan_verify`, which carries the same `when` so it is skipped too. OPEN: load takes only the briefs yard ships (`questions`, `diagnose`, `build`, `repair`, `fix`, `fix-ci`), so this config is refused until `plan` and `plan-verify` are briefs yard has; adding them is its own ticket. The `build` node sets `session = "fresh"` and needs nothing else new: a fresh author session already receives the previous handoff (`state`, `traps`; section 3), and the plan, posted on the ticket, reaches it in the ticket's brief. `plan_verify` is an ordinary `job` node: it waits, retries, fails and parks as any job node does (D-1150-1). A repo that wants it to go on when no other family has quota puts a fallback model at the end of its `models` list.
 
 Rejected: conditions written in an expression language on each edge. An expression that reads the event log is a second fold beside the first. Rejected: `verify` as a node of its own. Its place in the order depends on whether a fix is unverified, which an outcome-only edge cannot say.
 
@@ -118,6 +150,14 @@ PRs of 1,000 lines and more are the pipeline's long tail: on 676 merged tickets 
 **The questions step estimates it.** The questions form's `estimate` is the lines the job expects. Above the repo's `split_lines` (repos.md, default 800) the job ends with `split` instead of a build: 2 or 3 slices in order, each a `title`, a `body` and `leaves`, what it leaves working. Each slice stands alone and leaves main green: additive parts first, callers after. `yard job end` refuses a split with an estimate at or under `split_lines`, beside questions, or on a slice. A form with no questions on any other ticket must carry an `estimate`, and over `split_lines` a split. A form that asks questions may carry an estimate over the limit with no split: the questions park first, and `yard answer` on it sends the ticket back to the questions pass (`question.answered` with `then` set to `questions`, not `questions.answered`), so the size check runs again once they are answered. A questions form that asks questions with no `estimate` is sent back the same way. The questions job's docs section states the repo's `split_lines` and `generated` paths. Closing the parent would free the tickets it blocked, so the split moves each of them to wait on the last slice, in the same transaction. yardd files the slices in one transaction with the questions event: each a ticket of the parent's repo, kind and tier, with its priority, milestone, `host:` mark and `not-harness:` marks, filed by its filer and blocked by the slice before it. `ticket.split` {`parent`, `slices`, `estimate`} goes on each slice and on the parent, and the parent's close is requested with the reason "split into t-a, t-b", so its next step is the close. A slice is never split again: its questions step skips the size check, with no depth to count. The questions check always runs on a ticket no split filed.
 
 **The backstop at PR open.** Before `publish` opens the PR, a branch over twice `split_lines` parks `too_big` (parks.md) for its taker, the ticket's repo's role unless a role's `parks` lists `too_big`, its `seen` the size and the biggest paths. Slices are checked too. The role either splits the ticket by hand or rules that it stays whole, with `yard unpark --ruling` and the reason. That ruling records `ticket.whole` {`by`, `ruling`}, and the PR then opens; a ticket ruled whole skips the backstop from then on. Only the park's taker rules it, and only at that park: yardd refuses the ruling from anyone else. A split by hand is `yard ticket close <ticket> --split '<json>'`, the JSON the questions form's `split` list (2 or 3 slices, each `title`, `body`, `leaves`). It is one write, as a questions job's split is: the slices are filed in order, each blocked by the one before, with `ticket.split` on each slice and on the parent (`estimate` 0), so a slice is never split again by the questions step; whatever waited on the parent waits on the last slice; and the parent gets `close.requested` "split into t-a, t-b". Only the park's taker may, only while the ticket is parked `too_big`, and `--split` takes no `--into`; a close by hand with no `--split` would release the parent's dependents before the work lands.
+
+### Already on main
+
+A branch whose diff against main is empty has nothing to merge: main already carries its change, landed by another PR. CI on it can only fail, since a job that scopes itself by changed paths skips, and every rerun fails the same way (t-1125). So yard asks the git port's `already_on_main` before a head is pushed (the first build's and each merge of main's alike), and again at the `wait_ci` and rerun steps, since another PR may land the change after the push. The port first fetches main, so a decision never rests on a stale ref, then merges main into the branch's head in memory (`git merge-tree`): when the result is main's own tree, the diff is empty, whether or not main was merged in already and whatever main did to other files. It does not need a commit exclusive to the branch: a head that main already reaches (landed by a merge or fast-forward, not a squash) is on main. A conflict is not on main. The head is always one a build recorded, so a branch no build committed to is never asked.
+
+When it says so, the ticket's close is requested by yardd with the reason `already_on_main: the branch's diff against main is empty; main carries the change in <commit>`, where `<commit>` is the first main commit since the branch left it that touches a path the branch's own commits touched and holds the branch's version of each of them (a later unrelated edit of the file is not it); with no such commit found the reason stops after "empty". Nothing is pushed, and the close runs as any other: an open PR closes unmerged with the comment `Closed without a merge: <the reason's words after "already_on_main: ">.`, and the issue's resolution note says the same.
+
+A test job whose own scope step skips the suite is not a failure either. It still uploads its artifact, holding an empty report (no test, no binary), so the `yard/ci` verdict (ci-throughput.md, rule 3) reads zero tests where it would read a missing artifact. yard.yml does so for a change to docs only and app.yml for a change outside `app/`. The verdict stays fail-closed: a test job that ran and uploaded nothing still fails it.
 
 ### How the position is derived
 

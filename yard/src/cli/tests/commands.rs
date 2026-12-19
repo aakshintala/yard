@@ -970,3 +970,42 @@ fn config_check_runs_locally_on_the_config_it_is_given() {
     );
     assert!(!database.exists(), "the check opened no store");
 }
+
+/// `yard pipeline show` marks a label-gated node in its table and gives the
+/// label in its JSON (t-1150).
+#[test]
+fn pipeline_show_names_a_nodes_label_gate() {
+    use crate::conductor::pipeline::{Pipeline, When, gate_label};
+    use crate::conductor::pipeline_load::Loaded;
+    let dir = temp_dir("pipeline-show-label");
+    let mut config =
+        Config::parse(&testing::text(dir.join("yard.db").to_str().unwrap()), &dir).unwrap();
+    let mut pipeline = Pipeline::default_pipeline().clone();
+    pipeline.name = "gated".to_string();
+    pipeline
+        .nodes
+        .iter_mut()
+        .find(|node| node.name == "diagnose")
+        .unwrap()
+        .when = Some(When::Label(gate_label("needs-plan")));
+    config.pipelines = Loaded {
+        pipelines: [("gated".to_string(), Pipeline::keep(pipeline))].into(),
+        forms: Default::default(),
+    };
+    let show = PipelineCommand::Show {
+        name: Some("gated".to_string()),
+    };
+    let output = pipeline_command(&show, None, Some(&config)).unwrap();
+    assert!(
+        output.text.contains("[label needs-plan only]"),
+        "{}",
+        output.text
+    );
+    let diagnose = output.value["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["node"] == "diagnose")
+        .unwrap();
+    assert_eq!(diagnose["when"], json!({ "label": "needs-plan" }));
+}
