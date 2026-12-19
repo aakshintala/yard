@@ -32,7 +32,7 @@ const TILE_SIDE: u32 = 1200;
 /// it is drawn with every pixel it has.
 const FULL_SIDE: u32 = 8192;
 /// The most pixel memory the tiles hold; the oldest read go first.
-const TILE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const TILE_BYTES: usize = 64 * 1024 * 1024;
 /// The bar over the full-size image.
 const BAR: f32 = 48.0;
 
@@ -147,6 +147,15 @@ pub fn full_failed(origin: &str, id: u64) -> bool {
 #[cfg(test)]
 pub fn tile_failed(origin: &str, id: u64) -> bool {
     TILES.with(|t| t.borrow().get(&(origin.to_owned(), id)).is_some_and(|i| i.error().is_some()))
+}
+
+/// How many tiles are held, and the bytes they have decoded.
+#[cfg(test)]
+pub fn held() -> (usize, usize) {
+    TILES.with(|t| {
+        let t = t.borrow();
+        (t.held.len(), t.held.iter().map(|(_, i)| i.decoded_bytes()).sum())
+    })
 }
 
 /// The width and height the tile of image `id` of `origin` was decoded at.
