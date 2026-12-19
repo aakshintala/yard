@@ -21,8 +21,9 @@ pub struct Compaction {
     pub mark: Option<String>,
     /// The `writes` sequence number the restore read the store at.
     pub shown_seq: i64,
-    /// The hash of the brief's fixed part the restore's text carried: the
-    /// session now holds that part, whatever it held before.
+    /// The record of the brief's fixed part the restore's text carried
+    /// (`Brief::fixed_record`): the session now holds that part, whatever
+    /// it held before.
     pub fixed_hash: Option<String>,
 }
 
@@ -39,7 +40,9 @@ pub struct RoleSession {
     /// The harness conversation's handle; None before the first activation
     /// and after a reset.
     pub job: Option<String>,
-    /// The stable part the session last saw.
+    /// The record of the stable part the session last saw: its hash, then
+    /// each piece's (`Brief::fixed_record`), or a bare hash from before
+    /// pieces were recorded.
     pub fixed_hash: Option<String>,
     /// The write sequence number its last prompt read the store at.
     pub shown_seq: Option<i64>,

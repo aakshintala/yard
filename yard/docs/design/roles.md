@@ -880,7 +880,14 @@ Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improv
 | Fixed | The stable part of the brief: `briefs/activation.md`, the authority file, the charter and the `always` lessons (section 6, parts 1 to 3) | The same bytes at every session start and again after every compaction, between the lines `<yard-fixed>` and `</yard-fixed>`. The summary is told to leave out what is between them |
 | Changing | Everything else: commitments, matched lessons, decisions, the factory's state, what the role's other sessions wrote | A short index is pushed at a boundary. The session pulls the detail with the command each line names |
 
-When the fixed part changed since the session last saw it (`sessions.fixed_hash`), the next boundary prompt carries the new fixed part whole, marked as replacing the earlier one.
+When the fixed part changed since the session last saw it (`sessions.fixed_hash`), the next boundary prompt carries only the pieces that changed, as one appended block between the fixed-state lines, marked as replacing the earlier ones (t-1078). Nothing earlier in the session is edited or sent again: what a session holds mid-session only grows.
+
+- `sessions.fixed_hash` is the record of the fixed part the session holds: the fixed part's SHA-256, then the first 16 hex of the SHA-256 of each of its parts (`part1=` to `part4=`) and of each `always` lesson as rendered (`L-<id>=`), and of part 3's left-out line (`LO=`).
+- A changed preamble, authority file or charter is sent whole, under its own heading. A change to the `always` lessons is sent under "Lessons, always: what changed": the lessons added and those edited (listed as changed), each with its id and text, then those the budget now cuts (still `always`, named as left out by the budget) and those retired or no longer `always`, by id. When part 3's left-out line changed (`LO=` in the record), the new line goes with them, so the count and the list command are never missed. A change to part 3 no lesson accounts for sends part 3 whole.
+- Each changed piece has its own heading, in the fixed part's order, in the one prompt.
+- A session whose record is a bare hash, from before pieces were recorded, gets the whole fixed part once, as before, and its pieces are recorded from then on (D-1078-1).
+
+Why: the `always` lessons change after stand-ups, and resending the whole fixed part, about 34 KB, to each resumed session of each role cost about 8,000 tokens a session a day.
 
 ### Boundaries
 
@@ -889,7 +896,7 @@ State reaches a live session at a boundary, with one exception: the posts of an 
 | Boundary | What the session gets |
 |---|---|
 | The session's first activation | The full brief (section 6) |
-| A later activation | The boundary prompt: the fixed part when it changed; what is new on its subject (the posts since, the park, the fired commitment); what changed since `shown_seq` (below); the factory now (section 3, part 8); the ask |
+| A later activation | The boundary prompt: the pieces of the fixed part that changed; what is new on its subject (the posts since, the park, the fired commitment); what changed since `shown_seq` (below); the factory now (section 3, part 8); the ask |
 | After a compaction | The brief again with a short subject header in place of part 6 (After a compaction, below) |
 
 What changed since `shown_seq`, in a boundary prompt:
@@ -951,7 +958,7 @@ Evidence: twelve compactions of one long session on Claude Code. Each of the ele
 
 - Before a compaction, `yard activation compact-note` gives the harness its instruction for the summary: leave out what is between the fixed-state lines, keep the id of every record named, and keep every item the session said it is holding.
 - After it, `yard activation restore` prints the brief as it would be built now, with a subject header in place of part 6, and the harness adds that to the session. The header is what the summary loses first, being the oldest: the ticket's id, title, state and done-when list, or a topic's root post, within 4,000 bytes, with the command for the rest. After it come the subject's newest posts, whole, within `restore_posts_max_bytes` (default 12,000), so that the words a session was answering are never only a summary's paraphrase. What the session read or ran in the activation itself is not put back: the journal is where a session keeps what it must not lose, and the rest is in its log.
-- `restore` adds a row to `compactions` (`session_id`, `activation`, `at`) and adds one to `sessions.compactions`. The row is added once the text has been printed, by the command itself, so a restore that never reached the harness is not counted as one that did. It also stores the hash of the fixed part its text carried as the session's `fixed_hash`, so a charter or lesson that changes back before the next activation is sent again. A compaction is told apart by the harness's id for it, or by the transcript's size when no boundary line is there yet, so a hook that runs twice for one compaction counts once. A compaction no turn followed before the job ended counts as unrestored unless `restore` recorded it. A self-improvement run has no subject: its brief as built now is what `restore` puts back. A post too large for the budget is left out whole, with `yard read --id <post>`, never cut.
+- `restore` adds a row to `compactions` (`session_id`, `activation`, `at`) and adds one to `sessions.compactions`. The row is added once the text has been printed, by the command itself, so a restore that never reached the harness is not counted as one that did. It also stores the record of the fixed part its text carried as the session's `fixed_hash`, so a charter or lesson that changes back before the next activation is sent again. A compaction is told apart by the harness's id for it, or by the transcript's size when no boundary line is there yet, so a hook that runs twice for one compaction counts once. A compaction no turn followed before the job ended counts as unrestored unless `restore` recorded it. A self-improvement run has no subject: its brief as built now is what `restore` puts back. A post too large for the budget is left out whole, with `yard read --id <post>`, never cut.
 
 ### The standing topic with the owner
 
