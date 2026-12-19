@@ -340,6 +340,17 @@ A role's page is one conversation (console-api.md, Direct). How the app draws it
 - A message of the conversation carries a post's actions as a thread's post does (Thread and post controls): on iPhone the swipe right and the long press's sheet with its reaction row, on the Mac the hover bar and the right-click menu, and reaction chips under it (t-1007). Reply on a message opens its thread, as above (D-998-1); Quote on selected text puts the quote into the box, which sends no `reply_to`, and focuses it, opening the box on iPhone.
 - On iPhone a message's text is not selectable in the conversation, so selecting never competes with the swipe or the long press (D-1007-1): a long press anywhere on a message, text included, opens the reaction row and the sheet, and a swipe right anywhere on it replies. The sheet has Copy text, which copies the message's Markdown, and Select text, which shows the text selectable in a dialog with the system's selection handles, a Done button above it and the Quote control under it once some text is selected (console-api.md, Quoting a part of a post). Quote writes the box as above and returns to the conversation; Done and a tap outside return to it with nothing written. There is no double tap to select: it would fight with the tap that opens a link. On the Mac the text stays directly selectable and a right click opens the menu. Threads and channels are unchanged.
 
+## Inbox rows
+
+An Unread row in Inbox (`GET /api/inbox`) shows the thread's place, its root cut at two lines and one quiet line of its newest post, "<Name>: <its first line>"; a press opens the thread. A row for a post in a role's standing topic with the owner, or in a thread inside it, is the Direct conversation's, not a thread's (t-1169):
+
+- Label: "Direct", never the channel the topic is stored under nor the read's `place`.
+- Title: the role's name ("Design"); for a thread inside the conversation, the headline of the thread's top-level message (`direct_thread.title`).
+- Line: the newest post, its sender and headline, as for any row.
+- A press opens the Direct conversation, which opens at its foot, where the newest post is; for a thread inside it, that thread's screen.
+
+The read marks such an entry with `direct_role`, and `direct_thread` when the newest post is in a thread inside it. A server older than those fields is read by the root: `yardd`'s note opening a standing topic starts "The standing topic between the owner and <role>", and a row whose root starts so is drawn as that role's Direct row. The standing topic's root post is never shown as a title or a preview anywhere in the app. Inbox is the only screen that draws this row; a Home or notification row that comes to draw it follows the same rule.
+
 ## A reply that is sent
 
 - A reply that is sent belongs to the thread until it is known to have arrived. It is written to the app's saved state, beside the draft, before the request goes out, so it outlives the screen and the process: a screen of that thread opened again, or after a restart, starts with Send held and reads back, and a double post after a restart is the same fault as one after a reopen (console-api.md (A send that got no answer)).

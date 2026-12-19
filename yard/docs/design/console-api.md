@@ -126,6 +126,8 @@ Inbox's two sections. Fixture: `fixtures/inbox.json`.
 | `needs[].asked_by` | string | As in needs-you | posts.sender |
 | `unread[].last.by` | string | The newest post's sender | posts.sender |
 | `unread[].last.line` | string | The newest post's first line | posts.body |
+| `needs[].direct_role`, `unread[].direct_role` | string or null | The role, when the thread is that role's standing topic with the owner (its Direct conversation, whatever `place` says); null otherwise. Its root is `yardd`'s note and is never shown as a title (app.md, Inbox rows; t-1169) | standing_topics |
+| `needs[].direct_thread`, `unread[].direct_thread` | object or null | In a standing topic, `{id, title}` of the thread inside the conversation its newest post is in: the top-level message's id and headline. Null when the newest post is a top-level message, or the thread is no standing topic | posts.reply_to |
 
 ### GET /api/nav
 

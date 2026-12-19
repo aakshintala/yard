@@ -605,28 +605,59 @@ fn two_lines(t: El, k: &Kit) -> El {
 }
 
 /// One unread thread: its place, its root cut at two lines, and one quiet line of its latest
-/// post, "<Name>: <its first line>". A press opens the thread.
+/// post, "<Name>: <its first line>". A press opens the thread. A role's standing topic is its
+/// Direct conversation: "Direct", then the role's name, or the headline of the thread inside it
+/// that holds the latest post, and a press opens that conversation or thread. Its root, `yardd`'s
+/// note, is never shown (app.md, Inbox rows; t-1169).
 fn unread_entry(u: &Unread, k: &Kit) -> El {
-    let (id, title) = (u.id, u.title.clone());
-    let open = move |st: &mut State| {
-        let Some(origin) = home::origin(st) else {
-            return;
-        };
-        super::thread::open(st, origin, id, title.clone())
-    };
-    let root = match u.root_text.trim() {
-        "" => u.title.clone(),
-        r => r.to_owned(),
-    };
+    type Open = dyn Fn(&mut State);
+    let id = u.id;
     let first = u.last.line.lines().next().unwrap_or_default();
     let latest = format!("{}: {first}", home::name(&u.last.by));
-    home::press_row(format!("unread-{id}"), u.title.clone(), open).child(
+    let (place, root, open): (String, String, Box<Open>) = match u.direct() {
+        Some(role) => match u.direct_thread.clone() {
+            Some(t) => {
+                let title = t.title.clone();
+                let open = move |st: &mut State| {
+                    let Some(origin) = home::origin(st) else {
+                        return;
+                    };
+                    super::thread::open(st, origin, t.id, t.title.clone())
+                };
+                ("Direct".to_owned(), title, Box::new(open))
+            }
+            None => {
+                let name = home::name(&role);
+                let open = move |st: &mut State| {
+                    super::channel::open(st, super::channel::Place::Role(role.clone()))
+                };
+                ("Direct".to_owned(), name, Box::new(open))
+            }
+        },
+        None => {
+            let title = u.title.clone();
+            let open = move |st: &mut State| {
+                let Some(origin) = home::origin(st) else {
+                    return;
+                };
+                super::thread::open(st, origin, id, title.clone())
+            };
+            let root = match u.root_text.trim() {
+                "" => u.title.clone(),
+                r => r.to_owned(),
+            };
+            (u.place.clone(), root, Box::new(open))
+        }
+    };
+    // A thread's row is named by its title; a Direct row by what it shows.
+    let label = if u.direct().is_some() { root.clone() } else { u.title.clone() };
+    home::press_row(format!("unread-{id}"), label, open).child(
         col()
             .grow(1.0)
             .min_w(0.0)
             .gap(2.0)
-            .children((!u.place.is_empty()).then(|| {
-                text(u.place.clone())
+            .children((!place.is_empty()).then(|| {
+                text(place)
                     .font(k.ty.small_medium)
                     .color(k.c.text_faint)
                     .fit(k)
