@@ -586,7 +586,7 @@ fn a_forgotten_worker_that_connects_again_runs_nothing_and_loses_the_worktree() 
     // Nothing of the ticket starts there again.
     gate.open();
     let mut order = check_order(&worktree);
-    order.ticket = lane.ticket;
+    order.ticket = Some(lane.ticket);
     let launched = lane
         .jobs
         .workers
