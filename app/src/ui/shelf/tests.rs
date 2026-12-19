@@ -241,14 +241,154 @@ fn put_on_shelf_on_a_post_puts_its_first_link() {
 }
 
 #[test]
-fn the_first_link_takes_a_markdown_title_else_the_address() {
+fn a_ticket_row_opens_the_ticket_as_the_side_card_and_a_file_and_link_go_to_their_address() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = shelf(&fake, WIDE);
+    rt.click("shelf-row-5");
+    until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Ticket(t) if t.id == "t-44" && t.card())));
+
+    let item = |kind: &str, reference: &str| Item {
+        id: 1,
+        kind: kind.into(),
+        reference: reference.into(),
+        title: "x".into(),
+        by: "owner".into(),
+        at: 0,
+        topic: None,
+        pinned_by: None,
+        pinned_at: None,
+        state: None,
+        lane: None,
+    };
+    assert_eq!(dest("http://box", &item("link", "https://example.com/a")), Some(Dest::Url("https://example.com/a".into())));
+    assert_eq!(dest("http://box", &item("ticket", "t-9")), Some(Dest::Ticket("t-9".into())));
     assert_eq!(
-        first_link("See [Disk prices](https://example.com/disks) now"),
-        Some(("https://example.com/disks".into(), "Disk prices".into()))
+        dest("http://box", &item("file", "4")),
+        Some(Dest::Url(files::viewer("http://box", 4)))
+    );
+    assert_eq!(dest("http://box", &item("file", "nope")), None);
+}
+
+#[test]
+fn a_ticket_row_under_900_opens_its_page() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = shelf(&fake, PHONE);
+    rt.click("shelf-row-6");
+    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-42" && !t.card()));
+}
+
+#[test]
+fn every_row_says_who_added_it_and_when_a_ticket_after_its_state() {
+    let fake = Arc::new(Fake::console());
+    let rt = shelf(&fake, WIDE);
+    let shown = texts(&rt);
+    let ticket = shown.iter().find(|t| t.starts_with("t-44 · running · mac")).expect("t-44's line");
+    assert!(ticket.contains("You"), "who added it: {ticket}");
+    assert!(ticket.matches(" · ").count() >= 3, "and when: {ticket}");
+    let done = shown.iter().find(|t| t.starts_with("t-42 · done")).expect("t-42's line");
+    assert!(done.to_lowercase().contains("planner"), "{done}");
+}
+
+#[test]
+fn an_older_read_landing_after_a_newer_one_is_dropped() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = shelf(&fake, WIDE);
+    serve_edited(&fake, |s| s["items"] = json!([]));
+    rt.update(|st, _| {
+        let at = st.screens.iter().find(|(_, s)| matches!(s, Screen::Shelf(_))).unwrap().0;
+        reread(st, at);
+        // A newer read is asked for before the first one answers.
+        if let Some((_, Screen::Shelf(s))) = st.screens.iter_mut().find(|(i, _)| *i == at) {
+            s.seq += 1;
+        }
+    });
+    for _ in 0..120 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(read(&mut rt, |st| sections(st).is_some_and(|[_, _, items]| items == [4, 3, 2, 1])), "the stale answer is dropped");
+}
+
+#[test]
+fn links_are_found_in_order_outside_code_and_keep_balanced_parentheses() {
+    let got = links("[guide](https://example.test/a_(b)) and https://example.test/plain, then `https://in.code/x`");
+    assert_eq!(
+        got,
+        [
+            ("https://example.test/a_(b)".to_owned(), "guide".to_owned()),
+            ("https://example.test/plain".to_owned(), "example.test/plain".to_owned()),
+        ]
     );
     assert_eq!(
-        first_link("At https://example.com/a/b."),
-        Some(("https://example.com/a/b".into(), "example.com/a/b".into()))
+        links("```\nhttps://fenced.test/x\n```\n(see https://example.test/y)"),
+        [("https://example.test/y".to_owned(), "example.test/y".to_owned())]
     );
-    assert_eq!(first_link("No link here"), None);
+    assert_eq!(links("At https://example.com/a/b."), [("https://example.com/a/b".to_owned(), "example.com/a/b".to_owned())]);
+    assert!(links("No link here").is_empty());
+}
+
+#[test]
+fn a_post_with_two_links_asks_which_one_to_put() {
+    let fake = Arc::new(Fake::console());
+    let mut thread: Value =
+        serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap()).unwrap();
+    for p in thread["posts"].as_array_mut().unwrap() {
+        if p["id"] == 91 {
+            p["text"] = "First [one](https://example.com/one) and second [two](https://example.com/two_(x)).".into();
+        }
+    }
+    fake.serve("/api/topics/90", thread.to_string());
+    let mut rt = crate::ui::thread::tests::opened(&fake, WIDE, 90);
+    let [x, y, w, h] = crate::ui_tests::rect(&rt, "acts-91");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    rt.click("menu-shelf");
+    frames(&mut rt, 2);
+    assert!(has(&rt, "shelf-link-0") && has(&rt, "shelf-link-1"), "{:?}", texts(&rt));
+    rt.click("shelf-link-1");
+    frames(&mut rt, 2);
+    rt.click("shelf-to-general");
+    assert_eq!(
+        wrote(&mut rt, &fake, "/api/general/shelf"),
+        [(Method::Json, json!({"url": "https://example.com/two_(x)", "title": "two"}))]
+    );
+}
+
+#[test]
+fn the_ticket_page_lists_its_shelves_and_reads_them_again_after_a_put() {
+    let fake = Arc::new(Fake::console());
+    fake.answer_writes(200, r#"{"ok": true, "text": "Done."}"#);
+    let detail = |shelves: Value| {
+        let mut d: Value =
+            serde_json::from_str(crate::fixtures::tickets::serve("/api/tickets/t-44").unwrap()).unwrap();
+        d["shelves"] = shelves;
+        d.to_string()
+    };
+    fake.serve("/api/tickets/t-44", detail(json!([{"work": "identities", "title": "Identities"}])));
+    let mut rt = runtime(&fake, kept(KEPT), WIDE);
+    rt.update(|st, _| super::super::home::refresh(st));
+    until(&mut rt, home_settled);
+    rt.update(|st, _| super::super::ticket::open(st, "t-44".into()));
+    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if !matches!(t.read, super::super::ticket::Read::Loading)));
+    frames(&mut rt, 2);
+    assert!(texts(&rt).contains(&"On the shelf".to_owned()), "{:?}", texts(&rt));
+    assert!(has(&rt, "ticket-shelf-identities") && !has(&rt, "ticket-shelf-general"));
+
+    fake.serve(
+        "/api/tickets/t-44",
+        detail(json!([{"work": "identities", "title": "Identities"}, {"work": null, "title": "General"}])),
+    );
+    rt.click("ticket-put-shelf");
+    frames(&mut rt, 2);
+    rt.click("shelf-to-general");
+    wrote(&mut rt, &fake, "/api/general/shelf");
+    for _ in 0..600 {
+        if has(&rt, "ticket-shelf-general") {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(has(&rt, "ticket-shelf-general"), "the page is read again after the put");
 }

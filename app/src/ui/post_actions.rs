@@ -772,11 +772,12 @@ fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
                 .key("menu-link")
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_link(st, at, tx)),
         );
-    if let Some(put) = shelf_link(st, at) {
+    let puts = shelf_links(st, at);
+    if !puts.is_empty() {
         m = m.item(MenuItem::new("Put on shelf").key("menu-shelf").on_select(
             move |st: &mut State| {
                 close(st);
-                super::shelf::ask(st, put.clone(), None);
+                super::shelf::ask_links(st, puts.clone());
             },
         ));
     }
@@ -789,10 +790,15 @@ fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
         .build_overlay(k, layer);
 }
 
-/// "Put on shelf" for the post's first web link, when it has one.
-fn shelf_link(st: &State, at: At) -> Option<crate::client::shelf::Put> {
-    let (url, title) = super::shelf::first_link(&said(st, at)?.words)?;
-    Some(crate::client::shelf::Put::Link { url, title })
+/// "Put on shelf" for each web link in the post, none when it has none.
+fn shelf_links(st: &State, at: At) -> Vec<crate::client::shelf::Put> {
+    let Some(said) = said(st, at) else {
+        return Vec::new();
+    };
+    super::shelf::links(&said.words)
+        .into_iter()
+        .map(|(url, title)| crate::client::shelf::Put::Link { url, title })
+        .collect()
 }
 
 /// A line of a sheet: pressing it runs `press`.
@@ -862,10 +868,11 @@ fn sheet(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     rows = rows.child(sheet_row("menu-link", "Copy link", k, move |st, tx| {
         copy_link(st, at, tx)
     }));
-    if let Some(put) = shelf_link(st, at) {
+    let puts = shelf_links(st, at);
+    if !puts.is_empty() {
         rows = rows.child(sheet_row("menu-shelf", "Put on shelf", k, move |st, _| {
             close(st);
-            super::shelf::ask(st, put.clone(), None);
+            super::shelf::ask_links(st, puts.clone());
         }));
     }
     rows = rows.child(sheet_row("menu-share", "Share…", k, move |st, tx| {

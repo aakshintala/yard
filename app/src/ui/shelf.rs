@@ -26,6 +26,8 @@ pub struct Shelf {
     name: String,
     origin: String,
     read: Read,
+    /// The newest read asked for: an older one landing after it is dropped.
+    seq: u64,
 }
 
 enum Read {
@@ -45,6 +47,8 @@ pub struct Open {
 /// page that asked, read again once it lands.
 struct Picking {
     what: Put,
+    /// A post with several links asks which one first; empty once it is chosen.
+    links: Vec<Put>,
     to: Vec<(Channel, String)>,
     ticket: Option<u64>,
 }
@@ -68,6 +72,7 @@ pub(crate) fn toggle(st: &mut State, channel: Channel, name: String) {
             name,
             origin,
             read: Read::Loading,
+            seq: 0,
         }),
     );
     reread(st, st.next - 1);
@@ -75,15 +80,19 @@ pub(crate) fn toggle(st: &mut State, channel: Channel, name: String) {
 
 /// Reads the shelf at stack id `at` again. A read that fails keeps a shelf already drawn.
 fn reread(st: &mut State, at: u64) {
-    let Some(Screen::Shelf(s)) = st.screens.iter().find(|(i, _)| *i == at).map(|(_, s)| s) else {
+    let Some(Screen::Shelf(s)) = st.screens.iter_mut().find(|(i, _)| *i == at).map(|(_, s)| s) else {
         return;
     };
-    let (origin, channel) = (s.origin.clone(), s.channel.clone());
+    s.seq += 1;
+    let (origin, channel, seq) = (s.origin.clone(), s.channel.clone(), s.seq);
     super::run(
         st,
         move |f| client::get(f, &origin, &channel),
         move |st, answer, _: &mut Tx| {
             if let Some((_, Screen::Shelf(s))) = st.screens.iter_mut().find(|(i, _)| *i == at) {
+                if s.seq != seq {
+                    return;
+                }
                 match answer {
                     Ok(shelf) => s.read = Read::Ready(shelf),
                     Err(_) if matches!(s.read, Read::Ready(_)) => {}
@@ -215,8 +224,8 @@ fn kind(item: &Item) -> (&'static Icon, &'static str) {
     }
 }
 
-/// The line under a row's title: a ticket's id, state and lane or time; any other item's who
-/// added it and when; and on a pinned one who pinned it.
+/// The line under a row's title: a ticket's id, state and lane or time; then, on every item,
+/// who added it and when; and on a pinned one who pinned it.
 pub(super) fn under(item: &Item) -> String {
     let mut out = if item.kind == "ticket" {
         let state = item.state.as_deref().unwrap_or("unknown");
@@ -224,7 +233,12 @@ pub(super) fn under(item: &Item) -> String {
             Some(lane) if state == "running" => lane.clone(),
             _ => super::when(item.at),
         };
-        format!("{} · {state} · {last}", item.reference)
+        format!(
+            "{} · {state} · {last} · {} · {}",
+            item.reference,
+            home::name(&item.by),
+            super::when(item.at)
+        )
     } else {
         format!("{} · {}", home::name(&item.by), super::when(item.at))
     };
@@ -290,18 +304,31 @@ fn line(item: &Item, origin: &str, k: &Kit) -> El {
         )
 }
 
-/// A row pressed: a file opens in the console's viewer, a link at its address, a ticket as the
-/// side card from 900 points and as its page under.
-fn open(st: &mut State, origin: &str, item: &Item, tx: &mut Tx) {
+/// Where a row goes.
+#[derive(Debug, PartialEq)]
+pub(super) enum Dest {
+    /// A file's viewer or a link's address, in the browser.
+    Url(String),
+    Ticket(String),
+}
+
+/// Where `item` opens: a file in the console's viewer, a link at its address, a ticket as itself.
+pub(super) fn dest(origin: &str, item: &Item) -> Option<Dest> {
     match item.kind.as_str() {
-        "file" => {
-            if let Ok(id) = item.reference.parse() {
-                crate::platform::open_url(tx, &files::viewer(origin, id));
-            }
-        }
-        "ticket" if st.width.get() >= super::WIDE => ticket::open_card(st, item.reference.clone()),
-        "ticket" => ticket::open(st, item.reference.clone()),
-        _ => crate::platform::open_url(tx, &item.reference),
+        "file" => Some(Dest::Url(files::viewer(origin, item.reference.parse().ok()?))),
+        "ticket" => Some(Dest::Ticket(item.reference.clone())),
+        _ => Some(Dest::Url(item.reference.clone())),
+    }
+}
+
+/// A row pressed: a file or link opens outside, a ticket as the side card from 900 points and as
+/// its page under.
+fn open(st: &mut State, origin: &str, item: &Item, tx: &mut Tx) {
+    match dest(origin, item) {
+        Some(Dest::Url(url)) => crate::platform::open_url(tx, &url),
+        Some(Dest::Ticket(id)) if st.width.get() >= super::WIDE => ticket::open_card(st, id),
+        Some(Dest::Ticket(id)) => ticket::open(st, id),
+        None => {}
     }
 }
 
@@ -324,23 +351,129 @@ pub(super) fn ask(st: &mut State, what: Put, ticket: Option<u64>) {
         seen.push(c.clone());
         new
     });
-    st.shelf.put = Some(Picking { what, to, ticket });
+    st.shelf.put = Some(Picking {
+        what,
+        links: Vec::new(),
+        to,
+        ticket,
+    });
 }
 
-/// The first web address in a post's words, with its title: a Markdown link's words, else the
-/// address without its scheme. "Put on shelf" on a post puts it.
-pub(super) fn first_link(words: &str) -> Option<(String, String)> {
-    let at = ["https://", "http://"].iter().filter_map(|s| words.find(s)).min()?;
-    let end = words[at..]
-        .find(|c: char| c.is_whitespace() || matches!(c, ')' | '>' | '<' | '"'))
-        .map_or(words.len(), |e| at + e);
-    let url = words[at..end].trim_end_matches(['.', ',', ';', ':', '!', '?']).to_owned();
-    let title = words[..at]
-        .strip_suffix("](")
-        .and_then(|before| before.rfind('[').map(|o| before[o + 1..].trim().to_owned()))
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| url.split_once("://").map_or(url.clone(), |(_, rest)| rest.to_owned()));
-    Some((url, title))
+/// The Markdown link opening at `cs[at]`, `[`: its address, its words and where it ends.
+fn markdown_link(cs: &[char], code: &[bool], at: usize) -> Option<(String, String, usize)> {
+    let close = (at + 1..cs.len()).find(|&j| cs[j] == ']' || code[j])?;
+    if cs[close] != ']' || code[close] || cs.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let mut depth = 0;
+    let end = (close + 1..cs.len()).find(|&j| {
+        match cs[j] {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        depth == 0
+    })?;
+    let url: String = cs[close + 2..end].iter().collect();
+    let url = url.split_whitespace().next().unwrap_or("").to_owned();
+    let title: String = cs[at + 1..close].iter().collect();
+    Some((url, title.trim().to_owned(), end + 1))
+}
+
+/// "Put on shelf" for a post's `links`: the one link, or a choice among them first.
+pub(super) fn ask_links(st: &mut State, mut links: Vec<Put>) {
+    let Some(first) = links.first().cloned() else { return };
+    ask(st, first, None);
+    if let (true, Some(p)) = (links.len() > 1, st.shelf.put.as_mut()) {
+        p.links = std::mem::take(&mut links);
+    }
+}
+
+/// The web addresses in a post's words, in order, each with its title: a Markdown link's words,
+/// else the address without its scheme. Code (fenced or inline) holds none, a Markdown link's
+/// address may hold balanced parentheses, and a bare address does not end on a stray `)`.
+pub(super) fn links(words: &str) -> Vec<(String, String)> {
+    let cs: Vec<char> = words.chars().collect();
+    let mut code = vec![false; cs.len()];
+    let (mut i, mut fenced) = (0, false);
+    while i < cs.len() {
+        let line_start = i == 0 || cs[i - 1] == '\n';
+        if cs[i] == '`' {
+            let n = cs[i..].iter().take_while(|c| **c == '`').count();
+            if n >= 3 && line_start || fenced {
+                if n >= 3 {
+                    fenced = !fenced;
+                }
+                code[i..i + n.max(1)].fill(true);
+                i += n.max(1);
+                continue;
+            }
+            // An inline span runs to the next run of as many backticks, else is plain text.
+            let close = (i + n..cs.len()).find(|&j| {
+                cs[j] == '`' && cs[j..].iter().take_while(|c| **c == '`').count() == n
+            });
+            if let Some(j) = close {
+                code[i..j + n].fill(true);
+                i = j + n;
+            } else {
+                i += n;
+            }
+            continue;
+        }
+        code[i] = fenced;
+        i += 1;
+    }
+    let web = |at: usize| {
+        ["https://", "http://"]
+            .iter()
+            .any(|s| cs[at..].iter().take(s.len()).copied().eq(s.chars()))
+    };
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut add = |url: String, title: Option<String>| {
+        if out.iter().all(|(u, _)| *u != url) {
+            let title = title.filter(|t| !t.is_empty()).unwrap_or_else(|| {
+                url.split_once("://").map_or(url.clone(), |(_, rest)| rest.to_owned())
+            });
+            out.push((url, title));
+        }
+    };
+    let mut i = 0;
+    while i < cs.len() {
+        if code[i] {
+            i += 1;
+            continue;
+        }
+        let link = if cs[i] == '[' { markdown_link(&cs, &code, i) } else { None };
+        if let Some((url, title, end)) = link {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                add(url, Some(title));
+            }
+            i = end;
+            continue;
+        }
+        if web(i) {
+            let end = (i..cs.len())
+                .find(|&j| cs[j].is_whitespace() || matches!(cs[j], '<' | '>' | '"') || code[j])
+                .unwrap_or(cs.len());
+            let mut url: String = cs[i..end].iter().collect();
+            loop {
+                let before = url.len();
+                url = url.trim_end_matches(['.', ',', ';', ':', '!', '?']).to_owned();
+                let (o, c) = (url.matches('(').count(), url.matches(')').count());
+                if c > o && url.ends_with(')') {
+                    url.pop();
+                }
+                if url.len() == before {
+                    break;
+                }
+            }
+            add(url, None);
+            i = end;
+            continue;
+        }
+        i += 1;
+    }
+    out
 }
 
 /// The channel open under the screen drawn: a shelf's, a channel's, or an open thread's.
@@ -400,6 +533,26 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     }
     let Some(p) = &st.shelf.put else { return };
     let mut list = col().key("shelf-to").w_full().gap(2.0);
+    if !p.links.is_empty() {
+        for (i, put) in p.links.iter().enumerate() {
+            let Put::Link { url, title } = put else { continue };
+            let chosen = put.clone();
+            list = list.child(
+                rune_kit::Button::new(format!("{title} · {url}"))
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |st: &mut State| {
+                        if let Some(p) = &mut st.shelf.put {
+                            p.what = chosen.clone();
+                            p.links.clear();
+                        }
+                    })
+                    .build(k)
+                    .key(format!("shelf-link-{i}"))
+                    .w_full(),
+            );
+        }
+        return picker(list, "Which link?", layer, k);
+    }
     for (c, shown) in &p.to {
         let key = match c {
             Channel::General => "shelf-to-general".to_owned(),
@@ -418,7 +571,11 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
                 .w_full(),
         );
     }
-    Dialog::new("shelf-put", "Put on shelf")
+    picker(list, "Put on shelf", layer, k);
+}
+
+fn picker(list: El, title: &str, layer: &mut Vec<El>, k: &Kit) {
+    Dialog::new("shelf-put", title)
         .open(true)
         .width(320.0)
         .fit()

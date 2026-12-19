@@ -102,10 +102,10 @@ shelf-body "" 632 89 560 703 bg=#e0e0e0 ink=#202020
 - "Tickets" 632 163 560 26 bg=#e0e0e0 ink=#606060
 - "Replay a Mac lane's events after a network break" 676 197 426 20 bg=#e0e0e0 ink=#202020
 - "Ticket" 1108 197 32 20 bg=#e0e0e0 ink=#808080
-- "t-44 · running · mac" 676 217 464 12 bg=#e0e0e0 ink=#606060
+- "t-44 · running · mac · You · 2 Dec 11:30" 676 217 464 12 bg=#e0e0e0 ink=#606060
 - "Lane hosts connect out to yardd for launch orders" 676 245 426 20 bg=#e0e0e0 ink=#202020
 - "Ticket" 1108 245 32 20 bg=#e0e0e0 ink=#808080
-- "t-42 · done · 2 Dec 09:50" 676 265 464 12 bg=#e0e0e0 ink=#606060
+- "t-42 · done · 2 Dec 09:50 · Planner · 2 Dec 09:50" 676 265 464 12 bg=#e0e0e0 ink=#606060
 - "From threads, newest first" 632 285 560 26 bg=#e0e0e0 ink=#606060
 - "timeline.html" 676 319 440 20 bg=#e0e0e0 ink=#202020
 - "File" 1122 319 18 20 bg=#e0e0e0 ink=#808080

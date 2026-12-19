@@ -120,17 +120,18 @@ fn of_ref(r: &Ref) -> Line {
     ticket(r, mark)
 }
 
-/// A shelf item from this thread: "Pinned" at the right when pinned, else a ticket's id.
+/// A shelf item from this thread: "Pinned" at the right when pinned, and a ticket's id.
 fn shelved(item: &crate::client::shelf::Item) -> Line {
     let (mark, go) = match item.kind.as_str() {
         "file" => (Mark::File, Go::File(item.reference.clone())),
         "ticket" => (Mark::Ticket, Go::Ticket(item.reference.clone())),
         _ => (Mark::Link, Go::Link(item.reference.clone())),
     };
-    let shown = match () {
-        () if item.pinned_by.is_some() => Some("Pinned".to_owned()),
-        () if item.kind == "ticket" => Some(item.reference.clone()),
-        () => None,
+    let shown = match (item.pinned_by.is_some(), item.kind == "ticket") {
+        (true, true) => Some(format!("Pinned · {}", item.reference)),
+        (true, false) => Some("Pinned".to_owned()),
+        (false, true) => Some(item.reference.clone()),
+        (false, false) => None,
     };
     Line {
         mark,
@@ -670,6 +671,52 @@ mod tests {
         let ticket = read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Ticket(t) if t.id == "t-9")));
         assert!(ticket, "t-9 opens");
         assert!(!has(&rt, "rail-panel"));
+    }
+
+    fn item(kind: &str, reference: &str, pinned: bool) -> crate::client::shelf::Item {
+        crate::client::shelf::Item {
+            id: 1,
+            kind: kind.into(),
+            reference: reference.into(),
+            title: "T".into(),
+            by: "owner".into(),
+            at: 0,
+            topic: Some(500),
+            pinned_by: pinned.then(|| "owner".to_owned()),
+            pinned_at: None,
+            state: None,
+            lane: None,
+        }
+    }
+
+    #[test]
+    fn shelf_rows_go_to_their_item_and_a_pinned_ticket_keeps_its_id() {
+        assert_eq!(shelved(&item("file", "4", false)).go, Go::File("4".into()));
+        assert_eq!(shelved(&item("link", "https://e.test/", false)).go, Go::Link("https://e.test/".into()));
+        assert_eq!(shelved(&item("ticket", "t-9", false)).go, Go::Ticket("t-9".into()));
+        assert_eq!(shelved(&item("ticket", "t-9", false)).shown.as_deref(), Some("t-9"));
+        assert_eq!(shelved(&item("ticket", "t-9", true)).shown.as_deref(), Some("Pinned · t-9"));
+        assert_eq!(shelved(&item("file", "4", true)).shown.as_deref(), Some("Pinned"));
+        assert_eq!(shelved(&item("file", "4", false)).shown, None);
+    }
+
+    #[test]
+    fn pressing_a_shelf_ticket_row_opens_the_ticket() {
+        let fake = Arc::new(Fake::console());
+        let mut thread: serde_json::Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+        thread["id"] = 500.into();
+        thread["shelf"] = serde_json::json!([
+            {"id": 9, "kind": "ticket", "ref": "t-44", "title": "Shelved ticket", "by": "owner",
+                "at": 1796200000000_i64, "topic": 500, "state": "open"},
+        ]);
+        fake.serve("/api/topics/500", thread.to_string());
+        let mut rt = opened(&fake, WIDE, 500);
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        let at = rows(&rt).iter().position(|l| l == "Shelved ticket").expect("the shelf row");
+        rt.click(&format!("rail-row-{at}"));
+        crate::ui_tests::until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Ticket(t) if t.id == "t-44")));
     }
 
     #[test]
