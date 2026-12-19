@@ -968,7 +968,7 @@ mod tests {
             .append_event(id, "job.started", &json!({"job": 4, "revision": 1}))
             .unwrap();
         park(&store, id, PUSH);
-        let reason = refusal(store.unpark(id, "flywheel", || Ok(())));
+        let reason = refusal(store.unpark_why(id, "flywheel", false, Some("r"), || Ok(())));
         assert!(reason.contains("one retry"), "{reason}");
         let ruling = store.unpark_with_ruling(
             id,
@@ -1011,7 +1011,9 @@ mod tests {
         let mut ran = request("surveyor", &name, true);
         ran.read_park = Some(a.seq);
         // Another role releases A, and the same command is refused again.
-        store.unpark(id, "flywheel", || Ok(())).unwrap();
+        store
+            .unpark_why(id, "flywheel", false, Some("r"), || Ok(()))
+            .unwrap();
         let b = park(&store, id, PUSH);
         assert_ne!(a.seq, b.seq);
         let reason = refusal(store.unpark_override(id, &ran, &clean(), || Ok(())));

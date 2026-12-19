@@ -104,7 +104,7 @@ fn item_id(id: &str) -> Result<i64, Refusal> {
 }
 
 /// `GET /api/works/{slug}/shelf`, or with no `work` `GET /api/general/shelf`;
-/// `None` for a slug no piece of work or stream has. Sections: `pinned`,
+/// `None` for a slug no channel or piece of work has. Sections: `pinned`,
 /// oldest pin first; `tickets`, the unpinned ticket items, open first and
 /// then newest first; `items`, the unpinned files and links, newest first.
 pub fn channel(store: &Store, work: Option<&str>) -> Result<Option<Value>, StoreError> {

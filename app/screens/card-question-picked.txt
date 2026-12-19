@@ -99,9 +99,9 @@ question-18 "" 54 1498 320 616 bg=#e0e0e0 ink=#202020
 - "↩" 262 1456 15 20 bg=#e0e0e0 ink=#202020
 - "↪" 303 1456 15 20 bg=#e0e0e0 ink=#202020
 - "⋮" 343 1456 9 20 bg=#e0e0e0 ink=#202020
-reply "" 20 2229 350 51 bg=#e0e0e0 ink=#808080
-send "" 265 2290 105 24 bg=#e0e0e0 ink=#202020 label="Send answer"
-- "Send answer" 277 2292 81 20 bg=#e0e0e0 ink=#202020
+reply "" 18 2229 354 51 bg=#e0e0e0 ink=#808080
+send "" 255 2288 105 24 bg=#e0e0e0 ink=#202020 label="Send answer"
+- "Send answer" 267 2290 81 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 2342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 2369 31 12 bg=#e0e0e0 ink=#2080e0

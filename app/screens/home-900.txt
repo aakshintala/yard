@@ -45,28 +45,27 @@ main "" 300 28 600 772 bg=#e0e0e0 ink=#202020
 channel "" 300 36 592 756 bg=#e0e0e0 ink=#202020
 - "General" 316 52 63 21 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 387 56 117 12 bg=#e0e0e0 ink=#808080
-channel-shelf "" 832 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
-channel-list "" 300 89 592 562 bg=#e0e0e0 ink=#202020
-- "2 Dec" 581 467 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 323 517 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Y" 326 499 8 12 bg=#e0e0e0 ink=#202020
-- "Yard" 354 491 28 20 bg=#e0e0e0 ink=#202020
-- "needs you" 396 495 55 12 bg=#e0e0e0 ink=#806000
-- "12:58" 465 495 28 12 bg=#e0e0e0 ink=#808080
-- "The failing check is the socket test on Linux. It started with the merge at 15:37." 354 515 522 20 bg=#e0e0e0 ink=#202020
-- "2 replies" 354 541 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 13:00" 426 541 82 12 bg=#e0e0e0 ink=#808080
-- "Reply" 323 597 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 316 571 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 326 579 8 12 bg=#e0e0e0 ink=#202020
-- "You" 354 571 24 20 bg=#e0e0e0 ink=#202020
-- "12:30" 386 575 28 12 bg=#e0e0e0 ink=#808080
-- "Nothing has merged since noon. What's stuck?" 354 595 522 20 bg=#e0e0e0 ink=#202020
-- "1 reply" 366 621 34 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:48" 428 621 83 12 bg=#e0e0e0 ink=#808080
+channel-list "" 300 89 592 550 bg=#e0e0e0 ink=#202020
+- "2 Dec" 581 455 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 505 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Y" 326 487 8 12 bg=#e0e0e0 ink=#202020
+- "Yard" 354 479 28 20 bg=#e0e0e0 ink=#202020
+- "needs you" 396 483 55 12 bg=#e0e0e0 ink=#806000
+- "12:58" 465 483 28 12 bg=#e0e0e0 ink=#808080
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 354 503 522 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 354 529 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 13:00" 426 529 82 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 585 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 316 559 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 326 567 8 12 bg=#e0e0e0 ink=#202020
+- "You" 354 559 24 20 bg=#e0e0e0 ink=#202020
+- "12:30" 386 563 28 12 bg=#e0e0e0 ink=#808080
+- "Nothing has merged since noon. What's stuck?" 354 583 522 20 bg=#e0e0e0 ink=#202020
+- "1 reply" 366 609 34 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:48" 428 609 83 12 bg=#e0e0e0 ink=#808080
 new-replies "" 472 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
 - "↑ 1 unread thread" 484 103 111 20 bg=#e0e0e0 ink=#202020
 - "Mark all read" 627 103 81 20 bg=#e0e0e0 ink=#202020
-compose "" 312 655 568 126 bg=#e0e0e0 ink=#202020
-compose-text "" 316 701 560 34 bg=#e0e0e0 ink=#808080
-compose-send "" 832 734 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+compose "" 312 643 568 138 bg=#e0e0e0 ink=#202020
+compose-text "" 314 689 564 34 bg=#e0e0e0 ink=#808080
+compose-send "" 822 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

@@ -649,8 +649,8 @@ pub enum TokenCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkCommand {
-    /// Open a piece of work, or with `--stream` a stream. Any role opens a
-    /// piece of work; the triage role opens a stream.
+    /// Open a channel, with or without a keeper. Any role or the owner
+    /// opens one.
     Open {
         /// Its name, in one line of at most 140 bytes.
         #[arg(long)]
@@ -661,26 +661,24 @@ pub enum WorkCommand {
         /// What belongs in it, in one line of at most 140 bytes.
         #[arg(long)]
         scope: String,
-        /// Open a stream: a standing flow of like threads that never ends.
-        #[arg(long, requires = "keeper")]
-        stream: bool,
-        /// A stream's keeper: the role that moves a thread out of it when it
-        /// stops being routine.
-        #[arg(long, requires = "stream")]
+        /// The channel's keeper: the role that looks after its keyed
+        /// threads and moves one out when it stops being routine. A channel
+        /// with a keeper stays current when quiet.
+        #[arg(long)]
         keeper: Option<String>,
         /// The role opening it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]
         by: Option<String>,
     },
-    /// List every piece of work, then every stream: slug, kind, `current` or
-    /// `finished`, open threads, keeper or `-`, and name.
+    /// List every channel without a keeper, then every one with: slug,
+    /// `current` or `finished`, open threads, keeper or `-`, and name.
     List,
     /// Hide a channel: it leaves the console's Channels list and every
     /// count, and stays readable. By the owner (console-api.md, Amendment
     /// 2026-12-06 (10)); General cannot be hidden.
     Hide {
-        /// The piece of work or stream.
+        /// The channel's slug.
         slug: String,
         /// Who hides it: the owner. Default: the caller.
         #[arg(long)]
@@ -689,7 +687,7 @@ pub enum WorkCommand {
     /// Show a hidden channel in the console's Channels list again. By the
     /// owner.
     Show {
-        /// The piece of work or stream.
+        /// The channel's slug.
         slug: String,
         /// Who shows it: the owner. Default: the caller.
         #[arg(long)]
@@ -892,13 +890,13 @@ pub enum TopicCommand {
         #[arg(long)]
         before: Option<i64>,
     },
-    /// Set the piece of work or stream of the topic a post is in, and write
-    /// an event in it naming who placed it. The triage role places any
-    /// thread; any role places one out of a stream.
+    /// Set the channel of the topic a post is in, and write an event in it
+    /// naming who placed it. The triage role places any thread; any role
+    /// places one out of a channel with a keeper.
     Place {
         /// The topic's root, or any post in it.
         topic: i64,
-        /// The piece of work or stream, by slug.
+        /// The channel, by slug.
         #[arg(long, required_unless_present = "general", conflicts_with = "general")]
         work: Option<String>,
         /// Put it in General: out of any piece of work, or a thread not
