@@ -376,6 +376,12 @@ impl LiveJobRunner {
         let paths =
             std::iter::once(link.join("bin")).chain(std::env::split_paths(&self.config.path));
         if let Ok(path) = std::env::join_paths(paths) {
+            // The running yard's directory stays first, ahead of the tools'
+            // bin, so a stale `yard` there never shadows it (t-1105).
+            let path = match &self.git.yard {
+                Some(yard) => yard_first(yard, &path),
+                None => path,
+            };
             command.env("PATH", path);
         }
         command

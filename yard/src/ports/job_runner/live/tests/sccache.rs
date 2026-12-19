@@ -466,12 +466,25 @@ fn a_model_jobs_path_puts_the_running_yard_first() {
     assert_eq!(Some(first.as_path()), yard_binary().parent());
 }
 
-/// t-1105: the plain `yard` an activation finds on its `PATH` is the build
-/// yardd runs: the first `yard` on it answers `--version` as yardd's does.
+/// t-1105: an activation that is launched, and runs plain `yard` inside the
+/// harness, runs the build yardd runs and not a stale `yard` that comes
+/// earlier on the configured `PATH`; that `yard` takes `post --kind post`.
 #[test]
 fn an_activations_plain_yard_is_the_running_build() {
     let setup = Setup::new("path-yard-activation");
     let runner = setup.runner();
+    // A stale build, first on the configured `PATH` after the fake harness.
+    let stale = setup.bin("yard");
+    fs::write(&stale, "#!/bin/sh\necho stale-yard\nexit 3\n").unwrap();
+    fs::set_permissions(&stale, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        setup.bin("claude.pre"),
+        "command -v yard > \"$dir/yard.which\"\n\
+         yard --version > \"$dir/yard.version\" 2>&1\n\
+         yard post --kind post --from coordinator --text hi > \"$dir/yard.post\" 2>&1\n",
+    )
+    .unwrap();
+    setup.record("DONE", "Posted.");
     let spec = JobSpec {
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(crate::ports::job_runner::ActivationJob {
@@ -484,28 +497,58 @@ fn an_activations_plain_yard_is_the_running_build() {
         }),
         ..setup.spec(JobKind::Activation)
     };
-    let order = runner.prepare(&spec).unwrap();
+    let key = "t-0-activation-1000-9";
+    let job = runner.start(key, &spec).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read = |name: &str| fs::read_to_string(setup.bin(name)).unwrap();
+    assert_eq!(
+        read("yard.which").trim(),
+        yard_binary().display().to_string()
+    );
+    let own = crate::testing::command(yard_binary())
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(own.status.success());
+    assert_eq!(read("yard.version"), String::from_utf8(own.stdout).unwrap());
+    // The CLI takes the kind: it is refused for no other reason than that
+    // this test names no yardd to send it to.
+    let post = read("yard.post");
+    assert!(!post.contains("stale-yard"), "{post}");
+    assert!(
+        !post.contains("invalid value") && !post.contains("unknown variant"),
+        "{post}"
+    );
+}
+
+/// t-1105: a job with a tools link keeps the running yard's directory ahead
+/// of the link's `bin`, so a `yard` the tools carry does not shadow it.
+#[test]
+fn a_tools_link_does_not_put_a_stale_yard_ahead_of_the_running_one() {
+    let setup = Setup::new("path-yard-tools");
+    let runner = setup.runner();
+    let tools = setup.root.join("tools-version");
+    fs::create_dir_all(tools.join("bin")).unwrap();
+    fs::write(tools.join("bin/yard"), "#!/bin/sh\nexit 3\n").unwrap();
+    std::os::unix::fs::symlink(&tools, setup.root.join(TOOLS_LINK)).unwrap();
+    let order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
     let command = runner
-        .model_command(JobKind::Activation, &setup.root, &order)
+        .model_command(JobKind::Build, &setup.root, &order)
         .unwrap();
     let path = command
         .get_envs()
         .find(|(key, _)| *key == OsStr::new("PATH"))
         .and_then(|(_, value)| value.map(OsStr::to_os_string))
         .unwrap();
-    let found = std::env::split_paths(&path)
-        .map(|dir| dir.join("yard"))
-        .find(|yard| yard.is_file())
-        .expect("no yard on the activation's PATH");
-    let version = |yard: &std::path::Path| {
-        let out = crate::testing::command(yard)
-            .arg("--version")
-            .output()
-            .unwrap();
-        assert!(out.status.success(), "{}: --version failed", yard.display());
-        String::from_utf8(out.stdout).unwrap()
-    };
-    assert_eq!(version(&found), version(&yard_binary()));
+    let dirs: Vec<_> = std::env::split_paths(&path).collect();
+    let tools_bin = setup.root.join(TOOLS_LINK).join("bin");
+    let at = |dir: &std::path::Path| dirs.iter().position(|d| d == dir).unwrap();
+    assert_eq!(dirs[0].as_path(), yard_binary().parent().unwrap());
+    assert!(at(&tools_bin) > 0);
 }
 
 /// t-1105: the running yard's directory goes first once, and a later copy
