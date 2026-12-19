@@ -371,3 +371,160 @@ fn a_wake_raised_during_the_pause_ends_it_and_the_next_tick_runs() {
     assert_eq!(setup.dispatcher.tick().unwrap(), [waiting]);
     setup.dispatcher.settle();
 }
+
+/// A job runner whose job ends when the test says: `wait` blocks on the
+/// gate, then answers as the fake job does.
+struct Gated {
+    fake: FakeJobRunner,
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+}
+
+impl JobRunner for Gated {
+    fn start(
+        &self,
+        key: &str,
+        spec: &JobSpec,
+    ) -> Result<crate::ports::job_runner::JobHandle, PortError> {
+        self.fake.start(key, spec)
+    }
+    fn find(&self, key: &str) -> Result<Option<crate::ports::job_runner::JobHandle>, PortError> {
+        self.fake.find(key)
+    }
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        self.fake.stop(key)
+    }
+    fn wait(
+        &self,
+        job: &crate::ports::job_runner::JobHandle,
+    ) -> Result<crate::ports::job_runner::JobState, PortError> {
+        let (open, changed) = &*self.gate;
+        let mut open = open.lock().unwrap();
+        while !*open {
+            open = changed.wait(open).unwrap();
+        }
+        self.fake.wait(job)
+    }
+    fn result(
+        &self,
+        job: &crate::ports::job_runner::JobHandle,
+    ) -> Result<crate::ports::job_runner::JobResult, PortError> {
+        self.fake.result(job)
+    }
+}
+
+/// A ticket whose first pass starts a job through the pass's runner and
+/// waits for it; its later passes are its next steps, recorded.
+struct Chained {
+    gate: Arc<(Mutex<bool>, std::sync::Condvar)>,
+    passes: Mutex<Vec<TicketId>>,
+}
+
+impl Lanes for Chained {
+    fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        let first = {
+            let mut passes = self.passes.lock().unwrap();
+            passes.push(id);
+            passes.len() == 1
+        };
+        if first {
+            let live = Live::loaded(config("wake-chained").0, toml::Table::new());
+            let gate = self.gate.clone();
+            let build = move |_: &Config| {
+                Ok(Box::new(Gated {
+                    fake: FakeJobRunner::new(),
+                    gate: gate.clone(),
+                }) as Box<dyn JobRunner>)
+            };
+            let fresh = FreshJobs::new(&live, &build, live.get())
+                .unwrap()
+                .waking(&shared.wake);
+            let handle = fresh.start("k", &job_spec()).unwrap();
+            fresh.wait(&handle).unwrap();
+        }
+        Ok(Report {
+            outcome: Outcome::Wait {
+                step: Step::Build,
+                on: Wait::ChecksPending,
+            },
+            alerts: Vec::new(),
+        })
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+/// D-1101-2: with `tick_secs = 30`, a real job of a ticket ends through the
+/// job runner port while the dispatcher waits on the real wake wait (a fake
+/// clock only counts the 30 s); the same ticket's next step starts at the
+/// floor, and well within 5 s of wall time.
+#[test]
+fn a_job_ending_through_the_runner_starts_the_same_tickets_next_step_within_the_floor() {
+    let (mut config, _dir) = config("wake-chain");
+    config.service.tick_secs = 30;
+    config.service.wake_floor_secs = 2;
+    // The pass returns once its job has ended and the ticket's next pass is
+    // due at once, so only the dispatcher's sleep can delay it.
+    config.service.wait_secs = 0;
+    let config = one_build_entry(config, 1);
+    let fake = Arc::new(FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let id = ticket(&store, "chained", &[]).id;
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let lanes = Arc::new(Chained {
+        gate: gate.clone(),
+        passes: Mutex::new(Vec::new()),
+    });
+    let shared = Arc::new(Shared::new(4));
+    let mut dispatcher = Dispatcher::new(config, clock, lanes.clone(), shared.clone()).unwrap();
+
+    assert_eq!(dispatcher.tick().unwrap(), [id]);
+    assert!(!shared.wake.raised());
+
+    // The job ends only once the dispatcher is blocked in the wake wait.
+    let ender = {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            while shared.wake.waiters() == 0 {
+                std::thread::yield_now();
+            }
+            let (open, changed) = &*gate;
+            *open.lock().unwrap() = true;
+            changed.notify_all();
+        })
+    };
+    let wall = std::time::Instant::now();
+    let start = fake.monotonic();
+    let mut wait = wait_step(&shared);
+    let stepper = fake.clone();
+    let woken = dispatcher.pause(|step, early| {
+        if early {
+            wait(step, true);
+        }
+        stepper.advance(step);
+    });
+    ender.join().unwrap();
+    assert!(woken, "the job's end did not wake the dispatcher");
+    assert_eq!(fake.monotonic() - start, Duration::from_secs(2));
+    assert!(wall.elapsed() < Duration::from_secs(5));
+
+    // The pass that waited on the job returns, freeing the lane.
+    while shared.lock().running.contains(&id) {
+        std::thread::yield_now();
+    }
+    assert_eq!(dispatcher.tick().unwrap(), [id]);
+    dispatcher.settle();
+    assert_eq!(*lanes.passes.lock().unwrap(), [id, id]);
+}
