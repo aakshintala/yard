@@ -39,6 +39,11 @@ EXAMPLE = APP_DIR / "signing.example.toml"
 ICON = APP_DIR / "icon" / "AppIcon.icon"
 DEFAULT_SETTINGS = Path.home() / ".config" / "yard" / "app" / "signing.toml"
 EXECUTABLE = "yard-app"
+# The iPhone's notification service extension (src/bin/notify.rs): its executable, the class its
+# Info.plist names, and the suffix of its identifier after the app's.
+NOTIFY_EXECUTABLE = "yard-notify"
+PRINCIPAL = "YardNotificationService"
+NOTIFY_SUFFIX = ".notify"
 MIN_IOS = "15.0"
 MIN_MAC = "13.0"
 IOS_TARGET = "aarch64-apple-ios"
@@ -54,7 +59,7 @@ SLEEP = time.sleep
 KEYS = {
     "": {"team", "bundle_id", "console_host", "identity"},
     "mac": {"profile"},
-    "iphone": {"profile", "device"},
+    "iphone": {"profile", "device", "notify_profile"},
 }
 NAME = {"mac": "Mac", "iphone": "iPhone"}
 PROFILE_PLATFORM = {"mac": "OSX", "iphone": "iOS"}
@@ -140,7 +145,7 @@ def placeholders() -> set[str]:
 def load_settings(path: Path, platform: str) -> dict[str, str]:
     """The settings for `platform`, flattened (both platforms' profiles are required, so that
     each is checked before any build): team, bundle_id, console_host, profile (absolute),
-    and identity and device when set."""
+    and identity, device and notify_profile (absolute) when set."""
     if not path.is_file():
         raise Refused([
             f"No settings file at {path}. Copy {EXAMPLE} there and fill it in, "
@@ -177,10 +182,13 @@ def load_settings(path: Path, platform: str) -> dict[str, str]:
         problems.append(f'console_host "{host}" is not a host name: leave out https:// and any path')
     if problems:
         raise Refused(problems)
-    profile = Path(os.path.expanduser(own["profile"]))
-    if not profile.is_absolute():
-        profile = path.parent / profile
-    flat = {"team": team, "bundle_id": bundle, "console_host": host, "profile": str(profile)}
+    def absolute(value: str) -> str:
+        file = Path(os.path.expanduser(value))
+        return str(file if file.is_absolute() else path.parent / file)
+
+    flat = {"team": team, "bundle_id": bundle, "console_host": host, "profile": absolute(own["profile"])}
+    if own.get("notify_profile"):
+        flat["notify_profile"] = absolute(own["notify_profile"])
     if top.get("identity"):
         flat["identity"] = top["identity"]
     if own.get("device"):
@@ -281,6 +289,45 @@ def check_profile(settings: dict[str, str], platform: str) -> tuple[dict, bytes]
     return profile, data
 
 
+def check_notify_profile(settings: dict[str, str]) -> tuple[dict, bytes] | None:
+    """The notification extension's profile and its bytes, once it is for the iPhone, the team and
+    the extension's identifier (`<bundle_id>.notify`) and has not ended; None when the settings
+    name none, and the iPhone then shows the role-only line (app.md, Encrypted notifications)."""
+    if not settings.get("notify_profile"):
+        return None
+    name = "notification extension"
+    path = Path(settings["notify_profile"])
+    if not path.is_file():
+        raise Refused([f"The {name} profile is not at {path}: download it from the developer site"])
+    try:
+        data = path.read_bytes()
+        profile = parse_profile(data)
+    except (OSError, ValueError, plistlib.InvalidFileException, xml.parsers.expat.ExpatError) as e:
+        raise Refused([f"The {name} profile at {path} could not be read: {e}"]) from e
+    problems = []
+    platforms = profile.get("Platform", [])
+    if "iOS" not in platforms:
+        problems.append(f"The {name} profile is for {', '.join(platforms) or 'no platform'}, not the iPhone")
+    teams = profile.get("TeamIdentifier", [])
+    if settings["team"] not in teams:
+        problems.append(
+            f"The {name} profile is for team {', '.join(teams) or '(none)'}; "
+            f"the settings file says {settings['team']}"
+        )
+    ents = profile.get("Entitlements", {})
+    app_id = ents.get("application-identifier") or ents.get("com.apple.application-identifier", "")
+    held = app_id.split(".", 1)[1] if "." in app_id else app_id
+    want = settings["bundle_id"] + NOTIFY_SUFFIX
+    if held != want:
+        problems.append(f"The {name} profile is for identifier {held or '(none)'}; it must be {want}")
+    ends = profile.get("ExpirationDate")
+    if ends is not None and ends <= now():
+        problems.append(f"The {name} profile ended on {ends:%d %b %Y}: make it again on the developer site")
+    if problems:
+        raise Refused(problems)
+    return profile, data
+
+
 def run(*cmd: str, **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=False, text=True, capture_output=True, **kw)
 
@@ -330,15 +377,21 @@ def choose_identity(settings: dict[str, str], profile: dict, platform: str) -> s
     raise Refused([f"The keychain holds more than one certificate the profile allows ({names}): name one as identity"])
 
 
-def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict, bytes, str]:
-    """Every problem found before the build, all at once."""
+def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict, bytes, str, tuple[dict, bytes] | None]:
+    """Every problem found before the build, all at once. The last is the notification
+    extension's checked profile and its bytes, or None when the iPhone's settings name none."""
     problems: list[str] = []
-    settings, profile, data, identity = None, None, b"", ""
+    settings, profile, data, identity, notify = None, None, b"", "", None
     try:
         settings = load_settings(settings_path, platform)
         profile, data = check_profile(settings, platform)
     except Refused as e:
         problems += e.problems
+    if settings is not None and platform == "iphone":
+        try:
+            notify = check_notify_profile(settings)
+        except Refused as e:
+            problems += e.problems
     if settings is not None:
         # The other platform's profile too: a wrong one is found now, not at the next install
         # on that platform.
@@ -358,9 +411,16 @@ def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict,
                 identity = choose_identity(settings, profile, platform)
             except Refused as e:
                 problems += e.problems
+        if identity and notify is not None:
+            allowed = {hashlib.sha1(c).hexdigest().upper() for c in notify[0].get("DeveloperCertificates", [])}
+            if identity not in allowed:
+                problems.append(
+                    "The notification extension profile does not allow the certificate the app is "
+                    "signed with: add it to that profile and download it again"
+                )
     if problems:
         raise Refused(problems)
-    return settings, profile, data, identity
+    return settings, profile, data, identity, notify
 
 
 def git(*args: str) -> str:
@@ -368,7 +428,8 @@ def git(*args: str) -> str:
 
 
 def build(platform: str) -> Path:
-    """The release executable."""
+    """The release executable. Cargo builds every binary, so the notification extension's
+    (NOTIFY_EXECUTABLE) is beside it."""
     env = dict(os.environ)
     cmd = ["cargo", "build", "--release", "--locked"]
     if platform == "iphone":
@@ -415,7 +476,8 @@ def info_plist(platform: str, settings: dict[str, str], commit: str) -> dict:
 
 def entitlements(platform: str, settings: dict[str, str]) -> dict:
     """Development signing, push through Apple's sandbox, and the console's host as an associated
-    domain the device fetches directly (`?mode=developer`, Sign-in)."""
+    domain the device fetches directly (`?mode=developer`, Sign-in). On the iPhone, the Keychain
+    group the app shares with its notification extension, where the notification key is kept."""
     team, app_id = settings["team"], f"{settings['team']}.{settings['bundle_id']}"
     domains = [f"webcredentials:{settings['console_host']}?mode=developer"]
     if platform == "mac":
@@ -431,8 +493,56 @@ def entitlements(platform: str, settings: dict[str, str]) -> dict:
         "com.apple.developer.team-identifier": team,
         "aps-environment": "development",
         "com.apple.developer.associated-domains": domains,
+        "keychain-access-groups": [app_id],
         "get-task-allow": True,
     }
+
+
+def notify_info_plist(settings: dict[str, str], commit: str) -> dict:
+    """The notification extension's Info.plist: its versions are the app's, as the system
+    requires of an extension inside it."""
+    app = info_plist("iphone", settings, commit)
+    return {
+        "CFBundleDevelopmentRegion": "en",
+        "CFBundleName": "YardNotify",
+        "CFBundleDisplayName": "Yard",
+        "CFBundleIdentifier": settings["bundle_id"] + NOTIFY_SUFFIX,
+        "CFBundleExecutable": NOTIFY_EXECUTABLE,
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundlePackageType": "XPC!",
+        "CFBundleShortVersionString": app["CFBundleShortVersionString"],
+        "CFBundleVersion": app["CFBundleVersion"],
+        "MinimumOSVersion": MIN_IOS,
+        "UIDeviceFamily": [1],
+        "UIRequiredDeviceCapabilities": ["arm64"],
+        "NSExtension": {
+            "NSExtensionPointIdentifier": "com.apple.usernotifications.service",
+            "NSExtensionPrincipalClass": PRINCIPAL,
+        },
+    }
+
+
+def notify_entitlements(settings: dict[str, str]) -> dict:
+    """The extension's own identifier, and the app's Keychain group, where it reads the key."""
+    team = settings["team"]
+    return {
+        "application-identifier": f"{team}.{settings['bundle_id']}{NOTIFY_SUFFIX}",
+        "com.apple.developer.team-identifier": team,
+        "keychain-access-groups": [f"{team}.{settings['bundle_id']}"],
+        "get-task-allow": True,
+    }
+
+
+def sign(identity: str, ents: dict, path: Path) -> None:
+    with tempfile.NamedTemporaryFile("wb", suffix=".entitlements", delete=False) as f:
+        f.write(plistlib.dumps(ents))
+    try:
+        subprocess.run(
+            ["codesign", "--force", "--timestamp=none", "--sign", identity, "--entitlements", f.name, str(path)],
+            check=True,
+        )
+    finally:
+        os.unlink(f.name)
 
 
 def add_icon(platform: str, app: Path) -> None:
@@ -464,9 +574,11 @@ def add_icon(platform: str, app: Path) -> None:
     info.write_bytes(plistlib.dumps(plistlib.loads(info.read_bytes()) | keys))
 
 
-def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str, commit: str, profile: bytes) -> Path:
+def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str, commit: str, profile: bytes,
+           notify: bytes | None = None) -> Path:
     """Yard.app under target/install/<platform>, with the checked profile's bytes embedded and
-    signed."""
+    signed. On the iPhone with the extension's checked profile `notify`, the extension goes in
+    PlugIns/YardNotify.appex, its executable from beside `binary`, signed before the app."""
     app = APP_DIR / "target" / "install" / platform / "Yard.app"
     if app.exists():
         shutil.rmtree(app)
@@ -482,16 +594,15 @@ def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str,
     info.write_bytes(plistlib.dumps(info_plist(platform, settings, commit)))
     add_icon(platform, app)
     embedded.write_bytes(profile)
-    with tempfile.NamedTemporaryFile("wb", suffix=".entitlements", delete=False) as f:
-        f.write(plistlib.dumps(entitlements(platform, settings)))
-    try:
-        print("Signing; the Keychain may ask for the certificate's key.")
-        subprocess.run(
-            ["codesign", "--force", "--timestamp=none", "--sign", identity, "--entitlements", f.name, str(app)],
-            check=True,
-        )
-    finally:
-        os.unlink(f.name)
+    print("Signing; the Keychain may ask for the certificate's key.")
+    if platform == "iphone" and notify is not None:
+        appex = app / "PlugIns" / "YardNotify.appex"
+        appex.mkdir(parents=True)
+        shutil.copy2(binary.with_name(NOTIFY_EXECUTABLE), appex / NOTIFY_EXECUTABLE)
+        (appex / "Info.plist").write_bytes(plistlib.dumps(notify_info_plist(settings, commit)))
+        (appex / "embedded.mobileprovision").write_bytes(notify)
+        sign(identity, notify_entitlements(settings), appex)
+    sign(identity, entitlements(platform, settings), app)
     return app
 
 
@@ -565,10 +676,12 @@ def install_mac(app: Path, settings: dict[str, str]) -> None:
         print("Opened the new copy.")
 
 
-def choose_device(settings: dict[str, str], profile: dict) -> str:
-    """The iPhone named by `device`, or the only one paired with this Mac."""
-    if settings.get("device"):
-        return settings["device"]
+def choose_device(settings: dict[str, str], profile: dict, notify: dict | None = None) -> str:
+    """The iPhone named by `device`, or the only one paired with this Mac, which the iPhone
+    profile and the notification extension's profile (`notify`, when there is one) both list.
+    A named phone devicectl lists, by identifier, UDID, serial number or name, is checked the
+    same way; one it does not list is passed on for devicectl to report."""
+    named = settings.get("device")
     with tempfile.TemporaryDirectory() as d:
         out = Path(d) / "devices.json"
         listed = run("xcrun", "devicectl", "list", "devices", "--json-output", str(out))
@@ -576,27 +689,46 @@ def choose_device(settings: dict[str, str], profile: dict) -> str:
             why = (listed.stderr.strip() or listed.stdout.strip() or "no output").splitlines()[-1]
             raise Refused([f"devicectl could not list the devices ({listed.returncode}): {why}"])
         devices = json.loads(out.read_text())["result"]["devices"] if out.exists() else []
-    phones = [
-        d for d in devices
-        if d.get("hardwareProperties", {}).get("platform") == "iOS"
-        and d.get("connectionProperties", {}).get("pairingState") == "paired"
-    ]
-    if len(phones) != 1:
-        found = "none is" if not phones else f"{len(phones)} are"
-        raise Refused([
-            f"Pair one iPhone with this Mac ({found}): connect it by cable and trust this Mac, "
-            "or name one as [iphone] device"
-        ])
-    phone = phones[0]
+    if named:
+        phone = next(
+            (
+                d for d in devices
+                if named in (
+                    d.get("identifier"),
+                    d.get("hardwareProperties", {}).get("udid"),
+                    d.get("hardwareProperties", {}).get("serialNumber"),
+                    d.get("deviceProperties", {}).get("name"),
+                )
+            ),
+            None,
+        )
+        if phone is None:
+            return named
+    else:
+        phones = [
+            d for d in devices
+            if d.get("hardwareProperties", {}).get("platform") == "iOS"
+            and d.get("connectionProperties", {}).get("pairingState") == "paired"
+        ]
+        if len(phones) != 1:
+            found = "none is" if not phones else f"{len(phones)} are"
+            raise Refused([
+                f"Pair one iPhone with this Mac ({found}): connect it by cable and trust this Mac, "
+                "or name one as [iphone] device"
+            ])
+        phone = phones[0]
     udid = phone.get("hardwareProperties", {}).get("udid")
-    if udid and udid not in profile.get("ProvisionedDevices", [udid]):
-        name = phone.get("deviceProperties", {}).get("name", udid)
-        raise Refused([f"{name} is not in the iPhone profile: register it, then make the profile again"])
+    name = phone.get("deviceProperties", {}).get("name", udid)
+    # The extension's profile too: a phone it does not list will not run the embedded extension,
+    # and its notifications keep the role-only line.
+    for which, held in (("iPhone", profile), ("notification extension", notify)):
+        if udid and held is not None and udid not in held.get("ProvisionedDevices", [udid]):
+            raise Refused([f"{name} is not in the {which} profile: register it, then make the profile again"])
     return phone["identifier"]
 
 
-def install_iphone(app: Path, settings: dict[str, str], profile: dict) -> None:
-    device = choose_device(settings, profile)
+def install_iphone(app: Path, settings: dict[str, str], profile: dict, notify: dict | None = None) -> None:
+    device = choose_device(settings, profile, notify)
     subprocess.run(["xcrun", "devicectl", "device", "install", "app", "--device", device, str(app)], check=True)
     print(
         "Installed on the iPhone. The first time, trust the developer under Settings, General, "
@@ -619,18 +751,24 @@ def main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     settings_path = args.settings or Path(os.environ.get("YARD_APP_SIGNING") or DEFAULT_SETTINGS)
     try:
-        settings, profile, data, identity = preflight(settings_path.expanduser(), args.platform)
+        settings, profile, data, identity, notify = preflight(settings_path.expanduser(), args.platform)
         if args.check:
             print(f"Ready to build for the {NAME[args.platform]}.")
             return 0
         commit = git("rev-parse", "--short=12", "HEAD") or "unknown"
         if git("status", "--porcelain", "--", "."):
             commit += " with changes"
-        app = bundle(args.platform, settings, build(args.platform), identity, commit, data)
+        app = bundle(args.platform, settings, build(args.platform), identity, commit, data,
+                     notify[1] if notify else None)
+        if args.platform == "iphone" and notify is None:
+            print(
+                "No [iphone] notify_profile in the settings: the app is built without its "
+                "notification extension, so notifications show the role-only line."
+            )
         if args.platform == "mac":
             install_mac(app, settings)
         else:
-            install_iphone(app, settings, profile)
+            install_iphone(app, settings, profile, notify[0] if notify else None)
     except Refused as e:
         print(f"install.py {args.platform}: refused:", file=sys.stderr)
         for line in e.problems:

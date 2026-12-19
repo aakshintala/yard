@@ -14,6 +14,7 @@ mod ends;
 mod failures;
 mod handoff;
 mod limits;
+mod pass;
 mod resume;
 mod standing;
 mod standup;

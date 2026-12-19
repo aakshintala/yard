@@ -1956,6 +1956,13 @@ pub fn execute_store_on(
             )
         }
         Command::Topic {
+            command: TopicCommand::Pass { post, why },
+        } => {
+            let pass = store.pass_post(*post, why)?;
+            let text = format!("passed post {}: {}", pass.post, pass.why);
+            Output::new(pass, text)
+        }
+        Command::Topic {
             command: TopicCommand::Subscribe { topic, by },
         } => {
             let by = named(by)?;

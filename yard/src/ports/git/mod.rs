@@ -170,6 +170,20 @@ pub struct FileLines {
     pub deleted: u32,
 }
 
+/// One file's lines that git's move detection (`--color-moved=zebra`) marks
+/// as moved in the ticket's branch against main: lines removed here that are
+/// added unchanged elsewhere in the diff, and lines added here that were
+/// removed elsewhere. Under the path [`FileLines`] gives the file
+/// (pipeline.md, "Splitting a big ticket"; t-1151). The lines' text is kept
+/// so a removal pairs only with an addition of the same text, whatever
+/// paths are left out of the count.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MovedLines {
+    pub path: String,
+    pub removed: Vec<String>,
+    pub added: Vec<String>,
+}
+
 /// A change one side of a merge made that the merge commit undid.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Undone {
@@ -596,6 +610,12 @@ pub trait Git {
     /// git's rename detection at its default threshold, so a moved file
     /// counts only the lines the move changed.
     fn branch_lines(&self, worktree: &Worktree) -> Result<Vec<FileLines>, PortError>;
+
+    /// Each file of the same diff as [`Git::branch_lines`] holding lines
+    /// git's move detection marks as moved, with how many it removed and
+    /// added so; a file with none is left out. A renamed file's own move
+    /// is already left out of its counts, so it shows none here.
+    fn moved_lines(&self, worktree: &Worktree) -> Result<Vec<MovedLines>, PortError>;
 
     /// Each file that differs between commits `from` and `to`, with the
     /// lines added and deleted in it, read as [`Git::branch_lines`] reads

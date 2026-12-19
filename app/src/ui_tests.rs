@@ -828,6 +828,11 @@ fn a_good_origin_is_kept_and_home_shows() {
         // Home reads Needs you and the inbox after the field's check; the tickets count is nav's.
         until(&mut rt, |st| st.landed == 2);
         assert!(has(&rt, "home-tickets") && !has(&rt, "owed-2"));
+        // The tap on Connect left the mouse over General's first post, whose hover bar would
+        // cover the day line above it, a text only its edges show and rasterisers draw alike by
+        // no rule.
+        rt.pointer_move(-1.0, -1.0);
+        rt.frame(1.0 / 60.0);
         compare(&mut rt, name);
     }
     // The Mac then opens General beside the left column, and reads its threads.
