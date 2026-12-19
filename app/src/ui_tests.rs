@@ -1407,6 +1407,25 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         });
         assert!(shown.eq_ignore_ascii_case(name), "{key} opened {shown}");
         assert_eq!(read(&mut rt, State::depth), 2);
+        if key == "home-new" {
+            assert_eq!(
+                read(&mut rt, |st| st.boxed()),
+                Some(crate::ui::attach::Target::NewThread),
+                "the box is raised"
+            );
+            for _ in 0..3 {
+                rt.frame(1.0 / 60.0);
+            }
+            let focused = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.focused)
+                .map(|e| e.path);
+            assert!(
+                focused.is_some_and(|p| p.contains("compose-text")),
+                "its field has focus"
+            );
+        }
         rt.click("back");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "home"));

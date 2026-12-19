@@ -21,6 +21,8 @@ pub struct NewChannel {
     /// The one line under the fields: what was wrong, or why the console refused it.
     error: Option<String>,
     sending: bool,
+    /// The last post got no answer: the next send reads the channel back by its slug first.
+    unanswered: bool,
 }
 
 /// "Channels" with its "+", named "New channel". The page draws the Mac's "+" only while the
@@ -41,15 +43,20 @@ pub(super) fn heading(k: &Kit) -> El {
 }
 
 pub fn open(st: &mut State) {
-    let sheet = NewChannel { name: TextEdit::new(String::new()), scope: TextEdit::new(String::new()), error: None, sending: false };
+    let sheet = NewChannel { name: TextEdit::new(String::new()), scope: TextEdit::new(String::new()), error: None, sending: false, unanswered: false };
     super::push(st, Screen::NewChannel(sheet));
 }
 
-fn find(st: &mut State) -> Option<&mut NewChannel> {
-    match st.top_mut() {
-        Screen::NewChannel(s) => Some(s),
-        _ => None,
+/// The sheet `id`, while it is still open: a late answer belongs to the sheet that sent it, not
+/// to whatever screen is on top by then.
+fn sheet(st: &mut State, id: u64) -> Option<&mut NewChannel> {
+    if !st.nav.entries().contains(&id) {
+        return None;
     }
+    st.screens.iter_mut().find_map(|(i, s)| match s {
+        Screen::NewChannel(s) if *i == id => Some(s),
+        _ => None,
+    })
 }
 
 /// The slug the console makes from `name`: lower case, each run of other characters a `-`.
@@ -59,11 +66,73 @@ fn slug(name: &str) -> String {
     words.join("-")
 }
 
+/// What a send came to.
+enum Outcome {
+    /// The channel exists, made by this send or found by its slug.
+    Made,
+    /// Not made, and the console's answer says why.
+    Failed(WriteError),
+    /// Not made as far as a read-back can tell, but the post got no answer: Retry reads back first.
+    NotSent,
+    /// The post got no answer and the read-back got none either.
+    Maybe,
+}
+
+enum Found {
+    Yes,
+    No,
+    Unknown,
+}
+
+/// Reads the channel back by its slug (`GET /api/works/{slug}/shelf`: 200 when it exists, 404
+/// when not; D-309-1).
+fn read_back(fetch: &dyn crate::client::Fetch, origin: &str, slug: &str) -> Found {
+    if slug.is_empty() {
+        return Found::No;
+    }
+    match fetch.get(&format!("{origin}/api/works/{slug}/shelf")) {
+        Ok(a) if a.status == 200 => Found::Yes,
+        Ok(a) if a.status == 404 => Found::No,
+        _ => Found::Unknown,
+    }
+}
+
+/// The post, with the read-back rule of D-309-1: after a send that got no answer the read-back
+/// comes first, and a refusal then opens the channel if it exists.
+fn send(fetch: &dyn crate::client::Fetch, origin: &str, name: &str, body: &str, unanswered: bool) -> Outcome {
+    let slug = slug(name);
+    if unanswered {
+        match read_back(fetch, origin, &slug) {
+            Found::Yes => return Outcome::Made,
+            Found::Unknown => return Outcome::Maybe,
+            Found::No => {}
+        }
+    }
+    match picture::write(fetch, Method::Json, &format!("{origin}/api/works"), body.as_bytes()) {
+        Ok(_) => Outcome::Made,
+        Err(WriteError::NoAnswer) => match read_back(fetch, origin, &slug) {
+            Found::Yes => Outcome::Made,
+            Found::No => Outcome::NotSent,
+            Found::Unknown => Outcome::Maybe,
+        },
+        Err(e @ WriteError::Refused(_)) if unanswered => match read_back(fetch, origin, &slug) {
+            Found::Yes => Outcome::Made,
+            _ => Outcome::Failed(e),
+        },
+        Err(e) => Outcome::Failed(e),
+    }
+}
+
 /// Checks the two lines as the console does (one line each, not blank, at most 140 bytes) and
 /// sends them; `again` when it is the one sent by itself after sign-in.
 fn create(st: &mut State, again: bool) {
+    let id = *st.nav.top();
+    create_at(st, id, again);
+}
+
+fn create_at(st: &mut State, id: u64, again: bool) {
     let Some(origin) = st.kept() else { return };
-    let Some(s) = find(st).filter(|s| !s.sending) else { return };
+    let Some(s) = sheet(st, id).filter(|s| !s.sending) else { return };
     let (name, scope) = (s.name.text.trim().to_owned(), s.scope.text.trim().to_owned());
     let bad = |v: &str| v.is_empty() || v.len() > 140 || v.contains('\n');
     if bad(&name) || bad(&scope) {
@@ -71,38 +140,60 @@ fn create(st: &mut State, again: bool) {
         return;
     }
     (s.sending, s.error) = (true, None);
-    let url = format!("{origin}/api/works");
+    let unanswered = s.unanswered;
     let body = json!({ "name": name, "scope": scope }).to_string();
-    let work = move |fetch: &dyn crate::client::Fetch| picture::write(fetch, Method::Json, &url, body.as_bytes());
-    let started = super::run(st, work, move |st, answer, _: &mut Tx| done(st, name, answer.map(|_| ()), again));
+    let sent = name.clone();
+    let work = move |fetch: &dyn crate::client::Fetch| send(fetch, &origin, &sent, &body, unanswered);
+    let started = super::run(st, work, move |st, outcome, _: &mut Tx| done(st, id, name, outcome, again));
     if !started {
-        done(st, String::new(), Err(WriteError::NoAnswer), again);
+        done(st, id, String::new(), Outcome::Failed(WriteError::NoAnswer), again);
     }
 }
 
-fn done(st: &mut State, name: String, answer: Result<(), WriteError>, again: bool) {
-    if let Some(s) = find(st) {
-        s.sending = false;
-    }
-    match answer {
-        Ok(()) => {
-            super::back(st);
-            home::refresh(st);
-            channel::open(st, Place::Channel(Channel::Work(slug(&name)), name));
+fn done(st: &mut State, id: u64, name: String, outcome: Outcome, again: bool) {
+    let open = match sheet(st, id) {
+        Some(s) => {
+            s.sending = false;
+            true
         }
-        Err(WriteError::SignIn) if !again => {
+        None => false,
+    };
+    match outcome {
+        Outcome::Made => {
+            let on_top = open && *st.nav.top() == id;
+            if on_top {
+                super::back(st);
+            }
+            home::refresh(st);
+            if on_top {
+                channel::open(st, Place::Channel(Channel::Work(slug(&name)), name));
+            }
+        }
+        Outcome::Failed(WriteError::SignIn) if open && !again => {
             let then: super::signin::Again = Box::new(move |st, signed| match signed {
-                true => create(st, true),
-                false => said(st, WriteError::SignIn.line()),
+                true => create_at(st, id, true),
+                false => said(st, id, WriteError::SignIn.line()),
             });
             super::signin::refused(st, then);
         }
-        Err(e) => said(st, e.line()),
+        Outcome::Failed(e) => said(st, id, e.line()),
+        Outcome::NotSent => {
+            if let Some(s) = sheet(st, id) {
+                s.unanswered = true;
+            }
+            said(st, id, WriteError::NoAnswer.line());
+        }
+        Outcome::Maybe => {
+            if let Some(s) = sheet(st, id) {
+                s.unanswered = true;
+            }
+            said(st, id, "Yard did not answer; the channel may have been made".into());
+        }
     }
 }
 
-fn said(st: &mut State, line: String) {
-    if let Some(s) = find(st) {
+fn said(st: &mut State, id: u64, line: String) {
+    if let Some(s) = sheet(st, id) {
         s.error = Some(line);
     }
 }
@@ -153,6 +244,13 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::ui_tests::{KEPT, MAC, PHONE, compare, has, home_settled, kept, read, runtime, texts, until};
 
+    fn find(st: &mut State) -> Option<&mut NewChannel> {
+        match st.top_mut() {
+            Screen::NewChannel(s) => Some(s),
+            _ => None,
+        }
+    }
+
     /// The two fields, as typed.
     fn fill(rt: &mut rune::Runtime<State>, name: &'static str, scope: &'static str) {
         rt.update(move |st, _| {
@@ -202,5 +300,96 @@ mod tests {
         rt.click("new-channel-create");
         until(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.sending));
         assert!(texts(&rt).contains(&"Not sent: fiber-cutover exists".to_owned()), "{:?}", texts(&rt));
+    }
+
+    /// The sheet open over Home with its fields filled.
+    fn sheet_ready(fake: &Arc<Fake>) -> rune::Runtime<State> {
+        let mut rt = runtime(fake, kept(KEPT), PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st));
+        rt.frame(1.0 / 60.0);
+        fill(&mut rt, "Fiber cutover", "Again.");
+        rt
+    }
+
+    fn posts(fake: &Fake) -> usize {
+        fake.written().iter().filter(|(_, u, _)| u.ends_with("/api/works")).count()
+    }
+
+    #[test]
+    fn no_answer_and_the_channel_is_found_by_its_slug_opens_it() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(true);
+        fake.serve("/api/works/fiber-cutover/shelf", "{}");
+        let mut rt = sheet_ready(&fake);
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+    }
+
+    #[test]
+    fn no_answer_and_no_such_channel_keeps_the_form_with_not_sent() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(false);
+        let mut rt = sheet_ready(&fake);
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.sending));
+        assert!(texts(&rt).contains(&"Not sent: Yard did not answer".to_owned()), "{:?}", texts(&rt));
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if s.name.text == "Fiber cutover")), "the form is kept");
+    }
+
+    #[test]
+    fn no_answer_and_no_read_back_says_it_may_have_been_made_and_retry_reads_back_first() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(true);
+        fake.fail_reads("/api/works/", Some(0));
+        let mut rt = sheet_ready(&fake);
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.sending));
+        assert!(texts(&rt).contains(&"Yard did not answer; the channel may have been made".to_owned()), "{:?}", texts(&rt));
+        assert_eq!(posts(&fake), 1);
+        // The console is back, and the channel was made: Retry finds it and posts nothing.
+        fake.fail_reads("/api/works/", None);
+        fake.serve("/api/works/fiber-cutover/shelf", "{}");
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+        assert_eq!(posts(&fake), 1, "Retry read back before it posted");
+    }
+
+    #[test]
+    fn a_slug_conflict_after_no_answer_opens_the_existing_channel() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(false);
+        let mut rt = sheet_ready(&fake);
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if !s.sending));
+        // It was made after all, and the retry's read-back is told so only by the conflict.
+        fake.answer_writes(409, r#"{"ok": false, "error": "fiber-cutover exists"}"#);
+        fake.serve("/api/works/fiber-cutover/shelf", "{}");
+        rt.click("new-channel-create");
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+    }
+
+    #[test]
+    fn an_answer_for_a_closed_sheet_does_not_touch_the_screen_on_top() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = sheet_ready(&fake);
+        fake.hold_writes();
+        rt.click("new-channel-create");
+        until(&mut rt, |_| fake.written().iter().any(|(_, u, _)| u.ends_with("/api/works")));
+        // Back out of the sheet, and open a second one with a draft.
+        rt.click("back");
+        rt.frame(1.0 / 60.0);
+        rt.update(|st, _| open(st));
+        rt.frame(1.0 / 60.0);
+        fill(&mut rt, "Second", "Draft.");
+        let depth = read(&mut rt, State::depth);
+        fake.release_writes();
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert_eq!(read(&mut rt, State::depth), depth);
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if s.name.text == "Second" && !s.sending)), "the second form keeps its draft");
     }
 }

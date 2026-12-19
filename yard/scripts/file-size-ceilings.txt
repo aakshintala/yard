@@ -2608,3 +2608,7 @@
 2360 app/src/ui/channel.rs
 # t-309: the drawing shows the new channel sheet's keys
 2269 app/src/ui_tests.rs
+# t-309: the Home + test also checks the raised box and its focus (review 4879)
+2288 app/src/ui_tests.rs
+# t-309: a test of the phone's channel order, needs-you and unread first then latest post (review 4882)
+1520 app/src/ui/home.rs

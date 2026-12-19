@@ -1311,6 +1311,26 @@ mod tests {
     }
 
     #[test]
+    fn the_phone_orders_channels_needs_you_or_unread_first_then_by_latest_post() {
+        let mut rt = opened(kept(KEPT), PHONE);
+        rt.update(|st, _| {
+            let Some(Home { read: Read::Ready(l), .. }) = find(st) else { panic!("read") };
+            l.nav.general.unread = 0;
+            l.nav.general.needs_you = 0;
+            l.nav.general.last_at = Some(0);
+            l.nav.works.clear();
+            // (slug, needs_you, unread, last_at)
+            for (slug, needs_you, unread, last) in [("a", 0, 0, 1), ("b", 2, 0, 5), ("c", 0, 4, 3), ("d", 0, 0, 9), ("e", 0, 0, 8), ("f", 0, 0, 7), ("g", 0, 0, 6)] {
+                l.nav.works.push(crate::client::nav::Work { slug: slug.into(), name: slug.to_uppercase(), kind: "work".into(), open: 0, needs_you, unread, last_at: Some(last), hidden: false });
+            }
+        });
+        rt.frame(1.0 / 60.0);
+        let rows: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.key).filter(|k| k.starts_with("channel-")).collect();
+        // b is promoted by needs-you alone, c by unread; then the rest by latest post.
+        assert_eq!(rows, ["channel-b", "channel-c", "channel-d", "channel-e", "channel-f", "channel-g"]);
+    }
+
+    #[test]
     fn the_mac_opens_general_on_first_run_and_the_phone_opens_home() {
         let mut rt = opened(kept(KEPT), MAC);
         assert_eq!(place(&mut rt), "General");

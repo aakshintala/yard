@@ -398,6 +398,12 @@ impl State {
         self.due
     }
 
+    /// The phone's box raised as the card, if any.
+    #[cfg(test)]
+    pub fn boxed(&self) -> Option<attach::Target> {
+        self.boxed
+    }
+
     /// The origin kept from the last address that passed.
     pub fn kept(&self) -> Option<String> {
         self.prefs.get(ORIGIN)
