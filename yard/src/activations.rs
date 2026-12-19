@@ -706,8 +706,26 @@ fn start(
             let line = stopped
                 .as_deref()
                 .map(|reason| crate::brief::stopped_prompt(subject, row.ticket, reason));
+            // Anything written to the store after its cursor, an event on
+            // the subject or a decision another session recorded, is not
+            // known to it: the usual prompt follows the line, and the
+            // cursor moves.
+            let late_event = match (row.ticket, session.shown_event) {
+                (Some(ticket), Some(shown)) => store
+                    .events(ticket)
+                    .map_err(|error| error.to_string())?
+                    .iter()
+                    .any(|event| event.seq > shown),
+                _ => false,
+            };
+            let unseen = before.again
+                || late_event
+                || !store
+                    .written_after(last.shown_seq)
+                    .map_err(|error| error.to_string())?
+                    .is_empty();
             let (prompt, listed, kept) = match line {
-                Some(line) if !before.again => (line, None, Some(last)),
+                Some(line) if !unseen => (line, None, Some(last)),
                 line => {
                     let (prompt, listed) = crate::brief::resume_prompt_shown(
                         store, &row.role, &role, &brief, subject, &last,
@@ -3280,6 +3298,27 @@ mod tests {
         assert!(h.jobs.resumed().is_empty());
         let row = h.row(next);
         assert_eq!((row.resumes, row.resumed), (Some(first), false));
+    }
+
+    /// Something written while the stopped run's restart waited is shown to
+    /// the resumed session after the line, not lost.
+    #[test]
+    fn a_stopped_runs_restart_shows_what_was_written_after_its_cursor() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        h.park(t1);
+        let [_] = h.tick().try_into().unwrap();
+        h.post_on(ROLE, "surveyor", t1);
+        let [_] = h.tick().try_into().unwrap();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(
+            prompt.starts_with("Your last session stopped (the job failed)"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("This session last ran"), "{prompt}");
     }
 
     /// A restart resumed after a failed end that fails too is the second in
