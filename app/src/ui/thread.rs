@@ -65,6 +65,8 @@ pub struct Thread {
     /// Home reads after ([`nav_landed`]), so a thread opened before Home's nav landed still gets
     /// one (t-1155).
     nav: Option<Nav>,
+    /// The console's role names, read while `nav` is none, for the `@` list (t-1155).
+    roster: Vec<String>,
     /// The oldest post in the window: it runs from here to the newest, or to `last`. Kept
     /// across refreshes.
     first: Option<u64>,
@@ -340,6 +342,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         before: draft.text.clone(),
         draft,
         nav,
+        roster: Vec::new(),
         files,
         sending,
         error: None,
@@ -500,14 +503,24 @@ fn read_nav(st: &mut State, id: u64) {
     let (uid, origin) = (t.uid, t.origin.clone());
     super::run(
         st,
-        move |fetch: &dyn crate::client::Fetch| crate::client::nav::get(fetch, &origin),
-        move |st, answer, _| match answer {
-            Ok(nav) => {
-                if let Some(t) = find_uid(st, id, uid).filter(|t| t.nav.is_none()) {
-                    t.nav = Some(nav);
+        move |fetch: &dyn crate::client::Fetch| match crate::client::nav::get(fetch, &origin) {
+            Ok(nav) => Ok(nav),
+            // No nav: the console's role list still names the roles.
+            Err(e) => Err((e, crate::client::roles::names(fetch, &origin).unwrap_or_default())),
+        },
+        move |st, answer, _| {
+            let Some(t) = find_uid(st, id, uid).filter(|t| t.nav.is_none()) else {
+                return;
+            };
+            match answer {
+                Ok(nav) => t.nav = Some(nav),
+                Err((e, names)) => {
+                    eprintln!("yard-app: the nav of thread {id} failed to read: {e:?}");
+                    if !names.is_empty() {
+                        t.roster = names;
+                    }
                 }
             }
-            Err(e) => eprintln!("yard-app: the nav of thread {id} failed to read: {e:?}"),
         },
     );
 }
@@ -1091,10 +1104,11 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
         return;
     };
+    // The iPhone's plain box opens the `@` list as the rich one does.
+    let at = mention::opened_at(t);
+    mention::follow(t, &t.before.clone());
     if t.draft.is_rich() {
         // The `@` of the list this box opened is where a name typed from it begins.
-        let at = mention::opened_at(t);
-        mention::follow(t, &t.before.clone());
         rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()), at);
     }
     t.before = t.draft.text.clone();
@@ -1675,25 +1689,42 @@ pub(crate) mod tests {
         rt
     }
 
-    fn first_role(rt: &mut Runtime<State>) -> String {
-        read(rt, |st| roles(shown(st).unwrap().nav.as_ref()).remove(0))
+    fn type_in_reply(rt: &mut Runtime<State>, words: &str) {
+        crate::ui_tests::tap(rt, "reply");
+        rt.frame(1.0 / 60.0);
+        for c in words.chars() {
+            press(rt, Key::Text(c.to_string()));
+        }
     }
 
     #[test]
-    fn the_at_list_opens_with_the_roles_on_the_phone_once_the_nav_is_read_again() {
+    fn a_typed_at_on_the_phone_lists_the_roles_while_the_nav_is_missing_and_a_retry_reads_it() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened_without_nav(&fake, PHONE);
         assert!(read(&mut rt, |st| shown(st).unwrap().nav.is_none()), "the nav was to be missing");
-        // The nav read fails: the @ control opens a list that has no role to show.
-        rt.update(|st, _| mention::open(st, 10));
-        assert!(!has(&rt, "reply-choice-flywheel"));
-        // The failing read is made again at the next refresh, and the list fills in.
+        type_in_reply(&mut rt, "@");
+        // No nav: the console's role list stands in, and a row picks a role.
+        assert!(has(&rt, "reply-panel"), "a typed @ opens no list on the phone");
+        assert!(has(&rt, "reply-choice-flywheel"), "the list does not name the roles of /api/roles");
+        crate::ui_tests::tap(&mut rt, "reply-choice-flywheel");
+        assert_eq!(read(&mut rt, |st| shown(st).unwrap().draft.text.clone()), "@flywheel ");
+        // The next scheduled refresh (every five seconds) reads the nav again and keeps the draft.
+        let navs = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+        let before = navs(&fake);
         fake.fail_reads("/api/nav", None);
-        rt.update(|st, _| refresh(st, 10));
+        rt.frame(5.5);
         until(&mut rt, |st| shown(st).is_some_and(|t| t.nav.is_some()));
-        let role = first_role(&mut rt);
-        assert!(has(&rt, "reply-panel"), "the list draws nothing on the phone");
-        assert!(has(&rt, &format!("reply-choice-{role}")), "the list does not name {role}");
+        assert!(navs(&fake) > before, "no scheduled read of the nav");
+        assert_eq!(read(&mut rt, |st| shown(st).unwrap().draft.text.clone()), "@flywheel ");
+    }
+
+    #[test]
+    fn the_at_control_opens_the_list_on_the_mac_while_the_nav_is_missing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_without_nav(&fake, MAC);
+        rt.update(|st, _| mention::open(st, 10));
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "reply-choice-flywheel"));
     }
 
     #[test]

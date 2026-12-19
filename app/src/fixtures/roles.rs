@@ -1,4 +1,4 @@
-//! `GET /api/roles/{name}`.
+//! `GET /api/roles` and `GET /api/roles/{name}`.
 
 pub const ROLES: &[(&str, &str)] = &[
     ("flywheel", fixture!("roles/flywheel.json")),
@@ -7,6 +7,9 @@ pub const ROLES: &[(&str, &str)] = &[
 ];
 
 pub fn serve(path: &str) -> Option<&'static str> {
+    if path == "/api/roles" {
+        return Some(fixture!("roles.json"));
+    }
     let role = path.strip_prefix("/api/roles/")?;
     ROLES
         .iter()

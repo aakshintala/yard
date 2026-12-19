@@ -30,10 +30,11 @@ fn query<'a>(edit: &'a TextEdit, m: &Mention) -> Option<&'a str> {
 /// The roles that start with `q`, whatever its case.
 fn choices(t: &Thread, q: &str) -> Vec<String> {
     let q = q.to_lowercase();
+    // With no nav read yet, the console's own list of roles stands in (t-1155).
     t.nav
         .as_ref()
         .map(|n| Names::of(n).roles)
-        .unwrap_or_default()
+        .unwrap_or_else(|| t.roster.clone())
         .into_iter()
         .filter(|r| r.to_lowercase().starts_with(&q))
         .collect()
@@ -134,6 +135,13 @@ fn pick(st: &mut State, id: u64, role: &str) {
         .map(char::len_utf8)
         .sum::<usize>();
     let end = t.draft.focus.max(m.at + 1) + tail;
+    if !t.draft.is_rich() {
+        // The iPhone's box holds plain text: the role goes in as `@role `.
+        t.draft.set_selection(m.at, end);
+        t.draft.insert(&format!("{token} "));
+        keep_draft(st, id);
+        return;
+    }
     t.draft.undo_group(|e| {
         e.set_selection(m.at, end);
         e.insert(&format!("{token} "));

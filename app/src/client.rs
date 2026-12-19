@@ -343,15 +343,16 @@ pub(crate) fn read<T: DeserializeOwned>(fetch: &dyn Fetch, url: &str) -> Result<
     }
     // A body that does not decode is said, with serde's reason, so a field the app does not
     // know yet shows in the log rather than as a screen gone quiet (t-1155).
-    serde_json::from_str(&answer.body).map_err(|e| {
-        eprintln!("{}", decode_line(url, &e));
+    decode(url, &answer.body).map_err(|line| {
+        eprintln!("{line}");
         ReadError::NotYard
     })
 }
 
-/// The log line of a body at `url` that did not decode: its path and serde's reason.
-fn decode_line(url: &str, e: &serde_json::Error) -> String {
-    format!("yard-app: {} did not decode: {e}", path_of(url))
+/// `body` read as a `T`; the log line of a body at `url` that does not decode, with its path and
+/// serde's reason, otherwise.
+fn decode<T: serde::de::DeserializeOwned>(url: &str, body: &str) -> Result<T, String> {
+    serde_json::from_str(body).map_err(|e| format!("yard-app: {} did not decode: {e}", path_of(url)))
 }
 
 /// The path of `url`, without its origin or query: what a log line names, so no host goes in it.
@@ -380,10 +381,10 @@ mod tests {
             #[allow(dead_code)]
             roles: u8,
         }
-        let e = serde_json::from_str::<Need>("{}").unwrap_err();
-        let line = decode_line("http://box.example:7070/api/nav?x=1", &e);
-        assert_eq!(line, format!("yard-app: /api/nav did not decode: {e}"));
+        let line = decode::<Need>("http://box.example:7070/api/nav?x=1", "{}").unwrap_err();
+        assert!(line.starts_with("yard-app: /api/nav did not decode: "), "{line}");
         assert!(line.contains("missing field `roles`") && !line.contains("box.example"));
+        assert!(decode::<Need>("http://h/api/nav", r#"{"roles":3}"#).is_ok());
     }
 
     const ORIGIN: &str = "https://yard.example.ts.net";
