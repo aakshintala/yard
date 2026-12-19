@@ -54,6 +54,7 @@ pub struct FakeJobRunner {
     fail_wait: RefCell<Option<Box<dyn FnOnce() + Send>>>,
     /// Run at each `stop`, before it answers.
     on_stop: RefCell<Option<Box<dyn Fn() + Send>>>,
+    on_resume: RefCell<Option<Box<dyn Fn() + Send>>>,
     /// The error the next `wait_for` fails with, as a host whose job dir or
     /// `exit` is gone answers, and the handles of the jobs so lost: `find`
     /// no longer finds them.
@@ -164,6 +165,7 @@ impl FakeJobRunner {
             fail_result: std::cell::Cell::new(false),
             fail_wait: RefCell::new(None),
             on_stop: RefCell::new(None),
+            on_resume: RefCell::new(None),
             lose_wait: RefCell::new(None),
             lost: RefCell::new(std::collections::HashSet::new()),
             fail_start: std::cell::Cell::new(None),
@@ -425,6 +427,12 @@ impl FakeJobRunner {
     /// Run `hook` at each `stop`, so a test can see what came after it.
     pub fn on_stop(&self, hook: impl Fn() + Send + 'static) {
         *self.on_stop.borrow_mut() = Some(Box::new(hook));
+    }
+
+    /// Run `hook` at each `resume`, before the job launches, so a test can
+    /// see what the store held when the resumed process could first run.
+    pub fn on_resume(&self, hook: impl Fn() + Send + 'static) {
+        *self.on_resume.borrow_mut() = Some(Box::new(hook));
     }
 
     /// Make the next `wait_for` run `ended`, then fail, as a host that lost
@@ -749,6 +757,9 @@ impl JobRunner for FakeJobRunner {
         spec: &JobSpec,
         prompt: &str,
     ) -> Result<JobHandle, PortError> {
+        if let Some(hook) = self.on_resume.borrow().as_ref() {
+            hook();
+        }
         if !self.can_resume(from) || self.resume_refused.get() {
             return Err(PortError::Failed {
                 port: "job_runner",
