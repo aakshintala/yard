@@ -162,7 +162,8 @@ fn a_review_job_runs_in_its_harness_and_its_text_gives_no_findings() {
     let worktree = setup.root.join("worktree").canonicalize().unwrap();
     assert_eq!(Path::new(cwd.trim()).canonicalize().unwrap(), worktree);
     let prompt = fs::read_to_string(prompt).unwrap();
-    assert!(prompt.starts_with("# Review t-3\n"));
+    assert!(prompt.starts_with("# Review a ticket\n"), "{prompt}");
+    assert!(prompt.contains("## Ticket t-3\n"), "{prompt}");
     assert!(prompt.contains("It should hold three items."));
     assert!(!prompt.contains("{{"));
 }
