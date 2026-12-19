@@ -59,9 +59,9 @@ impl Conductor<'_> {
             filled.lane.head_published = self.folded(spec.ticket)?.pushed_all.contains(head);
         }
         // The turn after one that recorded no result: a job told what the
-        // first left uncommitted and the way to end. On a `continue` node a
-        // no-result retry resumes the lane's session and the note goes with
-        // what is new; a cut's retry starts a new session (pick.rs).
+        // first left uncommitted and the way to end. On a `continue` node the
+        // retry resumes the lane's session when it can and the note goes with
+        // what is new (pick.rs).
         let unfinished_before = self.last_retried_for(spec, NO_RESULT, None)?
             || self.last_retried_for(spec, CUT, None)?;
         if is_reviewer(kind) && self.ends_through_tool(spec) && unfinished_before {
@@ -1064,7 +1064,12 @@ impl Conductor<'_> {
                 ..spec.clone()
             };
             let handle = self.start_fresh(step, spec, job)?;
-            self.lane_restarted(spec.ticket, job.id)?;
+            let why = if self.last_retried_for(spec, CUT, Some(job.id))? {
+                "cut"
+            } else {
+                "refused"
+            };
+            self.lane_restarted(spec.ticket, job.id, why)?;
             self.lane_prompted(spec, &job.key, &handle, true)?;
             return Ok((handle, true));
         }

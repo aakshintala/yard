@@ -13,7 +13,7 @@ pub(super) fn credential_helper(
     action: &str,
     socket: bool,
     config: Option<&Config>,
-    env_token: &dyn Fn() -> Option<String>,
+    env: &dyn Fn(&str) -> Option<String>,
     held: &dyn Fn() -> Option<String>,
     input: &mut dyn std::io::Read,
 ) -> Result<Output, CliError> {
@@ -36,7 +36,7 @@ pub(super) fn credential_helper(
                 job: None,
             }),
             stdin: String::new(),
-            token: token(config, env_token)?,
+            token: token(config, env)?,
         };
         if socket {
             let config = config.ok_or_else(|| {
@@ -55,24 +55,20 @@ pub(super) fn env_git_token() -> Option<String> {
     std::env::var("YARD_GIT_TOKEN").ok()
 }
 
-/// `YARD_TOKEN` from the environment, if set. Passed as a function so the
-/// environment is read only when a token is needed.
-pub(super) fn env_token() -> Option<String> {
-    std::env::var("YARD_TOKEN").ok()
-}
-
-/// The caller's token: `env_token()` (`YARD_TOKEN`) if non-empty, else the
-/// file `YARD_TOKEN_FILE` names, else the config's `[client] token_file`,
-/// else none. A job on a harness that does not carry its environment is
-/// told to name its token file so (`docs/design/harness.md`, section 1).
+/// The caller's token: `YARD_TOKEN` if non-empty, else the file
+/// `YARD_TOKEN_FILE` names, else the config's `[client] token_file`, else
+/// none. Both are read through `env`, so a test's own lookup, not the
+/// process environment, decides. A job on a harness that does not carry its
+/// environment is told to name its token file so
+/// (`docs/design/harness.md`, section 1).
 pub(super) fn token(
     config: Option<&Config>,
-    env_token: &dyn Fn() -> Option<String>,
+    env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<String>, CliError> {
-    if let Some(token) = env_token().filter(|token| !token.is_empty()) {
+    if let Some(token) = env("YARD_TOKEN").filter(|token| !token.is_empty()) {
         return Ok(Some(token));
     }
-    let named = std::env::var_os("YARD_TOKEN_FILE")
+    let named = env("YARD_TOKEN_FILE")
         .filter(|path| !path.is_empty())
         .map(PathBuf::from);
     let Some(path) = named

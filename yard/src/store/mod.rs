@@ -194,8 +194,8 @@ pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOP
 pub use fuel::{Fuel, reset_words};
 pub use github_calls::GithubCall;
 pub use handoffs::{
-    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, SESSION_NODES, earlier_handoffs_section,
-    finding_key, form, node_of, question_role, reviewer_claims, validate,
+    AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, SESSION_NODES,
+    earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
 };
 pub use helpers::{CANCELLED, Delegated, Helper};
 pub use host_workers::HostWorker;
@@ -1248,8 +1248,20 @@ pub(crate) mod testing {
 
     pub(crate) fn store() -> (Store, Arc<FakeClock>) {
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-        let store = Store::in_memory(clock.clone()).unwrap();
+        let store = Store::in_memory(clock.clone())
+            .unwrap()
+            .with_routing(routing());
         (store, clock)
+    }
+
+    /// The routing of a config with no `[roles]` table whose one repo,
+    /// `example/widgets` as in `yard.example.toml`, names flywheel its
+    /// role: a park on a [`new_ticket`] goes to flywheel.
+    pub(crate) fn routing() -> super::ParkRouting {
+        super::ParkRouting {
+            repo_roles: [("example/widgets".to_string(), "flywheel".to_string())].into(),
+            ..Default::default()
+        }
     }
 
     pub(crate) fn new_ticket(title: &str, blocked_by: &[TicketId]) -> NewTicket {

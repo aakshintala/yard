@@ -1226,6 +1226,7 @@ mod tests {
 
     const IMPORT: &str = r#"
 [repos."example/widgets".import]
+triage = "surveyor"
 kind = { "bug" = "bug", "enhancement" = "task", "sweep" = "sweep" }
 diagnose_first = [{ title_prefix = "Flaky tests:" }]
 skip_labels = ["security"]
@@ -1571,22 +1572,22 @@ then = { park = "owner" }
         assert_eq!(gates, 1);
     }
 
-    /// D-741-1: with `import.triage` omitted, a park for the repo's triage
-    /// role goes to `[console] triage`.
+    /// D-1064-1: with `import.triage` omitted, a park for the repo's triage
+    /// role goes to the repo's role, whatever `[console] triage` names.
     #[test]
-    fn an_import_without_a_triage_key_parks_for_the_console_triage_role() {
+    fn an_import_without_a_triage_key_parks_for_the_repos_role() {
         let (store, _) = store();
         let text = crate::config::testing::text("yard.db")
-            + IMPORT
+            + &IMPORT.replace("triage = \"surveyor\"\n", "")
             + "\n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"switchyard\"\n";
         let console = Config::parse(&text, Path::new("etc")).unwrap();
-        assert_eq!(console.repo_triage(REPO), "switchyard");
+        assert_eq!(console.repo_triage(REPO), "flywheel");
         super::github(&store, &console, &github(), REPO, &[], false, "surveyor").unwrap();
         let eight = ticket(&store, 8);
-        assert_eq!(last_park(&store, eight.id)["for"], "switchyard");
+        assert_eq!(last_park(&store, eight.id)["for"], "flywheel");
         let parks = store.parks().unwrap();
         let park = parks.iter().find(|p| p.ticket == eight.id).unwrap();
-        assert_eq!(park.taker, "switchyard");
+        assert_eq!(park.taker, "flywheel");
     }
 
     #[test]

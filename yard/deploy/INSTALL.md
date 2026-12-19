@@ -716,6 +716,8 @@ The tables of `deploy/rehearsal.toml`, with every difference the three roles' re
 ```toml
 [repos."<owner>/<name>"]
 base_branch = "main"
+# The role that owns the repo: its parks and its import triage.
+role = "surveyor"
 # Nothing runs a check in a rehearsal.
 check = "false"
 # The labels the import carries onto a ticket and yard keeps on the issue.

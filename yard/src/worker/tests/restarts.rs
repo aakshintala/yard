@@ -476,7 +476,7 @@ fn forget_is_refused_until_the_lease_ends_then_parks_the_ticket_and_a_close_comp
         .rfind(|event| event.name == "parked")
         .unwrap();
     assert_eq!(park.payload["reason"], "host_lost");
-    assert_eq!(park.payload["for"], "switchyard");
+    assert_eq!(park.payload["for"], "flywheel");
     let events = lane.events();
     assert_eq!(crate::dispatcher::placed(&events), None);
     assert_eq!(crate::dispatcher::forgotten(&events), Some("lane-host"));

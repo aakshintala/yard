@@ -165,7 +165,10 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
         let off = "Push to the app is off: set apns_topic in [console]".to_owned();
         crate::ui::push(
             st,
-            Screen::Notifications(crate::ui::notifications::Notifications { off }),
+            Screen::Notifications(crate::ui::notifications::Notifications {
+                off: Some(off),
+                status: Default::default(),
+            }),
         )
     });
     settled(&mut rt);

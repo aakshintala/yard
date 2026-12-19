@@ -47,7 +47,7 @@ fn a_stop_report_goes_to_the_taker_an_open_stopped_park_keeps_not_the_routed_one
     roles.push("coordinator".to_string());
     let store = store.with_routing(crate::store::ParkRouting {
         roles: roles.clone(),
-        ..Default::default()
+        ..crate::store::testing::routing()
     });
     let ticket = crate::store::testing::ticket(&store, "Build the app", &[]).id;
     // An open `stopped` park, filed while it routed to flywheel.
@@ -59,7 +59,7 @@ fn a_stop_report_goes_to_the_taker_an_open_stopped_park_keeps_not_the_routed_one
     let store = store.with_routing(crate::store::ParkRouting {
         roles,
         parks: [("stopped".to_string(), "coordinator".to_string())].into(),
-        ..Default::default()
+        ..crate::store::testing::routing()
     });
     assert_eq!(store.stopped_taker(ticket).unwrap(), "flywheel");
 }

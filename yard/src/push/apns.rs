@@ -234,13 +234,15 @@ pub fn line(notice: &Notice) -> &'static str {
 
 /// The bytes Apple carries to the device: the role's name, the fixed line,
 /// the Needs you count as the badge and the thread's id when there is one,
-/// and nothing else. With no thread a press opens the app at home.
+/// and nothing else. With no thread a press opens the app at home. The id
+/// is a string: the app reads a press through `rune-notify`, which keeps
+/// only the string values of a notification's user info.
 pub fn payload(notice: &Notice, badge: usize) -> Vec<u8> {
     let mut payload = json!({
         "aps": { "alert": { "title": notice.role, "body": line(notice) }, "badge": badge },
     });
     if let Some(thread) = notice.thread {
-        payload["thread"] = json!(thread);
+        payload["thread"] = json!(thread.to_string());
     }
     payload.to_string().into_bytes()
 }
