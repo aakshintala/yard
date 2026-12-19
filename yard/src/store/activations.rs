@@ -1340,12 +1340,19 @@ impl Store {
         if over {
             follow_up = false;
         } else if reason.retried() {
-            // A restart of a resume that failed is the activation's first
-            // fresh start, not a second try: it gets its own restart.
+            // A resume that failed starts fresh: the restart of a failed
+            // resume is the activation's first fresh start, not a second
+            // try, and gets its own restart. The resume of an `unsettled`
+            // end is that end's one restart, so a failure of it starts
+            // fresh and the fresh start's end is the second in a row.
+            let failed_resume = row.resumed && reason == EndReason::Failed;
             let second_try = match row.retry_of {
+                Some(_) if failed_resume => false,
                 Some(earlier) => {
                     let earlier = self.activation(earlier)?;
-                    !(earlier.resumed && earlier.end_reason == Some(EndReason::Failed))
+                    !(earlier.resumed
+                        && earlier.end_reason == Some(EndReason::Failed)
+                        && earlier.retry_of.is_none())
                 }
                 None => false,
             };

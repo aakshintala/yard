@@ -415,12 +415,17 @@ pub fn restored(brief: &str) -> String {
 }
 
 /// Whether a `kind` job reports through a final `STATUS:` line: every job
-/// but one that ends through `yard job end`, a kind whose form is its
-/// result run with the lane's token (`YARD_TOKEN`, read by `var` from the
-/// supervisor's environment). That job's harness adds no status instruction
-/// and reads no line: a clean end with no form recorded is `no_result`
-/// whatever the line says (`docs/design/harness.md`, section 1).
+/// but a role activation and one that ends through `yard job end`, a kind
+/// whose form is its result run with the lane's token (`YARD_TOKEN`, read
+/// by `var` from the supervisor's environment). Such a job's harness adds
+/// no status instruction and reads no line: a clean end with no form
+/// recorded is `no_result` whatever the line says, and an activation's end
+/// reason comes from the store, its exit and the clock
+/// (`docs/design/harness.md`, section 1; roles.md section 3).
 fn reports_status(kind: super::JobKind, var: &dyn Fn(&str) -> Option<String>) -> bool {
+    if kind == super::JobKind::Activation {
+        return false;
+    }
     let token = var("YARD_TOKEN").is_some_and(|token| !token.is_empty());
     !(token && crate::conductor::ends_by_form(kind))
 }
@@ -1046,9 +1051,50 @@ mod tests {
             assert!(!reports_status(kind, &token), "{kind:?}");
             assert!(reports_status(kind, &none), "{kind:?}");
         }
-        for kind in [JobKind::Activation, JobKind::Helper, JobKind::Summarise] {
+        for kind in [JobKind::Helper, JobKind::Summarise] {
             assert!(reports_status(kind, &token), "{kind:?}");
         }
+        // A role activation never does, with a token or without one.
+        assert!(!reports_status(JobKind::Activation, &token));
+        assert!(!reports_status(JobKind::Activation, &none));
+    }
+
+    /// An activation's order, run through `run` with a stand-in harness,
+    /// gives its session the prompt as written: no status instruction.
+    #[test]
+    fn an_activations_prompt_has_no_status_instruction() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = crate::testing::TempDir::new("builtin", "activation-prompt");
+        let job = dir.path().join("t-0-activation-1");
+        fs::create_dir_all(&job).unwrap();
+        let program = dir.path().join("fake-claude");
+        fs::write(
+            &program,
+            format!("#!/bin/sh\nhead -n 1 > {}/stdin\nexit 0\n", job.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::write(job.join("prompt.md"), "do the subject").unwrap();
+        let order = json!({
+            "kind": "activation",
+            "worktree": dir.path(),
+            "findings": [],
+            "harness": {
+                "name": "claude",
+                "program": program,
+                "model": "claude-sonnet-5-5",
+                "idle_secs": 30,
+                "tool_idle_secs": 30,
+            },
+        });
+        fs::write(job.join(ORDER), order.to_string()).unwrap();
+        let _ = run(&job, None, None, false, None);
+        let sent = fs::read_to_string(job.join("stdin")).unwrap();
+        assert!(sent.contains("do the subject"), "{sent}");
+        assert!(
+            !sent.contains(harness::status::INSTRUCTION.trim()),
+            "{sent}"
+        );
     }
 
     #[test]
