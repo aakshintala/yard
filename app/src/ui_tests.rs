@@ -575,6 +575,14 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         .iter()
         .position(|e| e.key.as_deref() == Some("system-list") && screen[2] != PHONE.0)
         .map(|at| (at, all[at].rect[1] + all[at].rect[3]));
+    // The Tickets list and a ticket's page scroll inside the window, and clip their rows above its
+    // foot on the Mac, where the glyph tips they leave differ with the host's rasteriser (t-943).
+    let scroll_foot = all
+        .iter()
+        .position(|e| {
+            matches!(e.key.as_deref(), Some("tickets-list" | "ticket-main")) && screen[2] != PHONE.0
+        })
+        .map(|at| (at, all[at].rect[1] + all[at].rect[3]));
     for (i, e) in all.into_iter().enumerate().filter(|(i, _)| keep[*i]) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k) || is_tick(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
@@ -605,11 +613,11 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         };
         // A text that reaches past the window's foot is checked on the part inside it. A sliver of
         // under half its height, above the window's foot or the foot of the list that holds it
-        // (Settings' or System's, on the Mac), shows only glyph tips, whose inks differ with the host's
+        // (Settings', System's, Tickets' or a ticket page's, on the Mac), shows only glyph tips, whose inks differ with the host's
         // rasteriser (macOS and Linux sample different ones there): it is marked, with the colour the
         // text is set in, not sampled.
         let foot = screen[1] + screen[3];
-        let clip = [held, system_foot]
+        let clip = [held, system_foot, scroll_foot]
             .into_iter()
             .flatten()
             .filter(|&(at, _)| i > at)

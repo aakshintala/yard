@@ -86,7 +86,7 @@ ticket-block "" 324 143 504 126 bg=#e0e0e0 ink=#202020
 - "Parked: the job failed twice" 420 628 408 20 bg=#e0e0e0 ink=#202020
 - "Decisions" 324 676 65 21 bg=#e0e0e0 ink=#202020
 - "1" 397 680 431 12 bg=#e0e0e0 ink=#606060
-- "D-38-1" 324 705 504 20 bg=#e0e0e0 ink=#202020
+- "D-38-1" 324 705 504 20 cut by the foot ink=#1a1c1fff
 - "An expired lease frees the ticket; the old \u{2066}lane's\u{2069} worktree is kept until the next claim." 324 727 504 40 empty
 - "Decided by Flywheel, ratified by Surveyor" 324 769 504 12 empty
 - "Sessions" 324 809 60 21 empty

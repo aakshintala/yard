@@ -140,9 +140,9 @@ tickets-row-t-41 "" 300 691 972 59 bg=#e0e0e0 ink=#202020 label="t-41 Fade the a
 - "waiting on CI on box" 1150 703 106 35 bg=#e0e0e0 ink=#606060
 - "●" 316 763 12 41 bg=#e0e0e0 ink=#806000 label="Parked"
 - "Ready list skips tickets whose claim lease expired" 344 763 709 20 bg=#e0e0e0 ink=#202020
-- "t-38" 344 789 22 12 bg=#e0e0e0 ink=#c0c0c0
-- "5 days ago" 372 789 57 12 bg=#e0e0e0 ink=#e0e0e0
-- "#45" 435 789 21 12 bg=#e0e0e0 ink=#e0e0e0
-- "Lanes" 462 789 31 12 bg=#e0e0e0 ink=#e0e0e0
-- "bug" 499 786 34 18 bg=#e0e0e0 ink=#a04040
+- "t-38" 344 789 22 12 cut by the foot ink=#606369ff
+- "5 days ago" 372 789 57 12 cut by the foot ink=#606369ff
+- "#45" 435 789 21 12 cut by the foot ink=#606369ff
+- "Lanes" 462 789 31 12 cut by the foot ink=#606369ff
+- "bug" 499 786 34 18 cut by the foot ink=#a83634ff
 - "for flywheel: merge conflict, just now" 1063 763 193 41 bg=#e0e0e0 ink=#806000

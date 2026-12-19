@@ -86,11 +86,11 @@ ticket-block "" 324 143 504 58 bg=#e0e0e0 ink=#202020
 - "Fixed; verify: 1 finding still open" 370 676 299 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 10:22 – 2 Dec 13:30" 677 676 135 12 bg=#e0e0e0 ink=#808080
 - "▸" 819 672 9 20 bg=#e0e0e0 ink=#808080
-- "◉" 324 708 9 20 bg=#e0e0e0 ink=#404040 label="now"
-- "Review round 2" 341 708 96 20 bg=#e0e0e0 ink=#e0e0e0
-- "Review round 2" 444 712 297 12 bg=#e0e0e0 ink=#e0e0e0
-- "2 Dec 13:30" 750 712 62 12 bg=#e0e0e0 ink=#e0e0e0
-- "▾" 819 708 9 20 bg=#e0e0e0 ink=#a0a0a0
+- "◉" 324 708 9 20 cut by the foot ink=#1a1c1fff label="now"
+- "Review round 2" 341 708 96 20 cut by the foot ink=#1a1c1fff
+- "Review round 2" 444 712 297 12 cut by the foot ink=#606369ff
+- "2 Dec 13:30" 750 712 62 12 cut by the foot ink=#606369cc
+- "▾" 819 708 9 20 cut by the foot ink=#606369cc
 - "2 Dec 13:30" 348 740 62 20 empty
 - "Code review round 2: 1 finding" 418 740 410 20 empty
 - "Decisions" 324 788 65 21 empty
