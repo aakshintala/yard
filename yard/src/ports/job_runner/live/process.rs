@@ -118,6 +118,7 @@ mod alive_tests {
     /// run out under a reconnect). `lock_held` reads that as alive.
     #[test]
     fn a_supervisor_is_not_dead_because_ps_cannot_run_test() {
+        // hermetic: the test below sets it for this child.
         if let Ok(lock) = std::env::var(CHILD) {
             // This process has no `ps` on its PATH.
             assert!(alive(&lock), "alive({lock:?}) read a live pid as dead");
@@ -126,7 +127,7 @@ mod alive_tests {
         let me = std::process::id();
         let lock = format!("{me} {}", process_start(me).expect("ps runs here"));
         assert!(alive(&lock));
-        let out = Command::new(std::env::current_exe().unwrap())
+        let out = crate::testing::command(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "ports::job_runner::live::process::alive_tests::a_supervisor_is_not_dead_because_ps_cannot_run_test",
