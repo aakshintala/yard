@@ -1334,7 +1334,12 @@ impl Store {
         // An event came while it ran: whatever it ended as, it starts a
         // fresh one (section 5). A stop dropped the ones before it.
         let mut follow_up = row.again;
-        if reason.retried() {
+        // Its ticket or subject is over, or is itself a failure alert: a
+        // failed end alerts no one and restarts nothing (D-1075-1).
+        let over = reason.retried() && self.subject_settled(&row, subject)?;
+        if over {
+            follow_up = false;
+        } else if reason.retried() {
             // A restart of a resume that failed is the activation's first
             // fresh start, not a second try: it gets its own restart.
             let second_try = match row.retry_of {
@@ -1345,9 +1350,9 @@ impl Store {
                 None => false,
             };
             match second_try {
-                // Its subject is over, or is itself a failure alert: the
-                // second failure alerts no one and restarts nothing (D-1075-1).
-                true if self.no_failed_alert(&row, subject)? => {}
+                // A failure alert's own activation alerts no one, however
+                // it ends twice, and restarts no more (D-1075-1, 4).
+                true if self.subject_is_alert(subject)? => {}
                 true => {
                     let reason = text(&reason)?;
                     let looker = self
@@ -1448,11 +1453,10 @@ impl Store {
         Ok(row)
     }
 
-    /// Whether an activation of `row` failing twice raises no alert
-    /// (D-1075-1): its ticket is closed, its subject is closed or answered,
-    /// or its subject is itself an alert, so no alert is raised about an
-    /// alert.
-    fn no_failed_alert(&self, row: &Activation, subject: Subject) -> Result<bool, StoreError> {
+    /// Whether the work of `row` is over (D-1075-1): its ticket is closed,
+    /// or its subject is closed or answered. A failed end of it raises no
+    /// alert and restarts nothing.
+    fn subject_settled(&self, row: &Activation, subject: Subject) -> Result<bool, StoreError> {
         if let Some(ticket) = row.ticket
             && self.ticket(ticket)?.state == TicketState::Closed
         {
@@ -1465,16 +1469,13 @@ impl Store {
             SubjectKind::Topic | SubjectKind::Post => {
                 let post = self.post(id)?;
                 let root = post.topic.unwrap_or(id);
-                post.kind == PostKind::Alert
-                    || self.post(root)?.kind == PostKind::Alert
-                    || self.refuse_settled(root).is_err()
-                    || (subject.kind == SubjectKind::Post
-                        && self.conn.query_row(
-                            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
-                                            AND (reply_to = ?2 OR topic = ?2))",
-                            params![row.role, id],
-                            |row| row.get(0),
-                        )?)
+                self.refuse_settled(root).is_err()
+                    || self.conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                                        AND (reply_to = ?2 OR topic = ?2))",
+                        params![row.role, id],
+                        |row| row.get(0),
+                    )?
             }
             SubjectKind::Park => match row.ticket {
                 Some(ticket) => self.conn.query_row(
@@ -1490,6 +1491,22 @@ impl Store {
                 CommitmentState::Done | CommitmentState::Dropped
             ),
             SubjectKind::Due | SubjectKind::Improve => false,
+        })
+    }
+
+    /// Whether `subject` is a failure alert, or a thread of one: no alert
+    /// is raised about an alert (D-1075-1, 4).
+    fn subject_is_alert(&self, subject: Subject) -> Result<bool, StoreError> {
+        let Some(id) = subject.id else {
+            return Ok(false);
+        };
+        Ok(match (subject.kind, subject.wake) {
+            (SubjectKind::Topic | SubjectKind::Post, _) | (SubjectKind::Due, Some(Wake::Post)) => {
+                let post = self.post(id)?;
+                post.kind == PostKind::Alert
+                    || self.post(post.topic.unwrap_or(id))?.kind == PostKind::Alert
+            }
+            _ => false,
         })
     }
 

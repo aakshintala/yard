@@ -1456,6 +1456,123 @@ mod tests {
         assert!(alert.contains("twice"), "{alert}");
     }
 
+    impl Harness {
+        /// Script `n` failed activation jobs.
+        fn fail(&self, n: usize) {
+            for _ in 0..n {
+                self.jobs
+                    .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+            }
+        }
+
+        /// The open "failed twice" alert keys.
+        fn failed_keys(&self) -> Vec<String> {
+            self.store
+                .open_alert_keys(crate::store::alerts::AlertKind::ActivationFailed)
+                .unwrap()
+        }
+    }
+
+    /// D-1075-1: a park released while its activation runs raises no
+    /// alert on its second failure; an open one does.
+    #[test]
+    fn a_park_released_before_the_second_failure_raises_no_alert() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let t2 = ticket(&h.store, "two", &[]).id;
+        h.fail(4);
+        h.park(t1);
+        h.tick();
+        h.tick();
+        h.tick();
+        assert_eq!(h.failed_keys().len(), 1);
+        h.park(t2);
+        h.tick();
+        h.tick();
+        h.store.append_event(t2, "unparked", &json!({})).unwrap();
+        h.tick();
+        assert_eq!(h.failed_keys().len(), 1);
+    }
+
+    /// D-1075-1: a post the role answered raises no alert on a second
+    /// failure, and restarts nothing.
+    #[test]
+    fn a_post_answered_before_the_failure_raises_no_alert_and_restarts_nothing() {
+        let h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.fail(2);
+        let [first] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+        assert!(h.failed_keys().is_empty());
+        assert_eq!(h.rows().len(), 1);
+    }
+
+    /// D-1075-1: a ticket closed while the first activation runs gets no
+    /// restart when it fails.
+    #[test]
+    fn a_ticket_closed_during_the_first_failure_restarts_nothing() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.fail(1);
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        h.store.close_ticket(t1).unwrap();
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+        assert_eq!(h.rows().len(), 1);
+        assert!(h.failed_keys().is_empty());
+    }
+
+    /// D-1075-1, 1 and 2: after the alert ends, closed by its role's topic
+    /// or by the owner's card, one new failure raises nothing and two raise
+    /// exactly one more.
+    #[test]
+    fn a_resolved_alert_restarts_the_count() {
+        for role_closes in [true, false] {
+            let h = harness("");
+            // With its role present the alert goes to it; with none, to
+            // the owner's card.
+            if role_closes {
+                h.store.waiter_opened("switchyard", None).unwrap();
+            }
+            let t1 = ticket(&h.store, "one", &[]).id;
+            h.fail(6);
+            h.park(t1);
+            h.tick();
+            h.tick();
+            h.tick();
+            let [key] = h.failed_keys().try_into().unwrap();
+            match role_closes {
+                true => {
+                    let filter = PostFilter {
+                        addressee: "switchyard",
+                        after: 0,
+                        kind: Some(PostKind::Alert),
+                        open_questions: false,
+                    };
+                    let [alert] = h.store.read_posts(&filter).unwrap().try_into().unwrap();
+                    h.store
+                        .resolve_topic(alert.id, "switchyard", Some("seen"))
+                        .unwrap();
+                }
+                false => {
+                    h.store.end_alerts(&key, "closed").unwrap();
+                }
+            }
+            assert!(h.failed_keys().is_empty(), "{key}");
+            // One new failure raises nothing yet; its retry's makes one.
+            h.store.append_event(t1, "unparked", &json!({})).unwrap();
+            h.park(t1);
+            h.tick();
+            h.tick();
+            assert!(h.failed_keys().is_empty());
+            h.tick();
+            assert_eq!(h.failed_keys().len(), 1);
+        }
+    }
+
     #[test]
     fn a_failed_job_ends_failed_and_a_topic_the_other_side_owes_ends_waiting() {
         let h = harness("");
