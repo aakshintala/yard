@@ -139,3 +139,88 @@ system-list "" 301 89 890 703 bg=#202020 ink=#e0e0e0
 - "Muse" 332 923 90 20 empty
 - "88% left" 432 927 64 12 empty
 - "resets Dec 14" 506 927 70 12 empty
+- "Fix rounds by cause, last 7 days" 332 959 213 21 empty
+- "Cause" 332 988 644 12 empty
+- "Rounds" 984 988 84 12 empty
+- "Share" 1076 988 84 12 empty
+- "spec gap" 332 1008 57 20 empty
+- "2.0" 984 1008 84 20 empty
+- "50%" 1076 1008 84 20 empty
+- "regression" 332 1038 65 20 empty
+- "1.0" 984 1038 84 20 empty
+- "25%" 1076 1038 84 20 empty
+- "implementation" 332 1068 94 20 empty
+- "0.7" 984 1068 84 20 empty
+- "17%" 1076 1068 84 20 empty
+- "test gap" 332 1098 50 20 empty
+- "0.3" 984 1098 84 20 empty
+- "8%" 1076 1098 84 20 empty
+- "Over 3 tickets merged." 332 1128 828 12 empty
+- "Where waiting went, last 7 days" 332 1156 212 21 empty
+- "Reason" 332 1185 276 12 empty
+- "Tickets" 616 1185 84 12 empty
+- "Total" 708 1185 84 12 empty
+- "Median" 800 1185 84 12 empty
+- "90th percentile" 892 1185 84 12 empty
+- "Most at once" 984 1185 84 12 empty
+- "Holding a lane" 1076 1185 84 12 empty
+- "lane cap on box" 332 1205 98 20 empty
+- "1" 616 1205 84 20 empty
+- "167.3 h" 708 1205 84 20 empty
+- "167.3 h" 800 1205 84 20 empty
+- "167.3 h" 892 1205 84 20 empty
+- "1" 984 1205 84 20 empty
+- "0 min" 1076 1205 84 20 empty
+- "job cap on box" 332 1235 91 20 empty
+- "1" 616 1235 84 20 empty
+- "15 min" 708 1235 84 20 empty
+- "15 min" 800 1235 84 20 empty
+- "15 min" 892 1235 84 20 empty
+- "1" 984 1235 84 20 empty
+- "15 min" 1076 1235 84 20 empty
+- "Not recorded" 332 1265 81 20 empty
+- "0 min" 708 1265 84 20 empty
+- "Parked, held and blocked tickets are in the parks report." 332 1295 828 12 empty label="Parked, held and blocked tickets are in the parks report."
+- "Blocked on a ticket, last 7 days" 332 1323 206 21 empty
+- "Blocking ticket" 332 1352 460 24 empty
+- "State" 800 1352 84 24 empty
+- "Tickets" 892 1352 84 24 empty
+- "Total" 984 1352 84 24 empty
+- "Only blocker (upper bound)" 1076 1352 84 24 empty
+- "t-5" 332 1384 15 20 empty
+- "Stuck" 355 1384 35 20 empty
+- "open" 800 1384 84 20 empty
+- "1" 892 1384 84 20 empty
+- "30 min" 984 1384 84 20 empty
+- "30 min" 1076 1384 84 20 empty
+- "Merged with no help, last 7 days: 2 of 3" 332 1422 263 21 empty
+- "No park and no hand between claim and merge." 332 1451 828 12 empty
+- "Parks, last 7 days" 332 1479 117 21 empty
+- "Reason" 332 1508 460 12 empty
+- "Parks" 800 1508 84 12 empty
+- "Median" 892 1508 84 12 empty
+- "90th percentile" 984 1508 84 12 empty
+- "Repeated" 1076 1508 84 12 empty
+- "ci failed" 332 1528 48 20 empty
+- "1" 800 1528 84 20 empty
+- "20 min" 892 1528 84 20 empty
+- "20 min" 984 1528 84 20 empty
+- "0%" 1076 1528 84 20 empty
+- "questions" 332 1558 60 20 empty
+- "1" 800 1558 84 20 empty
+- "30 min" 892 1558 84 20 empty
+- "30 min" 984 1558 84 20 empty
+- "0%" 1076 1558 84 20 empty
+- "Wait conditions, last 7 days" 332 1596 182 21 empty
+- "Condition" 332 1625 552 12 empty
+- "Opened" 892 1625 84 12 empty
+- "Time open" 984 1625 84 12 empty
+- "Most tickets" 1076 1625 84 12 empty
+- "github" 332 1645 39 20 empty
+- "1" 892 1645 84 20 empty
+- "15 min" 984 1645 84 20 empty
+- "1" 1076 1645 84 20 empty
+- "host:box" 332 1675 53 20 empty
+- "1" 892 1675 84 20 empty
+- "15 min" 984 1675 84 20 empty
+- "2" 1076 1675 84 20 empty

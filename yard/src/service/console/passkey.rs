@@ -348,6 +348,12 @@ impl Console {
                 // Dismissing alerts changes what Needs you counts, and
                 // resolves nothing (console-api.md, Needs you, Dismiss).
                 | Target::Dismiss
+                // The shelf: anyone may put, pin or remove (console-api.md,
+                // The channel's shelf).
+                | Target::Shelve(_)
+                | Target::ShelfPin(_)
+                | Target::ShelfItem(_)
+                | Target::Unshelve(_)
                 | Target::Summary(_)
                 | Target::Seen(_)
                 // Mark all read: many `seen` writes at once.

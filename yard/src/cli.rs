@@ -50,11 +50,13 @@ mod ledger;
 mod lessons;
 mod permission;
 mod search;
+mod shelf;
 pub mod slot_run;
 pub use archive::ArchiveCommand;
 pub use journal::JournalCommand;
 pub use ledger::LedgerCommand;
 pub use lessons::{LessonCommand, SessionCommand};
+pub use shelf::ShelfCommand;
 
 mod activation;
 mod args;
@@ -397,6 +399,12 @@ pub enum Command {
     Journal {
         #[command(subcommand)]
         command: JournalCommand,
+    },
+    /// Read a channel's shelf, and put, pin, unpin or remove its items
+    /// (console-api.md, The channel's shelf).
+    Shelf {
+        #[command(subcommand)]
+        command: ShelfCommand,
     },
     /// Full-text search over the text of posts, decisions, journal lines,
     /// lessons and commitments, newest first (roles.md, section 10). A
@@ -754,6 +762,7 @@ fn reads_only(command: &Command) -> bool {
             JournalCommand::List { .. } | JournalCommand::Show { .. }
         ),
         Command::Ledger { command } => matches!(command, LedgerCommand::List { .. }),
+        Command::Shelf { command } => matches!(command, ShelfCommand::Ls { .. }),
         Command::Owner { command } => matches!(command, OwnerCommand::List),
         Command::Token { command } => matches!(command, TokenCommand::List),
         _ => false,
@@ -1620,6 +1629,7 @@ pub fn execute_store_on(
         Command::Session { command } => lessons::session_command(command, store),
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
+        Command::Shelf { command } => shelf::shelf_command(command, store),
         Command::Ledger { command } => ledger::ledger_command(command, store),
         Command::Search(SearchArgs {
             words,
@@ -2162,7 +2172,7 @@ pub(crate) fn named(by: &Option<String>) -> Result<&str, CliError> {
 }
 
 /// `yard approve`: record `second_review.approved` by `by` for `head`, when
-/// `by` is the ticket's repo's `second_review.role` and `head` the ticket's
+/// `by` is the ticket's repo's `second_review.role` or admin and `head` the ticket's
 /// current head, pushed, read in the transaction that writes.
 fn approve(
     store: &Store,
@@ -2181,7 +2191,9 @@ fn approve(
             "{repo} sets no second_review: no approval is asked for"
         )));
     };
-    if by != second.role {
+    // Admin passes every role check (identities.md, section 1): on the Mac
+    // every role session reaches yardd as admin.
+    if by != second.role && by != crate::store::ADMIN {
         return Err(CliError::Service(format!(
             "{by} is not {repo}'s second_review role: only {} approves",
             second.role
