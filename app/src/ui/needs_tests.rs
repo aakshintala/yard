@@ -278,6 +278,73 @@ fn a_mac_trackpad_swipe_dismisses_by_the_same_test() {
     assert!(sent(&fake).is_empty());
 }
 
+/// F-5139: while the finger drags, "Dismiss" shows and the row has moved by the finger's travel.
+#[test]
+fn a_drag_shows_dismiss_and_the_row_follows_the_finger() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    let before = rect(&rt, "owed-215")[0];
+    let [x, y, w, h] = rect(&rt, "swipe-215");
+    let (from, at) = (x + w - 20.0, y + h / 2.0);
+    rt.touch(1, TouchPhase::Started, from, at, 0.0);
+    rt.frame(1.0 / 60.0);
+    for n in 1..=3 {
+        rt.touch(1, TouchPhase::Moved, from - 10.0 * n as f32, at, 0.1 * n as f64);
+        rt.frame(0.1);
+    }
+    rt.settle_all();
+    assert!(texts(&rt).contains(&"Dismiss".to_owned()), "{:?}", texts(&rt));
+    let moved = before - rect(&rt, "owed-215")[0];
+    // The finger's 30 points, less the few the drag takes to start.
+    assert!((20.0..=30.0).contains(&moved), "the row moved {moved}");
+    rt.touch(1, TouchPhase::Ended, from - 30.0, at, 0.4);
+    rt.settle_all();
+    assert!(sent(&fake).is_empty());
+}
+
+/// F-5137, F-5150: a trackpad gesture delivered as one movement still slides, fires the haptic and
+/// commits (or springs back) by the same test.
+#[test]
+fn a_trackpad_swipe_of_one_movement_counts() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, WIDE);
+    fake.answer_writes(200, OK);
+    // 70 points in one movement: the haptic is heard at once, the dismissal on lifting.
+    let heard = trackpad_left(&mut rt, 1, -70.0, 0.1);
+    assert_eq!(heard, 1);
+    landed(&mut rt, &fake, 1);
+    assert_eq!(sent(&fake), [json!({"topics": [215]})]);
+    // 30 points in one movement: a flick by its one frame, with the haptic on lifting.
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, WIDE);
+    fake.answer_writes(200, OK);
+    assert_eq!(trackpad_left(&mut rt, 1, -30.0, 0.01), 1);
+    landed(&mut rt, &fake, 1);
+    assert_eq!(sent(&fake), [json!({"topics": [215]})]);
+}
+
+/// F-5138: a mostly vertical trackpad scroll that has some sideways travel dismisses nothing.
+#[test]
+fn a_diagonal_trackpad_scroll_dismisses_nothing() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, WIDE);
+    let [x, y, w, h] = rect(&rt, "owed-215");
+    let ev = |dx, dy, phase, t: f64| {
+        WheelEvent::new(dx, dy)
+            .at(x + w / 2.0, y + h / 2.0)
+            .phase(phase)
+            .precise(true)
+            .time(Some(t))
+    };
+    rt.wheel_event(ev(0.0, 0.0, GesturePhase::Began, 0.0));
+    rt.wheel_event(ev(-10.0, 0.0, GesturePhase::Moved, 0.1));
+    rt.wheel_event(ev(-60.0, -300.0, GesturePhase::Moved, 0.2));
+    rt.wheel_event(ev(0.0, 0.0, GesturePhase::Ended, 0.3));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(read(&mut rt, open_row), None);
+    assert!(sent(&fake).is_empty());
+}
+
 #[test]
 fn a_refused_swipe_closes_and_says_so_under_the_title() {
     let fake = Arc::new(Fake::console());

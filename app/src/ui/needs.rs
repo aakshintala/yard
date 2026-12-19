@@ -97,6 +97,8 @@ struct Wheel {
     row: u64,
     /// Points moved, negative to the left.
     moved: f32,
+    /// Points moved up or down, whichever way.
+    down: f32,
     /// When its last event came, and the speed it moved at then, in points a second.
     at: f64,
     speed: f32,
@@ -389,63 +391,64 @@ fn wheel(st: &mut State, id: u64, ev: WheelEvent, tx: &mut Tx) -> bool {
     let Some(d) = dismissing(st) else {
         return false;
     };
-    let sideways = ev.dx.abs() > ev.dy.abs();
     let now = ev.time.unwrap_or(0.0);
-    let mut commit = false;
-    let handled = match (ev.phase, &mut d.wheel) {
-        (GesturePhase::Ended, _) => {
-            let Some(w) = d.wheel.take().filter(|w| w.row == id) else {
-                return false;
-            };
-            drop(d.swipe.close_row(id));
-            // Fingers resting before they lift are no flick.
-            let speed = if now - w.at <= 0.1 { -w.speed } else { 0.0 };
-            commit = !ev.cancelled && swipe_commits(-w.moved, speed);
-            if commit && -w.moved < SWIPE_COMMIT {
-                swipe_haptic(tx);
-            }
-            true
+    if ev.phase == GesturePhase::Ended {
+        let Some(w) = d.wheel.take().filter(|w| w.row == id) else {
+            return false;
+        };
+        drop(d.swipe.close_row(id));
+        let level = w.moved.abs() >= 2.0 * w.down;
+        // Fingers resting before they lift are no flick.
+        let speed = if now - w.at <= 0.1 { -w.speed } else { 0.0 };
+        let commit = level && !ev.cancelled && swipe_commits(-w.moved, speed);
+        if commit && -w.moved < SWIPE_COMMIT {
+            swipe_haptic(tx);
         }
-        (GesturePhase::Moved, Some(w)) if w.row == id => {
-            let was = -w.moved;
-            w.moved += ev.dx;
-            let dt = now - w.at;
-            if dt > 0.0 {
-                w.speed = ev.dx / dt as f32;
-                w.at = now;
-            }
-            let open = -w.moved;
-            drop(match open > 0.0 {
-                true => d.swipe.step(SwipeEvent::Open {
-                    id,
-                    side: SwipeSide::Trailing,
-                    width: open,
-                }),
-                false => d.swipe.close_row(id),
-            });
-            if was < SWIPE_COMMIT && open >= SWIPE_COMMIT {
-                swipe_haptic(tx);
-            }
-            true
+        if commit {
+            dismiss(st, vec![id], false);
         }
-        _ if sideways => {
-            d.wheel = Some(Wheel {
-                row: id,
-                moved: ev.dx,
-                at: now,
-                speed: 0.0,
-            });
-            true
-        }
-        _ => {
-            d.wheel = None;
-            false
-        }
-    };
-    if commit {
-        dismiss(st, vec![id], false);
+        return level && w.moved != 0.0;
     }
-    handled
+    // Every event of the gesture counts, the first too (a gesture may arrive as one movement), and
+    // so does its vertical travel: as a finger's, it counts only while twice as wide as tall.
+    let fresh = !matches!(d.wheel, Some(w) if w.row == id);
+    let w = d.wheel.get_or_insert(Wheel {
+        row: id,
+        moved: 0.0,
+        down: 0.0,
+        at: now,
+        speed: 0.0,
+    });
+    if fresh {
+        *w = Wheel {
+            row: id,
+            moved: 0.0,
+            down: 0.0,
+            at: now,
+            speed: 0.0,
+        };
+        // No span is known for a first event: take it as one frame's.
+        w.speed = ev.dx * 60.0;
+    } else if now > w.at {
+        w.speed = ev.dx / (now - w.at) as f32;
+        w.at = now;
+    }
+    let was = if w.moved.abs() >= 2.0 * w.down { -w.moved } else { 0.0 };
+    w.moved += ev.dx;
+    w.down += ev.dy.abs();
+    let open = if w.moved.abs() >= 2.0 * w.down { -w.moved } else { 0.0 };
+    drop(match open > 0.0 {
+        true => d.swipe.step(SwipeEvent::Open {
+            id,
+            side: SwipeSide::Trailing,
+            width: open,
+        }),
+        false => d.swipe.close_row(id),
+    });
+    if was < SWIPE_COMMIT && open >= SWIPE_COMMIT {
+        swipe_haptic(tx);
+    }
+    open > 0.0
 }
 
 /// Select's circle: empty, or filled with a tick when chosen.
