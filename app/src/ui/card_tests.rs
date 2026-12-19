@@ -904,23 +904,46 @@ fn the_channel_card_keeps_its_side_borders_beside_an_open_thread() {
                 .to_rgba()
                 .expect("pixels");
             let scale = w as f32 / root[2];
-            let at = |x: f32, y: u32| {
-                let px = (x * scale) as u32;
-                assert!(px < w && y < h);
-                let i = ((y * w + px) * 4) as usize;
+            let px = |x: u32, y: u32| {
+                assert!(x < w && y < h);
+                let i = ((y * w + x) * 4) as usize;
                 [rgba[i], rgba[i + 1], rgba[i + 2]]
             };
-            // The straight part of an edge: below the top corners (radius 14, one more point for the
-            // corner's antialiasing) and above the bottom ones.
-            let first = ((card[1] + 15.0) * scale).ceil() as u32;
-            let last = ((card[1] + card[3] - 15.0) * scale).floor() as u32;
-            for side in [card[0] + 0.5, card[0] + card[2] - 0.5] {
-                let edge = at(side, first + 4);
-                let fill = at(card[0] + 4.0, first + 4);
+            let dist = |a: [u8; 3], b: [u8; 3]| -> i32 {
+                (0..3)
+                    .map(|c| (i32::from(a[c]) - i32::from(b[c])).abs())
+                    .sum()
+            };
+            // The hairline is `scale` pixels wide: every pixel column of it, on each side.
+            let wide = scale.round().max(1.0) as u32;
+            let left = (card[0] * scale).round() as u32;
+            let right = ((card[0] + card[2]) * scale).round() as u32 - 1;
+            let top = (card[1] * scale).round() as u32;
+            let bottom = ((card[1] + card[3]) * scale).round() as u32;
+            let radius = (14.0 * scale).ceil() as u32;
+            let mid = top + radius + 4;
+            for (name, edge_x, step) in [("left", left, 1i64), ("right", right, -1)] {
+                let col = |k: u32, y: u32| px((edge_x as i64 + step * i64::from(k)) as u32, y);
+                let edge = col(0, mid);
+                let fill = col(wide + 3, mid);
                 assert_ne!(edge, fill, "the border shows by the header (dark {dark})");
-                for y in first..=last {
-                    if at(side, y) != edge {
-                        bad.push((dark, scrolled, side, y));
+                // The straight part, below the top corner and above the bottom one, every row.
+                for y in top + radius + 2..=bottom - radius - 2 {
+                    for k in 0..wide {
+                        if col(k, y) != edge {
+                            bad.push((dark, scrolled, name, "straight", k, y));
+                        }
+                    }
+                }
+                // The rounded corners: each row has a pixel nearer the hairline's colour than
+                // the card's fill, within a radius of the side.
+                for y in (top..top + radius + 2).chain(bottom - radius - 1..bottom) {
+                    let near = (0..radius + wide).any(|k| {
+                        let c = col(k, y);
+                        dist(c, edge) < dist(c, fill)
+                    });
+                    if !near {
+                        bad.push((dark, scrolled, name, "corner", 0, y));
                     }
                 }
             }
