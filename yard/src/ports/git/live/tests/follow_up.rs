@@ -85,29 +85,32 @@ fn a_configured_external_diff_does_not_blank_the_follow_up_patch() {
 }
 
 #[test]
-fn a_follow_up_diff_still_differs_under_a_lossy_textconv_driver() {
+fn a_follow_up_diff_differs_when_a_lossy_textconv_driver_hides_the_change() {
     let sandbox = Sandbox::new();
-    let (worktree, merge) = merged_conflict(&sandbox, "README", "mine\ntheirs\n");
-    // The diff keeps its `index` blob ids, so a driver that hides the hunks
-    // cannot make two different changes read alike (t-1062). A driver that shows every version of a `.dat` file as empty text.
-    sandbox.run(&worktree.path, &["config", "diff.lossy.textconv", "true"]);
+    let (worktree, _merge) = merged_conflict(&sandbox, "README", "mine\ntheirs\n");
+    // `.dat` files exist already, with a driver that reads every version as
+    // empty text: git then prints no diff for a changed one (t-1062).
     sandbox.write(&worktree.path, ".gitattributes", "*.dat diff=lossy\n");
-    sandbox.write(&worktree.path, "a.dat", "one\n");
-    let first = sandbox.git.commit(&worktree, "t-7: one").unwrap();
-    sandbox.write(&worktree.path, "a.dat", "two\n");
-    // Plain git commits it: yard's own commit reads the driver's empty text
-    // as no change.
-    sandbox.run(&worktree.path, &["add", "a.dat"]);
-    sandbox.run(&worktree.path, &["commit", "--quiet", "-m", "t-7: two"]);
-    let second = CommitSha(
-        sandbox
-            .run(&worktree.path, &["rev-parse", "HEAD"])
-            .trim()
-            .to_string(),
-    );
+    sandbox.write(&worktree.path, "a.dat", "zero\n");
+    let base = sandbox.git.commit(&worktree, "t-7: base").unwrap();
+    sandbox.run(&worktree.path, &["config", "diff.lossy.textconv", "true"]);
+    let mut heads = Vec::new();
+    for text in ["one\n", "two\n"] {
+        sandbox.write(&worktree.path, "a.dat", text);
+        sandbox.run(
+            &worktree.path,
+            &["commit", "--quiet", "-a", "-m", "t-7: edit"],
+        );
+        heads.push(CommitSha(
+            sandbox
+                .run(&worktree.path, &["rev-parse", "HEAD"])
+                .trim()
+                .to_string(),
+        ));
+    }
 
-    let before = sandbox.git.follow_up(&worktree, &merge, &first).unwrap();
-    let after = sandbox.git.follow_up(&worktree, &merge, &second).unwrap();
+    let before = sandbox.git.follow_up(&worktree, &base, &heads[0]).unwrap();
+    let after = sandbox.git.follow_up(&worktree, &base, &heads[1]).unwrap();
 
     assert_ne!(before.diff, after.diff);
 }
