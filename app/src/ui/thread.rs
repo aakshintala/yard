@@ -61,8 +61,12 @@ pub struct Thread {
     /// The title the row that opened it gave, until the read lands.
     pub(super) title: String,
     pub read: Read,
-    /// The marks and pictures, from Home's nav when the thread opened.
+    /// The marks, pictures and roles of `@`: Home's nav when the thread opened, and each nav
+    /// Home reads after ([`nav_landed`]), so a thread opened before Home's nav landed still gets
+    /// one (t-1155).
     nav: Option<Nav>,
+    /// The console's role names, read while `nav` is none, for the `@` list (t-1155).
+    roster: Vec<String>,
     /// The oldest post in the window: it runs from here to the newest, or to `last`. Kept
     /// across refreshes.
     first: Option<u64>,
@@ -259,6 +263,20 @@ fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: ca
     st.put(&key, &kept);
 }
 
+/// Gives every thread of console `origin` the nav just read: a thread that opened while Home
+/// had none (Loading, or Failed) would else keep none, and its `@` list would be empty (t-1155).
+/// A nav that names no role does not replace one that names some.
+pub(in crate::ui) fn nav_landed(st: &mut State, origin: &str, nav: &Nav) {
+    for (_, s) in st.screens.iter_mut() {
+        if let Screen::Thread(t) = s
+            && t.origin == origin
+            && (!nav.roles.is_empty() || roles(t.nav.as_ref()).is_empty())
+        {
+            t.nav = Some(nav.clone());
+        }
+    }
+}
+
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
 pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
@@ -324,6 +342,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         before: draft.text.clone(),
         draft,
         nav,
+        roster: Vec::new(),
         files,
         sending,
         error: None,
@@ -469,9 +488,41 @@ pub fn refresh(st: &mut State, id: u64) {
     let started = super::run(st, work, move |st, answer, tx| {
         landed(st, id, (uid, seq), answer.ok(), tx);
     });
+    read_nav(st, id);
     if !started {
         landed(st, id, (uid, seq), None, &mut Tx::default());
     }
+}
+
+/// A thread with no nav reads it itself, at each refresh: the `@` list needs its roles even when
+/// Home never read one. A read that fails is said, and made again at the next refresh (t-1155).
+fn read_nav(st: &mut State, id: u64) {
+    let Some(t) = find(st, id).filter(|t| t.nav.is_none()) else {
+        return;
+    };
+    let (uid, origin) = (t.uid, t.origin.clone());
+    super::run(
+        st,
+        move |fetch: &dyn crate::client::Fetch| match crate::client::nav::get(fetch, &origin) {
+            Ok(nav) => Ok(nav),
+            // No nav: the console's role list still names the roles.
+            Err(e) => Err((e, crate::client::roles::names(fetch, &origin).unwrap_or_default())),
+        },
+        move |st, answer, _| {
+            let Some(t) = find_uid(st, id, uid).filter(|t| t.nav.is_none()) else {
+                return;
+            };
+            match answer {
+                Ok(nav) => t.nav = Some(nav),
+                Err((e, names)) => {
+                    eprintln!("yard-app: the nav of thread {id} failed to read: {e:?}");
+                    if !names.is_empty() {
+                        t.roster = names;
+                    }
+                }
+            }
+        },
+    );
 }
 
 /// The answer to read `seq` of screen `uid`, or `None` for none. A failed read after one that
@@ -1053,10 +1104,11 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
         return;
     };
+    // The iPhone's plain box opens the `@` list as the rich one does.
+    let at = mention::opened_at(t);
+    mention::follow(t, &t.before.clone());
     if t.draft.is_rich() {
         // The `@` of the list this box opened is where a name typed from it begins.
-        let at = mention::opened_at(t);
-        mention::follow(t, &t.before.clone());
         rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()), at);
     }
     t.before = t.draft.text.clone();
@@ -1478,9 +1530,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     if let Some(line) = quoted(t, k) {
         out = out.child(line);
     }
-    if !device.phone {
-        out = out.children(mention::panel(t, k));
-    }
+    out = out.children(mention::panel(t, k));
     let chips = attach::chips(&t.files, to, t.sending, k);
     let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
     // Send sends the reply only: a picked option is answered by its card's own Send answer.
@@ -1626,6 +1676,77 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 10);
         assert_eq!(draft_text(&mut rt), "");
         assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Message #identities"));
+    }
+
+    /// Opens thread 10 on `size` with Home unread and every nav read failing.
+    fn opened_without_nav(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+        fake.fail_reads("/api/nav", Some(500));
+        let mut rt = runtime(fake, kept(KEPT), size);
+        rt.update(move |st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle())
+        });
+        rt
+    }
+
+    fn type_in_reply(rt: &mut Runtime<State>, words: &str) {
+        crate::ui_tests::tap(rt, "reply");
+        rt.frame(1.0 / 60.0);
+        for c in words.chars() {
+            press(rt, Key::Text(c.to_string()));
+        }
+    }
+
+    #[test]
+    fn a_typed_at_on_the_phone_lists_the_roles_while_the_nav_is_missing_and_a_retry_reads_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_without_nav(&fake, PHONE);
+        assert!(read(&mut rt, |st| shown(st).unwrap().nav.is_none()), "the nav was to be missing");
+        type_in_reply(&mut rt, "@");
+        // No nav: the console's role list stands in, and a row picks a role.
+        assert!(has(&rt, "reply-panel"), "a typed @ opens no list on the phone");
+        assert!(has(&rt, "reply-choice-flywheel"), "the list does not name the roles of /api/roles");
+        crate::ui_tests::tap(&mut rt, "reply-choice-flywheel");
+        assert_eq!(read(&mut rt, |st| shown(st).unwrap().draft.text.clone()), "@flywheel ");
+        // The next scheduled refresh (every five seconds) reads the nav again and keeps the draft.
+        let navs = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+        let before = navs(&fake);
+        fake.fail_reads("/api/nav", None);
+        rt.frame(5.5);
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.nav.is_some()));
+        assert!(navs(&fake) > before, "no scheduled read of the nav");
+        assert_eq!(read(&mut rt, |st| shown(st).unwrap().draft.text.clone()), "@flywheel ");
+    }
+
+    #[test]
+    fn the_at_control_opens_the_list_on_the_mac_while_the_nav_is_missing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_without_nav(&fake, MAC);
+        rt.update(|st, _| mention::open(st, 10));
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "reply-choice-flywheel"));
+    }
+
+    #[test]
+    fn a_nav_home_reads_after_the_thread_opened_reaches_it_even_when_home_was_not_ready() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_without_nav(&fake, PHONE);
+        fake.fail_reads("/api/nav", None);
+        rt.update(|st, _| {
+            home::tick_nav(st);
+        });
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.nav.is_some()));
+    }
+
+    #[test]
+    fn a_nav_that_names_no_role_keeps_the_roles_the_thread_had() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        rt.update(|st, _| {
+            let empty = Nav { roles: Default::default(), ..shown(st).unwrap().nav.clone().unwrap() };
+            nav_landed(st, KEPT, &empty);
+        });
+        assert!(!read(&mut rt, |st| roles(shown(st).unwrap().nav.as_ref()).is_empty()));
     }
 
     fn kept_draft(rt: &mut Runtime<State>, id: u64) -> Option<String> {
@@ -3090,6 +3211,71 @@ pub(crate) mod tests {
             rt.frame(1.0 / 60.0);
         }
         assert_eq!(image::full_size(KEPT, 7), None, "it is let go when its screen closes");
+    }
+
+    #[test]
+    fn a_picture_over_8192_a_side_is_read_and_scaled_down_as_a_tile_and_at_full_size() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        fake.file(7, &png(9000, 100));
+        let mut rt = opened(&fake, PHONE, 500);
+        until(&mut rt, |_| image::loaded(KEPT, 7));
+        let (w, h) = image::tile_size(KEPT, 7).expect("the tile is read");
+        assert!(w <= 1200 && w > 1000 && h < 20, "a tile scaled to its side: {w}x{h}");
+        image_open(&mut rt);
+        let (w, h) = image::full_size(KEPT, 7).expect("the full-size image is read");
+        assert!(w <= 8192 && w > 8000 && h < 100, "scaled to the texture limit: {w}x{h}");
+    }
+
+    #[test]
+    fn tiles_that_land_after_they_are_asked_for_are_trimmed_to_the_budget_by_the_app() {
+        let fake = Arc::new(Fake::console());
+        // Sixteen pictures in one post, each read when it nears the screen: all are asked for in
+        // one frame, while none has landed and so none holds a byte.
+        let n = 16_u64;
+        let files: Vec<_> = (0..n)
+            .map(|i| {
+                serde_json::json!({"id": 20 + i, "name": format!("p{i}.png"), "kind": "png",
+                    "size": 3000, "width": 100, "height": 100, "removed": false, "missing": false})
+            })
+            .collect();
+        fake.serve(
+            "/api/topics/501",
+            serde_json::json!({"id": 501, "title": "Many", "state": "open",
+                "members": ["design"], "posts": [{
+                    "id": 1, "at": 1_796_209_800_000_i64, "sender": "design", "kind": "reply",
+                    "text": "Here", "files": files}]})
+            .to_string(),
+        );
+        let big = png(2048, 2048);
+        for i in 0..n {
+            fake.file(20 + i, &big);
+        }
+        let mut rt = opened(&fake, PHONE, 501);
+        // Every tile has landed or been let go: the last asked for is the newest, so it stays.
+        until(&mut rt, |_| image::loaded(KEPT, 20 + n - 1));
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let (held, bytes) = image::held();
+        assert!(held < n as usize, "the oldest are let go as the rest land: {held} held");
+        assert!(bytes <= image::TILE_BYTES, "{bytes} bytes held");
+    }
+
+    #[test]
+    fn a_tile_that_failed_is_read_again_when_it_nears_the_screen() {
+        let fake = Arc::new(Fake::console());
+        with_files(&fake);
+        let mut rt = opened(&fake, PHONE, 500);
+        // The fake holds no bytes for file 12: the tile's read fails, as it does offline.
+        until(&mut rt, |_| image::tile_failed(KEPT, 12));
+        assert!(!image::loaded(KEPT, 12));
+        fake.file(12, &png(100, 100));
+        // It nears the screen again.
+        rt.update(|st, _| image::want(st, KEPT, 12));
+        until(&mut rt, |_| image::loaded(KEPT, 12));
+        assert!(!image::tile_failed(KEPT, 12));
     }
 
     #[test]

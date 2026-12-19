@@ -350,6 +350,9 @@ pub enum GitCall {
     ChangedPaths {
         worktree: Worktree,
     },
+    AlreadyOnMain {
+        worktree: Worktree,
+    },
     DifferFrom {
         worktree: Worktree,
         commit: CommitSha,
@@ -369,6 +372,10 @@ pub enum GitCall {
     },
     /// [`crate::ports::git::Git::branch_lines`].
     BranchLines {
+        worktree: Worktree,
+    },
+    /// [`crate::ports::git::Git::moved_lines`].
+    MovedLines {
         worktree: Worktree,
     },
     /// [`crate::ports::git::Git::lines_between`].
@@ -530,12 +537,14 @@ impl GitCall {
             | GitCall::Resolution { worktree, .. }
             | GitCall::FollowUp { worktree, .. }
             | GitCall::ChangedPaths { worktree }
+            | GitCall::AlreadyOnMain { worktree }
             | GitCall::DifferFrom { worktree, .. }
             | GitCall::PushedPaths { worktree, .. }
             | GitCall::Workflows { worktree }
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::BranchLines { worktree }
+            | GitCall::MovedLines { worktree }
             | GitCall::LinesBetween { worktree, .. }
             | GitCall::Uncommitted { worktree }
             | GitCall::RestoreSaved { worktree }

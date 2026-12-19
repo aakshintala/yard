@@ -182,8 +182,8 @@ Besides the PR body, yard writes to GitHub when it closes a PR without a merge a
 
 | Item | Rule |
 |---|---|
-| The resolution note | `Resolved by #N, merged as <commit>.`, `Resolved by #N.` or `Resolved.` when merged, and `Closed without a merge.` when not |
-| Closing a PR without a merge | The comment is `Closed without a merge.` and nothing else |
+| The resolution note | `Resolved by #N, merged as <commit>.`, `Resolved by #N.` or `Resolved.` when merged, and `Closed without a merge.` when not, or for a close `already_on_main` `Closed without a merge: <why>.` (pipeline.md, "Already on main") |
+| Closing a PR without a merge | The comment is `Closed without a merge.` and nothing else, except for a close `already_on_main`: `Closed without a merge: <why>.`, naming main's commit that carries the change |
 | `yard export`'s comment | Carries the ticket's parks, decisions and notes (move.md). It hands a ticket back to tools that read their rulings from the issue, a role runs it by hand, and without the rulings the old tools can't go on |
 
 ## Old amendment numbers

@@ -12,6 +12,7 @@ pub mod pictures;
 pub mod platform;
 pub mod prefs;
 pub mod profile;
+pub mod push_key;
 pub mod time;
 pub mod ui;
 

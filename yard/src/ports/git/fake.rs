@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use super::{
     ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
-    Remerged, Renumber, Renumbered, Resolution, Start, Undone, WorkflowFile, WorkflowFiles,
-    Worktree, WorktreeState,
+    MovedLines, OnMain, Remerged, Renumber, Renumbered, Resolution, Start, Undone, WorkflowFile,
+    WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -79,6 +79,7 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    already_on_main: RefCell<Option<OnMain>>,
     /// A worktree path the host-check reads (`pushed_paths`, `merge_base`,
     /// `tree`) refuse, as a path another host recorded.
     barred: RefCell<Option<std::path::PathBuf>>,
@@ -86,6 +87,8 @@ pub struct FakeGit {
     read_paths: RefCell<Vec<std::path::PathBuf>>,
     /// What `branch_lines` returns.
     branch_lines: RefCell<Vec<FileLines>>,
+    /// What `moved_lines` returns.
+    moved_lines: RefCell<Vec<MovedLines>>,
     /// What `lines_between` returns, whatever the commits; unset, it
     /// fails, so a verify is not resumed unless a test sets a fix's diff.
     lines_between: RefCell<Option<Vec<FileLines>>>,
@@ -310,9 +313,11 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            already_on_main: RefCell::new(None),
             barred: RefCell::new(None),
             read_paths: RefCell::new(Vec::new()),
             branch_lines: RefCell::new(Vec::new()),
+            moved_lines: RefCell::new(Vec::new()),
             lines_between: RefCell::new(None),
             pushed_paths_of: RefCell::new(HashMap::new()),
             workflows: RefCell::new(Vec::new()),
@@ -702,6 +707,20 @@ impl FakeGit {
             .collect();
     }
 
+    /// What `moved_lines` returns from now on: `(path, removed, added)`, the
+    /// counts of lines named `moved line 0`, `moved line 1`, ... so the
+    /// removals of one file match the additions of another.
+    pub fn set_moved_lines(&self, files: &[(&str, u32, u32)]) {
+        *self.moved_lines.borrow_mut() = files
+            .iter()
+            .map(|(path, removed, added)| MovedLines {
+                path: path.to_string(),
+                removed: (0..*removed).map(|n| format!("moved line {n}")).collect(),
+                added: (0..*added).map(|n| format!("moved line {n}")).collect(),
+            })
+            .collect();
+    }
+
     /// What `lines_between` returns from now on, for any two commits:
     /// `(path, added, deleted)`.
     pub fn set_lines_between(&self, files: &[(&str, u32, u32)]) {
@@ -742,6 +761,12 @@ impl FakeGit {
         self.commit_dirs
             .borrow_mut()
             .insert((commit.0.clone(), dir.to_string()), dir_files(files));
+    }
+
+    /// What `already_on_main` returns from now on: `Some` when main carries
+    /// the branch's change already.
+    pub fn set_already_on_main(&self, on_main: Option<OnMain>) {
+        *self.already_on_main.borrow_mut() = on_main;
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -1358,6 +1383,10 @@ impl Git for FakeGit {
         Ok(self.branch_lines.borrow().clone())
     }
 
+    fn moved_lines(&self, _worktree: &Worktree) -> Result<Vec<MovedLines>, PortError> {
+        Ok(self.moved_lines.borrow().clone())
+    }
+
     fn lines_between(
         &self,
         _worktree: &Worktree,
@@ -1375,6 +1404,10 @@ impl Git for FakeGit {
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
         Ok(self.changed_paths.borrow().clone())
+    }
+
+    fn already_on_main(&self, _worktree: &Worktree) -> Result<Option<OnMain>, PortError> {
+        Ok(self.already_on_main.borrow().clone())
     }
 
     fn differ_from(

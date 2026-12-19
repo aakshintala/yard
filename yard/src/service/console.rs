@@ -106,22 +106,6 @@ const ENROL: &str = include_str!("../../console/enrol.html");
 const ENROL_JS: &str = include_str!("../../console/enrol.js");
 const VIEWER_JS: &str = include_str!("../../console/viewer.js");
 const ORIGIN_JS: &str = include_str!("../../console/origin.js");
-/// The service worker that shows notifications, the manifest that lets the
-/// console be added to the Home Screen, and its icon (console-api.md,
-/// Amendment 2026-12-05 (9), ticket 37).
-const SW_JS: &str = include_str!("../../console/sw.js");
-const MANIFEST: &str = include_str!("../../console/manifest.webmanifest");
-const ICON: &[u8] = include_bytes!("../../console/icon.png");
-/// The Markdown parser, vendored: `check.sh` pins its SHA-256.
-const MARKDOWN_JS: &str = include_str!("../../console/vendor/markdown-it.min.js");
-/// The typeface, served from here so the page loads nothing from another origin.
-const FONT_REGULAR: &[u8] =
-    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Regular.woff2");
-const FONT_MEDIUM: &[u8] =
-    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Medium.woff2");
-const FONT_SEMIBOLD: &[u8] =
-    include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2");
-const FONT_BOLD: &[u8] = include_bytes!("../../console/fonts/AtkinsonHyperlegibleNext-Bold.woff2");
 
 pub struct Console {
     pub config: crate::config::Live,
@@ -667,30 +651,11 @@ impl Console {
         match path {
             "/" => Answer::asset("text/html; charset=utf-8", HOME),
             APP_SITE_ASSOCIATION => self.app_site_association(),
-            "/marks.json" => {
-                Answer::asset("application/json; charset=utf-8", crate::store::MARKS_JSON)
-            }
             "/enrol" => Answer::asset("text/html; charset=utf-8", ENROL),
             "/enrol.js" => Answer::asset("text/javascript; charset=utf-8", ENROL_JS),
             "/origin.js" => Answer::asset("text/javascript; charset=utf-8", ORIGIN_JS),
             "/viewer.js" => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
             "/pause" | "/pause.js" => self.pause_page(request),
-            "/sw.js" => Answer::asset("text/javascript; charset=utf-8", SW_JS),
-            "/manifest.webmanifest" => Answer::asset("application/manifest+json", MANIFEST),
-            "/icon.png" => Answer::asset("image/png", ICON),
-            "/vendor/markdown-it.min.js" => {
-                Answer::asset("text/javascript; charset=utf-8", MARKDOWN_JS)
-            }
-            "/fonts/AtkinsonHyperlegibleNext-Regular.woff2" => {
-                Answer::asset("font/woff2", FONT_REGULAR)
-            }
-            "/fonts/AtkinsonHyperlegibleNext-Medium.woff2" => {
-                Answer::asset("font/woff2", FONT_MEDIUM)
-            }
-            "/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2" => {
-                Answer::asset("font/woff2", FONT_SEMIBOLD)
-            }
-            "/fonts/AtkinsonHyperlegibleNext-Bold.woff2" => Answer::asset("font/woff2", FONT_BOLD),
             "/api/system" => match self.system() {
                 Ok(value) => Answer::json(200, &value),
                 Err(error) => {

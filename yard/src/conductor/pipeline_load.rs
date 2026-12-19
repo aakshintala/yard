@@ -512,11 +512,19 @@ fn node(
         Some("fresh") => node.session = Some(Session::Fresh),
         Some(other) => faults.push(format!("{at} session {other:?}: continue or fresh")),
     }
-    match text(&mut table, "when", faults).as_deref() {
+    match table.remove("when") {
         None => {}
-        Some("bug") => node.when = Some(When::Bug),
-        Some("diagnose_first") => node.when = Some(When::Diagnoses),
-        Some(other) => faults.push(format!("{at} when {other:?}: bug or diagnose_first")),
+        Some(toml::Value::String(word)) => match word.as_str() {
+            "bug" => node.when = Some(When::Bug),
+            "diagnose_first" => node.when = Some(When::Diagnoses),
+            other => faults.push(format!(
+                "{at} when {other:?}: bug, diagnose_first or {{ label = \"<label>\" }}"
+            )),
+        },
+        Some(value) => match when_label(value) {
+            Ok(label) => node.when = Some(When::Label(label)),
+            Err(why) => faults.push(format!("{at} when: {why}")),
+        },
     }
     if let Some(value) = table.remove("limit") {
         match limit(value) {
@@ -650,6 +658,25 @@ fn enforced(kind: NodeType, limit: Limit) -> Result<(), String> {
             other.name()
         )),
     }
+}
+
+/// `when = { label = "<label>" }`: the label, kept as a gate.
+fn when_label(value: toml::Value) -> Result<&'static str, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Given {
+        label: String,
+    }
+    let given: Given = value.try_into().map_err(|error: toml::de::Error| {
+        format!(
+            "bug, diagnose_first or {{ label = \"<label>\" }}: {}",
+            error.message()
+        )
+    })?;
+    if given.label.trim().is_empty() {
+        return Err("label is empty".to_string());
+    }
+    Ok(super::pipeline::gate_label(&given.label))
 }
 
 fn limit(value: toml::Value) -> Result<Limit, String> {
@@ -1236,6 +1263,100 @@ type = "merge"
         );
         let loaded = load(&without_node.replace("fail = \"fix_ci\"\n", "")).unwrap();
         assert!(!loaded.get("p").unwrap().fixes_ci());
+    }
+
+    /// `when = { label = ... }` loads as a label gate; an empty label, an
+    /// unknown key or another word is refused (t-1150).
+    #[test]
+    fn when_takes_a_label_and_refuses_an_empty_one() {
+        let gated = DEFAULT.replace(
+            "when = \"diagnose_first\"",
+            "when = { label = \"needs-plan\" }",
+        );
+        let pipeline = load(&gated).unwrap().get("p").unwrap();
+        assert_eq!(
+            pipeline.node("diagnose").unwrap().when,
+            Some(When::Label("needs-plan"))
+        );
+        let empty = gated.replace("\"needs-plan\"", "\"\"");
+        has(&refused(&empty), "diagnose] when: label is empty");
+        let blank = gated.replace("\"needs-plan\"", "\"  \"");
+        has(&refused(&blank), "label is empty");
+        let odd = gated.replace("label =", "tag =");
+        has(&refused(&odd), "diagnose] when: bug, diagnose_first or");
+        let word = DEFAULT.replace("when = \"diagnose_first\"", "when = \"plan\"");
+        has(&refused(&word), "when \"plan\": bug, diagnose_first or");
+    }
+
+    /// A refused config, however many labels it names, keeps none of the
+    /// room a later config needs: a label read before a refusal is only
+    /// text (t-1150).
+    #[test]
+    fn a_refused_load_leaves_a_later_valid_load_its_labels() {
+        let gated = |label: &str| {
+            DEFAULT.replace(
+                "when = \"diagnose_first\"",
+                &format!("when = {{ label = \"{label}\" }}"),
+            )
+        };
+        for n in 0..200 {
+            // The pipeline is whole; the file is refused for another table.
+            let text =
+                gated(&format!("t-1150-refused-{n}")) + "\n[pipeline.bad]\nunreviewed = \"x\"\n";
+            has(&refused(&text), "[pipeline.bad] unreviewed");
+        }
+        let loaded = load(&gated("t-1150-after")).unwrap();
+        assert_eq!(
+            loaded.get("p").unwrap().node("diagnose").unwrap().when,
+            Some(When::Label("t-1150-after"))
+        );
+    }
+
+    /// A loaded pipeline with a label gate, on tickets from the store as
+    /// the dispatcher reads them: the labelled one stops at the gated node,
+    /// the unlabelled one passes it (t-1150).
+    #[test]
+    fn a_loaded_label_gate_sends_a_labelled_ticket_to_its_node_and_not_another() {
+        use crate::conductor::event::Event;
+        use crate::conductor::{Facts, Position, Shape, Step, place};
+        use crate::store::{Moved, testing};
+        let text = DEFAULT.replace(
+            "when = \"diagnose_first\"",
+            "when = { label = \"t-1150-needs-plan\" }",
+        );
+        let pipeline = load(&text).unwrap().get("p").unwrap();
+        let (store, _clock) = testing::store();
+        let new = testing::new_ticket("planned", &[]);
+        let labelled = store
+            .new_ticket_moved(
+                &new,
+                &Moved {
+                    labels: vec!["other".to_string(), "t-1150-needs-plan".to_string()],
+                    ..Moved::default()
+                },
+            )
+            .unwrap();
+        let plain = testing::ticket(&store, "plain", &[]);
+        let events = vec![
+            Event::Claimed {
+                holder: "lane-a".to_string(),
+                worktree: crate::ports::git::Worktree {
+                    path: "worktrees/t-1".into(),
+                    branch: "yard/t-1".to_string(),
+                },
+            },
+            Event::QuestionsAsked {
+                job: crate::types::JobId(9),
+                questions: Vec::new(),
+                description: Default::default(),
+                warning: None,
+                node: None,
+            },
+        ];
+        let facts = Facts::fold(&events);
+        let at = |ticket| place(Shape::from(&ticket).on(pipeline), &facts, None).position;
+        assert_eq!(at(labelled), Position::Run(Step::Diagnose));
+        assert_eq!(at(plain), Position::Run(Step::Build));
     }
 
     /// A formatter's check, as a `command` node before the check, whose

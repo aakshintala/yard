@@ -2,6 +2,8 @@
 //!
 //! Edit it for: Slot accounting.
 
+use std::collections::BTreeMap;
+
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
@@ -284,6 +286,30 @@ impl Store {
             .optional()?)
     }
 
+    /// Hold `lanes` of `host`'s lanes for `repo`, as a role asked with `yard
+    /// caps --reserve` (repos.md section 5, "Lanes held for a repo"). It
+    /// overrides the config's hold for that repo; 0 holds none.
+    pub fn set_reserve(&self, host: &str, repo: &str, lanes: u32) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO lane_reserves (host, repo, lanes) VALUES (?1, ?2, ?3)
+             ON CONFLICT (host, repo) DO UPDATE SET lanes = ?3",
+            params![host, repo, lanes],
+        )?;
+        Ok(())
+    }
+
+    /// The lanes a role held on `host`, by repo: only the repos one was set
+    /// for.
+    pub fn reserves(&self, host: &str) -> Result<BTreeMap<String, u32>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT repo, lanes FROM lane_reserves WHERE host = ?1")?;
+        let rows = statement
+            .query_map([host], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
     /// A host's caps, or `None` when none were set.
     pub fn caps(&self, host: &str) -> Result<Option<Caps>, StoreError> {
         let caps = self
@@ -332,6 +358,27 @@ mod tests {
         store.drop_slot_hold("k").unwrap();
         assert_eq!(store.latest_slot_start("test-host").unwrap(), at);
         assert_eq!(store.latest_slot_start("other-host").unwrap(), None);
+    }
+
+    #[test]
+    fn reserves_are_kept_per_host_and_repo_and_can_be_changed() {
+        let (store, _) = store();
+        assert!(store.reserves("test-host").unwrap().is_empty());
+        store
+            .set_reserve("test-host", "example/widgets", 2)
+            .unwrap();
+        store
+            .set_reserve("other-host", "example/widgets", 1)
+            .unwrap();
+        store
+            .set_reserve("test-host", "example/widgets", 0)
+            .unwrap();
+        let held = store.reserves("test-host").unwrap();
+        assert_eq!(
+            held.into_iter().collect::<Vec<_>>(),
+            [("example/widgets".to_string(), 0)]
+        );
+        assert_eq!(store.reserves("other-host").unwrap()["example/widgets"], 1);
     }
 
     #[test]
