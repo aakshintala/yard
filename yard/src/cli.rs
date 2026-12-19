@@ -804,7 +804,7 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
             action,
             *socket,
             config.as_ref(),
-            &env_token,
+            env,
             &env_git_token,
             &mut std::io::stdin(),
         );
@@ -866,7 +866,7 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
         return written(&cli.command, output);
     }
     let config = cli.config.as_deref().map(Config::load).transpose()?;
-    let token = token(config.as_ref(), &|| env("YARD_TOKEN"))?;
+    let token = token(config.as_ref(), env)?;
     let url = env("YARD_URL");
     let send = |config: Option<&Config>, request: &Request| send_to(config, request, url.clone());
     let mut ask = |command: Command, stdin: String| {

@@ -179,11 +179,11 @@ fn the_credential_helper_reads_no_token_for_a_request_it_ignores() {
         1,
     );
     let config = Config::parse(&text, Path::new("etc")).unwrap();
-    // The host's own `YARD_TOKEN` must not decide the outcome, and the
-    // lookup must not run for an ignored request.
-    let lookups = std::cell::Cell::new(0);
-    let env_token = || {
-        lookups.set(lookups.get() + 1);
+    // The host's own `YARD_TOKEN` and `YARD_TOKEN_FILE` must not decide the
+    // outcome, and the lookup must not run for an ignored request.
+    let lookups = std::cell::RefCell::new(Vec::new());
+    let env_token = |name: &str| {
+        lookups.borrow_mut().push(name.to_string());
         None
     };
     for (action, request) in [
@@ -212,7 +212,10 @@ fn the_credential_helper_reads_no_token_for_a_request_it_ignores() {
         .unwrap();
         assert_eq!(output.text, "", "{action} {request}");
     }
-    assert_eq!(lookups.get(), 0, "an ignored request read the environment");
+    assert!(
+        lookups.borrow().is_empty(),
+        "an ignored request read the environment"
+    );
     let request = "protocol=https\nhost=github.com\npath=example/widgets\n";
     let error = credential_helper(
         "get",
@@ -224,7 +227,9 @@ fn the_credential_helper_reads_no_token_for_a_request_it_ignores() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("missing.token"), "{error}");
-    assert_eq!(lookups.get(), 1);
+    // Both variables come through the injected lookup, so the process's own
+    // `YARD_TOKEN_FILE` (a job's token file) cannot bypass `missing.token`.
+    assert_eq!(*lookups.borrow(), ["YARD_TOKEN", "YARD_TOKEN_FILE"]);
 }
 
 /// A GitHub token held for one git process (a tools fetch the runner
@@ -244,7 +249,7 @@ fn the_credential_helper_answers_with_a_github_token_it_is_given() {
         "get",
         false,
         Some(&config),
-        &|| panic!("the helper asked for a `yard` token"),
+        &|_| panic!("the helper asked for a `yard` token"),
         &|| Some("ghs_held".to_string()),
         &mut request.as_bytes(),
     )
