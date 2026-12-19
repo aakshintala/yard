@@ -166,7 +166,7 @@ The brake is a backstop. What stops a ticket day to day is the round limit and t
 |---|---|
 | No entry passes, for a ticket in flight | The pass ends as a wait on `quota:<step>` (parks.md section 1). No park, no `pass_failed` count, no lane held past the wait: the ticket keeps its claim but counts against no host's lane cap while it waits, and takes a lane again through admission when its pass starts |
 | No entry passes the quota rules for a ready ticket's first step (the first job its record puts next: its questions, its diagnosis or its build, not a later one). Refusals and marks are read by placement (below, "A host that cannot run a ticket's steps") | The dispatcher does not launch it, and lanes stay free. No pass runs, so the dispatcher itself opens `quota:<step>` when it skips the first such ticket, counts the ready tickets it skips for that reason, and closes the condition on the tick where none is skipped and no ticket in flight waits on it |
-| The alert | One `alert` to flywheel when a `quota:<step>` condition has been open `[waits] alert_after_minutes`, naming the providers, their status and reset times, and how many tickets wait. A clearing `note` when it ends |
+| The alert | One `alert` to the role `[alerts] quota` names (the chief of staff, which paces quota across repos) when a `quota:<step>` condition has been open `[waits] alert_after_minutes`, naming the providers, their status and reset times, and how many tickets wait. A clearing `note` when it ends |
 | A review with no family left | The same wait. Its alert says which families the ticket's author jobs used, since the cure may be a list entry, not time. The condition names every holder's reasons, not the last pass's, and a holder takes its own away when it stops waiting |
 
 Yard spends only what the configured subscriptions hold. It never turns on a provider's paid overage and never falls back to a pay-per-token key; a list entry that would do either is the config author's choice, made where the owner can read it.
@@ -218,7 +218,7 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 | contracts.md Config | `[models]` entries are lists; `provider`, `quota_key`; `[quota]` `feed`, `refresh_secs`, `max_age_minutes`, `backoff_minutes`, `limit_patterns`; `[quota.providers.<name>] min_left`, `limit_patterns` |
 | `src/conductor/event.rs` | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `unparked` gains `model`; `spend.stopped` gains `estimated_jobs` and `jobs_at_zero` |
 | contracts.md Conductor | A job failed on a limit is started on the next entry; no entry is a wait, not a park. A host fits a ticket before it is placed; the condition `fit:<step>` and the park cause `host_fit` (section 4) |
-| parks.md section 1 | Wait condition `quota:<step>`, alert to flywheel |
+| parks.md section 1 | Wait condition `quota:<step>`, alert to `[alerts] quota` |
 | spec.md 4.4 | Each job's model is picked from the step's list, by the rules of this document |
 | console-api.md | `quota[]` gains `status`, `source`, `at`; the per-provider measures of section 5 |
 

@@ -83,26 +83,27 @@ A rule about a repo's code, not about the role's own conduct, is a `repo` decisi
 
 ### Areas
 
-Each role has an area, and the authority file names them. Who ratifies a major decision (section 2b) follows from the area it touches.
+Each role has an area, and the authority file names them. Who ratifies a major decision (section 2b) follows from the area it touches. There are two kinds of area: a repo, held by that repo's role, and the machines and tools, held by the chief of staff. No area is split between two roles, so no role works from half a repo's context. The roles' names are not chosen yet: each role names itself (below, "Naming"), and until then this document says "the repo's role" and "the chief of staff", and examples write `<role>`.
 
-| Role | Area |
-|---|---|
-| flywheel | Process and the health of the factory it operates: the order tickets run in (a ticket's priority, holds and host marks, and the hosts' caps) and what is stuck; a ticket that is not converging (past its round cap, parked too long, failing again, too big); the ruling at a merge park; the pipeline's rules, short of loosening a guard; the briefs lanes and reviewers get; which model does which job, and quota; the base branch and CI, including marking the fix for a red base branch and holding a ticket that should not start on one (order.md section 4); the factory's figures; the stand-up (section 4) |
-| surveyor | What is built and how it is designed: design documents and the repo's docs; what a ticket asks for, its labels and its triage; rulings on what a document requires and on its gaps |
-| switchyard | The tools and the machines. It also runs the lanes of its own repos by its own rules |
+- **The repo's role.** Each configured repo has exactly one role, named by `[repos.<name>] role`. That role owns all of the repo: what it builds and its design, its tickets and triage, rulings, parks, process, pacing and merges under its merge rule. One role may own several repos. A repo with no `role` fails config load.
+- **The chief of staff.** A long session outside yard (section 8) with a yard identity, `activations = false`. It owns the machines and the tools: hosts, `yardd`'s deploys, rollbacks and restarts, the harness, quota across repos, and the order between repos. It reaches the hosts by SSH, not through `yardd`, so it can repair a broken yard (identities.md section 1). It acts for the owner within the authority file, and its answers are never owner answers.
+- **Ratifying.** A major decision inside one repo is made by the repo's role and ratified by the chief of staff. A decision by the chief of staff that touches a repo is ratified by that repo's role. A decision touching only the chief of staff's area is ratified by any repo role. The rule that a role never ratifies its own decision does not change. OPEN: who ratifies whom is set by the owner's grant in the authority file, which is kept for the owner, so this rule waits on the owner's ruling (P-8636 objects to DECISION-1063-1 on that ground). Until the owner rules, the authority file's grant decides.
 
 An area is stated in yard's terms. `yardd` fills a free lane, merges a ticket whose merge rule holds, holds merges onto a red base branch, and ends a ticket's claim at its merge or close, so none of these is a role's duty.
 
-The line between flywheel and surveyor: a fix that changes how work moves is flywheel's, and a fix that changes what the work is, is surveyor's. When one stalled ticket needs both, flywheel decides and tags surveyor for the design part. Four cases the line alone leaves open:
-
-- What runs next. `yardd` starts tickets from the ready list in order.md's order. Flywheel changes that order, by a priority, a hold or a host mark, without asking surveyor. It tags surveyor only when the change turns on what a ticket asks for, such as whether a ticket is done or whether two tickets overlap in design.
-- A split. Flywheel may split a ticket by file. A split that moves part of a document's requirement to a later ticket is surveyor's.
-- A finding out of scope. Flywheel may close a finding as out of scope when the ticket's body or an earlier ruling already puts it elsewhere, naming that ruling. A scope call no ruling has made is surveyor's.
-- A brief and a document. A brief points at a document's section, or quotes it word for word with its path. It never paraphrases. Flywheel adds, drops or re-points such a line alone. A change to what the line requires is a change to the document, made there as a `repo` decision or a document change, never in the brief. A restated line goes stale when the document changes, and could loosen it unseen.
+A brief and a document. A brief points at a document's section, or quotes it word for word with its path. It never paraphrases. The repo's role adds, drops or re-points such a line alone. A change to what the line requires is a change to the document, made there as a `repo` decision or a document change, never in the brief. A restated line goes stale when the document changes, and could loosen it unseen.
 
 Who may push a change to a CI workflow is not an area: it is the grant of identities.md section 5.
 
-Two roles operate lanes: flywheel for the product's repos and switchyard for the factory's own. They are not merged under one operator. Each has its own queue and its own pipeline rules, and neither schedules the other's work. The role that builds the factory must be able to repair it when the operator's process is what broke. What they share is model quota, which `yard activation cost` reports per role, and the GitHub API budget, which it reports as the budget left for each App at `yardd`'s last call. Where they meet is a deploy: a change to the tools reaching work in flight has cost a duplicate lane run. Two things answer that. A job keeps the tools it started with (worker.md), and a change to the factory that alters another role's running work is a major decision (section 2b).
+Where repo roles meet is the model quota and the GitHub API budget, which the chief of staff paces across repos: `yard activation cost` reports quota per role, and the budget left for each App at `yardd`'s last call. Where the tools meet a repo is a deploy: a change to the tools reaching work in flight has cost a duplicate lane run. Two things answer that. A job keeps the tools it started with (worker.md), and a change to the factory that alters another role's running work is a major decision (section 2b).
+
+Amended: owner 2026-12-19, one role per repo. It replaces three roles with split areas (a scheduling role, a design role and a tooling role) and the line drawn between the first two.
+
+### Naming
+
+A new role names itself in its first activation or session, and sets its picture with `yard role picture <file>` (not built yet). Admin then writes the name into `roles.d` (below, "Where a role's table lives"). There is no rename command, so the name a role picks is final.
+
+Amended: owner 2026-12-19, one role per repo.
 
 ### Config
 
@@ -342,7 +343,7 @@ Not every decision needs a second role.
 | Who | One role. It stands from the moment it is recorded | One role decides and another ratifies. It takes effect when ratified |
 | Example | One more review round for a ticket | A higher round cap for every ticket of a repo |
 
-`yard post --kind decision` gains `--major`. `yardd` sets it itself on a decision with `--reach repo` and on one whose body is a charter diff, and a role sets it for the other kinds, which `yardd` cannot recognise. A major decision is addressed with `--to` to the ratifier: the role whose area it touches. When it touches only the decider's own, that is the role the decider's `[roles.<name>] ratifier` names, and `yard post` sends it there when `--to` is left out; the defaults are flywheel for surveyor's, and surveyor for flywheel's and switchyard's, and any other role with no `ratifier` must give `--to`. Config load fails when a `ratifier` names the role itself or a role that is not configured. A charter edit goes to the role that is neither its proposer nor the charter's own (section 1), or by the same default when the proposer is the charter's role. This is the one case where the affected role is not the ratifier: section 1 keeps a role from ratifying a change to its own charter, and it may object like any other role. Only the addressed role's `RATIFIED` counts; any role may object.
+`yard post --kind decision` gains `--major`. `yardd` sets it itself on a decision with `--reach repo` and on one whose body is a charter diff, and a role sets it for the other kinds, which `yardd` cannot recognise. A major decision is addressed with `--to` to the ratifier: the role whose area it touches. When it touches only the decider's own, that is the role the decider's `[roles.<name>] ratifier` names, and `yard post` sends it there when `--to` is left out; the defaults follow section 1 (Areas, Ratifying): the chief of staff for a repo role's own, and for the chief of staff's own any repo role, which it names with `--to`; any other role with no `ratifier` must give `--to`. Config load fails when a `ratifier` names the role itself or a role that is not configured. A charter edit goes to the role that is neither its proposer nor the charter's own (section 1), or by the same default when the proposer is the charter's role. This is the one case where the affected role is not the ratifier: section 1 keeps a role from ratifying a change to its own charter, and it may object like any other role. Only the addressed role's `RATIFIED` counts; any role may object.
 
 - Ratifying is a reply to the decision whose first line is exactly `RATIFIED <id>`, and objecting is one whose first line is exactly `OBJECTION <id>`, with the reason below. `<id>` is the decision's post id, `P-<n>` (or bare `<n>`), or the name its text gives it, `DECISION-<word>-<n>` (letters, digits and dashes in the middle part; t-1010). A name binds only to a thread whose root decision carries that exact name as a whole token in its title or text; a reply naming another is refused like a mismatched `P-<n>`, and the refusal names the decision the root carries (D-1010-1). A decision that never names itself is ratified by its `P-<n>`. There is no command for either. A bare `RATIFIED <id>` is accepted; a condition goes on the lines below it and is counted (section 9). A role never ratifies its own decision, and a lane never ratifies.
 - A decision's first line is `Read at <12-hex sha>.`, naming the commit the role read: the branch's head for a ticket's code, the base branch's for a document. `Read at: none.` when it read no code.
@@ -351,6 +352,8 @@ Not every decision needs a second role.
 - What the ratifier of a factory change checks: what a job started before the change and a job started after it will each see, and which briefs or lessons must change first.
 - Any role may object to a minor decision at any time. The decision stays in force. The decider replies: it replaces the decision, or keeps it and says why. If the objector objects again, the third role decides.
 - Nothing here reaches the owner's list. A decision of the roles, ratified or not, is never an owner's answer and is never recorded or shown as one.
+
+Amended: owner 2026-12-19, one role per repo (the default ratifiers).
 
 ### 2c. Lessons
 
@@ -768,8 +771,11 @@ A post is tied to its activation by the column `posts.activation`, stamped from 
 |---|---|
 | The owner opens a live chat with a role | The session attaches to a topic (below). The talk stays in the chat; its decisions reach the store as they are made |
 | A role with no `[roles.<name>]` table or `activations = false` | Not moved yet |
+| The chief of staff (section 1, Areas) | By design, not because it has not moved yet: it holds the machines and the tools from outside yard, so it can repair a broken yard |
 | Lane agents | Already started per park by the conductor; unchanged |
 | Work that needs a watcher across hours with no event to wake on | Not covered. Express it as a commitment with a trigger or a time |
+
+Amended: owner 2026-12-19, one role per repo (the chief of staff's row).
 
 ### A live session attached to a topic
 

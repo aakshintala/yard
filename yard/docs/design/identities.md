@@ -12,7 +12,7 @@ Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey;
 |---|---|---|---|---|
 | Owner | `owner` | The owner, on the phone or Mac | A passkey (section 4) | Console (network) only |
 | Admin | `admin` | Whoever runs as `yardd`'s Unix user: the owner over SSH with `sudo -u yard` | Socket peer uid equal to `yardd`'s own uid | Socket only |
-| Role | The bare role name: `surveyor`, `coordinator` | The role's session on yardd's host | Role token with identity `role:<name>`, bound to the role's Unix uid | Socket only |
+| Role | The bare role name, such as `coordinator` or `<role>` | The role's session on yardd's host | Role token with identity `role:<name>`, bound to the role's Unix uid | Socket only |
 | Lane | `lane:t-123` | Every job and the lane agent of one ticket's lane | Lane token, valid only while the lane's claim lives | Socket on yardd's host; network from the Mac |
 | Lane-host worker | `worker:<host>` | The yard worker process on one lane host (spec 4.9) | Worker token | Socket on yardd's host; network from the Mac |
 | Review worker | `worker:review` | The process on yardd's host that asks its runner for review and verify jobs and records the results (section 3) | Worker token with the `review` scope | Socket |
@@ -20,6 +20,10 @@ Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey;
 Admin is the owner reached through SSH. It is not a new trust: the `yard` uid can read the store file anyway, so it is already owner-equivalent. It also means every process `yardd` starts is admin, so `enforce = "on"` is refused while `yardd` still runs jobs or checks as its own children (section 6). Admin can do everything the CLI does except record an owner answer; an owner answer needs the passkey, so the record says which channel made it.
 
 Each lane has a token of its own, so that no lane can post as another lane on its host and a close revokes one lane only. Peer uid alone cannot name an identity, since roles and lanes may share a uid.
+
+The chief of staff (roles.md section 1, Areas) is a role in this table: it holds a role token, identity `role:<name>`, bound to its own Unix user on the host it runs on. Like any role token it is refused over the network, so its yard commands reach `yardd`'s socket from that user on `yardd`'s host. It also has SSH to the hosts as itself, which is how it repairs a yard that does not answer. Yard does not grant that access and does not check it: it is set up on each host by the owner, outside yard, and nothing in the store records it.
+
+Amended: owner 2026-12-19, one role per repo (the chief of staff's identity).
 
 ### Keep-list names
 
@@ -38,69 +42,69 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 
 `own` means the ticket the lane token was issued for. `held` means a ticket whose live claim is held by `run@<host>` for the worker's own host. Blank means refused. Every command below is refused over the network for role and admin identities, because their tokens are socket-only.
 
-| Command | Owner (console) | Admin | Surveyor | Flywheel | Switchyard | Lane | Worker | Review worker |
-|---|---|---|---|---|---|---|---|---|
-| `ticket show`, `list`, `ready`, `events`, `status` | yes | yes | yes | yes | yes | yes | yes | yes |
-| `ticket new` | | yes | yes | yes | yes | yes | yes (flake and host tickets) | |
-| `ticket close` | | yes | yes | yes | yes | | held (after merge only) | |
-| `ticket tier` | | yes | yes | yes | yes | | | |
-| `ticket edit` (descriptions.md, section 7) | | yes | yes, any ticket | yes, any ticket | yes, any ticket | | | |
-| `ticket priority`, `ticket new --priority` (order.md) | | yes | yes | yes | yes | | | |
-| `ticket fixes-main`, `ticket new --fixes-main` (order.md) | yes | yes | yes | yes | yes | | | |
-| `ticket block`, `unblock` | | yes | yes | yes | yes | | | |
-| `ticket mark` | | yes | yes | yes | yes | | | |
-| `note` (parks.md) | | yes | yes | yes | yes | | | |
-| `park move` | yes, with passkey | yes | yes | yes | yes | | | |
-| `park bundle` (parks.md 3b) | | any `workflow_edit` park whose taker's role shares `yardd`'s uid (section 5); otherwise the owner's park | the park's taker | the park's taker | the park's taker | | | |
-| `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` | | yes | yes | yes | yes | | | |
-| `unpark --model` (models.md) | | yes | yes | yes | yes | | | |
-| `job cancel` | | yes | yes | yes | yes | | | |
-| `job retool` (worker.md, section 9; `--why` required, a `report` to flywheel when another name runs it) | yes | yes | yes | yes | yes | | | |
-| `job show` | yes | yes | yes | yes | yes | | | |
-| `tools deploy` (worker.md, section 9; no grant) | | yes | yes | yes | yes | | | |
-| `deploy pick` (worker.md, section 9a; read-only) | | yes | yes | yes | yes | | | |
-| `host forget` (worker.md) | | yes | yes | yes | yes | | | |
-| `caps` (repos.md) | | yes | yes | yes | yes | | | |
-| `settings` (settings.md) | | yes | yes | yes | yes | | | |
-| `cache clear` (repos.md) | | yes | yes | yes | yes | | | |
-| `set`, `settings` (settings.md) | | yes | yes | yes | yes | | | |
-| `config reload` (settings.md) | | yes | | | | | | |
-| `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | | | own, on its host | held | |
-| `commitment add`, `done`, `drop` (roles.md) | | yes | own role | own role | own role | | | |
-| `lesson add`, `rescope`, `retire` (roles.md) | | yes | own role | own role | own role | | | |
-| `commitment list`, `lesson list` (roles.md) | yes | yes | yes | yes | yes | yes | yes | yes |
-| `miss` (roles.md) | yes | yes | yes | yes | yes | | | |
-| `claim` | | yes | | | | | holder `run@<host>` only | |
-| `run` | | yes | yes | yes | yes | own | held | |
-| `ack` | | yes | yes | yes | yes | | | |
-| `ticket place` (pipeline.md, P7; `--decision` on the ticket required) | | yes | yes | yes | yes | | | |
-| `pipeline check` (pipeline.md, P7; `pipeline show` is every identity's) | | yes | yes | yes | yes | | | |
-| `stats pipeline` (pipeline.md section 6, D-233-1; it only reads, and its figures are token counts) | yes | yes | yes | yes | yes | yes | yes | yes |
-| `unpark` | yes | yes | yes | yes | yes | own, park reason in {`job_failed`, `merge_conflict`, `ci_failed`, `head_moved`, `pass_failed`} | | |
-| `unpark --note` (role decision) | | yes | yes | yes | yes | | | |
-| `answer` (role decision) | | yes | yes | yes | yes | | | |
-| `settle` | | yes | yes | yes | yes | | | |
-| Owner answer (decision kind `owner`) | yes, with passkey | | | | | | | |
-| `pause`, `resume` | yes, with passkey | yes | yes | yes | yes | | | |
-| `post`, `read`, `wait` (board, stage 2) | note or answer, with passkey | yes | yes | yes | yes | `read` and `wait` only | | |
-| `export --topic` (a `read`: allowed to exactly the callers `read --topic` allows; contracts.md, Board) | yes | yes | yes | yes | yes | yes | | |
-| `resolve` (a thread on the board) | yes | yes | yes | yes | yes | | | |
-| Ratify a team decision (stage 2) | | | yes, not its own | yes, not its own | yes, not its own | | | |
-| Append conductor events | | yes | | | | | held, not `review.done` or `verify.done` | `review.done`, `verify.done` for tickets yardd sent it |
-| `gh-token` (agents App installation token) | | yes | with the `workflows` grant: a configured repo, with `workflows` (section 5) | the same | the same; held by default | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
-| Restart a role, restart workers, stop a lane | yes, with passkey (console buttons) | yes (CLI) | yes (CLI) | yes (CLI) | yes (CLI) | | | |
-| `token issue`, `list`, `revoke`; `owner enroll`; `review trust-on` | | yes | | | | | | |
-| Post the `yard/review` status | Nobody asks for it: `yardd` posts it from records whose actor is `worker:review` (section 5) |||||||
+| Command | Owner (console) | Admin | Role | Lane | Worker | Review worker |
+|---|---|---|---|---|---|---|
+| `ticket show`, `list`, `ready`, `events`, `status` | yes | yes | yes | yes | yes | yes |
+| `ticket new` | | yes | yes | yes | yes (flake and host tickets) | |
+| `ticket close` | | yes | yes | | held (after merge only) | |
+| `ticket tier` | | yes | yes | | | |
+| `ticket edit` (descriptions.md, section 7) | | yes | yes, any ticket | | | |
+| `ticket priority`, `ticket new --priority` (order.md) | | yes | yes | | | |
+| `ticket fixes-main`, `ticket new --fixes-main` (order.md) | yes | yes | yes | | | |
+| `ticket block`, `unblock` | | yes | yes | | | |
+| `ticket mark` | | yes | yes | | | |
+| `note` (parks.md) | | yes | yes | | | |
+| `park move` | yes, with passkey | yes | yes | | | |
+| `park bundle` (parks.md 3b) | | any `workflow_edit` park whose taker's role shares `yardd`'s uid (section 5); otherwise the owner's park | the park's taker | | | |
+| `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` | | yes | yes | | | |
+| `unpark --model` (models.md) | | yes | yes | | | |
+| `job cancel` | | yes | yes | | | |
+| `job retool` (worker.md, section 9; `--why` required, a `report` to the chief of staff when another name runs it) | yes | yes | yes | | | |
+| `job show` | yes | yes | yes | | | |
+| `tools deploy` (worker.md, section 9; no grant) | | yes | yes | | | |
+| `deploy pick` (worker.md, section 9a; read-only) | | yes | yes | | | |
+| `host forget` (worker.md) | | yes | yes | | | |
+| `caps` (repos.md) | | yes | yes | | | |
+| `settings` (settings.md) | | yes | yes | | | |
+| `cache clear` (repos.md) | | yes | yes | | | |
+| `set`, `settings` (settings.md) | | yes | yes | | | |
+| `config reload` (settings.md) | | yes | | | | |
+| `slot run` (repos.md; a reviewer job's token too, for its own job on its host, copying nothing back: pipeline.md) | | | | own, on its host | held | |
+| `commitment add`, `done`, `drop` (roles.md) | | yes | own role | | | |
+| `lesson add`, `rescope`, `retire` (roles.md) | | yes | own role | | | |
+| `commitment list`, `lesson list` (roles.md) | yes | yes | yes | yes | yes | yes |
+| `miss` (roles.md) | yes | yes | yes | | | |
+| `claim` | | yes | | | holder `run@<host>` only | |
+| `run` | | yes | yes | own | held | |
+| `ack` | | yes | yes | | | |
+| `ticket place` (pipeline.md, P7; `--decision` on the ticket required) | | yes | yes | | | |
+| `pipeline check` (pipeline.md, P7; `pipeline show` is every identity's) | | yes | yes | | | |
+| `stats pipeline` (pipeline.md section 6, D-233-1; it only reads, and its figures are token counts) | yes | yes | yes | yes | yes | yes |
+| `unpark` | yes | yes | yes | own, park reason in {`job_failed`, `merge_conflict`, `ci_failed`, `head_moved`, `pass_failed`} | | |
+| `unpark --note` (role decision) | | yes | yes | | | |
+| `answer` (role decision) | | yes | yes | | | |
+| `settle` | | yes | yes | | | |
+| Owner answer (decision kind `owner`) | yes, with passkey | | | | | |
+| `pause`, `resume` | yes, with passkey | yes | yes | | | |
+| `post`, `read`, `wait` (board, stage 2) | note or answer, with passkey | yes | yes | `read` and `wait` only | | |
+| `export --topic` (a `read`: allowed to exactly the callers `read --topic` allows; contracts.md, Board) | yes | yes | yes | yes | | |
+| `resolve` (a thread on the board) | yes | yes | yes | | | |
+| Ratify a team decision (stage 2) | | | yes, not its own | | | |
+| Append conductor events | | yes | | | held, not `review.done` or `verify.done` | `review.done`, `verify.done` for tickets yardd sent it |
+| `gh-token` (agents App installation token) | | yes | with the `workflows` grant (section 5; the chief of staff holds it by default): a configured repo, with `workflows` | own repo, `contents` read | any configured repo, conductor permission set | repo of a ticket yardd sent it, `contents` read |
+| Restart a role, restart workers, stop a lane | yes, with passkey (console buttons) | yes (CLI) | yes (CLI) | | | |
+| `token issue`, `list`, `revoke`; `owner enroll`; `review trust-on` | | yes | | | | |
+| Post the `yard/review` status | Nobody asks for it: `yardd` posts it from records whose actor is `worker:review` (section 5) |||||
 
 Commands this design adds (`token`, `gh-token`, `credential`, `owner`, `review trust-on`) enforce their rows under every `enforce` value. Only commands that existed before this design get the `warn` period.
 
 The unpark list leaves out `round_limit`, `spend.stopped`, `questions` and `surveyor`: those are brakes or role decisions, and a lane lifting them would defeat them.
 
-Roles are team mates who run the factory. A role may do everything except what is kept for the owner, so the three role columns are one permission set, `role`, and every configured role holds all of it:
-- Every configured role gets a token with identity `role:<name>`, and a role named only in the config (such as `coordinator`) holds what `surveyor` holds.
+Roles are team mates who run the factory. A role may do everything except what is kept for the owner, so the Role column is one permission set, `role`, and every configured role holds all of it, a repo's role and the chief of staff alike:
+- Every configured role gets a token with identity `role:<name>`, and a role named only in the config (such as `coordinator`) holds what any other role holds.
 - A host's ceiling is not a role's: a role raises or lowers a host's lane and build caps, and the effective cap is never above the `capacity` in the worker's own file (worker.md section 6). On a host short of memory or disk that file is the bound that keeps a raised cap from taking the host down, so a ceiling the owner has stated for a host is written there when the host is set up. A host with no worker (worker.md: `yardd`'s own host, in process) has no such file: its ceiling is `[hosts.<name>] lanes` and `builds` in the config, which no role edits, and a role's cap takes effect only at or below them.
 - No role command destroys work that cannot be got back. Closing a ticket that has not merged keeps the worktree's state, uncommitted work included, for 30 days (Closing a ticket saves its work, below).
-- Undoing another role's act says so. `yard resume` of a pause another role set, and stopping a job (`yard job stop`, which the table's `job cancel` row and parks.md name `job cancel`), take a required `--why`; the role that paused, or the role that takes the `stopped` park (flywheel unless a `parks` list holds `stopped`, parks.md), gets a `report` with it. The act is not refused: the reason and the report are what keep two roles from working against each other unseen. A pause stays its setter's: a second `yard pause` from another name is refused and changes neither the pauser nor the reason, so a bare `resume` cannot lift what the owner or another role set by pausing over it first.
+- Undoing another role's act says so. `yard resume` of a pause another role set, and stopping a job (`yard job stop`, which the table's `job cancel` row and parks.md name `job cancel`), take a required `--why`; the role that paused, or the role that takes the `stopped` park (the ticket's repo's role unless a `parks` list holds `stopped`, parks.md), gets a `report` with it. The act is not refused: the reason and the report are what keep two roles from working against each other unseen. A pause stays its setter's: a second `yard pause` from another name is refused and changes neither the pauser nor the reason, so a bare `resume` cannot lift what the owner or another role set by pausing over it first.
 - No command is split between roles. Which role is asked first is a separate thing: a park names its taker (parks.md section 2), a stream has its keeper, a new thread goes to the triage role. Those say who is expected to act, and any role may act.
 - What a role does not hold is what is kept for the owner: issuing and revoking tokens, enrolling a passkey, `review trust-on`, the App keys, a token that can push workflow files (below), a role's `max_tokens_per_day`, the config file, the authority file and the `## May decide` section of a role's charter (the rest changes by a ratified team decision, roles.md section 1), and making a guard allow more (a guard is whatever refuses an agent's command: a harness's permission rules, its classifier, a hook or fence script). Making a guard refuse more is a role's.
 - A guard that refuses wrongly does not stop the work. When a job is refused a command that is not kept for the owner, a role may rule the refusal false, and once a second role has ratified that decision the job runs the same command once more, or a role does it for the job from outside the lane's worktree, and the record says so (A false refusal is overridden by a ratified decision, below). When the role is refused as well, it goes to the owner. The guard itself is not edited, and a command kept for the owner is never overridden. A setting the owner made by hand (a priority set in the console, a thread the owner started) is changed only by the owner; a role that wants it changed asks.
@@ -110,7 +114,7 @@ Roles are team mates who run the factory. A role may do everything except what i
 - No row releases a claim by hand. A ticket's claim is a lease: when its holder dies the lease runs out and the next claim replaces it (contracts.md, Store). Per-ticket file claims are cut (spec section 6), so there is none to leak.
 - A post sent with `--direct` carries the sender's own identity from its token, as every post does; the flag changes delivery, not the sender, so it needs no row.
 - A lane posts nothing to the board. It asks through its job's result, which parks (parks.md section 3), so the board's refusal of a sender `lane:t-<n>` is the intended rule and the `post` row's Lane cell is read as `read` and `wait` only.
-- `workflows` is the one grant: a `gh-token` that carries the `workflows` permission (section 5). It is a wider credential, so who holds it is the owner's to set, in `[roles.<name>] may`. Switchyard holds it by default. Any other name in `may` or `may_not` fails the config load.
+- `workflows` is the one grant: a `gh-token` that carries the `workflows` permission (section 5). It is a wider credential, so who holds it is the owner's to set, in `[roles.<name>] may`. The chief of staff (roles.md section 1, Areas) holds it by default. Any other name in `may` or `may_not` fails the config load.
 
 Every use of a role command is recorded with its actor, which is what bounds it; a command is not split between roles, so a role with the problem in front of it never waits for another role to run one command.
 
@@ -127,7 +131,7 @@ Every use of a role command is recorded with its actor, which is what bounds it;
 
 ### Stopping a job
 
-`yard job stop` requires `--why`. It reads the worktree's head and the paths of its uncommitted files before it stops the job, and records them and the reason on `job.stopped`. It sends the role the ticket parks `stopped` for (flywheel unless a `parks` list holds `stopped`, parks.md) a `report` with the reason; none when that role is the stopper. A worktree that cannot be read stops nothing and the command fails with the error: a worktree that is absent has nothing to record. `job cancel` is accepted as another name for it, so the designs' wording works. No other command stops a job without these. The stop a `ticket close` makes records `job.stopped` with reason `ticket closed`, the head and the paths, and sends no report. `yard resume` of a pause set by another name requires `--why` and sends that name a `report`; a resume of one's own pause needs none.
+`yard job stop` requires `--why`. It reads the worktree's head and the paths of its uncommitted files before it stops the job, and records them and the reason on `job.stopped`. It sends the role the ticket parks `stopped` for (the ticket's repo's role unless a `parks` list holds `stopped`, parks.md) a `report` with the reason; none when that role is the stopper. A worktree that cannot be read stops nothing and the command fails with the error: a worktree that is absent has nothing to record. `job cancel` is accepted as another name for it, so the designs' wording works. No other command stops a job without these. The stop a `ticket close` makes records `job.stopped` with reason `ticket closed`, the head and the paths, and sends no report. `yard resume` of a pause set by another name requires `--why` and sends that name a `report`; a resume of one's own pause needs none.
 
 ### Closing a ticket saves its work
 
@@ -168,7 +172,7 @@ An override is never: the command reworded, split or wrapped to get past the gua
 | Column | Meaning |
 |---|---|
 | `id` | Row id |
-| `identity` | `role:surveyor`, `lane:t-123`, `worker:mac`, `worker:review` |
+| `identity` | `role:<role>`, `lane:t-123`, `worker:mac`, `worker:review` |
 | `hash` | SHA-256 of the token, unique |
 | `scope` | JSON: `{"review": true}` for the review worker; empty otherwise. Permissions come from the identity and the table above, not from per-token lists |
 | `bind_uid` | Unix uid the token is accepted from over the socket; NULL accepts any uid. Set for role tokens; a role token is refused over the network |
@@ -182,7 +186,7 @@ An override is never: the command reworded, split or wrapped to get past the gua
 
 ### Issue, scope, expiry, revocation
 
-- Role tokens: `yard token issue --identity role:surveyor --bind-uid <uid> --expires-days 90`, run as admin. The owner puts the printed token in the role user's token file (mode 0600).
+- Role tokens: `yard token issue --identity role:<role> --bind-uid <uid> --expires-days 90`, run as admin. The owner puts the printed token in the role user's token file (mode 0600).
 - Worker tokens: `yard token issue --identity worker:<host> --expires-days 30`. The worker calls `yard token rotate` when less than 7 days remain; rotate stores the new token with `replaces` naming the caller's token and leaves the old one live, so a lost reply loses nothing. The new token's first use revokes the old one in the same transaction. A rotate revokes any earlier unused replacement, so at most one unused replacement is live (#98).
 - Lane tokens: issued by `yardd` only, never by a command (section 2, "A lane's token").
 - Every request looks up the hash. Missing, expired or revoked is `unauthorized`, with no detail about which. There is no cache, so revocation is immediate.
