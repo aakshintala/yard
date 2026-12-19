@@ -1566,27 +1566,27 @@ impl Store {
     /// to no one in particular.
     fn awaits_its_writes(&self, row: &Activation) -> Result<bool, StoreError> {
         let ticket = row.ticket.map(|ticket| ticket.0);
-        let last: Option<i64> = self.conn.query_row(
-            "SELECT MAX(at) FROM (
-                 SELECT at FROM posts
+        let (last, last_post): (Option<i64>, Option<i64>) = self.conn.query_row(
+            "SELECT MAX(at), MAX(post) FROM (
+                 SELECT at, id AS post FROM posts
                  WHERE activation = ?1 AND sender = ?2 AND addressee NOT IN (?2, 'all')
                    AND (ticket IS NULL OR ticket IS ?3)
                  UNION ALL
-                 SELECT created_at AS at FROM commitments
+                 SELECT created_at AS at, NULL AS post FROM commitments
                  WHERE activation = ?1 AND (ticket IS NULL OR ticket IS ?3))",
             params![row.id, row.role, ticket],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         let Some(last) = last else {
             return Ok(false);
         };
         let arrived: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM posts p
-                            WHERE p.at > ?2 AND p.sender <> ?1 AND p.kind <> 'closed'
+                            WHERE (p.at > ?2 OR (p.at = ?2 AND p.id > ?3)) AND p.sender <> ?1 AND p.kind <> 'closed'
                               AND (p.addressee = ?1
                                    OR EXISTS (SELECT 1 FROM post_recipients r
                                               WHERE r.post = p.id AND r.name = ?1)))",
-            params![row.role, last],
+            params![row.role, last, last_post.unwrap_or(i64::MAX)],
             |row| row.get(0),
         )?;
         Ok(!arrived)

@@ -1498,6 +1498,44 @@ mod tests {
         assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
     }
 
+    /// D-1071-1: a commitment alone, about the subject, ends a blocked
+    /// activation `waiting`, with no retry.
+    #[test]
+    fn a_blocked_activation_that_only_committed_ends_waiting() {
+        let mut h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park(t1);
+        let [id] = h.tick().try_into().unwrap();
+        h.writing(Some(id));
+        h.store
+            .add_commitment(ROLE, &format!("ticket:{t1}:merged"), "check it", 30)
+            .unwrap();
+        h.writing(None);
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+        assert_eq!(h.rows().len(), 1);
+    }
+
+    /// A post to the role written in the same millisecond after the
+    /// activation's own post is an answer that arrived since it.
+    #[test]
+    fn a_post_to_the_role_in_the_same_millisecond_after_its_write_is_an_answer() {
+        let mut h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park(t1);
+        let [id] = h.tick().try_into().unwrap();
+        h.writing(Some(id));
+        h.alert_on(t1);
+        h.writing(None);
+        h.post_on("surveyor", ROLE, t1);
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
+    }
+
     /// D-1071-1: `BLOCKED: environment:` fails the job (`record_state`), and
     /// the activation ends `failed` and is retried, whatever it wrote.
     #[test]
