@@ -64,12 +64,14 @@ pub enum Read {
     Failed,
 }
 
-/// What Home draws. A Needs you or tickets read that fails keeps the last one that landed; with
-/// none yet, Needs you is drawn as unread with its error, and Tickets with no count.
+/// What Home draws. A Needs you read that fails, or a nav with no tickets count, keeps the last
+/// one that landed; with none yet, Needs you is drawn as unread with its error, and Tickets with
+/// no count.
 pub struct Lists {
     pub nav: Nav,
     pub needs: Option<NeedsYou>,
-    /// The open tickets, counted from the tickets read; the last count stays when a read fails.
+    /// The open tickets, nav's `open_tickets` (console-api.md, "GET /api/nav"); the last count
+    /// stays when a nav gives none.
     pub tickets: Option<u32>,
     /// Inbox's Unread: every other unread thread; the last list stays when a read fails.
     pub unread: Option<Vec<Unread>>,
@@ -100,9 +102,9 @@ impl Home {
     /// Home with the nav the field read, before the other lists are read.
     pub fn ready(origin: String, nav: Nav) -> Home {
         let lists = Lists {
+            tickets: nav.open_tickets,
             nav,
             needs: None,
-            tickets: None,
             unread: None,
         };
         Home::new(origin, Read::Ready(lists))
@@ -211,7 +213,7 @@ pub(super) fn tick(st: &mut State) -> bool {
 }
 
 /// The read while the window is closed (D-307-1, point 6): the nav alone, for the Dock count.
-/// Needs you and the tickets are not asked. Like [`tick`], it waits while a read has not landed.
+/// Needs you and the inbox are not asked; the tickets count comes with the nav. Like [`tick`], it waits while a read has not landed.
 /// Returns whether a read started.
 pub(super) fn tick_nav(st: &mut State) -> bool {
     let attempt = st.attempt;
@@ -231,6 +233,7 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
         if let Ok(nav) = answer {
             let count = super::mac::count(&nav);
             if let Read::Ready(lists) = &mut home.read {
+                lists.tickets = nav.open_tickets.or(lists.tickets);
                 lists.nav = nav;
             }
             channel::nav_landed(st);
@@ -240,16 +243,9 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
     true
 }
 
-/// The open tickets: those of `GET /api/tickets` that are not done. The read lists every ticket,
-/// a blocked or held one unclaimed included, with `group` null (console-api.md, "GET
-/// /api/tickets"). `None` when the read fails.
-fn open_tickets(fetch: &dyn crate::client::Fetch, origin: &str) -> Option<u32> {
-    let all = crate::client::tickets::get(fetch, origin).ok()?;
-    Some(all.iter().filter(|t| t.group.as_deref() != Some("done")).count() as u32)
-}
-
 /// Reads the lists again and changes nothing drawn until the answer lands. The nav is the read
-/// that must answer; Needs you and the tickets count keep what they showed when theirs fails.
+/// that must answer, and gives the tickets count; Needs you keeps what it showed when its read
+/// fails.
 fn reread(st: &mut State) {
     let next = st.attempt + 1;
     let Some(home) = find(st) else {
@@ -261,9 +257,9 @@ fn reread(st: &mut State) {
     let get = |fetch: &dyn crate::client::Fetch, origin: &str| {
         let nav = nav::get(fetch, origin)?;
         Ok(Lists {
+            tickets: nav.open_tickets,
             nav,
             needs: needs_you::get(fetch, origin).ok(),
-            tickets: open_tickets(fetch, origin),
             unread: inbox::get(fetch, origin).ok().map(|i| i.unread),
         })
     };
@@ -1354,37 +1350,6 @@ mod tests {
         rt.update(|st, _| super::super::back(st));
         until(&mut rt, |st| st.depth() > 1);
         assert_eq!(place(&mut rt), "System");
-    }
-
-    #[test]
-    fn the_tickets_count_includes_an_open_ticket_that_is_blocked_or_held_and_unclaimed() {
-        let fake = Arc::new(Fake::console());
-        let plain = crate::fixtures::tickets::serve("/api/tickets").unwrap();
-        let mut all: serde_json::Value = serde_json::from_str(plain).unwrap();
-        let open = all["tickets"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|t| t["group"] != "done")
-            .count() as u32;
-        // A held ticket with no blocker: group null, state held.
-        let mut held = all["tickets"][0].clone();
-        held["id"] = "t-99999".into();
-        held["group"] = serde_json::Value::Null;
-        held["state"] = "held".into();
-        all["tickets"].as_array_mut().unwrap().push(held);
-        fake.serve("/api/tickets", all.to_string());
-        let mut rt = runtime(&fake, kept(KEPT), PHONE);
-        rt.update(|st, _| refresh(st));
-        until(&mut rt, home_settled);
-        let count = read(&mut rt, |st| match st.top() {
-            Screen::Home(h) => match &h.read {
-                Read::Ready(l) => l.tickets,
-                _ => None,
-            },
-            _ => None,
-        });
-        assert_eq!(count, Some(open + 1));
     }
 
     #[test]
