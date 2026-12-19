@@ -2457,7 +2457,9 @@
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
 # t-1016: the merge of main with the card panes leaves channel.rs at its merged size
-2303 app/src/ui/channel.rs
+# t-1056: grew 2303 -> 2325 lines
+# t-1056: grew 2325 -> 2357 lines
+2357 app/src/ui/channel.rs
 # t-1019: Home reads GET /api/inbox, so its read-count tests count four reads a batch, and the Inbox count, Unread heading, All read and an unread row join the drawings' keys
 2134 app/src/ui_tests.rs
 # t-788: the permission card's 4-line clamp and its test, and the question card's Add a note; the merge of main adds its own lines
@@ -2505,6 +2507,8 @@
 # t-1040: grew 2196 -> 2250 lines
 # t-1040: grew 2250 -> 2260 lines
 # t-1047: grew 2260 -> 2268 lines
+2182 app/src/ui_tests.rs
+2260 app/src/ui_tests.rs
 # t-1044: grew 2260 -> 2268 lines
 # t-1047: grew 2268 -> 2281 lines
 2281 app/src/ui_tests.rs
@@ -2556,10 +2560,10 @@
 # t-1036: grew 2215 -> 2219 lines
 # t-1036: grew 2219 -> 2221 lines
 # t-1049: grew 2221 -> 2223 lines
-2223 yard/src/cli.rs
+2211 yard/src/cli.rs
 # t-370: grew 1993 -> 2006 lines: GET /api/topics takes between=roles (the read is in topics/between.rs)
 # t-1045: grew 2006 -> 2008 lines
-2008 yard/src/service/console/topics.rs
+1999 yard/src/service/console/topics.rs
 # t-370: grew 1739 -> 1740 lines: re-exports BetweenPage and BETWEEN_PAGE
 # t-1045: grew 1740 -> 1742 lines
 # t-1045: grew 1742 -> 1747 lines
@@ -2586,11 +2590,15 @@
 # t-1044: grew 2182 -> 2190 lines
 2190 app/src/ui_tests.rs
 2182 app/src/ui_tests.rs
+# t-447: the channel read grew threads.rs
+2829 yard/src/service/console/tests/threads.rs
+# t-447: the keeper migration grew owner_said.rs
+1540 yard/src/store/owner_said.rs
 # t-1046: the shelf's Writes and `yard shelf` rows carry the D-1046-1 rules
 2031 yard/docs/design/console-api.md
 # t-1046: `yard shelf` joins the command enum, its dispatch and the reads-only list
 # t-1046: grew 2231 -> 2233 lines
-2233 yard/src/cli.rs
+2221 yard/src/cli.rs
 # t-1046: the shelf writes route POST and DELETE on /api/shelf/{id} and a bodiless removal
 1921 yard/src/service/console.rs
 # t-1046: StoreError gains the Shelf refusal and the shelf types are re-exported

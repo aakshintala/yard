@@ -11,10 +11,6 @@ mod adoption_and_notes;
 mod branch_findings;
 #[path = "end_to_end/cache_suspect.rs"]
 mod cache_suspect;
-#[path = "end_to_end/ceilings_clamp.rs"]
-mod ceilings_clamp;
-#[path = "end_to_end/ceilings_raise.rs"]
-mod ceilings_raise;
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;
 #[path = "end_to_end/ci_fix.rs"]
@@ -31,6 +27,8 @@ mod close_and_reruns;
 mod close_issue;
 #[path = "end_to_end/diagnose_hosts.rs"]
 mod diagnose_hosts;
+#[path = "end_to_end/file_size_failures.rs"]
+mod file_size_failures;
 #[path = "end_to_end/fix_cancel.rs"]
 mod fix_cancel;
 #[path = "end_to_end/fix_ci.rs"]

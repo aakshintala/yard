@@ -22,7 +22,7 @@ use crate::types::TicketId;
 pub enum Target {
     /// `POST /api/topics`: start a thread.
     Open,
-    /// `POST /api/works`: open a piece of work or a stream.
+    /// `POST /api/works`: open a channel, with or without a keeper.
     Works,
     /// `POST /api/works/{slug}/hidden`: hide or show a channel.
     Hidden(String),
@@ -368,8 +368,10 @@ struct Place {
 pub(super) struct Works {
     name: String,
     scope: String,
-    #[serde(default)]
-    pub(super) stream: bool,
+    /// An older console's switch for a channel with a keeper; the keeper
+    /// alone decides now, so it is read and ignored.
+    #[serde(default, rename = "stream")]
+    _stream: Option<bool>,
     #[serde(default)]
     keeper: Option<String>,
 }
@@ -396,10 +398,7 @@ fn hidden_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option
         return Err(Refusal::coded(400, "general", "General cannot be hidden"));
     }
     if store.work(slug).is_err() {
-        return Err(Refusal::new(
-            404,
-            format!("no piece of work or stream has slug {slug}"),
-        ));
+        return Err(Refusal::new(404, format!("no channel has slug {slug}")));
     }
     let work = store.set_hidden(slug, hidden, OWNER)?;
     let text = match hidden {
@@ -1037,27 +1036,20 @@ fn works_write(
     let Works {
         name,
         scope,
-        stream,
         keeper,
+        ..
     } = parse(body)?;
-    let keeper = match (stream, keeper) {
-        (true, None) => return Err(Refusal::new(400, "a stream needs a keeper")),
-        (false, Some(_)) => {
-            return Err(Refusal::new(400, "a keeper is for a stream only"));
-        }
-        (true, Some(keeper)) if !roles.contains(&keeper.as_str()) => {
-            return Err(Refusal::new(
-                400,
-                format!("keeper {keeper} is not a configured role"),
-            ));
-        }
-        (_, keeper) => keeper,
-    };
+    if let Some(keeper) = keeper.as_ref().filter(|k| !roles.contains(&k.as_str())) {
+        return Err(Refusal::new(
+            400,
+            format!("keeper {keeper} is not a configured role"),
+        ));
+    }
     let slug = slug_of(&name);
     if store.work(&slug).is_ok() {
         return Err(Refusal::new(
             409,
-            format!("slug {slug} is taken: a piece of work or stream has it"),
+            format!("slug {slug} is taken: a channel has it"),
         ));
     }
     let work = store.open_work(&NewWork {
@@ -1067,13 +1059,9 @@ fn works_write(
         keeper,
         by: OWNER.to_string(),
     })?;
-    let what = match stream {
-        true => "Stream",
-        false => "Piece of work",
-    };
     let reply = json!({
         "ok": true,
-        "text": format!("{what} {} opened", work.name),
+        "text": format!("Channel {} opened", work.name),
         "slug": work.slug,
     });
     Ok((reply, None))
@@ -1100,7 +1088,7 @@ fn place_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
             .map_err(|_| Refusal::new(404, format!("no piece of work has slug {slug}")))?;
     }
     // What is left to refuse: a thread already there, and
-    // a key the stream holds open already.
+    // a key the channel holds open already.
     let event = store
         .place_topic(id, to.as_deref(), OWNER)
         .map_err(|error| match error {

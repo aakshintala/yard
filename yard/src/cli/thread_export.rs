@@ -14,15 +14,14 @@ use std::path::Path;
 use serde_json::json;
 
 use super::{CliError, Output};
-use crate::store::{Post, PostKind, QuestionBody, Store, Topic, WorkKind, format_at};
+use crate::store::{Post, PostKind, QuestionBody, Store, Topic, format_at};
 
 /// The thread any post `id` is in, as Markdown. An unknown thread is
 /// refused with the error `yard read --topic` gives.
 pub fn export_topic(store: &Store, id: i64) -> Result<Output, CliError> {
     let topic = store.topic(id)?;
     let place = match store.work_of(topic.root.id)? {
-        Some(work) if work.kind == WorkKind::Stream => format!("Stream: {}", work.name),
-        Some(work) => format!("Work: {}", work.name),
+        Some(work) => format!("Channel: {}", work.name),
         None => "Channel: General".to_string(),
     };
     let posts: Vec<&Post> = std::iter::once(&topic.root).chain(&topic.replies).collect();

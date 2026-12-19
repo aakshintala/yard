@@ -44,7 +44,11 @@ const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
         MEMBERS,
     ),
     ("202612161300_post_kinds", "posts", "headline", HEADLINE),
+    ("202612181859_channel_keepers", "works", "kind", KEEPERS),
 ];
+
+/// Why `works.kind` goes: a stream is a channel with a keeper (t-447).
+const KEEPERS: &str = "a channel's keeper says what its kind said";
 
 /// Why `posts.headline` goes: the first line of a post is its headline,
 /// and a headline given apart was folded into the body (t-695).

@@ -204,12 +204,12 @@ pub struct PostArgs {
     /// release with a line on stderr saying so.
     #[arg(long = "tag", hide = true)]
     pub tags: Vec<String>,
-    /// On a topic root: the piece of work or stream, by slug, the topic
-    /// opens in, current or finished.
+    /// On a topic root: the channel, by slug, the topic opens in, current
+    /// or finished.
     #[arg(long)]
     pub work: Option<String>,
-    /// With `--work` naming a stream: what the thread is about, such as
-    /// a test id or a PR number. Refused while the stream holds an open
+    /// With `--work`: what the thread is about, such as a test id or a PR
+    /// number. Refused while the channel holds an open
     /// thread with the same key, which the refusal names.
     #[arg(long)]
     pub key: Option<String>,
@@ -386,8 +386,8 @@ pub struct ReadArgs {
     /// root's first line.
     #[arg(long, conflicts_with_all = ["after", "kind", "open_questions"])]
     pub open_topics: bool,
-    /// With `--open-topics`: every open topic in this piece of work or
-    /// stream, whoever its members are. `--for` is then optional, and
+    /// With `--open-topics`: every open topic in this channel, whoever its
+    /// members are. `--for` is then optional, and
     /// sorts the ones it owes in first.
     #[arg(long, requires = "open_topics")]
     pub work: Option<String>,
