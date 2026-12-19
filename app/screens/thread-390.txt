@@ -91,7 +91,7 @@ question-18 "" 54 78 320 616 bg=#e0e0e0 ink=#202020
 - "One touch per approval, which is what you objected to." 94 479 268 45 bg=#e0e0e0 ink=#202020
 - "A, Keep it off, and use the console in a browser no agent drives" 78 540 272 40 bg=#e0e0e0 ink=#202020
 - "B, Keep the touch for approvals and buttons only" 78 602 272 40 bg=#e0e0e0 ink=#202020
-- "Add a note" 180 660 67 20 bg=#e0e0e0 ink=#202020
+- "Add a note" 78 660 67 20 bg=#e0e0e0 ink=#202020
 phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 - "+" 35 734 15 22 bg=#e0e0e0 ink=#202020

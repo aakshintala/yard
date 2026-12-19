@@ -50,7 +50,7 @@ pub struct Parts {
     pub full: bool,
     /// Send would send now.
     pub ready: bool,
-    /// Send's key, and its name: "Send", or "Send answer" with a picked option.
+    /// Send's key, and its name.
     pub send_key: &'static str,
     pub send_label: &'static str,
     /// The draft is being sent: nothing is attached meanwhile.
@@ -271,12 +271,13 @@ pub fn menu(st: &State, k: &Kit, layer: &mut Vec<El>) {
         .build_overlay(k, layer);
 }
 
-/// A thread's reply box. `send` is whether Send would send now, and its name.
+/// A thread's reply box. `ready` is whether Send would send now. Send sends the reply only: a
+/// picked option is answered by its card's own Send answer.
 pub fn reply(
     t: &Thread,
     field: El,
     chips: Option<El>,
-    send: (bool, &'static str),
+    ready: bool,
     device: &Device,
     k: &Kit,
 ) -> El {
@@ -286,11 +287,10 @@ pub fn reply(
         field_key: "reply",
         label: "Reply",
         text: t.draft.text.clone(),
-        // A picked option makes Send answer ready with no note, so the row offers Send too.
-        full: !t.draft.text.trim().is_empty() || !t.files.is_empty() || t.cards.pick.is_some(),
-        ready: send.0,
+        full: !t.draft.text.trim().is_empty() || !t.files.is_empty(),
+        ready,
         send_key: "send",
-        send_label: send.1,
+        send_label: "Send",
         sending: t.sending,
         chips,
     };
@@ -635,7 +635,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_picked_option_offers_send_answer_in_the_unfocused_row_with_no_note() {
+    fn a_picked_option_puts_no_send_in_the_unfocused_row_with_no_note() {
+        // The answer is the card's own Send answer: a pick alone gives the box nothing to send.
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         rt.update(|st, _| {
@@ -645,7 +646,7 @@ pub(crate) mod tests {
         });
         frame(&mut rt);
         assert!(!has(&rt, "phone-controls"));
-        assert!(has(&rt, "send"));
+        assert!(!has(&rt, "send"));
     }
 
     #[test]

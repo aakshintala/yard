@@ -187,7 +187,7 @@ impl Thread {
     }
 
     /// A send is not known to have failed, so Send is not offered.
-    fn checking(&self) -> bool {
+    pub(super) fn checking(&self) -> bool {
         self.unsure.as_ref().is_some_and(|u| u.check != Check::Missing)
     }
 
@@ -760,18 +760,24 @@ fn newest(st: &mut State, id: u64, tx: &mut Tx) {
 
 /// Sends the draft as a reply: uploads each file attached, then writes the reply with them once
 /// every upload has gone. The draft stays until the console takes it, and a failed upload
-/// leaves the reply unsent. With an option picked on a question, the write is the answer to it:
-/// the option, the draft as its note, and the files.
+/// leaves the reply unsent. The box's Send never answers a question card, whatever option is
+/// picked on it: that is the card's own Send answer ([`send_answer`]).
 ///
 /// The send is kept, by thread, before the request goes out (D-475-1): whichever screen of the
 /// thread is open when the answer comes, or none, the answer settles it.
 pub fn send(st: &mut State, id: u64) {
-    send_as(st, id, false);
+    send_as(st, id, false, false);
 }
 
-/// Sends the draft; `again` when it is the one sent by itself after sign-in, which is not
-/// sent a third time.
-fn send_as(st: &mut State, id: u64, again: bool) {
+/// The question card's Send answer: the option picked on it, the draft as its note, and the
+/// files attached in the box. Nothing goes with no option picked.
+pub fn send_answer(st: &mut State, id: u64) {
+    send_as(st, id, true, false);
+}
+
+/// Sends the draft, as the answer to the option picked when `answer`; `again` when it is the
+/// one sent by itself after sign-in, which is not sent a third time.
+fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
     let now = (st.device.now)();
     let wake = attach::waker(st.handle.clone());
     let dir = st.attached.clone();
@@ -781,7 +787,10 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     let draft = rich::to_markdown(&t.draft);
     let tags = rich::tags(&t.draft);
     let words = draft.trim().to_owned();
-    let pick = t.cards.pick.clone();
+    let pick = if answer { t.cards.pick.clone() } else { None };
+    if answer && pick.is_none() {
+        return;
+    }
     if (words.is_empty() && t.files.is_empty() && pick.is_none()) || t.sending || t.checking() {
         return;
     }
@@ -923,7 +932,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
                 settle(st);
                 let then: super::signin::Again = Box::new(move |st, signed| {
                     if signed {
-                        send_as(st, id, true);
+                        send_as(st, id, answer, true);
                     } else if let Some(t) = find_uid(st, id, uid) {
                         t.error = Some(WriteError::SignIn.line());
                     }
@@ -1460,26 +1469,17 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     }
     let chips = attach::chips(&t.files, to, t.sending, k);
     let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
-    // A picked option makes Send send the answer, with the draft as its note.
-    let label = if t.cards.pick.is_some() { "Send answer" } else { "Send" };
-    let ready = !t.sending && !t.checking() && (t.cards.pick.is_some() || !empty);
+    // Send sends the reply only: a picked option is answered by its card's own Send answer.
+    let ready = !t.sending && !t.checking() && !empty;
     if device.phone {
-        return out.child(super::phone_box::reply(t, field, chips, (ready, label), device, k));
+        return out.child(super::phone_box::reply(t, field, chips, ready, device, k));
     }
     out = out.children(chips);
-    let send = if t.cards.pick.is_some() {
-        Button::new(label)
-            .disabled(!ready)
-            .on_press(move |st: &mut State| send(st, id))
-            .build(k)
-            .key("send")
-    } else {
-        super::icons::send("Send")
-            .disabled(!ready)
-            .on_press(move |st: &mut State| send(st, id))
-            .build(k)
-            .key("send")
-    };
+    let send = super::icons::send("Send")
+        .disabled(!ready)
+        .on_press(move |st: &mut State| send(st, id))
+        .build(k)
+        .key("send");
     let parts = mac_box::Parts {
         to,
         edit: &t.draft,
@@ -2794,7 +2794,7 @@ pub(crate) mod tests {
         crate::ui_tests::tap(&mut rt, "pick-18-A");
         rt.frame(1.0 / 60.0);
         type_reply(&mut rt, "See the picture");
-        crate::ui_tests::tap(&mut rt, "send");
+        crate::ui_tests::tap(&mut rt, "send-answer-18");
         until(&mut rt, sent_back);
         let answers: Vec<serde_json::Value> = fake
             .written()
