@@ -2,6 +2,10 @@
 
 Status: proposal, 2026-12-02. Changes spec 4.7 ("three persistent role agents") for any role moved to this model. Items marked UNVERIFIED are claims nobody has checked.
 
+## Where roles run today
+
+Today every role runs as a session outside yard: a harness session that reads the board (`yard read`, `yard wait`) and acts through `yard` commands under its role token. Activations inside yard (section 3), with commitments, lessons, the stand-up and the self-improvement run, are built and on trial; no role runs on them alone yet. They become the normal mode, and this paragraph changes, once two things hold: the resume tickets have landed (t-1074, t-1076, t-1082 to t-1086: a role or lane session resumed instead of started fresh, section 3 "Resume" and harness.md), and one role has run on activations for a week with no long session. The chief of staff stays a session outside yard by design (section 8), whatever mode the repo roles run in. Every other doc that names the mode a role runs in points here and does not restate it (2026-12-19, t-1100).
+
 ## The problem
 
 A role today is one model session that runs for days.
@@ -286,7 +290,7 @@ Commands:
 |---|---|
 | `yard commitment add --role <r> --when <trigger> --then <text> [--repeat]` | Adds an open commitment. Refused at `commitments_cap`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
 | `yard commitment list [--role <r>] [--state open\|fired\|all]` | Lists them, oldest first |
-| `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop` |
+| `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop`. Refused on an `at:` (or `in:`) commitment that has not fired, with "C-<n> is due at <T> and has not fired; finish it after it fires, or drop it with --why": for a time trigger the time is the point, and a role that reads the text in its brief must not act on it early (t-1070). A post, topic or ticket trigger may be done before it fires. Nothing about the commitment is hidden from the role |
 | `yard commitment drop <id> --why <s>` | Marks it dropped |
 
 `--role` is trusted text until identities enforcement is on, as `--by` is today. From then the role is the actor. Inside an activation the CLI sends `YARD_ACTIVATION`, and `yardd` takes the role from the activation.
@@ -670,7 +674,8 @@ The reviews are separate and the discussion is shared. Each role reviews its own
 - An action may be a ticket in the repo whose text lanes read, such as a tool's own documents, where a lesson would not reach them. Any role files it from the stand-up, and it is in the ledger.
 - The summary is one `post` to `owner`, at most 600 bytes, in no thread: what changed, what was objected to, what the ledger showed. It asks nothing, so it is unread on the console and never waiting. A keep-list matter is a question of its own.
 - A `standup` activation's token, once identities enforcement is on, permits a reply in the stand-up's topic and nothing else; the chair's also permits `yard ledger`, the summary and `yard resolve`.
-- With fewer than two moved roles there is no stand-up, and a run's lesson changes apply when it ends. With two or more, the chair is one of them: config load fails when `standup_chair`, named or the default, is not a moved role.
+- With fewer than two moved roles there is no stand-up, and a run's lesson changes apply when it ends. With two or more, the chair is one of them: config load fails when `standup_chair` is not a moved role.
+- `standup_chair` follows one rule at every config load, `yardd`'s start and `yard role add` alike (t-1066, D-1066-1). Named, it must be a role with a `[roles.<name>]` table, or the load fails naming the key. Unset, the one role with a table chairs, so a fresh one-role install just works; with two or more the load fails naming the key and the roles; with none there is no chair and no error. There is no default name: a role a fresh install lacks is never the chair.
 
 The ledger is how the roles learn whether a change helped. `yardd` adds a row to `ledger` when a stand-up opens, for each proposed change, each charter edit applied since the last one (an apply by `yard role charter apply`, its `charter.changed` record, and not a ratification: a ratified diff nobody applied is not listed, and one applied after a stand-up opened is listed by the next) and each ticket an `improve` run or a stand-up filed: `id`, `standup`, `change` (what, with its id), `by`, `evidence`, `state` (`proposed`, `applied`, `dropped`), `measure`, `value_then`, `check_after` (default 7 days), `outcome` (`helped`, `no_change`, `worse`, `too_few` or NULL), `outcome_at`, `note`. The row exists before the close, so the chair can set its measure in the same stand-up; the close sets `state`, and a dropped row is never due.
 
@@ -861,7 +866,7 @@ A session is a role's memory of one subject: one conversation in the harness tha
 | A fired commitment or `wake_on` match with no ticket | Each firing is its own session. One session per repeating commitment would carry every pass's subjects; its continuity is the journal and the headlines |
 | `improve` | Each run is its own session |
 
-Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improve`; and `lane`, a lane's author session with no role, pipeline.md section 4), `key`, `job` (the harness conversation, or NULL before the first activation), `fixed_hash`, `shown_seq` (the store sequence number the session's last prompt was built at), `last_ended_at`, `compactions`, `reset_at`, `reset_why`. `activations` gains `session_id`. Activations of one session run one at a time (section 5).
+Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improve`; and `lane`, a lane's author session with no role, pipeline.md section 4), `key`, `job` (the harness conversation, or NULL before the first activation), `fixed_hash`, `shown_seq` (the store sequence number the session's last prompt was built at), `shown_event` (the newest ticket event seq the session's last prompt listed, kept as it was by a prompt that lists none; events keep their own sequence, apart from the store's writes), `last_ended_at`, `compactions`, `reset_at`, `reset_why`. `activations` gains `session_id`. Activations of one session run one at a time (section 5).
 
 - A session's first activation starts a conversation in the harness with the full brief (section 6).
 - Every later activation resumes that conversation, however long ago the last one ended. Its prompt is the boundary prompt below.
@@ -892,7 +897,9 @@ What changed since `shown_seq`, in a boundary prompt:
 - Each decision, by any role, that part 7 of a brief built now would carry and that was recorded after `shown_seq`, whole, within `decisions_max_bytes`, with the part's left-out line.
 - Each lesson matching the subject that was added, rescoped or retired after `shown_seq`, within `lessons_matched_max_bytes`.
 
-What is new on its subject, in a boundary prompt: a post addressed to the role, tagging it, replying to one of its posts, or written in a thread whose only subscribers are the role and the writer is given whole (a reply with no `--to` names no addressee, so in a thread of two it is to the role). Every other post since `shown_seq` is one line, as a headline is, with `yard read --topic <id>` for the text. A role brought into a topic for one question is subscribed to it from then on, and the topic's later traffic is mostly not its business; it may unsubscribe (`yard topic unsubscribe`), and it should not pay to read it all on its next wake either.
+What is new on its subject, in a boundary prompt, is append-only: nothing the session was already sent is sent again. For a park, that is the ticket's events after the session's `shown_event`, the posts in the park's topic after its `shown_seq`, and the new park's report when no earlier activation of the session was on that park, whatever the event cursor says; not the ticket's title and done-when list, the earlier park's report or the events before (t-1077). Nothing new leaves the subject out. A session whose last prompt predates `shown_event` gets the whole subject part once. A post or topic with nothing new is given without the earlier activations' final text, which the session holds; a post the session was already on is left out. A fired commitment's subject part holds no events: its text and what matched are new on each firing, so they are sent, without that final text.
+
+For a topic's posts: a post addressed to the role, tagging it, replying to one of its posts, or written in a thread whose only subscribers are the role and the writer is given whole (a reply with no `--to` names no addressee, so in a thread of two it is to the role). Every other post since `shown_seq` is one line, as a headline is, with `yard read --topic <id>` for the text. A role brought into a topic for one question is subscribed to it from then on, and the topic's later traffic is mostly not its business; it may unsubscribe (`yard topic unsubscribe`), and it should not pay to read it all on its next wake either.
 
 A boundary prompt opens with how long ago the session last ran and the line "read a file or document again before you rely on what you read earlier". The store's changes are in the prompt; a checkout's are not.
 

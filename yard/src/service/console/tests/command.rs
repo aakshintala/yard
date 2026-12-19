@@ -600,7 +600,7 @@ fn the_network_api_answers_each_command_body() {
         prep(unproven, after(waiver_of_t1, "true", row(&["unpark", "t-1", "--ruling", "R", "--waive-proof"], No, No, Writes("recorded")))),
         prep(running, row(&["job", "cancel", "t-1", "--why", "W"], No, No, Writes("stopped build job"))),
         row(&["caps", "--host", "lane-host", "--lanes", "3"], No, No, Writes("lanes 3")),
-        row(&["commitment", "add", "--role", "surveyor", "--when", "in:1h", "--then", "T"], No, No, Writes("C-1")),
+        row(&["commitment", "add", "--role", "surveyor", "--when", "post:post", "--then", "T"], No, No, Writes("C-1")),
         row(&["commitment", "add", "--role", "surveyor", "--when", "in:2h", "--then", "T"], No, No, Writes("C-2")),
         row(&["commitment", "list"], Reads("C-2"), Reads("C-2"), Reads("C-2")),
         row(&["commitment", "done", "1", "--text", "D"], No, No, Writes("done")),
