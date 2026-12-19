@@ -428,11 +428,10 @@ impl Store {
             DecisionVerdict::Ratified => {
                 let major = root.decision.as_ref().is_some_and(|reach| reach.major);
                 if !major {
-                    return refuse(
-                        "it is a minor decision, which stands without ratification; send \
-                         the text as a plain reply without the first line"
-                            .to_string(),
-                    );
+                    // Stored minor: a ratification only adds scrutiny, so
+                    // any role but the decider may give it, and recording
+                    // it flips the decision to major (D-1081-1).
+                    return Ok(root.sender.clone());
                 }
                 if sender != ratifier {
                     return refuse(format!(
@@ -486,6 +485,15 @@ impl Store {
         let Some(root) = post.topic else {
             return Ok(());
         };
+        if verdict == DecisionVerdict::Ratified {
+            // A ratification of a decision stored minor makes it a major
+            // one, ratified (D-1081-1).
+            self.conn.execute(
+                "UPDATE posts SET major = 1 WHERE id = ?1 AND kind = 'decision'
+                   AND COALESCE(major, 0) = 0",
+                [root],
+            )?;
+        }
         if post.sender != OWNER {
             self.subscribe(root, &post.sender)?;
         }
@@ -1100,20 +1108,58 @@ mod tests {
     }
 
     #[test]
-    fn ratified_on_a_minor_decision_is_refused() {
+    fn ratified_on_a_minor_decision_makes_it_major_and_ratified() {
+        // D-1081-1: a decision posted without --major that changes a
+        // pipeline rule, ratified by another role.
         let store = roles_store();
-        let post = decide(&store, "surveyor", Some("flywheel"), None).unwrap();
+        let id = ticket(&store, "subject", &[]).id;
+        let post = headed(
+            &store,
+            &decision(
+                "surveyor",
+                Some("flywheel"),
+                Some(id),
+                "DECISION-tokens-1: change the pipeline rule for review rounds.",
+            ),
+            None,
+        )
+        .unwrap();
+        assert!(!post.decision.as_ref().unwrap().major);
+        // The decider ratifying its own decision stays refused.
+        let error = refusal(reply(
+            &store,
+            "surveyor",
+            post.id,
+            "RATIFIED DECISION-tokens-1",
+        ));
+        assert!(
+            error.contains("never ratifies or objects to its own"),
+            "{error}"
+        );
+        // Any role but the decider, not only the one it is addressed to.
+        let ratified = reply(&store, "switchyard", post.id, "RATIFIED DECISION-tokens-1").unwrap();
+        let verdict: Option<String> = store
+            .conn
+            .query_row(
+                "SELECT verdict FROM posts WHERE id = ?1",
+                [ratified.id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(verdict.as_deref(), Some("ratified"));
+        let post = store.post(post.id).unwrap();
+        assert!(post.decision.as_ref().unwrap().major);
+        assert_eq!(
+            store.decision_standing(&post).unwrap(),
+            DecisionStanding::Stands
+        );
         let error = refusal(reply(
             &store,
             "flywheel",
             post.id,
-            &format!("RATIFIED {}", post.id),
+            "RATIFIED DECISION-tokens-1",
         ));
-        assert!(error.contains("minor decision"), "{error}");
-        assert!(
-            error.contains("plain reply without the first line"),
-            "{error}"
-        );
+        assert!(error.contains("ratified already"), "{error}");
     }
 
     #[test]
