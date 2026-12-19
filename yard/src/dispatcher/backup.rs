@@ -7,6 +7,8 @@
 //! Edit it for: The backup schedule, its copies' names and pruning.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -28,9 +30,14 @@ pub(super) struct Running {
 pub(super) struct Copier {
     store: Store,
     service: Service,
-    /// Whether a push was reading `files/` when the copy started.
-    push_running: bool,
+    /// Whether the push thread is running; read when `files/` is to be synced.
+    push_busy: Arc<AtomicBool>,
 }
+
+/// A test's stand-in for the copy `tick` starts.
+#[cfg(test)]
+pub(super) type TestWrite =
+    Arc<dyn Fn(&Copier, Timestamp) -> Result<PathBuf, DispatchError> + Send + Sync>;
 
 impl Dispatcher {
     /// Start a backup when none was tried in this run of the service or the
@@ -44,7 +51,19 @@ impl Dispatcher {
     /// carries the wall clock, so after the wall clock steps back the new
     /// backup sorts first, and the prune never deletes it.
     pub(super) fn backup(&mut self, now: Timestamp) -> Result<(), DispatchError> {
-        if let Some(written) = self.backup_by(now, Copier::write)? {
+        #[cfg(test)]
+        if let Some(write) = self.backup_write.clone() {
+            return self.backup_with(now, move |copier, at| write(copier, at));
+        }
+        self.backup_with(now, Copier::write)
+    }
+
+    fn backup_with(
+        &mut self,
+        now: Timestamp,
+        write: impl FnOnce(&Copier, Timestamp) -> Result<PathBuf, DispatchError> + Send + 'static,
+    ) -> Result<(), DispatchError> {
+        if let Some(written) = self.backup_by(now, write)? {
             self.start_push(now, written);
         }
         Ok(())
@@ -60,7 +79,10 @@ impl Dispatcher {
         write: impl FnOnce(&Copier, Timestamp) -> Result<PathBuf, DispatchError> + Send + 'static,
     ) -> Result<Option<PathBuf>, DispatchError> {
         let ended = self.end_backup(false);
-        if self.backup.is_none()
+        // A tick that takes a copy starts no other: its push starts first,
+        // so the next copy never syncs `files/` under it.
+        if ended.is_none()
+            && self.backup.is_none()
             && self
                 .next_backup
                 .is_none_or(|next| self.clock.monotonic() >= next)
@@ -89,7 +111,7 @@ impl Dispatcher {
         let file = self.file.clone();
         let clock = self.clock.clone();
         let service = self.config.service.clone();
-        let push_running = self.push.as_ref().is_some_and(|push| !push.is_finished());
+        let push_busy = self.push_busy.clone();
         let handle = std::thread::spawn(move || {
             let written = Store::open_configured(&file, clock.clone())
                 .map_err(DispatchError::from)
@@ -97,7 +119,7 @@ impl Dispatcher {
                     let copier = Copier {
                         store,
                         service,
-                        push_running,
+                        push_busy,
                     };
                     write(&copier, now)
                 });
@@ -152,7 +174,7 @@ impl Dispatcher {
         let copier = Copier {
             store: Store::open_configured(&self.file, self.clock.clone())?,
             service: self.config.service.clone(),
-            push_running: self.push.as_ref().is_some_and(|push| !push.is_finished()),
+            push_busy: self.push_busy.clone(),
         };
         copier.write(now)
     }
@@ -208,9 +230,9 @@ impl Copier {
                 source,
             })?;
         // One `files/` beside the copies, synced after each (D-318-1 part 2).
-        // While a push reads `files/` it is left as it is: the sync waits for
-        // the next hourly backup, so a pushed copy's files are all there.
-        if !self.push_running {
+        // While a push reads `files/` it is left as it is: the push thread
+        // syncs before it reads, so a pushed copy's files are all there.
+        if !self.push_busy.load(Ordering::SeqCst) {
             crate::store::sync_files(&self.store.files_dir()?, &dir.join("files"))?;
         }
         // The hourly copies, gzipped or from before gzip, to `backup_keep`;
@@ -250,24 +272,32 @@ impl Dispatcher {
         if due.is_empty() {
             return;
         }
-        // The backup may have left `files/` unsynced while the last push ran;
-        // that push is over, so bring `files/` up to the copy before it is read.
-        let files = self.config.service.backup_dir.join("files");
-        let synced = self
-            .store
-            .files_dir()
-            .map_err(|error| error.to_string())
-            .and_then(|live| crate::store::sync_files(&live, &files).map_err(|e| e.to_string()));
-        if let Err(error) = synced {
-            eprintln!("yardd: syncing the backup's files before the push: {error}");
-            return;
-        }
         let file = self.file.clone();
         let clock = self.clock.clone();
         let limits = backup_push::Limits::of(&self.config.service);
+        let files = self.config.service.backup_dir.join("files");
+        let busy = self.push_busy.clone();
+        busy.store(true, Ordering::SeqCst);
         self.push = Some(std::thread::spawn(move || {
+            let _clear = ClearOnDrop(busy);
             match Store::open_configured(&file, clock) {
-                Ok(store) => backup_push::push(&store, &due, &copy, &files, now, limits),
+                Ok(store) => {
+                    // The backup may have left `files/` unsynced while the
+                    // last push ran; bring it up to the copy before it is
+                    // read, here and not on the tick's thread.
+                    let synced = store
+                        .files_dir()
+                        .map_err(|error| error.to_string())
+                        .and_then(|live| {
+                            crate::store::sync_files(&live, &files).map_err(|e| e.to_string())
+                        });
+                    match synced {
+                        Ok(()) => backup_push::push(&store, &due, &copy, &files, now, limits),
+                        Err(error) => {
+                            eprintln!("yardd: syncing the backup's files before the push: {error}")
+                        }
+                    }
+                }
                 Err(error) => eprintln!("yardd: opening the store to push the backup: {error}"),
             }
         }));
@@ -297,4 +327,13 @@ fn prune<T>(copies: Vec<(T, PathBuf)>, keep: usize) -> std::io::Result<()> {
         std::fs::remove_file(&path)?;
     }
     Ok(())
+}
+
+/// Clears the flag when the push thread ends, however it ends.
+struct ClearOnDrop(Arc<AtomicBool>);
+
+impl Drop for ClearOnDrop {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }

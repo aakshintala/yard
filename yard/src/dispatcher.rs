@@ -178,6 +178,12 @@ pub struct Dispatcher {
     /// The nightly push off the host, while one runs (contracts.md, the
     /// store, "Off-host push").
     push: Option<JoinHandle<()>>,
+    /// Set while the push thread runs, read by the backup's copy when it is
+    /// about to sync `files/`.
+    push_busy: Arc<std::sync::atomic::AtomicBool>,
+    /// A test's stand-in for the hourly copy, run by `tick`.
+    #[cfg(test)]
+    backup_write: Option<backup::TestWrite>,
     /// The hourly backup, while one runs on its own thread (t-1092).
     backup: Option<backup::Running>,
     /// When the next backup is due, on the clock's monotonic reading: now
@@ -233,6 +239,9 @@ impl Dispatcher {
             shared,
             passes: Vec::new(),
             push: None,
+            push_busy: Arc::default(),
+            #[cfg(test)]
+            backup_write: None,
             backup: None,
             next_backup: None,
             last_span_delete: None,

@@ -20,8 +20,11 @@ fn files_are_not_synced_while_a_push_runs() {
         .join("a".repeat(64));
 
     let (release, wait) = std::sync::mpsc::channel::<()>();
+    let busy = dispatcher.push_busy.clone();
+    busy.store(true, std::sync::atomic::Ordering::SeqCst);
     dispatcher.push = Some(std::thread::spawn(move || {
         let _ = wait.recv();
+        busy.store(false, std::sync::atomic::Ordering::SeqCst);
     }));
     dispatcher.write_backup(Timestamp(1_000)).unwrap();
     assert!(!kept.exists(), "files/ changed under a running push");

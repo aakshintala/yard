@@ -88,72 +88,57 @@ fn config(name: &str) -> (Config, TempDir) {
     (config, dir)
 }
 
-/// The hourly copy must not hold the tick: a slow copy runs off the caller's
-/// thread (t-1092).
+/// The hourly copy must not hold the tick: while the copy is blocked, `tick`
+/// returns, and a second due backup is not started beside it (t-1092). The
+/// copy waits on a channel, not a sleep, so no timing decides the test.
 #[test]
-fn a_slow_backup_does_not_hold_the_tick() {
+fn a_blocked_backup_does_not_hold_the_tick_or_start_a_second() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     let (config, _dir) = config("backup-off-thread");
-    let clock: Arc<dyn Clock> =
-        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
-    let mut dispatcher =
-        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
-    let began = std::time::Instant::now();
-    let _ = dispatcher.backup_by(Timestamp(1_000), |_: &backup::Copier, _: Timestamp| {
-        std::thread::sleep(Duration::from_millis(500));
-        Ok(PathBuf::from("backups/slow.db.gz"))
-    });
-    assert!(
-        began.elapsed() < Duration::from_millis(200),
-        "the caller waited {:?} for the copy",
-        began.elapsed()
-    );
-    dispatcher.settle();
-}
-
-/// While a backup runs, a tick with another due starts none; the one
-/// running is taken once it ends, and the next waits `backup_secs` from
-/// then (t-1092).
-#[test]
-fn a_due_backup_does_not_start_while_one_runs() {
-    let (config, _dir) = config("backup-one-at-a-time");
     let every = config.service.backup_secs;
     let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
     let clock: Arc<dyn Clock> = fake.clone();
     let mut dispatcher =
         Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
-    let now = Timestamp(1_000);
     let (release, wait) = std::sync::mpsc::channel::<()>();
-    let started = dispatcher.backup_by(now, move |_: &backup::Copier, _: Timestamp| {
-        let _ = wait.recv();
+    let wait = std::sync::Mutex::new(wait);
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = started.clone();
+    dispatcher.backup_write = Some(Arc::new(move |_: &backup::Copier, _: Timestamp| {
+        count.fetch_add(1, Ordering::SeqCst);
+        // Bounded, so a test that never releases fails and does not hang.
+        wait.lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|_| DispatchError::Backup {
+                path: PathBuf::from("backups"),
+                source: std::io::Error::other("never released"),
+            })?;
         Ok(PathBuf::from("backups/first.db.gz"))
-    });
-    assert!(matches!(started, Ok(None)), "{started:?}");
+    }));
 
-    // Past when the next would be due, the first still runs.
+    // The copy is blocked until released, so this returning shows the tick
+    // did not wait for it.
+    dispatcher.tick().unwrap();
+    assert!(dispatcher.backup.is_some(), "the tick started no backup");
+
+    // Past when the next is due, the first still runs: no second starts.
     fake.advance(Duration::from_secs(every + 1));
-    let second = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let ran = second.clone();
-    let not_ended = dispatcher.backup_by(now, move |_: &backup::Copier, _: Timestamp| {
-        ran.store(true, std::sync::atomic::Ordering::SeqCst);
-        Ok(PathBuf::from("backups/second.db.gz"))
-    });
-    assert!(matches!(not_ended, Ok(None)), "{not_ended:?}");
+    dispatcher.tick().unwrap();
+    assert!(dispatcher.backup.is_some());
 
-    // Once the first ends, its copy is taken and none starts beside it.
     release.send(()).unwrap();
+    let limit = std::time::Instant::now() + Duration::from_secs(30);
     while !dispatcher.backup.as_ref().unwrap().handle.is_finished() {
+        assert!(std::time::Instant::now() < limit, "the backup never ended");
         std::thread::yield_now();
     }
-    let taken = dispatcher.backup_by(now, |_: &backup::Copier, _: Timestamp| {
-        panic!("a backup started just after one was written")
-    });
-    assert_eq!(taken.unwrap(), Some(PathBuf::from("backups/first.db.gz")));
+    // The tick that takes the copy starts no other.
+    fake.advance(Duration::from_secs(every + 1));
+    dispatcher.tick().unwrap();
     assert!(dispatcher.backup.is_none());
+    assert_eq!(started.load(Ordering::SeqCst), 1, "a second backup ran");
     dispatcher.settle();
-    assert!(
-        !second.load(std::sync::atomic::Ordering::SeqCst),
-        "a second backup ran beside the first"
-    );
 }
 
 /// A failed backup that took longer than `backup_retry_secs` still waits
