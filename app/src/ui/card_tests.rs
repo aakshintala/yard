@@ -872,20 +872,29 @@ fn inbox_header_text_is_inked_in_light_and_dark() {
 }
 
 /// t-1050: the channel's card keeps its hairline on both sides the whole height, beside an open
-/// thread as beside the post list, in light and dark, with the posts scrolled and not.
+/// thread as beside the post list, in light and dark, with the posts scrolled and not. Each of
+/// the four cases gets a fresh pane, so no case starts where the last one left the posts.
 #[test]
 fn the_channel_card_keeps_its_side_borders_beside_an_open_thread() {
-    let mut pane = thread(WIDE);
     let mut bad = vec![];
     for dark in [false, true] {
-        pane.rt.set_system_dark(dark);
-        frames(&mut pane.rt, 3);
         for scrolled in [false, true] {
+            let mut pane = thread(WIDE);
+            pane.rt.set_system_dark(dark);
+            frames(&mut pane.rt, 3);
             let card = rect(&pane.rt, "main-card");
+            let before = rect(&pane.rt, "entry-75")[1];
             if scrolled {
                 pane.rt
                     .wheel(card[0] + card[2] / 2.0, card[1] + card[3] / 2.0, 300.0);
                 frames(&mut pane.rt, 20);
+                assert_ne!(
+                    rect(&pane.rt, "entry-75")[1],
+                    before,
+                    "the posts scrolled (dark {dark})"
+                );
+            } else {
+                assert_eq!(rect(&pane.rt, "entry-75")[1], before);
             }
             let root = rect(&pane.rt, "kit-root");
             let (w, h, rgba) = pane
@@ -895,23 +904,23 @@ fn the_channel_card_keeps_its_side_borders_beside_an_open_thread() {
                 .to_rgba()
                 .expect("pixels");
             let scale = w as f32 / root[2];
-            let at = |x: f32, y: f32| {
-                let (px, py) = ((x * scale) as u32, (y * scale) as u32);
-                assert!(px < w && py < h);
-                let i = ((py * w + px) * 4) as usize;
+            let at = |x: f32, y: u32| {
+                let px = (x * scale) as u32;
+                assert!(px < w && y < h);
+                let i = ((y * w + px) * 4) as usize;
                 [rgba[i], rgba[i + 1], rgba[i + 2]]
             };
+            // The straight part of an edge: below the top corners (radius 14, one more point for the
+            // corner's antialiasing) and above the bottom ones.
+            let first = ((card[1] + 15.0) * scale).ceil() as u32;
+            let last = ((card[1] + card[3] - 15.0) * scale).floor() as u32;
             for side in [card[0] + 0.5, card[0] + card[2] - 0.5] {
-                // The edge is the border's colour at the straight part beside the header, which
-                // is not the card's own fill, then at each tenth of the height down to the
-                // composer.
-                let top = at(side, card[1] + 20.0);
-                let fill = at(card[0] + 4.0, card[1] + 20.0);
-                assert_ne!(top, fill, "the border shows by the header (dark {dark})");
-                for tenth in 1..10 {
-                    let y = card[1] + card[3] * tenth as f32 / 10.0;
-                    if at(side, y) != top {
-                        bad.push((dark, scrolled, side, y, at(side, y), top));
+                let edge = at(side, first + 4);
+                let fill = at(card[0] + 4.0, first + 4);
+                assert_ne!(edge, fill, "the border shows by the header (dark {dark})");
+                for y in first..=last {
+                    if at(side, y) != edge {
+                        bad.push((dark, scrolled, side, y));
                     }
                 }
             }
