@@ -45,6 +45,7 @@ main "" 300 28 332 772 bg=#e0e0e0 ink=#202020
 channel "" 300 36 324 756 bg=#e0e0e0 ink=#202020
 - "General" 316 52 63 21 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 387 56 117 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 564 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 300 89 324 506 bg=#e0e0e0 ink=#202020
 - "2 Dec" 447 371 30 12 bg=#e0e0e0 ink=#808080
 - "Reply" 323 431 29 12 bg=#e0e0e0 ink=#e0e0e0
@@ -134,8 +135,8 @@ mark-owner "" 648 199 28 28 bg=#e0e0e0 ink=#202020
 - "The Mac stays busy with merges another week." 726 570 438 22 bg=#e0e0e0 ink=#202020
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
-rail-panel "" 844 100 336 426 bg=#e0e0e0 ink=#202020
-rail-body "" 844 100 336 426 bg=#e0e0e0 ink=#202020
+rail-panel "" 844 100 336 516 bg=#e0e0e0 ink=#202020
+rail-body "" 844 100 336 516 bg=#e0e0e0 ink=#202020
 - "Waiting on you" 844 100 336 14 bg=#e0e0e0 ink=#606060
 - "Keep the Mac's queue as a spare?" 862 120 318 20 bg=#e0e0e0 ink=#202020
 - "Pick the box's disk" 862 152 295 20 bg=#e0e0e0 ink=#202020
@@ -143,17 +144,21 @@ rail-body "" 844 100 336 426 bg=#e0e0e0 ink=#202020
 - "Decisions" 844 190 336 14 bg=#e0e0e0 ink=#606060
 - "Move the queue now, or after the third box worker?" 862 210 318 20 bg=#e0e0e0 ink=#202020
 - "Move now with 2 workers" 862 230 318 20 bg=#e0e0e0 ink=#202020
-- "Tickets this thread made" 844 268 336 14 bg=#e0e0e0 ink=#606060
-- "Pick the box's disk" 862 288 295 20 bg=#e0e0e0 ink=#202020
-- "t-9" 1165 292 15 12 bg=#e0e0e0 ink=#606060
-- "Add a box worker" 862 320 290 20 bg=#e0e0e0 ink=#202020
-- "t-10" 1160 324 20 12 bg=#e0e0e0 ink=#606060
-- "3 done" 862 352 318 20 bg=#e0e0e0 ink=#202020
-- "Also mentioned" 844 390 336 14 bg=#e0e0e0 ink=#606060
-- "The socket test" 862 410 289 20 bg=#e0e0e0 ink=#202020
-- "#40" 1159 414 21 12 bg=#e0e0e0 ink=#606060
-- "Continues, Continued in" 844 448 336 14 bg=#e0e0e0 ink=#606060
-- "The box's first week" 862 468 318 20 bg=#e0e0e0 ink=#202020
-- "The third worker" 862 500 318 20 bg=#e0e0e0 ink=#202020
+- "On the shelf" 844 268 336 14 bg=#e0e0e0 ink=#606060
+- "Disk prices" 862 288 274 20 bg=#e0e0e0 ink=#202020
+- "Pinned" 1144 292 36 12 bg=#e0e0e0 ink=#606060
+- "queue.log" 862 320 318 20 bg=#e0e0e0 ink=#202020
+- "Tickets this thread made" 844 358 336 14 bg=#e0e0e0 ink=#606060
+- "Pick the box's disk" 862 378 295 20 bg=#e0e0e0 ink=#202020
+- "t-9" 1165 382 15 12 bg=#e0e0e0 ink=#606060
+- "Add a box worker" 862 410 290 20 bg=#e0e0e0 ink=#202020
+- "t-10" 1160 414 20 12 bg=#e0e0e0 ink=#606060
+- "3 done" 862 442 318 20 bg=#e0e0e0 ink=#202020
+- "Also mentioned" 844 480 336 14 bg=#e0e0e0 ink=#606060
+- "The socket test" 862 500 289 20 bg=#e0e0e0 ink=#202020
+- "#40" 1159 504 21 12 bg=#e0e0e0 ink=#606060
+- "Continues, Continued in" 844 538 336 14 bg=#e0e0e0 ink=#606060
+- "The box's first week" 862 558 318 20 bg=#e0e0e0 ink=#202020
+- "The third worker" 862 590 318 20 bg=#e0e0e0 ink=#202020
 - "#50" 790 142 26 23 bg=#e0e0e0 ink=#2080e0 label="#50"
 - "@flywheel" 975 221 79 23 bg=#e0e0e0 ink=#202020 label="@flywheel"

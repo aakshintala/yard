@@ -2604,3 +2604,11 @@
 1921 yard/src/service/console.rs
 # t-1046: StoreError gains the Shelf refusal and the shelf types are re-exported
 1751 yard/src/store/mod.rs
+# t-1042: the drawing's keys gain the shelf's, its glyph's and the ticket's Put on shelf
+2265 app/src/ui_tests.rs
+# t-1042: a channel keeps whether its shelf is open, for the header's pressed Shelf glyph
+2306 app/src/ui/channel.rs
+# t-1042: the merge of main brought ui_tests.rs past main's ceiling; the shelf's keys in the drawing stay
+2273 app/src/ui_tests.rs
+# t-1042: the merge of main brought channel.rs past main's ceiling; the channel's open-shelf state for the Shelf glyph stays
+2360 app/src/ui/channel.rs

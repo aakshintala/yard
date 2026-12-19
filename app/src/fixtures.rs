@@ -45,6 +45,7 @@ reads! {
     search,
     sessions,
     settings,
+    shelf,
     system,
     thread,
     tickets,

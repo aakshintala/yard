@@ -749,8 +749,14 @@ fn the_hidden_channels_row_opens_the_list_and_a_hidden_channel_shows_in_sidebar(
         |st| matches!(st.top(), Screen::Channel(c) if c.nav.is_some()),
     );
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "channel-show") && shows(&rt, "Show in sidebar") && !has(&rt, "channel-more"));
+    // Under 900 More stays for its Shelf line; it holds no Hide.
+    assert!(has(&rt, "channel-show") && shows(&rt, "Show in sidebar") && has(&rt, "channel-more"));
     compare(&mut rt, "channel-show-in-sidebar");
+    rt.click("channel-more");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "channel-menu-shelf") && !has(&rt, "channel-hide"));
+    rt.update(|st, _| st.channel_more = false);
+    rt.frame(1.0 / 60.0);
     rt.click("channel-show");
     let mut tries = 0;
     while sent(&fake, "/hidden").is_empty() && tries < 200 {
