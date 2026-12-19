@@ -344,6 +344,7 @@ impl State {
             Credentials::system()
         };
         image::forget(handle.as_ref());
+        attach::thumb::start(attach::dir(prefs.path()));
         State {
             passkey: platform::passkey(handle.as_ref()),
             keychain,

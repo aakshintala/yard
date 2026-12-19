@@ -2750,8 +2750,8 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 10);
         paste_image(&mut rt);
         paste_image(&mut rt);
-        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
-        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("pasted-2.png"));
+        assert_eq!(attach::thumb::named(&rt, 0).as_deref(), Some("Image, pasted-1.png"));
+        assert_eq!(attach::thumb::named(&rt, 1).as_deref(), Some("Image, pasted-2.png"));
         assert!(fake.uploads().is_empty(), "nothing goes until Send");
         assert!(writes(&fake, 10, "reply").is_empty());
         type_reply(&mut rt, "See");
@@ -2873,12 +2873,124 @@ pub(crate) mod tests {
         rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         assert_eq!(draft_text(&mut rt), "Later");
-        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
+        assert_eq!(attach::thumb::named(&rt, 0).as_deref(), Some("Image, pasted-1.png"));
         crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.files.is_empty()));
         assert_eq!(fake.uploads()[0].2, png(4, 4), "the copy on the device is what goes");
         assert_eq!(files_sent(&fake), [serde_json::json!([101])]);
         assert_eq!(std::fs::read_dir(dir.join("attached")).unwrap().count(), 0, "and it is gone once sent");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Whether the `i`th file of the open thread's draft has its thumbnail decoded.
+    fn thumb_ready(st: &State, i: usize) -> bool {
+        shown(st).and_then(|t| t.files.get(i)).is_some_and(|a| matches!(attach::thumb::of(a), attach::thumb::Thumb::Ready(_)))
+    }
+
+    /// Whether the `i`th file of the open thread's draft is known not to decode.
+    fn thumb_not(st: &State, i: usize) -> bool {
+        shown(st).and_then(|t| t.files.get(i)).is_some_and(|a| matches!(attach::thumb::of(a), attach::thumb::Thumb::Not))
+    }
+
+    /// The colours drawn in the `i`th chip's thumbnail: `bg=… ink=…`.
+    fn thumb_colours(rt: &mut Runtime<State>, i: usize) -> String {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let screen = rect(rt, "kit-root");
+        let at = rect(rt, &format!("chip-thumb-{i}"));
+        // Inside its border.
+        let at = [at[0] + 2.0, at[1] + 2.0, at[2] - 4.0, at[3] - 4.0];
+        let (w, h, rgba) = rt.capture_subtree_pixels("kit-root").unwrap().to_rgba().unwrap();
+        crate::ui_tests::colours(w, h, &rgba, w as f32 / screen[2], at)
+    }
+
+    /// The tooltip of the element keyed `key`.
+    fn help_of(rt: &Runtime<State>, key: &str) -> Option<String> {
+        crate::ui_tests::on_screen(rt).into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).and_then(|e| e.help)
+    }
+
+    /// The pasted 4 by 4 image, `png(4, 4)`, as `colours` reads it: dark blue throughout.
+    const PASTED_INK: &str = "bg=#000080";
+
+    #[test]
+    fn a_pasted_image_draws_a_thumbnail_a_pdf_its_name_and_a_restored_draft_the_thumbnail_again() {
+        let fake = Arc::new(Fake::console());
+        let dir = std::env::temp_dir().join(format!("yard-thread-thumbs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let start = |prefs| {
+            let mut rt = runtime(&fake, prefs, PHONE);
+            rt.update(|st, _| home::refresh(st));
+            until(&mut rt, home_settled);
+            rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+            until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+            rt
+        };
+        let mut rt = start(prefs);
+        paste_image(&mut rt);
+        until(&mut rt, |st| thumb_ready(st, 0));
+        assert_eq!(attach::thumb::named(&rt, 0).as_deref(), Some("Image, pasted-1.png"));
+        assert_eq!(help_of(&rt, "chip-thumb-0").as_deref(), Some("pasted-1.png"), "its tooltip is its name");
+        assert!(!texts(&rt).contains(&"pasted-1.png".to_owned()), "no name is written");
+        assert_eq!(rect(&rt, "chip-thumb-0")[2..], [attach::thumb::SIDE; 2]);
+        let drawn = thumb_colours(&mut rt, 0);
+        assert!(drawn.starts_with(PASTED_INK), "the image's pixels fill the square: {drawn}");
+        let remove = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("chip-remove-0")).unwrap();
+        assert_eq!(remove.accessible_name.as_deref(), Some("Remove pasted-1.png"));
+        let (square, x) = (rect(&rt, "chip-thumb-0"), remove.rect);
+        let corner = [square[0] + square[2], square[1]];
+        assert!(x[0] < corner[0] && corner[0] < x[0] + x[2] && x[1] <= corner[1] && corner[1] < x[1] + x[3], "{x:?} holds the corner {corner:?}");
+        crate::ui::phone_box::tests::pick_file(&mut rt);
+        let path = on_disk("thumbs", "plan.pdf", 1000);
+        rt.resolve_file_dialog_files(Some(vec![path.clone()])).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("plan.pdf"));
+        assert!(!has(&rt, "chip-thumb-1"), "a PDF keeps the chip with its name");
+        drop(rt);
+        let mut rt = start(rune::prefs::Prefs::at(&file));
+        until(&mut rt, |st| thumb_ready(st, 0));
+        assert_eq!(attach::thumb::named(&rt, 0).as_deref(), Some("Image, pasted-1.png"));
+        assert!(thumb_colours(&mut rt, 0).starts_with(PASTED_INK), "the restored draft draws it again");
+        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("plan.pdf"));
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_image_that_cannot_be_decoded_or_whose_copy_is_gone_keeps_the_chip_with_its_name() {
+        let fake = Arc::new(Fake::console());
+        let dir = std::env::temp_dir().join(format!("yard-thread-thumbs-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        rt.update(|st, tx| attach::add(st, attach::Target::Reply(10), vec![("broken.heic".into(), b"not an image".to_vec())], tx));
+        paste_image(&mut rt);
+        until(&mut rt, |st| thumb_ready(st, 1) && thumb_not(st, 0));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("broken.heic"), "what failed is named");
+        assert!(!has(&rt, "chip-thumb-0"));
+        drop(rt);
+        // The pasted image's copy is lost before the draft is restored.
+        let copies: Vec<_> = std::fs::read_dir(dir.join("attached")).unwrap().map(|e| e.unwrap().path()).collect();
+        copies.iter().for_each(|c| std::fs::remove_file(c).unwrap());
+        let mut rt = runtime(&fake, rune::prefs::Prefs::at(&file), PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.files.len() == 2 && t.idle()));
+        until(&mut rt, |st| thumb_not(st, 1));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("pasted-1.png"));
+        assert!(!has(&rt, "chip-thumb-1"), "a gone copy shows its name");
         std::fs::remove_dir_all(&dir).ok();
     }
 
