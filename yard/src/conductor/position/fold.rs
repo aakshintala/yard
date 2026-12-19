@@ -395,6 +395,7 @@ impl Facts {
                     facts.repaired = false;
                     facts.check_failed = None;
                     facts.placed_built = true;
+                    facts.ci_merged_failure = None;
                 }
                 Event::CeilingsRaised { commit, .. } => {
                     // Yard's raise of the ceilings is the head from here on,
@@ -610,6 +611,7 @@ impl Facts {
                 Event::PrReadyRetry { .. } => facts.ready_retried = true,
                 Event::CiPassed { commit } => {
                     facts.ci_passed = Some(commit.clone());
+                    facts.ci_merged_failure = None;
                     facts.ci_failure = None;
                     facts.ci_fix_sent = false;
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
@@ -710,7 +712,11 @@ impl Facts {
                 }
                 // A CI failure's merge: the lane's last build or fix answers
                 // for the merged tree, with one repair of its own.
-                Event::MainMergedBeforeRerun { commit } => {
+                Event::MainMergedBeforeRerun { commit, failed } => {
+                    facts.ci_merged_failure = match (&facts.pushed, failed.is_empty()) {
+                        (Some(pushed), false) => Some((pushed.clone(), failed.clone())),
+                        _ => None,
+                    };
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
@@ -862,6 +868,7 @@ impl Facts {
                     ..
                 } if node == FIX_CI_NODE => {
                     facts.fix_ci_rounds += 1;
+                    facts.ci_merged_failure = None;
                     facts.ci_failure = None;
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
                         facts.fix_owed = None;
@@ -908,6 +915,7 @@ impl Facts {
                     }
                     facts.fix_owed = None;
                     facts.ci_fix = None;
+                    facts.ci_merged_failure = None;
                     facts.repaired_merge = None;
                     facts.merge_grant = false;
                     facts.head_job = Some(JobKind::Fix);

@@ -724,7 +724,7 @@ impl Conductor<'_> {
         result: JobResult,
     ) -> Result<(), Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
-        if self.merge_main_before_rerun(ticket.id, Step::Check, worktree)? {
+        if self.merge_main_before_rerun(ticket.id, Step::Check, worktree, Vec::new())? {
             return Ok(());
         }
         // A merge of main (clean or repaired) that fails the check sends the

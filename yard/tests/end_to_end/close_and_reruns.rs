@@ -1459,9 +1459,11 @@ fn a_ci_failure_after_main_moved_pushes_a_merged_tree_that_passes_and_asks_no_re
     assert!(world.github.reruns().is_empty());
     assert!(!world.record(ticket).contains(&"wait_ci.rerun".to_string()));
 
-    // CI runs on the merge, and a failure there, with main in the branch,
-    // asks for a rerun of the merge.
-    let failed = FakeGitHub::snapshot(&sha("m1"), CheckState::Failed);
+    // CI runs on the merge, and a new failure there, with main in the
+    // branch, asks for a rerun of the merge (a repeat of `ci` would go to the
+    // fix: t-1104).
+    let mut failed = FakeGitHub::snapshot(&sha("m1"), CheckState::Failed);
+    failed.checks[0].name = "lint".to_string();
     world.github.set_pr(PrNumber(1), failed).unwrap();
     let rerun = Outcome::Wait {
         step: Step::WaitCi,

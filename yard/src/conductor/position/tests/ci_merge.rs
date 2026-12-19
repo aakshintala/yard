@@ -182,7 +182,10 @@ fn a_merge_before_a_rerun_keeps_the_lane_s_job_with_a_repair_of_its_own() {
     };
     let mut events = vec![claimed(), built, repaired];
     assert!(Facts::fold(&events).repaired);
-    events.push(Event::MainMergedBeforeRerun { commit: sha("m1") });
+    events.push(Event::MainMergedBeforeRerun {
+        commit: sha("m1"),
+        failed: Vec::new(),
+    });
     let facts = Facts::fold(&events);
     assert_eq!(facts.head, Some(sha("m1")));
     assert_eq!(facts.head_job, Some(JobKind::Build));
@@ -457,7 +460,10 @@ fn a_clean_merge_of_main_starts_no_review_and_its_commit_is_the_head() {
 fn a_merge_of_main_edited_by_hand_gets_a_resolution_review_whose_findings_are_fixed() {
     for event in [
         Event::MainMerged { commit: sha("h1") },
-        Event::MainMergedBeforeRerun { commit: sha("h1") },
+        Event::MainMergedBeforeRerun {
+            commit: sha("h1"),
+            failed: Vec::new(),
+        },
     ] {
         let mut events = up_to_review(&[]);
         events.push(event);
@@ -745,7 +751,10 @@ fn a_check_repair_after_the_verify_is_reviewed_before_merge() {
         failed: Vec::new(),
         refused: Vec::new(),
     });
-    events.push(Event::MainMergedBeforeRerun { commit: sha("m1") });
+    events.push(Event::MainMergedBeforeRerun {
+        commit: sha("m1"),
+        failed: Vec::new(),
+    });
     events.push(Event::CheckFailed {
         job: JobId(7),
         commit: sha("m1"),

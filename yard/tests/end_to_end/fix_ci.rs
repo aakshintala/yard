@@ -668,3 +668,86 @@ fn a_legacy_flake_rerun_ask_with_a_runs_list_parks_and_sends_nothing() {
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     assert_eq!(world.github.reruns().len(), sent);
 }
+
+/// A ticket whose PR at `c1` failed `test` on `widgets::count` while main had
+/// moved: wait_ci merged main as `m1`, checked and pushed it, and CI then
+/// failed on `m1` naming `failed_on_m1`, while main moved on again to `m2`.
+fn failed_again_after_merge(world: &World, failed_on_m1: &str) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world
+        .github
+        .set_pr(PrNumber(1), failing("c1", &["test"], 1))
+        .unwrap();
+    world
+        .github
+        .add_failed_log(&sha("c1"), "test", "test widgets::count ... FAILED");
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.run(ticket);
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
+    let merges = payloads(world, ticket, "wait_ci.merged_main_before_rerun");
+    assert_eq!(merges.len(), 1, "a first failure merges main once");
+    assert_eq!(merges[0]["failed"], serde_json::json!(["widgets::count"]));
+    world
+        .github
+        .set_pr(PrNumber(1), failing("m1", &["test"], 1))
+        .unwrap();
+    world.github.add_failed_log(
+        &sha("m1"),
+        "test",
+        &format!("test {failed_on_m1} ... FAILED"),
+    );
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    ticket
+}
+
+/// CI fails on head A with test T, wait_ci merges main into head B, and B
+/// fails T again: B goes to the fix, with no second merge of main and no
+/// rerun (t-1104).
+#[test]
+fn a_repeat_of_the_last_heads_ci_failure_goes_to_the_fix_without_merging_main_again() {
+    let world = World::new();
+    let ticket = failed_again_after_merge(&world, "widgets::count");
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    assert_eq!(
+        named_times(&record, "wait_ci.merged_main_before_rerun"),
+        1,
+        "{record:?}"
+    );
+    let failed = record.iter().position(|n| n == "wait_ci.failed").unwrap();
+    assert_eq!(record[failed..failed + 2], ["wait_ci.failed", "fix.done"]);
+    let failure = &payloads(&world, ticket, "wait_ci.failed")[0];
+    assert_eq!(failure["commit"], "m1");
+    assert_eq!(failure["checks"], serde_json::json!(["test"]));
+    assert_eq!(payloads(&world, ticket, "fix.done")[0]["node"], "fix_ci");
+    assert!(!world.git.pushed().contains(&sha("m2")));
+    assert!(world.github.reruns().is_empty(), "a repeat is no flake");
+}
+
+/// A failure on the merged head that names none of the tests the head before
+/// failed is a new failure: main is merged once more.
+#[test]
+fn a_different_ci_failure_on_the_merged_head_merges_main_again() {
+    let world = World::new();
+    let ticket = failed_again_after_merge(&world, "widgets::other");
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    assert_eq!(
+        named_times(&record, "wait_ci.merged_main_before_rerun"),
+        2,
+        "{record:?}"
+    );
+    assert!(
+        !record.contains(&"wait_ci.failed".to_string()),
+        "{record:?}"
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("m1"), sha("m2")]);
+    let merges = payloads(&world, ticket, "wait_ci.merged_main_before_rerun");
+    assert_eq!(merges[1]["failed"], serde_json::json!(["widgets::other"]));
+}

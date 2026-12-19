@@ -21,9 +21,12 @@ fn a_failed_check_that_is_not_an_actions_job_merges_main_that_moved_before_parki
     );
     assert_eq!(world.git.pushed(), [sha("c1"), sha("m1")]);
 
-    // With main in the branch, the same failure on the merge parks.
+    // With main in the branch, a failure on the merge parks. It is another
+    // check than the one that failed before the merge: a repeat of that one
+    // would go to the fix as a repeat (t-1104).
     let mut failed = FakeGitHub::snapshot(&sha("m1"), CheckState::Failed);
     failed.checks[0].run = None;
+    failed.checks[0].name = "lint".to_string();
     world.github.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
@@ -31,7 +34,7 @@ fn a_failed_check_that_is_not_an_actions_job_merges_main_that_moved_before_parki
     assert_eq!(report.reason, ParkReason::CiFailed);
     assert_eq!(
         report.seen,
-        "failed checks that are not GitHub Actions jobs and cannot be rerun: ci"
+        "failed checks that are not GitHub Actions jobs and cannot be rerun: lint"
     );
     assert!(world.github.reruns().is_empty());
 }

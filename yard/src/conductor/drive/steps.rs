@@ -233,7 +233,7 @@ impl Conductor<'_> {
                 );
                 return Err(Halt::Wait(step, Wait::MainRed(what)));
             }
-            if self.merge_main_before_rerun(ticket.id, step, worktree)? {
+            if self.merge_main_before_rerun(ticket.id, step, worktree, Vec::new())? {
                 return Ok(());
             }
         }
@@ -411,7 +411,26 @@ impl Conductor<'_> {
                 }
             }
         }
-        if self.merge_main_before_rerun(ticket.id, step, worktree)? {
+        // A head wait_ci made by merging main onto a failed head that fails
+        // again on one of the same tests: the merge and rerun were tried once
+        // for this failure, so it goes to the fix, with no second merge of
+        // main and no rerun (t-1104).
+        let failures = self.ci_failures(ticket, facts, pr)?;
+        if let Some((before, both)) = ci_repeat::repeated(facts, &failures) {
+            let short = |commit: &CommitSha| commit.0.chars().take(7).collect::<String>();
+            let seen = format!(
+                "CI failed again on {} on {}, as on {} before main was merged in; \
+                 main is not merged or CI rerun again for a repeat",
+                both.join(", "),
+                short(need(&facts.pushed, "a pushed commit")?),
+                short(before),
+            );
+            if self.ci_failed(ticket, facts, pr)? {
+                return Ok(());
+            }
+            return self.ci_fix_or_park(ticket, facts, pr, seen, None);
+        }
+        if self.merge_main_before_rerun(ticket.id, step, worktree, failures)? {
             return Ok(());
         }
         // Main is in the branch: a check no rerun can help goes to its

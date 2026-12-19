@@ -892,6 +892,7 @@ impl Conductor<'_> {
             true => {
                 let event = Event::MainMergedBeforeRerun {
                     commit: commit.clone(),
+                    failed: Vec::new(),
                 };
                 self.append_merge(ticket, worktree, event, &commit)?;
             }

@@ -399,7 +399,7 @@ impl Model {
                 // A merge of main changes no reviewed code unless its
                 // `merge.resolved` (below) says it does.
                 Event::MainMerged { commit }
-                | Event::MainMergedBeforeRerun { commit }
+                | Event::MainMergedBeforeRerun { commit, .. }
                 | Event::MergeRepaired { commit, .. } => {
                     if model.head.is_some() && model.head == model.latest_read {
                         model.read.push(commit.clone());
@@ -995,7 +995,10 @@ impl World {
             Step::RerunCi if self.rng.chance(15) => {
                 let commit = self.commit("m");
                 self.git_head = Some(commit.clone());
-                Event::MainMergedBeforeRerun { commit }
+                Event::MainMergedBeforeRerun {
+                    commit,
+                    failed: Vec::new(),
+                }
             }
             Step::RerunCi => {
                 let Some(PrRead::Ready(snapshot)) = pr else {
@@ -1412,7 +1415,10 @@ fn any_event(rng: &mut Rng) -> Event {
             main: sha("main1"),
             files: vec!["a".to_string()],
         },
-        37 => Event::MainMergedBeforeRerun { commit },
+        37 => Event::MainMergedBeforeRerun {
+            commit,
+            failed: Vec::new(),
+        },
         39 => Event::CheckLost {
             job,
             commit,
