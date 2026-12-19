@@ -248,7 +248,7 @@ fn a_bad_row_does_not_leak_through_the_shared_fit_cache() {
         .unwrap();
     let bad = rig.store.ticket(bad.id).unwrap();
     let good = &rig.ticket;
-    let mut read = |fits: &mut HashMap<String, Fit>, ticket: &Ticket| {
+    let read = |fits: &mut HashMap<String, Fit>, ticket: &Ticket| {
         let tiers = rig.dispatcher.tiers(ticket).unwrap();
         rig.dispatcher.fit_of(fits, ticket, tiers, &rig.host)
     };
