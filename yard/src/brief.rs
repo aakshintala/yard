@@ -126,6 +126,10 @@ pub struct Brief {
     /// Each of those by id, with its line as part 3 renders it: what a
     /// session's record of the fixed part hashes lesson by lesson.
     pub always_lines: Vec<(i64, String)>,
+    /// Part 3's left-out line ("" when every always lesson fit), and the
+    /// ids of the always lessons the budget cut.
+    pub always_footer: String,
+    pub always_cut: Vec<i64>,
     /// The posts the subject part shows, each by its entry's `### P-<id>`
     /// head: what the role picks up with this brief (console-api.md,
     /// ticket 23).
@@ -182,6 +186,7 @@ impl Brief {
         for (id, line) in &self.always_lines {
             record += &format!(" L-{id}={}", piece_hash(line));
         }
+        record += &format!(" LO={}", piece_hash(&self.always_footer));
         record
     }
 
@@ -199,11 +204,14 @@ impl Brief {
         }
         let mut parts = std::collections::BTreeMap::new();
         let mut lessons = std::collections::BTreeMap::new();
+        let mut footer = None;
         for word in words {
             let Some((key, hash)) = word.split_once('=') else {
                 continue;
             };
-            if let Some(n) = key
+            if key == "LO" {
+                footer = Some(hash);
+            } else if let Some(n) = key
                 .strip_prefix("part")
                 .and_then(|n| n.parse::<usize>().ok())
             {
@@ -229,7 +237,7 @@ impl Brief {
                 continue;
             }
             match part.name {
-                ALWAYS_PART => pieces += &always_changes(part, &self.always_lines, &lessons),
+                ALWAYS_PART => pieces += &always_changes(self, part, &lessons, footer),
                 _ => pieces += &part.text,
             }
         }
@@ -247,29 +255,39 @@ impl Brief {
 const ALWAYS_PART: &str = "Lessons, always";
 
 /// What changed in part 3 since a session recorded `held`, each lesson's
-/// hash by id: the lessons added and changed, each with its line, then
-/// those no longer there by id. The part whole when no lesson differs, so
-/// a change only to its left-out line still reaches the session.
+/// hash by id, and `footer`, the hash of its left-out line: the lessons
+/// added and changed, each with its line, those the budget now cuts, those
+/// retired or no longer always, then the left-out line when it changed. The
+/// part whole when nothing above accounts for the change.
 fn always_changes(
+    brief: &Brief,
     part: &Part,
-    now: &[(i64, String)],
     held: &std::collections::BTreeMap<i64, &str>,
+    footer: Option<&str>,
 ) -> String {
     let mut added = String::new();
     let mut changed = String::new();
-    for (id, line) in now {
+    for (id, line) in &brief.always_lines {
         match held.get(id) {
             None => added += line,
             Some(hash) if *hash != piece_hash(line) => changed += line,
             Some(_) => {}
         }
     }
-    let gone: Vec<String> = held
+    let (mut cut, mut gone) = (Vec::new(), Vec::new());
+    for id in held
         .keys()
-        .filter(|id| !now.iter().any(|(now, _)| now == *id))
-        .map(|id| format!("L-{id}"))
-        .collect();
-    if added.is_empty() && changed.is_empty() && gone.is_empty() {
+        .filter(|id| !brief.always_lines.iter().any(|(now, _)| now == *id))
+    {
+        let name = format!("L-{id}");
+        if brief.always_cut.contains(id) {
+            cut.push(name);
+        } else {
+            gone.push(name);
+        }
+    }
+    let footer_changed = footer != Some(piece_hash(&brief.always_footer).as_str());
+    if added.is_empty() && changed.is_empty() && gone.is_empty() && cut.is_empty() {
         return part.text.clone();
     }
     let mut text = heading(&format!("{ALWAYS_PART}: what changed"));
@@ -279,8 +297,20 @@ fn always_changes(
     if !changed.is_empty() {
         text += &format!("Changed, each now reading:\n{changed}");
     }
+    if !cut.is_empty() {
+        text += &format!(
+            "Still always, but left out by the budget now: {}\n",
+            cut.join(", ")
+        );
+    }
     if !gone.is_empty() {
         text += &format!("Retired or no longer always: {}\n", gone.join(", "));
+    }
+    if footer_changed {
+        match brief.always_footer.as_str() {
+            "" => text += "No always lessons are left out now.\n",
+            line => text += line,
+        }
     }
     text + "\n"
 }
@@ -414,7 +444,7 @@ pub fn build(
             max: role.charter_max_bytes,
         });
     }
-    let (always_part, always_lines) = always(store, name, role)?;
+    let (always_part, always_lines, always_footer, always_cut) = always(store, name, role)?;
     let lessons_always = always_lines.iter().map(|(id, _)| *id).collect();
     let mut parts = vec![
         preamble_part,
@@ -474,6 +504,8 @@ pub fn build(
         lessons_left_out: left_out,
         lessons_always,
         always_lines,
+        always_footer,
+        always_cut,
         posts,
     })
 }
@@ -1216,11 +1248,12 @@ pub(crate) fn cut(text: &str, max: usize) -> String {
 }
 
 /// Part 3, and the ids of the lessons it renders.
+#[allow(clippy::type_complexity)]
 fn always(
     store: &Store,
     name: &str,
     role: &Role,
-) -> Result<(Part, Vec<(i64, String)>), BriefError> {
+) -> Result<(Part, Vec<(i64, String)>, String, Vec<i64>), BriefError> {
     let lessons: Vec<Lesson> = store
         .live_lessons(name)?
         .into_iter()
@@ -1256,9 +1289,11 @@ fn always(
         text.push_str("None.\n");
     }
     text.push_str(&render_always(&kept));
-    if kept.len() < sorted.len() {
-        text.push_str(&always_left_out(sorted.len() - kept.len(), name));
-    }
+    let footer = match sorted.len() - kept.len() {
+        0 => String::new(),
+        n => always_left_out(n, name),
+    };
+    text.push_str(&footer);
     text.push('\n');
     let part = Part {
         name: ALWAYS_PART,
@@ -1269,6 +1304,11 @@ fn always(
         part,
         kept.iter()
             .map(|lesson| (lesson.id, lesson.line()))
+            .collect(),
+        footer,
+        sorted[kept.len()..]
+            .iter()
+            .map(|lesson| lesson.id)
             .collect(),
     ))
 }
@@ -2677,6 +2717,8 @@ mod tests {
             lessons_left_out: Vec::new(),
             lessons_always: vec![7],
             always_lines: vec![(7, line)],
+            always_footer: String::new(),
+            always_cut: Vec::new(),
             posts: Vec::new(),
         }
     }
@@ -2718,6 +2760,22 @@ mod tests {
         // A session recorded before pieces were gets it all once (D-1078-1).
         let sent = after.fixed_changes(&before.stable_hash());
         assert!(sent.contains(&after.text()[..after.stable_bytes]), "{sent}");
+    }
+
+    #[test]
+    fn a_lesson_the_budget_cuts_is_not_called_retired_and_a_new_footer_is_sent() {
+        let before = fixed_brief(CHARTER, "quote every URL");
+        let mut after = fixed_brief(CHARTER, "quote every URL");
+        after.always_lines = vec![(8, "- L-8: new rule\n".to_string())];
+        after.always_cut = vec![7];
+        after.parts[3].text = format!("{ALWAYS_HEADING}- L-8: new rule\n1 left out\n\n");
+        after.always_footer =
+            "1 always lessons left out; `yard lesson list --role r`\n".to_string();
+        let sent = after.fixed_changes(&before.fixed_record());
+        assert!(sent.contains("Added:\n- L-8: new rule\n"), "{sent}");
+        assert!(sent.contains("left out by the budget now: L-7"), "{sent}");
+        assert!(!sent.contains("Retired"), "{sent}");
+        assert!(sent.contains("yard lesson list --role r"), "{sent}");
     }
 
     #[test]

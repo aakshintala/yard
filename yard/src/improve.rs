@@ -192,6 +192,8 @@ pub fn build(
         lessons_left_out: Vec::new(),
         lessons_always: Vec::new(),
         always_lines: Vec::new(),
+        always_footer: String::new(),
+        always_cut: Vec::new(),
         posts: Vec::new(),
     })
 }

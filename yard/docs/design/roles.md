@@ -875,8 +875,8 @@ Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improv
 
 When the fixed part changed since the session last saw it (`sessions.fixed_hash`), the next boundary prompt carries only the pieces that changed, as one appended block between the fixed-state lines, marked as replacing the earlier ones (t-1078). Nothing earlier in the session is edited or sent again: what a session holds mid-session only grows.
 
-- `sessions.fixed_hash` is the record of the fixed part the session holds: the fixed part's SHA-256, then the first 16 hex of the SHA-256 of each of its parts (`part1=` to `part4=`) and of each `always` lesson as rendered (`L-<id>=`).
-- A changed preamble, authority file or charter is sent whole, under its own heading. A change to the `always` lessons is sent under "Lessons, always: what changed": the lessons added and those edited (listed as changed), each with its id and text, then those retired or no longer `always` by id. A change to part 3 no lesson accounts for, such as its left-out line, sends part 3 whole.
+- `sessions.fixed_hash` is the record of the fixed part the session holds: the fixed part's SHA-256, then the first 16 hex of the SHA-256 of each of its parts (`part1=` to `part4=`) and of each `always` lesson as rendered (`L-<id>=`), and of part 3's left-out line (`LO=`).
+- A changed preamble, authority file or charter is sent whole, under its own heading. A change to the `always` lessons is sent under "Lessons, always: what changed": the lessons added and those edited (listed as changed), each with its id and text, then those the budget now cuts (still `always`, named as left out by the budget) and those retired or no longer `always`, by id. When part 3's left-out line changed (`LO=` in the record), the new line goes with them, so the count and the list command are never missed. A change to part 3 no lesson accounts for sends part 3 whole.
 - Each changed piece has its own heading, in the fixed part's order, in the one prompt.
 - A session whose record is a bare hash, from before pieces were recorded, gets the whole fixed part once, as before, and its pieces are recorded from then on (D-1078-1).
 
