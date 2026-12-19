@@ -33,8 +33,8 @@ git ls-files -- yard app \
   > "$tmp/sizes" || true
 
 # Score is lines x commits; quiet files score 0 and so follow, by lines.
-awk -F'\t' -v OFS='\t' '
-  NR == FNR { c[$0]++; next }
+awk -F'\t' -v OFS='\t' -v churn="$tmp/churn" '
+  FILENAME == churn { c[$0]++; next }
   { k = ($2 in c) ? c[$2] : 0; print $1 * k, $1, k, $2 }
 ' "$tmp/churn" "$tmp/sizes" \
   | sort -t "$(printf '\t')" -k1,1nr -k2,2nr -k4,4 \

@@ -161,3 +161,19 @@ fn counts_commits_on_origin_main_when_the_clone_has_it() {
     );
     assert!(report(&root, &["main"]).starts_with("850 3 app/src/ui.js\n"));
 }
+
+#[test]
+fn lists_quiet_files_by_lines_when_the_window_has_no_commits() {
+    let (root, window) = clone("empty-window");
+    let old = format!("{}^", window[0]);
+    assert_eq!(
+        report(&root, &[&old]),
+        "1200 0 yard/src/quiet.rs\n\
+         1000 0 yard/docs/design/doc.md\n\
+         950 0 yard/src/quiet2.rs\n\
+         900 0 yard/src/a.rs\n\
+         900 0 yard/src/b.rs\n\
+         900 0 yard/src/big.rs\n\
+         850 0 app/src/ui.js\n"
+    );
+}
