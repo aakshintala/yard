@@ -927,3 +927,41 @@ fn work_hide_and_show_store_the_flag_for_the_owner_and_refuse_general_a_role_and
         "a role's page is no channel"
     );
 }
+
+/// Finding 5071: `yard --config candidate.toml config check` reads the file
+/// it is given and nothing else: no yardd (the config names a socket nobody
+/// listens on), no token, no store (the database file is never made). It
+/// exits 1 and names the route that moved.
+#[test]
+fn config_check_runs_locally_on_the_config_it_is_given() {
+    let dir = temp_dir("config-check-local");
+    let database = dir.join("yard.db");
+    let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml")
+        .replace("parks = [\"merge_workflow\"]", "parks = []");
+    let text = format!("{}\n{fixture}", testing::text(database.to_str().unwrap()));
+    let path = dir.join("candidate.toml");
+    std::fs::write(&path, text).unwrap();
+    let cli = Cli::try_parse_from([
+        "yard",
+        "--config",
+        path.to_str().unwrap(),
+        "config",
+        "check",
+    ])
+    .unwrap();
+    let output = crate::cli::run_in(&cli, &|_| None).unwrap();
+    assert_eq!(output.code, 1, "{}", output.text);
+    assert!(
+        output
+            .text
+            .contains("aakshintala/fiber merge_workflow: before coordinator, now flywheel"),
+        "{}",
+        output.text
+    );
+    assert!(
+        output.value["changed"]
+            .as_array()
+            .is_some_and(|each| !each.is_empty())
+    );
+    assert!(!database.exists(), "the check opened no store");
+}

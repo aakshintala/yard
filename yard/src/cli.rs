@@ -769,6 +769,22 @@ fn reads_only(command: &Command) -> bool {
     }
 }
 
+/// `yard config check`: where each park reason goes under the config file,
+/// set beside where it went before the repo's role. Exit code 1 when any moved.
+///
+/// Reads the file `--config` names and nothing else, kept out of [`run_in`],
+/// whose frame it would grow past clippy's stack limit.
+#[inline(never)]
+fn config_check(cli: &Cli) -> Result<Output, CliError> {
+    let path = cli.config.as_deref().ok_or_else(|| {
+        CliError::Usage("give --config <yard.toml>: the file to check".to_string())
+    })?;
+    let (text, found) = crate::config::route_check::report(&Config::load(path)?);
+    let mut output = Output::new(json!({ "changed": found }), text)?;
+    output.code = u8::from(!found.is_empty());
+    Ok(output)
+}
+
 /// Run the command: by asking the yardd the config names, or with
 /// `--direct` by opening the store and wiring the live adapters here.
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
@@ -823,6 +839,12 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
             return pipeline_command(command, None, config.as_ref());
         }
         Command::Card(CardArgs { command }) => return card_command(command),
+        // Reads the file `--config` names and nothing else: the check runs
+        // before a deploy, with no yardd, token or store, on a candidate
+        // config (parks.md section 2, D-1064-3).
+        Command::Config {
+            command: ConfigCommand::Check,
+        } => return config_check(cli),
         _ => {}
     }
     let sent;
@@ -1677,14 +1699,6 @@ pub fn execute_store_on(
         } => host_resume(store, host, step, by.as_deref().unwrap_or("admin")),
         Command::Host { .. } => Err(CliError::NeedsService("host forget")),
         Command::Review { .. } => Err(CliError::NeedsService("review trust-on")),
-        Command::Config {
-            command: ConfigCommand::Check,
-        } => {
-            let (text, found) = crate::config::route_check::report(config);
-            let mut output = Output::new(json!({ "changed": found }), text)?;
-            output.code = u8::from(!found.is_empty());
-            Ok(output)
-        }
         Command::Config { .. } => Err(CliError::NeedsService("config reload")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
         Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),

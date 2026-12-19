@@ -324,6 +324,26 @@ impl ParkRouting {
         owner.map_or(super::OWNER, String::as_str).to_string()
     }
 
+    /// [`ParkRouting::taker_in`], with a `question` park's `[questions]`
+    /// route read first: the role `[questions]` names for the question's
+    /// `kind`, then the same rule as any park (`docs/design/pipeline.md`,
+    /// section 2). The one routing [`Store::park_taker`] and
+    /// `yard config check` share.
+    pub fn taker(
+        &self,
+        reason: &str,
+        filed_by: Option<&str>,
+        question_kind: Option<&str>,
+        repo: Option<&str>,
+    ) -> String {
+        if reason == "question"
+            && let Some(role) = question_kind.and_then(|kind| self.questions.role(kind))
+        {
+            return role.to_string();
+        }
+        self.taker_in(reason, filed_by, repo)
+    }
+
     fn is_role(&self, name: &str) -> bool {
         self.roles.iter().any(|role| role == name)
     }
@@ -480,16 +500,17 @@ impl Store {
     pub fn park_taker(&self, reason: &str, ticket: TicketId) -> Result<String, StoreError> {
         // A job's question goes to the role `[questions]` names for its
         // kind, then as any park (`docs/design/pipeline.md`, section 2).
-        if reason == "question"
-            && let Some(asked) = self.newest_question(ticket)?
-            && let Some(role) = self.routing.questions.role(asked.text("kind"))
-        {
-            return Ok(role.to_string());
-        }
+        let asked = match reason {
+            "question" => self.newest_question(ticket)?,
+            _ => None,
+        };
         let repo = self.ticket_repo(ticket)?;
-        Ok(self
-            .routing
-            .taker_in(reason, self.filed_by(ticket)?.as_deref(), repo.as_deref()))
+        Ok(self.routing.taker(
+            reason,
+            self.filed_by(ticket)?.as_deref(),
+            asked.as_ref().map(|asked| asked.text("kind")),
+            repo.as_deref(),
+        ))
     }
 
     /// The ticket's repo, when the ticket is in the store.

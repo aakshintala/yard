@@ -251,40 +251,16 @@ fn taker(store: &Store, id: TicketId, row: &EventRow) -> String {
     root.addressee
 }
 
-/// Every reason a park is filed for, with the fixed route of the few
-/// that have one.
-const REASONS: [&str; 30] = [
-    "questions",
-    "question",
-    "spec_gap",
-    "surveyor",
-    "no_ci_job",
-    "pr_closed",
-    "nothing_built",
-    "too_big",
-    "no_issue",
-    "imported",
-    "job_failed",
-    "finding_stuck",
-    "ci_failed",
-    "merge_conflict",
-    "merge_refused",
-    "merge_workflow",
-    "head_moved",
-    "round_limit",
-    "no_progress",
-    "stopped",
-    "pipeline_changed",
-    "ci_missing",
-    "environment",
-    "denied",
-    "pass_failed",
-    "host_lost",
-    "ready_failed",
-    "evicted",
-    "host_fit",
-    "workflow_edit",
-];
+/// Every reason a park is filed for: each `ParkReason`, as the config's
+/// route check lists them, not a list kept here (a reason added to the
+/// enum is tested at once). `spend.stopped` is an event of its own, parked
+/// by the test apart.
+fn reasons() -> Vec<String> {
+    crate::config::route_check::reasons()
+        .into_iter()
+        .filter(|reason| reason != "spend.stopped")
+        .collect()
+}
 
 /// parks.md section 2 (D-1064-1): every reason with no fixed route goes
 /// to the ticket's repo's role, so two repos with different roles send
@@ -301,8 +277,13 @@ fn each_reason_parks_to_its_repos_role() {
     .into();
     let (store, _) = store();
     let store = store.with_routing(routed);
+    let reasons = reasons();
+    // The ones the old hand list left out (finding 5077).
+    for reason in ["branch_missing", "cause_not_found"] {
+        assert!(reasons.iter().any(|each| each == reason), "{reason}");
+    }
     for (repo, role) in [("example/a", "alpha"), ("example/b", "beta")] {
-        for reason in REASONS {
+        for reason in reasons.iter().map(String::as_str) {
             let expected = match reason {
                 "host_fit" => "hosts",
                 "workflow_edit" => "keys",

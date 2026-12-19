@@ -15,6 +15,9 @@ use super::Config;
 pub struct Difference {
     pub repo: String,
     pub reason: String,
+    /// What of the park the route turned on, when it did: the filer of a
+    /// `spec_gap`, the kind of a `question`.
+    pub case: Option<String>,
     pub before: String,
     pub now: String,
 }
@@ -30,53 +33,127 @@ pub fn reasons() -> Vec<String> {
     reasons
 }
 
-/// The role that took `reason` before parks followed the repo's role: the
-/// role whose `parks` list held it, else the code's own default (the roles
-/// it named by name), with a `spec_gap` of no role filer going to the triage
-/// role.
-fn before(config: &Config, reason: &str) -> String {
-    let routing = config.park_routing();
+/// One way a reason reaches a taker: the filer of the ticket and the kind of
+/// the question, where the route reads them.
+struct Case {
+    filer: Option<String>,
+    kind: Option<&'static str>,
+    label: Option<String>,
+}
+
+/// The cases of `reason` the route can tell apart: a `spec_gap` or `questions`
+/// park by who filed the ticket (none, or each configured role), a `question`
+/// park by its kind; any other reason has the one case.
+fn cases(config: &Config, reason: &str) -> Vec<Case> {
+    let mut cases = vec![Case {
+        filer: None,
+        kind: None,
+        label: None,
+    }];
     match reason {
-        "host_fit" => return routing.alerts.host.first().to_string(),
-        "workflow_edit" => {
-            return routing
-                .workflows
-                .first()
-                .cloned()
-                .unwrap_or_else(|| crate::store::OWNER.to_string());
+        "spec_gap" | "questions" => {
+            for role in config.role_names() {
+                cases.push(Case {
+                    filer: Some(role.to_string()),
+                    kind: None,
+                    label: Some(format!("filed by {role}")),
+                });
+            }
+        }
+        "question" => {
+            for kind in crate::store::QUESTION_KINDS {
+                cases.push(Case {
+                    filer: None,
+                    kind: Some(kind),
+                    label: Some(format!("a {kind} question")),
+                });
+            }
         }
         _ => {}
     }
-    if let Some(role) = routing.parks.get(reason) {
+    cases
+}
+
+/// The role that took `reason` on `repo` before parks followed the repo's
+/// role, as `ParkRouting::taker_in` and `Store::park_taker` had it:
+///
+/// 1. a `question` went to the role `[questions]` names for its kind, else,
+///    when no `parks` list held `question`, to the kind's own role;
+/// 2. the role whose `parks` list held the reason, except for `spec_gap` and
+///    `host_fit`;
+/// 3. else the code's own default: `questions` to its filer when that is a
+///    role; `spec_gap` to its filer when that is a role, else the repo's
+///    triage role; `too_big` to the repo's triage role (its
+///    `[repos.<repo>.import] triage`, else `[console] triage`); and for the
+///    rest the roles it named by name.
+fn before(config: &Config, repo: &str, reason: &str, case: &Case) -> String {
+    let routing = config.park_routing();
+    let is_role = |name: &str| routing.roles.iter().any(|role| role == name);
+    let triage = config
+        .repos
+        .get(repo)
+        .and_then(|settings| settings.import.triage.as_deref())
+        .unwrap_or_else(|| config.triage());
+    let triage = Some(triage).filter(|triage| is_role(triage));
+    let filer = case.filer.as_deref().filter(|filer| is_role(filer));
+    if reason == "question"
+        && let Some(kind) = case.kind
+    {
+        if let Some(role) = routing.questions.role(kind) {
+            return role.to_string();
+        }
+        if !routing.parks.contains_key(reason) {
+            match kind {
+                "design" => return "surveyor".to_string(),
+                "process" => return "flywheel".to_string(),
+                "tools" => return "switchyard".to_string(),
+                _ => {}
+            }
+        }
+    }
+    if !matches!(reason, "spec_gap" | "host_fit")
+        && let Some(role) = routing.parks.get(reason)
+    {
         return role.clone();
     }
     match reason {
-        "questions" | "spec_gap" | "surveyor" | "no_ci_job" | "cause_not_found" | "pr_closed"
-        | "nothing_built" | "too_big" => "surveyor",
+        "questions" => filer.unwrap_or("surveyor"),
+        "spec_gap" => filer.or(triage).unwrap_or("surveyor"),
+        "too_big" => triage.unwrap_or("surveyor"),
+        "surveyor" | "no_ci_job" | "cause_not_found" | "pr_closed" | "nothing_built" => "surveyor",
         "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost" | "ready_failed"
         | "evicted" => "switchyard",
+        "host_fit" => routing.alerts.host.first(),
+        "workflow_edit" => routing
+            .workflows
+            .first()
+            .map_or(crate::store::OWNER, String::as_str),
         "merge_workflow" => "coordinator",
         _ => "flywheel",
     }
     .to_string()
 }
 
-/// Each reason on each configured repo whose taker under `config` is not the
-/// role that took it before. Empty when routing is unchanged.
+/// Each reason, in each case it can differ by, on each configured repo whose
+/// taker under `config` is not the role that took it before. Empty when
+/// routing is unchanged.
 pub fn differences(config: &Config) -> Vec<Difference> {
     let routing = config.park_routing();
     let mut found = Vec::new();
     for repo in config.repos.keys() {
         for reason in reasons() {
-            let before = before(config, &reason);
-            let now = routing.taker_in(&reason, None, Some(repo));
-            if before != now {
-                found.push(Difference {
-                    repo: repo.clone(),
-                    reason,
-                    before,
-                    now,
-                });
+            for case in cases(config, &reason) {
+                let before = before(config, repo, &reason, &case);
+                let now = routing.taker(&reason, case.filer.as_deref(), case.kind, Some(repo));
+                if before != now {
+                    found.push(Difference {
+                        repo: repo.clone(),
+                        reason: reason.clone(),
+                        case: case.label,
+                        before,
+                        now,
+                    });
+                }
             }
         }
     }
@@ -86,10 +163,14 @@ pub fn differences(config: &Config) -> Vec<Difference> {
 /// The report of [`differences`]: a line each, or the one line saying none.
 pub fn report(config: &Config) -> (String, Vec<Difference>) {
     let found = differences(config);
-    let checked = config.repos.len() * reasons().len();
+    let checked: usize = reasons()
+        .iter()
+        .map(|reason| cases(config, reason).len())
+        .sum::<usize>()
+        * config.repos.len();
     if found.is_empty() {
         let text = format!(
-            "config ok: {checked} routes ({} repos, {} reasons) go where they went before the repo's role",
+            "config ok: {checked} routes ({} repos, {} reasons, by filer and question kind) go where they went before the repo's role",
             config.repos.len(),
             reasons().len()
         );
@@ -98,8 +179,14 @@ pub fn report(config: &Config) -> (String, Vec<Difference>) {
     let mut lines = vec![format!("{} of {checked} routes changed:", found.len())];
     for each in &found {
         lines.push(format!(
-            "{} {}: before {}, now {}",
-            each.repo, each.reason, each.before, each.now
+            "{} {}{}: before {}, now {}",
+            each.repo,
+            each.reason,
+            each.case
+                .as_ref()
+                .map_or(String::new(), |case| format!(" ({case})")),
+            each.before,
+            each.now
         ));
     }
     (lines.join("\n"), found)
