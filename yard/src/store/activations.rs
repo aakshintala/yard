@@ -1582,11 +1582,11 @@ impl Store {
         };
         let arrived: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM posts p
-                            WHERE (p.at > ?2 OR (p.at = ?2 AND p.id > ?3)) AND p.sender <> ?1 AND p.kind <> 'closed'
+                            WHERE (p.at > ?2 OR (p.at = ?2 AND p.kind <> 'park' AND p.id > ?3)) AND p.sender <> ?1 AND p.kind <> 'closed'
                               AND (p.addressee = ?1
                                    OR EXISTS (SELECT 1 FROM post_recipients r
                                               WHERE r.post = p.id AND r.name = ?1)))",
-            params![row.role, last, last_post.unwrap_or(i64::MAX)],
+            params![row.role, last, last_post.unwrap_or(0)],
             |row| row.get(0),
         )?;
         Ok(!arrived)

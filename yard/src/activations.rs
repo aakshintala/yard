@@ -1536,6 +1536,25 @@ mod tests {
         assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
     }
 
+    /// The same, when the activation's only write is a commitment.
+    #[test]
+    fn a_post_to_the_role_in_the_same_millisecond_after_a_commitment_is_an_answer() {
+        let mut h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.park(t1);
+        let [id] = h.tick().try_into().unwrap();
+        h.writing(Some(id));
+        h.store
+            .add_commitment(ROLE, &format!("ticket:{t1}:merged"), "check it", 30)
+            .unwrap();
+        h.writing(None);
+        h.post_on("surveyor", ROLE, t1);
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
+    }
+
     /// D-1071-1: `BLOCKED: environment:` fails the job (`record_state`), and
     /// the activation ends `failed` and is retried, whatever it wrote.
     #[test]
