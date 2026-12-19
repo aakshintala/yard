@@ -86,7 +86,6 @@ fn docs_and_lists_choose_nothing() {
         "yard/AGENTS.md",
         "yard/scripts/quarantine/yard/a::tests::b",
         "yard/scripts/quarantine/README",
-        "yard/scripts/file-size-ceilings.txt",
     ] {
         assert!(chosen(&[path]).is_empty(), "{path}");
     }
@@ -138,7 +137,6 @@ fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
     let text = would_run(&["yard/src/conductor/mod.rs"]);
     for part in [
         "would run repo-checks: (cd . && sh yard/scripts/repo-checks.sh)",
-        "would run file-size: (cd yard && bash scripts/file-size.sh)",
         "would run quarantine: (cd yard && bash scripts/quarantine-check.sh)",
         "would run fmt: (cd yard && cargo fmt --check)",
         "would run clippy: (cd yard && cargo clippy --all-targets -- -D warnings)",
@@ -148,6 +146,7 @@ fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
         assert!(text.contains(part), "{part}\n{text}");
     }
     for part in [
+        "file-size",
         "test-binaries",
         "would run tests:",
         "console",

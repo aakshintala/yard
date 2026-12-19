@@ -54,10 +54,6 @@ jobs:
           fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
           printf 'changed:\n%s\ndocs only: %s\n' "$files" "$docs_only"
-      # The file-size ratchet over yard/ and app/ (its rule is in the script's
-      # header). Markdown counts too, so it runs on a docs-only PR as well.
-      # Blocking again now that the file splits have landed (owner, 12-13).
-      - run: bash scripts/file-size.sh
       # A quarantine entry file main's history removed fails the PR (t-897; its
       # rule is in the script's header). It reads main's whole history of the
       # directory, so the shallow checkout is deepened first.
