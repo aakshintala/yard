@@ -51,7 +51,6 @@ use crate::types::{
 use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
-mod ceilings;
 mod merge_readback;
 mod model_pin;
 mod notes;

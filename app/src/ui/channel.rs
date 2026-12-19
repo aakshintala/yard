@@ -1215,6 +1215,60 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn in_a_narrow_window_the_title_stays_put_when_the_counts_line_arrives() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, (800.0, 720.0));
+        fake.hold_reads("/api/topics?work=identities&state=any&order=started");
+        rt.click("channel-identities");
+        rt.frame(1.0 / 60.0);
+        let title = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.text.as_deref() == Some("Identities"))
+                .map(|e| e.rect)
+                .next_back()
+                .expect("the title")
+        };
+        let before = title(&rt);
+        // The counts line's height is held with nothing drawn in it (D-1056-1).
+        let blank = blank_line(&rt);
+        assert!(!has(&rt, "channel-counts"));
+        fake.release_reads();
+        until(&mut rt, ready);
+        assert!(has(&rt, "channel-counts"));
+        assert_eq!(title(&rt), before, "the title moved when the counts line arrived");
+        assert_eq!(rect(&rt, "channel-counts")[3], blank[3], "the held line is not the counts' height");
+    }
+
+    #[test]
+    fn in_a_narrow_window_a_failed_read_keeps_the_counts_line_blank_and_shows_the_error() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, (800.0, 720.0));
+        fake.serve("/api/topics?work=identities&state=any&order=started", "not json");
+        rt.click("channel-identities");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, ready);
+        assert!(channel(&mut rt, |c| matches!(c.read, Read::Failed)));
+        assert!(!has(&rt, "channel-counts"));
+        blank_line(&rt);
+        let words = texts(&rt);
+        assert!(words.contains(&"Could not read the threads".to_owned()), "{words:?}");
+        for placeholder in ["-", "--", "—", "0", "0 threads"] {
+            assert!(!words.contains(&placeholder.to_owned()), "{placeholder}");
+        }
+    }
+
+    /// The blank line the header holds for the counts: one space, nothing else drawn in it.
+    fn blank_line(rt: &Runtime<State>) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.text.as_deref() == Some(" "))
+            .map(|e| e.rect)
+            .next_back()
+            .expect("a blank line held for the counts")
+    }
+
+    #[test]
     fn the_header_counts_the_threads_and_those_that_need_you() {
         let fake = Arc::new(Fake::console());
         let rt = opened(&fake, PHONE, "channel-general");
