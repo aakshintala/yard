@@ -696,7 +696,7 @@ fn a_registration_removes_the_check_worktree_of_a_closed_ticket_checked_on_the_h
     };
     store.write_receipt(&key, job).unwrap();
     store.close_ticket(ticket).unwrap();
-    let left = || crate::service::hosts::check_worktrees_left_on(&store, &config, "lane-host");
+    let left = || crate::service::hosts::check_worktrees_left_on(&store, "lane-host");
     assert_eq!(left().unwrap(), [ticket]);
 
     let mut worker = register_raw(&dir, &addr);

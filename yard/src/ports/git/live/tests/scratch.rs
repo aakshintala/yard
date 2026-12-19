@@ -57,4 +57,11 @@ fn a_scratch_checkout_leaves_the_ticket_worktree_and_its_unpublished_work_alone(
     // Removing the ticket's worktree removes the scratch too.
     sandbox.git.remove_worktree(REPO, TICKET).unwrap();
     assert!(!scratch.path.exists());
+    // And git no longer lists it as a worktree of the clone.
+    let clone = sandbox.git.clones.join(REPO);
+    let listed = sandbox.run(&clone, &["worktree", "list", "--porcelain"]);
+    assert!(
+        !listed.contains(&*scratch.path.to_string_lossy()),
+        "{listed}"
+    );
 }

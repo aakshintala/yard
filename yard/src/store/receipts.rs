@@ -83,15 +83,21 @@ impl Store {
             .map(JobId))
     }
 
-    /// The hosts `ticket`'s checks left a receipt on, each once, in order.
-    /// A host check's receipt is recorded with its host (repos.md section
-    /// 2), so these name every host a passed host check of it ran on.
-    pub fn receipt_hosts(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+    /// The hosts a host check of `ticket` made a scratch checkout on, each
+    /// once, in order: those an `host_check.worktree_made` names, recorded
+    /// before the check runs so one that never passed counts, and those its
+    /// checks left a receipt on (a ticket from before the event). Whether
+    /// the repo's config still names the host does not matter (t-1065).
+    pub fn check_hosts(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT DISTINCT check_receipts.host FROM check_receipts
-             JOIN jobs ON jobs.id = check_receipts.job
-             JOIN runs ON runs.id = jobs.run_id
-             WHERE runs.ticket_id = ?1 ORDER BY check_receipts.host",
+            "SELECT json_extract(payload, '$.host') FROM events
+               WHERE ticket_id = ?1 AND name = 'host_check.worktree_made'
+             UNION
+             SELECT check_receipts.host FROM check_receipts
+               JOIN jobs ON jobs.id = check_receipts.job
+               JOIN runs ON runs.id = jobs.run_id
+               WHERE runs.ticket_id = ?1
+             ORDER BY 1",
         )?;
         let hosts = statement
             .query_map([ticket.0], |row| row.get(0))?
@@ -99,18 +105,33 @@ impl Store {
         Ok(hosts)
     }
 
-    /// The closed tickets whose checks left a receipt on `host`, oldest
-    /// first, each with its repo.
-    pub fn closed_with_receipts_on(
-        &self,
-        host: &str,
-    ) -> Result<Vec<(TicketId, String)>, StoreError> {
+    /// Every host a host check of any ticket made a checkout on, as
+    /// [`Store::check_hosts`] reads them.
+    pub fn all_check_hosts(&self) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
-            "SELECT DISTINCT tickets.id, tickets.repo FROM check_receipts
-             JOIN jobs ON jobs.id = check_receipts.job
-             JOIN runs ON runs.id = jobs.run_id
-             JOIN tickets ON tickets.id = runs.ticket_id
-             WHERE check_receipts.host = ?1 AND tickets.state = 'closed'
+            "SELECT json_extract(payload, '$.host') FROM events
+               WHERE name = 'host_check.worktree_made'
+             UNION SELECT host FROM check_receipts ORDER BY 1",
+        )?;
+        let hosts = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(hosts)
+    }
+
+    /// The closed tickets a host check made a checkout of on `host`, as
+    /// [`Store::check_hosts`] reads them, oldest first, each with its repo.
+    pub fn closed_checked_on(&self, host: &str) -> Result<Vec<(TicketId, String)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT tickets.id, tickets.repo FROM tickets
+             WHERE tickets.state = 'closed' AND (
+               EXISTS (SELECT 1 FROM events WHERE events.ticket_id = tickets.id
+                 AND events.name = 'host_check.worktree_made'
+                 AND json_extract(events.payload, '$.host') = ?1)
+               OR EXISTS (SELECT 1 FROM check_receipts
+                 JOIN jobs ON jobs.id = check_receipts.job
+                 JOIN runs ON runs.id = jobs.run_id
+                 WHERE runs.ticket_id = tickets.id AND check_receipts.host = ?1))
              ORDER BY tickets.id",
         )?;
         let tickets = statement
@@ -216,7 +237,7 @@ mod tests {
     }
 
     #[test]
-    fn receipt_hosts_lists_each_host_a_ticket_s_checks_passed_on_once() {
+    fn check_hosts_lists_each_host_a_ticket_s_checks_passed_on_once() {
         let (store, _) = store();
         let first = ticket(&store, "T", &[]).id;
         let second = ticket(&store, "U", &[]).id;
@@ -231,11 +252,32 @@ mod tests {
         store
             .write_receipt(&key("other"), check_job(&store, second))
             .unwrap();
-        assert_eq!(store.receipt_hosts(first).unwrap(), ["box", "mac"]);
+        assert_eq!(store.check_hosts(first).unwrap(), ["box", "mac"]);
     }
 
     #[test]
-    fn closed_with_receipts_on_names_only_closed_tickets_checked_on_the_host() {
+    fn a_checkout_event_names_its_host_with_no_receipt() {
+        let (store, _) = store();
+        let ticket = ticket(&store, "T", &[]).id;
+        store
+            .append_event(
+                ticket,
+                "host_check.worktree_made",
+                &serde_json::json!({"host": "mac"}),
+            )
+            .unwrap();
+        assert_eq!(store.check_hosts(ticket).unwrap(), ["mac"]);
+        assert_eq!(store.all_check_hosts().unwrap(), ["mac"]);
+        assert!(store.closed_checked_on("mac").unwrap().is_empty());
+        store.close_ticket(ticket).unwrap();
+        assert_eq!(
+            store.closed_checked_on("mac").unwrap(),
+            [(ticket, "example/widgets".to_string())]
+        );
+    }
+
+    #[test]
+    fn closed_checked_on_names_only_closed_tickets_checked_on_the_host() {
         let (store, _) = store();
         let closed = ticket(&store, "T", &[]).id;
         let open = ticket(&store, "U", &[]).id;
@@ -252,7 +294,7 @@ mod tests {
         store.close_ticket(closed).unwrap();
         store.close_ticket(elsewhere).unwrap();
         assert_eq!(
-            store.closed_with_receipts_on("mac").unwrap(),
+            store.closed_checked_on("mac").unwrap(),
             [(closed, "example/widgets".to_string())]
         );
     }

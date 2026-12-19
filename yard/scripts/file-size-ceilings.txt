@@ -2622,3 +2622,7 @@
 1798 yard/src/conductor/event.rs
 # t-1065: grew 1553 -> 1554 lines: after_merge.check_worktree_removed has no timeline text, beside worktree_removed
 1554 yard/src/service/console/tickets.rs
+# t-1065: the host check records its checkout before it runs (host_check.worktree_made)
+1804 yard/src/conductor/event.rs
+# t-1065: grew 1554 -> 1555 lines: host_check.worktree_made has no timeline text, beside check_worktree_removed
+1555 yard/src/service/console/tickets.rs

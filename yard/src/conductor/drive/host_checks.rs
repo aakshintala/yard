@@ -70,6 +70,12 @@ impl Conductor<'_> {
                     step,
                 }));
             };
+            // Before the checkout is made, so a check that never passes still
+            // leaves its host named for the close and the sweeps (t-1065).
+            if !self.store.check_hosts(ticket.id)?.contains(&check.host) {
+                let host = check.host.clone();
+                self.append(ticket.id, &Event::CheckWorktreeMade { host })?;
+            }
             let mut ran = None;
             let reached = others.on_host(&check.host, &check.name, &mut |git, jobs| {
                 let there = Conductor {
@@ -130,8 +136,7 @@ impl Conductor<'_> {
     }
 
     /// At the close, before the ticket's own worktree goes: remove its
-    /// worktrees on each other host one of the repo's host checks names and
-    /// a check of it left a receipt on, the `<ticket>-check` scratch checkout
+    /// worktrees on each other host a host check of it made a checkout on, the `<ticket>-check` scratch checkout
     /// with them, so a closed ticket holds no disk there (t-1065). Each is
     /// recorded as `after_merge.check_worktree_removed`. A host that does not
     /// answer is skipped and left unrecorded: its next registration, or
@@ -145,23 +150,23 @@ impl Conductor<'_> {
             return Ok(());
         };
         let checks = self.settings().host_checks();
-        if checks.is_empty() {
-            return Ok(());
-        }
-        let ran = self.store.receipt_hosts(ticket.id)?;
         let mut done: Vec<&str> = facts
             .check_worktrees_removed
             .iter()
             .map(String::as_str)
             .collect();
-        for check in &checks {
-            let host = check.host.as_str();
-            if host == self.host || done.contains(&host) || !ran.iter().any(|h| h == host) {
+        // The hosts a check made a checkout on, whether or not the repo's
+        // config still names them or the check passed.
+        let made = self.store.check_hosts(ticket.id)?;
+        for host in made.iter().map(String::as_str) {
+            if host == self.host || done.contains(&host) {
                 continue;
             }
+            let check = checks.iter().find(|check| check.host == host);
+            let check = check.map_or("", |check| check.name.as_str());
             done.push(host);
             let mut removed = None;
-            let reached = others.on_host(host, &check.name, &mut |git, _| {
+            let reached = others.on_host(host, check, &mut |git, _| {
                 removed = Some(git.remove_worktree(&ticket.repo, ticket.id));
             });
             match (reached, removed) {

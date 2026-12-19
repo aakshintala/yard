@@ -952,6 +952,12 @@ pub enum Event {
     /// are gone.
     #[serde(rename = "after_merge.worktree_removed")]
     WorktreeRemoved { path: std::path::PathBuf },
+    /// A host check is about to make its `<ticket>-check` scratch checkout on
+    /// `host`: recorded before it runs, so a check that never passes still
+    /// leaves the host named for the close and the sweeps to clean (repos.md
+    /// section 2, t-1065).
+    #[serde(rename = "host_check.worktree_made")]
+    CheckWorktreeMade { host: String },
     /// After merge or close, beside the worktree's removal: the ticket's
     /// worktrees on `host`, where one of the repo's `host_checks` ran for it,
     /// are gone, its `<ticket>-check` scratch checkout with them (repos.md

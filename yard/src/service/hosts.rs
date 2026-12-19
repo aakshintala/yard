@@ -70,13 +70,9 @@ pub fn moved_from(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError
 /// each once, ahead of any other call: those [`forgotten_on`] it, those
 /// [`moved_from`] it, and those [`check_worktrees_left_on`] it, which come
 /// back apart too, as [`note_removed`] takes them.
-pub fn left_on(
-    store: &Store,
-    config: &Config,
-    host: &str,
-) -> Result<(Vec<TicketId>, Vec<TicketId>), StoreError> {
+pub fn left_on(store: &Store, host: &str) -> Result<(Vec<TicketId>, Vec<TicketId>), StoreError> {
     let mut tickets = forgotten_on(store, host)?;
-    let checked = check_worktrees_left_on(store, config, host)?;
+    let checked = check_worktrees_left_on(store, host)?;
     for ticket in moved_from(store, host)?.into_iter().chain(checked.clone()) {
         if !tickets.contains(&ticket) {
             tickets.push(ticket);
@@ -100,25 +96,14 @@ pub fn note_removed(
 }
 
 /// Every closed ticket whose worktrees on `host` a host check may have left
-/// and no `after_merge.check_worktree_removed` says are gone: `host` is named
-/// by one of its repo's `host_checks` and a check of the ticket left a
-/// receipt there (repos.md section 2, t-1065). Its close removes them when
+/// and no `after_merge.check_worktree_removed` says are gone: a host check of the ticket made a checkout on, whether or not it passed
+/// and whether or not the repo's `host_checks` still name `host` (repos.md
+/// section 2, t-1065). Its close removes them when
 /// the host answers; these are what a close could not reach, or what was
 /// closed before closes removed them.
-pub fn check_worktrees_left_on(
-    store: &Store,
-    config: &Config,
-    host: &str,
-) -> Result<Vec<TicketId>, StoreError> {
+pub fn check_worktrees_left_on(store: &Store, host: &str) -> Result<Vec<TicketId>, StoreError> {
     let mut found = Vec::new();
-    for (ticket, repo) in store.closed_with_receipts_on(host)? {
-        let checked = config
-            .repos
-            .get(&repo)
-            .is_some_and(|repo| repo.host_checks.iter().any(|check| check.host == host));
-        if !checked {
-            continue;
-        }
+    for (ticket, _) in store.closed_checked_on(host)? {
         let removed = store
             .events(ticket)?
             .iter()

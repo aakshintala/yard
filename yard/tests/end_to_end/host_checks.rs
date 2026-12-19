@@ -46,7 +46,8 @@ impl OtherHosts for Mac {
         check: &str,
         run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
     ) -> Result<(), PortError> {
-        assert_eq!((host, check), ("mac", "macos"));
+        assert_eq!(host, "mac");
+        assert!(check == "macos" || check.is_empty(), "{check}");
         self.reached.set(self.reached.get() + 1);
         if self.down.get() {
             return Err(PortError::HostDown {
@@ -627,6 +628,11 @@ fn a_closed_ticket_that_ran_a_host_check_has_its_check_worktree_on_the_mac_remov
     assert!(
         world
             .record(ticket)
+            .contains(&"host_check.worktree_made".to_string())
+    );
+    assert!(
+        world
+            .record(ticket)
             .contains(&"after_merge.worktree_removed".to_string())
     );
     assert!(
@@ -681,6 +687,38 @@ fn a_mac_that_does_not_answer_at_the_close_leaves_its_check_worktree_to_the_swee
     let ticket = world.ticket(TicketKind::Task, &[]);
     let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
     assert_eq!(outcome, Outcome::Done);
+    assert_eq!(mac.git.removed().len(), 1);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"after_merge.check_worktree_removed".to_string())
+    );
+}
+
+/// A host check that made its scratch checkout and never passed leaves no
+/// receipt, and the repo's config may no longer name its host: the close
+/// still removes the checkout there, as the event recorded before the check
+/// ran says where it is (t-1065).
+#[test]
+fn a_close_removes_the_check_worktree_of_a_check_that_never_passed_on_a_host_no_check_names() {
+    let world = World::new();
+    let mac = Mac::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .append_event(
+            ticket,
+            "host_check.worktree_made",
+            &serde_json::json!({"host": "mac"}),
+        )
+        .unwrap();
+    let mut conductor = world.conductor("lane-a");
+    conductor.host = "test-host".to_string();
+    assert!(conductor.repo_mut().host_checks.is_empty());
+    conductor.others = Some(&mac);
+
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+
     assert_eq!(mac.git.removed().len(), 1);
     assert!(
         world

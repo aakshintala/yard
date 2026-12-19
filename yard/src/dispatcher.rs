@@ -250,18 +250,15 @@ impl Dispatcher {
     /// a worker has its own removed at its registration. A failed removal
     /// is logged and tried again at the next start.
     fn sweep_check_worktrees(&self) {
-        let mut hosts: Vec<&str> = self
-            .file
-            .repos
-            .values()
-            .flat_map(|repo| repo.host_checks.iter().map(|check| check.host.as_str()))
-            .filter(|host| !self.file.remote(host))
-            .collect();
-        hosts.sort_unstable();
-        hosts.dedup();
-        for host in hosts {
-            let left =
-                crate::service::hosts::check_worktrees_left_on(&self.store, &self.file, host);
+        let hosts = match self.store.all_check_hosts() {
+            Ok(hosts) => hosts,
+            Err(error) => {
+                eprintln!("yardd: listing hosts with check worktrees: {error}");
+                return;
+            }
+        };
+        for host in hosts.iter().filter(|host| !self.file.remote(host)) {
+            let left = crate::service::hosts::check_worktrees_left_on(&self.store, host);
             let left = match left {
                 Ok(left) => left,
                 Err(error) => {
