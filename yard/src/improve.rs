@@ -192,6 +192,7 @@ pub fn build(
         lessons_left_out: Vec::new(),
         lessons_always: Vec::new(),
         posts: Vec::new(),
+        shown_event: None,
     })
 }
 

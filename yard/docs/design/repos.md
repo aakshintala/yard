@@ -93,18 +93,20 @@ Briefs gain the placeholder `{{base}}`, filled with the repo's `base_branch`. `b
 
 The shipped `briefs/build.md` and `briefs/fix.md` name no one repo's tools or paths. Yard's own repo keeps its advice (`cargo test <module>`, the one browser test in place of `console/check.sh`) in `deploy/briefs/yard/`, which its deployment names as that repo's `briefs`.
 
-Every word a job is told lives in a brief file, with its variable parts as `{{placeholders}}`. Besides one file per job kind, the runner and the conductor read these sections:
+Every word a job is told lives in a brief file, with its variable parts as `{{placeholders}}`.
+
+A job kind's brief puts its static text first and its variable parts last, so two jobs of one kind for different tickets share a byte-identical prefix a harness can cache (t-1079): its title names no ticket, its instructions and `## How to end` come before `{{docs}}`, and only then come the job's own parts, `{{docs}}`, the findings, a merge's commit and files, and the ticket under `## Ticket {{ticket}}`. A brief's static part holds no ticket, id, date or time; `{{base}}` is the repo's and stays the same across its tickets. A resumed brief cuts `## How to end` at the next heading or placeholder line, so the job's own parts after it are not sent again. Besides one file per job kind, the runner and the conductor read these sections:
 
 | File | Added to | Placeholders |
 |---|---|---|
-| `repair.md` | A check repair's brief: the failure and the repair's end form | `{{tests}}`, `{{output}}`, `{{log}}` |
+| `repair.md` | A check repair's brief: its rules and the repair's end form, before the heading `## The local check failed`, go before the ticket (put in the brief ahead of `{{docs}}`), and the failure from that heading goes after it (t-1079) | `{{tests}}`, `{{output}}`, `{{log}}` |
 | `resumed.md` | A resumed session's brief, in place of the ticket | `{{news}}` |
-| `ending.md` | What a session without the job's environment is told so it can end its job and run a build in a slot (harness.md, section 1); yardd puts it in the order and the supervisor fills it | `{{facts}}`, `{{command}}`, `{{build}}` |
-| `every-job.md` | Every model session's prompt, on every harness: run each command in the foreground and never end a turn waiting on a background task (harness.md, section 1) | none |
+| `ending.md` | What a session without the job's environment is told so it can end its job and run a build in a slot (harness.md, section 1); yardd puts it in the order and the supervisor fills it. The text before the heading `## Ending this job` is the same for every job and goes before the brief; the facts and commands from that heading on name the job's key and go last (t-1079) | `{{facts}}`, `{{command}}`, `{{build}}` |
+| `every-job.md` | The start of every model session's prompt, on every harness: run each command in the foreground and never end a turn waiting on a background task (harness.md, section 1) | none |
 | `host-cpu.md` | After `every-job.md`, in the same prompt: never load the host's CPU on purpose; a flake that needs load runs in `yard slot run` with more test threads or repeats. Read from `[jobs] briefs` alone, so a repo's own `every-job.md` cannot drop it (harness.md, section 1; t-979) | none |
 | `existing-work.md` | The brief of a ticket whose work exists on its branch | `{{pr}}`, ` (PR #<n>)` or empty |
 | `cards.md` | Nothing: three worked cards a role reads by path. `activation.md` names the file where it says `{{cards}}`, filled with its path in the briefs directory (console-cards.md, What roles are told) | none |
-| `merge-generated.md` | A merge repair's brief (`merge.md`, where it says `{{generated}}`) when generated files conflicted too: the files yard took from main and the command that writes them again (t-838) | `{{regenerate}}` |
+| `merge-generated.md` | A merge repair's brief (`merge.md`, where it says `{{generated}}`) when generated files conflicted too: the files yard took from main and the command that writes them again (t-838). The rules before the heading `## The generated files` go before the ticket, ahead of `{{docs}}`; the list from that heading on goes at `{{generated}}` (t-1079) | `{{regenerate}}` |
 | `standup-chair.md`, `standup-read.md` | The stand-up activation's ask, for the chair and for every other role | `{{standup}}`, `{{topic}}` |
 
 Headings and labels that wrap store data (`## Amendments`, `## How to end`, which a resumed brief cuts at, the list of failed tests) stay in code, since parsers key on them.

@@ -113,8 +113,20 @@ fn rune(dir: &Path) -> (PathBuf, String, String) {
 /// A copy of the app's pin files, pinned to `old` of the Rune at `url`, in a repository of its own.
 fn app(dir: &Path, url: &str, old: &str, main_rs: &str) -> PathBuf {
     let app = dir.join("app");
-    let real = std::fs::read_to_string(app_dir().join("Cargo.toml")).unwrap();
+    let mut real = std::fs::read_to_string(app_dir().join("Cargo.toml")).unwrap();
     let (pin_url, pin_rev) = ("https://github.com/anomalyco/rune", pin(&real));
+    // The patch table the app held while Rune listed one, before the profiles.
+    if !real.contains("[patch.crates-io]") {
+        let entry =
+            |name: &str| format!("{name} = {{ git = \"{pin_url}\", rev = \"{pin_rev}\" }}\n");
+        let table = format!(
+            "# Cargo does not inherit a dependency's patches.\n[patch.crates-io]\n{}{}\n",
+            entry("winit"),
+            entry("naga")
+        );
+        let at = real.find("# As Rune's own workspace").unwrap();
+        real.insert_str(at, &table);
+    }
     write(
         &app.join("Cargo.toml"),
         &real.replace(pin_url, url).replace(&pin_rev, old),
@@ -679,6 +691,43 @@ fn a_huge_changelog_addition_keeps_the_commit_count_and_the_closing_line() {
     assert!(
         last.starts_with("and ") && last.contains(" more: "),
         "{last}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_rune_that_lists_no_patches_takes_the_table_away() {
+    let dir = scratch("nopatch");
+    let (repo, old, _) = rune(&dir);
+    write(
+        &repo.join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[profile.dev]\ndebug = false\n",
+    );
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "No patches"]);
+    let url = format!("file://{}", repo.display());
+    let app = app(&dir, &url, &old, "fn main() {}\n");
+    let run = bump(&app, &[], "");
+    assert_eq!(run.code, complete_here(), "{}\n{}", run.stderr, run.report);
+
+    // The table and the comment above it go; what follows it stays, one blank line before it.
+    let manifest = std::fs::read_to_string(app.join("Cargo.toml")).unwrap();
+    assert!(!manifest.contains("[patch.crates-io]"), "{manifest}");
+    assert!(!manifest.contains("# Cargo does not inherit"), "{manifest}");
+    assert!(!manifest.contains("winit ="), "{manifest}");
+    assert!(
+        manifest.contains("\n\n# As Rune's own workspace"),
+        "{manifest}"
+    );
+    assert!(!manifest.contains("\n\n\n"), "{manifest}");
+    assert!(manifest.contains("[profile.dev]\n"));
+    assert!(
+        run.report.contains("`[patch.crates-io]`: removed winit, ")
+            && run
+                .report
+                .contains("naga, as Rune's Cargo.toml lists them."),
+        "{}",
+        run.report
     );
     std::fs::remove_dir_all(dir).ok();
 }

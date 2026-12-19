@@ -1,4 +1,4 @@
-# Build {{ticket}}
+# Build a ticket
 
 You are building one ticket in this worktree. Do not delegate further.
 
@@ -8,11 +8,6 @@ Read the repo's own docs first: its README, contributing or workflow docs, and a
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && yard slot run -- <test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
 
 Screenshots of an app screen, on the phone or the Mac, mean the PNGs the app's headless drawing tests write: `yard slot run -- env SCREENSHOTS="$TMPDIR/shots" cargo test` in `app/` writes `<drawing>.png` for each kept drawing. List in `check` the PNGs of the drawings in `app/screens/` your branch changed, and the directory (`app/AGENTS.md`, Screenshots). What needs the real device stays a check on the installed build after merge.
-
-{{docs}}
-## Ticket
-
-{{brief}}
 
 ## How to end
 
@@ -41,3 +36,8 @@ For example:
 ```json
 {"changed": "- A full widget refuses a fourth item with an error.", "check": "- `cargo test widget_full`: 1 test passes", "left_out": "", "weakened": "none"}
 ```
+
+{{docs}}
+## Ticket {{ticket}}
+
+{{brief}}

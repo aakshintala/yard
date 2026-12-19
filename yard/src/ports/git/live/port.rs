@@ -1191,26 +1191,45 @@ impl Git for LiveGit {
         }
         let head = self.git(&worktree.path, &verify)?;
         let range = format!("refs/remotes/{REMOTE}/{}..{head}", self.main);
-        // `-m`: a merge is shown against each parent, so what an evil merge
-        // changed is seen. Each commit on its own: an edit a later commit
-        // reverts is in the push, though not in the net diff.
+        // A merge is shown by its remerge diff: against what git's own merge
+        // of its parents would have made, so an evil merge's edits and a
+        // conflict's resolution are seen, but not what a merge of main
+        // brought in (t-1103). `-m` showed a merge against each parent, and
+        // against the branch side that is all of main's changes. Each commit
+        // on its own: an edit a later commit reverts is in the push, though
+        // not in the net diff.
         let args = [
             "log",
-            "-m",
+            "--diff-merges=remerge",
             "--no-renames",
             "--name-only",
             "--format=",
             "-z",
             range.as_str(),
         ];
-        let output = self.run(&worktree.path, &args)?;
-        if !output.success {
-            return Err(output.failure(&args));
-        }
+        // Remerge shows only two-parent merges, so an octopus merge's own
+        // edits are read from its combined diff: the files that differ from
+        // every parent, which main's changes never do.
+        let octopus = [
+            "log",
+            "--merges",
+            "--diff-merges=combined",
+            "--no-renames",
+            "--name-only",
+            "--format=",
+            "-z",
+            range.as_str(),
+        ];
         let mut paths: Vec<String> = Vec::new();
-        for path in output.stdout.split('\0').filter(|path| !path.is_empty()) {
-            if !paths.iter().any(|seen| seen == path) {
-                paths.push(path.to_string());
+        for args in [&args[..], &octopus[..]] {
+            let output = self.run(&worktree.path, args)?;
+            if !output.success {
+                return Err(output.failure(args));
+            }
+            for path in output.stdout.split('\0').filter(|path| !path.is_empty()) {
+                if !paths.iter().any(|seen| seen == path) {
+                    paths.push(path.to_string());
+                }
             }
         }
         Ok(paths)
