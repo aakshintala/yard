@@ -350,6 +350,9 @@ pub enum GitCall {
     ChangedPaths {
         worktree: Worktree,
     },
+    AlreadyOnMain {
+        worktree: Worktree,
+    },
     DifferFrom {
         worktree: Worktree,
         commit: CommitSha,
@@ -524,6 +527,7 @@ impl GitCall {
             | GitCall::Resolution { worktree, .. }
             | GitCall::FollowUp { worktree, .. }
             | GitCall::ChangedPaths { worktree }
+            | GitCall::AlreadyOnMain { worktree }
             | GitCall::DifferFrom { worktree, .. }
             | GitCall::PushedPaths { worktree, .. }
             | GitCall::Workflows { worktree }

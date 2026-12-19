@@ -1642,6 +1642,9 @@ impl Runner {
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
                 }
+                GitCall::AlreadyOnMain { worktree } => {
+                    json(serde_json::to_value(git.already_on_main(&worktree)?))
+                }
                 GitCall::DifferFrom { worktree, commit } => {
                     json(serde_json::to_value(git.differ_from(&worktree, &commit)?))
                 }

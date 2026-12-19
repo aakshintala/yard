@@ -29,7 +29,8 @@ jobs:
           # The PR's merge commit and its first parent, the base it merges into.
           fetch-depth: 2
       # A PR that changes nothing under app/ ends here: the job still runs and reports, so the
-      # required check is never missing. The app's tests read yard/console/fixtures/ and build and
+      # required check is never missing, and uploads an empty report (below), so the yard/ci
+      # verdict never reads a skipped job's missing artifact as a failure (t-1125). The app's tests read yard/console/fixtures/ and build and
       # start yardd from yard/ (live_tests.rs), and this file decides the job, so a change to any
       # of them runs it too.
       - id: scope
@@ -88,7 +89,13 @@ jobs:
       # or moved test is never left running unquarantined (t-983).
       - if: ${{ !cancelled() && steps.scope.outputs.skip != 'true' }}
         run: bash ../yard/scripts/quarantine-skips.sh app --check-listed target/nextest/ci/binaries.json
-      - if: ${{ !cancelled() && steps.scope.outputs.skip != 'true' }}
+      # A skipped job reports zero tests, as yard.yml does for a docs-only change.
+      - if: ${{ !cancelled() && steps.scope.outputs.skip == 'true' }}
+        run: |
+          mkdir -p target/nextest/ci
+          printf '%s' '<?xml version="1.0" encoding="UTF-8"?><testsuites name="nextest-run" tests="0" failures="0" errors="0"></testsuites>' > target/nextest/ci/junit.xml
+          printf '%s' '{"rust-build-meta": {}, "test-count": 0, "rust-suites": {}}' > target/nextest/ci/binaries.json
+      - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-junit-linux

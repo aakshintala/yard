@@ -1172,6 +1172,59 @@ impl Git for LiveGit {
             .collect())
     }
 
+    fn already_on_main(&self, worktree: &Worktree) -> Result<Option<OnMain>, PortError> {
+        let path = &worktree.path;
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let diff = format!("{main}...HEAD");
+        let args = ["diff", "--name-only", "-z", "--no-renames", diff.as_str()];
+        let output = self.run(path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        if output.stdout.split('\0').any(|path| !path.is_empty()) {
+            return Ok(None);
+        }
+        // The paths the branch's own commits change: those main lacks, a
+        // merge of main left out.
+        let own = format!("{main}..HEAD");
+        let args = [
+            "log",
+            "--no-merges",
+            "--no-renames",
+            "--format=",
+            "--name-only",
+            "-z",
+            own.as_str(),
+        ];
+        let output = self.run(path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        let mut paths: Vec<String> = Vec::new();
+        for name in output.stdout.split('\0') {
+            let name = name.trim_start_matches('\n');
+            if !name.is_empty() && !paths.iter().any(|seen| seen == name) {
+                paths.push(name.to_string());
+            }
+        }
+        if paths.is_empty() {
+            return Ok(None);
+        }
+        let mut args = vec![
+            "--literal-pathspecs".to_string(),
+            "log".to_string(),
+            "-1".to_string(),
+            "--format=%H".to_string(),
+            main.clone(),
+            "--".to_string(),
+        ];
+        args.extend(paths);
+        let commit = self.git(path, &args)?;
+        Ok(Some(OnMain {
+            commit: (!commit.is_empty()).then_some(CommitSha(commit)),
+        }))
+    }
+
     fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {
         if source.starts_with('-') {
             return Err(PortError::Failed {

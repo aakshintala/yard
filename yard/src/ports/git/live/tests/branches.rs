@@ -27,6 +27,36 @@ fn a_fast_forward_to_main_is_a_main_merge() {
     );
 }
 
+/// A branch is on main only once it has its own commit and its diff
+/// against main holds no file; main's commit that carries the change is the
+/// newest one touching the branch's own paths.
+#[test]
+fn already_on_main_names_mains_commit_once_the_branch_diff_is_empty() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    // A fresh branch has no commit of its own: not on main.
+    assert_eq!(sandbox.git.already_on_main(&worktree).unwrap(), None);
+
+    sandbox.write(&worktree.path, "work", "one\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    assert_eq!(sandbox.git.already_on_main(&worktree).unwrap(), None);
+
+    // Main lands the same change, then something unrelated.
+    sandbox.push_to_main("same", "work", "one\n");
+    let carrier = sandbox.remote_head("main");
+    sandbox.push_to_main("later", "upstream", "upstream\n");
+    let MergeMain::Merged(_) = sandbox.git.merge_main(&worktree).unwrap() else {
+        panic!("expected a clean merge");
+    };
+    let on_main = sandbox.git.already_on_main(&worktree).unwrap();
+    assert_eq!(
+        on_main,
+        Some(OnMain {
+            commit: Some(CommitSha(carrier))
+        })
+    );
+}
+
 #[test]
 fn ahead_of_main_is_false_on_a_fresh_branch_and_true_after_a_commit() {
     let sandbox = Sandbox::new();

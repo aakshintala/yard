@@ -267,6 +267,37 @@ pub const CLOSE_STOP: &str = "ticket closed";
 /// the PR-close comment and the resolution note (descriptions.md, amendment 2).
 pub const CLOSED_WITHOUT_MERGE: &str = "Closed without a merge.";
 
+/// The close reason's first word for a branch whose diff against main is
+/// empty: main carries its change already, so the ticket closes and its PR
+/// closes unmerged (pipeline.md, "Already on main").
+pub const ALREADY_ON_MAIN: &str = "already_on_main";
+
+/// The close reason for a branch main carries already, naming the main
+/// commit that carries it where one was found.
+pub fn already_on_main_reason(commit: Option<&CommitSha>) -> String {
+    match commit {
+        Some(commit) => format!(
+            "{ALREADY_ON_MAIN}: the branch's diff against main is empty; main carries the \
+             change in {}",
+            commit.0
+        ),
+        None => format!("{ALREADY_ON_MAIN}: the branch's diff against main is empty"),
+    }
+}
+
+/// What yard posts on the PR and the issue for a ticket closed with no
+/// merge: [`CLOSED_WITHOUT_MERGE`], or for `already_on_main` that with the
+/// reason's words after it, which name only main's commit.
+pub fn closed_note(reason: Option<&str>) -> String {
+    match reason.and_then(|reason| reason.strip_prefix(ALREADY_ON_MAIN)) {
+        Some(rest) => format!(
+            "Closed without a merge: {}.",
+            rest.trim_start_matches(':').trim()
+        ),
+        None => CLOSED_WITHOUT_MERGE.to_string(),
+    }
+}
+
 /// Why a step did not finish: a park or a wait is an outcome, an error is not.
 enum Halt {
     Park(ParkReport),

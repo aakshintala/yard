@@ -150,6 +150,16 @@ pub struct Remerged {
     pub removed: u32,
 }
 
+/// A branch whose diff against main is empty though it has commits of its
+/// own: main carries its change already (pipeline.md, "Already on main").
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnMain {
+    /// The newest main commit that changed a path the branch's own commits
+    /// change: the one that most likely carries the change. `None` when no
+    /// main commit touched any of them.
+    pub commit: Option<CommitSha>,
+}
+
 /// One file the ticket's branch changes against main, with its line counts
 /// (pipeline.md, "Splitting a big ticket"): a renamed file under its new
 /// path, counting only the lines it changed; a binary file counts none.
@@ -601,6 +611,13 @@ pub trait Git {
     /// The paths the ticket's branch changes against main: the files its pull
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
+
+    /// Whether main (`origin/<main>` as last fetched) carries the branch's
+    /// change already: the branch has a commit of its own that is no merge,
+    /// and its diff against main, the pull request's, holds no file. `None`
+    /// when the diff holds a file or the branch has no commit of its own.
+    /// No fetch.
+    fn already_on_main(&self, worktree: &Worktree) -> Result<Option<OnMain>, PortError>;
 
     /// The paths the worktree changes against its head, as `git status`
     /// names them (untracked files too, ignored ones not), whose file differs
