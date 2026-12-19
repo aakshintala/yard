@@ -352,7 +352,8 @@ pub(crate) fn read<T: DeserializeOwned>(fetch: &dyn Fetch, url: &str) -> Result<
 /// `body` read as a `T`; the log line of a body at `url` that does not decode, with its path and
 /// serde's reason, otherwise.
 fn decode<T: serde::de::DeserializeOwned>(url: &str, body: &str) -> Result<T, String> {
-    serde_json::from_str(body).map_err(|e| format!("yard-app: {} did not decode: {e}", path_of(url)))
+    serde_json::from_str(body)
+        .map_err(|e| format!("yard-app: {} did not decode: {e}", path_of(url)))
 }
 
 /// The path of `url`, without its origin or query: what a log line names, so no host goes in it.
@@ -382,7 +383,10 @@ mod tests {
             roles: u8,
         }
         let line = decode::<Need>("http://box.example:7070/api/nav?x=1", "{}").unwrap_err();
-        assert!(line.starts_with("yard-app: /api/nav did not decode: "), "{line}");
+        assert!(
+            line.starts_with("yard-app: /api/nav did not decode: "),
+            "{line}"
+        );
         assert!(line.contains("missing field `roles`") && !line.contains("box.example"));
         assert!(decode::<Need>("http://h/api/nav", r#"{"roles":3}"#).is_ok());
     }
