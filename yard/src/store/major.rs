@@ -186,16 +186,25 @@ pub fn conditions(body: &str) -> &str {
 /// its headline (the first line is the headline, console-api.md, The
 /// board). A decision written with the line first is taken too.
 pub fn reads_at(body: &str) -> bool {
-    body.lines().take(2).any(|line| {
-        let line = line.trim_end_matches('\r');
-        line == "Read at: none."
-            || line
-                .strip_prefix("Read at ")
-                .and_then(|rest| rest.strip_suffix('.'))
-                .is_some_and(|sha| {
-                    sha.len() == 12 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })
-    })
+    read_at_line(body).is_some()
+}
+
+/// The `Read at` line `reads_at` takes in `body`, as its index among the
+/// lines and the line itself, `\r` trimmed: one of the first two lines.
+pub fn read_at_line(body: &str) -> Option<(usize, &str)> {
+    body.lines()
+        .take(2)
+        .map(|line| line.trim_end_matches('\r'))
+        .enumerate()
+        .find(|(_, line)| {
+            *line == "Read at: none."
+                || line
+                    .strip_prefix("Read at ")
+                    .and_then(|rest| rest.strip_suffix('.'))
+                    .is_some_and(|sha| {
+                        sha.len() == 12 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                    })
+        })
 }
 
 /// Whether a decision stands now (section 2b).
@@ -1354,6 +1363,59 @@ mod tests {
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Stands
         );
+    }
+
+    /// A running activation of the surveyor, as a row the posts it stamps
+    /// can name.
+    fn surveyor_activation(store: &Store) -> i64 {
+        store
+            .conn
+            .query_row(
+                "INSERT INTO activations (role, subject_kind, state, queued_at, started_at)
+                 VALUES ('surveyor', 'due', 'running', 0, 0) RETURNING id",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn a_note_from_an_activation_with_its_read_at_line_is_recorded() {
+        let store = roles_store();
+        let id = ticket(&store, "subject", &[]).id;
+        let activation = surveyor_activation(&store);
+        let store = store.with_activation(activation, "surveyor");
+        for text in [
+            "Probe headline\nRead at: none.",
+            "Probe headline\nRead at e6d50d6620a2.",
+        ] {
+            let note = store.note(id, "surveyor", text, None);
+            assert!(note.is_ok(), "{text}: {:?}", note.err());
+        }
+    }
+
+    #[test]
+    fn a_note_puts_its_read_at_line_under_its_headline() {
+        let store = roles_store();
+        let id = ticket(&store, "subject", &[]).id;
+        let activation = surveyor_activation(&store);
+        let store = store.with_activation(activation, "surveyor");
+        let note = store
+            .note(
+                id,
+                "surveyor",
+                "Probe headline\nRead at e6d50d6620a2.\nWhy.",
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            note.body,
+            format!(
+                "A note for the next job on {id}\nRead at e6d50d6620a2.\n\nProbe headline\nWhy."
+            )
+        );
+        let refused = store.note(id, "surveyor", "Probe headline\nWhy.\nRead at: none.", None);
+        assert!(refused.is_err());
     }
 
     #[test]
