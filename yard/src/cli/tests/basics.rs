@@ -707,3 +707,25 @@ fn a_role_token_is_refused_an_upload_admin_made() {
     let error = posted.unwrap_err().to_string();
     assert!(error.contains("is not an upload of yours"), "{error}");
 }
+
+/// `token issue --identity` takes `role:<name>`, not a bare role name.
+#[test]
+fn token_issue_help_names_role_colon_name() {
+    let mut root = Cli::command();
+    let issue = root
+        .find_subcommand_mut("token")
+        .unwrap()
+        .find_subcommand_mut("issue")
+        .unwrap();
+    let help = issue.render_long_help().to_string();
+    assert!(help.contains("role:<name>"), "{help}");
+    assert!(
+        help.contains("role:<name>, worker:<host> or worker:review"),
+        "{help}"
+    );
+    assert!(
+        help.contains("--identity role:surveyor --bind-uid"),
+        "{help}"
+    );
+    assert!(!help.contains("surveyor, flywheel"), "{help}");
+}
