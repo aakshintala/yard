@@ -371,6 +371,10 @@ pub enum GitCall {
     BranchLines {
         worktree: Worktree,
     },
+    /// [`crate::ports::git::Git::moved_lines`].
+    MovedLines {
+        worktree: Worktree,
+    },
     /// [`crate::ports::git::Git::lines_between`].
     LinesBetween {
         worktree: Worktree,
@@ -536,6 +540,7 @@ impl GitCall {
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::BranchLines { worktree }
+            | GitCall::MovedLines { worktree }
             | GitCall::LinesBetween { worktree, .. }
             | GitCall::Uncommitted { worktree }
             | GitCall::RestoreSaved { worktree }

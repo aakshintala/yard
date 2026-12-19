@@ -10,8 +10,8 @@ use std::path::PathBuf;
 
 use super::{
     ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
-    Remerged, Renumber, Renumbered, Resolution, Start, Undone, WorkflowFile, WorkflowFiles,
-    Worktree, WorktreeState,
+    MovedLines, Remerged, Renumber, Renumbered, Resolution, Start, Undone, WorkflowFile,
+    WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -86,6 +86,8 @@ pub struct FakeGit {
     read_paths: RefCell<Vec<std::path::PathBuf>>,
     /// What `branch_lines` returns.
     branch_lines: RefCell<Vec<FileLines>>,
+    /// What `moved_lines` returns.
+    moved_lines: RefCell<Vec<MovedLines>>,
     /// What `lines_between` returns, whatever the commits; unset, it
     /// fails, so a verify is not resumed unless a test sets a fix's diff.
     lines_between: RefCell<Option<Vec<FileLines>>>,
@@ -313,6 +315,7 @@ impl FakeGit {
             barred: RefCell::new(None),
             read_paths: RefCell::new(Vec::new()),
             branch_lines: RefCell::new(Vec::new()),
+            moved_lines: RefCell::new(Vec::new()),
             lines_between: RefCell::new(None),
             pushed_paths_of: RefCell::new(HashMap::new()),
             workflows: RefCell::new(Vec::new()),
@@ -698,6 +701,18 @@ impl FakeGit {
                 path: path.to_string(),
                 added: *added,
                 deleted: *deleted,
+            })
+            .collect();
+    }
+
+    /// What `moved_lines` returns from now on: `(path, removed, added)`.
+    pub fn set_moved_lines(&self, files: &[(&str, u32, u32)]) {
+        *self.moved_lines.borrow_mut() = files
+            .iter()
+            .map(|(path, removed, added)| MovedLines {
+                path: path.to_string(),
+                removed: *removed,
+                added: *added,
             })
             .collect();
     }
@@ -1356,6 +1371,10 @@ impl Git for FakeGit {
 
     fn branch_lines(&self, _worktree: &Worktree) -> Result<Vec<FileLines>, PortError> {
         Ok(self.branch_lines.borrow().clone())
+    }
+
+    fn moved_lines(&self, _worktree: &Worktree) -> Result<Vec<MovedLines>, PortError> {
+        Ok(self.moved_lines.borrow().clone())
     }
 
     fn lines_between(

@@ -1,11 +1,12 @@
 //! A branch's size, as the split rule counts it (pipeline.md, "Splitting a big
-//! ticket"): added plus deleted lines against the merge base, leaving out the
-//! repo's `generated` paths and the built-in lockfiles and snapshots. The PR
+//! ticket"): added plus deleted lines against the merge base, a moved line
+//! counted once, leaving out the repo's `generated` paths and the built-in
+//! lockfiles and snapshots. The PR
 //! backstop counts a built branch with it; the questions job's estimate is
 //! told to count the same way.
 
 use crate::config::{Generated, Glob};
-use crate::ports::git::FileLines;
+use crate::ports::git::{FileLines, MovedLines};
 
 /// Files never counted, in every repo: lockfiles and snapshot files.
 pub const UNCOUNTED: [&str; 5] = [
@@ -16,11 +17,13 @@ pub const UNCOUNTED: [&str; 5] = [
     "*.snap",
 ];
 
-/// A branch's counted size: the line total and each counted path's lines,
-/// biggest first.
+/// A branch's counted size: the line total, with each moved line counted
+/// once; how many moved lines that counted once; and each counted path's
+/// added plus deleted lines, moves counted on both sides, biggest first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Size {
     pub lines: u32,
+    pub moved: u32,
     pub paths: Vec<(String, u32)>,
 }
 
@@ -50,9 +53,12 @@ pub fn uncounted(path: &str, generated: &[Generated]) -> bool {
 }
 
 /// The size of `files`, git's per-file counts with renames already detected
-/// (`GitPort::branch_lines`): a renamed file counts only the lines its move
-/// changed.
-pub fn size(files: &[FileLines], generated: &[Generated]) -> Size {
+/// (`Git::branch_lines`): a renamed file counts only the lines its move
+/// changed. A line moved between files, which `files` counts once removed
+/// and once added, counts once: `moved` (`Git::moved_lines`) gives each
+/// file's moved lines, and the lesser of the counted files' moved removals
+/// and moved additions is taken off the total (t-1151).
+pub fn size(files: &[FileLines], moved: &[MovedLines], generated: &[Generated]) -> Size {
     let mut paths: Vec<(String, u32)> = files
         .iter()
         .filter(|file| !uncounted(&file.path, generated))
@@ -63,7 +69,21 @@ pub fn size(files: &[FileLines], generated: &[Generated]) -> Size {
     let lines = paths
         .iter()
         .fold(0u32, |total, (_, lines)| total.saturating_add(*lines));
-    Size { lines, paths }
+    let (removed, added) = moved
+        .iter()
+        .filter(|file| !uncounted(&file.path, generated))
+        .fold((0u32, 0u32), |(removed, added), file| {
+            (
+                removed.saturating_add(file.removed),
+                added.saturating_add(file.added),
+            )
+        });
+    let moved = removed.min(added).min(lines);
+    Size {
+        lines: lines - moved,
+        moved,
+        paths,
+    }
 }
 
 #[cfg(test)]
@@ -98,7 +118,7 @@ mod tests {
             file("src/snapshots/a__b.snap", 700, 0),
             file("docs/b.md", 5, 0),
         ];
-        let size = size(&files, &[generated("app/generated/**")]);
+        let size = size(&files, &[], &[generated("app/generated/**")]);
         assert_eq!(size.lines, 405);
         assert_eq!(
             size.paths,
@@ -111,15 +131,70 @@ mod tests {
     #[test]
     fn a_pure_move_counts_nothing_and_an_edited_move_only_its_edit() {
         let files = [file("src/new.rs", 0, 0), file("src/moved.rs", 1, 1)];
-        let size = size(&files, &[]);
+        let size = size(&files, &[], &[]);
         assert_eq!(size.lines, 2);
         assert_eq!(size.paths, vec![("src/moved.rs".to_string(), 2)]);
+    }
+
+    fn moved(path: &str, removed: u32, added: u32) -> MovedLines {
+        MovedLines {
+            path: path.to_string(),
+            removed,
+            added,
+        }
+    }
+
+    /// t-1151: 1000 lines moved from one file to another count 1000, not
+    /// 2000, and the size says 1000 were moved.
+    #[test]
+    fn a_line_moved_between_files_counts_once() {
+        let files = [file("src/old.rs", 0, 1_000), file("src/new.rs", 1_000, 0)];
+        let size = size(
+            &files,
+            &[moved("src/old.rs", 1_000, 0), moved("src/new.rs", 0, 1_000)],
+            &[],
+        );
+        assert_eq!(size.lines, 1_000);
+        assert_eq!(size.moved, 1_000);
+        assert_eq!(
+            size.paths,
+            vec![
+                ("src/new.rs".to_string(), 1_000),
+                ("src/old.rs".to_string(), 1_000)
+            ]
+        );
+    }
+
+    /// New lines are not moves: 1000 of them count 1000.
+    #[test]
+    fn new_lines_count_each() {
+        let size = size(&[file("src/new.rs", 1_000, 0)], &[], &[]);
+        assert_eq!((size.lines, size.moved), (1_000, 0));
+    }
+
+    /// A block moved and then copied once more counts the copy: only as
+    /// many lines as were both removed and added as moves come off. Moves
+    /// inside an uncounted file take nothing off.
+    #[test]
+    fn only_matched_moves_in_counted_files_come_off() {
+        let files = [
+            file("src/a.rs", 0, 100),
+            file("src/b.rs", 200, 0),
+            file("Cargo.lock", 50, 50),
+        ];
+        let moves = [
+            moved("src/a.rs", 100, 0),
+            moved("src/b.rs", 0, 200),
+            moved("Cargo.lock", 50, 50),
+        ];
+        let size = size(&files, &moves, &[]);
+        assert_eq!((size.lines, size.moved), (200, 100));
     }
 
     #[test]
     fn the_named_paths_stop_at_the_most_and_say_how_many_more() {
         let files = [file("a", 3, 0), file("b", 2, 0), file("c", 1, 0)];
-        let size = size(&files, &[]);
+        let size = size(&files, &[], &[]);
         assert_eq!(size.named_paths(2), "a (3), b (2), and 1 more");
         assert_eq!(size.named_paths(5), "a (3), b (2), c (1)");
     }

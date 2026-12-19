@@ -1660,6 +1660,9 @@ impl Runner {
                 GitCall::BranchLines { worktree } => {
                     json(serde_json::to_value(git.branch_lines(&worktree)?))
                 }
+                GitCall::MovedLines { worktree } => {
+                    json(serde_json::to_value(git.moved_lines(&worktree)?))
+                }
                 GitCall::LinesBetween { worktree, from, to } => json(serde_json::to_value(
                     git.lines_between(&worktree, &from, &to)?,
                 )),

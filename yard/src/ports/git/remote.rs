@@ -11,7 +11,7 @@ use super::live::LiveGit;
 use super::live::bundle::{Bundled, Outgoing};
 use super::{
     ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
-    Renumbered, Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
+    MovedLines, Renumbered, Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -381,6 +381,10 @@ impl Git for RemoteGit {
 
     fn branch_lines(&self, worktree: &Worktree) -> Result<Vec<FileLines>, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::BranchLines { worktree })
+    }
+
+    fn moved_lines(&self, worktree: &Worktree) -> Result<Vec<MovedLines>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::MovedLines { worktree })
     }
 
     fn lines_between(

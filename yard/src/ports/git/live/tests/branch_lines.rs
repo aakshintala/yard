@@ -33,6 +33,40 @@ fn a_renamed_file_counts_only_the_lines_its_move_changed() {
     );
 }
 
+/// t-1151: 1000 lines moved from one file to another, beside 30 new lines,
+/// read as 1000 removed and 1000 added as moves; the new lines are not
+/// moves. A path git quotes is read unquoted.
+#[test]
+fn lines_moved_between_files_are_read_as_moved() {
+    let sandbox = Sandbox::new();
+    let block: String = (1..=1_000)
+        .map(|n| format!("fn widget_number_{n}() -> usize {{ {n} }}\n"))
+        .collect();
+    sandbox.push_to_main("base", "src/a.rs", &format!("fn keep() {{}}\n{block}"));
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "src/a.rs", "fn keep() {}\n");
+    let fresh: String = (1..=30)
+        .map(|n| format!("fn brand_new_{n}() -> u8 {{ {n} }}\n"))
+        .collect();
+    sandbox.write(&worktree.path, "src/b \"c\".rs", &format!("{fresh}{block}"));
+    sandbox.git.commit(&worktree, "t-7: move").unwrap();
+
+    let mut moved = sandbox.git.moved_lines(&worktree).unwrap();
+    moved.sort_by(|a, b| a.path.cmp(&b.path));
+    let file = |path: &str, removed, added| MovedLines {
+        path: path.to_string(),
+        removed,
+        added,
+    };
+    assert_eq!(
+        moved,
+        [file("src/a.rs", 1_000, 0), file("src/b \"c\".rs", 0, 1_000)]
+    );
+    let size =
+        crate::conductor::split::size(&sandbox.git.branch_lines(&worktree).unwrap(), &moved, &[]);
+    assert_eq!((size.lines, size.moved), (1_030, 1_000));
+}
+
 #[test]
 fn numstat_reads_renames_under_their_new_path_and_binaries_as_none() {
     let stdout = "3\t1\ta.rs\0-\t-\timage.png\0\
