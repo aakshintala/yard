@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,9 +23,15 @@ use yard::types::{TicketId, Tier};
 /// How many closed tickets the start finds left: more than a tick's batch.
 const LEFT: usize = 30;
 
-/// How long the fake hub takes to list its sessions, as the real one takes
-/// about a second with many.
-const LIST: Duration = Duration::from_millis(500);
+/// How many lists the fake hub answers once released: one sweep's, the
+/// unarchived and the archived. A later list waits, for ever.
+const ANSWERED: usize = 2;
+
+/// How many worktrees a tick's sweep removes (`CHECK_SWEEP_BATCH`).
+const BATCH: usize = yard::dispatcher::CHECK_SWEEP_BATCH;
+
+/// How long the test waits for a thing the daemon does.
+const PATIENCE: Duration = Duration::from_secs(60);
 
 /// The daemon, killed when the test ends.
 struct Daemon(Child);
@@ -37,17 +43,22 @@ impl Drop for Daemon {
     }
 }
 
-/// A fake Fiber hub at `home`: it lists no session, after [`LIST`], and
-/// counts each `sessions` command in the returned counter.
-fn slow_hub(home: &Path) -> Arc<AtomicUsize> {
+/// A fake Fiber hub at `home`: it lists no session and counts each
+/// `sessions` command in the returned counter. It holds each answer until
+/// the returned flag is raised, and answers only the first [`ANSWERED`]
+/// then; the test, not the clock, says when the daemon goes on.
+fn gated_hub(home: &Path) -> (Arc<AtomicUsize>, Arc<AtomicBool>) {
     std::fs::create_dir_all(home.join("run")).unwrap();
     let listener = UnixListener::bind(home.join("run/hub")).unwrap();
     let lists = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&lists);
+    let open = Arc::new(AtomicBool::new(false));
+    let gate = Arc::clone(&open);
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             let Ok(conn) = conn else { return };
             let counted = Arc::clone(&counted);
+            let gate = Arc::clone(&gate);
             std::thread::spawn(move || {
                 let mut out = conn.try_clone().unwrap();
                 let hello = json!({"kind": "hub_hello", "payload": {}});
@@ -58,8 +69,10 @@ fn slow_hub(home: &Path) -> Arc<AtomicUsize> {
                     let Ok(line) = line else { return };
                     let command: Value = serde_json::from_str(&line).unwrap();
                     assert_eq!(command["command"], "sessions", "{command}");
-                    counted.fetch_add(1, Ordering::SeqCst);
-                    std::thread::sleep(LIST);
+                    let nth = counted.fetch_add(1, Ordering::SeqCst) + 1;
+                    while !gate.load(Ordering::SeqCst) || nth > ANSWERED {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     let answer = json!({"kind": "command_accepted", "payload": {
                         "command_id": command["id"],
                         "result": {"live": [], "exited": []}}});
@@ -70,7 +83,7 @@ fn slow_hub(home: &Path) -> Arc<AtomicUsize> {
             });
         }
     });
-    lists
+    (lists, open)
 }
 
 /// Whether `yard status` gets an answer from the daemon of `dir`.
@@ -161,7 +174,7 @@ fn yardd_answers_status_while_its_check_worktree_sweep_runs() {
         .collect();
 
     let fiber = dir.join("fiber");
-    let lists = slow_hub(&fiber);
+    let (lists, open) = gated_hub(&fiber);
     let stderr = Arc::new(Mutex::new(String::new()));
     let mut child = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
         .arg("--config")
@@ -180,42 +193,54 @@ fn yardd_answers_status_while_its_check_worktree_sweep_runs() {
     });
     let mut daemon = Daemon(child);
 
-    // Two hub lists a worktree, as before, would hold the start for
-    // LEFT * 2 * LIST (30 s): it answers well before that.
-    let deadline = Instant::now() + LIST * LEFT as u32;
-    while !status_answers(&dir) {
+    let stopped = |daemon: &mut Daemon| {
         assert!(
             daemon.0.try_wait().unwrap().is_none(),
             "yardd stopped at start: {}",
             stderr.lock().unwrap()
         );
+    };
+    // The sweep has begun once the hub is asked: the daemon's tick is then
+    // held inside it, the hub's answer held by the test.
+    let deadline = Instant::now() + PATIENCE;
+    while lists.load(Ordering::SeqCst) == 0 {
+        stopped(&mut daemon);
+        assert!(
+            Instant::now() < deadline,
+            "the sweep never asked the hub: {}",
+            stderr.lock().unwrap()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // The socket answers while the sweep waits on the hub, and nothing is
+    // removed yet.
+    let deadline = Instant::now() + PATIENCE;
+    while !status_answers(&dir) {
+        stopped(&mut daemon);
         assert!(
             Instant::now() < deadline,
             "yardd did not answer while its sweep ran: {}",
             stderr.lock().unwrap()
         );
-        std::thread::sleep(Duration::from_millis(100));
     }
-    // It answered with worktrees still left: a tick takes a batch.
-    assert!(removed(&store, &tickets) < LEFT);
+    assert_eq!(removed(&store, &tickets), 0);
 
-    // The first tick removes a batch, listing the hub once for all of it.
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while removed(&store, &tickets) == 0 {
+    // Released, the sweep removes its batch on the one listing: a third
+    // list, as a list a worktree would make, waits in the hub, so the
+    // batch would not end.
+    open.store(true, Ordering::SeqCst);
+    let deadline = Instant::now() + PATIENCE;
+    while removed(&store, &tickets) < BATCH {
+        stopped(&mut daemon);
         assert!(
             Instant::now() < deadline,
-            "no check worktree was removed: {}",
+            "the batch was not removed: {}",
             stderr.lock().unwrap()
         );
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(Duration::from_millis(10));
     }
     assert!(status_answers(&dir));
-    assert_eq!(
-        lists.load(Ordering::SeqCst),
-        2,
-        "one listing, unarchived and archived: {}",
-        stderr.lock().unwrap()
-    );
+    assert!(lists.load(Ordering::SeqCst) >= ANSWERED);
     drop(daemon);
     let _ = std::fs::remove_dir_all(&dir);
 }

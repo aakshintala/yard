@@ -13,12 +13,13 @@
 
 use super::hub;
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 /// How long one answer from the hub may take.
 const WAIT: Duration = Duration::from_secs(30);
@@ -30,6 +31,29 @@ thread_local! {
     /// Inside [`one_listing`], each hub's sessions as listed at the first
     /// [`forget`] that asked it, keyed by the hub's socket; `None` outside.
     static LISTINGS: RefCell<Option<HashMap<PathBuf, Listed>>> = const { RefCell::new(None) };
+}
+
+thread_local! {
+    /// Inside [`reuse_listing_within`], how old a listing in [`RECENT`] may
+    /// be and still serve this thread; `None` outside.
+    static WINDOW: Cell<Option<Duration>> = const { Cell::new(None) };
+}
+
+/// Each hub's last listing for [`reuse_listing_within`], with when it was
+/// read, shared by every thread of the process.
+static RECENT: Mutex<Option<HashMap<PathBuf, (Instant, Listed)>>> = Mutex::new(None);
+
+/// Run `f` with every [`forget`] it makes on this thread, outside a
+/// [`one_listing`], reusing a listing of the hub up to `window` old, from
+/// any thread, before listing it again. For a worker host, where each
+/// removal of a sweep is its own call and no one scope spans them
+/// (t-1121). A session that exits in a worktree within `window` after the
+/// listing is not seen by a removal that reuses it.
+pub fn reuse_listing_within<R>(window: Duration, f: impl FnOnce() -> R) -> R {
+    let before = WINDOW.with(|w| w.replace(Some(window)));
+    let result = f();
+    WINDOW.with(|w| w.set(before));
+    result
 }
 
 /// Run `f` with every [`forget`] it makes on this thread reading each hub's
@@ -95,12 +119,34 @@ fn listed(hub: &mut Hub, socket: &Path) -> Result<Listed, String> {
             });
             Ok(rows)
         }
-        None => list(hub),
+        None => match WINDOW.with(Cell::get) {
+            None => list(hub),
+            Some(window) => {
+                let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
+                let recent = recent.get_or_insert_with(HashMap::new);
+                if let Some((at, rows)) = recent.get(socket)
+                    && at.elapsed() < window
+                {
+                    return Ok(rows.clone());
+                }
+                let rows = list(hub)?;
+                recent.insert(socket.to_path_buf(), (Instant::now(), rows.clone()));
+                Ok(rows)
+            }
+        },
     }
 }
 
 /// Drop `gone` from the listing [`one_listing`] holds for `socket`, if any.
 fn drop_listed(socket: &Path, gone: &[String]) {
+    if let Some((_, rows)) = RECENT
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()
+        .and_then(|recent| recent.get_mut(socket))
+    {
+        rows.retain(|(id, _)| !gone.contains(id));
+    }
     LISTINGS.with(|listings| {
         if let Some(rows) = listings
             .borrow_mut()
@@ -409,6 +455,35 @@ mod tests {
         // Past the sweep, each forget lists the hub again.
         forget(Path::new("/w/t-11"), &var).unwrap();
         assert_eq!(*lists.lock().unwrap(), 4);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// Inside `reuse_listing_within`, forgets on different threads share
+    /// one listing of the hub, as a worker's removals do (t-1121).
+    #[test]
+    fn a_window_lets_removals_on_other_threads_share_one_listing() {
+        let home = home("window");
+        let row = |id: &str, workspace: &str| json!({"session_id": id, "workspace": workspace});
+        let (deleted, lists) = counted_hub(
+            &home,
+            json!([row("s_7", "/w/t-7"), row("s_8", "/w/t-8")]),
+            json!([]),
+            "none",
+        );
+        let fiber_home = home.display().to_string();
+        let var = move |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
+        for ticket in [7, 8] {
+            let var = var.clone();
+            std::thread::spawn(move || {
+                reuse_listing_within(Duration::from_secs(60), || {
+                    forget(Path::new(&format!("/w/t-{ticket}")), &var).unwrap()
+                })
+            })
+            .join()
+            .unwrap();
+        }
+        assert_eq!(*lists.lock().unwrap(), 2);
+        assert_eq!(deleted.lock().unwrap().len(), 2);
         let _ = std::fs::remove_dir_all(&home);
     }
 
