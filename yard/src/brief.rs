@@ -499,6 +499,10 @@ pub struct Resuming {
     /// The write sequence number the session's last prompt read the store
     /// at: everything after it is new to the session.
     pub shown_seq: i64,
+    /// The newest ticket event when the session's last prompt was built:
+    /// events after it are new to the session. None for a session whose
+    /// last prompt predates the cursor: it gets the whole subject part.
+    pub shown_event: Option<i64>,
     /// The stable part the session last saw, if recorded.
     pub fixed_hash: Option<String>,
 }
@@ -509,8 +513,11 @@ pub struct Resuming {
 /// whole, marked as replacing the earlier one, when it changed since the
 /// session last saw it; what is new on its subject (a topic's posts since
 /// `shown_seq`, each one addressed to the role, tagging it or replying to
-/// one of its posts whole and every other one a line; else the subject
-/// part, the park or the fired commitment); what changed since `shown_seq`:
+/// one of its posts whole and every other one a line; for a park, only
+/// what the session was not shown: the park's report when the park is new,
+/// the ticket's events after `shown_event` and the park topic's posts after
+/// `shown_seq`, nothing already sent being sent again; else the subject
+/// part, the fired commitment); what changed since `shown_seq`:
 /// corrections to the session's own decisions, never cut; headlines of
 /// what the role's other sessions wrote; the decisions part 7 would carry
 /// that were recorded since, whole; the matched lessons added, replaced or
@@ -572,10 +579,39 @@ pub fn resume_prompt(
     let all_delivered = new_posts.is_empty() && !written_posts.is_empty();
     let delivered_posts: std::collections::BTreeSet<i64> =
         written_posts.difference(&new_posts).copied().collect();
-    match new_on_topic(store, name, role, subject, &new_posts, &delivered_posts)? {
-        Some(posts) => text += &posts,
-        None if all_delivered => {}
-        None => text += part("Subject"),
+    // A park's subject is append-only on a resume (roles.md section 10,
+    // Boundaries): what the session was shown is not sent again.
+    let on_park = match (subject.kind, subject.id, last.shown_event) {
+        (SubjectKind::Park, Some(seq), Some(after)) => Some(new_on_park(store, role, seq, after)?),
+        _ => None,
+    };
+    match on_park {
+        Some(park) => {
+            text += &park;
+            let posts = new_on_topic(
+                store,
+                name,
+                role,
+                subject,
+                &new_posts,
+                &delivered_posts,
+                true,
+            )?;
+            text += &posts.unwrap_or_default();
+        }
+        None => match new_on_topic(
+            store,
+            name,
+            role,
+            subject,
+            &new_posts,
+            &delivered_posts,
+            false,
+        )? {
+            Some(posts) => text += &posts,
+            None if all_delivered => {}
+            None => text += part("Subject"),
+        },
     }
     let about = about(store, subject)?;
     // Corrections first, never cut: the session holds its own earlier
@@ -635,7 +671,9 @@ pub fn resume_prompt(
 /// role, tags it, replies to one of its posts or is by the one other
 /// name subscribed to the thread, else one line, within
 /// `subject_max_bytes`. None for a subject that is not a topic, or when
-/// nothing is new: the caller shows the subject part then.
+/// nothing is new: the caller shows the subject part then. `always` gives a
+/// park's or a post's new posts even when none of its topic was delivered,
+/// for a caller that shows no subject part.
 fn new_on_topic(
     store: &Store,
     name: &str,
@@ -643,6 +681,7 @@ fn new_on_topic(
     subject: Subject,
     new_posts: &std::collections::BTreeSet<i64>,
     delivered: &std::collections::BTreeSet<i64>,
+    always: bool,
 ) -> Result<Option<String>, BriefError> {
     let id = match (subject.kind, subject.id) {
         (SubjectKind::Topic, Some(id)) => id,
@@ -663,7 +702,7 @@ fn new_on_topic(
     let has_delivered = posts.iter().any(|post| delivered.contains(&post.id));
     // A park's or a post's subject part stands unless the session was
     // delivered a post of its topic: then what is new replaces it.
-    if subject.kind != SubjectKind::Topic && !has_delivered {
+    if subject.kind != SubjectKind::Topic && !has_delivered && !always {
         return Ok(None);
     }
     let own: std::collections::BTreeSet<i64> = posts
@@ -736,6 +775,58 @@ fn new_on_topic(
         "{head}{whole}{}{footer}\n",
         first_and_newest(&entries, room, &left_out)
     )))
+}
+
+/// What is new on park `seq` to a session that was last shown the ticket's
+/// events up to `after`: the park's report when the park is after it, then
+/// the ticket's other events after it, within `subject_max_bytes`. Empty
+/// when there is neither: nothing the session holds is sent again.
+fn new_on_park(store: &Store, role: &Role, seq: i64, after: i64) -> Result<String, BriefError> {
+    let event = park_event(store, seq)?;
+    let budget = role.subject_max_bytes;
+    let report = match event.seq > after {
+        true => format!(
+            "Park E-{}, {}:\n{}\n\n",
+            event.seq,
+            when(event.at),
+            cut(&event.payload.to_string(), budget / 4)
+        ),
+        false => String::new(),
+    };
+    let lines: Vec<String> = store
+        .events(event.ticket)?
+        .iter()
+        .filter(|row| row.seq > after && row.seq != event.seq)
+        .map(event_line)
+        .collect();
+    if report.is_empty() && lines.is_empty() {
+        return Ok(String::new());
+    }
+    let head = heading("Subject");
+    let events = match lines.is_empty() {
+        true => String::new(),
+        false => {
+            let intro = format!("Events on {} since you last ran:\n", event.ticket);
+            let room = budget.saturating_sub(head.len() + report.len() + intro.len() + 1);
+            let left_out = format!("events left out; `yard events {}`", event.ticket);
+            intro + &first_and_newest(&lines, room, &left_out)
+        }
+    };
+    Ok(format!(
+        "{}\n\n",
+        format!("{head}{report}{events}").trim_end()
+    ))
+}
+
+/// One ticket event as a subject part lists it.
+fn event_line(event: &crate::store::EventRow) -> String {
+    format!(
+        "- E-{} {} {}: {}\n",
+        event.seq,
+        when(event.at),
+        event.name,
+        cut(&event.payload.to_string(), 200)
+    )
 }
 
 /// The lessons of `name` matching `subject` that were added, replaced or
@@ -1401,18 +1492,7 @@ fn subject_part(
             };
             let events = store.events(ticket.id)?;
             let last = &events[events.len().saturating_sub(EVENTS_CAP)..];
-            let lines: Vec<String> = last
-                .iter()
-                .map(|event| {
-                    format!(
-                        "- E-{} {} {}: {}\n",
-                        event.seq,
-                        when(event.at),
-                        event.name,
-                        cut(&event.payload.to_string(), 200)
-                    )
-                })
-                .collect();
+            let lines: Vec<String> = last.iter().map(event_line).collect();
             // The whole lead stays when the subject fits the budget. Over
             // it, the done-when list gives way, down to half the budget
             // for the lead and leaving the complete left-out line and a

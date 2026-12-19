@@ -411,6 +411,8 @@ fn start(
     // activation runs, is after it, so the session's next prompt has it
     // and none is skipped (section 10, `shown_seq`).
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
+    // Ticket events keep their own sequence: their cursor is taken with it.
+    let shown_event = store.event_seq().map_err(|error| error.to_string())?;
     // Before the brief reads the decisions: one recorded while it is built is
     // stamped after `seen_at`, so the activation is refused until it reads it.
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
@@ -554,6 +556,7 @@ fn start(
                 ended_at: before.ended_at.unwrap_or(before.queued_at),
                 session: session.id,
                 shown_seq,
+                shown_event: session.shown_event,
                 fixed_hash: session.fixed_hash.clone().or(before.stable_hash.clone()),
             };
             let prompt =
@@ -596,7 +599,13 @@ fn start(
     // the session now holds and the conversation it went to.
     if let Some(session) = &session {
         store
-            .record_prompt(session.id, shown_seq, &brief.stable_hash(), &handle.0)
+            .record_prompt(
+                session.id,
+                shown_seq,
+                shown_event,
+                &brief.stable_hash(),
+                &handle.0,
+            )
             .map_err(|error| error.to_string())?;
     }
     // The role has the posts its brief or prompt shows once its job runs.
@@ -2620,6 +2629,62 @@ mod tests {
         let park = h.row(next).subject;
         let seq = park.strip_prefix("park:").unwrap();
         assert!(prompt.contains(&format!("Park E-{seq}")), "{prompt}");
+    }
+
+    /// A resume on a second park of the same ticket sends only what the
+    /// session was not shown (roles.md section 10, Boundaries): the events
+    /// after the first activation's prompt and the new park's report, never
+    /// the first park, the events before it or the ticket's lead again.
+    #[test]
+    fn a_resume_on_a_second_park_sends_only_the_events_since_and_the_new_park() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let old = h
+            .store
+            .append_event(t1, "note", &json!({"text": "OLD-EVENT"}))
+            .unwrap()
+            .seq;
+        h.jobs.hold(true);
+        let first_park = h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        // Written while the first activation runs: after its prompt.
+        let new = h
+            .store
+            .append_event(t1, "note", &json!({"text": "NEW-EVENT"}))
+            .unwrap()
+            .seq;
+        h.store.append_event(t1, "unparked", &json!({})).unwrap();
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Settled));
+        let session = h
+            .store
+            .role_session(h.row(first).session_id.unwrap())
+            .unwrap();
+        let shown = session.shown_event.unwrap();
+        assert!(old < shown && first_park <= shown && new > shown, "{shown}");
+        let prompt = h.resumed_park(t1);
+        let second_park = h.store.event_seq().unwrap();
+        let subject = section(&prompt, "Subject");
+        assert!(
+            subject.contains(&format!("Park E-{second_park}")),
+            "{prompt}"
+        );
+        assert!(subject.contains(&format!("- E-{new} ")), "{prompt}");
+        assert!(subject.contains("NEW-EVENT"), "{prompt}");
+        assert!(subject.contains(" unparked: "), "{prompt}");
+        assert!(!prompt.contains("OLD-EVENT"), "{prompt}");
+        assert!(!prompt.contains(&format!("E-{first_park}")), "{prompt}");
+        assert!(!prompt.contains(&format!("E-{old} ")), "{prompt}");
+        // The ticket's lead and done-when list were sent with the first.
+        assert!(!prompt.contains("Done when:"), "{prompt}");
+        // Every event since is listed, and nothing else in the part.
+        let listed = subject
+            .lines()
+            .filter(|line| line.starts_with("- E-"))
+            .count();
+        assert_eq!(listed, 2, "{prompt}");
     }
 
     #[test]
