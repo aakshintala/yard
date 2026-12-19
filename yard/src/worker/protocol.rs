@@ -619,6 +619,26 @@ impl GitCall {
 /// run. A name outside this list is refused on both sides.
 pub const FILES: [&str; 4] = ["text", "stdout", "stderr", "base/stdout"];
 
+/// The reply to `cargo`: the user the runner runs as, and what
+/// `cargo --version` did in each repo's clone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CargoReport {
+    pub uid: u32,
+    /// The name of `uid`, or the uid itself when the system has none.
+    pub user: String,
+    pub repos: Vec<CargoRun>,
+}
+
+/// `cargo --version` in one repo's clone: its exit status (`None` when it
+/// did not start or did not finish, with `output` saying why) and its
+/// output, stdout then stderr, trimmed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CargoRun {
+    pub repo: String,
+    pub status: Option<i32>,
+    pub output: String,
+}
+
 /// The reply to `events`: the lines read, each a JSON object, and whether
 /// the file had none after them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -892,6 +912,11 @@ pub enum Message {
     /// carries a `[String]`. The worker cannot read the clones itself: they
     /// belong to the runner's user.
     Repos { id: u64 },
+    /// `yard doctor` to the runner: run `cargo --version` in the clone of
+    /// each of `repos` (`owner/name`), as the runner's user and with the
+    /// environment a check gets, so a repo's `rust-toolchain.toml` picks
+    /// the toolchain. The reply carries a [`CargoReport`] (D-1067-1).
+    Cargo { id: u64, repos: Vec<String> },
     /// Runner to the worker: a job ended. The worker sends yardd a
     /// `finished` built from it. Sent once to each worker connected then.
     Ended {
@@ -1005,6 +1030,7 @@ impl Message {
             | Message::Error { id, .. }
             | Message::Jobs { id }
             | Message::Repos { id }
+            | Message::Cargo { id, .. }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
@@ -1033,6 +1059,7 @@ impl Message {
             | Message::Error { id, .. }
             | Message::Jobs { id }
             | Message::Repos { id }
+            | Message::Cargo { id, .. }
             | Message::ToolsTree { id, .. }
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
@@ -1471,6 +1498,13 @@ mod tests {
     fn jobs_and_ended_round_trip_and_a_reply_takes_a_new_id() {
         round_trip(Message::Jobs { id: 3 }, "jobs");
         round_trip(Message::Repos { id: 4 }, "repos");
+        round_trip(
+            Message::Cargo {
+                id: 5,
+                repos: vec!["o/r".to_string()],
+            },
+            "cargo",
+        );
         round_trip(
             Message::Cache {
                 id: 5,

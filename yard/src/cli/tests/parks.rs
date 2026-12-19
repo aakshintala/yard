@@ -2276,6 +2276,49 @@ fn answer_then_sends_a_question_back_only_to_an_earlier_node() {
     assert_eq!(store.decisions(id).unwrap().len(), 1);
 }
 
+/// t-1073: `yard answer --owner-said` on a job's `question` park names the
+/// job's question as the one asked even when a record that is not an
+/// annotation or a release comes after the park.
+#[test]
+fn owner_said_answer_names_the_job_question_after_a_later_record() {
+    use crate::conductor::{ParkReport, Step};
+    use crate::ports::job_runner::JobKind;
+
+    let world = World::new("answer-owner-said-later");
+    world.new_ticket("a", &[]);
+    let (store, id) = (&world.store, TicketId(1));
+    let run = store.start_run(id, "test-host").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    let asked = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
+    store
+        .insert_handoff(job.id, id, "build", "question", &asked)
+        .unwrap();
+    let park = Event::Parked(ParkReport {
+        step: Step::Build,
+        reason: ParkReason::Question,
+        seen: "the build job asks (design): Refuse or evict?".to_string(),
+        logs: Vec::new(),
+    });
+    let (name, payload) = park.to_row().unwrap();
+    store.append_event(id, &name, &payload).unwrap();
+    store
+        .append_event(id, "tier.set", &json!({"tier": "high"}))
+        .unwrap();
+    world
+        .yard(&[
+            "answer",
+            "t-1",
+            "--by",
+            "surveyor",
+            "--owner-said",
+            "Refuse.",
+        ])
+        .unwrap();
+    let said = store.session_answers("surveyor").unwrap();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].record.asked.as_deref(), Some("Refuse or evict?"));
+}
+
 /// `--then` is for a job's question: the question pass's park refuses it.
 #[test]
 fn answer_then_is_refused_on_the_question_pass_park() {
@@ -2328,6 +2371,55 @@ fn answer_works_after_the_park_moved() {
         .yard(&["answer", "t-1", "--by", "flywheel", "--text", "A fade."])
         .unwrap();
     assert_eq!(store.events(id).unwrap().last().unwrap().name, "unparked");
+}
+
+/// t-1073: a questions park the conductor made, moved by admin to
+/// another role, is answered by that role, and the ticket runs on.
+#[test]
+fn a_moved_questions_park_is_answered_by_its_new_taker_and_runs() {
+    use crate::ports::job_runner::JobKind;
+
+    let world = World::new("answer-moved-run");
+    world.new_ticket("Work", &[]);
+    world.jobs.script(
+        JobKind::Questions,
+        JobState::Succeeded,
+        JobOutput::Questions {
+            questions: vec!["Fade or cut?".to_string()],
+            description: Default::default(),
+            warning: None,
+            estimate: None,
+            split: Vec::new(),
+        },
+    );
+    let parked = drive(&world);
+    assert_eq!(parked.code, EXIT_PARK, "{}", parked.text);
+    // A record that is neither an annotation nor a release, after the
+    // park, leaves it open: `yard unpark` reads it as parked on questions,
+    // so `yard answer` must take it too.
+    world
+        .store
+        .append_event(TicketId(1), "tier.set", &json!({"tier": "high"}))
+        .unwrap();
+    world
+        .yard_as(
+            "admin",
+            &["park", "move", "t-1", "--to", "flywheel", "--by", "admin"],
+        )
+        .unwrap();
+    let names = |world: &World| -> Vec<String> {
+        let events = world.store.events(TicketId(1)).unwrap();
+        events.into_iter().map(|event| event.name).collect()
+    };
+    assert_eq!(names(&world).last().unwrap(), "park.moved");
+    world
+        .yard_as(
+            "flywheel",
+            &["answer", "t-1", "--by", "flywheel", "--text", "A fade."],
+        )
+        .unwrap_or_else(|error| panic!("{error}: {:?}", names(&world)));
+    let done = drive(&world);
+    assert_eq!(done.code, EXIT_DONE, "{}: {:?}", done.text, names(&world));
 }
 
 /// A block, unblock, edit, hold, mark or priority change between a

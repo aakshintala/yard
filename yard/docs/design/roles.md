@@ -2,6 +2,10 @@
 
 Status: proposal, 2026-12-02. Changes spec 4.7 ("three persistent role agents") for any role moved to this model. Items marked UNVERIFIED are claims nobody has checked.
 
+## Where roles run today
+
+Today every role runs as a session outside yard: a harness session that reads the board (`yard read`, `yard wait`) and acts through `yard` commands under its role token. Activations inside yard (section 3), with commitments, lessons, the stand-up and the self-improvement run, are built and on trial; no role runs on them alone yet. They become the normal mode, and this paragraph changes, once two things hold: the resume tickets have landed (t-1074, t-1076, t-1082 to t-1086: a role or lane session resumed instead of started fresh, section 3 "Resume" and harness.md), and one role has run on activations for a week with no long session. The chief of staff stays a session outside yard by design (section 8), whatever mode the repo roles run in. Every other doc that names the mode a role runs in points here and does not restate it (2026-12-19, t-1100).
+
 ## The problem
 
 A role today is one model session that runs for days.
@@ -83,26 +87,27 @@ A rule about a repo's code, not about the role's own conduct, is a `repo` decisi
 
 ### Areas
 
-Each role has an area, and the authority file names them. Who ratifies a major decision (section 2b) follows from the area it touches.
+Each role has an area, and the authority file names them. Who ratifies a major decision (section 2b) follows from the area it touches. There are two kinds of area: a repo, held by that repo's role, and the machines and tools, held by the chief of staff. No area is split between two roles, so no role works from half a repo's context. The roles' names are not chosen yet: each role names itself (below, "Naming"), and until then this document says "the repo's role" and "the chief of staff", and examples write `<role>`.
 
-| Role | Area |
-|---|---|
-| flywheel | Process and the health of the factory it operates: the order tickets run in (a ticket's priority, holds and host marks, and the hosts' caps) and what is stuck; a ticket that is not converging (past its round cap, parked too long, failing again, too big); the ruling at a merge park; the pipeline's rules, short of loosening a guard; the briefs lanes and reviewers get; which model does which job, and quota; the base branch and CI, including marking the fix for a red base branch and holding a ticket that should not start on one (order.md section 4); the factory's figures; the stand-up (section 4) |
-| surveyor | What is built and how it is designed: design documents and the repo's docs; what a ticket asks for, its labels and its triage; rulings on what a document requires and on its gaps |
-| switchyard | The tools and the machines. It also runs the lanes of its own repos by its own rules |
+- **The repo's role.** Each configured repo has exactly one role, named by `[repos.<name>] role`. That role owns all of the repo: what it builds and its design, its tickets and triage, rulings, parks, process, pacing and merges under its merge rule. One role may own several repos. A repo with no `role` fails config load.
+- **The chief of staff.** A long session outside yard (section 8) with a yard identity, `activations = false`. It owns the machines and the tools: hosts, `yardd`'s deploys, rollbacks and restarts, the harness, quota across repos, and the order between repos. It reaches the hosts by SSH, not through `yardd`, so it can repair a broken yard (identities.md section 1). It acts for the owner within the authority file, and its answers are never owner answers.
+- **Ratifying.** A major decision inside one repo is made by the repo's role and ratified by the chief of staff. A decision by the chief of staff that touches a repo is ratified by that repo's role. A decision touching only the chief of staff's area is ratified by any repo role. The rule that a role never ratifies its own decision does not change. OPEN: who ratifies whom is set by the owner's grant in the authority file, which is kept for the owner, so this rule waits on the owner's ruling (P-8636 objects to DECISION-1063-1 on that ground). Until the owner rules, the authority file's grant decides.
 
 An area is stated in yard's terms. `yardd` fills a free lane, merges a ticket whose merge rule holds, holds merges onto a red base branch, and ends a ticket's claim at its merge or close, so none of these is a role's duty.
 
-The line between flywheel and surveyor: a fix that changes how work moves is flywheel's, and a fix that changes what the work is, is surveyor's. When one stalled ticket needs both, flywheel decides and tags surveyor for the design part. Four cases the line alone leaves open:
-
-- What runs next. `yardd` starts tickets from the ready list in order.md's order. Flywheel changes that order, by a priority, a hold or a host mark, without asking surveyor. It tags surveyor only when the change turns on what a ticket asks for, such as whether a ticket is done or whether two tickets overlap in design.
-- A split. Flywheel may split a ticket by file. A split that moves part of a document's requirement to a later ticket is surveyor's.
-- A finding out of scope. Flywheel may close a finding as out of scope when the ticket's body or an earlier ruling already puts it elsewhere, naming that ruling. A scope call no ruling has made is surveyor's.
-- A brief and a document. A brief points at a document's section, or quotes it word for word with its path. It never paraphrases. Flywheel adds, drops or re-points such a line alone. A change to what the line requires is a change to the document, made there as a `repo` decision or a document change, never in the brief. A restated line goes stale when the document changes, and could loosen it unseen.
+A brief and a document. A brief points at a document's section, or quotes it word for word with its path. It never paraphrases. The repo's role adds, drops or re-points such a line alone. A change to what the line requires is a change to the document, made there as a `repo` decision or a document change, never in the brief. A restated line goes stale when the document changes, and could loosen it unseen.
 
 Who may push a change to a CI workflow is not an area: it is the grant of identities.md section 5.
 
-Two roles operate lanes: flywheel for the product's repos and switchyard for the factory's own. They are not merged under one operator. Each has its own queue and its own pipeline rules, and neither schedules the other's work. The role that builds the factory must be able to repair it when the operator's process is what broke. What they share is model quota, which `yard activation cost` reports per role, and the GitHub API budget, which it reports as the budget left for each App at `yardd`'s last call. Where they meet is a deploy: a change to the tools reaching work in flight has cost a duplicate lane run. Two things answer that. A job keeps the tools it started with (worker.md), and a change to the factory that alters another role's running work is a major decision (section 2b).
+Where repo roles meet is the model quota and the GitHub API budget, which the chief of staff paces across repos: `yard activation cost` reports quota per role, and the budget left for each App at `yardd`'s last call. Where the tools meet a repo is a deploy: a change to the tools reaching work in flight has cost a duplicate lane run. Two things answer that. A job keeps the tools it started with (worker.md), and a change to the factory that alters another role's running work is a major decision (section 2b).
+
+Amended: owner 2026-12-19, one role per repo. It replaces three roles with split areas (a scheduling role, a design role and a tooling role) and the line drawn between the first two.
+
+### Naming
+
+A new role names itself in its first activation or session, and sets its picture with `yard role picture <file>` (not built yet). Admin then writes the name into `roles.d` (below, "Where a role's table lives"). There is no rename command, so the name a role picks is final.
+
+Amended: owner 2026-12-19, one role per repo.
 
 ### Config
 
@@ -285,7 +290,7 @@ Commands:
 |---|---|
 | `yard commitment add --role <r> --when <trigger> --then <text> [--repeat]` | Adds an open commitment. Refused at `commitments_cap`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
 | `yard commitment list [--role <r>] [--state open\|fired\|all]` | Lists them, oldest first |
-| `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop` |
+| `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop`. Refused on an `at:` (or `in:`) commitment that has not fired, with "C-<n> is due at <T> and has not fired; finish it after it fires, or drop it with --why": for a time trigger the time is the point, and a role that reads the text in its brief must not act on it early (t-1070). A post, topic or ticket trigger may be done before it fires. Nothing about the commitment is hidden from the role |
 | `yard commitment drop <id> --why <s>` | Marks it dropped |
 
 `--role` is trusted text until identities enforcement is on, as `--by` is today. From then the role is the actor. Inside an activation the CLI sends `YARD_ACTIVATION`, and `yardd` takes the role from the activation.
@@ -342,15 +347,18 @@ Not every decision needs a second role.
 | Who | One role. It stands from the moment it is recorded | One role decides and another ratifies. It takes effect when ratified |
 | Example | One more review round for a ticket | A higher round cap for every ticket of a repo |
 
-`yard post --kind decision` gains `--major`. `yardd` sets it itself on a decision with `--reach repo` and on one whose body is a charter diff, and a role sets it for the other kinds, which `yardd` cannot recognise. A major decision is addressed with `--to` to the ratifier: the role whose area it touches. When it touches only the decider's own, that is the role the decider's `[roles.<name>] ratifier` names, and `yard post` sends it there when `--to` is left out; the defaults are flywheel for surveyor's, and surveyor for flywheel's and switchyard's, and any other role with no `ratifier` must give `--to`. Config load fails when a `ratifier` names the role itself or a role that is not configured. A charter edit goes to the role that is neither its proposer nor the charter's own (section 1), or by the same default when the proposer is the charter's role. This is the one case where the affected role is not the ratifier: section 1 keeps a role from ratifying a change to its own charter, and it may object like any other role. Only the addressed role's `RATIFIED` counts; any role may object.
+`yard post --kind decision` gains `--major`. `yardd` sets it itself on a decision with `--reach repo` and on one whose body is a charter diff, and a role sets it for the other kinds, which `yardd` cannot recognise. A major decision is addressed with `--to` to the ratifier: the role whose area it touches. When it touches only the decider's own, that is the role the decider's `[roles.<name>] ratifier` names, and `yard post` sends it there when `--to` is left out; the defaults follow section 1 (Areas, Ratifying): the chief of staff for a repo role's own, and for the chief of staff's own any repo role, which it names with `--to`; any other role with no `ratifier` must give `--to`. Config load fails when a `ratifier` names the role itself or a role that is not configured. A charter edit goes to the role that is neither its proposer nor the charter's own (section 1), or by the same default when the proposer is the charter's role. This is the one case where the affected role is not the ratifier: section 1 keeps a role from ratifying a change to its own charter, and it may object like any other role. Only the addressed role's `RATIFIED` counts on a major decision; any role may object.
 
 - Ratifying is a reply to the decision whose first line is exactly `RATIFIED <id>`, and objecting is one whose first line is exactly `OBJECTION <id>`, with the reason below. `<id>` is the decision's post id, `P-<n>` (or bare `<n>`), or the name its text gives it, `DECISION-<word>-<n>` (letters, digits and dashes in the middle part; t-1010). A name binds only to a thread whose root decision carries that exact name as a whole token in its title or text; a reply naming another is refused like a mismatched `P-<n>`, and the refusal names the decision the root carries (D-1010-1). A decision that never names itself is ratified by its `P-<n>`. There is no command for either. A bare `RATIFIED <id>` is accepted; a condition goes on the lines below it and is counted (section 9). A role never ratifies its own decision, and a lane never ratifies.
 - A decision's first line is `Read at <12-hex sha>.`, naming the commit the role read: the branch's head for a ticket's code, the base branch's for a document. `Read at: none.` when it read no code.
 - Until it is ratified, a major decision is shown in brief part 7 under "awaiting <role>" and is not in a lane's Amendments. An objection leaves it out of both until the decider replaces it. A decision it names in `--replaces` stays live until the new one is ratified. A minor decision is in part 7 and the Amendments from the moment it is recorded.
 - It is a post addressed to the ratifier, so it starts an activation for that role, which replies, as with a question.
 - What the ratifier of a factory change checks: what a job started before the change and a job started after it will each see, and which briefs or lessons must change first.
+- A `RATIFIED <id>` reply to a decision stored minor, from any role but the decider, is accepted and recorded, and makes the decision major and ratified. `--major` stays the only way a decision is made major when posted: `yardd` infers nothing from its text, since a keyword list would misfire both ways. A ratification only adds scrutiny, so refusing it is the wrong default (D-1081-1).
 - Any role may object to a minor decision at any time. The decision stays in force. The decider replies: it replaces the decision, or keeps it and says why. If the objector objects again, the third role decides.
 - Nothing here reaches the owner's list. A decision of the roles, ratified or not, is never an owner's answer and is never recorded or shown as one.
+
+Amended: owner 2026-12-19, one role per repo (the default ratifiers).
 
 ### 2c. Lessons
 
@@ -515,10 +523,10 @@ The session ends when its process exits. The preamble tells it to stop once the 
 | End reason | When |
 |---|---|
 | `settled` | The post answered or ratified, the owner's post answered by a post that replies to it, the alert resolved, the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
-| `waiting` | The subject is a thread the role has posted in, nothing after its last post there is addressed to it or tags it, and another name is subscribed to it; or the activation opened a thread to another role about its subject's ticket and the same holds there |
+| `waiting` | The subject is a thread the role has posted in, nothing after its last post there is addressed to it or tags it, and another name is subscribed to it; or the activation opened a thread to another role about its subject's ticket and the same holds there; or, about its subject (its ticket, or no ticket), the activation posted to another name (not `all`) or added a commitment, and nothing addressed to the role has arrived since its last such write (D-1071-1) |
 | `unsettled` | Neither |
 | `timeout` | Stopped at `activation_max_minutes` |
-| `failed` | The job failed (`delegate` status other than `DONE` or `DONE_WITH_CONCERNS`) |
+| `failed` | The job failed: a non-zero exit, a typed block (`BLOCKED: environment:` or `BLOCKED: denied:`, the host or a guard stopped it), or a status other than `DONE`, `DONE_WITH_CONCERNS`, `BLOCKED` or `NEEDS_CONTEXT`. An activation that exits 0 ending `BLOCKED` or `NEEDS_CONTEXT` waits on someone: its end reason comes from the rows above, `unsettled` when it wrote nothing (D-1071-1) |
 | `compacted` | The harness compacted the session and `yard activation restore` did not record it (section 10); the session is reset |
 
 An `unsettled`, `timeout`, `failed` or `compacted` activation is started once more, fresh, with the earlier activation's final text added to the subject. A `stopped` one is not started again, and the next event on its subject starts fresh too, with the earlier final text when there is one. A second one in a row on the same subject posts an `alert` to the role `[alerts] activation_failed` names and starts nothing more; console-api.md (Alerts a role acts on) says when the owner gets it. Every `compacted` stop also posts an alert to the role listing that activation's writes; when it is the second in a row, the one alert carries both the failure and the writes.
@@ -614,7 +622,7 @@ Each input has a byte budget. Items are rendered whole in the stated order until
 | The owner's words: every `post` and `answer` from `owner` to the role in the last 7 days, each cut at 1,000 bytes, those in the period marked new. A thing said twice shows as two entries | Newest first | 16,000 |
 | `misses` rows against the role's posts (section 9), with the post's first 300 bytes, and its `spec_gap` misses; then the role's `--not-a-gap` rulings of the period, one line each | Misses newest first, then the rulings | 8,000 |
 | Parks routed to the role: ticket, reason, how each ended, and the activation that took it | Newest first | 8,000 |
-| Retries: each activation that ended `unsettled`, `timeout`, `failed` or `compacted`, its restart and whether that settled, with the first 600 bytes of each final text | Newest first | 12,000 |
+| Retries: each activation that ended `unsettled`, `timeout`, `failed` or `compacted` (one that ended `BLOCKED` or `NEEDS_CONTEXT` after acting ended `waiting` and is not among them), its restart and whether that settled, with the first 600 bytes of each final text | Newest first | 12,000 |
 | Refused `yard` commands on the role's subjects, grouped by error text, with a count, one refusal's id to cite and every activation id of the group; a group is kept or left out whole | Largest count first | 8,000 |
 | Cost (tokens are input, output, cache read and cache write): activations and tokens by subject kind and end reason; median and 90th percentile tokens per activation by subject kind, against the previous period; the 10 costliest activations with subject, tokens and `brief_bytes` | Fixed | 6,000 |
 | Every other activation: one line of subject, ticket, end reason and tokens | Newest first | 8,000 |
@@ -666,7 +674,8 @@ The reviews are separate and the discussion is shared. Each role reviews its own
 - An action may be a ticket in the repo whose text lanes read, such as a tool's own documents, where a lesson would not reach them. Any role files it from the stand-up, and it is in the ledger.
 - The summary is one `post` to `owner`, at most 600 bytes, in no thread: what changed, what was objected to, what the ledger showed. It asks nothing, so it is unread on the console and never waiting. A keep-list matter is a question of its own.
 - A `standup` activation's token, once identities enforcement is on, permits a reply in the stand-up's topic and nothing else; the chair's also permits `yard ledger`, the summary and `yard resolve`.
-- With fewer than two moved roles there is no stand-up, and a run's lesson changes apply when it ends. With two or more, the chair is one of them: config load fails when `standup_chair`, named or the default, is not a moved role.
+- With fewer than two moved roles there is no stand-up, and a run's lesson changes apply when it ends. With two or more, the chair is one of them: config load fails when `standup_chair` is not a moved role.
+- `standup_chair` follows one rule at every config load, `yardd`'s start and `yard role add` alike (t-1066, D-1066-1). Named, it must be a role with a `[roles.<name>]` table, or the load fails naming the key. Unset, the one role with a table chairs, so a fresh one-role install just works; with two or more the load fails naming the key and the roles; with none there is no chair and no error. There is no default name: a role a fresh install lacks is never the chair.
 
 The ledger is how the roles learn whether a change helped. `yardd` adds a row to `ledger` when a stand-up opens, for each proposed change, each charter edit applied since the last one (an apply by `yard role charter apply`, its `charter.changed` record, and not a ratification: a ratified diff nobody applied is not listed, and one applied after a stand-up opened is listed by the next) and each ticket an `improve` run or a stand-up filed: `id`, `standup`, `change` (what, with its id), `by`, `evidence`, `state` (`proposed`, `applied`, `dropped`), `measure`, `value_then`, `check_after` (default 7 days), `outcome` (`helped`, `no_change`, `worse`, `too_few` or NULL), `outcome_at`, `note`. The row exists before the close, so the chair can set its measure in the same stand-up; the close sets `state`, and a dropped row is never due.
 
@@ -768,8 +777,11 @@ A post is tied to its activation by the column `posts.activation`, stamped from 
 |---|---|
 | The owner opens a live chat with a role | The session attaches to a topic (below). The talk stays in the chat; its decisions reach the store as they are made |
 | A role with no `[roles.<name>]` table or `activations = false` | Not moved yet |
+| The chief of staff (section 1, Areas) | By design, not because it has not moved yet: it holds the machines and the tools from outside yard, so it can repair a broken yard |
 | Lane agents | Already started per park by the conductor; unchanged |
 | Work that needs a watcher across hours with no event to wake on | Not covered. Express it as a commitment with a trigger or a time |
+
+Amended: owner 2026-12-19, one role per repo (the chief of staff's row).
 
 ### A live session attached to a topic
 
@@ -854,7 +866,7 @@ A session is a role's memory of one subject: one conversation in the harness tha
 | A fired commitment or `wake_on` match with no ticket | Each firing is its own session. One session per repeating commitment would carry every pass's subjects; its continuity is the journal and the headlines |
 | `improve` | Each run is its own session |
 
-Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improve`; and `lane`, a lane's author session with no role, pipeline.md section 4), `key`, `job` (the harness conversation, or NULL before the first activation), `fixed_hash`, `shown_seq` (the store sequence number the session's last prompt was built at), `last_ended_at`, `compactions`, `reset_at`, `reset_why`. `activations` gains `session_id`. Activations of one session run one at a time (section 5).
+Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improve`; and `lane`, a lane's author session with no role, pipeline.md section 4), `key`, `job` (the harness conversation, or NULL before the first activation), `fixed_hash`, `shown_seq` (the store sequence number the session's last prompt was built at), `shown_event` (the newest ticket event seq the session's last prompt listed, kept as it was by a prompt that lists none; events keep their own sequence, apart from the store's writes), `last_ended_at`, `compactions`, `reset_at`, `reset_why`. `activations` gains `session_id`. Activations of one session run one at a time (section 5).
 
 - A session's first activation starts a conversation in the harness with the full brief (section 6).
 - Every later activation resumes that conversation, however long ago the last one ended. Its prompt is the boundary prompt below.
@@ -885,7 +897,9 @@ What changed since `shown_seq`, in a boundary prompt:
 - Each decision, by any role, that part 7 of a brief built now would carry and that was recorded after `shown_seq`, whole, within `decisions_max_bytes`, with the part's left-out line.
 - Each lesson matching the subject that was added, rescoped or retired after `shown_seq`, within `lessons_matched_max_bytes`.
 
-What is new on its subject, in a boundary prompt: a post addressed to the role, tagging it, replying to one of its posts, or written in a thread whose only subscribers are the role and the writer is given whole (a reply with no `--to` names no addressee, so in a thread of two it is to the role). Every other post since `shown_seq` is one line, as a headline is, with `yard read --topic <id>` for the text. A role brought into a topic for one question is subscribed to it from then on, and the topic's later traffic is mostly not its business; it may unsubscribe (`yard topic unsubscribe`), and it should not pay to read it all on its next wake either.
+What is new on its subject, in a boundary prompt, is append-only: nothing the session was already sent is sent again. For a park, that is the ticket's events after the session's `shown_event`, the posts in the park's topic after its `shown_seq`, and the new park's report when no earlier activation of the session was on that park, whatever the event cursor says; not the ticket's title and done-when list, the earlier park's report or the events before (t-1077). Nothing new leaves the subject out. A session whose last prompt predates `shown_event` gets the whole subject part once. A post or topic with nothing new is given without the earlier activations' final text, which the session holds; a post the session was already on is left out. A fired commitment's subject part holds no events: its text and what matched are new on each firing, so they are sent, without that final text.
+
+For a topic's posts: a post addressed to the role, tagging it, replying to one of its posts, or written in a thread whose only subscribers are the role and the writer is given whole (a reply with no `--to` names no addressee, so in a thread of two it is to the role). Every other post since `shown_seq` is one line, as a headline is, with `yard read --topic <id>` for the text. A role brought into a topic for one question is subscribed to it from then on, and the topic's later traffic is mostly not its business; it may unsubscribe (`yard topic unsubscribe`), and it should not pay to read it all on its next wake either.
 
 A boundary prompt opens with how long ago the session last ran and the line "read a file or document again before you rely on what you read earlier". The store's changes are in the prompt; a checkout's are not.
 

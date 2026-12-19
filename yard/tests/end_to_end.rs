@@ -459,9 +459,8 @@ mod workflow_edit {
         assert_eq!(record[record.len() - 2..], ["parked", "unparked"]);
         world.run(ticket);
         *remote.lock().unwrap() = Some(sha("c2"));
-        // Pushed after the send-back: a ruling is refused, a plain unpark goes on.
-        assert!(matches!(unpark(), Err(StoreError::Refused { .. })));
-        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+        // Pushed after the send-back: the ruling records the push and goes on.
+        unpark().unwrap();
         let record = world.record(ticket);
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
     }
@@ -658,22 +657,17 @@ mod workflow_edit {
     }
 
     /// The first row: the remote branch at the held head releases the park
-    /// by a plain unpark. A ruling is refused, so a send-back whose head
-    /// was pushed after the card was drawn does not go on with the change
-    /// (t-618).
+    /// by a plain unpark, or by a ruling, which is kept as the reason and
+    /// sends nothing back (t-1061).
     #[test]
-    fn a_ruling_after_the_held_head_was_pushed_is_refused_and_a_plain_unpark_goes_on() {
+    fn a_ruling_after_the_held_head_was_pushed_goes_on_like_a_plain_unpark() {
         let remote = Arc::new(Mutex::new(None));
         let world = world(remote.clone());
         let ticket = parked_edit(&world, None);
         *remote.lock().unwrap() = Some(sha("c1"));
 
-        let reason = ruling_refused(&world, ticket);
-        assert!(reason.contains("already on the remote"), "{reason}");
-        assert!(world.store.parked(ticket).unwrap());
-        assert!(!world.record(ticket).contains(&"push.done".to_string()));
-
-        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+        rule(&world, ticket).unwrap();
+        assert!(!world.store.parked(ticket).unwrap());
         let record = world.record(ticket);
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
         world.git.set_workflow_files(&[file(

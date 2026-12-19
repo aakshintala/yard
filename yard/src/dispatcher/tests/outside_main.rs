@@ -11,7 +11,7 @@ use super::*;
 fn a_failed_check_outside_main_checks_goes_to_the_roles_alerts_names() {
     let dir = TempDir::new("disp", "main-outside-routed");
     let text = format!(
-        "{}\n[roles.ops]\n\n[roles.design]\n\n[alerts]\n\
+        "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.design]\n\n[alerts]\n\
          check_outside_main = [\"ops\", \"design\"]\n",
         crate::config::testing::text("yard.db")
     );

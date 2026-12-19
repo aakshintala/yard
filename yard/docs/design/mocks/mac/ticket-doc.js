@@ -92,7 +92,7 @@ a { color: var(--owner); }
 .tdoc.narrow .body { margin-top: 28px; }
 `;
   document.head.insertAdjacentHTML("beforeend", `<style>${CSS}</style>`);
-  const C = { coordinator: "#B4306A", flywheel: "#7B3FA0", surveyor: "#2F5DA8" };
+  const C = { coordinator: "#B4306A", birch: "#7B3FA0", alder: "#2F5DA8" };
   const CHECK = `<svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 6.2 5 8.6 9.6 3.6"/></svg>`;
   const CHEV = `<svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5 10.5 8 6 12.5"/></svg>`;
   const BACK = `<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 8H3.5M7.5 3.5 3 8l4.5 4.5"/></svg>`;
@@ -135,17 +135,17 @@ a { color: var(--owner); }
     const rev1 = { name: "Review round 1", out: "1 finding, fixed", time: "01:26 to 01:27", steps: [
       ["r", "01:26", "CI passed"],
       ["find", "01:27", { sev: "P2", file: "yard/tests/service.rs:894", text: "changes the service timeout test, but the ticket only asks to rewrite or remove the ignored invariant.", res: "Closed by the fix in round 1" }]] };
-    const fixSteps = [["r", "01:30", "Fixed the finding on 6e76fe9"], ["bad", "01:34", "The local check failed after the fix, on 6e76fe9" + log()], ["park", "01:36", "Parked for flywheel: the job failed at the check"]];
+    const fixSteps = [["r", "01:30", "Fixed the finding on 6e76fe9"], ["bad", "01:34", "The local check failed after the fix, on 6e76fe9" + log()], ["park", "01:36", "Parked for birch: the job failed at the check"]];
     if (parked) {
-      const fix = { name: "Fix", out: "check failed, parked for flywheel", time: "01:30 to 01:36", mk: "park", cur: true, steps: fixSteps };
+      const fix = { name: "Fix", out: "check failed, parked for birch", time: "01:30 to 01:36", mk: "park", cur: true, steps: fixSteps };
       return { ms: "health", title: true,
-        status: status("parked", "Parked for flywheel: the job failed at the check.", "The local check failed after the fix, on 6e76fe9. Parked since 01:36, nobody has answered yet.",
+        status: status("parked", "Parked for birch: the job failed at the check.", "The local check failed after the fix, on 6e76fe9. Parked since 01:36, nobody has answered yet.",
           `<button class="btn pri">Unpark</button><button class="btn">Answer</button>`),
-        rail: facts([["State", "Parked for flywheel"], ["Milestone", "<a href=\"#\">health</a>"], ["PR", "<a href=\"#\">#253</a>"], ["Review", "1 round"], ["Cost", "6 jobs, not recorded", 1],
+        rail: facts([["State", "Parked for birch"], ["Milestone", "<a href=\"#\">health</a>"], ["PR", "<a href=\"#\">#253</a>"], ["Review", "1 round"], ["Cost", "6 jobs, not recorded", 1],
           ["Labels", `<a href="#" class="lb free">area:tests</a><a href="#" class="lb free">flaky</a>`], ["Threads", `<a class="lnk" href="#">#flaky-tests</a>`], ["Filed", "design, 3 Dec"]], ["Changes", "Issue #218"]),
         y: false, acts: [filed, build, rev1, fix] };
     }
-    const fix = { name: "Fix", out: "check failed, parked for flywheel 9 h", time: "01:30 to 11:08", steps: [...fixSteps,
+    const fix = { name: "Fix", out: "check failed, parked for birch 9 h", time: "01:30 to 11:08", steps: [...fixSteps,
       ["role", "11:08", { who: "coordinator", did: "pushed 5e3c539 and unparked", note: "The check failed on main's flaky <code>hook_child_output</code> test, not on this change (t&#8209;8). Rebased on main and reran; it passes." }]] };
     const rev2 = { name: "Review round 2", out: "clean", time: "11:35 to 11:42", steps: [["r", "11:35", "Check passed on 5e3c539"], ["r", "11:35", "Pushed 5e3c539"], ["r", "11:40", "CI passed"], ["r", "11:42", "Verified: no open findings"]] };
     const merged = { name: "Merged", out: "PR #253 as c3fb84f", time: "11:42", mk: "good", steps: [["r", "11:42", "Merged PR <a href=\"#\">#253</a> as c3fb84f"], ["r", "11:42", "Closed issue <a href=\"#\">#218</a>"]] };
@@ -162,9 +162,9 @@ a { color: var(--owner); }
   const T428 = () => ({ ms: "1-holds-up",
     status: status("running", "Checking the fix from review round 1, on the Mac.", "Started 09:12"),
     rail: facts([["State", "Running"], ["Milestone", "<a href=\"#\">1-holds-up</a>"], ["PR", "<a href=\"#\">#861</a>"], ["Review", "1 round"], ["Cost", "4 jobs, $3.10"],
-      ["Labels", `<span class="lb urgent">urgent</span><a href="#" class="lb free">tests</a>`], ["Threads", `<a class="lnk" href="#">#flaky-tests</a>`], ["Filed", "flywheel, 8 Dec"]], ["Changes"]),
+      ["Labels", `<span class="lb urgent">urgent</span><a href="#" class="lb free">tests</a>`], ["Threads", `<a class="lnk" href="#">#flaky-tests</a>`], ["Filed", "birch, 8 Dec"]], ["Changes"]),
     y: false, acts: [
-      { name: "Filed", out: "by flywheel, from <a href=\"#\">#flaky-tests</a>", time: "8 Dec 22:40", mk: "filed", steps: [["r", "22:40", "Claimed on the Mac"]] },
+      { name: "Filed", out: "by birch, from <a href=\"#\">#flaky-tests</a>", time: "8 Dec 22:40", mk: "filed", steps: [["r", "22:40", "Claimed on the Mac"]] },
       { name: "Build", out: "passed after 1 repair", time: "22:41 to 23:20", steps: [["r", "22:41", "Asked no questions"], ["r", "22:58", "Built 4a1e09c"],
         ["bad", "23:12", "The local check failed on 4a1e09c" + log()], ["r", "23:18", "Repaired, passed on 9d03b71"], ["r", "23:20", "Pushed 9d03b71"], ["r", "23:20", "Opened PR <a href=\"#\">#861</a>"]] },
       { name: "Review round 1", out: "1 finding, fixed", time: "23:34 to 23:41", steps: [["r", "23:34", "CI passed"],

@@ -82,7 +82,7 @@ fn a_branch_that_recreates_an_entry_main_deleted_fails() {
     add(&root, "a::b", "t-1");
     commit(&root, "branch recreates a::b");
 
-    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    let (ok, text) = check(&root, ("QUARANTINE_BASE", "main"));
     assert!(!ok, "should fail: {text}");
     assert!(
         text.contains(&format!("{DIR}/a::b")),
@@ -103,7 +103,7 @@ fn a_branch_adding_a_brand_new_entry_passes() {
     add(&root, "e::f", "t-3");
     commit(&root, "branch adds e::f");
 
-    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    let (ok, text) = check(&root, ("QUARANTINE_BASE", "main"));
     assert!(ok, "should pass: {text}");
 }
 
@@ -120,7 +120,7 @@ fn a_branch_cut_before_a_removal_that_merges_it_passes() {
     git(&root, &["merge", "-q", "main", "-m", "merge main"]);
     assert!(!root.join(DIR).join("a::b").exists());
 
-    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    let (ok, text) = check(&root, ("QUARANTINE_BASE", "main"));
     assert!(ok, "should pass: {text}");
 }
 
@@ -133,7 +133,7 @@ fn on_main_a_brought_back_entry_only_warns() {
     add(&root, "a::b", "t-1");
     commit(&root, "a squash brings a::b back");
 
-    let (ok, text) = check(&root, ("FILE_SIZE_MODE", "main"));
+    let (ok, text) = check(&root, ("QUARANTINE_MODE", "main"));
     assert!(ok, "should only warn: {text}");
     assert!(
         text.contains("warning") && text.contains("a::b") && text.contains(&removed_by),
@@ -154,7 +154,7 @@ fn an_app_entry_main_deleted_that_comes_back_fails() {
     std::fs::write(app.join("ui::x"), "t-4\n").unwrap();
     commit(&root, "branch recreates ui::x");
 
-    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    let (ok, text) = check(&root, ("QUARANTINE_BASE", "main"));
     assert!(!ok, "should fail: {text}");
     assert!(
         text.contains("yard/scripts/quarantine/app/ui::x"),
@@ -178,7 +178,7 @@ fn an_entry_main_deleted_at_its_old_place_and_a_branch_adds_in_a_folder_fails() 
     add(&root, "old::tests::fixed", "t-6");
     commit(&root, "branch adds it in the yard folder");
 
-    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    let (ok, text) = check(&root, ("QUARANTINE_BASE", "main"));
     assert!(!ok, "should fail: {text}");
     assert!(
         text.contains(&format!("{DIR}/old::tests::fixed")) && text.contains(&removed_by),
