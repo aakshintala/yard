@@ -222,6 +222,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut body = serde_json::json!({"id": 500, "title": "T", "state": "open", "posts": []});
         body["direct_in"] = 80.into();
+        body["direct_role"] = "design".into();
         body["members"] = serde_json::json!(["owner", "design", "flywheel"]);
         fake.serve("/api/topics/500", body.to_string());
         let rt = opened(&fake, PHONE, 500);
