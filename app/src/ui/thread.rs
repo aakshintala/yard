@@ -640,10 +640,12 @@ pub(super) fn uncover(st: &mut State) -> bool {
     }
     let id = match st.top_mut() {
         Screen::Thread(t) if t.covered => {
-            t.covered = false;
             if t.reading {
+                // A read out may predate the cover: stay covered, so the next frame after it
+                // lands reads again.
                 return false;
             }
+            t.covered = false;
             t.id
         }
         _ => return false,
@@ -1859,13 +1861,67 @@ pub(crate) mod tests {
             rt.frame(1.0 / 60.0);
         }
         let reads = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/topics/10")).count();
-        let before = reads(&fake);
+        // A read is counted in `seq` the moment it is asked for, so no wait is needed.
+        let seq = |rt: &mut Runtime<State>| {
+            let mut n = 0;
+            rt.update(|st, _| {
+                n = st.screens.iter().map(|(_, s)| s).filter_map(|s| if let Screen::Thread(t) = s { Some(t.seq) } else { None }).sum::<u64>()
+            });
+            n
+        };
+        let (before, asked) = (seq(&mut rt), reads(&fake));
         for _ in 0..4 {
             rt.frame(2.0);
         }
-        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_eq!(seq(&mut rt), before, "a covered thread asked for a read");
+        assert_eq!(reads(&fake), asked, "a covered thread reads again");
+        // Back on top: one read at once, then the five-second schedule again.
+        rt.update(|st, _| {
+            super::super::back(st);
+        });
         rt.frame(0.1);
-        assert_eq!(reads(&fake), before, "a covered thread reads again");
+        assert_eq!(seq(&mut rt), before + 1, "no read at once on return");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        assert_eq!(reads(&fake), asked + 1);
+        rt.frame(4.0);
+        assert_eq!(seq(&mut rt), before + 1, "polled before five seconds");
+        rt.frame(1.5);
+        assert_eq!(seq(&mut rt), before + 2, "no periodic read after return");
+    }
+
+    #[test]
+    fn a_thread_covered_with_a_read_out_reads_again_when_it_lands_on_top() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.update(|st, _| {
+            super::super::push(st, Screen::Stub(super::super::stub::Stub::new("Over")));
+            if let Some(Screen::Thread(t)) = st.screens.iter_mut().map(|(_, s)| s).find(|s| matches!(s, Screen::Thread(_))) {
+                t.reading = true;
+            }
+        });
+        rt.frame(0.1);
+        rt.update(|st, _| {
+            super::super::back(st);
+        });
+        let mut seq = 0;
+        rt.update(|st, _| {
+            if let Screen::Thread(t) = st.top() {
+                seq = t.seq;
+            }
+        });
+        rt.frame(0.1);
+        rt.update(|st, _| {
+            if let Screen::Thread(t) = st.top_mut() {
+                assert_eq!(t.seq, seq, "read while one was out");
+                t.reading = false;
+            }
+        });
+        rt.frame(0.1);
+        rt.update(|st, _| {
+            if let Screen::Thread(t) = st.top() {
+                assert_eq!(t.seq, seq + 1, "no catch-up read after it landed");
+            }
+        });
     }
 
     #[test]
