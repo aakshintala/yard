@@ -123,9 +123,9 @@ system-list "" 300 89 892 703 bg=#e0e0e0 ink=#202020
 - "Cause" 332 779 644 12 bg=#e0e0e0 ink=#606060
 - "Rounds" 984 779 84 12 bg=#e0e0e0 ink=#606060
 - "Share" 1076 779 84 12 bg=#e0e0e0 ink=#606060
-- "spec gap" 332 799 57 20 bg=#e0e0e0 ink=#e0e0e0
-- "2.0" 984 799 84 20 bg=#e0e0e0 ink=#e0e0e0
-- "50%" 1076 799 84 20 bg=#e0e0e0 ink=#e0e0e0
+- "spec gap" 332 799 57 20 cut by the foot ink=#1a1c1fff
+- "2.0" 984 799 84 20 cut by the foot ink=#1a1c1fff
+- "50%" 1076 799 84 20 cut by the foot ink=#1a1c1fff
 - "regression" 332 829 65 20 empty
 - "1.0" 984 829 84 20 empty
 - "25%" 1076 829 84 20 empty

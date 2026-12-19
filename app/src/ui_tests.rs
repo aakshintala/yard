@@ -601,8 +601,13 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             .flatten()
             .filter(|&(at, _)| i > at)
             .fold(foot, |clip, (_, end)| end.min(clip));
+        // A text below a list's foot but above the window's is cut by the window's foot alone.
         let sliver = text.is_some()
-            && seen.is_some_and(|[_, y, _, h]| y < clip && (clip - y) < h * 0.5 - 0.5);
+            && seen.is_some_and(|[_, y, _, h]| {
+                [clip, foot]
+                    .into_iter()
+                    .any(|c| y < c && (c - y) < h * 0.5 - 0.5)
+            });
         let seen = seen.map(|[x, y, w, h]| {
             if text.is_some() && y + h > foot + 0.5 {
                 [x, y, w, (foot - y).max(0.0)]
