@@ -88,7 +88,7 @@ pub struct Fake {
     /// stored, `body` is served at `path` from then on. Any other write changes nothing.
     after: Mutex<Vec<(String, String, String)>>,
     /// The URL of each write once its after-pages were served: see [`Fake::handled`].
-    handled: Mutex<Vec<String>>,
+    handled: (Mutex<Vec<String>>, Condvar),
     /// The challenges given and not yet used, by id: the path and body each was asked for.
     issued: Mutex<HashMap<String, (String, String)>>,
     /// Every challenge asked for, as `(path, body)`.
@@ -139,7 +139,7 @@ impl Fake {
             writes: Mutex::new((200, "{\"ok\":true}".into())),
             lost: Mutex::new(None),
             after: Mutex::default(),
-            handled: Mutex::default(),
+            handled: (Mutex::default(), Condvar::new()),
             issued: Mutex::default(),
             challenged: Mutex::default(),
             assertion: Mutex::new(false),
@@ -347,7 +347,19 @@ impl Fake {
     /// The URLs of the writes the console has finished taking in, after-pages served: unlike
     /// [`Fake::written`], which a write joins as it arrives.
     pub fn handled(&self) -> Vec<String> {
-        self.handled.lock().unwrap().clone()
+        self.handled.0.lock().unwrap().clone()
+    }
+
+    /// Waits until a write whose URL ends with `suffix` has been handled: stored, and its
+    /// after-pages served. A condition, not a clock. False if `limit` passes first.
+    pub fn wait_for_handled(&self, suffix: &str, limit: std::time::Duration) -> bool {
+        let handled = self.handled.0.lock().unwrap();
+        let (handled, _) = self
+            .handled
+            .1
+            .wait_timeout_while(handled, limit, |h| !h.iter().any(|u| u.ends_with(suffix)))
+            .unwrap();
+        handled.iter().any(|u| u.ends_with(suffix))
     }
 
     pub fn written(&self) -> Vec<(Method, String, Vec<u8>)> {
@@ -753,7 +765,8 @@ impl Fake {
                 self.serve(&read, body);
             }
         }
-        self.handled.lock().unwrap().push(url.to_owned());
+        self.handled.0.lock().unwrap().push(url.to_owned());
+        self.handled.1.notify_all();
         let mut held = self.writes_held.0.lock().unwrap();
         while *held {
             held = self.writes_held.1.wait(held).unwrap();
