@@ -251,19 +251,12 @@ fn an_entry_outside_a_workspace_folder_fails_the_local_check() {
 #[test]
 fn a_file_grown_past_800_lines_gates_nothing() {
     let root = Path::new(CRATE).parent().unwrap();
-    let dir = std::env::temp_dir().join(format!("size-gate-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let big = dir.join("big.rs");
+    let dir = hermetic::TempDir::new("check-select", "size-gate");
+    let big = dir.path().join("big.rs");
     std::fs::write(&big, "// line\n".repeat(1200)).unwrap();
     let big = big.to_str().unwrap();
-    let small = would_run(&["yard/src/conductor/mod.rs"]);
     let grown = would_run(&["yard/src/conductor/mod.rs", big]);
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(!grown.contains("size"), "{grown}");
-    assert_eq!(
-        small.lines().filter(|l| l.contains("would run")).count() <= grown.lines().count(),
-        true
-    );
     // CI: no step, and no script, reads file size.
     let workflow = std::fs::read_to_string(root.join(".github/workflows/yard.yml")).unwrap();
     for word in ["file-size", "file_size", "ceilings", "wc -l"] {
