@@ -274,7 +274,7 @@ Preconditions:
 
 | Needed | From |
 |---|---|
-| The box install | The owner's step list |
+| The install on yardd's host | The owner's step list |
 | Per-repo settings, slots, required checks, caps and guards | repos.md sections 2 to 5 |
 | A list of models per step, and readings from jobs | models.md (A list per step) and models.md (The quota reading) |
 | Parks with takers and topics; `environment` and `denied` | parks.md (Every park has one taker) |
@@ -395,7 +395,7 @@ The batch passes when, within 7 days of its start, 3 of the 4 have merged under 
 | F1 | The new box installed, with yard's worker on it | Owner, then the yard coordinator |
 | F2 | Fiber's block in yard's config, as above; `yard doctor` clean for it | Yard coordinator |
 | F3 | The old tools' ready list skips `yard` issues | Flywheel |
-| F4 | `failed_test_pattern` for cargo-nextest, measured, and the local check's time on the box read from the old tools' gate journals | Yard coordinator |
+| F4 | `failed_test_pattern` for cargo-nextest, measured, and the local check's time on yardd's host read from the old tools' gate journals | Yard coordinator |
 | F5 | A second review for named paths (below) | Yard ticket |
 | F6 | The charters for flywheel and surveyor on yard: what each decides and which parks it takes | Each role, ratified by the other |
 | F7 | The old tools' figure for hands per merged ticket, for the batch's kind of ticket. Counted on 2026-12-12 over 7 merged `ready-for-agent` tickets: a median of 1 flywheel ruling and a mean of 2.3, or 2 and 3.3 counting the mark-ready step. `needs-plan` tickets take 6 to 15 | Done |

@@ -1,16 +1,107 @@
 //! The channel's shelf as the console reads it (`docs/design/console-api.md`,
 //! The channel's shelf, Contract): `GET /api/works/{slug}/shelf` and
 //! `GET /api/general/shelf`, `shelf[]` on a topic and `shelves[]` on a
-//! ticket. The rows themselves are `crate::store::shelf`'s.
+//! ticket. And its writes, each a session write by the owner:
+//! `POST /api/works/{slug}/shelf` and `/api/general/shelf`,
+//! `POST /api/shelf/{id}/pin` and `DELETE /api/shelf/{id}`. The rows
+//! themselves are `crate::store::shelf`'s.
 //!
-//! Edit it for: the shape of a shelf read.
+//! Edit it for: the shape of a shelf read or write.
 
 use std::cmp::Reverse;
 
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::store::{ShelfItem, ShelfKind, Store, StoreError};
+use super::writes::{Refusal, parse};
+use crate::store::{OWNER, ShelfItem, ShelfKind, ShelfPut, Store, StoreError};
 use crate::types::TicketId;
+
+/// The body of a put: `{"ticket": "t-<n>"}` or `{"url": "...", "title": "..."}`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Put {
+    #[serde(default)]
+    ticket: Option<String>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pin {
+    pinned: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Nothing {}
+
+/// `POST /api/works/{slug}/shelf`, or with no `work` `/api/general/shelf`:
+/// 400 `body` for a body with neither `ticket` nor `url`, both, or a
+/// `title` beside `ticket`; 400 `title` for a link with no title or a blank
+/// one; then the store's refusals (`ref`, 404 `work`, 409 `duplicate`).
+pub(super) fn put(
+    store: &Store,
+    work: Option<&str>,
+    body: &[u8],
+) -> Result<(Value, Option<i64>), Refusal> {
+    let Put { ticket, url, title } = parse(body)?;
+    let put = match (ticket, url, title) {
+        (Some(ticket), None, None) => ShelfPut::Ticket(ticket),
+        (None, Some(_), None) => {
+            return Err(Refusal::coded(400, "title", "a link needs a title"));
+        }
+        (None, Some(url), Some(title)) => ShelfPut::Link { url, title },
+        _ => {
+            return Err(Refusal::coded(
+                400,
+                "body",
+                "send {\"ticket\": \"t-<n>\"} or {\"url\": \"...\", \"title\": \"...\"}",
+            ));
+        }
+    };
+    let item = store.put_on_shelf(work, &put, OWNER)?;
+    let reply = json!({ "ok": true, "text": "Put on the shelf", "item": item_json(store, &item)? });
+    Ok((reply, None))
+}
+
+/// `POST /api/shelf/{id}/pin` with `{"pinned": true}` or `false`. Both are
+/// idempotent; 404 `missing` for an id no shelf holds.
+pub(super) fn pin(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i64>), Refusal> {
+    let Pin { pinned } = parse(body)?;
+    let item = store.pin_shelf_item(item_id(id)?, pinned, OWNER)?;
+    let text = match pinned {
+        true => "Pinned",
+        false => "Unpinned",
+    };
+    let reply = json!({ "ok": true, "text": text, "item": item_json(store, &item)? });
+    Ok((reply, None))
+}
+
+/// `DELETE /api/shelf/{id}`, with no body or `{}`. 404 `missing` for an id
+/// no shelf holds.
+pub(super) fn remove(
+    store: &Store,
+    id: &str,
+    body: &[u8],
+) -> Result<(Value, Option<i64>), Refusal> {
+    if !body.is_empty() {
+        let Nothing {} = parse(body)?;
+    }
+    let item = store.remove_shelf_item(item_id(id)?)?;
+    Ok((
+        json!({ "ok": true, "text": "Removed from the shelf", "id": item.id }),
+        None,
+    ))
+}
+
+fn item_id(id: &str) -> Result<i64, Refusal> {
+    id.parse()
+        .map_err(|_| Refusal::coded(404, "missing", &format!("no shelf holds item {id}")))
+}
 
 /// `GET /api/works/{slug}/shelf`, or with no `work` `GET /api/general/shelf`;
 /// `None` for a slug no piece of work or stream has. Sections: `pinned`,
@@ -81,7 +172,7 @@ fn all_json(store: &Store, items: &[ShelfItem]) -> Result<Vec<Value>, StoreError
 /// a ticket item's title is the ticket's current one, and it adds `state`, as `GET /api/tickets` gives it, and `lane`,
 /// the host of its newest run while it runs, else null. A ticket the store
 /// no longer has reads both as null.
-fn item_json(store: &Store, item: &ShelfItem) -> Result<Value, StoreError> {
+pub(crate) fn item_json(store: &Store, item: &ShelfItem) -> Result<Value, StoreError> {
     let mut value = json!({
         "id": item.id,
         "kind": item.kind.word(),

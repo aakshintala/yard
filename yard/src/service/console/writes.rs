@@ -83,6 +83,16 @@ pub enum Target {
     /// `POST /api/needs-you/dismiss`: the owner takes alerts out of Needs
     /// you (console-api.md, Needs you, Dismiss). A session write.
     Dismiss,
+    /// `POST /api/works/{slug}/shelf`, or with `None` `/api/general/shelf`:
+    /// put a ticket or a link on a channel's shelf. A session write.
+    Shelve(Option<String>),
+    /// `POST /api/shelf/{id}/pin`: pin or unpin an item. A session write.
+    ShelfPin(String),
+    /// `/api/shelf/{id}`, which only `DELETE` writes: the route makes a
+    /// `DELETE` of it [`Target::Unshelve`].
+    ShelfItem(String),
+    /// `DELETE /api/shelf/{id}`: remove an item. A session write.
+    Unshelve(String),
 }
 
 impl Target {
@@ -104,6 +114,8 @@ impl Target {
             ["permissions", id] => return Some(Target::Permission(id.to_string())),
             ["passkeys", id] => return Some(Target::Passkey(id.to_string())),
             ["needs-you", "dismiss"] => return Some(Target::Dismiss),
+            ["general", "shelf"] => return Some(Target::Shelve(None)),
+            ["shelf", id] => return Some(Target::ShelfItem(id.to_string())),
             _ => {}
         }
         let [base, id, action] = parts[..] else {
@@ -112,6 +124,8 @@ impl Target {
         let id = id.to_string();
         match (base, action) {
             ("works", "hidden") => Some(Target::Hidden(id)),
+            ("works", "shelf") => Some(Target::Shelve(Some(id))),
+            ("shelf", "pin") => Some(Target::ShelfPin(id)),
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
             ("topics", "subscribe") => Some(Target::Subscribe(id)),
@@ -255,6 +269,16 @@ impl From<StoreError> for Refusal {
             // The session log's readers refused it (harness.md section 3).
             StoreError::SessionRefused(why) => return Refusal::coded(403, "forbidden", why),
             StoreError::Lookup(why) => return Refusal::coded(400, "bad_request", why),
+            // A shelf write refused: 409 `duplicate`, 404 for a slug or
+            // item not there, else 400 `ref` or `title`.
+            StoreError::Shelf { code, reason } => {
+                let status = match *code {
+                    "duplicate" => 409,
+                    "work" | "missing" => 404,
+                    _ => 400,
+                };
+                return Refusal::coded(status, code, reason);
+            }
             // A file refused: 413 `size`, 404 for one not there, else 400
             // `kind` or `files`.
             StoreError::File { code, reason } => {
@@ -465,7 +489,7 @@ pub fn slug_of(name: &str) -> String {
 
 /// The body as `T`. Serde reads a struct from an array too, by position, so
 /// the body must first be an object.
-fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
+pub(super) fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
     let value: Value = serde_json::from_slice(body).map_err(|error| bad_body(error.to_string()))?;
     if !value.is_object() {
         return Err(bad_body("it must be an object".into()));
@@ -671,6 +695,10 @@ pub fn run(
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
         Target::Hidden(slug) => hidden_write(store, slug, body),
+        Target::Shelve(work) => super::shelf::put(store, work.as_deref(), body),
+        Target::ShelfPin(id) => super::shelf::pin(store, id, body),
+        Target::Unshelve(id) => super::shelf::remove(store, id, body),
+        Target::ShelfItem(_) => Err(Refusal::new(405, "Method Not Allowed")),
         Target::Dismiss => {
             let Dismiss { topics } = parse(body)?;
             let dismissed = store.dismiss_alerts(&topics)?;
