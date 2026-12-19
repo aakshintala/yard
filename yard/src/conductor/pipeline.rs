@@ -311,14 +311,14 @@ impl Pipeline {
             &[("done", "check")],
         );
         fix_ci.limit = Some(Limit::FIX_CI);
-        // The question pass runs before the work has a shape: its session
-        // is its own.
-        let mut questions = Node::new(
+        // The question pass is `continue`, the default: it starts the lane's
+        // author session, and diagnose or build resumes it instead of reading
+        // the ticket, docs and code again (t-1083).
+        let questions = Node::new(
             "questions",
             NodeType::Job(Brief::Questions),
             &[("done", "diagnose")],
         );
-        questions.session = Some(Session::Fresh);
         // A review by a third model family, for a head that touches the
         // repo's `second_review` paths: the merge step finds the head does.
         let mut second_review = Node::new(
