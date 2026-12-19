@@ -162,8 +162,8 @@ use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
 pub use activations::{
-    ATTACH_STALE_SECS, Activating, Activation, ActivationState, EndReason, Ended, Exit, Started,
-    WAKE_ON_FORMS, WakeOn,
+    ATTACH_STALE_SECS, Activating, Activation, ActivationState, DECLARED_WHY_MAX, Declare,
+    Declared, EndReason, Ended, Exit, Started, WAKE_ON_FORMS, WakeOn,
 };
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub(crate) use backup_copy::pre_migration_copy_time;

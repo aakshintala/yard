@@ -1,0 +1,328 @@
+//! t-1156: an activation that declares its own end with `yard activation
+//! end`, a post to `all` put to another name, and where a role's own
+//! failed-twice alert goes (roles.md section 3; D-1156-1).
+
+use super::*;
+use crate::store::{Declare, Post, StoreError};
+
+impl Harness {
+    /// The role's post to `all` on `ticket`, tagging `tags`: a root.
+    fn to_all(&self, ticket: TicketId, tags: &[&str]) -> i64 {
+        let new = NewPost {
+            sender: ROLE.to_string(),
+            addressee: Some("all".to_string()),
+            kind: PostKind::Post,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: "Which way should the park go?".to_string(),
+        };
+        let tags: Vec<String> = tags.iter().map(|tag| tag.to_string()).collect();
+        self.store.new_post_tagged(&new, &tags).unwrap().id
+    }
+
+    /// A post of the role's to `all` in no thread and on no ticket: work
+    /// recorded somewhere the subject's rules do not look.
+    fn elsewhere(&self) -> i64 {
+        self.post(ROLE, "all", PostKind::Post, None)
+    }
+
+    fn declare(&self, id: i64, declare: Declare, why: &str) -> Result<Activation, StoreError> {
+        self.store.declare_activation_end(id, &declare, why)
+    }
+
+    /// The alerts `yardd` wrote to `to`.
+    fn alerts_to(&self, to: &str) -> Vec<Post> {
+        let filter = PostFilter {
+            addressee: to,
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        };
+        let posts = self.store.read_posts(&filter).unwrap();
+        posts
+            .into_iter()
+            .filter(|post| post.sender == "yardd" && post.addressee == to)
+            .collect()
+    }
+}
+
+/// Activations 102 and 103: on a post subject, the role recorded its work
+/// in another thread and judged the post needed no reply. Undeclared, the
+/// pair ended `unsettled` and alerted the owner; declared, the first ends
+/// `settled`, with its line on the row, and nothing alerts.
+#[test]
+fn a_post_subject_whose_work_went_elsewhere_ends_settled_when_declared() {
+    let mut h = harness("");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    let [id] = h.tick().try_into().unwrap();
+    h.writing(Some(id));
+    h.elsewhere();
+    let row = h
+        .declare(
+            id,
+            Declare::Settled,
+            "  recorded in the other thread; no reply owed ",
+        )
+        .unwrap();
+    let declared = row.declared.unwrap();
+    assert_eq!(declared.end, EndReason::Settled);
+    assert_eq!(declared.why, "recorded in the other thread; no reply owed");
+    h.writing(None);
+    h.jobs.hold(false);
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
+    assert_eq!(h.rows().len(), 1);
+    assert!(h.alerts().is_empty(), "{:?}", h.alerts());
+}
+
+/// The same pair undeclared still ends `unsettled` twice: with no
+/// declaration the rules decide as before.
+#[test]
+fn the_same_post_subject_undeclared_still_ends_unsettled_twice() {
+    let mut h = harness("");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    let [first] = h.tick().try_into().unwrap();
+    h.writing(Some(first));
+    h.elsewhere();
+    h.writing(None);
+    h.jobs.hold(false);
+    let [second] = h.tick().try_into().unwrap();
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+    assert_eq!(h.row(second).end_reason, Some(EndReason::Unsettled));
+    assert_eq!(h.alerts_to("switchyard").len() + h.alerts().len(), 1);
+}
+
+/// Activations 104 and 105: on a park, the role put its question to
+/// `all` on the ticket, tagging the role it waits on. Another name is
+/// subscribed to the thread, so the run ends `waiting`, with no retry and
+/// no alert, declaring nothing.
+#[test]
+fn a_park_activation_that_asked_another_role_in_a_post_to_all_ends_waiting() {
+    let mut h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.jobs.hold(true);
+    h.park(t1);
+    let [id] = h.tick().try_into().unwrap();
+    h.writing(Some(id));
+    h.to_all(t1, &["surveyor"]);
+    h.writing(None);
+    h.jobs.hold(false);
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+    assert_eq!(h.rows().len(), 1);
+    assert!(h.alerts().is_empty(), "{:?}", h.alerts());
+}
+
+/// A post to `all` no other name is subscribed to, or on another ticket,
+/// is put to no one: the park run still ends `unsettled`.
+#[test]
+fn a_post_to_all_no_one_else_follows_or_on_another_ticket_does_not_end_waiting() {
+    let mut h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    let t2 = ticket(&h.store, "two", &[]).id;
+    h.jobs.hold(true);
+    h.park(t1);
+    let [id] = h.tick().try_into().unwrap();
+    h.writing(Some(id));
+    h.to_all(t1, &[]);
+    h.to_all(t2, &["surveyor"]);
+    h.writing(None);
+    h.jobs.hold(false);
+    h.tick();
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
+}
+
+/// The same park run declaring `--waiting-on` design's stand-in ends
+/// `waiting` with no post at all; the row keeps the name and the line.
+#[test]
+fn a_park_activation_declaring_waiting_on_a_role_ends_waiting_with_no_post() {
+    let mut h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.jobs.hold(true);
+    h.park(t1);
+    let [id] = h.tick().try_into().unwrap();
+    h.writing(Some(id));
+    h.declare(
+        id,
+        Declare::WaitingOn("surveyor".to_string()),
+        "asked in #8958",
+    )
+    .unwrap();
+    h.writing(None);
+    h.jobs.hold(false);
+    assert!(h.tick().is_empty());
+    let row = h.row(id);
+    assert_eq!(row.end_reason, Some(EndReason::Waiting));
+    let declared = row.declared.unwrap();
+    assert_eq!(declared.on.as_deref(), Some("surveyor"));
+    assert_eq!(declared.why, "asked in #8958");
+    assert!(h.alerts().is_empty(), "{:?}", h.alerts());
+}
+
+/// `--settled` is refused while the park is still parked, saying so, and
+/// allowed once it is unparked.
+#[test]
+fn settled_is_refused_while_the_park_is_still_parked() {
+    let h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.jobs.hold(true);
+    h.park(t1);
+    let [id] = h.tick().try_into().unwrap();
+    let refused = h.declare(id, Declare::Settled, "done").unwrap_err();
+    assert!(
+        refused.to_string().contains("park is still open"),
+        "{refused}"
+    );
+    assert!(h.row(id).declared.is_none());
+    h.store.append_event(t1, "unparked", &json!({})).unwrap();
+    h.declare(id, Declare::Settled, "unparked it").unwrap();
+}
+
+/// `--settled` is refused while a commitment subject is still open.
+#[test]
+fn settled_is_refused_while_the_commitment_is_still_open() {
+    let h = harness("");
+    h.jobs.hold(true);
+    let t1 = ticket(&h.store, "one", &[]).id;
+    let trigger = format!("ticket:{t1}:merged");
+    let commitment = h.store.add_commitment(ROLE, &trigger, "look", 30).unwrap();
+    let subject = crate::store::Subject::parse(&format!("due:{}", commitment.id)).unwrap();
+    let id = h.store.start_activation(ROLE, subject, "owner").unwrap().id;
+    h.tick();
+    let refused = h.declare(id, Declare::Settled, "looked").unwrap_err();
+    assert!(refused.to_string().contains("still open"), "{refused}");
+}
+
+/// The checks on a declaration: a one-line `--why`, a running activation,
+/// and `--waiting-on` a configured role other than its own, or the owner.
+#[test]
+fn a_declaration_needs_one_line_a_running_activation_and_a_name_it_can_wait_on() {
+    let h = harness("");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    let [id] = h.tick().try_into().unwrap();
+    for why in [
+        "",
+        "  ",
+        "one\ntwo",
+        &"x".repeat(crate::store::DECLARED_WHY_MAX + 1),
+    ] {
+        assert!(h.declare(id, Declare::Settled, why).is_err(), "{why:?}");
+    }
+    for name in [ROLE, "nobody"] {
+        let declare = Declare::WaitingOn(name.to_string());
+        assert!(h.declare(id, declare, "why").is_err(), "{name}");
+    }
+    h.declare(
+        id,
+        Declare::WaitingOn("owner".to_string()),
+        "asked the owner",
+    )
+    .unwrap();
+    h.jobs.hold(false);
+    h.tick();
+    assert!(h.declare(id, Declare::Settled, "late").is_err());
+}
+
+/// The last declaration stands, and a write after it does not change the
+/// end; `yard activation show` prints it.
+#[test]
+fn the_last_declaration_stands_over_writes_after_it() {
+    let mut h = harness("");
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    let [id] = h.tick().try_into().unwrap();
+    h.writing(Some(id));
+    h.declare(id, Declare::WaitingOn("surveyor".to_string()), "asked")
+        .unwrap();
+    h.declare(id, Declare::Settled, "answered it myself")
+        .unwrap();
+    // A reply in the subject's thread would end it `waiting` by the rules.
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    h.writing(None);
+    h.jobs.hold(false);
+    h.tick();
+    let row = h.row(id);
+    assert_eq!(row.end_reason, Some(EndReason::Settled));
+    let declared = row.declared.unwrap();
+    assert_eq!(
+        (declared.on, declared.why.as_str()),
+        (None, "answered it myself")
+    );
+}
+
+/// A failed job ends `failed` though it declared: the declaration is read
+/// only on a clean exit.
+#[test]
+fn a_failed_job_ends_failed_though_it_declared() {
+    let h = harness("");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    h.jobs
+        .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+    let [id] = h.tick().try_into().unwrap();
+    h.declare(id, Declare::Settled, "done").unwrap();
+    h.jobs.hold(false);
+    h.tick();
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Failed));
+}
+
+/// Two unsettled ends of the role on a note from the owner.
+fn fails_twice(h: &Harness) {
+    h.post("owner", ROLE, PostKind::Post, None);
+    h.tick();
+    h.tick();
+    assert!(h.tick().is_empty());
+}
+
+/// The role takes its own failed-twice alert by `[alerts]`: the alert goes
+/// to the role's ratifier, here surveyor (the default for flywheel), and
+/// not to the owner.
+#[test]
+fn a_roles_own_failed_alert_goes_to_its_ratifier_not_the_owner() {
+    let h = harness("[alerts]\nactivation_failed = [\"flywheel\", \"switchyard\"]\n");
+    h.store.waiter_opened("surveyor", None).unwrap();
+    h.store.waiter_opened("switchyard", None).unwrap();
+    fails_twice(&h);
+    assert!(h.alerts().is_empty(), "{:?}", h.alerts());
+    let [alert] = h.alerts_to("surveyor").try_into().unwrap();
+    assert!(
+        alert.body.starts_with("Flywheel failed twice on "),
+        "{}",
+        alert.body
+    );
+    // The failing role gets no copy; the rest of the list does.
+    assert!(h.alerts_to(ROLE).is_empty());
+    assert_eq!(h.alerts_to("switchyard").len(), 1);
+}
+
+/// With no ratifier, the next role of the list that is not the failing
+/// one takes it.
+#[test]
+fn with_no_ratifier_the_next_role_of_the_list_takes_it() {
+    let mut h = harness("[alerts]\nactivation_failed = [\"flywheel\", \"switchyard\"]\n");
+    let mut routing = h.config.park_routing();
+    routing.ratifiers.remove(ROLE);
+    let (spare, _) = crate::store::testing::store();
+    h.store = std::mem::replace(&mut h.store, spare).with_routing(routing);
+    h.store.waiter_opened("switchyard", None).unwrap();
+    fails_twice(&h);
+    assert!(h.alerts().is_empty(), "{:?}", h.alerts());
+    assert_eq!(h.alerts_to("switchyard").len(), 1);
+    assert!(h.alerts_to("surveyor").is_empty());
+}
+
+/// When the ratifier is down too, the owner has it, saying so.
+#[test]
+fn the_owner_gets_it_when_the_ratifier_is_down_too() {
+    let h = harness("[alerts]\nactivation_failed = \"flywheel\"\n");
+    fails_twice(&h);
+    let [alert] = h.alerts().try_into().unwrap();
+    assert!(
+        alert.contains("Surveyor would have had this and is not running."),
+        "{alert}"
+    );
+}

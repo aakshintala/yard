@@ -147,7 +147,7 @@ impl Store {
                 return Ok(None);
             }
             let roles = raise.kind.roles(&self.routing.alerts);
-            let role = roles.first().to_string();
+            let (role, copies) = self.alert_taker(&raise, roles);
             let opening = match raise.subject.as_deref() == Some(role.as_str()) {
                 true => Some(format!("This is about {role}, which would have had it.")),
                 false if !self.reachable(&role, raise.away.as_deref())? => Some(format!(
@@ -187,13 +187,46 @@ impl Store {
             };
             // The roles after the first get the role's card as it is, each a
             // topic of its own that the alert's end closes.
-            for to in roles.rest() {
+            for to in &copies {
                 let card = role_card(&raise.card).keyed(&raise.key);
                 let copy = self.write_card(PostKind::Alert, to, raise.ticket, None, &card)?;
                 self.keep_alert_copy(&raise.key, copy.id)?;
             }
             Ok(Some(post))
         })
+    }
+
+    /// The role that takes `raise`, and the roles that get a copy. The
+    /// first role of `roles` takes it, the rest get copies; but a role's
+    /// failed-twice alert never goes to that role (t-1156, D-1156-1). It
+    /// goes to the role's ratifier when it has one other than itself, else
+    /// to the next role of `[alerts] activation_failed` that is not it, and
+    /// the failing role gets no copy. With neither, the taker stays the
+    /// failing role, so the owner has it at once.
+    fn alert_taker(&self, raise: &Raise, roles: &crate::config::RoleList) -> (String, Vec<String>) {
+        let first = roles.first();
+        let failing = match (raise.kind, raise.subject.as_deref()) {
+            (AlertKind::ActivationFailed, Some(subject)) if subject == first => subject,
+            _ => return (first.to_string(), roles.rest().to_vec()),
+        };
+        let ratifier = (self.routing.ratifiers.get(failing))
+            .filter(|ratifier| ratifier.as_str() != failing)
+            .map(String::as_str);
+        let next = || {
+            roles
+                .names()
+                .iter()
+                .map(String::as_str)
+                .find(|name| *name != failing)
+        };
+        let Some(taker) = ratifier.or_else(next) else {
+            return (first.to_string(), roles.rest().to_vec());
+        };
+        let copies = (roles.names().iter())
+            .filter(|name| name.as_str() != failing && name.as_str() != taker)
+            .cloned()
+            .collect();
+        (taker.to_string(), copies)
     }
 
     /// Post `post` is a copy of the alert for cause `key`.

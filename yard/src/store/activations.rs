@@ -8,7 +8,7 @@
 //! Holds: Activations queued on a subject event in the store call that writes
 //! it; topics attached to a session.
 //!
-//! Edit it for: `yard activation list`, `show`, `cost`; `yard topic attach`,
+//! Edit it for: `yard activation list`, `show`, `cost`, `end`; `yard topic attach`,
 //! `detach` (`docs/design/roles.md`, sections 3, 5, 6, 7 and 8).
 
 use std::collections::BTreeSet;
@@ -232,7 +232,37 @@ pub struct Activation {
     /// Permission requests refused at once because too many were waiting
     /// for the owner (harness.md, Amendment 2026-12-05; D-283-1, 2).
     pub permissions_refused: i64,
+    /// The end it declared with `yard activation end`, the last one when
+    /// it declared more than once (section 3; D-1156-1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub declared: Option<Declared>,
 }
+
+/// An end an activation declared of itself (section 3, "How an activation
+/// ends"; D-1156-1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Declared {
+    /// `settled` or `waiting`.
+    pub end: EndReason,
+    /// The name it waits on, for `waiting`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    /// Its `--why` line.
+    pub why: String,
+    pub at: Timestamp,
+}
+
+/// What `yard activation end` declares.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Declare {
+    /// Nothing more is owed on the subject.
+    Settled,
+    /// The subject waits on this configured role, or the owner.
+    WaitingOn(String),
+}
+
+/// The longest `--why` line a declaration stores, in bytes after trimming.
+pub const DECLARED_WHY_MAX: usize = 300;
 
 // A cost is read from JSON, which has no NaN.
 impl Eq for Activation {}
@@ -256,6 +286,7 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
      queued_at, started_at, ended_at, tokens, usage_unknown, log, retry_of, again, uncapped, \
      started_by, stop_requested_at, resumes, resumed, tokens_in, cache_read, cache_write, \
      tokens_out, wall_ms, cost_usd, cost_per_session, session_id, standup, permissions_refused, \
+     declared, declared_on, declared_why, declared_at, \
      (SELECT COUNT(*) FROM jobs WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT SUM(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
@@ -325,15 +356,24 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         standup: row.get(37)?,
         permissions_refused: row.get(38)?,
         delegated: {
-            let jobs: i64 = row.get(39)?;
+            let jobs: i64 = row.get(43)?;
             super::Delegated {
                 jobs,
                 tokens: match jobs {
                     0 => Some(0),
-                    _ => row.get(40)?,
+                    _ => row.get(44)?,
                 },
-                unknown: row.get(41)?,
+                unknown: row.get(45)?,
             }
+        },
+        declared: match row.get::<_, Option<String>>(39)? {
+            Some(_) => Some(Declared {
+                end: parsed(row, 39)?,
+                on: row.get(40)?,
+                why: row.get::<_, Option<String>>(41)?.unwrap_or_default(),
+                at: Timestamp(row.get::<_, Option<i64>>(42)?.unwrap_or_default()),
+            }),
+            None => None,
         },
     })
 }
@@ -1258,6 +1298,128 @@ impl Store {
         Ok(context.map(|n| n as u64))
     }
 
+    /// Whether the park of event `seq` on `ticket` is over: the ticket is
+    /// closed, or unparked or asked to close since.
+    fn park_over(&self, ticket: TicketId, seq: i64) -> Result<bool, StoreError> {
+        Ok(self.ticket(ticket)?.state == TicketState::Closed
+            || self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND seq > ?2
+                                AND name IN ('unparked', 'close.requested'))",
+                params![ticket.0, seq],
+                |row| row.get(0),
+            )?)
+    }
+
+    /// `yard activation end` (section 3; D-1156-1): running activation `id`
+    /// declares its own end, with a one-line `why`. The last declaration
+    /// stands. `--settled` is refused, saying what is open, while the store
+    /// holds the subject open: a park still parked, an alert not ended, a
+    /// commitment not done or dropped, an improve run's report; those
+    /// settle through their own commands. `--waiting-on` names a
+    /// configured role other than the activation's, or the owner.
+    pub fn declare_activation_end(
+        &self,
+        id: i64,
+        declare: &Declare,
+        why: &str,
+    ) -> Result<Activation, StoreError> {
+        let refused = |why: String| Err(StoreError::Activation(why));
+        let why = why.trim();
+        if why.is_empty() {
+            return refused("--why is empty: say in one line why".to_string());
+        }
+        if why.contains(['\n', '\r']) {
+            return refused("--why is more than one line".to_string());
+        }
+        if why.len() > DECLARED_WHY_MAX {
+            return refused(format!("--why is over {DECLARED_WHY_MAX} bytes"));
+        }
+        let tx = self.transaction()?;
+        let row = self.activation(id)?;
+        if row.state != ActivationState::Running {
+            return refused(format!("A-{id} is not running"));
+        }
+        let subject = row.subject()?;
+        if subject.kind == SubjectKind::Improve {
+            return refused(
+                "an improve run ends by its report: write it with the command your brief names"
+                    .to_string(),
+            );
+        }
+        let (end, on) = match declare {
+            Declare::Settled => {
+                if let Some(open) = self.held_open(&row, subject)? {
+                    return refused(open);
+                }
+                (EndReason::Settled, None)
+            }
+            Declare::WaitingOn(name) => {
+                if name == &row.role {
+                    return refused(format!("{name} is this activation's own role"));
+                }
+                if name != OWNER && !self.routing.roles.iter().any(|role| role == name) {
+                    return refused(format!("{name} is neither a configured role nor the owner"));
+                }
+                (EndReason::Waiting, Some(name.clone()))
+            }
+        };
+        self.conn.execute(
+            "UPDATE activations SET declared = ?2, declared_on = ?3, declared_why = ?4,
+                 declared_at = ?5
+             WHERE id = ?1",
+            params![id, text(&end)?, on, why, self.now().0],
+        )?;
+        let row = self.activation(id)?;
+        tx.commit()?;
+        Ok(row)
+    }
+
+    /// What the store still holds open on `row`'s subject, which settles by
+    /// its own command, worded for a refused `--settled`; None when the
+    /// subject is a post or thread the store cannot judge (D-1156-1, 2).
+    fn held_open(&self, row: &Activation, subject: Subject) -> Result<Option<String>, StoreError> {
+        let Some(id) = subject.id else {
+            return Ok(None);
+        };
+        if self.subject_is_alert(subject)? {
+            let post = self.post(id)?;
+            let root = post.topic.unwrap_or(id);
+            let open = match self.alert_of_post(root)? {
+                Some(alert) => alert.ended_at.is_none(),
+                None => self.topic(root)?.open,
+            };
+            return Ok(open.then(|| {
+                format!(
+                    "the alert #{root} is still open: close its thread when it is dealt with, \
+                     or hand it on with yard alert hand"
+                )
+            }));
+        }
+        Ok(match subject.kind {
+            SubjectKind::Park => match row.ticket {
+                Some(ticket) if !self.park_over(ticket, id)? => Some(format!(
+                    "{ticket}'s park is still open: unpark it, answer it, or close the ticket"
+                )),
+                _ => None,
+            },
+            SubjectKind::Due if subject.wake.is_none() => {
+                let commitment = self.commitment(id)?;
+                (!commitment.repeat
+                    && matches!(
+                        commitment.state,
+                        CommitmentState::Open | CommitmentState::Fired
+                    ))
+                .then(|| {
+                    format!(
+                        "commitment C-{id} is still open: mark it done or drop it with yard \
+                         commitment"
+                    )
+                })
+            }
+            _ => None,
+        })
+    }
+
     /// End a running activation, or a queued one whose start failed: record its end reason, read from the
     /// store, and what its job reported, in one transaction. An
     /// `unsettled`, `timeout` or `failed` end queues one fresh restart; a
@@ -1575,6 +1737,13 @@ impl Store {
                 false => EndReason::Failed,
             });
         }
+        // The role declared its end with `yard activation end`: on a clean
+        // exit the last declaration stands, whatever it wrote after it
+        // (D-1156-1, 2). `--settled` was refused while the store still held
+        // the subject open.
+        if succeeded && let Some(declared) = &row.declared {
+            return Ok(declared.end);
+        }
         let wake = subject.kind == SubjectKind::Due && subject.wake.is_some();
         // A `wake_on` match has nothing to settle: a clean exit settles it,
         // any other is `unsettled` (D-169-1, 5).
@@ -1626,13 +1795,7 @@ impl Store {
             )?,
             SubjectKind::Park => {
                 let ticket = row.ticket.ok_or(StoreError::NoParkEvent(id))?;
-                self.ticket(ticket)?.state == TicketState::Closed
-                    || self.conn.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND seq > ?2
-                                        AND name IN ('unparked', 'close.requested'))",
-                        params![ticket.0, id],
-                        |row| row.get(0),
-                    )?
+                self.park_over(ticket, id)?
             }
             SubjectKind::Due => matches!(
                 self.commitment(id)?.state,
@@ -1678,15 +1841,21 @@ impl Store {
     /// Whether `row`, about its subject, posted to another name or added a
     /// commitment, and nothing addressed to its role has arrived since
     /// (section 3, `waiting`; D-1071-1). A write is about the subject when
-    /// it carries the activation's ticket, or no ticket; a post to `all` is
-    /// to no one in particular.
+    /// it carries the activation's ticket, or no ticket. A post to `all`
+    /// counts only when it carries the activation's ticket and another name
+    /// is subscribed to its thread (t-1156): it was put to that name.
     fn awaits_its_writes(&self, row: &Activation) -> Result<bool, StoreError> {
         let ticket = row.ticket.map(|ticket| ticket.0);
         let (last, last_post): (Option<i64>, Option<i64>) = self.conn.query_row(
             "SELECT MAX(at), MAX(post) FROM (
-                 SELECT at, id AS post FROM posts
-                 WHERE activation = ?1 AND sender = ?2 AND addressee NOT IN (?2, 'all')
+                 SELECT at, id AS post FROM posts p
+                 WHERE activation = ?1 AND sender = ?2
                    AND (ticket IS NULL OR ticket IS ?3)
+                   AND (addressee NOT IN (?2, 'all')
+                        OR (addressee = 'all' AND ?3 IS NOT NULL AND ticket = ?3
+                            AND EXISTS (SELECT 1 FROM subscriptions s
+                                        WHERE s.topic = COALESCE(p.topic, p.id)
+                                          AND s.name NOT IN (?2, 'all'))))
                  UNION ALL
                  SELECT created_at AS at, NULL AS post FROM commitments
                  WHERE activation = ?1 AND (ticket IS NULL OR ticket IS ?3))",
