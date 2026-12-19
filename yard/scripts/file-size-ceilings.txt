@@ -2599,3 +2599,7 @@
 2265 app/src/ui_tests.rs
 # t-1042: a channel keeps whether its shelf is open, for the header's pressed Shelf glyph
 2306 app/src/ui/channel.rs
+# t-1042: the merge of main brought ui_tests.rs past main's ceiling; the shelf's keys in the drawing stay
+2273 app/src/ui_tests.rs
+# t-1042: the merge of main brought channel.rs past main's ceiling; the channel's open-shelf state for the Shelf glyph stays
+2360 app/src/ui/channel.rs
