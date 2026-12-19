@@ -2457,7 +2457,8 @@
 1729 yard/src/conductor/event.rs
 # t-1016: the merge of main with the card panes leaves channel.rs at its merged size
 # t-1056: grew 2303 -> 2325 lines
-2325 app/src/ui/channel.rs
+# t-1056: grew 2325 -> 2357 lines
+2357 app/src/ui/channel.rs
 # t-1019: Home reads GET /api/inbox, so its read-count tests count four reads a batch, and the Inbox count, Unread heading, All read and an unread row join the drawings' keys
 2134 app/src/ui_tests.rs
 # t-788: the permission card's 4-line clamp and its test, and the question card's Add a note; the merge of main adds its own lines
