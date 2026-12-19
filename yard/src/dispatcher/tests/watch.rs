@@ -257,3 +257,34 @@ fn idle_counts_only_a_ticket_the_host_could_take() {
     let alerts = watched.alerts();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
 }
+
+/// Three merges of main or repairs with no green head, in the store, reach
+/// the route through a tick; a green head clears them.
+#[test]
+fn three_main_merges_with_no_green_head_are_alerted_as_churn() {
+    let (mut watched, _dir) = Watched::new("watch-merge-churn");
+    let id = ticket(&watched.store, "a", &[]).id;
+    let churn = format!("churn:{id}");
+    for name in ["wait_ci.merged_main", "merge.repair_started"] {
+        watched.store.append_event(id, name, &json!({})).unwrap();
+    }
+    watched.tick_after(0);
+    assert_eq!(watched.alerts(), Vec::<String>::new(), "two is not churn");
+    watched
+        .store
+        .append_event(id, "wait_ci.merged_main_before_rerun", &json!({}))
+        .unwrap();
+    watched.tick_after(2);
+    let alerts = watched.alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(
+        alerts[0].contains(&churn) && alerts[0].contains("3 times"),
+        "{alerts:?}"
+    );
+    watched
+        .store
+        .append_event(id, "wait_ci.done", &json!({"commit": "abc"}))
+        .unwrap();
+    watched.tick_after(2);
+    assert!(!watched.open().contains(&churn), "{:?}", watched.open());
+}
