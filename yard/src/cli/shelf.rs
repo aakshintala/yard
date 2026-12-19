@@ -19,7 +19,7 @@ pub enum ShelfCommand {
     /// Print a channel's shelf: Pinned, then Tickets, then From threads,
     /// one item a line with its id.
     Ls {
-        /// The piece of work or stream, by slug.
+        /// The channel or piece of work, by slug.
         #[arg(required_unless_present = "general", conflicts_with = "general")]
         work: Option<String>,
         /// General's shelf.
@@ -29,7 +29,7 @@ pub enum ShelfCommand {
     },
     /// Put a ticket, or a link with its title, on a channel's shelf.
     Put {
-        /// The piece of work or stream, by slug.
+        /// The channel or piece of work, by slug.
         #[arg(required_unless_present = "general", conflicts_with = "general")]
         work: Option<String>,
         /// General's shelf.
@@ -120,7 +120,7 @@ pub(super) fn shelf_command(command: &ShelfCommand, store: &Store) -> Result<Out
                 let slug = work.unwrap_or_default();
                 return Err(StoreError::Shelf {
                     code: "work",
-                    reason: format!("no piece of work or stream has slug {slug}"),
+                    reason: format!("no channel or piece of work has slug {slug}"),
                 }
                 .into());
             };
