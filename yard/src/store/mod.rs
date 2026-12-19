@@ -451,6 +451,10 @@ pub enum StoreError {
     /// A limit on repeating commitments (roles.md section 2a) refused it.
     #[error("{0}")]
     Repeat(String),
+    /// `done` on a commitment with a time trigger that has not fired
+    /// (roles.md section 2a).
+    #[error("{0}")]
+    NotFired(String),
     #[error("the text is blank")]
     BlankCommitmentText,
     #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
