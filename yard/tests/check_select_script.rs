@@ -244,3 +244,34 @@ fn an_entry_outside_a_workspace_folder_fails_the_local_check() {
     assert!(text.contains("old::tests::flaky"), "{text}");
     assert!(!String::from_utf8_lossy(&out.stdout).contains("would run tests"));
 }
+
+/// t-1051: size never gates. Nothing in CI or the local check reads file size,
+/// so a change that grows a file past 800 lines selects the same parts as any
+/// other change.
+#[test]
+fn a_file_grown_past_800_lines_gates_nothing() {
+    let root = Path::new(CRATE).parent().unwrap();
+    let dir = std::env::temp_dir().join(format!("size-gate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let big = dir.join("big.rs");
+    std::fs::write(&big, "// line\n".repeat(1200)).unwrap();
+    let big = big.to_str().unwrap();
+    let small = would_run(&["yard/src/conductor/mod.rs"]);
+    let grown = would_run(&["yard/src/conductor/mod.rs", big]);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(!grown.contains("size"), "{grown}");
+    assert_eq!(
+        small.lines().filter(|l| l.contains("would run")).count() <= grown.lines().count(),
+        true
+    );
+    // CI: no step, and no script, reads file size.
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/yard.yml")).unwrap();
+    for word in ["file-size", "file_size", "ceilings", "wc -l"] {
+        assert!(!workflow.contains(word), "yard.yml mentions {word}");
+    }
+    for entry in std::fs::read_dir(Path::new(CRATE).join("scripts")).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        assert!(!name.contains("file-size"), "{name}");
+    }
+    assert!(!Path::new(CRATE).join("file-size-ceilings.txt").exists());
+}
