@@ -38,6 +38,30 @@ pub(super) fn how_to_end(template: &str) -> &str {
     &section[..stop]
 }
 
+/// The heading where a repair brief's failure starts: the text before it is
+/// the same for every repair.
+pub(super) const REPAIR_FAILURE: &str = "## The local check failed";
+/// The heading where the merge-generated brief's list starts.
+pub(super) const GENERATED_LIST: &str = "## The generated files";
+
+/// A brief section split at `heading`: its static rules before it, its
+/// job's own text from it on. A section with no such heading, such as a
+/// repo's own, is all job text.
+pub(super) fn split_static<'a>(template: &'a str, heading: &str) -> (&'a str, &'a str) {
+    template
+        .find(heading)
+        .map_or(("", template), |at| template.split_at(at))
+}
+
+/// Put `rules` before the brief's job text, at its `{{docs}}`, where the
+/// static text ends (t-1079); at its end when it has none.
+pub(super) fn put_rules(template: &mut String, rules: &str) {
+    if !rules.is_empty() {
+        let at = template.find("{{docs}}").unwrap_or(template.len());
+        template.insert_str(at, &format!("{}\n\n", rules.trim_end()));
+    }
+}
+
 /// What a resumed session is told in place of the ticket, in the briefs
 /// dir: `{{news}}` is what is new on it since the session's last prompt,
 /// empty when nothing is.

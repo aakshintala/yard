@@ -112,10 +112,13 @@ fn the_prompt_the_harness_gets_starts_with_the_section_on_every_harness() {
         let job = runner.start("t-3-build-1-1", &build).unwrap();
         runner.wait_for(&job, wait::bound()).unwrap();
         let sent = delivered(&setup, 1);
-        assert!(
-            sent.starts_with(&format!("{head}# Build a ticket\n")),
-            "{sent}"
-        );
+        // The ending's static rules follow the section, before the brief.
+        let rules = match carries_env {
+            true => "",
+            false => "## Ending without the job's environment\n\n",
+        };
+        assert!(sent.starts_with(&format!("{head}{rules}")), "{sent}");
+        assert!(sent.contains("# Build a ticket\n"), "{sent}");
         assert_eq!(sent.contains("this job's key:"), !carries_env, "{sent}");
         if !carries_env {
             assert!(sent.find("## Ticket t-3") < sent.find("## Ending this job"));
@@ -126,7 +129,14 @@ fn the_prompt_the_harness_gets_starts_with_the_section_on_every_harness() {
             .unwrap();
         runner.wait_for(&resumed, wait::bound()).unwrap();
         let sent = delivered(&setup, 2);
-        assert!(sent.starts_with(&format!("{head}Carry on.")), "{sent}");
+        assert!(sent.starts_with(&format!("{head}{rules}")), "{sent}");
+        match carries_env {
+            true => assert!(sent.starts_with(&format!("{head}Carry on.")), "{sent}"),
+            false => assert!(
+                sent.contains("\n\nCarry on.\n\n## Ending this job"),
+                "{sent}"
+            ),
+        }
         // An activation's. On a harness that does not carry the
         // environment an activation fails before this change (`ending`
         // finds no brief in its order), so only the first is run.

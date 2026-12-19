@@ -96,7 +96,11 @@ fn a_resumed_node_is_sent_its_ask_its_input_what_is_new_and_how_to_end() {
     };
     repair.lane.news = Some(news.to_string());
     let prompt = runner.prepare(&repair).unwrap().prompt.unwrap();
-    assert!(prompt.starts_with("## The local check failed"), "{prompt}");
+    assert!(
+        prompt.starts_with("## Repairing the local check"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("## The local check failed"), "{prompt}");
     assert!(prompt.contains("- `widgets::holds_three`\n"), "{prompt}");
     assert!(prompt.contains("TAIL-4c3"), "{prompt}");
     assert!(prompt.contains("NEWS-4c1"), "{prompt}");

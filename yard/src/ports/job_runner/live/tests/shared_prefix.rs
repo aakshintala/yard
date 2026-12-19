@@ -154,9 +154,74 @@ fn the_harness_gets_the_every_job_section_and_static_text_as_one_shared_prefix()
     assert!(shared.starts_with(every.trim_end()), "{shared}");
     assert!(shared.contains(head), "{shared}");
     assert!(shared.contains("Never load its CPU on purpose"), "{shared}");
+    // The ending's rules are static too: they are in the shared prefix, and
+    // only its facts and commands, which name the job's key, come after.
+    let ending = briefs.read(ENDING_BRIEF).unwrap();
+    let rules = &ending[..ending.find("## Ending this job").unwrap()];
+    assert!(shared.contains(rules.trim_end()), "{shared}");
+    assert!(shared.contains("yard slot run"), "{shared}");
     for prompt in [&one, &two] {
         let tail = &prompt[shared.len()..];
         assert!(tail.contains("## Ticket t-"), "{prompt}");
+        assert!(tail.contains("## Ending this job"), "{prompt}");
         assert!(tail.contains("this job's key:"), "{prompt}");
+        assert!(tail.contains("## Building in a slot"), "{prompt}");
+    }
+}
+
+/// A repair's rules and a merge's rules on its generated files are static
+/// text too: two jobs for different tickets share them, and only the
+/// failure and the list of files come after the ticket.
+#[test]
+fn a_repair_and_a_merge_with_generated_files_share_their_rules_across_tickets() {
+    let setup = Setup::new("shared-prefix-sections");
+    let mut config = setup.config();
+    let builder = config.models[&(JobKind::Build, Tier::Normal)].clone();
+    config.models.insert((JobKind::Fix, Tier::Normal), builder);
+    let briefs = config.briefs.clone();
+    let runner = LiveJobRunner::new(config);
+    let rules = |name: &str, heading: &str| {
+        let text = briefs.read(name).unwrap();
+        text[..text.find(heading).unwrap()].trim_end().to_string()
+    };
+    let repair = JobSpec {
+        repair: Some(CheckFailure {
+            tests: vec!["widgets::holds_three".to_string()],
+            log: "/nowhere".to_string(),
+            running: None,
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    let merge = JobSpec {
+        conflict: Some(MergeConflict {
+            main: CommitSha("abc123".to_string()),
+            files: vec!["src/widget.rs".to_string()],
+            generated: vec![Regenerate {
+                glob: "app/*.txt".to_string(),
+                paths: vec!["app/a.txt".to_string()],
+                command: "make a".to_string(),
+            }],
+        }),
+        ..setup.spec(JobKind::Fix)
+    };
+    for (spec, text) in [
+        (repair, rules(REPAIR_BRIEF, "## The local check failed")),
+        (
+            merge,
+            rules(MERGE_GENERATED_BRIEF, "## The generated files"),
+        ),
+    ] {
+        let mut other = other_ticket(&spec);
+        if let Some(conflict) = &mut other.conflict {
+            conflict.generated[0].paths = vec!["app/b.txt".to_string()];
+        }
+        if let Some(failure) = &mut other.repair {
+            failure.tests = vec!["gadgets::leaks".to_string()];
+        }
+        let one = runner.prepare(&spec).unwrap().prompt.unwrap();
+        let two = runner.prepare(&other).unwrap().prompt.unwrap();
+        let shared = common_prefix(&one, &two);
+        assert!(shared.contains(&text), "{shared}");
+        assert!(!shared.contains("t-3") && !shared.contains("t-48"));
     }
 }

@@ -173,10 +173,14 @@ impl LiveJobRunner {
         let mut template = briefs.read(&name).map_err(failed)?;
         order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
+        // What a merge says of its generated files: the static rules join
+        // the brief's static text, only the list stays in the conflict.
         let generated = match spec.conflict.as_ref().map(|conflict| &conflict.generated) {
             Some(generated) if !generated.is_empty() => {
                 let section = briefs.read(MERGE_GENERATED_BRIEF).map_err(failed)?;
-                generated_section(&section, generated)
+                let (rules, list) = split_static(&section, GENERATED_LIST);
+                put_rules(&mut template, rules);
+                generated_section(list, generated)
             }
             _ => String::new(),
         };
@@ -197,7 +201,8 @@ impl LiveJobRunner {
         if let Some(failure) = &spec.repair {
             let output = check_output(&self.config.state, &failure.log);
             let repair = briefs.read(REPAIR_BRIEF).map_err(failed)?;
-            let section = repair_section(repair.trim_end(), failure, &output);
+            let (rules, details) = split_static(repair.trim_end(), REPAIR_FAILURE);
+            let details = repair_section(details, failure, &output);
             // A repair that resumes the session that wrote the code is
             // sent the failure, what is new and how to end: it holds the
             // ticket and its own work already.
@@ -208,13 +213,20 @@ impl LiveJobRunner {
                     &self.config.base_branch,
                     &generated,
                 );
+                let section = match rules.is_empty() {
+                    true => details,
+                    false => format!("{}\n\n{details}", rules.trim_end()),
+                };
                 order.prompt = Some(format!(
                     "{section}\n\n{}\n\n{end}",
                     resumed_brief(briefs, news)?.trim_end()
                 ));
                 return Ok(order);
             }
-            spec.brief = format!("{}\n\n{}", spec.brief, section);
+            // The static rules join the brief's static text, and the
+            // failure follows the ticket (t-1079).
+            put_rules(&mut template, rules);
+            spec.brief = format!("{}\n\n{details}", spec.brief);
         }
         // A resumed node is sent its ask, its own input and how to end, with
         // what is new on the ticket in place of the ticket: the session read

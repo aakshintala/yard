@@ -45,7 +45,12 @@ fn a_merge_that_took_generated_files_names_them_and_their_command() {
     let at = prompt.find(conflicted).expect(&prompt);
     let after = &prompt[at + conflicted.len()..];
     assert!(
-        after.starts_with("These generated files conflicted too."),
+        after.starts_with("## The generated files\n\nThese generated files conflicted too."),
+        "{prompt}"
+    );
+    // Its rules are static text before the ticket, not after the list.
+    assert!(
+        prompt.find("## Generated files in the merge") < prompt.find("## The conflict"),
         "{prompt}"
     );
     assert!(prompt.contains(

@@ -30,8 +30,10 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     assert!(prompt.contains("line 51\n") && prompt.contains("line 250"));
     assert!(!prompt.contains("line 50\n"));
     assert!(prompt.contains(&format!("`{}`", log.display())));
-    // The section follows the ticket, inside the build brief.
+    // The failure follows the ticket; the rules for repairing it are static
+    // text before the ticket (t-1079).
     assert!(prompt.find("## The local check failed") > prompt.find("## Ticket"));
+    assert!(prompt.find("## Repairing the local check") < prompt.find("## Ticket"));
     assert!(!prompt.contains("{{"));
 }
 
