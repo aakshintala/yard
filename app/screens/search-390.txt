@@ -25,6 +25,9 @@ result-t-56 "" 0 339 390 54 bg=#e0e0e0 ink=#202020 label="t-56 Show a version sk
 - "t-56 Show a version skew between the box and a Mac lane host" 16 349 286 20 bg=#e0e0e0 ink=#202020
 - "2 Dec 08:00" 310 349 64 20 bg=#e0e0e0 ink=#606060
 - "Ticket · open" 16 371 358 12 bg=#e0e0e0 ink=#606060
+search-sign-in "" 0 393 390 52 bg=#e0e0e0 ink=#202020
+- "Sign in to search sessions" 16 393 358 20 bg=#e0e0e0 ink=#202020
+- "Sign in" 28 423 42 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060

@@ -442,6 +442,14 @@ fn stub_named(rt: &mut Runtime<State>) -> Option<String> {
     })
 }
 
+/// The run whose page is on top.
+fn run_shown(rt: &mut Runtime<State>) -> Option<i64> {
+    read(rt, |st| match st.top() {
+        Screen::Session(s) => Some(s.run),
+        _ => None,
+    })
+}
+
 /// The ink of the first text element showing `words`.
 fn ink_of(rt: &Runtime<State>, words: &str) -> rune::Color {
     rt.elements()
@@ -617,11 +625,11 @@ fn a_failure_links_its_log_a_finding_is_a_card_and_a_role_action_has_the_roles_m
     });
     assert!(mark, "the role's mark sits in its row");
     click(&mut rt, "step-log-0-0");
-    assert_eq!(stub_named(&mut rt).as_deref(), Some("Session 12"));
+    assert_eq!(run_shown(&mut rt), Some(12));
 }
 
 #[test]
-fn a_completed_session_row_says_when_it_ended_and_pressing_it_opens_the_stub() {
+fn a_completed_session_row_says_when_it_ended_and_pressing_it_opens_its_run_page() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, "t-49");
     let rows = texts(&rt);
@@ -629,8 +637,10 @@ fn a_completed_session_row_says_when_it_ended_and_pressing_it_opens_the_stub() {
     assert!(rows.iter().any(|t| t.starts_with("codex/gpt-6-luna ·") && t.contains("· running ·")), "{rows:?}");
     assert!(!rows.iter().any(|t| t.ends_with("· ended · 6 events")));
     click(&mut rt, "session-12");
-    assert_eq!(stub_named(&mut rt).as_deref(), Some("Session 12"));
-    assert!(shows(&rt, "Not built yet"));
+    assert_eq!(run_shown(&mut rt), Some(12));
+    until(&mut rt, |st| matches!(st.top(), Screen::Session(s) if !matches!(s.read, crate::ui::session::Read::Loading)));
+    assert!(shows(&rt, "Session 12") && has(&rt, "event-5"), "{:?}", texts(&rt));
+    assert!(!shows(&rt, "Not built yet"));
 }
 
 #[test]
