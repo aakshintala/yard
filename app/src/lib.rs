@@ -1,5 +1,9 @@
 //! The Yard app: a native client of the console (`yard/docs/design/app.md`).
 
+#[cfg(test)]
+#[macro_use]
+mod fixtures;
+
 pub mod address;
 pub mod bundle;
 pub mod client;
@@ -15,7 +19,7 @@ mod access_tests;
 #[cfg(test)]
 mod access_walk;
 #[cfg(test)]
-mod fixtures;
+mod fixture_audit;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]

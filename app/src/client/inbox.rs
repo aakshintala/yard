@@ -56,6 +56,14 @@ mod tests {
     }
 
     #[test]
+    fn the_consoles_inbox_fixture_reads() {
+        let fake = Fake::console();
+        fake.serve("/api/inbox", fixture!("inbox.json"));
+        let inbox = get(&fake, "https://yard.example.ts.net").unwrap();
+        assert!(!inbox.unread.is_empty());
+    }
+
+    #[test]
     fn an_answer_with_no_unread_list_is_a_failed_read() {
         let fake = Fake::console();
         fake.serve("/api/inbox", r#"{"needs":[]}"#);
