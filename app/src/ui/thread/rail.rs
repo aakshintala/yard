@@ -792,7 +792,11 @@ mod tests {
         rt.update(|st, _| {
             super::super::open(st, crate::ui_tests::KEPT.into(), 500, "Opened".into())
         });
-        crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 500));
+        // Wait for the reopened thread's read too: the rail's control is drawn only once it lands.
+        crate::ui_tests::until(&mut rt, |st| {
+            matches!(st.top(), Screen::Thread(t)
+                if t.id == 500 && matches!(t.read, Read::Ready(_)) && t.idle())
+        });
         rt.frame(1.0 / 60.0);
         rt.click("thread-rail");
         rt.frame(1.0 / 60.0);
