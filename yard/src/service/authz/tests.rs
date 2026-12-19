@@ -1255,7 +1255,7 @@ fn every_built_in_role_holds_every_role_command_whatever_the_grants() {
         config().clone(),
         config_with("\n[roles.coordinator]\n"),
         config_with(
-            "\n[roles.flywheel]\nmay = [\"workflows\"]\n\n[roles.switchyard]\nmay_not = [\"workflows\"]\n",
+            "\n[roles]\nstandup_chair = \"flywheel\"\n\n[roles.flywheel]\nmay = [\"workflows\"]\n\n[roles.switchyard]\nmay_not = [\"workflows\"]\n",
         ),
     ] {
         for role in ["role:surveyor", "role:flywheel", "role:switchyard"] {

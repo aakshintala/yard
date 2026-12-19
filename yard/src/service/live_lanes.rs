@@ -57,6 +57,8 @@ impl Lanes for LiveLanes {
         keys: Option<&[String]>,
         shared: &Shared,
     ) -> Result<(), ServiceError> {
+        // yardd opened the store configured, which migrated it with a copy
+        // first; the plain open only refuses a store with a migration pending.
         let store = Store::open(&self.config.get().database, Arc::new(SystemClock))?;
         let repo = store.ticket(ticket)?.repo;
         let host = &ticket_host(&store, &self.config.get(), ticket)?;

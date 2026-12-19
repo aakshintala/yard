@@ -1227,6 +1227,8 @@ mod tests {
             &format!("briefs = {:?}", briefs.display().to_string()),
             1,
         ) + &crate::config::testing::authority(dir.path())
+            // Two roles or more need a chair named (roles.md section 4).
+            + &format!("standup_chair = \"{ROLE}\"\n")
             + &format!(
                 "\n[roles.{ROLE}]\ncharter = {:?}\n\
              model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n{role}\n",
