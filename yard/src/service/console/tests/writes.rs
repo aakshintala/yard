@@ -808,6 +808,8 @@ fn end_is_a_session_write_refused_for_a_record_that_does_not_hold() {
         .collect();
     assert_eq!(ended.len(), 1);
     assert_eq!(ended[0].payload["by"], "owner");
+    // With no why the default is true from the console or the app (D-1099-1).
+    assert_eq!(ended[0].payload["why"], "the owner ended it");
     assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
 
     let wait = crate::store::testing::ticket(&world.store, "wait", &[]).id;
