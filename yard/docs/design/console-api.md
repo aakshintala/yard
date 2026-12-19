@@ -1,6 +1,6 @@
 # Console API
 
-The front end in `yard/console/` reads this API, and runs against `yard/console/fixtures/` (open `index.html?fixtures=1` from any static file server). Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
+The Yard app (app.md) reads this API, and its tests run against `yard/console/fixtures/`. Spec 4.7 and 4.8 say what the console is; this page says what it reads and writes, and where yardd finds each field.
 
 The console is a chat app over the board: channels and Direct conversations in a left column, a channel's threads, and one open thread. `console-sketch.html` beside this file is the reference for layout, type and colour; it is a static page with made-up content, and shows each state when the address ends in that state's name after a `#`. Where a picture and this text disagree, the text decides.
 
@@ -16,7 +16,7 @@ This page is the first client of the API, and the API is written so a second cli
 
 ## The page's end
 
-The page in `yard/console/` takes no new work. A ticket that would add to it is moved to the app or closed, and the page is fixed only where one of the break-glass pages below breaks. The sections on screens stay as the layout the app follows.
+The page in `yard/console/` is deleted (t-1128): its script, stylesheet, markup and tests are gone. The sections on screens stay as the layout the app follows.
 
 The page is deleted, with its tests and its notifications (`sw.js`, the manifest), once both hold:
 
@@ -32,6 +32,8 @@ Three break-glass pages stay, served by `yardd` from plain HTML with no framewor
 | `/enrol` | Trades a one-time code from `yard owner enroll` for a passkey on this device, as today |
 | `/pause` | Passkey sign-in (the page itself, without a session), then launching's state in one line ("Running", or "Paused by <who> since <time>: <reason>"), Pause with an optional reason (`POST /api/actions/pause`) and Resume (`POST /api/actions/resume`, with its confirm step) |
 | `/files/{id}` | The file viewer (Files on a post), which the app opens in the browser |
+
+`/` serves one small static page with no script (D-1128-1): one line says the page moved to the Yard app, then links to `/enrol` and `/pause` and a line naming the viewer's address, `/files/<id>`. The viewer has no index page, so the address is printed and not linked (D-1128-3). It needs no session, as the pages it names sign in for themselves. A 404 at `/` would read as a broken `yardd` to an owner who opens the old address in a crisis. Each break-glass page carries its own style inline; none loads a shared stylesheet, so `sw.js`, the manifest, the icon, the typeface and the vendored parser are still served but used by no page.
 
 The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
 
@@ -860,6 +862,7 @@ The owner can take an alert out of Needs you without its cause ending: the owner
 | What can be dismissed | An alert in Needs you: a topic whose root is an `alert` addressed to `owner`, `yardd`'s or a role's. A question, a park the owner takes and a permission card cannot be dismissed: each ends only by the owner's answer or the park's end |
 | What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, subscribers and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
 | What the thread shows | An `event` from `owner`: "You dismissed this alert". It is not unread and adds to no count |
+| Read | Dismissing marks the thread read up to its event, whether or not the owner opened it, so a dismissed alert is in no unread list or count on the page, the iPhone or the Mac. A reply after it is unread as any reply is (t-1143) |
 | A role's alert handed to the owner | Dismissing the owner's card leaves the role's alert as it was: the role still has the fault |
 | What comes back | Nothing comes back by itself. A new alert is a new topic, and it is in Needs you until it is dismissed too: a park that stops again, or moves to a new taker, raises its own alert (parks.md section 4) |
 | Who dismisses | Only the owner. A role cannot dismiss an alert to the owner |
@@ -1033,7 +1036,7 @@ Five cards describe faults a role repairs. They go to that role, and reach the o
 | A role reached its day's token cap | The role that paces quota across repos, the chief of staff | `[alerts] token_cap = "<chief of staff>"` |
 | An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "<chief of staff>"` |
 
-An activation ends badly when it ends `unsettled`, `timeout`, `failed` or `compacted` (roles.md, How an activation ends). One that exits 0 ending `BLOCKED` or `NEEDS_CONTEXT` is not `failed`: after posting to another role or adding a commitment it ends `waiting` and counts toward no `activation_failed` alert; with no write it is `unsettled`. A typed block (`BLOCKED: environment:`, `BLOCKED: denied:`) or a non-zero exit is `failed` (D-1071-1).
+An activation ends badly when it ends `unsettled`, `timeout`, `failed` or `compacted` (roles.md, How an activation ends). Its text is never read for a status: a non-zero exit or a harness-reported error is `failed`, and one that exits 0 ends by the store, `waiting` after posting to another role or adding a commitment, which counts toward no `activation_failed` alert, and `unsettled` with no write (D-1071-1, t-1074). An `unsettled` end is resumed once into its session; the alert comes from a second bad end in a row.
 
 Each role key takes a role's name or a list of names: the first takes the alert and the rest get a copy. A name that is not a configured role, or an empty list, fails config load. A role listed twice counts once. Yard records each copy when it writes it, so the alert's end closes every copy, whatever the list says by then. A copy written before yard recorded them is found by its text, whoever it went to. A role's close of its copy ends an alert a role may close (an activation that ended badly twice), as its close of the first role's post does, and a long writes list continues in the topic of each copy. A dispatch stop's alert goes to each role `[alerts] host` lists as a plain post, with no copy to close.
 

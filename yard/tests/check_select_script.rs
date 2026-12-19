@@ -48,7 +48,10 @@ fn a_module_maps_to_its_lib_tests_and_its_test_binary() {
         ["lib ports::", "lib worker::"]
     );
     assert_eq!(
-        chosen(&["yard/tests/end_to_end/receipts.rs", "yard/tests/job_end.rs"]),
+        chosen(&[
+            "yard/tests/end_to_end/receipts.rs",
+            "yard/tests/job_end/rest.rs"
+        ]),
         ["test end_to_end", "test job_end"]
     );
     assert_eq!(chosen(&["yard/harness/src/lib.rs"]), ["harness"]);
@@ -109,7 +112,7 @@ fn gated_parts_follow_their_paths() {
     );
     assert!(chosen(&["yard/src/types.rs"]).contains(&"app-live".to_string()));
     assert_eq!(
-        chosen(&["yard/console/app.js"]),
+        chosen(&["yard/console/enrol.js"]),
         ["console", "lib service::", "test console_contract"]
     );
     assert_eq!(chosen(&["yard/docs/design/console-api.md"]), ["console"]);
@@ -175,7 +178,7 @@ fn the_check_runs_the_gated_parts_their_paths_choose() {
         "{text}"
     );
     assert!(text.contains("--test console_contract"), "{text}");
-    let text = would_run(&["yard/console/app.js", "yard/eval/measure.py"]);
+    let text = would_run(&["yard/console/enrol.js", "yard/eval/measure.py"]);
     assert!(
         text.contains("would run console: (cd yard && bash console/check.sh)"),
         "{text}"
