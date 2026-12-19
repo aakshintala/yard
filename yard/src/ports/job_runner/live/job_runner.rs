@@ -72,6 +72,18 @@ impl JobRunner for LiveJobRunner {
             .is_none_or(|now| now.name == was.name)
     }
 
+    fn finished_at(&self, job: &JobHandle) -> Option<crate::types::Timestamp> {
+        let modified = fs::metadata(self.dir(&job.0).join("exit"))
+            .ok()?
+            .modified()
+            .ok()?;
+        let millis = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?
+            .as_millis();
+        i64::try_from(millis).ok().map(crate::types::Timestamp)
+    }
+
     /// A new job under `key` that resumes `from`'s harness session
     /// with `prompt`. It is a job of `spec`'s kind in every other way: its
     /// model, findings and timeout come from `spec`.

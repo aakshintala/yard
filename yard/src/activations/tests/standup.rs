@@ -923,11 +923,20 @@ fn a_restore_in_a_standup_activation_keeps_the_standups_text_and_ask() {
 /// Both runs propose, report and end settled; `after` later the stand-up
 /// opens and surveyor's turn starts. Returns surveyor's run and the root.
 fn opened_after(h: &mut Harness, after: Duration) -> (i64, Post) {
+    opened_late(h, Duration::ZERO, after)
+}
+
+/// As `opened_after`, but surveyor's run was last run by its harness `lag`
+/// before `yardd` read its end, as after a restart.
+fn opened_late(h: &mut Harness, lag: Duration, after: Duration) -> (i64, Post) {
     h.jobs.resumable();
     first_runs(h);
     let (fly, sur) = improve_runs(h);
     propose(h, fly, ROLE, "beta: the chair's lesson");
     propose(h, sur, OTHER, "alpha: surveyor's lesson");
+    let handle = h.row(sur).handle.unwrap();
+    let finished = crate::types::Timestamp(h.store.now().0 - lag.as_millis() as i64);
+    h.jobs.finish_at(&handle, finished);
     h.jobs.hold(false);
     h.tick();
     assert_eq!(h.row(sur).end_reason, Some(EndReason::Settled));
@@ -980,6 +989,51 @@ fn a_standup_turn_within_the_cache_ttl_resumes_the_improve_run_with_only_the_top
     let session = h.store.role_session(row.session_id.unwrap()).unwrap();
     assert_eq!(session.kind, "topic");
     assert_eq!(session.job, row.handle);
+    // A later turn on the topic resumes the adopted conversation, and
+    // sends the activation's fixed part, which that conversation never had
+    // (it holds the improve run's).
+    h.jobs.hold(false);
+    h.tick();
+    assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
+    h.jobs.hold(true);
+    reply(&h, ROLE, root.id, "OBJECTION LC-2\nIt is wrong.").unwrap();
+    h.tick();
+    let again = h.store.role_session(row.session_id.unwrap()).unwrap();
+    let [_, (from, prompt)] = h.jobs.resumed().try_into().unwrap();
+    assert_eq!(Some(from.0), row.handle);
+    assert!(
+        prompt.contains("The fixed part of your brief changed"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("<yard-fixed>"), "{prompt}");
+    assert_ne!(again.job, row.handle);
+    assert_ne!(again.fixed_hash, h.row(sur).stable_hash);
+}
+
+/// `yard session reset` on the topic session asks for a new conversation
+/// from a full brief: the next turn does not adopt the improve run again.
+#[test]
+fn a_reset_standup_session_does_not_adopt_the_improve_run_again() {
+    let mut h = two("");
+    let (_, root) = opened_after(&mut h, Duration::from_secs(10 * 60));
+    let row = turn(&h, OTHER, root.id);
+    h.jobs.hold(false);
+    h.tick();
+    h.store
+        .reset_session(row.session_id.unwrap(), OTHER, "start over")
+        .unwrap();
+    h.jobs.hold(true);
+    reply(&h, ROLE, root.id, "OBJECTION LC-2\nIt is wrong.").unwrap();
+    h.tick();
+    // Only the first turn went on from a conversation.
+    assert_eq!(h.jobs.resumed().len(), 1);
+    let last = h
+        .rows()
+        .into_iter()
+        .rfind(|row| row.role == OTHER && row.subject == format!("topic:{}", root.id))
+        .unwrap();
+    assert_ne!(last.id, row.id);
+    assert!(!last.resumed, "{last:?}");
 }
 
 /// Past the harness's cache TTL (the test models are served by claude,
@@ -994,4 +1048,82 @@ fn a_standup_turn_past_the_cache_ttl_starts_fresh() {
     let brief = h.jobs.started().last().unwrap().brief.clone();
     assert!(brief.contains("## Charter"), "{brief}");
     assert!(brief.contains("## The stand-up"), "{brief}");
+}
+
+/// The cache TTL is the harness's: a claude session is warm for an hour, so
+/// 40 minutes after the improve run it resumes; a Fiber or Muse one for
+/// half an hour, so it starts fresh.
+#[test]
+fn a_standup_turn_40_minutes_after_resumes_on_claude_and_starts_fresh_elsewhere() {
+    for (harness, resumes) in [("claude", true), ("fiber", false), ("muse", false)] {
+        let mut h = two("");
+        for (name, entry) in h.config.harness.iter_mut() {
+            entry.models.retain(|model| model != "model-a");
+            if name == harness {
+                entry.models.push("model-a".to_string());
+            }
+        }
+        let (_, root) = opened_after(&mut h, Duration::from_secs(40 * 60));
+        let row = turn(&h, OTHER, root.id);
+        assert_eq!(row.resumed, resumes, "{harness}");
+        assert_eq!(h.jobs.resumed().len(), usize::from(resumes), "{harness}");
+    }
+}
+
+/// A model no harness serves is taken at the shorter TTL.
+#[test]
+fn the_cache_ttl_of_a_model_no_harness_serves_is_half_an_hour() {
+    let mut h = two("");
+    let hour = Duration::from_secs(60 * 60);
+    assert_eq!(cache_ttl(&h.config, "model-a"), hour);
+    for entry in h.config.harness.values_mut() {
+        entry.models.retain(|model| model != "model-a");
+    }
+    assert_eq!(cache_ttl(&h.config, "model-a"), hour / 2);
+    let (_, root) = opened_after(&mut h, Duration::from_secs(40 * 60));
+    assert!(!turn(&h, OTHER, root.id).resumed);
+}
+
+/// The TTL runs from the harness's last turn, not from when `yardd` read
+/// the job's end: a run that finished 70 minutes before `yardd` collected
+/// it is cold though collected a minute ago.
+#[test]
+fn a_standup_turn_after_a_late_collected_improve_run_starts_fresh() {
+    let mut h = two("");
+    let (_, root) = opened_late(
+        &mut h,
+        Duration::from_secs(70 * 60),
+        Duration::from_secs(60),
+    );
+    let row = turn(&h, OTHER, root.id);
+    assert!(h.jobs.resumed().is_empty());
+    assert_eq!((row.resumes, row.resumed), (None, false));
+}
+
+/// A run whose harness last turn is unknown is not warm.
+#[test]
+fn a_standup_turn_after_an_improve_run_with_no_finish_time_starts_fresh() {
+    let mut h = two("");
+    h.jobs.resumable();
+    first_runs(&h);
+    let (fly, sur) = improve_runs(&h);
+    propose(&mut h, fly, ROLE, "beta: the chair's lesson");
+    propose(&mut h, sur, OTHER, "alpha: surveyor's lesson");
+    h.jobs.hold(false);
+    h.tick();
+    h.jobs.hold(true);
+    h.tick();
+    let row = turn(&h, OTHER, root(&h).id);
+    assert!(!row.resumed && h.jobs.resumed().is_empty());
+}
+
+/// A harness that is no longer the one the improve run ran in cannot resume
+/// its session: the turn starts fresh.
+#[test]
+fn a_standup_turn_after_the_harness_changed_starts_fresh() {
+    let mut h = two("");
+    h.jobs.change_harness();
+    let (_, root) = opened_after(&mut h, Duration::from_secs(10 * 60));
+    assert!(!turn(&h, OTHER, root.id).resumed);
+    assert!(h.jobs.resumed().is_empty());
 }

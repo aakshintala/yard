@@ -73,6 +73,8 @@ pub struct FakeJobRunner {
     resume_refused: std::cell::Cell<bool>,
     /// The harness that serves a model is not the one the ended job ran in.
     harness_changed: std::cell::Cell<bool>,
+    /// When the harness last ran each ended job, by handle, as a test says.
+    finished: RefCell<HashMap<String, crate::types::Timestamp>>,
     resumed: RefCell<Vec<(JobHandle, String)>>,
     /// The harness session each started job ran in, by handle: a new one
     /// for a start, its `from`'s for a resume. Reported as the job's
@@ -169,6 +171,7 @@ impl FakeJobRunner {
             resumable: std::cell::Cell::new(false),
             resume_refused: std::cell::Cell::new(false),
             harness_changed: std::cell::Cell::new(false),
+            finished: RefCell::new(HashMap::new()),
             resumed: RefCell::new(Vec::new()),
             sessions: RefCell::new(HashMap::new()),
             resumed_specs: RefCell::new(Vec::new()),
@@ -371,6 +374,11 @@ impl FakeJobRunner {
     /// Make every resume fail at once, though the job can be resumed.
     pub fn refuse_resumes(&self) {
         self.resume_refused.set(true);
+    }
+
+    /// Say that the job `handle` was last run by its harness at `at`.
+    pub fn finish_at(&self, handle: &str, at: crate::types::Timestamp) {
+        self.finished.borrow_mut().insert(handle.to_string(), at);
     }
 
     /// Say that the harness serving a model is no longer the one the ended
@@ -716,6 +724,10 @@ impl JobRunner for FakeJobRunner {
 
     fn same_harness(&self, _job: &JobHandle, _model: &str) -> bool {
         !self.harness_changed.get()
+    }
+
+    fn finished_at(&self, job: &JobHandle) -> Option<crate::types::Timestamp> {
+        self.finished.borrow().get(&job.0).copied()
     }
 
     /// A resume ends as a started job does: as the kind's next scripted job.

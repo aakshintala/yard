@@ -455,13 +455,17 @@ fn start(
         (ended_well && before.model.as_deref() == Some(name.as_str()) && jobs.can_resume(&handle))
             .then_some((before, session, handle))
     });
-    // A stand-up turn whose topic session has no conversation yet goes on
-    // from the role's `improve` run of that stand-up when the run ended
-    // `settled` within the harness's cache TTL, on the same model: the
-    // topic session adopts that conversation as its job (section 4).
+    // A stand-up turn whose topic session has no conversation yet, and none
+    // reset (`yard session reset` and an unrestored compaction both stamp
+    // `reset_at`: each asks for a fresh start), goes on from the role's
+    // `improve` run of that stand-up when the run ended `settled` within the
+    // harness's cache TTL, on the same model and harness: the topic session
+    // adopts that conversation as its job (section 4).
     let adopt = match (&resume, row.standup, &session) {
         (None, Some(standup), Some(session))
-            if subject.kind == SubjectKind::Topic && session.job.is_none() =>
+            if subject.kind == SubjectKind::Topic
+                && session.job.is_none()
+                && session.reset_at.is_none() =>
         {
             improve_to_adopt(store, config, jobs, &role, standup, &row.role, model)?
         }
@@ -634,12 +638,24 @@ fn start(
         .map_err(|error| error.to_string())
 }
 
+/// How long the prompt cache of the harness serving `model` keeps a
+/// session after its last turn: the driver's own, half an hour when no
+/// harness serves the model (section 4).
+fn cache_ttl(config: &Config, model: &str) -> Duration {
+    let secs = config
+        .harness_for(model)
+        .and_then(|(name, _)| harness::Driver::named(name))
+        .map_or(30 * 60, harness::Driver::cache_ttl_secs);
+    Duration::from_secs(secs)
+}
+
 /// The `improve` run of stand-up `standup` whose conversation `name`'s
 /// stand-up turn goes on from, with its job: the role's newest ended run,
-/// when it ended `settled` within the cache TTL of the harness serving
-/// `model`, on that model, with a job the runner can resume and, without
-/// the compaction hooks, a last turn of at most half the window (section
-/// 4). None otherwise: the turn starts fresh.
+/// when it ended `settled` and its harness last ran it within the cache TTL
+/// of the harness serving `model`, on that model and harness, with a job
+/// the runner can resume and, without the compaction hooks, a last turn of
+/// at most half the window (section 4). None otherwise: the turn starts
+/// fresh.
 fn improve_to_adopt(
     store: &Store,
     config: &Config,
@@ -655,13 +671,7 @@ fn improve_to_adopt(
     else {
         return Ok(None);
     };
-    let ttl = config
-        .harness_for(&model.model)
-        .and_then(|(name, _)| harness::Driver::named(name))
-        .map_or(30 * 60, harness::Driver::cache_ttl_secs);
-    let warm = run
-        .ended_at
-        .is_some_and(|at| at.plus(Duration::from_secs(ttl)) >= store.now());
+    let ttl = cache_ttl(config, &model.model);
     let past_half = match role.compaction_hooks {
         false => store
             .activation_last_context(run.id)
@@ -672,8 +682,15 @@ fn improve_to_adopt(
     let Some(handle) = run.handle.clone().map(JobHandle) else {
         return Ok(None);
     };
+    // The harness's last turn, as its supervisor wrote the job's end: not
+    // `run.ended_at`, which is when `yardd` read the end, later after a
+    // restart. Unknown is not warm.
+    let warm = jobs
+        .finished_at(&handle)
+        .is_some_and(|at| at.plus(ttl) >= store.now());
     let adopt = run.end_reason == Some(EndReason::Settled)
         && warm
+        && jobs.same_harness(&handle, &model.model)
         && !past_half
         && run.model.as_deref() == Some(model.recorded().as_str())
         && jobs.can_resume(&handle);
