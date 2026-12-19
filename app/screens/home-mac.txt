@@ -47,7 +47,7 @@ channel "" 301 36 790 676 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 388 56 117 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 1031 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 790 470 bg=#e0e0e0 ink=#202020
-- "2 Dec" 681 375 30 12 bg=#e0e0e0 ink=#808080
+- "2 Dec" 681 375 30 12 bg=#e0e0e0 ink=#c0c0c0
 - "Reply" 324 425 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 327 407 8 12 bg=#e0e0e0 ink=#202020
 - "Yard" 355 399 28 20 bg=#e0e0e0 ink=#202020

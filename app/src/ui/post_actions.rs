@@ -247,9 +247,12 @@ pub(super) fn wrap(at: At, label: String, child: El, k: &Kit) -> El {
             })
             .child(swipe);
         if hovered {
-            out = out
-                .fill(k.c.layer_01)
-                .child(bar(at, k).pin(None, Some(-14.0), Some(8.0), None));
+            out = out.fill(k.c.layer_01).child(bar(at, k).pin(
+                Some(8.0),
+                Some(-14.0),
+                Some(8.0),
+                None,
+            ));
         }
         out
     })
@@ -335,6 +338,8 @@ fn bar(at: At, k: &Kit) -> El {
     let id = at.key();
     let mut out = row()
         .key(format!("{id}-bar"))
+        .flex_wrap()
+        .justify_end()
         .gap(2.0)
         .px(2.0)
         .py(2.0)
