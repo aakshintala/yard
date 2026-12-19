@@ -83,3 +83,31 @@ fn a_configured_external_diff_does_not_blank_the_follow_up_patch() {
     assert!(shown.diff.contains("+formatted"), "{}", shown.diff);
     assert!(!shown.diff.contains('\u{1b}'), "{}", shown.diff);
 }
+
+#[test]
+fn a_follow_up_diff_still_differs_under_a_lossy_textconv_driver() {
+    let sandbox = Sandbox::new();
+    let (worktree, merge) = merged_conflict(&sandbox, "README", "mine\ntheirs\n");
+    // The diff keeps its `index` blob ids, so a driver that hides the hunks
+    // cannot make two different changes read alike (t-1062). A driver that shows every version of a `.dat` file as empty text.
+    sandbox.run(&worktree.path, &["config", "diff.lossy.textconv", "true"]);
+    sandbox.write(&worktree.path, ".gitattributes", "*.dat diff=lossy\n");
+    sandbox.write(&worktree.path, "a.dat", "one\n");
+    let first = sandbox.git.commit(&worktree, "t-7: one").unwrap();
+    sandbox.write(&worktree.path, "a.dat", "two\n");
+    // Plain git commits it: yard's own commit reads the driver's empty text
+    // as no change.
+    sandbox.run(&worktree.path, &["add", "a.dat"]);
+    sandbox.run(&worktree.path, &["commit", "--quiet", "-m", "t-7: two"]);
+    let second = CommitSha(
+        sandbox
+            .run(&worktree.path, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string(),
+    );
+
+    let before = sandbox.git.follow_up(&worktree, &merge, &first).unwrap();
+    let after = sandbox.git.follow_up(&worktree, &merge, &second).unwrap();
+
+    assert_ne!(before.diff, after.diff);
+}
