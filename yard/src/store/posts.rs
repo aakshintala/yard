@@ -568,6 +568,14 @@ impl Post {
     /// title, fitted to 140 bytes as [`fit_headline`] does (console-api.md,
     /// Headlines). Only the owner's may be longer as written (D-996-1).
     pub fn headline(&self) -> String {
+        // A template `yardd` wrote holds the one 70-character rule, not
+        // the 140 bytes (D-1157-1): a long non-ASCII name is not cut twice.
+        if self.sender == super::commitments::YARDD
+            && matches!(self.kind, PostKind::Alert | PostKind::Park | PostKind::Due)
+            && self.topic.is_none()
+        {
+            return fit_template(first_line(&self.body));
+        }
         match self.kind {
             PostKind::Question => QuestionBody::parse(&self.body).map_or_else(
                 |_| fit_headline(first_line(&self.body)),

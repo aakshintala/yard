@@ -1854,23 +1854,8 @@ fn subject_part(
                 // lines is held whole in the detail, and the trigger line
                 // may be there too.
                 let due = store.post(post)?;
-                let body = due.body;
-                let own = format!("{}: {}\n", commitment.name(), commitment.text);
-                let below = body.split_once("\n\n").map_or(&body[..], |(_, rest)| rest);
-                let from_trigger = |text: &str| -> Option<usize> {
-                    match text.starts_with("trigger: ") {
-                        true => Some(0),
-                        false => text.rfind("\ntrigger: ").map(|at| at + 1),
-                    }
-                };
-                let detail = due.detail.unwrap_or_default();
-                let rest = below
-                    .strip_prefix(&own)
-                    .or_else(|| body.strip_prefix(&own))
-                    .or_else(|| from_trigger(below).map(|at| &below[at..]))
-                    .or_else(|| from_trigger(&detail).map(|at| &detail[at..]))
-                    .unwrap_or(&body);
-                let matched = format!("What matched, P-{post}:\n{}", plain(rest));
+                let rest = due_match(&due.body, due.detail.as_deref().unwrap_or_default());
+                let matched = format!("What matched, P-{post}:\n{}", plain(&rest));
                 lead += &cut(matched.trim_end(), budget / 4);
                 lead.push_str("\n\n");
             }
@@ -2870,6 +2855,41 @@ fn ask(subject: Subject, about: &About, repeating: bool) -> Part {
     let mut part = whole("The ask", &body, ASK_MAX_BYTES);
     part.text = format!("{}\n", part.text.trim_end());
     part
+}
+
+/// What a due post holds from its `trigger:` line on: the trigger and what
+/// matched. The post is fitted to the template, so its body may hold the
+/// trigger and its detail the match, or the other way, and a line shown cut
+/// is whole in the detail: the lines are put back together, each cut one
+/// replaced by its whole, and the commitment's own lines before the trigger
+/// left out.
+fn due_match(body: &str, detail: &str) -> String {
+    let mut lines: Vec<String> = body
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    let mut extra: Vec<&str> = detail
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    for line in &mut lines {
+        let Some(stem) = line.strip_suffix('…') else {
+            continue;
+        };
+        let stem = stem.to_string();
+        if let Some(at) = extra.iter().position(|more| more.starts_with(&stem)) {
+            *line = extra.remove(at).to_string();
+        }
+    }
+    // The headline is the first line; the rest is the commitment's text, the
+    // trigger and the match.
+    let mut all: Vec<String> = lines.into_iter().skip(1).collect();
+    all.extend(extra.into_iter().map(str::to_string));
+    match all.iter().rposition(|line| line.starts_with("trigger: ")) {
+        Some(at) => all[at..].join("\n"),
+        None => all.join("\n"),
+    }
 }
 
 #[cfg(test)]
@@ -4992,6 +5012,33 @@ mod tests {
             assert!(subject.contains("What matched"), "{subject}");
             assert!(subject.contains("event: merge.done"), "{subject}");
         }
+    }
+
+    #[test]
+    fn a_multiline_commitment_still_shows_its_trigger_and_what_matched() {
+        let (store, _) = store();
+        let t1 = ticket(&store, "subject", &[]).id;
+        let commitment = store
+            .add_commitment(ROLE, "ticket:t-1:merged", "one\ntwo", 30)
+            .unwrap();
+        store
+            .append_event(t1, "merge.done", &json!({"pr": 1, "commit": "c"}))
+            .unwrap();
+        let fired = store.commitment(commitment.id).unwrap();
+        let due = store.post(fired.fired_post.unwrap()).unwrap();
+        // The body holds the two lines and the trigger; the match is in
+        // the detail.
+        assert!(due.detail.is_some(), "{due:?}");
+        let built = brief(&store, &format!("due:{}", commitment.id));
+        let subject = part(&built, "Subject");
+        let matched = subject.split("What matched").nth(1).unwrap_or_default();
+        assert!(matched.contains("trigger: ticket:t-1:merged"), "{subject}");
+        assert!(matched.contains("event: merge.done"), "{subject}");
+        // A long trigger line, cut in the body, is whole again.
+        assert_eq!(
+            super::due_match("head\n\none\ntrigger: abc…", "trigger: abcdef\nevent: x"),
+            "trigger: abcdef\nevent: x"
+        );
     }
 
     #[test]

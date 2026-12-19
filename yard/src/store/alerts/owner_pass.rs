@@ -453,6 +453,8 @@ mod tests {
         for root in roots {
             assert!(all.contains(&format!("#{root} ")), "#{root}: {all}");
         }
+        let count = all.matches("Switchyard has had this for").count();
+        assert_eq!(count, 40, "{all}");
     }
 
     #[test]

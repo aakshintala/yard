@@ -1089,7 +1089,7 @@ A park opens no thread. It is an entry in the ticket page's Activity and a notic
 | Headline | `<id> stopped in <step>: <cause>`, such as `t-596 stopped in diagnose: the box was overloaded`. `<step>` is the park's step as recorded; a park at merge reads `stopped before merge`, one with no step `stopped`. Cut to 70 characters in the cause only: 69 and "…" |
 | Cause | The `summary` of the job's form when the job that stopped wrote one; otherwise the per-reason cause below, which names the thing yard holds; otherwise the reason's headline in the Headlines table |
 | Body, first paragraph | What happened, in at most three sentences: the job's `details` (or `question`, cut to 400 bytes at a sentence end), or for a park no job wrote, the facts the per-reason cause is built from |
-| Body, next step | One line starting `Next:` with what ends the stop for this reason and the command, such as `Next: unpark when yardd's host is quieter (yard unpark t-596).` Fixed per reason, in the per-reason table |
+| Body, next step | One line starting `Next:` with what ends the stop for this reason, such as `Next: unpark when yardd's host is quieter.` Fixed per reason, in the per-reason table. To a role the line keeps its command, `(yard unpark t-596)`; to the owner the body drops it and the detail holds the whole line, command included |
 | Title | `Ticket: <full title>`, never cut, opens the detail: the body names the ticket by its id only |
 | To the owner | The same headline and body, and when the owner is the taker, the two controls of the park card, kept in the detail |
 | Detail | As for every card: under "Show the detail" |

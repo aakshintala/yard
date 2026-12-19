@@ -153,18 +153,21 @@ fn earlier_body(text: &str) -> String {
 }
 
 /// Whether `yardd` already posted `body` to `addressee` as an alert: the
-/// post holds it as the one template fits it, the rest in its detail.
+/// post holds it as the one template fits it, the rest in its detail:
+/// both are compared, so a report that differs only past the body is new.
 fn posted(store: &Store, addressee: &str, body: &str) -> Result<bool, StoreError> {
-    let body = crate::store::fit_text(body).0;
+    let (body, over) = crate::store::fit_text(body);
     let alerts = store.read_posts(&PostFilter {
         addressee,
         after: 0,
         kind: Some(PostKind::Alert),
         open_questions: false,
     })?;
-    Ok(alerts
-        .iter()
-        .any(|post| post.sender == YARDD && post.body == body))
+    Ok(alerts.iter().any(|post| {
+        post.sender == YARDD
+            && post.body == body
+            && post.detail.as_deref().unwrap_or_default() == over
+    }))
 }
 
 #[cfg(test)]

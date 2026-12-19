@@ -326,7 +326,17 @@ impl Card {
     /// a card with none of them; a post from `yardd` that is a card is the
     /// one with a stored detail.
     pub fn stored_detail(&self) -> String {
-        let detail = [self.spilled(), self.detail.clone().unwrap_or_default()]
+        // What spilled is cut so that the card's own detail keeps up to
+        // half of the room: a long line cannot push the detail out.
+        let own = self.detail.clone().unwrap_or_default();
+        let room = POST_MAX_BYTES
+            .saturating_sub(self.body().len())
+            .saturating_sub(self.key.as_deref().map_or(0, |key| key_line(key).len() + 1));
+        let spilled = cut(
+            &self.spilled(),
+            room.saturating_sub(own.len().min(room / 2) + 2),
+        );
+        let detail = [spilled, own]
             .into_iter()
             .filter(|part| !part.trim().is_empty())
             .collect::<Vec<_>>()
@@ -671,6 +681,15 @@ pub fn stop_headline(stop: &Stop) -> String {
     ])
 }
 
+/// `next` without its trailing command: `Next: unpark it (yard unpark t-5).`
+/// becomes `Next: unpark it.`.
+fn without_command(next: &str) -> String {
+    match next.rfind(" (yard ") {
+        Some(at) if next.trim_end().ends_with(").") => format!("{}.", &next[..at]),
+        _ => next.to_string(),
+    }
+}
+
 /// A stop's notice to its taker. The headline; what happened, with who
 /// handed it over and why when it was moved; the `Next:` line; to the owner
 /// as taker, `controls` (the two of the park card unless the park offers
@@ -709,11 +728,20 @@ pub fn park_card(
         super::posts::OWNER => controls.unwrap_or_else(|| park_controls().to_vec()),
         _ => Vec::new(),
     };
-    let ticket = format!("Ticket: {}", stop.title.replace(['\r', '\n'], " ").trim());
+    let mut ticket = format!("Ticket: {}", stop.title.replace(['\r', '\n'], " ").trim());
+    // The owner's body holds no command (console-api.md): the `Next:` line
+    // without its command, and the line whole in the detail.
+    let next = match taker {
+        super::posts::OWNER => without_command(&stop.next),
+        _ => stop.next.clone(),
+    };
+    if next != stop.next {
+        ticket = format!("{ticket}\n\n{}", stop.next);
+    }
     Card {
         first: stop_headline(stop),
         means: means.join("\n\n"),
-        act: vec![stop.next.clone()],
+        act: vec![next],
         controls,
         evidence: Vec::new(),
         detail: Some(match detail.trim().is_empty() {
@@ -1224,12 +1252,15 @@ pub(crate) mod tests {
         );
         assert_eq!(
             card.act,
-            vec!["Next: read the failing check, then unpark with a ruling (yard unpark t-5 --ruling <text>).".to_string()]
+            vec!["Next: read the failing check, then unpark with a ruling.".to_string()]
         );
         assert_eq!(card.controls, park_controls().to_vec());
         assert_eq!(
             card.detail.as_deref(),
-            Some("Ticket: Fix it\n\nreason: ci_failed")
+            Some(
+                "Ticket: Fix it\n\nNext: read the failing check, then unpark with a ruling \
+                 (yard unpark t-5 --ruling <text>).\n\nreason: ci_failed"
+            )
         );
         // The controls and the title are in the detail, not the text.
         let body = card.body();

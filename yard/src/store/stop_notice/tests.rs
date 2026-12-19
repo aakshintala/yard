@@ -258,16 +258,14 @@ fn a_stop_moved_to_the_owner_gives_next_and_folds_the_two_controls_and_the_title
         "{moved}"
     );
     assert!(moved.ends_with(": the box is yours"), "{moved}");
-    assert_eq!(
-        next,
-        format!("Next: unpark when the host is fixed or quieter (yard unpark {id}).")
-    );
+    assert_eq!(next, "Next: unpark when the host is fixed or quieter.");
+    assert!(!post.body.contains("(yard "), "{}", post.body);
     assert_budget("moved park", &post.body);
     let detail = post.detail.clone().unwrap_or_default();
     let controls = crate::store::cards::park_controls();
     assert!(
         detail.starts_with(&format!(
-            "{}\n{}\n\nTicket: Fix it\n\n",
+            "{}\n{}\n\nTicket: Fix it\n\nNext: unpark when the host is fixed or quieter (yard unpark {id}).\n\n",
             controls[0], controls[1]
         )),
         "{detail}"
@@ -306,13 +304,20 @@ fn a_stop_to_the_owner_as_taker_gives_next_and_folds_both_controls_and_the_title
     };
     let card = park_card(&stop, OWNER, None, None, Timestamp(0), String::new());
     assert_eq!(card.means, "The check ci-tests failed on the fix's head.");
-    assert_eq!(card.act, vec![stop.next.clone()]);
+    let bare = "Next: read the failing check, then unpark with a ruling.";
+    assert_eq!(card.act, vec![bare.to_string()]);
     assert_eq!(card.controls, park_controls().to_vec());
     let body = card.body();
-    assert!(!body.contains("waits on"), "{body}");
-    assert!(body.ends_with(&format!("\n\n{}", stop.next)), "{body}");
+    assert!(
+        !body.contains("waits on") && !body.contains("(yard "),
+        "{body}"
+    );
+    assert!(body.ends_with(&format!("\n\n{bare}")), "{body}");
     assert_budget("park to the owner", &body);
-    assert_eq!(card.detail.as_deref(), Some("Ticket: Fix it"));
+    assert_eq!(
+        card.detail,
+        Some(format!("Ticket: Fix it\n\n{}", stop.next))
+    );
 }
 
 #[test]

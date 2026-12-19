@@ -126,3 +126,36 @@ fn every_alert_park_and_due_yardd_writes_is_held_to_the_template() {
         .unwrap();
     assert_eq!(note.body, long);
 }
+
+#[test]
+fn a_70_character_headline_over_140_bytes_is_read_whole() {
+    let (store, _clock) = store();
+    // 70 characters of 3 bytes each: 210 bytes, within the template.
+    let head = "語".repeat(70);
+    let made = store
+        .insert_unrooted(yardd(PostKind::Alert, &head, None))
+        .unwrap();
+    assert_eq!(made.headline(), head);
+    assert_eq!(store.post(made.id).unwrap().headline(), head);
+    // A role's post keeps the 140 bytes.
+    let note = yardd(PostKind::Post, &head, None);
+    assert!(note.headline().len() <= HEADLINE_MAX);
+}
+
+#[test]
+fn a_long_spill_leaves_the_cards_own_detail_its_room() {
+    use crate::store::cards::{Card, POST_MAX_BYTES};
+    let card = Card {
+        first: "t-5 stopped".to_string(),
+        means: "x".repeat(3 * POST_MAX_BYTES),
+        detail: Some("yard unpark t-5 --ruling <text>".to_string()),
+        ..Card::default()
+    };
+    let detail = card.stored_detail();
+    assert!(
+        detail.contains("yard unpark t-5 --ruling <text>"),
+        "{}",
+        detail.len()
+    );
+    assert!(card.body().len() + detail.len() <= POST_MAX_BYTES);
+}
