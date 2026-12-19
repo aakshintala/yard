@@ -277,7 +277,9 @@ fn activation_brief(
 /// What `yard activation restore` prints for activation `id` after a
 /// compaction (section 10): the brief as built now, with the subject header
 /// in place of part 6, the sequence number the store was read at and the
-/// hash of the brief's fixed part the text carries. It records nothing: the caller records the compaction with [`restored`]
+/// record of the brief's fixed part the text carries
+/// ([`crate::brief::Brief::fixed_record`]). It records nothing: the caller
+/// records the compaction with [`restored`]
 /// once the text has been printed, so a restore that never reached the
 /// harness is not counted as one that did.
 pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, String), String> {
@@ -296,7 +298,7 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
         + &store
             .restore_tail(row.session_id)
             .map_err(|error| error.to_string())?;
-    Ok((text, shown_seq, brief.stable_hash()))
+    Ok((text, shown_seq, brief.fixed_record()))
 }
 
 /// Record the compaction of activation `id` that [`restore`]'s text put
@@ -596,7 +598,7 @@ fn start(
     // the session now holds and the conversation it went to.
     if let Some(session) = &session {
         store
-            .record_prompt(session.id, shown_seq, &brief.stable_hash(), &handle.0)
+            .record_prompt(session.id, shown_seq, &brief.fixed_record(), &handle.0)
             .map_err(|error| error.to_string())?;
     }
     // The role has the posts its brief or prompt shows once its job runs.
@@ -4534,6 +4536,97 @@ mod tests {
         );
         assert!(!second.contains("replaces the earlier one"), "{second}");
         assert!(!second.contains("newest rule first"), "{second}");
+    }
+
+    /// One turn of a resumable session on topic `root`: it runs and ends
+    /// waiting on its own reply.
+    fn waiting_turn(h: &Harness, root: i64) {
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+    }
+
+    fn always_lesson(text: &str, evidence: i64, replaces: Option<i64>) -> NewLesson {
+        NewLesson {
+            role: ROLE.to_string(),
+            kind: LessonKind::Fact,
+            scopes: vec!["always".to_string()],
+            evidence: format!("P-{evidence}"),
+            text: text.to_string(),
+            replaces,
+        }
+    }
+
+    #[test]
+    fn a_changed_always_lesson_reaches_a_resumed_session_alone() {
+        let h = harness("");
+        h.jobs.resumable();
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        let kept = h
+            .store
+            .add_lesson(&always_lesson("KEPT-LESSON stays", root, None), 8000)
+            .unwrap()
+            .id;
+        let old = h
+            .store
+            .add_lesson(&always_lesson("OLD-LESSON goes", root, None), 8000)
+            .unwrap()
+            .id;
+        waiting_turn(&h, root);
+        let new = h
+            .store
+            .add_lesson(&always_lesson("NEW-LESSON comes", root, Some(old)), 8000)
+            .unwrap()
+            .id;
+        h.post("surveyor", "", PostKind::Post, Some(root));
+        waiting_turn(&h, root);
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        let fixed = section(&prompt, "Lessons, always: what changed");
+        assert!(
+            fixed.contains(&format!("- L-{new}: NEW-LESSON comes")),
+            "{prompt}"
+        );
+        assert!(fixed.contains(&format!("L-{old}")), "{prompt}");
+        assert!(!prompt.contains(&format!("L-{kept}")), "{prompt}");
+        assert!(!prompt.contains("KEPT-LESSON"), "{prompt}");
+        let charter = std::fs::read_to_string(h.config.role(ROLE).charter.unwrap()).unwrap();
+        let line = charter
+            .lines()
+            .rfind(|line| !line.trim().is_empty())
+            .unwrap();
+        assert!(!prompt.contains(line), "{prompt}");
+        assert!(!prompt.contains("## Charter"), "{prompt}");
+        assert!(!prompt.contains("## Authority"), "{prompt}");
+        assert!(!prompt.contains("## How an activation works"), "{prompt}");
+        assert!(prompt.contains("replaces the earlier one"), "{prompt}");
+    }
+
+    #[test]
+    fn a_changed_charter_reaches_a_resumed_session_without_the_rest_of_the_fixed_part() {
+        let h = harness("");
+        h.jobs.resumable();
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.store
+            .add_lesson(&always_lesson("KEPT-LESSON stays", root, None), 8000)
+            .unwrap();
+        waiting_turn(&h, root);
+        std::fs::write(
+            h.config.role(ROLE).charter.unwrap(),
+            "# Flywheel\n\nLand tickets, newest rule first.\n",
+        )
+        .unwrap();
+        h.post("surveyor", "", PostKind::Post, Some(root));
+        waiting_turn(&h, root);
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(prompt.contains("## Charter"), "{prompt}");
+        assert!(prompt.contains("newest rule first"), "{prompt}");
+        assert!(!prompt.contains("KEPT-LESSON"), "{prompt}");
+        assert!(!prompt.contains("## Lessons, always"), "{prompt}");
+        assert!(!prompt.contains("## Authority"), "{prompt}");
+        assert!(!prompt.contains("## How an activation works"), "{prompt}");
     }
 
     #[test]
