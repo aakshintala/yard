@@ -498,7 +498,7 @@ fn an_activations_plain_yard_is_the_running_build() {
         .find(|yard| yard.is_file())
         .expect("no yard on the activation's PATH");
     let version = |yard: &std::path::Path| {
-        let out = std::process::Command::new(yard)
+        let out = crate::testing::command(yard)
             .arg("--version")
             .output()
             .unwrap();
