@@ -286,7 +286,7 @@ Commands:
 |---|---|
 | `yard commitment add --role <r> --when <trigger> --then <text> [--repeat]` | Adds an open commitment. Refused at `commitments_cap`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
 | `yard commitment list [--role <r>] [--state open\|fired\|all]` | Lists them, oldest first |
-| `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop` |
+| `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop`. Refused on an `at:` (or `in:`) commitment that has not fired, with "C-<n> is due at <T> and has not fired; finish it after it fires, or drop it with --why": for a time trigger the time is the point, and a role that reads the text in its brief must not act on it early (t-1070). A post, topic or ticket trigger may be done before it fires. Nothing about the commitment is hidden from the role |
 | `yard commitment drop <id> --why <s>` | Marks it dropped |
 
 `--role` is trusted text until identities enforcement is on, as `--by` is today. From then the role is the actor. Inside an activation the CLI sends `YARD_ACTIVATION`, and `yardd` takes the role from the activation.
@@ -518,10 +518,10 @@ The session ends when its process exits. The preamble tells it to stop once the 
 | End reason | When |
 |---|---|
 | `settled` | The post answered or ratified, the owner's post answered by a post that replies to it, the alert resolved, the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
-| `waiting` | The subject is a thread the role has posted in, nothing after its last post there is addressed to it or tags it, and another name is subscribed to it; or the activation opened a thread to another role about its subject's ticket and the same holds there |
+| `waiting` | The subject is a thread the role has posted in, nothing after its last post there is addressed to it or tags it, and another name is subscribed to it; or the activation opened a thread to another role about its subject's ticket and the same holds there; or, about its subject (its ticket, or no ticket), the activation posted to another name (not `all`) or added a commitment, and nothing addressed to the role has arrived since its last such write (D-1071-1) |
 | `unsettled` | Neither |
 | `timeout` | Stopped at `activation_max_minutes` |
-| `failed` | The job failed (`delegate` status other than `DONE` or `DONE_WITH_CONCERNS`) |
+| `failed` | The job failed: a non-zero exit, a typed block (`BLOCKED: environment:` or `BLOCKED: denied:`, the host or a guard stopped it), or a status other than `DONE`, `DONE_WITH_CONCERNS`, `BLOCKED` or `NEEDS_CONTEXT`. An activation that exits 0 ending `BLOCKED` or `NEEDS_CONTEXT` waits on someone: its end reason comes from the rows above, `unsettled` when it wrote nothing (D-1071-1) |
 | `compacted` | The harness compacted the session and `yard activation restore` did not record it (section 10); the session is reset |
 
 An `unsettled`, `timeout`, `failed` or `compacted` activation is started once more, fresh, with the earlier activation's final text added to the subject. A `stopped` one is not started again, and the next event on its subject starts fresh too, with the earlier final text when there is one. A second one in a row on the same subject posts an `alert` to the role `[alerts] activation_failed` names and starts nothing more; console-api.md (Alerts a role acts on) says when the owner gets it. Every `compacted` stop also posts an alert to the role listing that activation's writes; when it is the second in a row, the one alert carries both the failure and the writes.
@@ -617,7 +617,7 @@ Each input has a byte budget. Items are rendered whole in the stated order until
 | The owner's words: every `post` and `answer` from `owner` to the role in the last 7 days, each cut at 1,000 bytes, those in the period marked new. A thing said twice shows as two entries | Newest first | 16,000 |
 | `misses` rows against the role's posts (section 9), with the post's first 300 bytes, and its `spec_gap` misses; then the role's `--not-a-gap` rulings of the period, one line each | Misses newest first, then the rulings | 8,000 |
 | Parks routed to the role: ticket, reason, how each ended, and the activation that took it | Newest first | 8,000 |
-| Retries: each activation that ended `unsettled`, `timeout`, `failed` or `compacted`, its restart and whether that settled, with the first 600 bytes of each final text | Newest first | 12,000 |
+| Retries: each activation that ended `unsettled`, `timeout`, `failed` or `compacted` (one that ended `BLOCKED` or `NEEDS_CONTEXT` after acting ended `waiting` and is not among them), its restart and whether that settled, with the first 600 bytes of each final text | Newest first | 12,000 |
 | Refused `yard` commands on the role's subjects, grouped by error text, with a count, one refusal's id to cite and every activation id of the group; a group is kept or left out whole | Largest count first | 8,000 |
 | Cost (tokens are input, output, cache read and cache write): activations and tokens by subject kind and end reason; median and 90th percentile tokens per activation by subject kind, against the previous period; the 10 costliest activations with subject, tokens and `brief_bytes` | Fixed | 6,000 |
 | Every other activation: one line of subject, ticket, end reason and tokens | Newest first | 8,000 |

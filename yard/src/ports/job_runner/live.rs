@@ -78,7 +78,8 @@ const COST_ESTIMATED: &str = "/result/costEstimated";
 
 /// The environment names a check inherits. Everything else in this process's
 /// environment, which may hold secrets, is left out.
-const CHECK_ENV: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
+pub(crate) const CHECK_ENV: [&str; 6] =
+    ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
 
 /// The environment names a command under `yard slot run` does not inherit
 /// from its caller: a lane's Fiber session, which makes Fiber's own hub tests
@@ -963,7 +964,7 @@ fn read(path: &Path) -> Result<Option<String>, PortError> {
 /// has one, and `NAME=value` sets it, so a host's entry, which comes later,
 /// overrides the repo's. `path` stands for `PATH`: this process's own is
 /// never passed on.
-fn check_env_values<'a>(
+pub(crate) fn check_env_values<'a>(
     entries: impl Iterator<Item = &'a str>,
     path: &OsString,
 ) -> Vec<(&'a str, std::ffi::OsString)> {
