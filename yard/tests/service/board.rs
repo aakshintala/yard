@@ -361,7 +361,13 @@ fn a_topic_is_replied_to_read_listed_and_settled_through_the_cli() {
     let topic = yard(&["read", "--topic", "2"]).unwrap();
     let lines: Vec<&str> = topic.text.lines().collect();
     // Every poster is subscribed, whoever the thread was first for.
-    assert_eq!(lines[0], "topic\t1\topen\towner,surveyor,flywheel");
+    // They list in the order they subscribed, ties by name, and the clock's
+    // tick can fall between two posts, so the test checks the set.
+    let head: Vec<&str> = lines[0].split('\t').collect();
+    assert_eq!(&head[..3], ["topic", "1", "open"]);
+    let mut names: Vec<&str> = head[3].split(',').collect();
+    names.sort_unstable();
+    assert_eq!(names, ["flywheel", "owner", "surveyor"]);
     assert!(lines[1].starts_with("1\t") && lines[2].starts_with("2\t"));
     assert!(lines[3].starts_with("3\t"));
     assert_eq!(lines[4], "seen: 3");

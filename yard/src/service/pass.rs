@@ -609,6 +609,7 @@ pub(super) fn restore_run_holds(
             first: false,
             test_mem_mb: 0,
             test_disk_gb: 0,
+            ..gate::Need::default()
         };
         slots.reserve_numbered(&hold.key, None, need, Some(hold.slot));
         if let Some(left) = unclaimed_for {

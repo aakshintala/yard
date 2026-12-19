@@ -469,7 +469,9 @@ impl Dispatcher {
     /// parked, ahead of one not yet placed, whether its claim is live or
     /// lapsed, the one that has waited longest first (since its last
     /// unpark, else its placement); then the unplaced in `waiting`'s own
-    /// order, which is order.md section 3's. Each with its key, which names
+    /// order, which is order.md section 3's. A ticket marked for a host then
+    /// goes before the unmarked tickets of its level directly ahead of it
+    /// (DECISION-1102-1). Each with its key, which names
     /// why one went before another (section 6b); `ready` gives the ready
     /// list's keys.
     pub(super) fn lane_order(
@@ -504,11 +506,13 @@ impl Dispatcher {
                 at,
                 urgent_at,
                 milestone: milestones.get(&id).copied().unwrap_or(usize::MAX),
+                marked: self.store.ticket(id)?.host_mark.is_some(),
                 id,
             };
             keyed.push((key, (id, host)));
         }
         keyed.sort_by_key(|(key, _)| key.order());
+        LaneKey::promote_marked(&mut keyed);
         Ok(keyed
             .into_iter()
             .map(|(key, (id, host))| (id, host, key))
