@@ -304,7 +304,7 @@ A receipt is never written for a failure, and never read across repos. `yard che
 
 ### File size never gates
 
-File size never gates a ticket (t-1051): yard has no step, event or job of its own for it. It does not raise ceilings when a check fails on the file-size ratchet, and it does not clamp `yard/scripts/file-size-ceilings.txt` after a merge of main; `file-size-raise.sh`, `file-size-clamp.sh`, `Git::clamp_ceilings` and the code that wrote `check.file_size_only` and `check.ceilings_raised` are gone (t-1052). Those two events stay readable in old records and are never written. Until the rest of t-1051 lands, `yard/scripts/file-size.sh` still runs among the repo's checks, and a failure of it is an ordinary failed check that goes back to its author like any other. A daily report that lists oversized files to split replaces the ratchet (t-1051).
+File size never gates a ticket (t-1051): yard has no step, event or job of its own for it. It raises no ceiling and clamps nothing after a merge of main; `file-size-raise.sh`, `file-size-clamp.sh`, `Git::clamp_ceilings` and the code that wrote `check.file_size_only` and `check.ceilings_raised` are gone (t-1052). Those two events stay readable in old records and are never written. No check looks at file size either: `file-size.sh`, its ceilings file and its CI step are gone (t-1053), so a branch that grows a file past 800 lines passes every check. A daily report that lists oversized files to split replaces the ratchet (t-1051).
 
 ### A check that could not run
 
