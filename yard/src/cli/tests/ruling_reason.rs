@@ -191,6 +191,14 @@ fn parked_on_a_pushed_workflow_edit(name: &str) -> World {
     world.store = world
         .store
         .with_branch_heads(std::sync::Arc::new(move |_, _| Ok(head.clone())));
+    world
+        .store
+        .append_event(
+            TicketId(1),
+            "build.done",
+            &json!({"job": 1, "commit": "c1"}),
+        )
+        .unwrap();
     let held = json!({"commit": "c1", "branch": "yard/t-1", "paths": [], "permissions": [],
         "question": null, "remote": "c0"});
     world
@@ -223,6 +231,24 @@ fn a_role_unparks_a_pushed_workflow_edit_park_bare_or_with_a_ruling() {
         let (row, line) = last_line(&world);
         assert_eq!(row.name, "unparked", "{name}");
         assert_eq!(row.payload["pushed"], "c1", "{name}");
+        // Folded, the record owes no send-back: the head is pushed and no
+        // workflow_edit fix job is owed.
+        let events: Vec<Event> = world
+            .store
+            .events(TicketId(1))
+            .unwrap()
+            .iter()
+            .map(|row| Event::from_row(row).unwrap())
+            .collect();
+        let facts = crate::conductor::Facts::fold(&events);
+        assert_eq!(facts.fix_owed, None, "{name}");
+        assert_eq!(facts.answering, None, "{name}");
+        assert_eq!(facts.pushed, facts.head, "{name}");
+        assert_eq!(
+            facts.pushed,
+            Some(crate::types::CommitSha("c1".to_string())),
+            "{name}"
+        );
         let decisions = world.store.decisions(TicketId(1)).unwrap();
         match extra.is_empty() {
             true => {
