@@ -432,7 +432,10 @@ fn an_octopus_merge_edit_counts_as_the_ticket_changing_the_file() {
         sandbox.run(&path, &["add", file]);
         sandbox.run(&path, &["commit", "--quiet", "-m", branch]);
     }
-    sandbox.run(&path, &["switch", "--quiet", "-c", "side-m", base.0.as_str()]);
+    sandbox.run(
+        &path,
+        &["switch", "--quiet", "-c", "side-m", base.0.as_str()],
+    );
     sandbox.write(&path, "src/m.rs", "m\n");
     sandbox.run(&path, &["add", "src/m.rs"]);
     sandbox.run(&path, &["commit", "--quiet", "-m", "m"]);
