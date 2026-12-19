@@ -1234,29 +1234,54 @@ fn doctor_fails_a_worker_toml_readable_by_others() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// The install's `worker.toml`, 0640 root:yard-worker, passes doctor run as
-/// `yard`, a user that cannot read it: mode 0040 keeps this test's own user,
-/// the file's owner, from reading it the same way.
+/// The install's `worker.toml`, 0640 root:yard-worker, passes the mode and
+/// owner check by stat alone; a wrong owner, group or mode fails.
 #[test]
-fn doctor_passes_a_worker_toml_it_cannot_read_at_the_installs_mode() {
-    for mode in [0o640, 0o040] {
-        let dir = temp_dir(&format!("worker-toml-{mode:o}"));
-        let path = install(&dir);
-        let worker = dir.join("worker.toml");
-        fs::write(&worker, include_str!("../../../worker.example.toml")).unwrap();
-        fs::set_permissions(&worker, fs::Permissions::from_mode(mode)).unwrap();
-        let check = worker_config_check(&worker);
-        assert_eq!(check.problem, None, "mode {mode:o}");
-        let code = cli([
+fn the_installs_worker_toml_passes_and_others_fail() {
+    assert_eq!(worker_config_problem(0o640, 0, "yard-worker"), Ok(()));
+    assert!(worker_config_problem(0o640, 1001, "yard-worker").is_err());
+    assert!(worker_config_problem(0o640, 0, "yard-lane").is_err());
+    assert!(worker_config_problem(0o644, 0, "yard-worker").is_err());
+    assert!(worker_config_problem(0o660, 0, "yard-worker").is_err());
+    assert!(worker_config_problem(0o600, 0, "yard-worker").is_err());
+    assert!(worker_config_problem(0o400, 0, "yard-worker").is_err());
+}
+
+/// Refusal for permission is told from other open failures without needing
+/// an unreadable file, so the test holds under root too.
+#[test]
+fn a_permission_refusal_to_open_is_told_from_other_errors() {
+    use std::io::{Error, ErrorKind};
+    assert!(refused_to_read(Err(Error::from(
+        ErrorKind::PermissionDenied
+    ))));
+    assert!(!refused_to_read(Err(Error::from(ErrorKind::NotFound))));
+    assert!(!refused_to_read(Ok(())));
+}
+
+/// A malformed `worker.toml` at 0644 still has its mode failure printed.
+#[test]
+fn a_malformed_worker_toml_still_reports_its_mode() {
+    let dir = temp_dir("worker-toml-bad");
+    let path = install(&dir);
+    let worker = dir.join("worker.toml");
+    fs::write(&worker, "not [ toml").unwrap();
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o644)).unwrap();
+    let mut out = Vec::new();
+    let code = cli_to(
+        [
             "doctor".into(),
             "--config".into(),
             path.into(),
             "--worker-config".into(),
             worker.into(),
-        ]);
-        assert_eq!(code, 0, "mode {mode:o} worker.toml should pass doctor");
-        let _ = fs::remove_dir_all(&dir);
-    }
+        ],
+        &mut out,
+    );
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(code, 1);
+    assert!(out.contains("wants 0640"), "{out}");
+    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A `worker.toml` at 0644 fails, and the failure names the file, the mode it
@@ -1272,7 +1297,5 @@ fn a_worker_toml_readable_by_others_names_the_file_and_the_mode_wanted() {
     assert!(problem.contains(&worker.display().to_string()), "{problem}");
     assert!(problem.contains("mode 0644"), "{problem}");
     assert!(problem.contains("wants 0640"), "{problem}");
-    assert!(worker_config_mode(0o664).is_err());
-    assert!(worker_config_mode(0o600).is_ok());
     let _ = fs::remove_dir_all(&dir);
 }

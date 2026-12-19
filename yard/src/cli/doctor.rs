@@ -714,14 +714,9 @@ fn worker_config_check(path: &Path) -> Check {
     let mode = meta.mode() & 0o7777;
     let owner = crate::accounts::user_name(meta.uid()).unwrap_or_else(|| meta.uid().to_string());
     let group = crate::accounts::group_name(meta.gid()).unwrap_or_else(|| meta.gid().to_string());
-    let problem = match worker_config_mode(mode) {
-        Ok(()) => Ok(()),
-        Err(problem) => Err(format!("{}: {problem}", path.display())),
-    };
-    let unreadable = matches!(
-        fs::File::open(path),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
-    );
+    let problem = worker_config_problem(mode, meta.uid(), &group)
+        .map_err(|problem| format!("{}: {problem}", path.display()));
+    let unreadable = refused_to_read(fs::File::open(path).map(drop));
     let note = match unreadable {
         false => format!("{owner}:{group} {mode:04o}"),
         true => format!(
@@ -735,16 +730,39 @@ fn worker_config_check(path: &Path) -> Check {
     }
 }
 
-/// Whether a worker config's permission bits keep it from other users:
-/// no group write and nothing for others.
-fn worker_config_mode(mode: u32) -> Result<(), String> {
-    match mode & 0o027 {
-        0 => Ok(()),
-        _ => Err(format!(
-            "mode {mode:04o} lets other users read or write it, wants {WORKER_CONFIG_MODE:04o} \
-             (owner root, group yard-worker)"
-        )),
+/// The group INSTALL.md gives a lane host's `worker.toml`.
+const WORKER_CONFIG_GROUP: &str = "yard-worker";
+
+/// Whether opening a file was refused for permission.
+fn refused_to_read(opened: std::io::Result<()>) -> bool {
+    matches!(opened, Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// Whether a worker config's owner, group and permission bits are the
+/// install's: owned by root, group `yard-worker`, the group reads it, the
+/// group does not write it and others have nothing.
+fn worker_config_problem(mode: u32, uid: u32, group: &str) -> Result<(), String> {
+    let wants = format!("wants {WORKER_CONFIG_MODE:04o} (owner root, group {WORKER_CONFIG_GROUP})");
+    match (mode & 0o027, mode & 0o040) {
+        (0, 0o040) => {}
+        (0, _) => {
+            return Err(format!(
+                "mode {mode:04o} gives the group no read, so the worker cannot start from it; \
+                 {wants}"
+            ));
+        }
+        _ => {
+            return Err(format!(
+                "mode {mode:04o} lets other users read or write it; {wants}"
+            ));
+        }
     }
+    if uid != 0 || group != WORKER_CONFIG_GROUP {
+        return Err(format!(
+            "owned by uid {uid} group {group}, so a user other than root can read it; {wants}"
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the user `uid` can create, rename and remove files in `dir`: write
@@ -958,8 +976,12 @@ struct Args {
 /// `yard doctor`: print every check, `ok` or `FAIL` with its reason, and
 /// return 1 when any failed. Run it as the user yardd runs as.
 pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
+    cli_to(args, &mut std::io::stdout())
+}
+
+/// `cli`, writing its report to `out`.
+fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write) -> u8 {
     let args = Args::parse_from(args);
-    let mut out = std::io::stdout();
     let config = match Config::load(&args.config) {
         Ok(config) => config,
         Err(error) => {
@@ -976,15 +998,17 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
     // Its mode and owner come from a stat, which needs no read: the install's
     // 0640 root:yard-worker file is one the user `yard` cannot read.
     let mode_check = worker_path.map(worker_config_check);
-    let readable = |path: &Path| match fs::File::open(path) {
-        Err(error) => error.kind() != std::io::ErrorKind::PermissionDenied,
-        Ok(_) => true,
-    };
-    let worker = match worker_path.filter(|path| readable(path)) {
+    let worker = match worker_path.filter(|path| !refused_to_read(fs::File::open(path).map(drop))) {
         None => None,
         Some(path) => match crate::worker::WorkerConfig::load(path) {
             Ok(worker) => Some(worker),
             Err(error) => {
+                for check in mode_check.iter() {
+                    let _ = match &check.problem {
+                        None => writeln!(out, "ok   {}", check.name),
+                        Some(problem) => writeln!(out, "FAIL {}: {problem}", check.name),
+                    };
+                }
                 let _ = writeln!(out, "FAIL worker config: {error}");
                 return 1;
             }
