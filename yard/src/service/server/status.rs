@@ -282,7 +282,9 @@ fn serving(
 /// none), `parks` (every parked ticket with its reason, taker and since
 /// when; the text line `parked: <n>` counts them), builds and
 /// `conditions` (every open wait condition: name, role, since when, the
-/// tickets waiting, whether it alerted, and what its alert names).
+/// tickets waiting, whether it alerted, and what its alert names), and
+/// `dropped_events` (event rows a lenient read dropped since start; the text
+/// line `dropped unparseable events since start: ...`, left out at zero).
 /// `GET /api/status` returns the same payload.
 pub fn status(
     config: &Config,
@@ -609,6 +611,7 @@ pub fn status(
         "jobs_without_cost": costless,
         "jobs_at_zero": at_zero,
         "dispatch_stops": dispatch_stops,
+        "dropped_events": crate::conductor::event_read::dropped_count(),
     });
     let mut text = match (state.paused, &state.pause_reason) {
         (true, Some(reason)) => format!("launching: paused: {reason}"),
@@ -694,6 +697,9 @@ pub fn status(
     text += &format!("\nwaiting: {}", waiting(&lanes.taking, &slots));
     text += &format!("\njobs: {}", jobs_text(&slots, job_cap));
     text += &format!("\nbuilds: {} of {}", slots.in_use(), slots.cap());
+    if let Some(line) = crate::conductor::event_read::status_line() {
+        text += &format!("\n{line}");
+    }
     text += &host_lines.concat();
     for (ticket, (repo, why)) in &state.unplaced {
         text += &format!("\nunplaced: {ticket} ({repo}): {why}");

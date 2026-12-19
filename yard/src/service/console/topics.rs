@@ -1103,6 +1103,8 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         "continued_in": continued_in,
         // The standing topic a thread inside a Direct conversation is in.
         "direct_in": direct_in,
+        // The role of the standing topic it is, or is in: whom a reply in it is to (t-1147).
+        "direct_role": store.standing_role(direct_in.unwrap_or(topic.root.id))?,
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],
         "refs": super::refs::of(store, &topic)?,
@@ -1391,13 +1393,13 @@ mod tests {
     use super::*;
     use crate::ports::clock::Clock;
     use crate::ports::clock::fake::FakeClock;
-    use crate::store::{Activating, Ended, Exit, NewPost, ParkRouting, Started, Subject};
+    use crate::store::{Activating, Ended, Exit, NewPost, Started, Subject};
 
     const ROLES: [&str; 2] = ["flywheel", "switchyard"];
 
     fn store() -> (Store, Arc<FakeClock>) {
         let (store, clock) = crate::store::testing::store();
-        let mut routing = ParkRouting::default();
+        let mut routing = crate::store::testing::routing();
         for role in ROLES {
             routing.activating.insert(
                 role.to_string(),

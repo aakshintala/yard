@@ -198,11 +198,20 @@ pub fn would_park(
         if ticket.state == crate::store::TicketState::Closed {
             continue;
         }
-        let events: Vec<super::Event> = store
-            .events(ticket.id)?
-            .iter()
-            .filter_map(|row| super::Event::from_row(row).ok())
-            .collect();
+        // A row that does not parse is that ticket's error, not the store's:
+        // it is logged and the scan goes on, so one bad ticket does not stop
+        // `yardd` starting. The ticket's own pass reads its record strictly,
+        // fails, and parks by the error streak (t-1090).
+        let events = match super::event_read::strict(&store.events(ticket.id)?) {
+            Ok(events) => events,
+            Err(error) => {
+                eprintln!(
+                    "yardd: {} not checked for a pipeline park: {error}",
+                    ticket.id
+                );
+                continue;
+            }
+        };
         let facts = super::Facts::fold(&events);
         if facts.finished || facts.merged {
             continue;
@@ -1069,6 +1078,21 @@ mod limits;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An unparseable event on one ticket does not stop the scan of the
+    /// others (t-1090).
+    #[test]
+    fn would_park_goes_on_past_an_unparseable_event() {
+        let (store, _clock) = crate::store::testing::store();
+        let ticket = crate::store::testing::ticket(&store, "bad row", &[]);
+        store
+            .append_event(ticket.id, "claim.done", &serde_json::json!({"bogus": 1}))
+            .unwrap();
+        let rows = store.events(ticket.id).unwrap();
+        assert!(crate::conductor::Event::from_row(rows.last().unwrap()).is_err());
+        let result = would_park(&store, &|_| Pipeline::default_pipeline());
+        assert_eq!(result.unwrap(), Vec::new());
+    }
 
     /// The built-in default written as config: the base each test changes.
     const DEFAULT: &str = r#"

@@ -480,7 +480,9 @@ mod tests {
         let template = dir.join("template.db");
         let (id, topic) = {
             let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-            let store = Store::open(&template, clock.clone()).unwrap();
+            let store = Store::open(&template, clock.clone())
+                .unwrap()
+                .with_routing(crate::store::testing::routing());
             let found = parked(&store);
             store.waiter_opened("flywheel", None).unwrap();
             found
@@ -490,7 +492,9 @@ mod tests {
             let path = dir.join(name);
             std::fs::copy(&template, &path).unwrap();
             let clock = Arc::new(FakeClock::new(Timestamp(at)));
-            let mut store = Store::open(&path, clock).unwrap();
+            let mut store = Store::open(&path, clock)
+                .unwrap()
+                .with_routing(crate::store::testing::routing());
             let other = rusqlite::Connection::open(&path).unwrap();
             other.busy_timeout(Duration::ZERO).unwrap();
             let calls = Arc::new(AtomicUsize::new(0));
@@ -552,7 +556,9 @@ mod tests {
         let dir = crate::testing::TempDir::new("stale_parks", "no_lock");
         let path = dir.join("yard.db");
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-        let store = Store::open(&path, clock.clone()).unwrap();
+        let store = Store::open(&path, clock.clone())
+            .unwrap()
+            .with_routing(crate::store::testing::routing());
         let (_, topic) = parked(&store);
         clock.advance(MINUTE * 30);
         assert_eq!(alerts(&store).len(), 1, "the alert fired");

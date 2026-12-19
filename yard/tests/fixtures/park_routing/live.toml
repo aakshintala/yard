@@ -1,0 +1,32 @@
+# The routing part of the live config as it stood before t-1064, as a
+# fixture: each role's `parks` list holds the reasons the code's old
+# per-reason defaults sent to it, so a repo's role (`role`) only takes what
+# no list does. Appended to the example config by the test
+# `every_park_reason_routes_where_it_did_before_the_repos_role`.
+
+# The live config names the stand-up chair, which a config with more than one
+# role must (config load).
+[roles]
+standup_chair = "flywheel"
+
+[roles.surveyor]
+parks = ["questions", "spec_gap", "surveyor", "no_ci_job", "cause_not_found", "pr_closed", "nothing_built", "too_big"]
+
+[roles.switchyard]
+parks = ["ci_missing", "environment", "denied", "pass_failed", "host_lost", "ready_failed", "evicted"]
+
+[roles.coordinator]
+parks = ["merge_workflow"]
+
+[roles.flywheel]
+parks = ["job_failed", "merge_conflict", "ci_failed", "round_limit", "head_moved", "merge_refused", "no_progress", "finding_stuck", "branch_missing", "stopped", "imported", "question", "pipeline_changed", "no_issue", "spend.stopped"]
+
+[repos."aakshintala/yard"]
+base_branch = "main"
+check = "true"
+role = "coordinator"
+
+[repos."aakshintala/fiber"]
+base_branch = "main"
+check = "true"
+role = "flywheel"

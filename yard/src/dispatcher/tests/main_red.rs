@@ -656,7 +656,11 @@ fn a_red_main_counts_only_the_tickets_it_holds() {
     );
     // The one held is stopped by hand: nothing waits, so it closes.
     store
-        .append_event(held, "parked", &serde_json::json!({"reason": "stopped"}))
+        .append_event(
+            held,
+            "parked",
+            &serde_json::json!({"reason": "stopped", "step": "build", "seen": "", "logs": []}),
+        )
         .unwrap();
     dispatcher.tick().unwrap();
     assert!(store.open_conditions().unwrap().is_empty());
@@ -820,7 +824,11 @@ fn a_ticket_stopped_by_hand_lets_go_of_the_ci_condition_it_held() {
     assert_eq!(store.open_conditions().unwrap().len(), 1);
     // Stopped by hand: no pass follows, and the next tick lets go.
     store
-        .append_event(id, "parked", &serde_json::json!({"reason": "stopped"}))
+        .append_event(
+            id,
+            "parked",
+            &serde_json::json!({"reason": "stopped", "step": "build", "seen": "", "logs": []}),
+        )
         .unwrap();
     dispatcher.tick().unwrap();
     assert!(store.open_conditions().unwrap().is_empty());

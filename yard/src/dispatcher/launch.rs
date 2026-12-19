@@ -199,6 +199,25 @@ impl Dispatcher {
                         // already placed runs where it is, to park `host_fit` at
                         // the step its host refuses; a close needs no model.
                         let judged = pinned.is_none() && !closing.contains(&id);
+                        // A row that does not parse fails the ticket as a pass
+                        // error does, before placement reads it as Unread.
+                        if judged
+                            && let Err(error @ StoreError::BadEvent { .. }) =
+                                self.stop_target(&ticket)
+                        {
+                            // Inside its retry delay it is not counted again.
+                            if !backing_off {
+                                super::passes::unread_failed(
+                                    &*self.lanes,
+                                    &self.shared,
+                                    &self.clock,
+                                    &self.config,
+                                    id,
+                                    &error,
+                                );
+                            }
+                            continue;
+                        }
                         let mut unfit = |host: &str| match judged {
                             true => self.fit_of(&mut fits, &ticket, tiers, host),
                             false => Fit::Fits,
@@ -280,7 +299,21 @@ impl Dispatcher {
                     let on = host.as_deref().unwrap_or(&self.config.service.host);
                     let started = self.store.jobs(id)?.iter().any(crate::store::Job::started);
                     let view = if started { &in_flight_quota } else { &quota };
-                    if let Some((kind, out)) = self.out_of_quota(view, &ticket, &events, on) {
+                    let out_of_quota = match self.out_of_quota(view, &ticket, &events, on) {
+                        Err(error @ StoreError::BadEvent { .. }) => {
+                            super::passes::unread_failed(
+                                &*self.lanes,
+                                &self.shared,
+                                &self.clock,
+                                &self.config,
+                                id,
+                                &error,
+                            );
+                            continue;
+                        }
+                        other => other?,
+                    };
+                    if let Some((kind, out)) = out_of_quota {
                         let waiting = Waiting::new(Reason::NoModel)
                             .on(on)
                             .cause(kind.to_string())
@@ -293,7 +326,7 @@ impl Dispatcher {
                         continue;
                     }
                 }
-                let admitted = admission(
+                let admitted = match admission(
                     &self.store,
                     &self.config,
                     &*self.lanes,
@@ -301,7 +334,20 @@ impl Dispatcher {
                     id,
                     host.as_deref(),
                     &mut medians,
-                )?;
+                ) {
+                    Err(error @ StoreError::BadEvent { .. }) => {
+                        super::passes::unread_failed(
+                            &*self.lanes,
+                            &self.shared,
+                            &self.clock,
+                            &self.config,
+                            id,
+                            &error,
+                        );
+                        continue;
+                    }
+                    other => other?,
+                };
                 if let Err(why) = &admitted
                     && !closing.contains(&id)
                     && !matches!(why, Refusal::PassRunning(_))

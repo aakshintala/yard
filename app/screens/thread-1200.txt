@@ -76,8 +76,9 @@ thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
 back "" 648 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 700 52 58 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 766 52 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
-thread-rail "" 1085 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
-- "1" 1131 56 5 12 bg=#e0e0e0 ink=#806000
+thread-rail "" 1006 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 1052 56 5 12 bg=#e0e0e0 ink=#806000
+- "Expand" 1077 52 46 20 bg=#e0e0e0 ink=#202020
 thread-more "" 1143 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "⋯" 1155 52 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020
@@ -166,7 +167,7 @@ question-18 "" 686 157 490 447 bg=#e0e0e0 ink=#202020
 - "One touch per approval, which is what you objected to." 726 452 438 22 bg=#e0e0e0 ink=#202020
 - "A, Keep it off, and use the console in a browser no agent drives" 710 490 442 20 bg=#e0e0e0 ink=#202020
 - "B, Keep the touch for approvals and buttons only" 710 532 442 20 bg=#e0e0e0 ink=#202020
-- "Add a note" 897 570 67 20 bg=#e0e0e0 ink=#202020
+- "Add a note" 710 570 67 20 bg=#e0e0e0 ink=#202020
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 - "https://example.invalid/x.png" 932 -1464 192 23 empty label="https://example.invalid/x.png"

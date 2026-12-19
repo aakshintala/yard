@@ -232,6 +232,8 @@ pub struct Channel {
     /// Where the foot of each entry with no reply is: its last line, or "Show more" when its
     /// root is cut.
     feet: HashMap<u64, [f32; 4]>,
+    /// Cut roots opened with "Show more": the whole text once the thread's read lands.
+    whole: HashMap<u64, Option<crate::client::thread::Post>>,
     /// Since when, on the app's clock, each unread entry with no reply has had its foot on
     /// screen.
     dwell: HashMap<u64, f64>,
@@ -296,6 +298,7 @@ impl Channel {
             view: None,
             rects: HashMap::new(),
             feet: HashMap::new(),
+            whole: HashMap::new(),
             dwell: HashMap::new(),
             stepped: None,
             laid: 0,
@@ -934,7 +937,7 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                     last = Some(d);
                 }
                 rows = rows.child(match item {
-                    direct::Item::Thread(r) => entry(r, &c.origin, nav, k),
+                    direct::Item::Thread(r) => entry(r, c.whole.get(&r.id), &c.origin, nav, k),
                     direct::Item::Message(p) => {
                         let newest = c.messages.last().is_some_and(|n| n.id == p.id);
                         let fold = c.threads.iter().find(|t| t.root == p.id);
@@ -1162,16 +1165,19 @@ pub(crate) mod tests {
         assert!(has(&rt, "more-85"));
         assert!(rect(&rt, "entry-10")[1] < rect(&rt, "channel-list")[1],
             "the first row is cut by the list's top edge");
-        // A row cut by the list's edge draws differently on the Mac and on Linux, so the phone's
-        // drawing is compared on the Mac alone. The structure above holds on both.
+        // A row cut by the list's edge draws differently on the Mac and on Linux (the ink under
+        // the cut), so both drawings are compared on the Mac alone. The structure holds on both.
         if cfg!(target_os = "macos") {
             compare(&mut rt, "channel-phone");
         } else {
             crate::access_tests::check(&mut rt, "channel-phone");
         }
 
-        let mut rt = opened(&fake, WIDE, "channel-identities");
+        // Tall enough that no row is cut by the list's edge: the ink under a cut differs on the
+        // Mac and on Linux, and this drawing is compared on both.
+        let mut rt = opened(&fake, (WIDE.0, 1100.0), "channel-identities");
         assert!(has(&rt, "home") && has(&rt, "channel"));
+        assert!(rect(&rt, "entry-10")[1] >= rect(&rt, "channel-list")[1], "no row is cut at the top");
         compare(&mut rt, "channel-1200");
     }
 
@@ -1401,6 +1407,21 @@ pub(crate) mod tests {
         }
     }
 
+    /// Return makes a new line in the iPhone new-thread box and starts no thread (t-1141).
+    #[test]
+    fn return_inserts_newline_in_the_phone_new_thread_box_and_sends_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        crate::ui_tests::tap(&mut rt, "compose-text");
+        rt.frame(1.0 / 60.0);
+        typed(&mut rt, "Hi");
+        press(&mut rt, Key::Enter);
+        rt.frame(1.0 / 60.0);
+        let text = channel(&mut rt, |c| c.draft.text().to_owned());
+        assert_eq!(text, "Hi\n", "Return made a new line");
+        assert!(sent(&fake).is_empty(), "nothing was sent");
+    }
+
     #[test]
     fn tab_picks_the_marked_role_in_the_mac_box_and_leaves_focus_where_it_is() {
         let fake = Arc::new(Fake::console());
@@ -1460,7 +1481,8 @@ pub(crate) mod tests {
         rt.frame(1.0 / 60.0);
         press(&mut rt, Key::End);
         typed(&mut rt, "hello");
-        press(&mut rt, Key::Enter);
+        // On iPhone Return makes a new line; Send sends (t-1141).
+        crate::ui_tests::tap(&mut rt, "compose-send");
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.sending));
         assert_eq!(
             sent(&fake),

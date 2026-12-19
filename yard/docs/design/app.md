@@ -30,7 +30,7 @@ Nothing the app draws sits under the window's own controls. On the Mac every scr
 
 Rune has no release. The app pins one commit of its `dev` branch, with the patch entries Rune's README lists at the same commit. A bump of the pin is its own pull request. It carries the changes the bump forces, such as a call Rune renamed, and no other change to the app.
 
-What Rune gives: windows, drawing, layout, text entry through the system keyboard, Markdown with code highlighting, a virtualised list, a split view and sidebar, a stack of screens with the back swipe from the screen's edge on iPhone (`NavigationStack`), menus, dialogs, notifications with their permission, presses and the icon's badge (`rune-notify`), the push address on iPhone (`App::on_remote_notification_token`), Keychain storage, incoming links, and a way to render a screen with no window and to replay input in a real one. Once the pin reaches Rune's `7f79b8aab` (#627) it also gives a bottom sheet and swipe actions on a row (`Sheet`, `SwipeRow`), kit components that follow the device's text size (`Kit::with_text_scale`, fed by the system's setting on iPhone and the Mac), a picker for the photo library (`Tx::pick_photos`), and a count on the Dock icon that stays after the last window closes (`rune::taskbar::set_app_badge`). Dates and times in the device's zone are Rune's (`rune_core::time::LocalTime`).
+What Rune gives: windows, drawing, layout, text entry through the system keyboard, Markdown with code highlighting, a virtualised list, a split view and sidebar, a stack of screens with the back swipe from the screen's edge on iPhone (`NavigationStack`), menus, dialogs, notifications with their permission, presses and the icon's badge (`rune-notify`), the push address on iPhone (`App::on_remote_notification_token`), Keychain storage, incoming links, and a way to render a screen with no window and to replay input in a real one. Once the pin reaches Rune's `7f79b8aab` (#627) it also gives a bottom sheet and swipe actions on a row (`Sheet`, `SwipeRow`), kit components that follow the device's text size (`Kit::with_text_scale`, fed by the system's setting on iPhone and the Mac), and a count on the Dock icon that stays after the last window closes (`rune::taskbar::set_app_badge`). Dates and times in the device's zone are Rune's (`rune_core::time::LocalTime`). The three pickers are Rune's (t-1106): the open panel on the Mac (`Tx::open_file`, `Tx::open_files`, from the `native-file-dialog` feature, shown as a sheet and never run modally, t-827), the photo library on iPhone (`Tx::pick_photos`) and the Files picker on iPhone (`Tx::pick_files`).
 
 What it does not, and the app builds:
 
@@ -160,7 +160,7 @@ The app has its own text size, on iPhone and the Mac, set in Settings, What you 
 ## Where the code lives
 
 - `app/` at the root of the repository, a Cargo workspace of its own, so building `yardd` never builds Rune.
-- `app/src/platform/` holds every call to an Apple API. The rest of the app is plain Rust and builds on Linux and on the Mac, so an app ticket runs on any lane host.
+- `app/src/platform/` holds every call to an Apple API the app makes itself (the passkey and the Mac's character palette) and the calls to Rune's pickers. The rest of the app is plain Rust and builds on Linux and on the Mac, so an app ticket runs on any lane host.
 - The app speaks JSON to `yardd` and shares no crate with it. The contract is the document.
 - Nothing that names a person, a team, a device or a host is committed. The console's address is typed at first launch (Setting up the address). Signing settings are a file outside the repository (Install).
 
@@ -294,6 +294,14 @@ The table is the unencrypted notification. An encrypted one adds the title and t
 - `yardd` encrypts the thread's title to a key the device registered, and the extension shows it. Where it cannot, the role-only line shows.
 - A permission card's notification has "Allow once" and "Deny". Each needs the device unlocked, and each writes the answer as the card does.
 
+How `yardd` encrypts (D-311-1, t-1122):
+
+- The app makes a P-256 key pair on the device and sends its public half as `key` with its subscription (`POST /api/push/subscriptions`, Server): the raw uncompressed point in X9.63 form (65 bytes, `04` then X then Y) in standard base64 with padding. A `key` that does not decode to such a point is refused 400 `key`. The key is stored with the subscription; a subscription sent again replaces it, and one sent with no `key` clears it. No app sends a key before the extension is built, so until then every device gets the role-only notification.
+- The encryption is HPKE (RFC 9180) in base mode with DHKEM(P-256, HKDF-SHA256), HKDF-SHA256 and AES-128-GCM, the info string `yard notification v1` and no associated data, by an existing Rust implementation (the `hpke` crate), never one written here.
+- The plaintext is JSON: `{"title", "card_id"}`. `title` is what the console's notification shows as its body: the thread's title cut at 120 bytes, the thread's title for a permission card too (its visible alert keeps "wants to run a command"), "Test notification" for the test; `card_id` is the thread's id (for a permission card, the card's post) as a string, or null with no thread.
+- The payload to a keyed device adds `"mutable-content": 1` in `aps`, so the extension runs, and `ct` (the ciphertext) and `enc` (the encapsulated key), both in standard base64, beside `thread`. A permission card's also sets `aps.category` to `permission`, the category the app registers with Allow once and Deny; no other notification has a category. The visible alert stays the role-only line (Words), which the device shows when the extension does not run.
+- A device with no key, or one whose encryption fails, gets today's role-only payload with no `mutable-content`, `ct`, `enc` or category.
+
 `yardd` sends to Apple's push service with a key the owner places in its key directory: `[console] apns_key_file`, `apns_key_id`, `apns_team_id` and `apns_topic`, kept settings with no default. Apple's two push hosts join `[console] push_hosts`.
 
 A device registered at development signing has an address only Apple's sandbox push host accepts, so a subscription records its `environment` and `yardd` picks the host by it.
@@ -310,7 +318,8 @@ A device that holds both the installed page and the app would be sent each notif
 |---|---|
 | `/auth/login` | A body with `"token": true` is answered with `"token"` and `"expires_at"` (Unix ms) and no cookie: a new session of the cookie's kind, ended by `session_days`, `POST /auth/logout` sent with it, and `yard owner revoke`. `Authorization: Bearer` is accepted wherever the session cookie is: a request with it is authenticated by it alone, the cookie unread; a live session's token is not held to the `Origin` rule, and any other value is 401 even with a good cookie. A role's or a worker's token is no console session, and a console session's token is unknown to `/v1/command` |
 | `GET /.well-known/apple-app-site-association` | The `webcredentials` list from `[console] app_ids`, as `application/json` with no redirect; 404 while it is unset. Besides the hosts every path takes, `Host` may be the `rp_id` host bare or on port 443, so the file can be forwarded from port 443 when `origin` names another port (`console-api.md`, #115) |
-| `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label"}` beside the Web Push form; `environment` is `sandbox` or `production` |
+| `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label", "key"}` beside the Web Push form; `environment` is `sandbox` or `production`; `key`, optional, is the device's P-256 public key, raw X9.63 in base64, stored with the subscription and refused 400 `key` when malformed (Encrypted notifications) |
+| APNs payload | To a device with a key: the role-only alert plus `mutable-content` 1, `ct` and `enc` (HPKE of `{title, card_id}`), and `category` `permission` for a permission card. With no key, or when encryption fails, the role-only payload alone |
 | Config | `[console] app_ids`, `apns_key_file`, `apns_key_id`, `apns_team_id`, `apns_topic`: kept settings |
 
 ## Direct
@@ -350,7 +359,7 @@ A role's page is one conversation (console-api.md, Direct). How the app draws it
 
 - An image draws within the console's bounds and reserves its space. A press opens it at full size: a screen pushed on the stack, the image fitted, closed by Back and the back swipe. On iPhone a pinch zooms and a drag pans; on the Mac a trackpad pinch zooms.
 - Another kind draws as a row. A press opens the viewer's address in the system's browser.
-- The reply box and the new-thread box attach a photo, a file and a pasted image. On iPhone they come from the photo library and the Files picker through the box's + menu (The box on iPhone, t-777), and a pasted image from Paste in the system's edit menu (a long press in the text field). The app draws no paste button of its own and no paste workaround: Rune handles the paste the owner picks from that menu, and when iOS asks "Allow Paste?" the owner's Allow lands the text, or the image as a `pasted-1.png` chip, in the box (UNVERIFIED on a device until the first build on Rune's pin at or after `ed964b87`, Rune #7860 and PR 7862, is installed, D-782-8). On the Mac they come from a picker, a paste (image data or copied files) and a drop on the window. A pasted image is named `pasted-<n>.png`.
+- The reply box and the new-thread box attach a photo, a file and a pasted image. On iPhone they come from the photo library and the Files picker (Rune's `Tx::pick_photos` and `Tx::pick_files`) through the box's + menu (The box on iPhone, t-777), and a pasted image from Paste in the system's edit menu (a long press in the text field). The app draws no paste button of its own and no paste workaround: Rune handles the paste the owner picks from that menu, and when iOS asks "Allow Paste?" the owner's Allow lands the text, or the image as a `pasted-1.png` chip, in the box (UNVERIFIED on a device until the first build on Rune's pin at or after `ed964b87`, Rune #7860 and PR 7862, is installed, D-782-8). On the Mac they come from the open panel (Rune's `Tx::open_files`), a paste (image data or copied files) and a drop on the window. A pasted image is named `pasted-<n>.png`.
 - A drop on the Mac goes to the box under the pointer. A drop elsewhere in the window goes to the open thread's reply box, else to the new-thread box, when one is on screen. With neither, nothing is attached, and a notice reads "Open a thread or a channel to attach files." for 4 seconds.
 - Attached files belong to the draft. They are kept on the device with its text and picks through leaving the thread and a restart, and uploaded only on Send, each chip showing progress. The post is written once every upload succeeds. A failed upload keeps the post unsent, with Retry on its chip.
 - The page uploads a file when it is picked; the app waits for Send. `yardd` drops an upload not put on a post within an hour, and a draft on the device can wait longer than that.
@@ -364,7 +373,7 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 | Not focused | One capsule the width of the screen, with a hairline border and a soft shadow, floating above the tab bar. At its left, + in a filled grey circle; then the text field with the placeholder "Message <name>"; at its right end Send as an arrow icon once it holds text or a file, and nothing while it is empty. A draft longer than one line shows its first line, cut with an ellipsis |
 | Focused | The box grows upward into a card the width of the screen. The text field is on top, at full width, and grows as text is typed, up to 40% of the screen's height. Under it is one row of controls: + at the left and Send at the right as an arrow icon, dimmed while the box holds no text and no file. The tab bar is hidden while the keyboard is up: for this box, and for any other field, such as Search's, so it never floats over the keyboard (t-788) |
 | Leaving the card | A tap outside the card, a scroll of the thread or channel, or the keyboard's own dismissal ends focus and returns the box to its one row. The draft, its text and its files, stays |
-| The + menu | Rune's menu, anchored to +: "Photo" (the photo library) and "File" (the Files picker). A later attach source joins this menu, not the row |
+| The + menu | Rune's menu, anchored to +: "Photo" (the photo library, Rune's `Tx::pick_photos`) and "File" (the Files picker, Rune's `Tx::pick_files`). A later attach source joins this menu, not the row |
 | Attached files | Their chips show above the box in both states: above the one row, and inside the card above the text field |
 
 - Every control in the row is an icon of 22px with a target of at least 44 by 44 points, and a VoiceOver label: "Attach" and "Send".
@@ -435,6 +444,46 @@ Reports draws console-api.md's Reports: the "Standing" list and "The week" (t-79
 - The week has the three ranges, This week, 30 days and 90 days, and opens on this week each time: the choice is not remembered. Each range is its own `GET /api/reports?range=`. This week always draws a value on each bar's total, at any text size: a value wider than its bar is centred above its own bar (each of a day's two bars has its own), kept inside the chart at the edges, judged against the width the chart is drawn in (the rail's on the Mac, not the window's), and may run into the gap between bars, and when neighbouring values would touch the chart grows taller and puts every value on a line of its own above its bar. With 30 and 90 days only the highest bar and the latest day are labelled, once when they are the same day (a day with two bars labels both); every day's numbers are in the hover box (a press and hold on iPhone) and each day is one VoiceOver element.
 - Each chart has a box over its bars that reads the range's totals. On the Mac, hovering a day shows that day's date and numbers in the box. On iPhone, a press and hold on a day shows them, and lifting closes it. Each day is one VoiceOver element, read as its date and numbers.
 - A standing report is drawn whole from `GET /api/reports/standing?repo=`: byline, verdict, path, findings and the folded detail. A finding opens and folds by its row, and a detail row by its name.
+
+## The page in the app
+
+Every screen and control of console-api.md's page, as built in the app or left out with its reason (t-309). A screen built by its own ticket names it; what t-309 built, and each difference it made, is said in the row. A link between two built screens is never missing: a row that opens another screen opens the built one, and the only stub left is the Notifications sheet's, which t-306 replaces.
+
+| Of the page | In the app |
+|---|---|
+| Every screen: the name Yard, Markdown, light and dark, the colours, role marks, times | Built (t-786, t-787) |
+| The hash routes and the page's keys | Left out: the app has no address. Places and Back follow the place model (On the Mac, A place keeps its thread) and the keys are menu commands |
+| One set of status marks | Built: one set of marks for Good, Watch, Bad, Paused and Last known, used by the health dot, System, reports and a machine's row, each with its sign or word (`system_page.rs`) |
+| The Mac's left column: "Yard" and the health dot, Search, Inbox, Channels, Direct, Tickets, System, Reports, Settings | Built (t-786, t-713, t-796) |
+| A new channel | Built (t-1098; see New channel), with t-309's rules for a post that gets no answer. A post that gets no answer is read back by the slug the form would make (`GET /api/works/{slug}/shelf`, D-309-1): found, the channel opens as a create that worked; not found, "Not sent: Yard did not answer" with the form kept; the read-back also unanswered, "Yard did not answer; the channel may have been made". Open after a no answer reads back first, then posts even when the read-back is unanswered; changing the name to another slug makes it a new request, not a retry; a 409 slug conflict on that post opens the existing channel by itself, with no second read-back. A retry that finds the channel opens it under the name first sent, whatever the form now says. An answer belongs to the sheet that sent it: once that sheet is closed it opens and prompts nothing, and an answer that comes while another screen covers the sheet opens nothing over that screen: the sheet reads "The channel was made. Open opens it.", and Open then reads the channel back by its slug and opens it |
+| A card, Two cards, Widths | Built (t-1016) |
+| The thread beside its channel, Resizing, the keyboard on a handle | Built (t-794, D-735-1); the rail's 240 to 520 point boundary is not built (D-795-1) |
+| Expand and "Collapse thread" | Built here: in the thread's bar while the thread sits beside its channel; the thread covers its channel at its own width, and the left column stays. It lasts until the thread is closed. With no address, nothing like `?solo=1` keeps it past a relaunch |
+| Closing, Moving about, System, A narrow window | Built (t-794, D-1004-1) |
+| Floating controls on the phone | Built for the bottom bar, the box, Inbox's select bar, Home's "+" and the Yard pill: rounded panels set 12 points in, a 0 4 16 shadow at 15%, the page's colour at 80% over a 16-point blur, solid when the device asks for reduced transparency. A channel's and a thread's top controls are left out and stay a header row: floating them needs every list under them (a channel, a role's page, a thread) to scroll beneath and clear them, which is each screen's own scroll work |
+| The bar | Built (t-572) |
+| Home on the phone, its rows, Settings | Built (t-786) |
+| Home's channels | Built here: "+" beside the heading (New channel); channels that need the owner or hold an unread post first, then by latest activity; six shown, then "More channels", which reads "Fewer channels" once open |
+| A new thread on Home | Built (t-943): the round "+" opens the menu of places; it is a floating panel (Floating controls) |
+| A channel's top and a thread's top on the phone | Built as header rows (t-786); see Floating controls |
+| A channel and a role's page: the timeline, entries, the reply line, needs you, New replies, Mark all read | Built (t-787, Console 63) |
+| An entry's eight-line fold | Left out: the page cuts a root at 600 bytes and never built the eight-line fold, and Rune's line clamp holds one text, not a post's Markdown blocks. "Show more" on a cut root and "Show less" at its foot are built here: Show more reads the whole root (the thread's first post) and draws it in the entry as a post is drawn, Markdown and links included |
+| Inbox | Built (t-788). "Dismiss alerts" is replaced by a swipe on a row and Select, which dismisses the chosen rows in one write (D-843-1) |
+| The thread's bar, the thread, the rail | Built (t-794, t-795, t-787) |
+| The channel's shelf | Built (t-1042; see On the Mac, The shelf): the channel's Shelf glyph from 900 points and More's Shelf under it (`hide.rs`, key `channel-shelf`), the thread rail's "On the shelf" (`thread/rail.rs`) and "Put on shelf" in a ticket page's header (`ticket.rs`) and in a post's ⋯ |
+| The question card, Other cards | Built (t-787, t-1016) |
+| A post's actions, Reactions, Forward, Share | Built (t-303) |
+| Hide and Show of a channel | Built (t-304) |
+| Quoting a part of a post, the box, Where a new thread goes, the Direct box, A send that got no answer | Built (t-787, Direct, The box on iPhone, The box on the Mac) |
+| Spacing | Built in each screen's drawing |
+| Search | Built (Search in the app) |
+| Files on a post, Pictures and marks | Built (Files on a post in the app, t-787) |
+| Notifications and its sheet | The sheet is a stub until t-306 |
+| System, Settings, a role's sheet | Built |
+| Tickets and the ticket page | Built (t-713, t-487; Tickets in the app) |
+| Reports | Built (t-796; Reports in the app) |
+| Sessions | Built (Sessions in search, the session run page) |
+| The fixtures | Checked by `app/src/fixture_audit.rs` (t-309, App 25's fixture check): every file under `yard/console/fixtures/` is read by the app's code or tests (`fixture!("<path>")` or a quoted `fixtures/<path>`) or is listed in `LEFT_OUT` with its reason, and the test fails on a fixture that is neither, on a listed one that is gone or that the app now reads, and on a listing with no reason. Left out: `activity*.json` and `status.json` (no read of `GET /api/activity` or `GET /api/status`), `roles.json` and `roles/*/activations.json` (a role is opened by name, and its usage per day is not drawn), `files/*` (a file's bytes are drawn unread) and `topics/*.json` (the page reads a thread from `threads/<id>.json`). That the fixtures match the server's reads is `yard/tests/console_contract.rs` and `yard/console/check.sh` (P-4552); App 25's `live_tests` run the app against `yardd` |
 
 ## New channel
 

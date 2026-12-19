@@ -4,7 +4,8 @@
 use super::*;
 
 impl Dispatcher {
-    /// Ask each bug's repo triage role (`Config::repo_triage`, D-741-1)
+    /// Ask each bug's repo triage role (`Config::repo_triage`, D-741-1,
+    /// D-1064-1)
     /// about the bugs the conductor filed that have no milestone after a day
     /// (`docs/design/order.md`, O8; D-531-1).
     pub(super) fn ask_triage(&self) {

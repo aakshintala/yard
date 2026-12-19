@@ -402,7 +402,7 @@ fn a_fiber_job_lost_mid_attempt_keeps_the_usage_the_hub_reported() {
 /// lane's token ends through `yard job end`, so its prompt carries no
 /// status instruction and a `STATUS: BLOCKED` line in its text is not read.
 /// It ends `Succeeded` with no form, which the conductor reads as
-/// `no_result` (`tests/job_end.rs`); a review-less job with no token, which
+/// `no_result` (`tests/job_end/`); a review-less job with no token, which
 /// reports through the line, is told to and has the line read.
 #[test]
 fn a_form_ending_job_gets_no_status_instruction_and_its_status_line_is_not_read() {

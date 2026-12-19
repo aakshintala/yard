@@ -848,8 +848,10 @@ fn a_small_ticket_builds_on_the_small_list_and_a_deep_one_on_the_deep_list() {
             "job": build.id.0, "model": "a-large", "provider": "p-a", "skipped": [],
             "revision": 1,
             "list": [{ "model": "a-large", "provider": "p-a" }],
-            // The lane's first author session.
-            "session": "new"
+            // A new author session: the question pass's ran on no model,
+            // so the build cannot resume it (t-1083).
+            "session": "new",
+            "why": "model"
         })
     );
 }

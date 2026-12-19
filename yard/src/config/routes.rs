@@ -118,6 +118,17 @@ pub struct Alerts {
     /// A check outside a repo's `main_checks` failed on main.
     #[serde(default = "pacing")]
     pub check_outside_main: RoleList,
+    /// A claimed ticket or open PR has had no event for 45 minutes
+    /// (`stall:<ticket>`, pipeline.md "The watch").
+    #[serde(default = "pacing")]
+    pub stall: RoleList,
+    /// A ticket parks for the same reason twice, or merges main 3 times with
+    /// no green head (`churn:<ticket>`).
+    #[serde(default = "pacing")]
+    pub churn: RoleList,
+    /// A host has free lanes while placeable tickets wait (`idle:<host>`).
+    #[serde(default = "pacing")]
+    pub idle: RoleList,
     /// Minutes an alert may go unanswered by its role before the owner gets
     /// it. At least 1.
     #[serde(default = "owner_after_minutes")]
@@ -143,6 +154,9 @@ impl Default for Alerts {
             fit: None,
             github: github(),
             check_outside_main: pacing(),
+            stall: pacing(),
+            churn: pacing(),
+            idle: pacing(),
             owner_after_minutes: owner_after_minutes(),
             present_minutes: present_minutes(),
         }
@@ -164,6 +178,9 @@ impl Alerts {
             ("ci", &self.ci),
             ("github", &self.github),
             ("check_outside_main", &self.check_outside_main),
+            ("stall", &self.stall),
+            ("churn", &self.churn),
+            ("idle", &self.idle),
         ];
         roles.extend(self.fit.as_ref().map(|fit| ("fit", fit)));
         roles
@@ -183,6 +200,9 @@ impl Alerts {
             "main" => &self.main,
             "release" => &self.release,
             "quota" => &self.quota,
+            "stall" => &self.stall,
+            "churn" => &self.churn,
+            "idle" => &self.idle,
             _ => return None,
         })
     }
@@ -209,8 +229,8 @@ fn present_minutes() -> u32 {
 }
 
 /// `[questions]` (pipeline.md section 2): the role a job's question of each
-/// kind parks for, in place of a `parks` list holding `question` and the
-/// default. The kinds are fixed; naming another fails the load.
+/// kind parks for, ahead of a `parks` list holding `question` and the
+/// ticket's repo's role. The kinds are fixed; naming another fails the load.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Questions {

@@ -109,20 +109,9 @@ const fn shaped(name: &'static str, shape: Shape, need: Need, readers: &'static 
 
 use Reader::{Author, Pr, Reviewer, Role};
 
-/// The kinds a `question` routes by, each to its role (`docs/design/pipeline.md`,
-/// section 2).
+/// The kinds a `question` routes by, each to the role `[questions]` names
+/// for it (`docs/design/pipeline.md`, section 2).
 pub const QUESTION_KINDS: &[&str] = &["design", "process", "tools"];
-
-/// The role a `question` of `kind` parks for: `design` to surveyor,
-/// `process` to flywheel, `tools` to switchyard.
-pub fn question_role(kind: &str) -> Option<&'static str> {
-    match kind {
-        "design" => Some("surveyor"),
-        "process" => Some("flywheel"),
-        "tools" => Some("switchyard"),
-        _ => None,
-    }
-}
 
 /// What a fix says of each finding it was sent.
 pub const CLAIMS: &[&str] = &["fixed", "not_a_defect", "cannot"];
@@ -1686,10 +1675,6 @@ mod tests {
                 "{node}"
             );
         }
-        assert_eq!(question_role("design"), Some("surveyor"));
-        assert_eq!(question_role("process"), Some("flywheel"));
-        assert_eq!(question_role("tools"), Some("switchyard"));
-        assert_eq!(question_role("legal"), None);
     }
 
     /// A check repair or a merge repair runs as a build or fix job: the node

@@ -76,6 +76,7 @@ thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
 back "" 648 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 700 52 58 21 bg=#e0e0e0 ink=#202020
 thread-place "General" 766 52 48 20 bg=#e0e0e0 ink=#606060 label="General"
+- "Expand" 1077 52 46 20 bg=#e0e0e0 ink=#202020
 thread-more "" 1143 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "⋯" 1155 52 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020

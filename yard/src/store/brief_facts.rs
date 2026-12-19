@@ -158,15 +158,12 @@ impl Store {
     /// and the host in its claim holder's name, else the host of its latest
     /// run.
     fn current_step(&self, ticket: TicketId, holder: &str) -> Result<(String, String), StoreError> {
-        use crate::conductor::{Event, Facts, Position, Shape, Step, place};
+        use crate::conductor::{Facts, Position, Shape, Step, place};
         use rusqlite::OptionalExtension;
-        // An unreadable event is skipped, as a park after failed passes
-        // does: the line is a summary, not the conductor's decision.
-        let events: Vec<Event> = self
-            .events(ticket)?
-            .iter()
-            .filter_map(|row| Event::from_row(row).ok())
-            .collect();
+        // An unreadable event is logged, counted and skipped, as a park
+        // after failed passes does: the line is a summary, not the
+        // conductor's decision.
+        let events = crate::conductor::event_read::lenient(&self.events(ticket)?);
         let shape = Shape::from(&self.ticket(ticket)?);
         let step = match place(shape, &Facts::fold(&events), None).position {
             Position::Run(step) | Position::Wait { step, .. } => step,

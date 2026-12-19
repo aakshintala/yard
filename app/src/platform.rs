@@ -1,18 +1,23 @@
 //! Calls to Apple APIs (app.md, Where the code lives). The rest of the app is plain Rust.
 //!
-//! Here and under `src/platform/`: the one-image picker and the files picker (the photo library or
-//! the Files picker on iPhone, the open panel on the Mac), opening a page in the browser, and the
-//! passkey prompts, signing and making one (`passkey.rs`). Tests answer Rune's scripted dialog and
-//! a fake passkey (`fixtures::Passkeys`). Notifications and the push address are `notify.rs`.
+//! Here and under `src/platform/`: the one-image picker and the files picker (Rune's photo library
+//! and Files picker on iPhone, Rune's open panel on the Mac), opening a page in the browser, the
+//! Mac's character palette (`mac.rs`), and the passkey prompts, signing and making one
+//! (`passkey.rs`). Tests answer Rune's scripted dialog and a fake passkey (`fixtures::Passkeys`).
+//! Notifications and the push address are `notify.rs`.
 
 use std::sync::Arc;
 
+#[cfg(all(target_os = "ios", not(test)))]
+use std::num::NonZeroUsize;
+
+#[cfg(any(target_os = "ios", test))]
+use rune::FileHandle;
+#[cfg(all(target_os = "ios", not(test)))]
+use rune::PhotoPickerOptions;
 use rune::{AppHandle, FileDialogOptions, Tx};
 use serde_json::Value;
 
-// A test answers Rune's scripted dialog in their place.
-#[cfg(all(target_os = "ios", not(test)))]
-mod ios;
 #[cfg(all(target_os = "macos", not(test)))]
 mod mac;
 // A test sets a fake passkey in its place.
@@ -118,41 +123,44 @@ pub type Picked = Result<Option<Vec<u8>>, String>;
 const MOST: u64 = 64 * 1024 * 1024;
 
 /// The kinds of file `yardd` takes, by extension.
+#[cfg(not(all(target_os = "ios", not(test))))]
 const KINDS: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
 
-/// Asks the owner for one picture: from the photo library on iPhone, from the open panel on the
-/// Mac and, in a test or a run with no window, from Rune's scripted dialog. `done` runs with the
-/// answer on a later frame.
-pub fn pick_picture<S: 'static>(
-    tx: &mut Tx,
-    handle: Option<&AppHandle<S>>,
-    done: fn(&mut S, Picked),
-) {
+/// Asks the owner for one picture: from the photo library on iPhone (`Tx::pick_photos`), from
+/// the open panel on the Mac (`Tx::open_file`) and, in a test or a run with no window, from
+/// Rune's scripted dialog. `done` runs with the answer on a later frame.
+pub fn pick_picture<S: 'static>(tx: &mut Tx, done: fn(&mut S, Picked)) {
     #[cfg(all(target_os = "ios", not(test)))]
-    if let Some(handle) = handle {
-        return ios::pick(handle.clone(), done);
-    }
-    #[cfg(all(target_os = "macos", not(test)))]
-    if let Some(handle) = handle {
-        let handle = handle.clone();
-        return mac::pick("Your picture", &KINDS, move |picked| {
-            handle.update(move |s, _| done(s, picked));
+    tx.pick_photos(
+        PhotoPickerOptions::new(),
+        move |s: &mut S, answer, _: &mut Tx| {
+            let picked = match answer {
+                Ok(Some(handles)) => match handles.first() {
+                    Some(h) => read_handle(h).map(|(_, bytes)| Some(bytes)),
+                    None => Ok(None),
+                },
+                Ok(None) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            };
+            done(s, picked);
+        },
+    );
+    #[cfg(not(all(target_os = "ios", not(test))))]
+    {
+        let options = FileDialogOptions {
+            title: "Your picture".into(),
+            ..FileDialogOptions::new()
+        }
+        .filter("Pictures", &KINDS);
+        tx.open_file(options, move |s: &mut S, answer, _: &mut Tx| {
+            let picked = match answer {
+                Ok(Some(path)) => read(&path),
+                Ok(None) => Ok(None),
+                Err(e) => Err(e.0),
+            };
+            done(s, picked);
         });
     }
-    let _ = handle;
-    let options = FileDialogOptions {
-        title: "Your picture".into(),
-        ..FileDialogOptions::new()
-    }
-    .filter("Pictures", &KINDS);
-    tx.open_file(options, move |s: &mut S, answer, _: &mut Tx| {
-        let picked = match answer {
-            Ok(Some(path)) => read(&path),
-            Ok(None) => Ok(None),
-            Err(e) => Err(e.0),
-        };
-        done(s, picked);
-    });
 }
 
 /// Where files to attach come from: the photo library or the Files picker on iPhone. On the Mac
@@ -173,59 +181,87 @@ thread_local! {
     pub static LAST_PICK: std::cell::Cell<Option<From>> = const { std::cell::Cell::new(None) };
 }
 
-/// Asks the owner for up to `most` files to attach: from the photo library or the Files picker
-/// on iPhone, from the open panel on the Mac and, in a test or a run with no window, from Rune's
-/// scripted dialog. `done` runs with the answer on a later frame.
+/// Asks the owner for up to `most` files to attach: from the photo library (`Tx::pick_photos`)
+/// or the Files picker (`Tx::pick_files`) on iPhone, from the open panel on the Mac
+/// (`Tx::open_files`) and, in a test or a run with no window, from Rune's scripted dialog. `done`
+/// runs with the answer on a later frame.
 pub fn pick_files<S: 'static>(
     tx: &mut Tx,
-    handle: Option<&AppHandle<S>>,
     from: From,
     most: usize,
-    done: impl FnOnce(&mut S, PickedFiles, &mut Tx) + Send + 'static,
+    done: impl FnOnce(&mut S, PickedFiles, &mut Tx) + 'static,
 ) {
     #[cfg(all(target_os = "ios", not(test)))]
-    if let Some(handle) = handle {
-        return ios::pick_files(handle.clone(), from, most, done);
+    {
+        let land =
+            move |s: &mut S, answer: Result<Option<Vec<FileHandle>>, String>, tx: &mut Tx| {
+                let picked = answer.and_then(|h| read_handles(&h.unwrap_or_default(), most));
+                done(s, picked, tx);
+            };
+        match from {
+            From::Photos => {
+                let options = PhotoPickerOptions::new().selection_limit(NonZeroUsize::new(most));
+                tx.pick_photos(options, move |s: &mut S, answer, tx: &mut Tx| {
+                    land(s, answer.map_err(|e| e.to_string()), tx)
+                })
+            }
+            From::Files => {
+                let options = FileDialogOptions {
+                    title: "Attach files".into(),
+                    ..FileDialogOptions::new()
+                };
+                tx.pick_files(options, move |s: &mut S, answer, tx: &mut Tx| {
+                    land(s, answer.map_err(|e| e.0), tx)
+                })
+            }
+        }
     }
-    #[cfg(all(target_os = "macos", not(test)))]
-    if let Some(handle) = handle {
-        let handle = handle.clone();
-        return mac::pick_files("Attach files", move |paths| {
-            let picked = paths.and_then(|paths| read_all(&paths, most));
-            handle.update(move |s, tx| done(s, picked, tx));
+    #[cfg(not(all(target_os = "ios", not(test))))]
+    {
+        #[cfg(test)]
+        LAST_PICK.with(|l| l.set(Some(from)));
+        let _ = from;
+        let options = FileDialogOptions {
+            title: "Attach files".into(),
+            ..FileDialogOptions::new()
+        };
+        tx.open_files(options, move |s: &mut S, answer, tx: &mut Tx| {
+            let picked = match answer {
+                Ok(Some(paths)) => read_all(&paths, most),
+                Ok(None) => Ok(Vec::new()),
+                Err(e) => Err(e.0),
+            };
+            done(s, picked, tx);
         });
     }
-    let _ = handle;
-    #[cfg(test)]
-    LAST_PICK.with(|l| l.set(Some(from)));
-    let _ = from;
-    let options = FileDialogOptions {
-        title: "Attach files".into(),
-        ..FileDialogOptions::new()
-    };
-    tx.open_files(options, move |s: &mut S, answer, tx: &mut Tx| {
-        let picked = match answer {
-            Ok(Some(paths)) => read_all(&paths, most),
-            Ok(None) => Ok(Vec::new()),
-            Err(e) => Err(e.0),
-        };
-        done(s, picked, tx);
-    });
+}
+
+/// All of `handles`, each read whole with its name, when there are at most `most`: the Files
+/// picker cannot be limited, so what it gave is counted before any is read.
+#[cfg(any(target_os = "ios", test))]
+fn read_handles(handles: &[FileHandle], most: usize) -> PickedFiles {
+    if handles.len() > most {
+        return Err(format!("Not attached: only {most} more can go on a post."));
+    }
+    handles.iter().map(read_handle).collect()
+}
+
+/// A picked file's name and bytes, unless it is over [`MOST`].
+#[cfg(any(target_os = "ios", test))]
+fn read_handle(handle: &FileHandle) -> Result<(String, Vec<u8>), String> {
+    let name = handle.name().to_owned();
+    if handle.size().is_some_and(|n| n > MOST) {
+        return Err(format!("Not attached: {name} is over 64 MB."));
+    }
+    handle
+        .read_bytes()
+        .map(|bytes| (name.clone(), bytes))
+        .map_err(|e| format!("Could not read {name}: {e}"))
 }
 
 /// The first `most` of `paths`, each read whole with its name.
 pub fn read_all(paths: &[std::path::PathBuf], most: usize) -> PickedFiles {
     paths.iter().take(most).map(|p| read_file(p)).collect()
-}
-
-/// All of `paths`, each read whole, when there are at most `most`: a picker that cannot be
-/// limited may give more, and none is read then, so that a long pick does not fill the device's
-/// memory before the limit is looked at.
-pub fn read_within(paths: &[std::path::PathBuf], most: usize) -> PickedFiles {
-    if paths.len() > most {
-        return Err(format!("Not attached: only {most} more can go on a post."));
-    }
-    read_all(paths, most)
 }
 
 /// A file's name and bytes, unless it is over [`MOST`].
@@ -246,6 +282,8 @@ pub fn open_url(tx: &mut Tx, url: &str) {
     let _ = tx.open_url(url);
 }
 
+/// A picture's bytes from the open panel, unless it is over [`MOST`].
+#[cfg(not(all(target_os = "ios", not(test))))]
 fn read(path: &std::path::Path) -> Picked {
     let large = std::fs::metadata(path).is_ok_and(|m| m.len() > MOST);
     if large {
@@ -263,15 +301,15 @@ mod tests {
     #[test]
     fn a_pick_over_the_room_left_is_refused_before_any_file_is_read() {
         // None of these exist: a read would say so, so the refusal is not a read's.
-        let paths: Vec<_> = (0..3)
-            .map(|n| std::path::PathBuf::from(format!("/none/{n}")))
+        let handles: Vec<_> = (0..3)
+            .map(|n| FileHandle::from_path(format!("/none/{n}")))
             .collect();
         assert_eq!(
-            read_within(&paths, 2),
+            read_handles(&handles, 2),
             Err("Not attached: only 2 more can go on a post.".into())
         );
         assert!(
-            read_within(&paths, 3)
+            read_handles(&handles, 3)
                 .unwrap_err()
                 .starts_with("Could not read")
         );

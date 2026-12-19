@@ -66,8 +66,9 @@ thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
 back "" 648 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 700 52 58 21 bg=#e0e0e0 ink=#202020
 thread-place "#eval" 766 52 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
-thread-rail "" 1085 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
-- "1" 1131 56 5 12 bg=#e0e0e0 ink=#806000
+thread-rail "" 1006 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 1052 56 5 12 bg=#e0e0e0 ink=#806000
+- "Expand" 1077 52 46 20 bg=#e0e0e0 ink=#202020
 thread-more "" 1143 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "⋯" 1155 52 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020
@@ -102,7 +103,7 @@ thread-top "" 648 -310 528 16 empty
 - "A, Create them now" 710 448 442 20 bg=#e0e0e0 ink=#202020
 - "B, Create each repo when its task first runs" 710 490 442 20 bg=#e0e0e0 ink=#202020
 - "C, Create the first 5 now and the rest later" 710 532 442 20 bg=#e0e0e0 ink=#202020
-- "Add a note" 897 570 67 20 bg=#e0e0e0 ink=#202020
+- "Add a note" 710 570 67 20 bg=#e0e0e0 ink=#202020
 - "+1" 952 -274 14 20 empty
 - "👍" 992 -274 9 20 empty
 - "👀" 1027 -274 9 20 empty

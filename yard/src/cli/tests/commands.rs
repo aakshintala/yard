@@ -86,7 +86,7 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
         "check = \"cargo test\"\n",
         "check = \"cargo test\"\nbriefs = \"own-briefs\"\n",
         1,
-    ) + "\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\ncheck = \"true\"\n";
+    ) + "\n[repos.\"example/gadgets\"]\nbase_branch = \"main\"\nrole = \"surveyor\"\ncheck = \"true\"\n";
     let mut config = Config::parse(&text, &dir).unwrap();
     config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let own = dir.join("own-briefs");
@@ -179,11 +179,11 @@ fn the_credential_helper_reads_no_token_for_a_request_it_ignores() {
         1,
     );
     let config = Config::parse(&text, Path::new("etc")).unwrap();
-    // The host's own `YARD_TOKEN` must not decide the outcome, and the
-    // lookup must not run for an ignored request.
-    let lookups = std::cell::Cell::new(0);
-    let env_token = || {
-        lookups.set(lookups.get() + 1);
+    // The host's own `YARD_TOKEN` and `YARD_TOKEN_FILE` must not decide the
+    // outcome, and the lookup must not run for an ignored request.
+    let lookups = std::cell::RefCell::new(Vec::new());
+    let env_token = |name: &str| {
+        lookups.borrow_mut().push(name.to_string());
         None
     };
     for (action, request) in [
@@ -212,7 +212,10 @@ fn the_credential_helper_reads_no_token_for_a_request_it_ignores() {
         .unwrap();
         assert_eq!(output.text, "", "{action} {request}");
     }
-    assert_eq!(lookups.get(), 0, "an ignored request read the environment");
+    assert!(
+        lookups.borrow().is_empty(),
+        "an ignored request read the environment"
+    );
     let request = "protocol=https\nhost=github.com\npath=example/widgets\n";
     let error = credential_helper(
         "get",
@@ -224,7 +227,9 @@ fn the_credential_helper_reads_no_token_for_a_request_it_ignores() {
     )
     .unwrap_err();
     assert!(error.to_string().contains("missing.token"), "{error}");
-    assert_eq!(lookups.get(), 1);
+    // Both variables come through the injected lookup, so the process's own
+    // `YARD_TOKEN_FILE` (a job's token file) cannot bypass `missing.token`.
+    assert_eq!(*lookups.borrow(), ["YARD_TOKEN", "YARD_TOKEN_FILE"]);
 }
 
 /// A GitHub token held for one git process (a tools fetch the runner
@@ -244,7 +249,7 @@ fn the_credential_helper_answers_with_a_github_token_it_is_given() {
         "get",
         false,
         Some(&config),
-        &|| panic!("the helper asked for a `yard` token"),
+        &|_| panic!("the helper asked for a `yard` token"),
         &|| Some("ghs_held".to_string()),
         &mut request.as_bytes(),
     )
@@ -926,4 +931,42 @@ fn work_hide_and_show_store_the_flag_for_the_owner_and_refuse_general_a_role_and
         hide("hide", "flywheel", "owner").is_err(),
         "a role's page is no channel"
     );
+}
+
+/// Finding 5071: `yard --config candidate.toml config check` reads the file
+/// it is given and nothing else: no yardd (the config names a socket nobody
+/// listens on), no token, no store (the database file is never made). It
+/// exits 1 and names the route that moved.
+#[test]
+fn config_check_runs_locally_on_the_config_it_is_given() {
+    let dir = temp_dir("config-check-local");
+    let database = dir.join("yard.db");
+    let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml")
+        .replace("parks = [\"merge_workflow\"]", "parks = []");
+    let text = format!("{}\n{fixture}", testing::text(database.to_str().unwrap()));
+    let path = dir.join("candidate.toml");
+    std::fs::write(&path, text).unwrap();
+    let cli = Cli::try_parse_from([
+        "yard",
+        "--config",
+        path.to_str().unwrap(),
+        "config",
+        "check",
+    ])
+    .unwrap();
+    let output = crate::cli::run_in(&cli, &|_| None).unwrap();
+    assert_eq!(output.code, 1, "{}", output.text);
+    assert!(
+        output
+            .text
+            .contains("aakshintala/fiber merge_workflow: before coordinator, now flywheel"),
+        "{}",
+        output.text
+    );
+    assert!(
+        output.value["changed"]
+            .as_array()
+            .is_some_and(|each| !each.is_empty())
+    );
+    assert!(!database.exists(), "the check opened no store");
 }

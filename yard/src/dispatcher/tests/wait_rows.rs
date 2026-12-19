@@ -333,7 +333,7 @@ fn an_unparked_ticket_waiting_for_its_lane_holds_none_until_it_gets_one() {
     rig.store
         .claim(id, &holder(&host), Duration::from_secs(3600))
         .unwrap();
-    let park = json!({"reason": "nothing_built", "step": "build"});
+    let park = json!({"reason": "nothing_built", "step": "build", "seen": "", "logs": []});
     rig.store.append_event(id, "parked", &park).unwrap();
     rig.store
         .append_event(id, UNPARKED, &json!({ "by": "yard unpark" }))
@@ -444,7 +444,7 @@ fn a_pause_gives_a_row_only_to_a_ticket_that_waits_on_a_limit() {
         .append_event(
             parked,
             "parked",
-            &json!({"reason": "nothing_built", "step": "build"}),
+            &json!({"reason": "nothing_built", "step": "build", "seen": "", "logs": []}),
         )
         .unwrap();
     let blocked = rig.filler("blocked");
@@ -607,7 +607,7 @@ fn a_parked_ticket_on_a_disconnected_host_gets_no_row() {
         .append_event(
             parked,
             "parked",
-            &json!({"reason": "nothing_built", "step": "build"}),
+            &json!({"reason": "nothing_built", "step": "build", "seen": "", "logs": []}),
         )
         .unwrap();
 
@@ -632,7 +632,7 @@ fn a_row_written_for_a_ticket_that_stopped_waiting_is_not_opened() {
         .append_event(
             parked,
             "parked",
-            &json!({"reason": "nothing_built", "step": "build"}),
+            &json!({"reason": "nothing_built", "step": "build", "seen": "", "logs": []}),
         )
         .unwrap();
     let held = ticket(&rig.store, "held", &[]).id;
@@ -658,7 +658,7 @@ fn a_row_written_for_a_ticket_that_stopped_waiting_is_not_opened() {
         .append_event(
             open,
             "parked",
-            &json!({"reason": "nothing_built", "step": "build"}),
+            &json!({"reason": "nothing_built", "step": "build", "seen": "", "logs": []}),
         )
         .unwrap();
     write_wait(&rig.store, open, Some(&Waiting::new(Reason::Ci))).unwrap();

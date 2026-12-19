@@ -90,5 +90,6 @@
   "triage_note": false,
   "unread": true,
   "work": null,
-  "direct_in": null
+  "direct_in": null,
+  "direct_role": null
 }

@@ -217,3 +217,45 @@ fn a_stopped_build_does_not_refuse_a_ticket_at_its_review() {
     rig.stop(&rig.host, "build");
     assert_eq!(rig.fit(&rig.host), Fit::Fits);
 }
+
+/// A bad row in a ticket's record makes its stop target an error, so no
+/// host fits it on a partial record (`Fit::Unread`); its tiers read on,
+/// with the row logged and counted as dropped (t-1090).
+#[test]
+fn a_bad_row_leaves_the_fit_unread_and_counts_the_tier_drop() {
+    let rig = Rig::new("stop-bad-row", None);
+    assert_eq!(rig.fit(&rig.host), Fit::Fits);
+    rig.store
+        .append_event(
+            rig.ticket.id,
+            "claim.done",
+            &serde_json::json!({"bogus": 1}),
+        )
+        .unwrap();
+    let before = crate::conductor::event_read::dropped_count();
+    assert_eq!(rig.fit(&rig.host), Fit::Unread);
+    assert!(crate::conductor::event_read::dropped_count() > before);
+}
+
+/// A ticket's bad row is its own: two tickets sharing a tick's fit cache
+/// answer alike whichever is read first (t-1090).
+#[test]
+fn a_bad_row_does_not_leak_through_the_shared_fit_cache() {
+    let rig = Rig::new("stop-shared-cache", None);
+    let bad = ticket(&rig.store, "bad", &[]);
+    rig.store
+        .append_event(bad.id, "claim.done", &serde_json::json!({"bogus": 1}))
+        .unwrap();
+    let bad = rig.store.ticket(bad.id).unwrap();
+    let good = &rig.ticket;
+    let read = |fits: &mut HashMap<String, Fit>, ticket: &Ticket| {
+        let tiers = rig.dispatcher.tiers(ticket).unwrap();
+        rig.dispatcher.fit_of(fits, ticket, tiers, &rig.host)
+    };
+    let mut fits = HashMap::new();
+    assert_eq!(read(&mut fits, &bad), Fit::Unread);
+    assert_eq!(read(&mut fits, good), Fit::Fits);
+    let mut fits = HashMap::new();
+    assert_eq!(read(&mut fits, good), Fit::Fits);
+    assert_eq!(read(&mut fits, &bad), Fit::Unread);
+}

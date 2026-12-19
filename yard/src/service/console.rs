@@ -1,5 +1,5 @@
-//! The console over HTTP: the page in `yard/console/` and its API
-//! (`docs/design/console-api.md`). Off unless the config has
+//! The console over HTTP: its API, and the break-glass pages in
+//! `yard/console/` (`docs/design/console-api.md`). Off unless the config has
 //! `[console] listen`, which must be a loopback address until the console
 //! has sign-in.
 //!
@@ -47,15 +47,16 @@ pub const MAX_HEAD: usize = 8 * 1024;
 /// A request body.
 pub const MAX_BODY: usize = 64 * 1024;
 
-/// The page's own meta tag allows inline styles and data images, which the
-/// app uses; a stricter header would break it, as both policies apply.
+/// The enrol page's own meta tag allows inline styles and data images, and
+/// the pages use inline styles; a stricter header would break them, as both
+/// policies apply.
 /// `frame-ancestors` works only in a header, not in the meta tag.
 const CSP: &str = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; \
                    frame-ancestors 'none'; form-action 'none'; base-uri 'none'; object-src 'none'";
 
-const INDEX: &str = include_str!("../../console/index.html");
-const APP_JS: &str = include_str!("../../console/app.js");
-const APP_CSS: &str = include_str!("../../console/app.css");
+/// `/`: one line saying the page moved to the Yard app, and links to the
+/// break-glass pages (console-api.md, The page's end). No script.
+const HOME: &str = include_str!("../../console/home.html");
 /// How far back `recorded_answers` on `GET /api/system` reaches, by when
 /// each answer was recorded.
 const RECORDED_ANSWERS_DAYS: i64 = 30;
@@ -664,9 +665,7 @@ impl Console {
             return answer;
         }
         match path {
-            "/" => Answer::asset("text/html; charset=utf-8", INDEX),
-            "/app.js" => Answer::asset("text/javascript; charset=utf-8", APP_JS),
-            "/app.css" => Answer::asset("text/css; charset=utf-8", APP_CSS),
+            "/" => Answer::asset("text/html; charset=utf-8", HOME),
             APP_SITE_ASSOCIATION => self.app_site_association(),
             "/marks.json" => {
                 Answer::asset("application/json; charset=utf-8", crate::store::MARKS_JSON)
