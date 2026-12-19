@@ -1207,14 +1207,29 @@ impl Git for LiveGit {
             "-z",
             range.as_str(),
         ];
-        let output = self.run(&worktree.path, &args)?;
-        if !output.success {
-            return Err(output.failure(&args));
-        }
+        // Remerge shows only two-parent merges, so an octopus merge's own
+        // edits are read from its combined diff: the files that differ from
+        // every parent, which main's changes never do.
+        let octopus = [
+            "log",
+            "--merges",
+            "--diff-merges=combined",
+            "--no-renames",
+            "--name-only",
+            "--format=",
+            "-z",
+            range.as_str(),
+        ];
         let mut paths: Vec<String> = Vec::new();
-        for path in output.stdout.split('\0').filter(|path| !path.is_empty()) {
-            if !paths.iter().any(|seen| seen == path) {
-                paths.push(path.to_string());
+        for args in [&args[..], &octopus[..]] {
+            let output = self.run(&worktree.path, args)?;
+            if !output.success {
+                return Err(output.failure(args));
+            }
+            for path in output.stdout.split('\0').filter(|path| !path.is_empty()) {
+                if !paths.iter().any(|seen| seen == path) {
+                    paths.push(path.to_string());
+                }
             }
         }
         Ok(paths)
