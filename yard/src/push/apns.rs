@@ -78,13 +78,14 @@ pub struct Sealed {
 }
 
 /// `{title, card_id}` of `notice` encrypted to `key` (D-311-1). The title
-/// is the one the console's notification shows; the card id is the
+/// is the thread's (a permission card's own is a fixed line, so its
+/// thread's is used) or, with none, the one the console's notification shows; the card id is the
 /// thread's id as a string, or null with no thread.
 pub fn seal(key: &str, notice: &Notice) -> Result<Sealed, String> {
     use hpke::Serializable as _;
     let key = check_key(key)?;
     let plain = json!({
-        "title": notice.title,
+        "title": notice.sealed_title.as_deref().unwrap_or(&notice.title),
         "card_id": notice.thread.map(|thread| thread.to_string()),
     })
     .to_string();

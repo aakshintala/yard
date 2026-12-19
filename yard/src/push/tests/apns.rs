@@ -111,6 +111,17 @@ fn role_only(sent: &Value) -> bool {
         && sent["aps"].get("category").is_none()
 }
 
+/// The words `sent` carries in the clear: its alert's title and body,
+/// never searching the opaque `ct` and `enc`.
+fn clear_text(sent: &Value) -> String {
+    let alert = &sent["aps"]["alert"];
+    format!(
+        "{} {}",
+        alert["title"].as_str().unwrap(),
+        alert["body"].as_str().unwrap()
+    )
+}
+
 /// A device that registered a key is sent the thread's title and id
 /// encrypted to it, which its private key opens, with `mutable-content`;
 /// the visible alert stays the role-only line and the title is nowhere in
@@ -137,14 +148,21 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     assert_eq!(sent["aps"]["mutable-content"], 1);
     assert!(sent["aps"].get("category").is_none(), "{sent}");
     assert_eq!(sent["thread"], json!(root.to_string()));
-    assert!(!String::from_utf8_lossy(&got[0].body).contains("Ship"));
+    assert_eq!(clear_text(&sent), "surveyor needs you");
     assert_eq!(
         open(&sent, &private),
         json!({ "title": "Ship the docs today?", "card_id": root.to_string() })
     );
 
-    // A permission card: the category, and its card's id inside.
-    let card = bench.post("flywheel", OWNER, PostKind::Post, None, "rm -rf target");
+    // A permission card in that thread: the category, and inside, the
+    // thread's title and the card's id.
+    let card = bench.post(
+        "flywheel",
+        OWNER,
+        PostKind::Post,
+        Some(root),
+        "rm -rf target",
+    );
     bench.tick();
     let expires = Timestamp(bench.clock.now().0 + 300_000);
     bench
@@ -161,9 +179,9 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     );
     assert_eq!(
         open(&sent, &private),
-        json!({ "title": "wants to run a command", "card_id": card.to_string() })
+        json!({ "title": "Ship the docs today?", "card_id": card.to_string() })
     );
-    assert!(!String::from_utf8_lossy(&got[0].body).contains("rm -rf"));
+    assert_eq!(clear_text(&sent), "flywheel wants to run a command");
 
     // The test has no thread: a null card id, no category.
     bench.hub.ask_test();
