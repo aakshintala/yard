@@ -1639,6 +1639,74 @@ mod tests {
         assert_eq!(h.failed_keys().len(), 2);
     }
 
+    /// D-1075-2, 4969: a post the role answers while its retry runs raises no
+    /// alert when that retry fails; an unanswered one still does.
+    #[test]
+    fn a_post_answered_while_the_retry_runs_raises_no_alert_when_it_fails() {
+        for answered in [true, false] {
+            let h = harness("");
+            let root = h.post("surveyor", ROLE, PostKind::Post, None);
+            h.fail(2);
+            h.jobs.hold(true);
+            h.tick();
+            h.jobs.hold(false);
+            let [retry] = h.tick().try_into().unwrap();
+            h.jobs.hold(true);
+            if answered {
+                h.post(ROLE, "", PostKind::Post, Some(root));
+            }
+            h.jobs.hold(false);
+            h.tick();
+            assert_eq!(h.row(retry).end_reason, Some(EndReason::Failed));
+            assert_eq!(h.failed_keys().len(), usize::from(!answered), "{answered}");
+            assert_eq!(h.rows().len(), 2, "{answered}");
+        }
+    }
+
+    /// D-1075-2, 4970: wake_on matches and a commitment on one ticket share
+    /// one key per role; another role or ticket has its own.
+    #[test]
+    fn wake_matches_and_commitments_share_a_key_per_role_and_ticket() {
+        let wake = "wake_on = [\"ticket:*:merged\"]\n";
+        let h = harness(&format!(
+            "{wake}[roles.surveyor]\ncharter = {{CHARTER}}\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
+             max_tokens_per_day = 100000000\n{wake}"
+        ));
+        let (t1, t2) = (
+            ticket(&h.store, "one", &[]).id,
+            ticket(&h.store, "two", &[]).id,
+        );
+        let drain = || {
+            for _ in 0..8 {
+                h.tick();
+            }
+        };
+        let keys = |role: &str, t: TicketId| {
+            h.failed_keys()
+                .iter()
+                .filter(|key| **key == format!("activation-failed {role} ticket:{t}"))
+                .count()
+        };
+        // One wake match for each role: two keys, one each.
+        h.fail(4);
+        h.store.append_event(t1, "merge.done", &json!({})).unwrap();
+        drain();
+        assert_eq!(h.failed_keys().len(), 2);
+        assert_eq!((keys(ROLE, t1), keys("surveyor", t1)), (1, 1));
+        // A commitment and another wake match on t1 fail on the same keys.
+        h.fail(6);
+        h.fire(t1);
+        drain();
+        assert_eq!(h.failed_keys().len(), 2);
+        // Another ticket is its own key for each role.
+        h.fail(4);
+        h.store.append_event(t2, "merge.done", &json!({})).unwrap();
+        drain();
+        assert_eq!(h.failed_keys().len(), 4);
+        assert_eq!((keys(ROLE, t2), keys("surveyor", t2)), (1, 1));
+    }
+
     /// D-1075-1, 2: after the alert ends, two new failures on the same key
     /// raise it once more, and one raises nothing; whether its role closed
     /// the topic or yardd ended it.
