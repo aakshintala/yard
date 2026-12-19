@@ -669,7 +669,7 @@ pub(super) fn keep_place(st: &mut State, screen: &Screen) {
         Screen::Reports(_) => "reports".to_owned(),
         _ => return,
     };
-    let _ = st.prefs.set(PLACE, &kept);
+    let _ = crate::prefs::set(&mut st.prefs, PLACE, &kept);
     // A place the owner opened before the launch open fired is the place: it is not replaced.
     if let Some(home) = find(st) {
         home.opened = true;
@@ -687,7 +687,7 @@ pub(super) fn open_kept(st: &mut State) -> bool {
     if st.depth() != 1 {
         return false;
     }
-    let kept = st.prefs.get::<String>(PLACE).unwrap_or_default();
+    let kept = crate::prefs::get::<String>(&st.prefs, PLACE).unwrap_or_default();
     let Some(home) = find(st) else { return false };
     let Read::Ready(lists) = &home.read else {
         return false;
@@ -721,7 +721,7 @@ pub(super) fn open_kept(st: &mut State) -> bool {
         // Its read failed: show General for now, and keep Inbox as the place to open next time.
         "inbox" => {
             channel::open(st, general);
-            let _ = st.prefs.set(PLACE, &kept);
+            let _ = crate::prefs::set(&mut st.prefs, PLACE, &kept);
         }
         "tickets" => super::tickets::open(st),
         "reports" => super::reports::open(st),

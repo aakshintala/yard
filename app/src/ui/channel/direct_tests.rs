@@ -1108,3 +1108,12 @@ fn on_the_iphone_done_leaves_select_text() {
     assert!(has(&rt, "body-91"), "the conversation is not back");
     assert_eq!(box_text(&mut rt), "");
 }
+
+/// D-943-1: a channel's unsure send saved by the old pin reads as `Unsure` after the move.
+#[test]
+fn old_unsure_send_reads() {
+    let prefs = crate::prefs::tests::old_prefs("channel-unsure");
+    let u = crate::prefs::get::<super::super::Unsure>(&prefs, "unsure:draft:work:eval")
+        .expect("the kept send reads");
+    assert_eq!((u.text.as_str(), u.files.clone(), u.since), ("Sent once", vec![101], 1765900000));
+}

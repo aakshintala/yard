@@ -545,8 +545,7 @@ pub(super) mod tests {
     }
 
 
-    /// Scrolls the list the row `key` is in (Settings', or a section's) until all of the row
-    /// shows.
+    /// Scrolls the list the row `key` is in (Settings', or a section's) until the row shows.
     pub(crate) fn reach(rt: &mut Runtime<State>, key: &str) {
         for _ in 0..8 {
             let Some(e) = crate::ui_tests::element(rt, key) else {
@@ -561,8 +560,7 @@ pub(super) mod tests {
                 true => (e.visible[0] + e.visible[2] / 2.0, e.visible[1] + e.visible[3] / 2.0),
                 false => (screen[2] / 2.0, screen[3] / 2.0),
             };
-            let dy = if e.rect[1] < y { 300.0 } else { -300.0 };
-            rt.wheel(x, y, dy);
+            rt.wheel(x, y, if e.rect[1] < y { 300.0 } else { -300.0 });
             for _ in 0..40 {
                 rt.frame(1.0 / 60.0);
             }

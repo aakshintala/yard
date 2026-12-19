@@ -318,7 +318,7 @@ impl State {
         device: Device,
         handle: Option<AppHandle<State>>,
     ) -> State {
-        let screen = match prefs.get::<String>(ORIGIN) {
+        let screen = match crate::prefs::get::<String>(&prefs, ORIGIN) {
             Some(origin) => Screen::Home(home::Home::loading(origin)),
             None => Screen::Field(field::Field::new("")),
         };
@@ -400,7 +400,7 @@ impl State {
 
     /// The origin kept from the last address that passed.
     pub fn kept(&self) -> Option<String> {
-        self.prefs.get(ORIGIN)
+        crate::prefs::get(&self.prefs, ORIGIN)
     }
 
     fn screen(&self, id: u64) -> &Screen {

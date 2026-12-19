@@ -25,8 +25,7 @@ pub fn first(phone: bool) -> u32 {
 
 /// The step kept in `prefs`, or the device's `first`.
 pub fn kept(prefs: &Prefs, first: u32) -> u32 {
-    prefs
-        .get::<u32>(KEY)
+    crate::prefs::get::<u32>(prefs, KEY)
         .filter(|s| STEPS.contains(s))
         .unwrap_or(first)
 }

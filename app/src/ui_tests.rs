@@ -22,6 +22,8 @@ use crate::ui::home::Read;
 use crate::ui::stub::Stub;
 use crate::ui::thread::{Read as ThreadRead, tick::is_tick};
 use crate::ui::{self, Device, Screen, State};
+mod lookup;
+pub(crate) use lookup::{click, element, on_screen, shown, tap};
 
 pub(crate) const PHONE: (f32, f32) = (390.0, 844.0);
 pub(crate) const MAC: (f32, f32) = (1100.0, 720.0);
@@ -193,8 +195,7 @@ pub(crate) fn press(rt: &mut Runtime<State>, key: Key) {
 /// Types into the address field as a person does: presses it, deletes what it holds, and
 /// sends each character as a key.
 pub(crate) fn type_address(rt: &mut Runtime<State>, typed: &str) {
-    crate::ui_tests::tap(rt, "address");
-    rt.frame(1.0 / 60.0);
+    tap(rt, "address");
     let held = read(rt, |st| match st.top() {
         Screen::Field(f) => f.edit.text.chars().count(),
         _ => 0,
@@ -206,68 +207,6 @@ pub(crate) fn type_address(rt: &mut Runtime<State>, typed: &str) {
     for c in typed.chars() {
         press(rt, Key::Text(c.to_string()));
     }
-}
-
-/// Whether the screen shows element `at` of `all` (`rt.elements()`, whose `parent` indexes it
-/// reads). Rune's navigation stack keeps the pages under the top one mounted, hidden and at zero
-/// size, though a child such as a link in a post keeps a size of its own; an exiting element stays
-/// listed while it leaves. So an element shows only when neither it nor an element it is in is
-/// exiting or of zero size, and no test finds, clicks or draws one that does not.
-pub(crate) fn shown(all: &[rune::ElementInfo], at: usize) -> bool {
-    let mut at = Some(at);
-    while let Some(i) = at {
-        let e = &all[i];
-        if e.exiting || e.rect[2] <= 0.0 || e.rect[3] <= 0.0 {
-            return false;
-        }
-        at = e.parent;
-    }
-    true
-}
-
-/// The elements the screen shows, in tree order.
-pub(crate) fn on_screen(rt: &Runtime<State>) -> Vec<rune::ElementInfo> {
-    let all = rt.elements();
-    let keep: Vec<bool> = (0..all.len()).map(|i| shown(&all, i)).collect();
-    all.into_iter()
-        .zip(keep)
-        .filter_map(|(e, k)| k.then_some(e))
-        .collect()
-}
-
-/// The element keyed `key` that the screen shows.
-pub(crate) fn element(rt: &Runtime<State>, key: &str) -> Option<rune::ElementInfo> {
-    on_screen(rt)
-        .into_iter()
-        .find(|e| e.key.as_deref() == Some(key))
-}
-
-/// Taps what shows of the element keyed `key` and draws a frame after.
-#[track_caller]
-pub(crate) fn click(rt: &mut Runtime<State>, key: &str) {
-    tap(rt, key);
-    rt.frame(1.0 / 60.0);
-}
-
-/// Taps the centre of what shows of the element keyed `key`, as a finger would, so a page the
-/// navigation stack keeps hidden under the top one is never the one tapped. As Rune's own click,
-/// it ends running animations and draws a frame before the tap and one after it.
-#[track_caller]
-pub(crate) fn tap(rt: &mut Runtime<State>, key: &str) {
-    rt.settle_all();
-    rt.frame(1.0 / 60.0);
-    let e = element(rt, key).unwrap_or_else(|| panic!("cannot click {key:?}: not on the screen"));
-    let [x, y, w, h] = e.visible;
-    assert!(
-        w > 0.0 && h > 0.0,
-        "cannot click {key:?}: {:?} is clipped away",
-        e.rect
-    );
-    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
-    rt.pointer_move(cx, cy);
-    rt.pointer_down(cx, cy);
-    rt.pointer_up(cx, cy);
-    rt.frame(1.0 / 60.0);
 }
 
 pub(crate) fn texts(rt: &Runtime<State>) -> Vec<String> {
@@ -582,7 +521,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "pick-sort-0",
     ];
     // The kit's root holds the screen and, over it, any sheet.
-    let screen = crate::ui_tests::on_screen(rt)
+    let screen = on_screen(rt)
         .into_iter()
         .find(|e| e.key.as_deref() == Some("kit-root"))
         .expect("the kit's root is keyed")
@@ -702,7 +641,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
 /// window's close, minimise and zoom buttons (t-430). Every kept drawing passes through here,
 /// so every screen the drawings cover is checked at the widths they are drawn at.
 fn clear_of_the_window_buttons(rt: &mut Runtime<State>, name: &str) {
-    let phone = crate::ui_tests::on_screen(rt)
+    let phone = on_screen(rt)
         .iter()
         .any(|e| e.key.as_deref() == Some("screen") && e.rect[2] == PHONE.0);
     if phone || read(rt, |st| matches!(st.top(), ui::Screen::Image(_))) {
@@ -711,10 +650,7 @@ fn clear_of_the_window_buttons(rt: &mut Runtime<State>, name: &str) {
     let lights = rune::Chrome::DEFAULT
         .traffic_light_rects()
         .expect("the Mac's buttons");
-    for e in crate::ui_tests::on_screen(rt)
-        .into_iter()
-        .filter(|e| !e.exiting)
-    {
+    for e in on_screen(rt).into_iter().filter(|e| !e.exiting) {
         if !(e.text.is_some() || e.focusable) {
             continue;
         }
@@ -831,7 +767,7 @@ fn a_good_origin_is_kept_and_home_shows() {
     for (size, name) in [(PHONE, "home-phone"), (MAC, "home-mac")] {
         let mut rt = runtime(&fake, Prefs::memory(), size);
         type_address(&mut rt, " Yard.example.ts.net/threads/4?x#y ");
-        crate::ui_tests::tap(&mut rt, "connect");
+        tap(&mut rt, "connect");
         until(&mut rt, field_settled);
         assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
         assert!(has(&rt, "home"), "{:?}", texts(&rt));
@@ -862,7 +798,7 @@ fn http_is_refused_at_the_field() {
     let fake = Arc::new(Fake::console());
     let mut rt = runtime(&fake, Prefs::memory(), PHONE);
     type_address(&mut rt, "http://yard.example.ts.net");
-    crate::ui_tests::tap(&mut rt, "connect");
+    tap(&mut rt, "connect");
     rt.frame(1.0 / 60.0);
     assert!(texts(&rt).contains(&"The address must start with https".to_owned()));
     assert!(fake.asked().is_empty(), "nothing is fetched");
@@ -874,7 +810,7 @@ fn http_is_refused_at_the_field() {
 fn no_answer_stays_on_the_field() {
     let mut rt = runtime(&Arc::new(Fake::silent()), Prefs::memory(), PHONE);
     type_address(&mut rt, "yard.example.ts.net");
-    crate::ui_tests::tap(&mut rt, "connect");
+    tap(&mut rt, "connect");
     until(&mut rt, field_settled);
     assert!(texts(&rt).contains(&format!("Could not reach Yard at {KEPT}")));
     assert!(
@@ -893,7 +829,7 @@ fn an_answer_that_is_not_yard_stays_on_the_field() {
     ] {
         let mut rt = runtime(&Arc::new(fake), Prefs::memory(), PHONE);
         type_address(&mut rt, "yard.example.ts.net");
-        crate::ui_tests::tap(&mut rt, "connect");
+        tap(&mut rt, "connect");
         until(&mut rt, field_settled);
         assert!(texts(&rt).contains(&"That address did not answer as Yard".to_owned()));
         assert!(!has(&rt, "home"));
@@ -922,7 +858,7 @@ fn home_that_cannot_read_offers_try_again_and_change_address() {
     compare(&mut rt, "home-failed-phone");
 
     fake.come_back();
-    crate::ui_tests::tap(&mut rt, "try-again");
+    tap(&mut rt, "try-again");
     until(&mut rt, home_settled);
     assert!(has(&rt, "channel-general"));
 }
@@ -933,7 +869,7 @@ fn a_changed_origin_that_fails_leaves_the_kept_one() {
     let mut rt = runtime(&fake, kept(KEPT), PHONE);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
-    crate::ui_tests::tap(&mut rt, "change-address");
+    tap(&mut rt, "change-address");
     rt.frame(1.0 / 60.0);
     assert!(
         texts(&rt).contains(&KEPT.to_owned()),
@@ -941,7 +877,7 @@ fn a_changed_origin_that_fails_leaves_the_kept_one() {
     );
 
     type_address(&mut rt, "other.example.ts.net");
-    crate::ui_tests::tap(&mut rt, "connect");
+    tap(&mut rt, "connect");
     until(&mut rt, field_settled);
     assert!(
         texts(&rt).contains(&"Could not reach Yard at https://other.example.ts.net".to_owned())
@@ -949,7 +885,7 @@ fn a_changed_origin_that_fails_leaves_the_kept_one() {
     assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
 
     fake.come_back();
-    crate::ui_tests::tap(&mut rt, "connect");
+    tap(&mut rt, "connect");
     until(&mut rt, field_settled);
     assert_eq!(
         read(&mut rt, State::kept).as_deref(),
@@ -1093,7 +1029,7 @@ fn an_address_that_cannot_be_saved_is_not_kept_and_the_field_stays() {
     let (prefs, dir) = unsavable("first");
     let mut rt = runtime(&Arc::new(Fake::console()), prefs, PHONE);
     type_address(&mut rt, "yard.example.ts.net");
-    crate::ui_tests::tap(&mut rt, "connect");
+    tap(&mut rt, "connect");
     until(&mut rt, field_settled);
     assert!(texts(&rt).contains(&"Could not save the address".to_owned()));
     assert!(has(&rt, "address") && !has(&rt, "home"));
@@ -1110,7 +1046,7 @@ fn a_changed_address_that_cannot_be_saved_leaves_the_kept_one() {
     rt.update(|st, _| ui::field::change_address(st));
     rt.frame(1.0 / 60.0);
     type_address(&mut rt, "other.example.ts.net");
-    crate::ui_tests::tap(&mut rt, "connect");
+    tap(&mut rt, "connect");
     until(&mut rt, field_settled);
     assert!(texts(&rt).contains(&"Could not save the address".to_owned()));
     assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
@@ -1144,7 +1080,7 @@ fn commit_line() -> String {
 
 /// Settings, opened from home's gear, with its reads landed.
 pub(crate) fn settings_open(rt: &mut Runtime<State>) {
-    crate::ui_tests::tap(rt, "home-settings");
+    tap(rt, "home-settings");
     rt.frame(1.0 / 60.0);
     until(
         rt,
@@ -1155,7 +1091,7 @@ pub(crate) fn settings_open(rt: &mut Runtime<State>) {
 /// Opens About from the app's version at the foot of Settings.
 fn about_from_settings(rt: &mut Runtime<State>) {
     settings_open(rt);
-    crate::ui_tests::tap(rt, "settings-version");
+    tap(rt, "settings-version");
     rt.frame(1.0 / 60.0);
 }
 
@@ -1224,7 +1160,7 @@ fn home_warns_from_fourteen_days_before_the_profile_ends() {
 fn a_press_on_the_warning_opens_about() {
     let mut rt = home_with(Profile::Ends(NOW + DAY), PHONE);
     assert!(texts(&rt).contains(&"Profile ends tomorrow".to_owned()));
-    crate::ui_tests::tap(&mut rt, "profile-warning");
+    tap(&mut rt, "profile-warning");
     rt.frame(1.0 / 60.0);
     assert!(texts(&rt).contains(&"Profile ends on 3 Dec 2026".to_owned()));
 }
@@ -1269,7 +1205,7 @@ fn back_returns_to_the_screen_that_opened_the_stub() {
     assert!(has(&rt, "stub") && !has(&rt, "home"));
     assert!(texts(&rt).contains(&"Settings".to_owned()));
     assert!(texts(&rt).contains(&"Not built yet".to_owned()));
-    crate::ui_tests::tap(&mut rt, "back");
+    tap(&mut rt, "back");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "home") && !has(&rt, "stub"));
     assert!(has(&rt, "channel-general"), "Home keeps its read");
@@ -1283,11 +1219,11 @@ fn two_stubs_deep_back_goes_one_step_at_a_time() {
     open_stub(&mut rt, "A thread");
     assert_eq!(shown_stub(&mut rt).as_deref(), Some("A thread"));
     assert_eq!(read(&mut rt, State::depth), 3);
-    crate::ui_tests::tap(&mut rt, "back");
+    tap(&mut rt, "back");
     rt.frame(1.0 / 60.0);
     assert_eq!(shown_stub(&mut rt).as_deref(), Some("A channel"));
     assert!(has(&rt, "back"), "Home is under it");
-    crate::ui_tests::tap(&mut rt, "back");
+    tap(&mut rt, "back");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "home") && !has(&rt, "stub"));
     // At the bottom, back does nothing.
@@ -1368,7 +1304,7 @@ pub(crate) fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
 /// where Home draws no Needs you; then waits for its list.
 pub(crate) fn inbox(rt: &mut Runtime<State>) {
     if has(rt, "needs-you") {
-        crate::ui_tests::tap(rt, "needs-you");
+        tap(rt, "needs-you");
     } else {
         rt.update(|st, _| ui::home::open_needs(st));
     }
@@ -1429,13 +1365,11 @@ fn width_decides_the_layout_at_899_and_900() {
     compare(&mut rt, "home-899");
     let mut rt = home_ready((900.0, 800.0));
     // The header counts threads once the channel is read: draw it only then, or it sits 6 lower.
-    for _ in 0..2000 {
-        if has(&rt, "channel-counts") {
-            break;
-        }
+    (0..2000).any(|_| {
         rt.frame(1.0 / 60.0);
         std::thread::sleep(Duration::from_millis(5));
-    }
+        has(&rt, "channel-counts")
+    });
     assert!(has(&rt, "main") && !has(&rt, "home-bar"));
     compare(&mut rt, "home-900");
 }
@@ -1465,7 +1399,7 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         ("role-surveyor", "Surveyor", false),
         ("home-new", "New thread", true),
     ] {
-        crate::ui_tests::tap(&mut rt, key);
+        tap(&mut rt, key);
         rt.frame(1.0 / 60.0);
         let shown = if stub {
             shown_stub(&mut rt).unwrap_or_default()
@@ -1477,13 +1411,13 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         };
         assert!(shown.eq_ignore_ascii_case(name), "{key} opened {shown}");
         assert_eq!(read(&mut rt, State::depth), 2);
-        crate::ui_tests::tap(&mut rt, "back");
+        tap(&mut rt, "back");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "home"));
     }
     // An owed row, in Needs you.
     inbox(&mut rt);
-    crate::ui_tests::tap(&mut rt, "owed-2");
+    tap(&mut rt, "owed-2");
     rt.frame(1.0 / 60.0);
     let thread = read(&mut rt, |st| match st.top() {
         Screen::Thread(t) => Some(t.id),
@@ -1501,7 +1435,7 @@ fn needs_you_lists_every_owed_thread_and_a_row_opens_it() {
     inbox(&mut rt);
     assert!(has(&rt, "needs") && !has(&rt, "home"));
     assert!(has(&rt, "owed-1") && has(&rt, "owed-7"));
-    crate::ui_tests::tap(&mut rt, "owed-7");
+    tap(&mut rt, "owed-7");
     rt.frame(1.0 / 60.0);
     let opened = read(&mut rt, |st| match st.top() {
         Screen::Thread(t) => Some(t.id),
@@ -1515,7 +1449,7 @@ fn needs_you_lists_every_owed_thread_and_a_row_opens_it() {
     until(&mut rt, |st| st.depth() > 1);
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "needs"));
-    crate::ui_tests::tap(&mut rt, "needs-you");
+    tap(&mut rt, "needs-you");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "needs") && has(&rt, "owed-7"));
 }
@@ -1536,7 +1470,7 @@ pub(crate) fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 fn the_mac_keeps_the_list_beside_the_thread() {
     let mut rt = home_ready(WIDE);
     inbox(&mut rt);
-    crate::ui_tests::tap(&mut rt, "owed-1");
+    tap(&mut rt, "owed-1");
     until(
         &mut rt,
         |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
@@ -1553,12 +1487,12 @@ fn the_mac_keeps_the_list_beside_the_thread() {
     compare(&mut rt, "home-1200-rail");
 
     // Another place picked on the left closes the thread (app.md, On the Mac).
-    crate::ui_tests::tap(&mut rt, "channel-general");
+    tap(&mut rt, "channel-general");
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
     assert!(texts(&rt).contains(&"General".to_owned()));
     // Needs you kept no thread: the owed one went to its channel.
-    crate::ui_tests::tap(&mut rt, "needs-you");
+    tap(&mut rt, "needs-you");
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "rail") && has(&rt, "needs"));
 }
@@ -1572,7 +1506,7 @@ fn inks(rt: &mut Runtime<State>, texts: &[(&str, (f32, f32))]) -> Vec<String> {
         .expect("the screen renders with no window")
         .to_rgba()
         .expect("the render has pixels");
-    let all = crate::ui_tests::on_screen(rt);
+    let all = on_screen(rt);
     texts
         .iter()
         .map(|&(text, (x0, x1))| {
@@ -1616,7 +1550,7 @@ fn under_1100_the_rail_covers_the_main_column() {
     // The tell's answer is held, to show the wait does not end before it.
     fake.hold_writes();
     inbox(&mut rt);
-    crate::ui_tests::tap(&mut rt, "owed-1");
+    tap(&mut rt, "owed-1");
     let told = |fake: &Fake| {
         fake.written()
             .iter()
@@ -1801,15 +1735,15 @@ fn a_failed_needs_you_read_is_not_an_empty_inbox() {
     let console = Console::new(unedited);
     console.fail(&["/api/needs-you"]);
     let mut rt = home_over(&console, WIDE);
-    crate::ui_tests::tap(&mut rt, "needs-you");
+    tap(&mut rt, "needs-you");
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "needs-list"), "no list was read to open");
     assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
     // Trying again, with the console back, reads it.
     console.fail(&[]);
-    crate::ui_tests::tap(&mut rt, "needs-you");
+    tap(&mut rt, "needs-you");
     until(&mut rt, |st| !ui::home::reading(st));
-    crate::ui_tests::tap(&mut rt, "needs-you");
+    tap(&mut rt, "needs-you");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "owed-2"), "{:?}", texts(&rt));
 }
@@ -1820,20 +1754,20 @@ fn a_needs_you_read_that_fails_later_keeps_the_last_list() {
     let mut rt = home_over(&console, WIDE);
     console.fail(&["/api/needs-you"]);
     reread(&mut rt);
-    crate::ui_tests::tap(&mut rt, "needs-you");
+    tap(&mut rt, "needs-you");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "owed-2") && !has(&rt, "needs-error"));
     assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
     // The nav is read all the same: it is the read that must answer.
     let mut rt = home_over(&console, WIDE);
-    crate::ui_tests::tap(&mut rt, "needs-you");
+    tap(&mut rt, "needs-you");
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "needs-list"), "never read, so nothing opens");
     console.fail(&[]);
     reread(&mut rt);
     console.fail(&["/api/needs-you"]);
     reread(&mut rt);
-    crate::ui_tests::tap(&mut rt, "needs-you");
+    tap(&mut rt, "needs-you");
     rt.frame(1.0 / 60.0);
     assert!(
         has(&rt, "owed-2"),
@@ -1990,7 +1924,7 @@ fn active(path: &str, body: &mut serde_json::Value) {
 /// The opacities of the spinner's dots on screen, `d0` to `d24`.
 /// The pixels of the one spinner on screen, a working role's, rendered now; `None` when none.
 fn spinner(rt: &mut Runtime<State>) -> Option<Vec<u8>> {
-    let all = crate::ui_tests::on_screen(rt);
+    let all = on_screen(rt);
     let n = all.iter().filter(|e| e.role == "progressbar").count();
     assert!(n <= 1, "one spinner");
     let at = |k: &String| k.starts_with("working-");
@@ -2017,10 +1951,7 @@ fn an_active_role_draws_an_indicator_and_no_words() {
     rt.frame(0.35);
     assert_ne!(spinner(&mut rt), Some(before), "the spinner moves");
     // The name the row gives to a reader says the state.
-    let labels: Vec<String> = crate::ui_tests::on_screen(&rt)
-        .into_iter()
-        .filter_map(|e| e.label)
-        .collect();
+    let labels: Vec<String> = on_screen(&rt).into_iter().filter_map(|e| e.label).collect();
     assert!(
         labels.contains(&"Surveyor is working".to_owned()),
         "{labels:?}"
@@ -2041,7 +1972,7 @@ fn an_active_role_draws_an_indicator_and_no_words() {
 #[test]
 fn roles_with_no_direct_thread_come_last() {
     let rt = home_ready(PHONE);
-    let mut keys: Vec<(f32, String)> = crate::ui_tests::on_screen(&rt)
+    let mut keys: Vec<(f32, String)> = on_screen(&rt)
         .into_iter()
         .filter_map(|e| Some((e.rect[1], e.key?.strip_prefix("role-")?.to_owned())))
         .collect();
@@ -2251,7 +2182,7 @@ fn mac_left_column_has_yard_rows_and_phone_home_has_direct() {
     for size in [MAC, PHONE] {
         let mut rt = runtime(&fake, Prefs::memory(), size);
         type_address(&mut rt, "yard.example.ts.net");
-        crate::ui_tests::tap(&mut rt, "connect");
+        tap(&mut rt, "connect");
         until(&mut rt, field_settled);
         until(&mut rt, |st| st.landed == 2);
         let t = texts(&rt);

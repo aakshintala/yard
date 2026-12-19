@@ -205,4 +205,42 @@ pub(crate) mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(written, old());
     }
+
+    /// No module outside this one reads or writes a stored value through Rune's `Prefs` itself: its
+    /// `get` and `set` take `crate::prefs` instead, so the stored form has one owner (D-943-1).
+    #[test]
+    fn no_module_reads_or_writes_a_stored_value_but_through_the_bridge() {
+        fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    walk(&path, found);
+                    continue;
+                }
+                let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                if !name.ends_with(".rs") || name == "prefs.rs" || name.ends_with("tests.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                // What follows the first `#[cfg(test)]` is test code, which may seed a file directly.
+                let live = text.split("#[cfg(test)]").next().unwrap();
+                for (i, line) in live.lines().enumerate() {
+                    let code = line.split("//").next().unwrap();
+                    if code.contains("prefs.get") || code.contains("prefs.set(") {
+                        found.push(format!("{}:{}: {}", path.display(), i + 1, line.trim()));
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        assert!(
+            found.is_empty(),
+            "these skip the bridge:\n{}",
+            found.join("\n")
+        );
+    }
 }

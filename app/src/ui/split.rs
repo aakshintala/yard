@@ -294,8 +294,8 @@ mod tests {
     fn stored(rt: &mut rune::Runtime<State>) -> (Option<f32>, Option<f32>) {
         read(rt, |st| {
             (
-                st.prefs.get::<f32>(LEFT_KEY),
-                st.prefs.get::<f32>(THREAD_KEY),
+                crate::prefs::get::<f32>(&st.prefs, LEFT_KEY),
+                crate::prefs::get::<f32>(&st.prefs, THREAD_KEY),
             )
         })
     }

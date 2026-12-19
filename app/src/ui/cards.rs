@@ -1428,6 +1428,11 @@ mod tests {
         }
     }
 
+    /// The answers kept for topic 10 after a lost reply.
+    fn kept_answers(st: &State) -> Option<Vec<(u64, Submitted)>> {
+        crate::prefs::get(&st.prefs, &crate::ui::thread::unsure_answers_key(KEPT, 10))
+    }
+
     /// Nothing is out for the thread: its read, a card's answer, nor its Send. An option picked
     /// on a question goes out through the thread's Send (`t.sending`), not `cards.sending`.
     fn settled(st: &State) -> bool {
@@ -2532,13 +2537,7 @@ mod tests {
         });
         let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
         assert_eq!(draft, "", "its note went with the answer");
-        assert!(read(&mut rt, |st| {
-            crate::prefs::get::<Vec<(u64, Submitted)>>(
-                &st.prefs,
-                &crate::ui::thread::unsure_answers_key(KEPT, 10),
-            )
-            .is_none()
-        }));
+        assert!(read(&mut rt, |st| { kept_answers(st).is_none() }));
     }
 
     #[test]
@@ -2558,11 +2557,7 @@ mod tests {
         fake.fall_silent();
         fake.release_writes();
         until(&mut rt, |st| {
-            crate::prefs::get::<Vec<(u64, Submitted)>>(
-                &st.prefs,
-                &crate::ui::thread::unsure_answers_key(KEPT, 10),
-            )
-            .is_some_and(|k| {
+            kept_answers(st).is_some_and(|k| {
                 k.iter()
                     .any(|(p, s)| *p == 18 && s.note == "Only for approvals")
             })

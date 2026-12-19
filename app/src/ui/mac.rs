@@ -364,6 +364,29 @@ mod tests {
         );
         assert!(kept_place(&prefs).is_some());
     }
+
+    /// D-943-1: the pills and the formatting row saved by the old pin read after the move.
+    #[test]
+    fn old_box_reads() {
+        let prefs = crate::prefs::tests::old_prefs("mac-box");
+        assert!(
+            !super::super::mac_box::kept(&prefs),
+            "the formatting row was hidden"
+        );
+        let (words, pills) = crate::prefs::get::<(String, Vec<(usize, usize, String)>)>(
+            &prefs,
+            "draft:role:flywheel:pills",
+        )
+        .expect("the pills read");
+        assert_eq!(words, "@surveyor see #general and cc @design");
+        assert_eq!(
+            pills,
+            [
+                (0, 9, "surveyor".to_string()),
+                (30, 37, "design".to_string())
+            ]
+        );
+    }
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{

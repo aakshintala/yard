@@ -35,7 +35,7 @@ pub(super) fn keep_pills(
 
 /// The draft kept at `key` as `words`: the Mac's box with the pills kept for those words.
 pub(super) fn restore(st: &State, key: &str, words: &str, phone: bool) -> TextEdit {
-    let kept = st.prefs.get::<Kept>(&format!("{key}:pills"));
+    let kept = crate::prefs::get::<Kept>(&st.prefs, &format!("{key}:pills"));
     let pills = kept.filter(|(w, _)| w == words).map(|(_, p)| p);
     rich::restore_pills(words, phone, pills.as_deref().unwrap_or_default())
 }
@@ -115,7 +115,7 @@ impl Format {
 
 /// Whether the formatting row is shown: as Aa last left it, and shown at first.
 pub fn kept(prefs: &Prefs) -> bool {
-    prefs.get::<bool>(FORMATTING).unwrap_or(true)
+    crate::prefs::get::<bool>(prefs, FORMATTING).unwrap_or(true)
 }
 
 /// The keys a box's parts are drawn under: the reply's or the new-thread box's.
@@ -1812,24 +1812,6 @@ pub(crate) mod tests {
         assert!(
             press(&mut rt, "@nobody").is_err(),
             "a name that is no role is plain text"
-        );
-    }
-
-    /// D-943-1: the pills and the formatting row saved by the old pin read after the move.
-    #[test]
-    fn old_box_reads() {
-        let prefs = crate::prefs::tests::old_prefs("mac-box");
-        assert!(!kept(&prefs), "the formatting row was hidden");
-        let (words, pills) = prefs
-            .get::<Kept>("draft:role:flywheel:pills")
-            .expect("the pills read");
-        assert_eq!(words, "@surveyor see #general and cc @design");
-        assert_eq!(
-            pills,
-            [
-                (0, 9, "surveyor".to_string()),
-                (30, 37, "design".to_string())
-            ]
         );
     }
 }

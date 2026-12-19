@@ -2352,7 +2352,7 @@
 # t-994: the port gains failed_runs and rerun_failed_jobs for fix_ci's flake rerun
 1648 yard/src/ports/github/mod.rs
 # t-303: a post draws its reaction chips and Quote, is wrapped for its actions, and Reply in thread and Quote write the box; the actions live in post_actions.rs, the thread's ⋯ in thread/menu.rs
-3049 app/src/ui/thread.rs
+3050 app/src/ui/thread.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 2632 yard/src/cli/tests/parks.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
@@ -2399,8 +2399,8 @@
 # t-998: the topic read's thread and direct_in rows, the Direct read's threads[] rows and Direct's threading rules (D-998-1)
 2017 yard/docs/design/console-api.md
 # t-1001: the Mac box's placeholder tests (a list or quote mark, a pick, a paste, a file, a send, a Direct conversation with its paste, pick and send) and the pixel check the iPhone box's tests share
-# t-1001: grew 1750 -> 1819 lines; t-943: the old-form read test of the box pills and formatting row
-1835 app/src/ui/mac_box.rs
+# t-1001: grew 1750 -> 1819 lines
+1819 app/src/ui/mac_box.rs
 # t-917: merge of main; the Gated literal of the console write tests names the host_check field
 2452 yard/src/service/console/tests/writes.rs
 # t-917: merge of main; the end-to-end world's Conductor literal names the others field and the host_checks module is declared here
@@ -2456,10 +2456,6 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
-# t-943: the shared on-screen lookup, click and tap that every UI test acts through (D-943-3): grew 2128 -> 2189 lines
-2189 app/src/ui_tests.rs
-# t-943: the card tests' press() calls the shared click and its rows read the on-screen elements (D-943-3)
-2323 app/src/ui/cards.rs
 # t-1016: the merge of main with the card panes leaves channel.rs at its merged size
 # t-1056: grew 2303 -> 2325 lines
 # t-1056: grew 2325 -> 2357 lines
@@ -2470,11 +2466,10 @@
 2431 app/src/ui/cards.rs
 # t-788: search results' matched words draw bold, tested by the ink of a matched word; the merge of main adds its own lines
 # t-1004: grew 2063 -> 2075 lines
-2074 app/src/ui/search.rs
 # t-1044: grew 2075 -> 2100 lines
 # t-1044: grew 2100 -> 2108 lines
 # t-1044: grew 2108 -> 2148 lines
-2147 app/src/ui/search.rs
+2148 app/src/ui/search.rs
 # t-788: the Settings foot shows the console's address, and its test; the merge of main adds its own lines
 # t-1004: grew 1514 -> 1522 lines
 1522 app/src/ui/settings.rs
@@ -2587,14 +2582,6 @@
 1784 yard/src/conductor/event.rs
 # t-1034: `record_verify` adds `branch` findings, and every test verdict names the new field
 1538 yard/src/store/reviews.rs
-# t-943 Rune pin move: the prefs bridge calls and the helpers that tap what the screen shows
-2671 app/src/ui/cards.rs
-# t-943 Rune pin move
-2364 app/src/ui/channel.rs
-# t-943 Rune pin move
-1537 app/src/ui/settings.rs
-# t-943 Rune pin move: tests tap and read what the screen shows; the 900-wide drawing waits for the channel header
-2337 app/src/ui_tests.rs
 # t-1016: the merge of main brought ui_tests.rs to 2173 lines; the test device's `card: None` stays over
 2173 app/src/ui_tests.rs
 # t-1016: the Mac drawing marks a settings row cut by its list's foot, as it does one cut by the window's (CI drew its glyph tips at another ink)

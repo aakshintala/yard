@@ -297,7 +297,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
     }
     let nav = home::nav(st).cloned();
     let key = draft_key(&origin, id);
-    let kept = st.prefs.get::<String>(&key).unwrap_or_default();
+    let kept = crate::prefs::get::<String>(&st.prefs, &key).unwrap_or_default();
     let draft = mac_box::restore(st, &key, &kept, st.device.phone);
     let unsure = crate::prefs::get::<Unsure>(&st.prefs, &unsure_key(&origin, id));
     // A send of this thread still on its way from another screen: Send is held until it answers.
@@ -961,7 +961,7 @@ pub(super) fn busy(st: &mut State, id: u64) -> bool {
 /// Drops the kept copy of a draft when it is the one `sent`.
 fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
     let key = draft_key(origin, id);
-    if st.prefs.get::<String>(&key).as_deref() == Some(sent) {
+    if crate::prefs::get::<String>(&st.prefs, &key).as_deref() == Some(sent) {
         st.unset(&key);
     }
 }
