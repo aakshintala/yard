@@ -267,8 +267,9 @@ impl Ref {
 impl Thread {
     /// The role of a Direct thread. A thread inside a Direct conversation (`direct_in`) is that
     /// conversation's, whatever its replies were addressed to: `direct_role`. A server without
-    /// it gives no role to read, so the thread is judged as any other (a guess from the
-    /// subscribers would name the wrong conversation). Any other: no channel, the owner and one
+    /// it gives none, and no other field of the read names the standing topic's role (the
+    /// subscribers do not: any role may have joined), so there is no role, never a guess at
+    /// one. Any other thread: no channel, the owner and one
     /// role, and not a triage note whose root tags a role (console-api.md,
     /// `topics[].triage_note`).
     pub fn direct_role(&self) -> Option<&str> {
@@ -278,6 +279,9 @@ impl Thread {
             .filter(|_| self.direct_in.is_some())
         {
             return Some(role);
+        }
+        if self.direct_in.is_some() {
+            return None;
         }
         let tagged = self.triage_note && self.root_tags.iter().any(|n| n != "owner");
         if self.work.is_some() || self.members.len() != 2 || tagged {
@@ -586,8 +590,14 @@ mod tests {
             "the thread's first post is its root"
         );
         // An older server sends no role: no guess from the subscribers.
-        let old = read(serde_json::json!({}));
-        assert_eq!(old.direct_role(), None);
+        for members in [
+            serde_json::json!(["owner", "flywheel", "design"]),
+            serde_json::json!(["owner", "flywheel"]),
+            serde_json::json!([]),
+        ] {
+            let old = read(serde_json::json!({ "members": members }));
+            assert_eq!(old.direct_role(), None, "{members}");
+        }
     }
 
     #[test]
