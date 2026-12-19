@@ -644,6 +644,10 @@ pub struct Store {
     /// The shared owner lock a writer other than `yardd` holds while this
     /// store is open, so `yardd` cannot start beside it (t-745).
     share: Option<store_lock::Share>,
+    /// Activations this run of `yardd` saw still running: a job that ends
+    /// `lost` later was not cut off by the start (D-1114-1, 2). Cleared when
+    /// a run starts.
+    seen_running: std::cell::RefCell<std::collections::BTreeSet<i64>>,
 }
 
 /// A number no other store of this process has.
@@ -789,6 +793,7 @@ impl Store {
             instance: next_instance(),
             clock,
             ending: Default::default(),
+            seen_running: Default::default(),
             runner_up: std::cell::Cell::new(true),
             keep_hosts: std::cell::Cell::new(false),
             no_standing: std::cell::Cell::new(false),
