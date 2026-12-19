@@ -57,7 +57,7 @@ fn write(path: &Path, text: &str) {
 }
 
 /// A Rune repository with two commits on `dev`: the second drops one patch entry, adds another,
-/// moves the toolchain, adds a changelog entry and a note. Returns its path and the two commits.
+/// moves the toolchain, adds a changelog entry and two notes, one with a heading. Returns its path and the two commits.
 fn rune(dir: &Path) -> (PathBuf, String, String) {
     let repo = dir.join("rune");
     std::fs::create_dir_all(&repo).unwrap();
@@ -99,6 +99,10 @@ fn rune(dir: &Path) -> (PathBuf, String, String) {
     write(
         &repo.join("changelog/unreleased/2026-12-09-lists.md"),
         "Lists scroll with momentum.\n",
+    );
+    write(
+        &repo.join("changelog/unreleased/2026-12-10-fields.md"),
+        "# Wider fields\n\nText fields fill their row.\n",
     );
     git(&repo, &["add", "-A"]);
     git(&repo, &["commit", "-q", "-m", "Taller buttons"]);
@@ -169,6 +173,7 @@ struct Run {
     stderr: String,
     log: String,
     report: String,
+    full: String,
 }
 
 /// The exit status of a bump where nothing failed: 0 on a Mac; elsewhere 3, since the iPhone
@@ -201,6 +206,7 @@ fn bump_with_path(app: &Path, args: &[&str], fail_on: &str, path: &str) -> Run {
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
         log: std::fs::read_to_string(&log).unwrap_or_default(),
         report: std::fs::read_to_string(app.join("target/rune-bump.md")).unwrap_or_default(),
+        full: std::fs::read_to_string(app.join("target/rune-bump-full.md")).unwrap_or_default(),
     }
 }
 
@@ -271,13 +277,28 @@ fn a_bump_moves_the_pin_checks_each_platform_and_reports() {
         "{r}"
     );
     assert!(r.contains("Rust toolchain: 1.99.1 to 1.100.0."));
-    // Rune's side: its changelog entries and notes, and its commits.
+    // Rune's side: its changelog entries, each note by its title (its first heading, else its
+    // path), newest first, and the count of its commits.
     assert!(r.contains("- Buttons are 2 points taller."));
     assert!(!r.contains("- Old entry."));
-    assert!(r.contains("changelog/unreleased/2026-12-09-lists.md\n\nLists scroll with momentum."));
-    assert!(r.contains("### Commits (1)"));
-    assert!(r.contains(" Taller buttons\n"));
-    assert!(!r.contains("First"));
+    assert!(
+        r.contains("- Wider fields\n- changelog/unreleased/2026-12-09-lists.md\n"),
+        "{r}"
+    );
+    assert!(!r.contains("Text fields fill their row."), "{r}");
+    assert!(!r.contains("Lists scroll with momentum."), "{r}");
+    assert!(r.contains("Commits: 1."), "{r}");
+    assert!(!r.contains(" Taller buttons\n"), "{r}");
+    // The full report holds each note's text and the commits.
+    let full = &run.full;
+    assert!(
+        full.contains("changelog/unreleased/2026-12-09-lists.md\n\nLists scroll with momentum."),
+        "{full}"
+    );
+    assert!(full.contains("Text fields fill their row."), "{full}");
+    assert!(full.contains("### Commits (1)"), "{full}");
+    assert!(full.contains(" Taller buttons\n"), "{full}");
+    assert!(!full.contains("First"));
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -477,11 +498,187 @@ fn a_merge_commit_in_rune_is_in_the_commit_summary() {
         "fn main() {}\n",
     );
     let run = bump(&app, &[], "");
-    assert!(run.report.contains("### Commits (4)"), "{}", run.report);
+    assert!(run.report.contains("Commits: 4."), "{}", run.report);
+    assert!(run.full.contains("### Commits (4)"), "{}", run.full);
+    assert!(run.full.contains(" Merge side into dev\n"), "{}", run.full);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn the_report_is_written_from_a_partial_clone_whose_remote_is_gone() {
+    let dir = scratch("partial");
+    let (repo, old, _) = rune(&dir);
+    let url = format!("file://{}", repo.display());
+    let app = app(&dir, &url, &old, "fn main() {}\n");
+    // A clone made with the blob filter, as an earlier script made it, whose promisor remote can
+    // no longer serve a missing blob (the lazy fetch that failed on a Mac).
+    git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+    let clone = app.join("target/rune-src");
+    std::fs::create_dir_all(app.join("target")).unwrap();
+    git(
+        &app,
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            "--filter=blob:none",
+            &url,
+            "target/rune-src",
+        ],
+    );
+    assert_eq!(git(&clone, &["config", "remote.origin.promisor"]), "true");
+    git(
+        &clone,
+        &["remote", "set-url", "origin", "file:///nonexistent/rune"],
+    );
+    let run = bump(&app, &[], "");
+    assert_eq!(run.code, complete_here(), "{}\n{}", run.stderr, run.report);
+    assert!(run.report.contains("- Wider fields\n"), "{}", run.report);
     assert!(
-        run.report.contains(" Merge side into dev\n"),
+        run.full.contains("Lists scroll with momentum."),
         "{}",
-        run.report
+        run.full
+    );
+    // The clone left behind holds every blob.
+    let partial = Command::new("git")
+        .arg("-C")
+        .arg(&clone)
+        .args([
+            "config",
+            "--get-regexp",
+            r"^(remote\..*\.promisor|extensions\.partialclone)$",
+        ])
+        .output()
+        .unwrap();
+    assert!(!partial.status.success(), "the clone is still partial");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_bump_with_two_thousand_notes_fits_a_pull_request_body() {
+    let dir = scratch("big");
+    let (repo, old, _) = rune(&dir);
+    for i in 0..2000 {
+        write(
+            &repo.join(format!("changelog/unreleased/2026-12-11-note-{i:04}.md")),
+            &format!(
+                "Some front matter\n\n## Lists scroll with momentum in view number {i:04}\n\n{}\n",
+                "A long description of the change. ".repeat(20)
+            ),
+        );
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "Many notes"]);
+    let app = app(
+        &dir,
+        &format!("file://{}", repo.display()),
+        &old,
+        "fn main() {}\n",
+    );
+    let run = bump(&app, &[], "");
+    assert_eq!(run.code, complete_here(), "{}", run.stderr);
+    let r = &run.report;
+    assert!(
+        r.chars().count() <= 60_000,
+        "{} characters",
+        r.chars().count()
+    );
+    // The checks come first, the titles last, newest first, and the rest are counted.
+    assert!(r.find("## Checks").unwrap() < r.find("Commits: 2.").unwrap());
+    assert!(r.contains("- Lists scroll with momentum in view number 1999\n"));
+    assert!(!r.contains("- Lists scroll with momentum in view number 0000\n"));
+    assert!(!r.contains("A long description"));
+    let last = r.trim_end().lines().last().unwrap();
+    assert!(
+        last.starts_with("and ") && last.contains(" more: "),
+        "{last}"
+    );
+    let shown = r.matches("- Lists scroll with momentum").count();
+    let more: usize = last
+        .trim_start_matches("and ")
+        .split(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    // The 2,000 notes and the two of the first commit, the newest first.
+    assert_eq!(shown + more, 2002, "{last}");
+    // The full report keeps every note in full.
+    assert_eq!(run.full.matches("A long description").count(), 2000 * 20);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn notes_are_titled_by_setext_headings_and_ordered_by_commit_even_with_spaces_in_names() {
+    let dir = scratch("order");
+    let (repo, old, _) = rune(&dir);
+    write(
+        &repo.join("changelog/unreleased/zzz first note.md"),
+        "Setext title\n============\n\nText.\n",
+    );
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "First note"]);
+    write(
+        &repo.join("changelog/unreleased/aaa-second.md"),
+        "# Second added\n",
+    );
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "Second note"]);
+    let app = app(
+        &dir,
+        &format!("file://{}", repo.display()),
+        &old,
+        "fn main() {}\n",
+    );
+    let run = bump(&app, &[], "");
+    assert_eq!(run.code, complete_here(), "{}", run.stderr);
+    let r = &run.report;
+    let second = r.find("- Second added\n").expect(r);
+    let first = r.find("- Setext title\n").expect(r);
+    assert!(second < first, "newest commit first:\n{r}");
+    assert!(!r.contains("zzz"), "{r}");
+    assert!(run.full.contains("Text."), "{}", run.full);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_huge_changelog_addition_keeps_the_commit_count_and_the_closing_line() {
+    let dir = scratch("hugeadd");
+    let (repo, old, _) = rune(&dir);
+    let mut changelog = std::fs::read_to_string(repo.join("CHANGELOG.md")).unwrap();
+    for i in 0..4000 {
+        changelog.push_str(&format!(
+            "- Entry number {i} with some words to fill space.\n"
+        ));
+    }
+    write(&repo.join("CHANGELOG.md"), &changelog);
+    for i in 0..2000 {
+        write(
+            &repo.join(format!("changelog/unreleased/2026-12-11-note-{i:04}.md")),
+            &format!("# Note title number {i:04} padded to be long enough\n"),
+        );
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "Many"]);
+    let app = app(
+        &dir,
+        &format!("file://{}", repo.display()),
+        &old,
+        "fn main() {}\n",
+    );
+    let run = bump(&app, &[], "");
+    assert_eq!(run.code, complete_here(), "{}", run.stderr);
+    let r = &run.report;
+    assert!(r.chars().count() <= 60_000, "{}", r.chars().count());
+    assert!(r.contains("Commits: 2."), "the count is kept");
+    assert!(
+        !r.contains("Entry number 3999"),
+        "the big addition is left out"
+    );
+    let last = r.trim_end().lines().last().unwrap();
+    assert!(
+        last.starts_with("and ") && last.contains(" more: "),
+        "{last}"
     );
     std::fs::remove_dir_all(dir).ok();
 }
