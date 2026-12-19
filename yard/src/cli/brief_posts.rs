@@ -332,6 +332,10 @@ fn the_owner_enrol_help_names_the_app_sheet_and_the_console_page() {
         .render_long_help()
         .to_string();
     let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(help.contains("Enrol with a code"), "{help}");
-    assert!(help.contains("/enrol page"), "{help}");
+    assert!(
+        help.contains(
+            "enrols one passkey: in the Yard app's \"Enrol with a code\" sheet, or on the console's /enrol page"
+        ),
+        "{help}"
+    );
 }
