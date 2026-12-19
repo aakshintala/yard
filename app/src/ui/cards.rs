@@ -57,6 +57,9 @@ pub struct Cards {
     unfolded: HashSet<u64>,
     /// Each live form card's controls, from its starting values.
     forms: HashMap<u64, Form>,
+    /// Each question card's own note, opened with its Add a note, by post: the note its Send
+    /// answer sends with the option (t-1166).
+    notes: HashMap<u64, TextEdit>,
     /// Permission cards whose Deny opened its note.
     deny: HashMap<u64, TextEdit>,
     /// Permission inputs opened with "Show all".
@@ -83,8 +86,10 @@ enum Whole {
     Failed,
 }
 
-/// What an option answer sent besides the option: the reply box's draft as it was, the note
-/// written from it, and the files uploaded for it.
+/// What an option answer sent besides the option: the card's note, and the files uploaded for
+/// it from the reply box. `draft` is the reply box's draft to clear once the answer is shown
+/// taken; an answer no longer sends the draft (t-1166), so it is empty, but a copy kept by an
+/// older build may hold one.
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Submitted {
     pub draft: String,
@@ -130,10 +135,35 @@ impl Cards {
         self.unsure.iter().map(|(p, s)| (*p, s.clone())).collect()
     }
 
-    /// Cards with the answers that got no reply when the thread was last open.
-    pub fn restored(unsure: Vec<(u64, Submitted)>) -> Self {
+    /// The question cards' open notes, to keep with the app's settings: leaving the thread or
+    /// the app must not lose a note not yet sent (t-1166).
+    pub fn kept_notes(&self) -> Vec<(u64, String)> {
+        let mut out: Vec<(u64, String)> = self
+            .notes
+            .iter()
+            .map(|(p, e)| (*p, e.text.clone()))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The note `post`'s card sends with its option: empty when none is written.
+    pub fn note(&self, post: u64) -> String {
+        self.notes
+            .get(&post)
+            .map(|e| e.text.trim().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// Cards with the answers that got no reply, and the notes open, when the thread was last
+    /// open.
+    pub fn restored(unsure: Vec<(u64, Submitted)>, notes: Vec<(u64, String)>) -> Self {
         Cards {
             unsure: unsure.into_iter().collect(),
+            notes: notes
+                .into_iter()
+                .map(|(p, n)| (p, TextEdit::new(n)))
+                .collect(),
             ..Cards::default()
         }
     }
@@ -146,7 +176,7 @@ impl Cards {
 
     /// A read landed: what the thread now says settles what the owner had open. A card that is
     /// no longer waiting for the owner (answered here or by another client, expired, or its
-    /// thread closed) loses its pick and its error, and an answer that got no reply is known
+    /// thread closed) loses its pick, its note and its error, and an answer that got no reply is known
     /// not to have been taken when its card still waits. Gives what the answers the read shows
     /// taken had sent besides their option: the reply box is done with it.
     pub fn settle(&mut self, thread: &client::Thread) -> Vec<Submitted> {
@@ -162,6 +192,7 @@ impl Cards {
             self.pick = None;
         }
         self.errors.retain(|post, _| waits(*post));
+        self.notes.retain(|post, _| waits(*post));
         let mut taken = Vec::new();
         for (post, sent) in std::mem::take(&mut self.unsure) {
             if waits(post) {
@@ -355,6 +386,40 @@ fn edit<'a>(st: &'a mut State, id: u64, post: u64, key: Option<&str>) -> &'a mut
             _ => None,
         })
         .unwrap_or(spare)
+}
+
+/// The text box of question card `post`'s note in thread `id`, or a spare one when the thread
+/// or the note has gone under an edit.
+fn note_edit(st: &mut State, id: u64, post: u64) -> &mut TextEdit {
+    let State {
+        screens,
+        spare,
+        nav,
+        ..
+    } = st;
+    screens
+        .iter_mut()
+        .filter(|(i, _)| nav.entries().contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id => t.cards.notes.get_mut(&post),
+            _ => None,
+        })
+        .unwrap_or(spare)
+}
+
+/// [`note_edit`] for a text box, which wants a closure over any borrow of the state.
+fn note_edits(id: u64, post: u64) -> impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static {
+    move |st| note_edit(st, id, post)
+}
+
+/// Add a note on question card `post` of thread `id`: opens the card's note, kept from then
+/// on, and puts the cursor in it (on iPhone the keyboard comes up with it).
+fn open_note(st: &mut State, tx: &mut Tx, id: u64, post: u64) {
+    if let Some(c) = cards(st, id) {
+        c.notes.entry(post).or_default();
+    }
+    super::thread::keep_notes(st, id);
+    tx.focus(format!("note-{post}"), true);
 }
 
 /// [`edit`] for a text box, which wants a closure over any borrow of the state.
@@ -953,17 +1018,38 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                     )),
             );
         }
-        // The note is the reply box's draft, sent with the option (`answer_of`): Add a note
-        // takes the owner there. With an option picked, the card's own Send answer sends it;
-        // the box's Send never does (console-api.md, The question card).
-        let mut foot = row().w_full().gap(8.0).center_y().flex_wrap().child(
-            Button::new("Add a note")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|_: &mut State, tx: &mut Tx| tx.focus("reply", true))
+        // The note is the card's own field, opened by Add a note under the choices and sent
+        // with the option (`answer_of`); once open, Add a note is gone (t-1166). With an option
+        // picked, the card's own Send answer sends it; the box's Send never does
+        // (console-api.md, The question card).
+        let field = t.cards.notes.get(&p.id).map(|edit| {
+            let post = p.id;
+            TextArea::new(edit)
+                .label(format!("Note for {}", home::name(&p.sender)))
+                .placeholder("Note")
+                .auto_grow(1, 5)
+                .width(None)
+                .return_inserts_newline(true)
+                .on_edit(note_edits(id, post))
+                .on_change(move |st: &mut State, _: &mut Tx| super::thread::keep_notes(st, id))
                 .build(k)
-                .key(format!("add-note-{}", p.id)),
-        );
+                .key(format!("note-{post}"))
+        });
+        let mut foot = row().w_full().gap(8.0).center_y().flex_wrap();
+        let mut bare = true;
+        if field.is_none() {
+            bare = false;
+            let post = p.id;
+            foot = foot.child(
+                Button::new("Add a note")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |st: &mut State, tx: &mut Tx| open_note(st, tx, id, post))
+                    .build(k)
+                    .key(format!("add-note-{post}")),
+            );
+        }
         if t.cards.pick.as_ref().is_some_and(|(post, _)| *post == p.id) {
+            bare = false;
             foot = foot.child(el().grow(1.0)).child(
                 Button::new("Send answer")
                     .disabled(t.sending || t.checking())
@@ -972,7 +1058,13 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                     .key(format!("send-answer-{}", p.id)),
             );
         }
-        out = out.child(picks).child(foot);
+        out = out.child(picks);
+        if let Some(field) = field {
+            out = out.child(field);
+        }
+        if !bare {
+            out = out.child(foot);
+        }
     } else if let Some((a, o)) = a.as_ref().and_then(|a| Some((a, a.opt?))) {
         out = out.child(
             line(format!("{}: {}, {}", whose(a.post), o.key, o.label), k)
@@ -1510,7 +1602,8 @@ mod tests {
     }
 
     /// With an option picked, the box's Send sends the draft as a plain reply and never the
-    /// answer; the card's own Send answer sends the option with the draft as its note.
+    /// answer; the card's own Send answer sends the option with the card's note, and leaves
+    /// the box's draft where it is.
     fn only_the_cards_send_answer_answers(size: (f32, f32)) {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, size, 10);
@@ -1550,13 +1643,17 @@ mod tests {
             Some((18, "B".into())),
             "the pick stays for its card's Send answer"
         );
-        typed(&mut rt, "reply", "Only for approvals");
+        typed(&mut rt, "reply", "Still thinking");
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "Only for approvals");
         click(&mut rt, "send-answer-18");
         assert_eq!(
             sent(&fake, "/api/questions/18/answer"),
             [json!({"option": "B", "text": "Only for approvals"})]
         );
         assert_eq!(sent(&fake, "/api/topics/10/reply").len(), 1);
+        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
+        assert_eq!(draft, "Still thinking", "the box's draft is not the note");
     }
 
     #[test]
@@ -1570,20 +1667,20 @@ mod tests {
     }
 
     #[test]
-    fn a_question_to_the_owner_answers_with_the_option_picked_and_the_reply_as_its_note() {
+    fn a_question_to_the_owner_answers_with_the_option_picked_and_the_cards_note() {
         let fake = Arc::new(Fake::console());
         let rt = opened(&fake, PHONE, 10);
         assert!(has(&rt, "question-18") && has(&rt, "pick-18-A") && has(&rt, "option-18-B"));
         assert!(shows(&rt, "Asks you") && shows(&rt, "Design recommends this."));
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
-        compare(&mut rt, "card-question-picked");
         assert_eq!(
             read(&mut rt, |st| shown(st).unwrap().cards.pick.clone()),
             Some((18, "B".into()))
         );
         // Add a note and Send answer sit at the card's foot, under the choices, inside it. Add
-        // a note takes the owner to the reply box, whose draft goes with the answer as its note.
+        // a note opens the card's own note under the choices, focused, and goes; what it holds
+        // goes with the answer as its note.
         let (picks, note) = (rect(&rt, "pick-18-B"), rect(&rt, "add-note-18"));
         assert!(note[1] >= picks[1] + picks[3], "{picks:?} {note:?}");
         let (card, go) = (rect(&rt, "question-18"), rect(&rt, "send-answer-18"));
@@ -1593,24 +1690,101 @@ mod tests {
             "in the card: {card:?} {go:?}"
         );
         click(&mut rt, "add-note-18");
-        let focused = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.focused)
-            .map(|e| e.path);
-        assert!(focused.is_some_and(|p| p.contains("reply")));
-        typed(&mut rt, "reply", "Only for approvals");
+        assert!(!has(&rt, "add-note-18"), "once open, Add a note is gone");
+        let (picks, card, field) = (
+            rect(&rt, "pick-18-B"),
+            rect(&rt, "question-18"),
+            rect(&rt, "note-18"),
+        );
+        assert!(field[1] >= picks[1] + picks[3], "{picks:?} {field:?}");
+        assert!(
+            field[1] + field[3] <= card[1] + card[3],
+            "in the card: {card:?} {field:?}"
+        );
+        compare(&mut rt, "card-question-picked");
+        typed(&mut rt, "note-18", "Only for approvals");
         click(&mut rt, "send-answer-18");
         assert_eq!(
             sent(&fake, "/api/questions/18/answer"),
             [json!({"option": "B", "text": "Only for approvals"})]
         );
-        // Taken: the pick and the draft are gone, and no plain reply went with it.
+        // Taken: the pick is gone, and no plain reply went with it.
         assert_eq!(
             read(&mut rt, |st| shown(st).unwrap().cards.pick.clone()),
             None
         );
         assert!(sent(&fake, "/api/topics/10/reply").is_empty());
+    }
+
+    #[test]
+    fn a_cleared_note_stays_open_and_sends_no_note() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-B");
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "x");
+        rt.update(|st, _| {
+            if let Some(c) = cards(st, 10) {
+                c.notes.insert(18, TextEdit::default());
+            }
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "note-18") && !has(&rt, "add-note-18"));
+        click(&mut rt, "send-answer-18");
+        assert_eq!(
+            sent(&fake, "/api/questions/18/answer"),
+            [json!({"option": "B"})]
+        );
+    }
+
+    #[test]
+    fn a_note_not_sent_is_kept_after_leaving_the_thread_and_goes_once_the_card_is_answered() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "Only for approvals");
+        assert!(read(&mut rt, |st| {
+            crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &notes_kept())
+                == Some(vec![(18, "Only for approvals".into())])
+        }));
+        rt.update(|st, _| crate::ui::back(st));
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !t.reading && t.idle())
+        });
+        assert_eq!(
+            read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
+            "Only for approvals"
+        );
+        assert!(has(&rt, "note-18") && !has(&rt, "add-note-18"));
+        // Another client answers it: the next read clears the note and its kept copy.
+        fake.serve("/api/topics/10", edited(10, answered_elsewhere));
+        rt.update(|st, _| refresh(st, 10));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !t.reading && t.cards.notes.is_empty())
+        });
+        assert!(read(&mut rt, |st| !st.prefs.contains(&notes_kept())));
+    }
+
+    fn notes_kept() -> String {
+        format!("card-notes:thread:{KEPT}:10")
+    }
+
+    #[test]
+    fn add_a_note_opens_a_focused_field_on_the_card() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-B");
+        click(&mut rt, "add-note-18");
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
+        assert!(
+            focused.as_ref().is_some_and(|p| p.contains("question-18")),
+            "focus is not on the card: {focused:?}"
+        );
     }
 
     #[test]
@@ -2546,22 +2720,22 @@ mod tests {
     }
 
     #[test]
-    fn an_option_answer_taken_whose_reply_was_lost_clears_the_note_it_sent_from_the_reply_box() {
+    fn an_option_answer_taken_whose_reply_was_lost_clears_the_note_it_sent_from_the_card() {
         let fake = Arc::new(Fake::console());
         fake.lose_writes(true);
         fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_with_note));
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
-        typed(&mut rt, "reply", "Only for approvals");
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "Only for approvals");
         click(&mut rt, "send-answer-18");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
         });
         assert_eq!(sent(&fake, "/api/questions/18/answer").len(), 1);
-        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
-        assert_eq!(
-            draft, "",
-            "the note was sent with the answer: it is not a reply to send again"
+        assert!(
+            read(&mut rt, |st| shown(st).unwrap().cards.notes.is_empty()),
+            "the note was sent with the answer: it is not a note to send again"
         );
         assert!(!has(&rt, "card-error-18"));
     }
@@ -2573,15 +2747,16 @@ mod tests {
         fake.lose_writes(false);
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
-        typed(&mut rt, "reply", "Only for approvals");
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "Only for approvals");
         click(&mut rt, "send-answer-18");
         assert!(
             shows(&rt, "Not sent: Yard did not answer"),
             "{:?}",
             texts(&rt)
         );
-        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
-        assert_eq!(draft, "Only for approvals");
+        let note = read(&mut rt, |st| shown(st).unwrap().cards.note(18));
+        assert_eq!(note, "Only for approvals");
 
         // Another client answered it, in other words: the owner's note was not sent.
         let fake = Arc::new(Fake::console());
@@ -2594,6 +2769,7 @@ mod tests {
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
         });
+        // The answer sent no draft, so the box keeps it whoever answered.
         let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
         assert_eq!(draft, "Only for approvals");
     }
@@ -2635,7 +2811,8 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
-        typed(&mut rt, "reply", "Only for approvals");
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "Only for approvals");
         // The console stores the answer, but its reply is lost, and the owner leaves first.
         fake.lose_writes(true);
         fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_with_note));
@@ -2665,8 +2842,10 @@ mod tests {
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
         });
-        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
-        assert_eq!(draft, "", "its note went with the answer");
+        assert!(
+            read(&mut rt, |st| shown(st).unwrap().cards.notes.is_empty()),
+            "its note went with the answer"
+        );
     }
 
     /// Each of `typed` in a form with `field` as its lanes field, pressed with Schedule it.
