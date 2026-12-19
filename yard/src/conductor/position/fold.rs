@@ -395,6 +395,7 @@ impl Facts {
                     facts.repaired = false;
                     facts.check_failed = None;
                     facts.placed_built = true;
+                    facts.ci_merged_failure = None;
                 }
                 Event::CeilingsRaised { commit, .. } => {
                     // Yard's raise of the ceilings is the head from here on,
@@ -610,6 +611,7 @@ impl Facts {
                 Event::PrReadyRetry { .. } => facts.ready_retried = true,
                 Event::CiPassed { commit } => {
                     facts.ci_passed = Some(commit.clone());
+                    facts.ci_merged_failure = None;
                     facts.ci_failure = None;
                     facts.ci_fix_sent = false;
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
@@ -631,6 +633,7 @@ impl Facts {
                     main,
                     files,
                     after_job,
+                    failed,
                 } => {
                     facts.settle_owed();
                     facts.merge_repair = Some(MergeRepair {
@@ -638,6 +641,7 @@ impl Facts {
                         files: files.clone(),
                         job: None,
                         after_job: *after_job,
+                        failed: failed.clone(),
                     });
                 }
                 // A model wrote this merge: its `merge.resolved` sends the
@@ -658,6 +662,14 @@ impl Facts {
                     });
                     facts.repaired = false;
                     facts.check_failed = None;
+                    // A repaired merge made for a CI failure counts as
+                    // wait_ci's merge of main for it (t-1104).
+                    facts.ci_merged_failure = match (&facts.pushed, &facts.merge_repair) {
+                        (Some(pushed), Some(repair)) if !repair.failed.is_empty() => {
+                            Some((pushed.clone(), repair.failed.clone()))
+                        }
+                        _ => None,
+                    };
                     facts.merge_repair = None;
                     facts.merge_grant = true;
                     facts.repaired_merge = Some(MergeRepair {
@@ -665,6 +677,7 @@ impl Facts {
                         files: files.clone(),
                         job: Some(*job),
                         after_job: None,
+                        failed: Vec::new(),
                     });
                     facts.repairs.push(Repaired {
                         main: main.clone(),
@@ -710,7 +723,11 @@ impl Facts {
                 }
                 // A CI failure's merge: the lane's last build or fix answers
                 // for the merged tree, with one repair of its own.
-                Event::MainMergedBeforeRerun { commit } => {
+                Event::MainMergedBeforeRerun { commit, failed } => {
+                    facts.ci_merged_failure = match (&facts.pushed, failed.is_empty()) {
+                        (Some(pushed), false) => Some((pushed.clone(), failed.clone())),
+                        _ => None,
+                    };
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
@@ -862,6 +879,7 @@ impl Facts {
                     ..
                 } if node == FIX_CI_NODE => {
                     facts.fix_ci_rounds += 1;
+                    facts.ci_merged_failure = None;
                     facts.ci_failure = None;
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
                         facts.fix_owed = None;
@@ -908,6 +926,7 @@ impl Facts {
                     }
                     facts.fix_owed = None;
                     facts.ci_fix = None;
+                    facts.ci_merged_failure = None;
                     facts.repaired_merge = None;
                     facts.merge_grant = false;
                     facts.head_job = Some(JobKind::Fix);
