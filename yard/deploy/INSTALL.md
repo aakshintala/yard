@@ -233,6 +233,8 @@ The worker and the runner share one config. The runner ignores `token_file`:
 sudo install -o root -g yard-worker -m 0640 worker.example.toml /etc/yard/worker.toml
 ```
 
+Keep it at that mode: it may hold the worker's token. `yard doctor` checks its mode and owner by stat, so it passes as `yard`, which cannot read the file, and fails a file the group can write or another user can read, naming the mode it wants. Run as a user that cannot read it, doctor leaves out the worker token's lines, which need the file's contents.
+
 Edit it. Set at least:
 
 | Key | Value |

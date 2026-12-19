@@ -195,6 +195,7 @@ pub fn build(
         always_footer: String::new(),
         always_cut: Vec::new(),
         posts: Vec::new(),
+        shown_event: None,
     })
 }
 

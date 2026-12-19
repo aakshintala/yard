@@ -1,4 +1,4 @@
-# Build {{ticket}}
+# Build a ticket
 
 You are building one ticket in this worktree. Do not delegate further.
 
@@ -6,11 +6,6 @@ Read the repo's own docs first: its README, contributing or workflow docs, and a
 
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && yard slot run -- <test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
-
-{{docs}}
-## Ticket
-
-{{brief}}
 
 ## How to end
 
@@ -39,3 +34,8 @@ For example:
 ```json
 {"changed": "- A full widget refuses a fourth item with an error.", "check": "- `<test command> widget_full`: 1 test passes", "left_out": "", "weakened": "none"}
 ```
+
+{{docs}}
+## Ticket {{ticket}}
+
+{{brief}}

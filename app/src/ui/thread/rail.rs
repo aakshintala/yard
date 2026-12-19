@@ -572,7 +572,7 @@ mod tests {
         let mut out = Vec::new();
         for at in 0.. {
             let key = format!("rail-row-{at}");
-            let Some(l) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&key)) else {
+            let Some(l) = crate::ui_tests::on_screen(rt).into_iter().find(|e| e.key.as_deref() == Some(&key)) else {
                 break;
             };
             out.push(l.label.unwrap_or_default());
@@ -622,12 +622,12 @@ mod tests {
         served(&fake);
         let mut rt = opened(&fake, WIDE, 500);
         assert!(!has(&rt, "thread-actions"), "no ⋯ from 900");
-        let glyph = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("thread-rail"));
+        let glyph = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("thread-rail"));
         assert_eq!(glyph.and_then(|e| e.label).as_deref(), Some("Thread details, 2 waiting on you"));
         assert!(texts(&rt).contains(&"2".to_owned()), "the amber count");
         assert!(!has(&rt, "rail-panel"));
 
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rail-panel"));
         let [x, y, w, h] = crate::ui_tests::rect(&rt, "rail-panel");
@@ -638,7 +638,7 @@ mod tests {
         crate::ui_tests::compare(&mut rt, "thread-rail-mac");
 
         // "3 done" opens the done tickets in place.
-        rt.click("rail-row-7");
+        crate::ui_tests::tap(&mut rt, "rail-row-7");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rail-panel"), "the fold opens in place");
         let made: Vec<String> = rows(&rt)[5..10].to_vec();
@@ -648,14 +648,14 @@ mod tests {
         assert!(!has(&rt, "rail-panel"), "Escape closes it");
         assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(_))), "and leaves the thread");
 
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         assert!(rows(&rt).contains(&"3 done".to_owned()), "the fold is shut again");
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "rail-panel"), "the glyph closes it");
 
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         rt.pointer_down(x - 40.0, y + h / 2.0);
         rt.frame(1.0 / 60.0);
@@ -664,9 +664,9 @@ mod tests {
         assert!(!has(&rt, "rail-panel"), "a press outside closes it");
 
         // A ticket row opens the ticket, and closes the panel.
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
-        rt.click("rail-row-1");
+        crate::ui_tests::tap(&mut rt, "rail-row-1");
         rt.frame(1.0 / 60.0);
         let ticket = read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Ticket(t) if t.id == "t-9")));
         assert!(ticket, "t-9 opens");
@@ -742,19 +742,19 @@ mod tests {
         served(&fake);
         let mut rt = opened(&fake, PHONE, 500);
         assert!(!has(&rt, "thread-rail"), "no panel glyph under 900");
-        rt.click("thread-more");
+        crate::ui_tests::tap(&mut rt, "thread-more");
         rt.frame(1.0 / 60.0);
-        let line = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("thread-details"));
+        let line = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("thread-details"));
         assert_eq!(line.and_then(|e| e.label).as_deref(), Some("Thread details, 2 waiting on you"));
         assert!(!has(&rt, "rail-body"), "the rail waits for its line");
 
-        rt.click("thread-details");
+        crate::ui_tests::tap(&mut rt, "thread-details");
         rt.frame(1.0 / 60.0);
         rows_shown(&rt);
         crate::ui_tests::compare(&mut rt, "thread-rail-iphone");
 
         // A thread row opens that thread, and the sheet closes.
-        rt.click("rail-row-10");
+        crate::ui_tests::tap(&mut rt, "rail-row-10");
         crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 85));
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "rail-body"), "the sheet closed");
@@ -769,9 +769,9 @@ mod tests {
         let mut rt = opened(&fake, WIDE, 500);
         let [_, y, _, h] = crate::ui_tests::rect(&rt, "post-34");
         assert!(y < 0.0 || y + h > WIDE.1, "the question starts out of view: y {y}, h {h}");
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
-        rt.click("rail-row-2");
+        crate::ui_tests::tap(&mut rt, "rail-row-2");
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "rail-panel"));
         assert!(has(&rt, "post-34"), "the question is drawn");
@@ -784,7 +784,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         served(&fake);
         let mut rt = opened(&fake, WIDE, 500);
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rail-panel"));
         rt.update(|st, _| crate::ui::back(st));
@@ -794,7 +794,7 @@ mod tests {
         });
         crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 500));
         rt.frame(1.0 / 60.0);
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rail-panel"), "one press opens it");
     }

@@ -5,14 +5,14 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 text-size-sample "Yard keeps the threads, tickets and roles of the factory." 0 80 390 66 bg=#e0e0e0 ink=#202020
 - "Steps" 0 146 390 32 bg=#e0e0e0 ink=#808080
 text-size-steps "" 0 178 390 280 bg=#e0e0e0 ink=#202020
-- "85%" 16 188 346 20 bg=#e0e0e0 ink=#202020
+- "85%" 16 188 350 20 bg=#e0e0e0 ink=#202020
 - "100%" 16 228 339 20 bg=#e0e0e0 ink=#202020
 - "✓" 363 228 12 20 bg=#e0e0e0 ink=#202020
-- "115%" 16 268 346 20 bg=#e0e0e0 ink=#202020
-- "130%" 16 308 346 20 bg=#e0e0e0 ink=#202020
-- "150%" 16 348 346 20 bg=#e0e0e0 ink=#202020
-- "175%" 16 388 346 20 bg=#e0e0e0 ink=#202020
-- "200%" 16 428 346 20 bg=#e0e0e0 ink=#202020
+- "115%" 16 268 350 20 bg=#e0e0e0 ink=#202020
+- "130%" 16 308 350 20 bg=#e0e0e0 ink=#202020
+- "150%" 16 348 350 20 bg=#e0e0e0 ink=#202020
+- "175%" 16 388 350 20 bg=#e0e0e0 ink=#202020
+- "200%" 16 428 350 20 bg=#e0e0e0 ink=#202020
 text-size-actual "" 16 466 92 24 bg=#e0e0e0 ink=#202020 label="Actual size"
 - "Actual size" 28 468 68 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000

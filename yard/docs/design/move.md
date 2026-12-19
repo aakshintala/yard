@@ -212,6 +212,8 @@ So new work is filed in yard, and GitHub stays the public front door. A role fil
 
 ## 5a. Before the move: the roles trial
 
+Where roles run until then, and what makes activations the normal mode, is roles.md, "Where roles run today"; this section does not restate it. It sets only the trial's own rules and bars.
+
 The coordinator role runs only as activations (roles.md section 3) for 3 days, with no long session. Its charter and brief are yard's (roles.md sections 1 and 3). The person the product answers to reaches it only through the app; attaching to a terminal is break-glass and counts as a failure. The chief of staff (roles.md section 1, Areas) holds deploys, restarts, drains and recovery while the trial runs.
 
 The model. The trial uses the same model and effort as the long session it replaces, so decision quality is compared on context, not model. The model does not change mid-trial; if quota runs short, the trial stops early and reports its tokens.

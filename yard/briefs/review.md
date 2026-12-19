@@ -1,4 +1,4 @@
-# Review {{ticket}}
+# Review a ticket
 
 You are reviewing the change on this branch against the base it was built on: read it as `git diff origin/{{base}}...HEAD`, three dots, the merge-base diff. Never diff against the tip of `origin/{{base}}` (two dots or one end): what main gained after the branch's base would read as removed by the branch. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job with `yard job end`, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
@@ -23,11 +23,6 @@ The author's claims, at the end of the ticket, are what the author says it chang
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && <the test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
 
-{{docs}}
-## Ticket
-
-{{brief}}
-
 ## How to end
 
 End the job with `yard job end <outcome> --form -`, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. This is the one action you take, and it writes no file. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
@@ -37,3 +32,8 @@ The form has one field, `findings`: one object per finding, with its `text`, its
 ```json
 {"findings": [{"text": "src/widget.rs:42: drops the fourth item when the list is full", "cause": "implementation", "severity": "blocks"}, {"text": "src/widget.rs:57: `n` would read better as `count`", "cause": "implementation", "severity": "note"}]}
 ```
+
+{{docs}}
+## Ticket {{ticket}}
+
+{{brief}}

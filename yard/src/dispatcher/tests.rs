@@ -23,6 +23,7 @@ mod quota_feed;
 mod stops;
 mod test_slots;
 mod wait_rows;
+mod wakes;
 
 use super::*;
 use crate::ports::PortError;
@@ -88,6 +89,59 @@ fn config(name: &str) -> (Config, TempDir) {
     (config, dir)
 }
 
+/// The hourly copy must not hold the tick: while the copy is blocked, `tick`
+/// returns, and a second due backup is not started beside it (t-1092). The
+/// copy waits on a channel, not a sleep, so no timing decides the test.
+#[test]
+fn a_blocked_backup_does_not_hold_the_tick_or_start_a_second() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let (config, _dir) = config("backup-off-thread");
+    let every = config.service.backup_secs;
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = started.clone();
+    dispatcher.backup_write = Some(Arc::new(move |_: &backup::Copier, _: Timestamp| {
+        count.fetch_add(1, Ordering::SeqCst);
+        // Bounded, so a test that never releases fails and does not hang.
+        wait.lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30))
+            .map_err(|_| DispatchError::Backup {
+                path: PathBuf::from("backups"),
+                source: std::io::Error::other("never released"),
+            })?;
+        Ok(PathBuf::from("backups/first.db.gz"))
+    }));
+
+    // The copy is blocked until released, so this returning shows the tick
+    // did not wait for it.
+    dispatcher.tick().unwrap();
+    assert!(dispatcher.backup.is_some(), "the tick started no backup");
+
+    // Past when the next is due, the first still runs: no second starts.
+    fake.advance(Duration::from_secs(every + 1));
+    dispatcher.tick().unwrap();
+    assert!(dispatcher.backup.is_some());
+
+    release.send(()).unwrap();
+    let limit = std::time::Instant::now() + Duration::from_secs(30);
+    while !dispatcher.backup.as_ref().unwrap().handle.is_finished() {
+        assert!(std::time::Instant::now() < limit, "the backup never ended");
+        std::thread::yield_now();
+    }
+    // The tick that takes the copy starts no other.
+    fake.advance(Duration::from_secs(every + 1));
+    dispatcher.tick().unwrap();
+    assert!(dispatcher.backup.is_none());
+    assert_eq!(started.load(Ordering::SeqCst), 1, "a second backup ran");
+    dispatcher.settle();
+}
+
 /// A failed backup that took longer than `backup_retry_secs` still waits
 /// that long after it ends (D22): the deadline is read after the
 /// attempt, not before it. A failure alerts the owner, once a day.
@@ -99,12 +153,13 @@ fn a_slow_failed_backup_waits_the_retry_delay_after_it_ends() {
     let clock: Arc<dyn Clock> = fake.clone();
     let mut dispatcher =
         Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
-    let tries = std::cell::Cell::new(0);
+    let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tried = || tries.load(std::sync::atomic::Ordering::SeqCst);
     let fail = |took: u64| {
         let fake = fake.clone();
-        let tries = &tries;
-        move |_: &Dispatcher, _: Timestamp| {
-            tries.set(tries.get() + 1);
+        let tries = tries.clone();
+        move |_: &backup::Copier, _: Timestamp| {
+            tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             fake.advance(Duration::from_secs(took));
             Err(DispatchError::Backup {
                 path: PathBuf::from("backups"),
@@ -113,17 +168,24 @@ fn a_slow_failed_backup_waits_the_retry_delay_after_it_ends() {
         }
     };
     let now = Timestamp(1_000);
-    // An attempt that ran twice the retry delay before it failed.
-    assert!(dispatcher.backup_by(now, fail(2 * retry)).is_err());
-    assert_eq!(tries.get(), 1);
+    // An attempt that ran twice the retry delay before it failed: the tick
+    // starts it, and a later one takes its failure.
+    assert!(matches!(
+        dispatcher.backup_by(now, fail(2 * retry)),
+        Ok(None)
+    ));
+    assert!(dispatcher.end_backup(true).unwrap().is_err());
+    assert_eq!(tried(), 1);
     // Half the delay after it ended, the next tick does not try again.
     fake.advance(Duration::from_secs(retry / 2));
-    assert!(dispatcher.backup_by(now, fail(0)).is_ok());
-    assert_eq!(tries.get(), 1);
+    assert!(matches!(dispatcher.backup_by(now, fail(0)), Ok(None)));
+    assert!(dispatcher.backup.is_none());
+    assert_eq!(tried(), 1);
     // The whole delay after it ended, it does.
     fake.advance(Duration::from_secs(retry / 2));
-    assert!(dispatcher.backup_by(now, fail(0)).is_err());
-    assert_eq!(tries.get(), 2);
+    assert!(matches!(dispatcher.backup_by(now, fail(0)), Ok(None)));
+    assert!(dispatcher.end_backup(true).unwrap().is_err());
+    assert_eq!(tried(), 2);
 
     let alerts = dispatcher
         .store
