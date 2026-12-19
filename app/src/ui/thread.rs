@@ -261,15 +261,14 @@ fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: ca
     st.put(&key, &kept);
 }
 
-/// Gives every thread of Home's console the nav Home just read: a thread that opened while Home
+/// Gives every thread of console `origin` the nav just read: a thread that opened while Home
 /// had none (Loading, or Failed) would else keep none, and its `@` list would be empty (t-1155).
-pub(in crate::ui) fn nav_landed(st: &mut State) {
-    let (Some(origin), Some(nav)) = (home::origin(st), home::nav(st).cloned()) else {
-        return;
-    };
+/// A nav that names no role does not replace one that names some.
+pub(in crate::ui) fn nav_landed(st: &mut State, origin: &str, nav: &Nav) {
     for (_, s) in st.screens.iter_mut() {
         if let Screen::Thread(t) = s
             && t.origin == origin
+            && (!nav.roles.is_empty() || roles(t.nav.as_ref()).is_empty())
         {
             t.nav = Some(nav.clone());
         }
@@ -486,9 +485,31 @@ pub fn refresh(st: &mut State, id: u64) {
     let started = super::run(st, work, move |st, answer, tx| {
         landed(st, id, (uid, seq), answer.ok(), tx);
     });
+    read_nav(st, id);
     if !started {
         landed(st, id, (uid, seq), None, &mut Tx::default());
     }
+}
+
+/// A thread with no nav reads it itself, at each refresh: the `@` list needs its roles even when
+/// Home never read one. A read that fails is said, and made again at the next refresh (t-1155).
+fn read_nav(st: &mut State, id: u64) {
+    let Some(t) = find(st, id).filter(|t| t.nav.is_none()) else {
+        return;
+    };
+    let (uid, origin) = (t.uid, t.origin.clone());
+    super::run(
+        st,
+        move |fetch: &dyn crate::client::Fetch| crate::client::nav::get(fetch, &origin),
+        move |st, answer, _| match answer {
+            Ok(nav) => {
+                if let Some(t) = find_uid(st, id, uid).filter(|t| t.nav.is_none()) {
+                    t.nav = Some(nav);
+                }
+            }
+            Err(e) => eprintln!("yard-app: the nav of thread {id} failed to read: {e:?}"),
+        },
+    );
 }
 
 /// The answer to read `seq` of screen `uid`, or `None` for none. A failed read after one that
@@ -1495,9 +1516,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     if let Some(line) = quoted(t, k) {
         out = out.child(line);
     }
-    if !device.phone {
-        out = out.children(mention::panel(t, k));
-    }
+    out = out.children(mention::panel(t, k));
     let chips = attach::chips(&t.files, to, t.sending, k);
     let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
     // Send sends the reply only: a picked option is answered by its card's own Send answer.
@@ -1645,23 +1664,58 @@ pub(crate) mod tests {
         assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Message #identities"));
     }
 
-    #[test]
-    fn the_at_list_names_the_roles_when_the_thread_opened_before_the_nav_was_read() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = runtime(&fake, kept(KEPT), PHONE);
-        // Home has not read its nav when the thread opens: the thread holds none.
+    /// Opens thread 10 on `size` with Home unread and every nav read failing.
+    fn opened_without_nav(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+        fake.fail_reads("/api/nav", Some(500));
+        let mut rt = runtime(fake, kept(KEPT), size);
         rt.update(move |st, _| open(st, KEPT.into(), 10, "Opened".into()));
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle())
         });
-        rt.update(|st, _| home::refresh(st));
-        until(&mut rt, home_settled);
+        rt
+    }
+
+    fn first_role(rt: &mut Runtime<State>) -> String {
+        read(rt, |st| roles(shown(st).unwrap().nav.as_ref()).remove(0))
+    }
+
+    #[test]
+    fn the_at_list_opens_with_the_roles_on_the_phone_once_the_nav_is_read_again() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_without_nav(&fake, PHONE);
+        assert!(read(&mut rt, |st| shown(st).unwrap().nav.is_none()), "the nav was to be missing");
+        // The nav read fails: the @ control opens a list that has no role to show.
+        rt.update(|st, _| mention::open(st, 10));
+        assert!(!has(&rt, "reply-choice-flywheel"));
+        // The failing read is made again at the next refresh, and the list fills in.
+        fake.fail_reads("/api/nav", None);
+        rt.update(|st, _| refresh(st, 10));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.nav.is_some()));
+        let role = first_role(&mut rt);
+        assert!(has(&rt, "reply-panel"), "the list draws nothing on the phone");
+        assert!(has(&rt, &format!("reply-choice-{role}")), "the list does not name {role}");
+    }
+
+    #[test]
+    fn a_nav_home_reads_after_the_thread_opened_reaches_it_even_when_home_was_not_ready() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_without_nav(&fake, PHONE);
+        fake.fail_reads("/api/nav", None);
         rt.update(|st, _| {
-            let id = shown(st).unwrap().id;
-            mention::open(st, id);
+            home::tick_nav(st);
         });
-        let listed = read(&mut rt, |st| roles(shown(st).unwrap().nav.as_ref()).len());
-        assert!(listed > 0, "the @ list is empty: the thread's nav is never read again");
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.nav.is_some()));
+    }
+
+    #[test]
+    fn a_nav_that_names_no_role_keeps_the_roles_the_thread_had() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        rt.update(|st, _| {
+            let empty = Nav { roles: Default::default(), ..shown(st).unwrap().nav.clone().unwrap() };
+            nav_landed(st, KEPT, &empty);
+        });
+        assert!(!read(&mut rt, |st| roles(shown(st).unwrap().nav.as_ref()).is_empty()));
     }
 
     fn kept_draft(rt: &mut Runtime<State>, id: u64) -> Option<String> {

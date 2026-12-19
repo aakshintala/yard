@@ -249,7 +249,7 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
     }
     let origin = home.origin.clone();
     home.reading = Some(attempt + 1);
-    super::read(st, origin, nav::get, |st, _, answer| {
+    super::read(st, origin, nav::get, |st, origin, answer| {
         let Some(home) = find(st) else {
             return;
         };
@@ -257,12 +257,13 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
         match answer {
             Ok(nav) => {
                 let count = super::mac::count(&nav);
+                let landed = nav.clone();
                 if let Read::Ready(lists) = &mut home.read {
                     lists.tickets = nav.open_tickets.or(lists.tickets);
                     lists.nav = nav;
                 }
                 channel::nav_landed(st);
-                super::thread::nav_landed(st);
+                super::thread::nav_landed(st, &origin, &landed);
                 super::mac::badge(st, count);
             }
             Err(e) => eprintln!("yard-app: the nav failed to read: {e:?}"),
@@ -311,6 +312,7 @@ fn reread(st: &mut State) {
                     lists.unread = lists.unread.or_else(|| last.unread.clone());
                 }
                 let count = super::mac::count(&lists.nav);
+                let landed = lists.nav.clone();
                 if let Some(n) = &lists.needs {
                     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
                     let unread = lists.unread.clone();
@@ -324,7 +326,7 @@ fn reread(st: &mut State) {
                     home.want_inbox = false;
                 }
                 channel::nav_landed(st);
-                super::thread::nav_landed(st);
+                super::thread::nav_landed(st, &origin, &landed);
                 super::mac::badge(st, count);
             }
             // A read that fails after one that landed keeps what is drawn; either way it is said,
