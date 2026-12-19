@@ -1088,3 +1088,52 @@ fn a_display_matches_the_recorded_identity_with_its_effort() {
         None
     );
 }
+
+/// D-1064-2 (D-1064-1: live routing is unchanged): with the routing part
+/// of the live config as a fixture (each role's `parks` list, the repos'
+/// `role`), every park reason routes, for both repos, to the role the
+/// per-reason defaults of before t-1064 sent it to.
+#[test]
+fn every_park_reason_routes_where_it_did_before_the_repos_role() {
+    let fixture = include_str!("../../../tests/fixtures/park_routing/live.toml");
+    let text = format!("{}\n{fixture}", testing::text("yard.db"));
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.repo_role("aakshintala/yard"), Some("coordinator"));
+    assert_eq!(config.repo_role("aakshintala/fiber"), Some("flywheel"));
+    let routing = config.park_routing();
+    // The old defaults, from `ParkRouting::taker_in` on main before t-1064
+    // (a spec_gap with no role filer went to the triage role, surveyor).
+    let before = |reason: &str| -> String {
+        match reason {
+            "host_fit" => routing.alerts.host.first().to_string(),
+            "workflow_edit" => routing.workflows.first().cloned().unwrap_or("owner".into()),
+            "questions" | "spec_gap" | "surveyor" | "no_ci_job" | "cause_not_found"
+            | "pr_closed" | "nothing_built" | "too_big" => "surveyor".to_string(),
+            "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost"
+            | "ready_failed" | "evicted" => "switchyard".to_string(),
+            "merge_workflow" => "coordinator".to_string(),
+            _ => "flywheel".to_string(),
+        }
+    };
+    let mut reasons: Vec<String> = crate::conductor::ParkReason::ALL
+        .iter()
+        .map(|reason| {
+            serde_json::to_value(reason)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    reasons.push("spend.stopped".to_string());
+    assert_eq!(reasons.len(), 33, "{reasons:?}");
+    for repo in ["aakshintala/yard", "aakshintala/fiber"] {
+        for reason in &reasons {
+            assert_eq!(
+                routing.taker_in(reason, None, Some(repo)),
+                before(reason),
+                "{reason} on {repo}"
+            );
+        }
+    }
+}
