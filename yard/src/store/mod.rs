@@ -334,6 +334,11 @@ pub enum StoreError {
         path: std::path::PathBuf,
         source: std::io::Error,
     },
+    #[error(
+        "the database {} has a migration pending: open it with yardd or the yard CLI first, which keep a copy",
+        .0.display()
+    )]
+    MigrationPending(std::path::PathBuf),
     #[error("the database could not be put in WAL mode (journal mode is {0})")]
     NotWal(String),
     #[error(
@@ -648,12 +653,18 @@ pub(crate) fn next_instance() -> u64 {
 }
 
 impl Store {
-    /// Open, or create, the database file in WAL mode and bring its schema up
-    /// to date.
+    /// Open, or create, the database file in WAL mode. A fresh store gets
+    /// its schema; one with a migration pending is refused and left as it
+    /// was, since only [`Store::open_backed_up`] writes the copy a migration
+    /// is promised (deploy/INSTALL.md).
     pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         #[cfg(test)]
         template::seed(path, clock.now());
-        Store::prepare(Store::connect(path)?, clock)
+        let conn = Store::connect(path)?;
+        if copy_name(&conn, MIGRATIONS, &baseline::squashes())?.is_some() {
+            return Err(StoreError::MigrationPending(path.to_path_buf()));
+        }
+        Store::prepare(conn, clock)
     }
 
     /// [`Store::open`], but when a migration is pending (folding the records

@@ -164,7 +164,7 @@ fn a_store_from_a_build_that_had_summary_stopping_folds_without_adding_it_again(
         ))
         .unwrap();
     let (fresh, _) = store();
-    let opened = Store::open(&path, Arc::new(SystemClock)).unwrap();
+    let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
     assert_eq!(names(&opened), known());
     assert_eq!(schema(&opened.conn), schema(&fresh.conn));
     drop(opened);
@@ -204,7 +204,7 @@ fn a_table_a_later_migration_adds_changes_neither_row_comparison() {
     let dir = crate::testing::temp_path("fold-throwaway");
     let path = store_from_before(&dir);
     let before = baseline_rows(&Connection::open(&path).unwrap());
-    let opened = Store::open(&path, Arc::new(SystemClock)).unwrap();
+    let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
     opened.migrate_with(&list).unwrap();
     assert!(dump(&opened).contains("throwaway:\nInteger(7)|\n"));
     let spans_added = "condition_spans_cut:\nInteger(1)|Integer(1000)|\n";
@@ -291,7 +291,9 @@ fn a_store_that_records_only_some_replaced_names_is_refused_unchanged() {
         .unwrap()
         .execute("DELETE FROM migrations WHERE name = ?1", [LAST])
         .unwrap();
-    let error = Store::open(&path, Arc::new(SystemClock)).err().unwrap();
+    let error = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups"))
+        .err()
+        .unwrap();
     assert!(matches!(error, StoreError::BeforeBaseline(_)), "{error}");
     let message = error.to_string();
     assert!(message.contains(LAST), "{message}");
@@ -445,10 +447,36 @@ fn a_pre_squash_store_that_records_a_newer_migration_is_left_unfolded() {
             [],
         )
         .unwrap();
-    let error = Store::open(&path, Arc::new(SystemClock)).err().unwrap();
+    let error = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups"))
+        .err()
+        .unwrap();
     assert!(matches!(error, StoreError::UnknownMigration(_)), "{error}");
     let conn = Connection::open(&path).unwrap();
     assert_eq!(recorded(&conn).len(), 120);
     assert!(!recorded(&conn).contains(&BASELINE.to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn open_refuses_a_store_one_migration_behind_and_leaves_it_unchanged() {
+    let dir = crate::testing::temp_path("open-behind");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yard.db");
+    drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
+    let last = MIGRATIONS.last().unwrap().0;
+    Connection::open(&path)
+        .unwrap()
+        .execute("DELETE FROM migrations WHERE name = ?1", [last])
+        .unwrap();
+    let before = recorded(&Connection::open(&path).unwrap()).len();
+    let result = Store::open(&path, Arc::new(SystemClock));
+    let after = recorded(&Connection::open(&path).unwrap()).len();
+    let message = result.err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(
+        message.contains("keep a copy"),
+        "refusal expected, got {message:?}"
+    );
+    assert_eq!(after, before, "Store::open migrated the store");
     let _ = std::fs::remove_dir_all(&dir);
 }
