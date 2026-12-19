@@ -640,6 +640,78 @@ fn a_failed_removal_of_a_forgotten_worktree_ends_the_registration_and_the_next_o
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A ticket closed after one of its repo's `host_checks` passed on a host
+/// that did not answer at the close: the host's next registration removes
+/// the ticket's worktrees there, `<ticket>-check` with them, and records it,
+/// so the next registration does not ask again (repos.md section 2, t-1065).
+#[test]
+fn a_registration_removes_the_check_worktree_of_a_closed_ticket_checked_on_the_host() {
+    let dir = temp_dir("check-sweep");
+    let shared = Arc::new(Shared::new(1));
+    let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = tcp.local_addr().unwrap().to_string();
+    let mut config = yard_config(&dir, &addr);
+    config
+        .repos
+        .get_mut("example/widgets")
+        .unwrap()
+        .host_checks
+        .push(crate::config::HostCheck {
+            name: "macos".to_string(),
+            host: "lane-host".to_string(),
+            paths: vec![crate::config::Glob::parse("app/**").unwrap()],
+            command: "true".to_string(),
+        });
+    let listener = Listener {
+        config: crate::config::Live::from(config.clone()),
+        yard: yard_binary(),
+        shared: shared.clone(),
+        silence: crate::service::workers::SILENCE,
+        register_timeout: crate::service::workers::REGISTER_TIMEOUT,
+    };
+    std::thread::spawn(move || listener.serve(tcp));
+
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Checked on the host".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let run = store.start_run(ticket, "a").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Check).unwrap().id;
+    let key = crate::store::ReceiptKey {
+        repo: "example/widgets".to_string(),
+        tree: "t1".to_string(),
+        command_hash: crate::store::command_hash(&["true".to_string()]),
+        tools: String::new(),
+        host: "lane-host".to_string(),
+    };
+    store.write_receipt(&key, job).unwrap();
+    store.close_ticket(ticket).unwrap();
+    let left = || crate::service::hosts::check_worktrees_left_on(&store, &config, "lane-host");
+    assert_eq!(left().unwrap(), [ticket]);
+
+    let mut worker = register_raw(&dir, &addr);
+    let id = removal_call(&mut worker, ticket);
+    worker.send(&Message::Reply {
+        id,
+        ok: serde_json::Value::Null,
+    });
+    wait_until("the registration to complete", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    assert_eq!(left().unwrap(), []);
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Issue `token` to `worker:lane-host` in `config`'s store, with no expiry.
 fn issue_worker_token(config: &Config, token: &str) -> i64 {
     let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();

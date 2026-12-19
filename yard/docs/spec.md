@@ -1,10 +1,12 @@
 # Yard: spec
 
-Status: draft 2, 2026-12-02. Draft 1 was reviewed by the three roles (surveyor, flywheel, switchyard); this draft folds their reviews in. The store, the conductor, the live git, GitHub and job runner adapters, the CLI, the service, the board and the console's read API are built; the console's buttons and sign-in are not yet. Items marked OPEN are not decided. Items marked UNVERIFIED are claims nobody has checked.
+Status: draft 2, 2026-12-02; Status and Build order brought up to date 2026-12-19 (t-1100). Draft 1 was reviewed by the three roles of that time (surveyor, flywheel, switchyard); this draft folds their reviews in. Built: the store, the conductor, the live git, GitHub and job runner adapters, the CLI, the service, the board, the console with its read and write API, its action buttons and the owner's passkey sign-in, `yard worker` on each host, the native app, and role activations with commitments, lessons and the stand-up. Roles run as sessions outside yard; activations are on trial (design/roles.md, "Where roles run today"). Items marked OPEN are not decided. Items marked UNVERIFIED are claims nobody has checked.
+
+This spec states purpose, constraints, vocabulary and build order. Every other part is now owned by a design doc, which wins where the two disagree; `AGENTS.md` (the repo's, "Owning docs") names the doc for each rule. Superseded here: 4.4 and 4.5 by design/pipeline.md, design/parks.md and design/review-rounds.md; 4.6 by design/identities.md; 4.7's role model by design/roles.md; 4.8 by design/console-api.md and design/app.md; 4.9 by design/worker.md; section 7's repo and cutover by design/move.md.
 
 ## 1. Purpose
 
-Yard replaces switchyard's lane tooling (about 31,200 lines of bash and 56,580 lines of tests) and the process around it. The three roles and the lanes use it to turn tickets into merged changes.
+Yard replaces switchyard's lane tooling (about 31,200 lines of bash and 56,580 lines of tests) and the process around it. The roles and the lanes use it to turn tickets into merged changes.
 
 Objective, in the owner's order:
 1. Lowest cost per merge, counted in role turns and tokens.
@@ -21,7 +23,7 @@ Evidence behind the redesign (role interviews, 2026-12-01):
 
 1. Runs on macOS (the Mac) and Linux (the box).
 2. Can run work on Claude Code, pi, Fiber and Muse. Its own harness layer (`docs/design/harness.md`) starts and holds each harness.
-3. Three persistent role agents manage everything: surveyor owns design on Fiber, flywheel operates the lanes, switchyard maintains the tooling.
+3. One role per repo manages all of that repo, and a chief of staff outside yard holds the machines and the tools across the repos (owner 2026-12-19, one role per repo; design/roles.md section 1, Areas). Until 2026-12-19 three roles split the areas: design, the lanes and the tooling.
 4. The owner interacts through something better than chat, ideally without opening Claude Code.
 5. GitHub stays for code, PRs and free CI.
 6. Nothing in flight has to survive the cutover.
@@ -68,8 +70,8 @@ Do not use "hub", "session", "keeper" or "delegate" for yard's own parts: they a
   - Every close gets a resolution note with its reason, including closes with no PR: won't-do, duplicate, split, and a fix whose diagnosed cause changed.
 - One-time import: open issues become live tickets. Closed issues come in as a read-only archive with their comments, searchable with SQLite's full-text index. The import is resumable.
 - Tickets have dependency edges. The ready list is every ticket with nothing blocking it. A claim has a lease, so a dead lane's ticket frees itself.
-- Surveyor owns triage of every new ticket (outside issues, flake reports, sightings filed by lanes): labelling, deduplication and state. A "new ticket" event wakes it.
-- Surveyor sets scope (milestones, areas); flywheel sets order within it.
+- The ticket's repo's role owns triage of every new ticket (outside issues, flake reports, sightings filed by lanes): labelling, deduplication and state. A "new ticket" event wakes it.
+- The repo's role sets scope (milestones, areas) and the order within it; the chief of staff sets the order between repos.
 
 ### 4.3 Decisions
 
@@ -102,7 +104,7 @@ Rules:
 - Branch updates merge main into the branch and never rebase. A merge conflict gets up to two mechanical tries (merge, rebuild, recheck) between parks.
 - A failed check is rerun once. If it then passes, the test is recorded; a second sighting files a flake ticket.
 - A test that fails on the base commit too while CI is green files a host ticket and does not park the lane. CI is the merge gate.
-- Lanes start automatically from the ready list up to the lane cap per host. Any role sets the caps, never above the host's ceiling (identities.md section 1); flywheel is asked first.
+- Lanes start automatically from the ready list up to the lane cap per host. Any role sets the caps, never above the host's ceiling (identities.md section 1); the chief of staff is asked first.
 - Sweep tickets keep exclusivity: a sweep's claim on its paths blocks other lanes from those paths. Ordinary tickets claim no paths.
 
 Leaving the common path:
@@ -125,8 +127,8 @@ Alerts and brakes:
 - A behaviour finding blocks only when the PR introduced or changed that behaviour; the scoped verify decides that too. Older defects are filed as tickets.
 - A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`.
 - Reviews come from a different model family than the author.
-- Question pass: on every ticket at claim, a job lists every question no doc answers; surveyor settles them, sending user-visible ones to the owner. It passes straight through when it finds nothing. (fiber#4584 and fiber#688 churned on questions nobody asked up front.) The conductor logs how often it finds something. `plan-check` stays inside planning, and the `needs-plan` label means only that a plan is needed.
-- A standing architecture review runs on a cadence, reads whole modules, starts with the most-edited ones, files tickets through surveyor and blocks nothing. There is no line-count gate.
+- Question pass: on every ticket at claim, a job lists every question no doc answers; the ticket's repo's role settles them, sending user-visible ones to the owner. It passes straight through when it finds nothing. (fiber#4584 and fiber#688 churned on questions nobody asked up front.) The conductor logs how often it finds something. `plan-check` stays inside planning, and the `needs-plan` label means only that a plan is needed.
+- A standing architecture review runs on a cadence, reads whole modules, starts with the most-edited ones, files tickets through the repo's role and blocks nothing. There is no line-count gate.
 
 ### 4.6 Permissions
 
@@ -144,7 +146,8 @@ Alerts and brakes:
 - A question or a post that replies to nothing opens a thread: it and every post in it, so one subject stays together. Anyone may post in any thread, each post goes to every name subscribed to the thread but its writer, and threads never close. An answer replies to a question and answers it.
 - A question carries a full body: its context, the options argued at full strength and a recommendation. One question per message.
 - One CLI for every agent on any harness: `yard post`, `yard read`, `yard wait`. Waiting is how a role or lane sleeps until an event. It replaces inbox files and harness-specific session messages.
-- Roles are event-driven, with no timers.
+- A role wakes on a post, an event, or a commitment's trigger, a time included (design/roles.md section 2a). Whether a role runs as a session outside yard or as activations inside it is design/roles.md, "Where roles run today".
+- The role model (one role per repo, the chief of staff, who ratifies whom, and how a role names itself) is design/roles.md section 1 (owner 2026-12-19, one role per repo).
 
 ### 4.8 Console
 
@@ -159,9 +162,9 @@ Alerts and brakes:
 
 ### 4.9 Hosts
 
-- `yardd` and the three roles on the box; the Mac is a lane host.
+- `yardd` runs on the box; the Mac is a lane host. Where the roles run is design/roles.md, "Where roles run today". The chief of staff also reaches the hosts by SSH, outside yard (design/identities.md section 1).
 - Each lane host runs a yard worker that connects out to `yardd` and takes launch orders. `yardd` never connects in to a lane host, so no host holds an SSH key for another. (Today the box cannot start a job on the Mac.)
-- Lanes on the box run inside a systemd slice with a memory ceiling and a lower CPU weight, so `yardd` and the roles keep a reserved share.
+- Lanes on the box run inside a systemd slice with a memory ceiling and a lower CPU weight, so `yardd` and whatever role activations run beside it keep a reserved share.
 - Requirements:
   1. A role outage does not stop tickets that need no decision, and the conductor brakes by itself. This is a buffer of hours.
   2. Whatever restarts the factory runs at boot with no login.
@@ -190,16 +193,19 @@ Round grants; rulings whose only purpose is to let a tool continue; STOP-AT-TWO;
 
 ## 7. Build
 
-- Order:
+- Order. By 2026-12-19 the parts of all three stages are built; stage 1's pilot and switch-over are design/move.md's trial and switch, and Fiber is still on the old tools:
   1. Store, tickets, CLI, conductor and reviews. Piloted on a few Fiber tickets beside the old tools, then switched over.
   2. Board, yard identities, event-driven roles.
   3. Console, buttons, roles on the box.
-- Repo: built in this repo as one self-contained `yard/` directory with its own CI workflow. At the stage 1 cutover it is imported into switchyard as `yard/`, in the same series of PRs that deletes the `tkt-*` scripts, and this repo is archived. Skills and briefs are referenced by their installed location, never by a repo-relative path.
+- What comes next is owned elsewhere: moving a repo's tickets onto yard, and the roles trial before it, are design/move.md; roles becoming activations is design/roles.md, "Where roles run today".
+- Repo (superseded: yard stays in its own repo beside the app, `AGENTS.md`; the cutover is design/move.md): built in this repo as one self-contained `yard/` directory with its own CI workflow. At the stage 1 cutover it is imported into switchyard as `yard/`, in the same series of PRs that deletes the `tkt-*` scripts, and this repo is archived. Skills and briefs are referenced by their installed location, never by a repo-relative path.
 - Method: this spec is cut into tickets, each a thin slice that works end to end. The first slice is one ticket claimed from the store and run by the conductor through build, push, CI and merge on a scratch repo with a stub review. Each ticket is built by a fresh session that reads this spec and its ticket, opens a PR, and gets CI and one cross-family review.
 - Tests run in-process against fakes for GitHub and the job runner, so a case takes milliseconds.
 - Work on the old tools stops, except what unblocks lanes today.
 
 ## 8. Open items
+
+Open items live in the doc that owns each rule, marked OPEN or UNVERIFIED there; `grep -rn 'OPEN\|UNVERIFIED' yard/docs` lists them. The two below are this spec's own.
 
 - An audit of `delegate` by the same standard, after the first slice.
 - GitHub calls per ticket, once the conductor logs them.

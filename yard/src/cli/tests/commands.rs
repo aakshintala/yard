@@ -126,8 +126,8 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
         live.jobs.prepare(&spec).unwrap().prompt.unwrap()
     };
     assert!(prompt(Some("example/widgets")).starts_with("# OWN-1 t-1"));
-    assert!(prompt(Some("example/gadgets")).starts_with("# Build t-1"));
-    assert!(prompt(None).starts_with("# Build t-1"));
+    assert!(prompt(Some("example/gadgets")).starts_with("# Build a ticket\n"));
+    assert!(prompt(None).starts_with("# Build a ticket\n"));
     std::fs::write(own.join("build.md"), "# OWN-2 {{ticket}}\n").unwrap();
     assert!(prompt(Some("example/widgets")).starts_with("# OWN-2 t-1"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -373,6 +373,26 @@ fn the_help_of_every_by_says_it_is_checked_against_the_token() {
             "{help}"
         );
     }
+}
+
+#[test]
+fn no_help_in_the_cli_says_stream() {
+    fn walk(command: &mut clap::Command, path: String, found: &mut Vec<String>) {
+        let help = command.render_long_help().to_string();
+        let said = help.split(|c: char| !c.is_alphanumeric()).any(|word| {
+            word.eq_ignore_ascii_case("stream") || word.eq_ignore_ascii_case("streams")
+        });
+        if said {
+            found.push(path.clone());
+        }
+        for sub in command.get_subcommands_mut() {
+            let name = format!("{path} {}", sub.get_name());
+            walk(sub, name, found);
+        }
+    }
+    let mut found = Vec::new();
+    walk(&mut Cli::command(), "yard".into(), &mut found);
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]
@@ -681,7 +701,8 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
         yard(&[&open[..], &["--by", "flywheel"]].concat()).unwrap(),
         "console"
     );
-    let stream = [
+    // Any role opens a channel with a keeper; the keeper must be a role.
+    let kept = [
         "work",
         "open",
         "--name",
@@ -690,19 +711,21 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
         "flakes",
         "--scope",
         "S",
-        "--stream",
         "--keeper",
-        "flywheel",
-        "--by",
     ];
-    assert!(yard(&[&stream[..], &["switchyard"]].concat()).is_err());
-    yard(&[&stream[..], &["surveyor"]].concat()).unwrap();
-    // A stream needs its keeper, and a keeper its stream.
+    let error = yard(&[&kept[..], &["nobody", "--by", "switchyard"]].concat()).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("--keeper nobody is not a configured role"),
+        "{error}"
+    );
+    yard(&[&kept[..], &["flywheel", "--by", "switchyard"]].concat()).unwrap();
+    // `--stream` is gone: a keeper alone makes the channel kept.
     let args = [
         "yard", "--config", "c", "work", "open", "--name", "N", "--slug", "n",
     ];
     assert!(Cli::try_parse_from([&args[..], &["--scope", "S", "--stream"]].concat()).is_err());
-    assert!(Cli::try_parse_from([&args[..], &["--scope", "S", "--keeper", "x"]].concat()).is_err());
 
     let post = |from: &str, more: &[&str]| {
         let base = [
@@ -710,20 +733,15 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
         ];
         yard(&[&base[..], more].concat())
     };
-    // A key without a stream is refused with the reason, not a bare
+    // A key without a channel is refused with the reason, not a bare
     // missing-`--work` error from the parser.
-    for more in [
-        &["--key", "t::a"][..],
-        &["--work", "console", "--key", "t::a"],
-    ] {
-        let error = post("flywheel", more).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("a key belongs to a stream's thread"),
-            "{error}"
-        );
-    }
+    let error = post("flywheel", &["--key", "t::a"]).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("a key belongs to a thread in a channel"),
+        "{error}"
+    );
     let keyed = post("flywheel", &["--work", "flakes", "--key", "t::a"]).unwrap();
     let again = post("switchyard", &["--work", "flakes", "--key", "t::a"]).unwrap_err();
     assert!(
@@ -738,7 +756,8 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
         .unwrap(),
         "Placed in Console by surveyor"
     );
-    // Switchyard is not the keeper, and may move a thread out of a stream.
+    // Switchyard is not the keeper, and may move a thread out of a kept
+    // channel.
     assert_eq!(
         yard(&[
             "topic",
@@ -767,7 +786,7 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
     assert!(Cli::try_parse_from(read).is_err());
     assert_eq!(
         yard(&["work", "list"]).unwrap(),
-        "console\twork\tcurrent\t2\t-\tConsole\nflakes\tstream\tcurrent\t0\tflywheel\tFlaky tests"
+        "console\tcurrent\t2\t-\tConsole\nflakes\tcurrent\t0\tflywheel\tFlaky tests"
     );
 }
 
@@ -822,40 +841,6 @@ fn alert_hand_gives_the_owner_the_card_with_the_roles_words() {
     // `--why` is required by the parser.
     let args = ["yard", "--config", "c", "alert", "hand", "1"];
     assert!(Cli::try_parse_from(args).is_err());
-}
-
-#[test]
-fn work_open_over_the_socket_refuses_a_stream_that_disagrees_with_its_keeper() {
-    let world = World::new("works-socket");
-    let env = Env {
-        store: &world.store,
-        config: &world.config,
-        github: &world.github,
-        jobs: &world.jobs,
-        git: &world.git,
-    };
-    for (slug, stream, keeper) in [
-        ("a", true, None),
-        ("b", false, Some("flywheel".to_string())),
-    ] {
-        let command = Command::Work {
-            command: WorkCommand::Open {
-                name: "N".into(),
-                slug: slug.into(),
-                scope: "S".into(),
-                stream,
-                keeper,
-                by: Some("surveyor".into()),
-            },
-        };
-        let error = execute(&command, &env, &mut "".as_bytes()).unwrap_err();
-        let error = error.to_string();
-        assert!(
-            error.contains("stream") && error.contains("keeper"),
-            "{error}"
-        );
-    }
-    assert!(world.store.works().unwrap().is_empty());
 }
 
 #[test]

@@ -102,6 +102,8 @@ mod sends;
 mod service;
 mod session_log;
 mod session_read;
+mod shelf;
+pub use shelf::{ShelfItem, ShelfKind, ShelfPut};
 mod severity;
 mod supersede;
 #[cfg(test)]
@@ -276,7 +278,7 @@ pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
 pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting, YarddRun};
 pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
-pub use works::{NewWork, Work, WorkKind};
+pub use works::{NewWork, Work};
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which
@@ -332,6 +334,11 @@ pub enum StoreError {
         path: std::path::PathBuf,
         source: std::io::Error,
     },
+    #[error(
+        "the database {} has a migration pending: open it with yardd or the yard CLI first, which keep a copy",
+        .0.display()
+    )]
+    MigrationPending(std::path::PathBuf),
     #[error("the database could not be put in WAL mode (journal mode is {0})")]
     NotWal(String),
     #[error(
@@ -433,6 +440,10 @@ pub enum StoreError {
     /// A file was refused: `code` is `kind`, `size`, `files` or `missing`.
     #[error("{reason}")]
     File { code: &'static str, reason: String },
+    /// A shelf write was refused (console-api.md, The channel's shelf):
+    /// `code` is `ref`, `title`, `duplicate`, `work` or `missing`.
+    #[error("{reason}")]
+    Shelf { code: &'static str, reason: String },
     /// `files/` beside the database could not be read or written.
     #[error("files: {0}")]
     Files(String),
@@ -445,6 +456,10 @@ pub enum StoreError {
     /// A limit on repeating commitments (roles.md section 2a) refused it.
     #[error("{0}")]
     Repeat(String),
+    /// `done` on a commitment with a time trigger that has not fired
+    /// (roles.md section 2a).
+    #[error("{0}")]
+    NotFired(String),
     #[error("the text is blank")]
     BlankCommitmentText,
     #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
@@ -638,11 +653,23 @@ pub(crate) fn next_instance() -> u64 {
 }
 
 impl Store {
-    /// Open, or create, the database file in WAL mode and bring its schema up
-    /// to date.
+    /// Open, or create, the database file in WAL mode. A fresh store gets
+    /// its schema; one with a migration pending is refused and left as it
+    /// was, since only [`Store::open_backed_up`] writes the copy a migration
+    /// is promised (deploy/INSTALL.md).
     pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         #[cfg(test)]
         template::seed(path, clock.now());
+        // Checked read-only before `connect`, which would switch a store in
+        // rollback-journal mode to WAL for good.
+        if path.metadata().is_ok_and(|meta| meta.len() > 0) {
+            let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+            let peek = Connection::open_with_flags(path, flags)?;
+            peek.busy_timeout(wal::BUSY_WAIT)?;
+            if migration_pending(&peek, MIGRATIONS, &baseline::squashes())? {
+                return Err(StoreError::MigrationPending(path.to_path_buf()));
+            }
+        }
         Store::prepare(Store::connect(path)?, clock)
     }
 
@@ -982,6 +1009,28 @@ fn routed(config: &crate::config::Config, store: &Store) -> Result<ParkRouting, 
     Ok(crate::settings::in_force(config, store)?.park_routing())
 }
 
+/// Whether opening `conn` would migrate it: a `migrations` table with no
+/// record (an initialization cut short) counts, as does pending work.
+fn migration_pending(
+    conn: &Connection,
+    migrations: &[(&str, &str)],
+    squashes: &[Vec<&str>],
+) -> Result<bool, StoreError> {
+    let tracked: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migrations')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !tracked {
+        return Ok(false);
+    }
+    let empty: bool =
+        conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM migrations)", [], |row| {
+            row.get(0)
+        })?;
+    Ok(empty || copy_name(conn, migrations, squashes)?.is_some())
+}
+
 /// The name of the last applied migration when opening would change the
 /// stored schema, else `None`: a fresh store has nothing to copy, and one
 /// with no `migrations` table is refused unchanged.
@@ -1144,6 +1193,11 @@ pub(crate) mod testing {
     /// Makes every later read of the stored settings fail.
     pub(crate) fn break_settings(store: &Store) {
         store.conn.execute_batch("DROP TABLE settings").unwrap();
+    }
+
+    /// Makes every later read of a piece of work fail with a database error.
+    pub(crate) fn break_works(store: &Store) {
+        store.conn.execute_batch("DROP TABLE works").unwrap();
     }
 
     /// Make post `post` name `replaces` as the post it replaces, past the

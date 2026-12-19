@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
-use super::{Device, Screen, State, home, mac_box, mark, rich};
+use super::{Device, Screen, State, card, home, mac_box, mark, rich};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::Post;
@@ -218,6 +218,8 @@ pub struct Channel {
     pub line: Option<String>,
     /// A Hide or Show of this channel is out, or its answer is being checked (`hide.rs`).
     pub(super) hiding: bool,
+    /// Its shelf is on top: the Shelf glyph shows pressed (`shelf::sync`).
+    pub(super) shelf_open: bool,
     /// The send that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,
     /// Bumped by every read of the newest page; an answer to an older one changes nothing.
@@ -287,6 +289,7 @@ impl Channel {
             sending: false,
             line: None,
             hiding: false,
+            shelf_open: false,
             unsure: None,
             round: 0,
             fresh: None,
@@ -384,14 +387,14 @@ pub fn open_bare(st: &mut State, place: Place) {
 
 fn open_as(st: &mut State, place: Place, bare: bool) {
     let nav = home::nav(st).cloned();
-    let saved = st.prefs.get::<Saved>(&place.key());
+    let saved = crate::prefs::get::<Saved>(&st.prefs, &place.key());
     let mut c = Channel::new(place, nav, saved);
     if bare {
         c.bare = true;
         c.draft = c.draft.unplaced();
     }
     c.files = attach::restored(st, &c.place.key());
-    c.unsure = st.prefs.get::<Unsure>(&c.place.unsure_key());
+    c.unsure = crate::prefs::get::<Unsure>(&st.prefs, &c.place.unsure_key());
     super::open_place(st, Screen::Channel(c));
     load(st, None);
 }
@@ -433,7 +436,7 @@ fn keep(st: &mut State) {
     let _ = if saved == c.blank().saved() {
         st.prefs.remove(&key)
     } else {
-        st.prefs.set(&key, &saved)
+        crate::prefs::set(&mut st.prefs, &key, &saved)
     };
 }
 
@@ -797,7 +800,7 @@ fn sent_landed(
                 check: Check::Reading,
             };
             c.unsure = Some(unsure.clone());
-            let _ = st.prefs.set(&place.unsure_key(), &unsure);
+            let _ = crate::prefs::set(&mut st.prefs, &place.unsure_key(), &unsure);
             load(st, None);
         }
         // The write was refused for want of a session: sign in, then send it once more. What was
@@ -839,9 +842,7 @@ fn left(
         None => {}
         Some(Ok(())) => {
             // The draft is done with, unless it was edited since.
-            let same = st
-                .prefs
-                .get::<Saved>(&draft)
+            let same = crate::prefs::get::<Saved>(&st.prefs, &draft)
                 .is_none_or(|saved| Draft::restored(saved).new_thread().text == text);
             if same {
                 let _ = st.prefs.remove(&draft);
@@ -856,13 +857,13 @@ fn left(
                 read: None,
                 check: Check::Reading,
             };
-            let _ = st.prefs.set(&place.unsure_key(), &unsure);
+            let _ = crate::prefs::set(&mut st.prefs, &place.unsure_key(), &unsure);
         }
         Some(Err(_)) => attach::forget_ids_closed(st, &draft),
     }
 }
 
-fn list(c: &Channel, k: &Kit) -> El {
+fn list(c: &Channel, k: &Kit, device: &Device) -> El {
     let nav = c.nav.as_ref();
     // Chat is at most 860 points wide, centred in the column (console-api.md, "The Mac's shell, from 900px").
     let mut rows = col().w_full().max_w(CHAT).grow(1.0).justify_end().pb(8.0).child(
@@ -946,6 +947,7 @@ fn list(c: &Channel, k: &Kit) -> El {
         }
     }
     let reach = Rc::clone(&c.reach);
+    card::follow(
     col()
         .key("channel-list")
         .w_full()
@@ -962,7 +964,9 @@ fn list(c: &Channel, k: &Kit) -> El {
             }
             direct::check(st);
         })
-        .child(rows)
+        .child(rows),
+        device,
+    )
 }
 
 /// The foot: why a send failed, the open panel, the files attached, and the box. A drop on it
@@ -1035,15 +1039,15 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
         .key("channel")
         .w_full()
         .h_full()
-        .child(super::hide::head(c, back, k))
-        .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+        .child(super::hide::head(c, back, k, device))
+        .child(card::rule(device, k))
         .child(
             // The pill floats over the top of the list.
             col()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .child(list(c, k))
+                .child(list(c, k, device))
                 .children(unread::pill(c, k)),
         )
         .child(
@@ -1095,7 +1099,7 @@ pub(crate) mod tests {
     /// Home, then the row keyed `row`, with its threads read.
     pub(crate) fn opened(fake: &Arc<Fake>, size: (f32, f32), row: &str) -> Runtime<State> {
         let mut rt = home(fake, size);
-        rt.click(row);
+        crate::ui_tests::tap(&mut rt, row);
         rt.frame(1.0 / 60.0);
         until(&mut rt, ready);
         rt
@@ -1212,6 +1216,60 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn in_a_narrow_window_the_title_stays_put_when_the_counts_line_arrives() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, (800.0, 720.0));
+        fake.hold_reads("/api/topics?work=identities&state=any&order=started");
+        rt.click("channel-identities");
+        rt.frame(1.0 / 60.0);
+        let title = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.text.as_deref() == Some("Identities"))
+                .map(|e| e.rect)
+                .next_back()
+                .expect("the title")
+        };
+        let before = title(&rt);
+        // The counts line's height is held with nothing drawn in it (D-1056-1).
+        let blank = blank_line(&rt);
+        assert!(!has(&rt, "channel-counts"));
+        fake.release_reads();
+        until(&mut rt, ready);
+        assert!(has(&rt, "channel-counts"));
+        assert_eq!(title(&rt), before, "the title moved when the counts line arrived");
+        assert_eq!(rect(&rt, "channel-counts")[3], blank[3], "the held line is not the counts' height");
+    }
+
+    #[test]
+    fn in_a_narrow_window_a_failed_read_keeps_the_counts_line_blank_and_shows_the_error() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, (800.0, 720.0));
+        fake.serve("/api/topics?work=identities&state=any&order=started", "not json");
+        rt.click("channel-identities");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, ready);
+        assert!(channel(&mut rt, |c| matches!(c.read, Read::Failed)));
+        assert!(!has(&rt, "channel-counts"));
+        blank_line(&rt);
+        let words = texts(&rt);
+        assert!(words.contains(&"Could not read the threads".to_owned()), "{words:?}");
+        for placeholder in ["-", "--", "—", "0", "0 threads"] {
+            assert!(!words.contains(&placeholder.to_owned()), "{placeholder}");
+        }
+    }
+
+    /// The blank line the header holds for the counts: one space, nothing else drawn in it.
+    fn blank_line(rt: &Runtime<State>) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.text.as_deref() == Some(" "))
+            .map(|e| e.rect)
+            .next_back()
+            .expect("a blank line held for the counts")
+    }
+
+    #[test]
     fn the_header_counts_the_threads_and_those_that_need_you() {
         let fake = Arc::new(Fake::console());
         let rt = opened(&fake, PHONE, "channel-general");
@@ -1264,7 +1322,7 @@ pub(crate) mod tests {
     fn a_press_on_an_entry_opens_its_thread() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, "channel-identities");
-        rt.click("entry-75");
+        crate::ui_tests::tap(&mut rt, "entry-75");
         rt.frame(1.0 / 60.0);
         let thread = read(&mut rt, |st| match st.top() {
             Screen::Thread(t) => Some(t.id),
@@ -1305,7 +1363,7 @@ pub(crate) mod tests {
             let mut rt = opened(&fake, MAC, "channel-identities");
             let clip = rune::clipboard::memory();
             rt.use_clipboard(&clip);
-            rt.click("compose-text");
+            crate::ui_tests::tap(&mut rt, "compose-text");
             rt.frame(1.0 / 60.0);
             let paste = |rt: &mut Runtime<State>, text: &str| {
                 match by_chord {
@@ -1347,7 +1405,7 @@ pub(crate) mod tests {
     fn tab_picks_the_marked_role_in_the_mac_box_and_leaves_focus_where_it_is() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, MAC, "channel-identities");
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.frame(1.0 / 60.0);
         typed(&mut rt, "@sur");
         assert!(has(&rt, "compose-panel") && has(&rt, "choice-surveyor"));
@@ -1359,7 +1417,7 @@ pub(crate) mod tests {
         // Tab with the panel shut goes on to Send, as it does in plain text.
         typed(&mut rt, "look");
         press(&mut rt, Key::Tab);
-        let on_send = rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("compose-send"));
+        let on_send = crate::ui_tests::on_screen(&rt).iter().any(|e| e.focused && e.key.as_deref() == Some("compose-send"));
         assert!(on_send, "the next Tab moves to Send");
     }
 
@@ -1367,18 +1425,18 @@ pub(crate) mod tests {
     fn the_box_starts_a_thread_in_the_channel_naming_roles_by_at() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, "channel-identities");
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.frame(1.0 / 60.0);
         press(&mut rt, Key::End);
         typed(&mut rt, "@sur");
         assert!(has(&rt, "compose-panel") && has(&rt, "choice-surveyor"));
         assert!(!has(&rt, "choice-flywheel"), "letters narrow the panel");
         compare(&mut rt, "channel-panel-phone");
-        rt.click("choice-surveyor");
+        crate::ui_tests::tap(&mut rt, "choice-surveyor");
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "compose-panel"));
         typed(&mut rt, "can you look");
-        rt.click("compose-send");
+        crate::ui_tests::tap(&mut rt, "compose-send");
         until(&mut rt, |st| {
             matches!(st.top(), Screen::Channel(c) if !c.sending && c.draft.text().is_empty())
         });
@@ -1398,7 +1456,7 @@ pub(crate) mod tests {
     fn the_box_on_a_role_page_starts_a_direct_thread() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, "role-surveyor");
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.frame(1.0 / 60.0);
         press(&mut rt, Key::End);
         typed(&mut rt, "hello");
@@ -1420,7 +1478,7 @@ pub(crate) mod tests {
     fn hash_in_the_box_opens_the_channels_and_escape_closes_it() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, "channel-general");
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.frame(1.0 / 60.0);
         press(&mut rt, Key::End);
         typed(&mut rt, "#");
@@ -1434,14 +1492,14 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
         let mut rt = opened(&fake, PHONE, "channel-identities");
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.frame(1.0 / 60.0);
         press(&mut rt, Key::End);
         typed(&mut rt, "hi");
-        rt.click("compose-send");
+        crate::ui_tests::tap(&mut rt, "compose-send");
         // The sign-in sheet opens; Cancel gives the line (app.md, Sign-in).
         until(&mut rt, |st| st.signin.open);
-        rt.click("signin-cancel");
+        crate::ui_tests::tap(&mut rt, "signin-cancel");
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.line.is_some()));
         assert!(texts(&rt).contains(&"Not sent: sign in to Yard first".to_owned()));
         // yardd answered: the refusal is certain, so there is nothing to check and Send stays.
@@ -1591,7 +1649,7 @@ pub(crate) mod tests {
         assert_eq!(drawn, (1..=12).collect::<Vec<u64>>());
         let unseen = channel(&mut rt, Channel::unseen);
         assert!(unseen.len() >= 2 && unseen.windows(2).all(|w| w[0] < w[1]), "{unseen:?}");
-        rt.click("new-replies");
+        crate::ui_tests::tap(&mut rt, "new-replies");
         for _ in 0..60 {
             rt.frame(1.0 / 60.0);
         }
@@ -1625,11 +1683,11 @@ pub(crate) mod tests {
 
     /// Types `text` in the box of an open page and presses Send.
     fn compose_and_send(rt: &mut Runtime<State>, text: &str) {
-        rt.click("compose-text");
+        crate::ui_tests::tap(rt, "compose-text");
         rt.frame(1.0 / 60.0);
         press(rt, Key::End);
         typed(rt, text);
-        rt.click("compose-send");
+        crate::ui_tests::tap(rt, "compose-send");
     }
 
     fn eval_page(fake: &Arc<Fake>) -> Runtime<State> {
@@ -1739,13 +1797,13 @@ pub(crate) mod tests {
 
     fn pick_role(rt: &mut Runtime<State>, letters: &str, role: &str) {
         typed(rt, &format!("@{letters}"));
-        rt.click(&format!("choice-{role}"));
+        crate::ui_tests::tap(rt, &format!("choice-{role}"));
         rt.frame(1.0 / 60.0);
     }
 
     fn copy_role(rt: &mut Runtime<State>, letters: &str, role: &str) {
         typed(rt, &format!("@{letters}"));
-        rt.click(&format!("copy-{role}"));
+        crate::ui_tests::tap(rt, &format!("copy-{role}"));
         rt.frame(1.0 / 60.0);
     }
 
@@ -1753,12 +1811,12 @@ pub(crate) mod tests {
     fn sends(row: &str, write: impl FnOnce(&mut Runtime<State>)) -> Value {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, row);
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.frame(1.0 / 60.0);
         press(&mut rt, Key::End);
         write(&mut rt);
         typed(&mut rt, "look");
-        rt.click("compose-send");
+        crate::ui_tests::tap(&mut rt, "compose-send");
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.sending));
         let mut all = sent(&fake);
         assert_eq!(all.len(), 1, "{all:?}");
@@ -1847,10 +1905,10 @@ pub(crate) mod tests {
             assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
             assert_eq!(placeholder(&rt, "compose-text").as_deref(), Some(empty_text));
             // An empty box has no message to send.
-            rt.click("compose-text");
+            crate::ui_tests::tap(&mut rt, "compose-text");
             rt.frame(1.0 / 60.0);
             press(&mut rt, Key::Enter);
-            rt.click("compose-send");
+            crate::ui_tests::tap(&mut rt, "compose-send");
             rt.frame(1.0 / 60.0);
             assert!(!channel(&mut rt, |c| c.sending));
         }
@@ -1874,7 +1932,7 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, "channel-identities");
         rt.set_full_keyboard_access(true);
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.frame(1.0 / 60.0);
         press(&mut rt, Key::End);
         typed(&mut rt, "@sur");
@@ -1882,7 +1940,7 @@ pub(crate) mod tests {
         let mut reached = false;
         for _ in 0..8 {
             press(&mut rt, Key::Tab);
-            let on = rt.elements().into_iter().find(|e| e.focused).and_then(|e| e.key);
+            let on = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.focused).and_then(|e| e.key);
             if on.as_deref() == Some("copy-surveyor") {
                 reached = true;
                 break;
@@ -1909,10 +1967,10 @@ pub(crate) mod tests {
         let mut rt = runtime(&fake, prefs, PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.click("channel-identities");
+        crate::ui_tests::tap(&mut rt, "channel-identities");
         rt.frame(1.0 / 60.0);
         until(&mut rt, ready);
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.frame(1.0 / 60.0);
         press(&mut rt, Key::End);
         pick_role(&mut rt, "sur", "surveyor");
@@ -1922,10 +1980,10 @@ pub(crate) mod tests {
         assert_eq!(before.0, "@surveyor not yet");
 
         // Leaving the page and coming back.
-        rt.click("back");
+        crate::ui_tests::tap(&mut rt, "back");
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "channel"));
-        rt.click("channel-identities");
+        crate::ui_tests::tap(&mut rt, "channel-identities");
         rt.frame(1.0 / 60.0);
         until(&mut rt, ready);
         assert_eq!(channel(&mut rt, want), before);
@@ -1933,9 +1991,9 @@ pub(crate) mod tests {
         assert_eq!(before.1.work.as_deref(), Some("identities"));
 
         // Another place keeps its own.
-        rt.click("back");
+        crate::ui_tests::tap(&mut rt, "back");
         rt.frame(1.0 / 60.0);
-        rt.click("channel-general");
+        crate::ui_tests::tap(&mut rt, "channel-general");
         rt.frame(1.0 / 60.0);
         until(&mut rt, ready);
         assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
@@ -1945,7 +2003,7 @@ pub(crate) mod tests {
         let mut rt = runtime(&fake, rune::prefs::Prefs::at(&file), PHONE);
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, home_settled);
-        rt.click("channel-identities");
+        crate::ui_tests::tap(&mut rt, "channel-identities");
         rt.frame(1.0 / 60.0);
         until(&mut rt, ready);
         assert_eq!(channel(&mut rt, want), before);
@@ -2004,7 +2062,7 @@ pub(crate) mod tests {
         assert!(sent(&fake).is_empty());
         // Send is offered again, and only a press sends.
         fake.answer_writes(200, r#"{"ok":true}"#);
-        rt.click("compose-send");
+        crate::ui_tests::tap(&mut rt, "compose-send");
         until(&mut rt, settled);
         assert_eq!(sent(&fake).len(), 1);
         assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
@@ -2072,8 +2130,8 @@ pub(crate) mod tests {
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
         assert!(channel(&mut rt, |c| c.checking()), "Send is not offered");
         // iPhone's Send is an arrow: held, it is dimmed rather than saying "Checking".
-        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compose-send") && e.disabled));
-        rt.click("compose-send");
+        assert!(crate::ui_tests::on_screen(&rt).iter().any(|e| e.key.as_deref() == Some("compose-send") && e.disabled));
+        crate::ui_tests::tap(&mut rt, "compose-send");
         rt.frame(1.0 / 60.0);
         assert!(!channel(&mut rt, |c| c.sending), "a press does nothing");
         // yardd answers again; the next refresh reads back.
@@ -2143,7 +2201,7 @@ pub(crate) mod tests {
     fn a_new_thread_with_a_pasted_image_uploads_it_on_send_then_starts_with_its_id() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, "channel-identities");
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.frame(1.0 / 60.0);
         let image = rune::ClipboardImage::from_png(png()).unwrap();
         rt.paste_content(rune::ClipboardContent::new("").with_image(image));
@@ -2151,7 +2209,7 @@ pub(crate) mod tests {
         assert!(texts(&rt).contains(&"pasted-1.png".to_owned()));
         assert!(fake.uploads().is_empty(), "nothing goes until Send");
         typed(&mut rt, "look");
-        rt.click("compose-send");
+        crate::ui_tests::tap(&mut rt, "compose-send");
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.sending));
         assert_eq!(fake.uploads().len(), 1);
         assert_eq!(fake.uploads()[0].1, "pasted-1.png");
@@ -2172,7 +2230,7 @@ pub(crate) mod tests {
         // With a thread open beside it, a drop on no box goes to the thread's, even with the
         // channel's box focused.
         open_thread_10(&mut rt);
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.frame(1.0 / 60.0);
         drop_on(&mut rt, &path, "home");
         assert_eq!(held(&mut rt), (1, 1));
@@ -2224,7 +2282,7 @@ pub(crate) mod tests {
                 p
             })
             .collect();
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.frame(1.0 / 60.0);
         rt.paste_content(rune::ClipboardContent::new("").with_files(paths));
         rt.frame(1.0 / 60.0);
@@ -2238,7 +2296,7 @@ pub(crate) mod tests {
     /// half sent, and the channel left before the upload ends.
     fn left_while_sending(fake: &Arc<Fake>) -> Runtime<State> {
         let mut rt = eval_page(fake);
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.frame(1.0 / 60.0);
         press(&mut rt, Key::End);
         let image = rune::ClipboardImage::from_png(png()).unwrap();
@@ -2246,13 +2304,13 @@ pub(crate) mod tests {
         rt.frame(1.0 / 60.0);
         typed(&mut rt, "hi");
         fake.hold_uploads();
-        rt.click("compose-send");
+        crate::ui_tests::tap(&mut rt, "compose-send");
         until(&mut rt, |st| {
             st.screens.iter().any(|(_, s)| {
                 matches!(s, Screen::Channel(c) if c.files.first().is_some_and(|a| matches!(a.up(), attach::Up::Going(n) if n > 0)))
             })
         });
-        rt.click("back");
+        crate::ui_tests::tap(&mut rt, "back");
         until(&mut rt, |st| matches!(st.top(), Screen::Home(_)));
         rt
     }
@@ -2262,10 +2320,10 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = left_while_sending(&fake);
         fake.release_uploads();
-        until(&mut rt, |st| st.prefs.get::<Value>(&attach::key("draft:work:eval")).is_none());
+        until(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, &attach::key("draft:work:eval")).is_none());
         assert_eq!(sent(&fake).len(), 1);
-        assert_eq!(read(&mut rt, |st| st.prefs.get::<Value>("draft:work:eval")), None);
-        rt.click("channel-eval");
+        assert_eq!(read(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "draft:work:eval")), None);
+        crate::ui_tests::tap(&mut rt, "channel-eval");
         rt.frame(1.0 / 60.0);
         until(&mut rt, ready);
         assert_eq!(held(&mut rt), (0, 0), "the file left with the post");
@@ -2282,16 +2340,16 @@ pub(crate) mod tests {
         fake.after_write("POST /api/topics", EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let mut rt = left_while_sending(&fake);
         fake.release_uploads();
-        until(&mut rt, |st| st.prefs.get::<Value>("unsure:draft:work:eval").is_some());
+        until(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, "unsure:draft:work:eval").is_some());
         assert_eq!(
-            read(&mut rt, |st| st.prefs.get::<Value>(&attach::key("draft:work:eval")).unwrap()[0]["id"].clone()),
+            read(&mut rt, |st| crate::prefs::get::<Value>(&st.prefs, &attach::key("draft:work:eval")).unwrap()[0]["id"].clone()),
             json!(101),
             "the id of the upload is kept with its file"
         );
-        rt.click("channel-eval");
+        crate::ui_tests::tap(&mut rt, "channel-eval");
         rt.frame(1.0 / 60.0);
         until(&mut rt, |st| {
-            ready(st) && settled(st) && st.prefs.get::<Value>("unsure:draft:work:eval").is_none()
+            ready(st) && settled(st) && crate::prefs::get::<Value>(&st.prefs, "unsure:draft:work:eval").is_none()
         });
         assert_eq!(held(&mut rt), (0, 0), "it was there: the file left the draft");
         assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");

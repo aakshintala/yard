@@ -22,7 +22,7 @@ use crate::types::TicketId;
 pub enum Target {
     /// `POST /api/topics`: start a thread.
     Open,
-    /// `POST /api/works`: open a piece of work or a stream.
+    /// `POST /api/works`: open a channel, with or without a keeper.
     Works,
     /// `POST /api/works/{slug}/hidden`: hide or show a channel.
     Hidden(String),
@@ -83,6 +83,16 @@ pub enum Target {
     /// `POST /api/needs-you/dismiss`: the owner takes alerts out of Needs
     /// you (console-api.md, Needs you, Dismiss). A session write.
     Dismiss,
+    /// `POST /api/works/{slug}/shelf`, or with `None` `/api/general/shelf`:
+    /// put a ticket or a link on a channel's shelf. A session write.
+    Shelve(Option<String>),
+    /// `POST /api/shelf/{id}/pin`: pin or unpin an item. A session write.
+    ShelfPin(String),
+    /// `/api/shelf/{id}`, which only `DELETE` writes: the route makes a
+    /// `DELETE` of it [`Target::Unshelve`].
+    ShelfItem(String),
+    /// `DELETE /api/shelf/{id}`: remove an item. A session write.
+    Unshelve(String),
 }
 
 impl Target {
@@ -104,6 +114,8 @@ impl Target {
             ["permissions", id] => return Some(Target::Permission(id.to_string())),
             ["passkeys", id] => return Some(Target::Passkey(id.to_string())),
             ["needs-you", "dismiss"] => return Some(Target::Dismiss),
+            ["general", "shelf"] => return Some(Target::Shelve(None)),
+            ["shelf", id] => return Some(Target::ShelfItem(id.to_string())),
             _ => {}
         }
         let [base, id, action] = parts[..] else {
@@ -112,6 +124,8 @@ impl Target {
         let id = id.to_string();
         match (base, action) {
             ("works", "hidden") => Some(Target::Hidden(id)),
+            ("works", "shelf") => Some(Target::Shelve(Some(id))),
+            ("shelf", "pin") => Some(Target::ShelfPin(id)),
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
             ("topics", "subscribe") => Some(Target::Subscribe(id)),
@@ -255,6 +269,16 @@ impl From<StoreError> for Refusal {
             // The session log's readers refused it (harness.md section 3).
             StoreError::SessionRefused(why) => return Refusal::coded(403, "forbidden", why),
             StoreError::Lookup(why) => return Refusal::coded(400, "bad_request", why),
+            // A shelf write refused: 409 `duplicate`, 404 for a slug or
+            // item not there, else 400 `ref` or `title`.
+            StoreError::Shelf { code, reason } => {
+                let status = match *code {
+                    "duplicate" => 409,
+                    "work" | "missing" => 404,
+                    _ => 400,
+                };
+                return Refusal::coded(status, code, reason);
+            }
             // A file refused: 413 `size`, 404 for one not there, else 400
             // `kind` or `files`.
             StoreError::File { code, reason } => {
@@ -344,8 +368,10 @@ struct Place {
 pub(super) struct Works {
     name: String,
     scope: String,
-    #[serde(default)]
-    pub(super) stream: bool,
+    /// An older console's switch for a channel with a keeper; the keeper
+    /// alone decides now, so it is read and ignored.
+    #[serde(default, rename = "stream")]
+    _stream: Option<bool>,
     #[serde(default)]
     keeper: Option<String>,
 }
@@ -372,10 +398,7 @@ fn hidden_write(store: &Store, slug: &str, body: &[u8]) -> Result<(Value, Option
         return Err(Refusal::coded(400, "general", "General cannot be hidden"));
     }
     if store.work(slug).is_err() {
-        return Err(Refusal::new(
-            404,
-            format!("no piece of work or stream has slug {slug}"),
-        ));
+        return Err(Refusal::new(404, format!("no channel has slug {slug}")));
     }
     let work = store.set_hidden(slug, hidden, OWNER)?;
     let text = match hidden {
@@ -465,7 +488,7 @@ pub fn slug_of(name: &str) -> String {
 
 /// The body as `T`. Serde reads a struct from an array too, by position, so
 /// the body must first be an object.
-fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
+pub(super) fn parse<T: DeserializeOwned>(body: &[u8]) -> Result<T, Refusal> {
     let value: Value = serde_json::from_slice(body).map_err(|error| bad_body(error.to_string()))?;
     if !value.is_object() {
         return Err(bad_body("it must be an object".into()));
@@ -671,6 +694,10 @@ pub fn run(
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
         Target::Hidden(slug) => hidden_write(store, slug, body),
+        Target::Shelve(work) => super::shelf::put(store, work.as_deref(), body),
+        Target::ShelfPin(id) => super::shelf::pin(store, id, body),
+        Target::Unshelve(id) => super::shelf::remove(store, id, body),
+        Target::ShelfItem(_) => Err(Refusal::new(405, "Method Not Allowed")),
         Target::Dismiss => {
             let Dismiss { topics } = parse(body)?;
             let dismissed = store.dismiss_alerts(&topics)?;
@@ -772,7 +799,7 @@ pub fn run(
             }
             current_park(store, ticket, topic)?;
             store
-                .move_park(ticket, &to, OWNER, why.trim(), || Ok(()))
+                .move_park(ticket, &to, OWNER, Some(why.trim()), || Ok(()))
                 .map_err(not_parked)?;
             let text = format!("{ticket}'s park moved to {to}");
             Ok((json!({ "ok": true, "text": text }), None))
@@ -1009,27 +1036,20 @@ fn works_write(
     let Works {
         name,
         scope,
-        stream,
         keeper,
+        ..
     } = parse(body)?;
-    let keeper = match (stream, keeper) {
-        (true, None) => return Err(Refusal::new(400, "a stream needs a keeper")),
-        (false, Some(_)) => {
-            return Err(Refusal::new(400, "a keeper is for a stream only"));
-        }
-        (true, Some(keeper)) if !roles.contains(&keeper.as_str()) => {
-            return Err(Refusal::new(
-                400,
-                format!("keeper {keeper} is not a configured role"),
-            ));
-        }
-        (_, keeper) => keeper,
-    };
+    if let Some(keeper) = keeper.as_ref().filter(|k| !roles.contains(&k.as_str())) {
+        return Err(Refusal::new(
+            400,
+            format!("keeper {keeper} is not a configured role"),
+        ));
+    }
     let slug = slug_of(&name);
     if store.work(&slug).is_ok() {
         return Err(Refusal::new(
             409,
-            format!("slug {slug} is taken: a piece of work or stream has it"),
+            format!("slug {slug} is taken: a channel has it"),
         ));
     }
     let work = store.open_work(&NewWork {
@@ -1039,13 +1059,9 @@ fn works_write(
         keeper,
         by: OWNER.to_string(),
     })?;
-    let what = match stream {
-        true => "Stream",
-        false => "Piece of work",
-    };
     let reply = json!({
         "ok": true,
-        "text": format!("{what} {} opened", work.name),
+        "text": format!("Channel {} opened", work.name),
         "slug": work.slug,
     });
     Ok((reply, None))
@@ -1072,7 +1088,7 @@ fn place_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
             .map_err(|_| Refusal::new(404, format!("no piece of work has slug {slug}")))?;
     }
     // What is left to refuse: a thread already there, and
-    // a key the stream holds open already.
+    // a key the channel holds open already.
     let event = store
         .place_topic(id, to.as_deref(), OWNER)
         .map_err(|error| match error {

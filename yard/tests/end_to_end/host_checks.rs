@@ -5,6 +5,7 @@
 use super::check_failures::local_failure;
 use super::receipts::jobs_of;
 use super::*;
+use crate::hermetic;
 use yard::conductor::OtherHosts;
 use yard::config::HostCheck;
 
@@ -46,7 +47,8 @@ impl OtherHosts for Mac {
         check: &str,
         run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
     ) -> Result<(), PortError> {
-        assert_eq!((host, check), ("mac", "macos"));
+        assert_eq!(host, "mac");
+        assert!(check == "macos" || check.is_empty(), "{check}");
         self.reached.set(self.reached.get() + 1);
         if self.down.get() {
             return Err(PortError::HostDown {
@@ -518,4 +520,352 @@ fn a_new_base_or_head_runs_the_host_check_again_unless_the_paths_no_longer_match
     world.git.set_merge_base(Some("c10"));
     let _ = conductor.run(ticket).unwrap();
     assert_eq!(mac.checks().len(), 2, "off the paths it does not run");
+}
+
+/// A ticket moved to this host while its CI is pending has its worktree
+/// made here before the host check runs git on it: the check must not be
+/// handed the old host's recorded path (t-1039).
+#[test]
+fn a_moved_ticket_at_the_ci_wait_makes_its_worktree_before_the_host_check_runs_git() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.run(ticket);
+    let recorded = world.git.worktree(REPO, ticket).unwrap();
+    let host = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .iter()
+        .find(|event| event.name == "placed")
+        .map(|event| event.payload["host"].as_str().unwrap().to_string())
+        .unwrap();
+    let payload =
+        serde_json::json!({ "from": "gone", "to": host, "by": "yardd", "saved": "abc123" });
+    world
+        .store
+        .append_event(ticket, "placement.moved", &payload)
+        .unwrap();
+    // The new host's worktree is another path; the old one is not a worktree
+    // here, as git on the Mac finds it.
+    let new = Worktree {
+        path: std::path::PathBuf::from("destination/worktrees/moved"),
+        branch: recorded.branch.clone(),
+    };
+    world.git.bar_path(&recorded.path);
+    world.git.locate_next(Located::Rerooted {
+        worktree: new.clone(),
+        commit: sha("c1"),
+    });
+    let before = world.git.read_paths().len();
+    let started = world.jobs.started().len();
+
+    // An error here is what yardd counts toward a `pass_failed` park.
+    let conductor = checked_on(&world, &mac, "test-host");
+    let report = conductor.run(ticket);
+    assert!(report.is_ok(), "the pass after the move erred: {report:?}");
+    // The ticket goes on to its next job on the new worktree.
+    let pushed = world.git.pushed().last().unwrap().clone();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot(&pushed, CheckState::Failed),
+        )
+        .unwrap();
+    // CI is rerun once; its second failure starts a fix round.
+    conductor.run(ticket).unwrap();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot_at(&pushed, CheckState::Failed, 2),
+        )
+        .unwrap();
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(!matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+
+    // The jobs after the move run in the new host's worktree.
+    let next = &world.jobs.started()[started..];
+    assert!(!next.is_empty(), "no job started after the move");
+    assert!(
+        next.iter().all(|job| job.worktree == new.path),
+        "{:?}",
+        next.iter()
+            .map(|job| (job.kind, &job.worktree))
+            .collect::<Vec<_>>()
+    );
+
+    let paths = world.git.read_paths();
+    assert!(
+        paths[before..].iter().all(|path| *path == new.path),
+        "a host-check read used the old path: {paths:?}"
+    );
+    let record = world.record(ticket);
+    let rerooted = record.iter().position(|n| n == "worktree.rerooted");
+    assert!(rerooted.is_some(), "{record:?}");
+    assert!(
+        !record.iter().any(|name| name.contains("pass_failed")),
+        "{record:?}"
+    );
+}
+
+/// A ticket that ran a host check on the mac has its check worktree there
+/// removed when it closes (t-1065): the close removes only the ticket's own
+/// host's worktree, so the mac keeps the `t-N-check` checkout.
+#[test]
+fn a_closed_ticket_that_ran_a_host_check_has_its_check_worktree_on_the_mac_removed() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
+
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(mac.git.scratched().len(), 1);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"host_check.worktree_made".to_string())
+    );
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"after_merge.worktree_removed".to_string())
+    );
+    assert!(
+        !mac.git.scratch_stands(ticket),
+        "the mac's check worktree of {ticket} still stands"
+    );
+}
+
+/// The close records the mac's removal, and a mac that does not answer at
+/// the close does not hold it: the close ends with nothing recorded for the
+/// mac, which the sweep at the mac's next registration then removes
+/// (repos.md section 2, t-1065).
+#[test]
+fn a_mac_that_does_not_answer_at_the_close_leaves_its_check_worktree_to_the_sweep() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = checked_on(&world, &mac, "test-host");
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert_eq!(
+        outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::ChecksPending
+        }
+    );
+    assert_eq!(mac.checks().len(), 1);
+
+    mac.down.set(true);
+    let pushed = world.git.pushed().last().unwrap().clone();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+        )
+        .unwrap();
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert!(mac.git.removed().is_empty());
+    let record = world.record(ticket);
+    assert!(
+        !record.contains(&"after_merge.check_worktree_removed".to_string()),
+        "{record:?}"
+    );
+
+    // With the mac answering, the close records the removal.
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(mac.git.removed().len(), 1);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"after_merge.check_worktree_removed".to_string())
+    );
+}
+
+/// A host check that made its scratch checkout and never passed leaves no
+/// receipt, and the repo's config may no longer name its host: the close
+/// still removes the checkout there, as the event recorded before the check
+/// ran says where it is (t-1065).
+#[test]
+fn a_close_removes_the_check_worktree_of_a_check_that_never_passed_on_a_host_no_check_names() {
+    let world = World::new();
+    let mac = Mac::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .append_event(
+            ticket,
+            "host_check.worktree_made",
+            &serde_json::json!({"host": "mac"}),
+        )
+        .unwrap();
+    let mut conductor = world.conductor("lane-a");
+    conductor.host = "test-host".to_string();
+    assert!(conductor.repo_mut().host_checks.is_empty());
+    conductor.others = Some(&mac);
+
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+
+    assert_eq!(mac.git.removed().len(), 1);
+    assert!(
+        world
+            .record(ticket)
+            .contains(&"after_merge.check_worktree_removed".to_string())
+    );
+}
+
+/// A ticket from before `host_check.worktree_made` that has a receipt on the
+/// mac still gets the event when a check of it makes a checkout there: the
+/// record does not lean on the receipt, which the operator can forget
+/// (t-1065).
+#[test]
+fn a_ticket_with_an_old_receipt_on_the_mac_still_records_its_new_check_worktree() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Check).unwrap().id;
+    let old = yard::store::ReceiptKey {
+        repo: "example/widgets".to_string(),
+        tree: "an-older-tree".to_string(),
+        command_hash: yard::store::command_hash(&["true".to_string()]),
+        tools: String::new(),
+        host: "mac".to_string(),
+    };
+    world.store.write_receipt(&old, job).unwrap();
+    assert!(world.store.made_hosts(ticket).unwrap().is_empty());
+    assert_eq!(world.store.check_hosts(ticket).unwrap(), ["mac"]);
+
+    let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
+
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(mac.git.scratched().len(), 1);
+    assert_eq!(world.store.made_hosts(ticket).unwrap(), ["mac"]);
+}
+
+/// The mac with real git: a clone, a worktree root and the check job runner
+/// of a fake, so a close reaches a real check worktree.
+struct RealMac {
+    git: yard::ports::git::live::LiveGit,
+    jobs: FakeJobRunner,
+}
+
+impl OtherHosts for RealMac {
+    fn on_host(
+        &self,
+        _host: &str,
+        _check: &str,
+        run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+    ) -> Result<(), PortError> {
+        run(&self.git, &self.jobs);
+        Ok(())
+    }
+}
+
+/// A closed ticket that ran a host check has its real check worktree gone
+/// from the disk and from `git worktree list` of the clone (t-1065): the
+/// close reaches live git on the mac, not a fake's record of a call.
+#[test]
+fn a_close_removes_a_real_check_worktree_from_the_disk_and_the_clones_worktree_list() {
+    use std::path::Path;
+    let root = hermetic::temp_path("host-check-close-real");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let run = |dir: &Path, args: &[&str]| -> String {
+        let output = hermetic::command("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    run(
+        &root,
+        &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+    );
+    let seed = root.join("seed");
+    let remote = root.join("remote.git");
+    run(
+        &root,
+        &["clone", "--quiet", remote.to_str().unwrap(), "seed"],
+    );
+    for (key, value) in [
+        ("user.name", "yard test"),
+        ("user.email", "yard-test@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        run(&seed, &["config", key, value]);
+    }
+    std::fs::write(seed.join("README"), "widgets\n").unwrap();
+    run(&seed, &["add", "README"]);
+    run(&seed, &["commit", "--quiet", "-m", "first"]);
+    run(&seed, &["push", "--quiet", "origin", "main"]);
+    let clone = root.join("clones").join(REPO);
+    std::fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    run(
+        &root,
+        &[
+            "clone",
+            "--quiet",
+            remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let head = CommitSha(run(&seed, &["rev-parse", "HEAD"]));
+    let mac = RealMac {
+        git: yard::ports::git::live::LiveGit::new(root.join("clones"), root.join("worktrees")),
+        jobs: FakeJobRunner::new(),
+    };
+
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The host check's checkout on the mac, made the way the check makes it.
+    let scratch = mac
+        .git
+        .scratch_checkout(REPO, ticket, &head)
+        .unwrap()
+        .expect("the remote holds the commit");
+    world
+        .store
+        .append_event(
+            ticket,
+            "host_check.worktree_made",
+            &serde_json::json!({"host": "mac"}),
+        )
+        .unwrap();
+    let listed = run(&clone, &["worktree", "list", "--porcelain"]);
+    assert!(scratch.path.exists());
+    assert!(
+        listed.contains(&*scratch.path.to_string_lossy()),
+        "{listed}"
+    );
+
+    let mut conductor = world.conductor("lane-a");
+    conductor.host = "test-host".to_string();
+    conductor.others = Some(&mac);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+
+    assert!(!scratch.path.exists(), "{} stands", scratch.path.display());
+    let listed = run(&clone, &["worktree", "list", "--porcelain"]);
+    assert!(
+        !listed.contains(&*scratch.path.to_string_lossy()),
+        "{listed}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -65,6 +65,19 @@ pub enum Read {
     Failed,
     /// The console refused the words for their length: said so, with no Try again.
     TooLong,
+    /// Sessions alone wanted a reader: offers Sign in.
+    SignIn,
+}
+
+/// How the sessions' half of an All search went, beside the threads and tickets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sessions {
+    /// Read, or not asked.
+    Ok,
+    /// It wanted a reader.
+    SignIn,
+    /// It failed: a line says so and offers Retry.
+    Failed,
 }
 
 pub struct Search {
@@ -89,6 +102,10 @@ pub struct Search {
     seq: u64,
     pub read: Read,
     pub results: Vec<Found>,
+    /// How many of the last `results` are session hits: the next page goes before them.
+    tail: usize,
+    /// How the sessions' half of an All search went.
+    pub sessions: Sessions,
     next_before: Option<Value>,
     /// A read of the next page is out.
     pub more: bool,
@@ -118,6 +135,8 @@ impl Search {
             seq: 0,
             read: Read::Idle,
             results: Vec::new(),
+            tail: 0,
+            sessions: Sessions::Ok,
             next_before: None,
             more: false,
             more_failed: false,
@@ -128,11 +147,14 @@ impl Search {
 
     pub fn query(&self) -> Query {
         let value = |c: &Option<(String, String)>| c.as_ref().map(|(v, _)| v.clone());
+        let kind = value(&self.kind);
+        // In and From do not narrow sessions, and are not drawn with Sessions alone.
+        let posts = kind.as_deref() != Some("session");
         Query {
             words: self.edit.text.trim().to_owned(),
-            kind: value(&self.kind),
-            place: value(&self.place),
-            from: value(&self.from),
+            place: value(&self.place).filter(|_| posts),
+            from: value(&self.from).filter(|_| posts),
+            kind,
         }
     }
 
@@ -173,6 +195,7 @@ impl Search {
             Chip::Kind => {
                 out.push(("topic".into(), "Conversations".into()));
                 out.push(("ticket".into(), "Tickets".into()));
+                out.push(("session".into(), "Sessions".into()));
             }
             Chip::In => {
                 out.push(("general".into(), "General".into()));
@@ -363,6 +386,8 @@ fn ask(st: &mut State) {
     s.seq += 1;
     s.more = false;
     s.more_failed = false;
+    s.sessions = Sessions::Ok;
+    s.tail = 0;
     s.sel = None;
     s.next_before = None;
     if query.words.len() < SHORTEST {
@@ -372,7 +397,7 @@ fn ask(st: &mut State) {
     }
     s.read = Read::Loading;
     let (uid, seq, origin) = (s.uid, s.seq, s.origin.clone());
-    let work = move |fetch: &dyn crate::client::Fetch| search::get(fetch, &origin, &query, None);
+    let work = move |fetch: &dyn crate::client::Fetch| super::session::found(fetch, &origin, &query);
     let started = super::run(st, work, move |st, answer, _| {
         landed(st, (uid, seq), false, answer)
     });
@@ -395,7 +420,9 @@ fn more(st: &mut State) {
     s.more = true;
     let (uid, seq, origin, query) = (s.uid, s.seq, s.origin.clone(), s.asked.clone());
     let work =
-        move |fetch: &dyn crate::client::Fetch| search::get(fetch, &origin, &query, Some(&before));
+        move |fetch: &dyn crate::client::Fetch| {
+            search::get(fetch, &origin, &query, Some(&before)).map(|p| (p, Vec::new(), Sessions::Ok))
+        };
     let started = super::run(st, work, move |st, answer, _| {
         landed(st, (uid, seq), true, answer)
     });
@@ -407,7 +434,7 @@ fn more(st: &mut State) {
 
 /// An answer: dropped unless it answers the last ask of this Search screen. A next page is
 /// added to the list.
-fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<Page, Failed>) {
+fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<(Page, Vec<Found>, Sessions), Failed>) {
     #[cfg(test)]
     {
         st.landed += 1;
@@ -416,13 +443,17 @@ fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<Pag
         return;
     };
     match (answer, next) {
-        (Ok(page), false) => {
+        (Ok((page, held, sessions)), false) => {
+            s.sessions = sessions;
             s.results = page.results;
+            s.tail = held.len();
+            s.results.extend(held);
             s.next_before = page.next_before;
             s.read = Read::Ready;
         }
-        (Ok(page), true) => {
-            s.results.extend(page.results);
+        (Ok((page, ..)), true) => {
+            let at = s.results.len() - s.tail;
+            s.results.splice(at..at, page.results);
             s.next_before = page.next_before;
             s.more = false;
         }
@@ -432,8 +463,34 @@ fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<Pag
             s.more_failed = true;
         }
         (Err(Failed::TooLong), false) => s.read = Read::TooLong,
+        (Err(Failed::SignIn), false) => s.read = Read::SignIn,
         (Err(_), false) => s.read = Read::Failed,
     }
+}
+
+/// Reads the sessions' half of the search again, for the words asked, and nothing else.
+fn retry_sessions(st: &mut State) {
+    let Some(s) = find(st) else {
+        return;
+    };
+    if s.sessions == Sessions::Ok {
+        return;
+    }
+    let (uid, seq, origin, words) = (s.uid, s.seq, s.origin.clone(), s.asked.words.clone());
+    let work = move |fetch: &dyn crate::client::Fetch| super::session::hits(fetch, &origin, &words);
+    super::run(st, work, move |st, answer, _| {
+        let Some(s) = find(st).filter(|s| s.uid == uid && s.seq == seq) else {
+            return;
+        };
+        match answer {
+            Ok(hits) => {
+                s.tail += hits.len();
+                s.results.extend(hits);
+                s.sessions = Sessions::Ok;
+            }
+            Err(e) => s.sessions = super::session::unread(&e),
+        }
+    });
 }
 
 fn retry(st: &mut State) {
@@ -489,6 +546,7 @@ fn row_key(f: &Found) -> String {
     match f {
         Found::Topic(t) => format!("result-{}", t.id),
         Found::Ticket(t) => format!("result-{}", t.id),
+        Found::Session(h) => super::session::hit_key(h),
     }
 }
 
@@ -630,10 +688,12 @@ fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El
                 line,
             )
         }
+        Found::Session(h) => return super::session::hit(h, words, selected, k),
     };
     let at = match f {
         Found::Topic(t) => t.last_at,
         Found::Ticket(t) => t.last_at,
+        Found::Session(h) => h.at,
     };
     let open = {
         let f = f.clone();
@@ -679,6 +739,7 @@ fn open_result(st: &mut State, f: &Found, typed: &str) {
             thread::open_found(st, origin, t.id, t.title.clone(), typed);
         }),
         Found::Ticket(t) => super::ticket::open(st, t.id.clone()),
+        Found::Session(h) => super::session::open(st, h.run, Some(h.n)),
     }
 }
 
@@ -713,7 +774,8 @@ fn field(s: &Search, k: &Kit) -> El {
 /// press (Amendment (11)).
 fn chips(s: &Search, k: &Kit) -> El {
     let mut out = row().w_full().px(16.0).pb(8.0).gap(8.0);
-    for chip in [Chip::Kind, Chip::In, Chip::From] {
+    let posts = s.kind.as_ref().is_none_or(|(v, _)| v != "session");
+    for chip in [Chip::Kind, Chip::In, Chip::From].into_iter().filter(|c| posts || *c == Chip::Kind) {
         let set = s.label(chip);
         let shown = match set {
             Some(l) => format!("{}: {l}", chip.title()),
@@ -753,8 +815,10 @@ fn chips(s: &Search, k: &Kit) -> El {
 
 /// The chips set, as the empty list names them.
 fn chips_line(s: &Search) -> Option<String> {
+    let posts = s.kind.as_ref().is_none_or(|(v, _)| v != "session");
     let set: Vec<String> = [Chip::Kind, Chip::In, Chip::From]
         .into_iter()
+        .filter(|c| posts || *c == Chip::Kind)
         .filter_map(|c| s.label(c).map(|l| format!("{}: {l}", c.title())))
         .collect();
     (!set.is_empty()).then(|| set.join(" · "))
@@ -783,6 +847,7 @@ fn list(s: &Search, k: &Kit) -> El {
             ))
         }
         Read::Loading => rows = rows.child(note("Loading", "search-loading", k)),
+        Read::SignIn => rows = rows.child(super::session::search_sign_in(k, retry)),
         Read::Failed => {
             rows = rows.child(
                 col()
@@ -859,6 +924,13 @@ fn list(s: &Search, k: &Kit) -> El {
                         ),
                 );
             }
+        }
+    }
+    if matches!(s.read, Read::Ready) {
+        match s.sessions {
+            Sessions::Ok => {}
+            Sessions::SignIn => rows = rows.child(super::session::search_sign_in(k, retry_sessions)),
+            Sessions::Failed => rows = rows.child(super::session::search_failed(k, retry_sessions)),
         }
     }
     col()
@@ -1000,7 +1072,7 @@ mod tests {
     }
 
     fn open(rt: &mut Runtime<State>, from: &str) {
-        rt.click(from);
+        crate::ui_tests::tap(rt, from);
         rt.frame(1.0 / 60.0);
         assert!(
             read(rt, |st| matches!(st.top(), Screen::Search(_))),
@@ -1037,6 +1109,7 @@ mod tests {
                 .map(|f| match f {
                     Found::Topic(t) => t.id.to_string(),
                     Found::Ticket(t) => t.id.clone(),
+                    Found::Session(h) => super::super::session::hit_key(h),
                 })
                 .collect()
         })
@@ -1108,7 +1181,7 @@ mod tests {
     fn on_the_phone_search_opens_over_the_channel_and_back_returns_to_it() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, PHONE);
-        rt.click("channel-eval");
+        crate::ui_tests::tap(&mut rt, "channel-eval");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))));
         open(&mut rt, "bar-search");
@@ -1292,7 +1365,7 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "box");
-        rt.click("chip-in");
+        crate::ui_tests::tap(&mut rt, "chip-in");
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
         for name in ["Any", "General", "Eval", "Flaky tests", "Surveyor's page"] {
@@ -1302,12 +1375,12 @@ mod tests {
             );
         }
         // Any, General, then Eval, hidden on Home.
-        rt.click("pick-in-2");
+        crate::ui_tests::tap(&mut rt, "pick-in-2");
         rt.frame(QUIET);
         until(&mut rt, settled);
         assert_eq!(searches(&fake).last().unwrap(), "q=box&in=eval");
         assert!(texts(&rt).iter().any(|t| t == "In: Eval"));
-        rt.click("chip-from");
+        crate::ui_tests::tap(&mut rt, "chip-from");
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
         for name in ["Any", "Surveyor", "Design", "You"] {
@@ -1319,13 +1392,13 @@ mod tests {
         let owner = read(&mut rt, |st| {
             Search::options(Chip::From, home::nav_now(st)).len()
         });
-        rt.click(&format!("pick-from-{owner}"));
+        crate::ui_tests::tap(&mut rt, &format!("pick-from-{owner}"));
         rt.frame(QUIET);
         until(&mut rt, settled);
         assert_eq!(searches(&fake).last().unwrap(), "q=box&in=eval&from=owner");
-        rt.click("chip-in");
+        crate::ui_tests::tap(&mut rt, "chip-in");
         rt.frame(1.0 / 60.0);
-        rt.click("pick-in-0");
+        crate::ui_tests::tap(&mut rt, "pick-in-0");
         rt.frame(QUIET);
         until(&mut rt, settled);
         assert_eq!(searches(&fake).last().unwrap(), "q=box&from=owner");
@@ -1336,13 +1409,13 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, WIDE);
         open(&mut rt, "side-search");
-        rt.click("chip-kind");
+        crate::ui_tests::tap(&mut rt, "chip-kind");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "chip-kind-menu"));
-        rt.click("pick-kind-2");
+        crate::ui_tests::tap(&mut rt, "pick-kind-2");
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "chip-kind-menu"));
-        rt.click("search-field");
+        crate::ui_tests::tap(&mut rt, "search-field");
         typed(&mut rt, "box");
         rt.frame(QUIET);
         until(&mut rt, settled);
@@ -1358,11 +1431,11 @@ mod tests {
         );
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
-        rt.click("chip-kind");
+        crate::ui_tests::tap(&mut rt, "chip-kind");
         rt.frame(1.0 / 60.0);
-        rt.click("pick-kind-2");
+        crate::ui_tests::tap(&mut rt, "pick-kind-2");
         rt.frame(1.0 / 60.0);
-        rt.click("search-field");
+        crate::ui_tests::tap(&mut rt, "search-field");
         search(&mut rt, "box");
         let shown = texts(&rt);
         assert!(shown.iter().any(|t| t == "No threads or tickets match"));
@@ -1370,7 +1443,7 @@ mod tests {
     }
 
     fn find_count(rt: &mut Runtime<State>) -> String {
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| e.key.as_deref() == Some("find-count"))
             .and_then(|e| e.text)
@@ -1389,7 +1462,7 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "the box");
-        rt.click("result-30");
+        crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
         assert_eq!(find_count(&mut rt), "1 of 4");
         assert!(
@@ -1399,12 +1472,12 @@ mod tests {
         );
         assert!(has(&rt, "post-30") && has(&rt, "mark-30-0"));
         assert!(has(&rt, "find-previous") && has(&rt, "find-next") && has(&rt, "find-close"));
-        rt.click("find-next");
+        crate::ui_tests::tap(&mut rt, "find-next");
         rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "2 of 4");
-        rt.click("find-previous");
+        crate::ui_tests::tap(&mut rt, "find-previous");
         rt.frame(1.0 / 60.0);
-        rt.click("find-previous");
+        crate::ui_tests::tap(&mut rt, "find-previous");
         rt.frame(1.0 / 60.0);
         assert_eq!(
             find_count(&mut rt),
@@ -1415,7 +1488,7 @@ mod tests {
             rt.accessibility_json().to_string().contains("4 of 4"),
             "the count is in the accessibility tree"
         );
-        rt.click("find-close");
+        crate::ui_tests::tap(&mut rt, "find-close");
         rt.frame(1.0 / 60.0);
         assert!(
             !has(&rt, "find-bar") && !has(&rt, "mark-30-0"),
@@ -1429,7 +1502,7 @@ mod tests {
         let mut rt = home(&fake, WIDE);
         open(&mut rt, "side-search");
         search(&mut rt, "box");
-        rt.click("result-30");
+        crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
         // A picked result goes to its thread's home, the thread beside it (D-1004-1).
         until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(_))));
@@ -1483,7 +1556,7 @@ mod tests {
         open(&mut rt, "bar-search");
         search(&mut rt, "merge queue");
         assert_eq!(ids(&mut rt), ["30"], "the title-only hit stays in the results");
-        rt.click("result-30");
+        crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
         rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "Matched the title");
@@ -1493,8 +1566,7 @@ mod tests {
         );
         assert!(!has(&rt, "mark-30-0"), "no post is marked");
         for key in ["find-previous", "find-next"] {
-            let off = rt
-                .elements()
+            let off = crate::ui_tests::on_screen(&rt)
                 .into_iter()
                 .find(|e| e.key.as_deref() == Some(key))
                 .is_some_and(|e| e.disabled);
@@ -1610,7 +1682,7 @@ mod tests {
         open(&mut rt, "side-search");
         search(&mut rt, "box");
         let focused = |rt: &Runtime<State>| {
-            rt.elements()
+            crate::ui_tests::on_screen(rt)
                 .into_iter()
                 .find(|e| e.focused)
                 .and_then(|e| e.key)
@@ -1640,10 +1712,10 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "box");
-        assert!(rt.accessibility_action("result-118", rune::accesskit::Action::Focus, None));
+        assert!(rt.accessibility_action("result-118", rune::rune_a11y::Action::Focus, None));
         rt.frame(1.0 / 60.0);
         assert_eq!(searches(&fake).len(), 1, "a row before the last does not ask");
-        assert!(rt.accessibility_action("result-119", rune::accesskit::Action::Focus, None));
+        assert!(rt.accessibility_action("result-119", rune::rune_a11y::Action::Focus, None));
         until(&mut rt, |st| result_count(st) == 23);
         assert_eq!(searches(&fake), ["q=box", "q=box&before=c1"]);
     }
@@ -1667,7 +1739,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(searches(&fake).len(), 2);
         fake.serve("/api/search?q=box&before=c1", page(200, 3, None));
-        rt.click("search-more-retry");
+        crate::ui_tests::tap(&mut rt, "search-more-retry");
         until(&mut rt, |st| result_count(st) == 23);
         assert!(!has(&rt, "search-more-error"));
     }
@@ -1745,7 +1817,7 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "box");
-        rt.click("result-t-56");
+        crate::ui_tests::tap(&mut rt, "result-t-56");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-56")));
     }
@@ -1804,7 +1876,7 @@ mod tests {
         assert!(read(&mut rt, |st| home::nav_now(st).is_none()));
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, |st| home::nav_now(st).is_some());
-        rt.click("chip-in");
+        crate::ui_tests::tap(&mut rt, "chip-in");
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
         for name in ["General", "Flaky tests", "Surveyor's page"] {
@@ -1822,7 +1894,7 @@ mod tests {
         let mut rt = home(&fake, WIDE);
         open(&mut rt, "side-search");
         search(&mut rt, "box");
-        rt.click("result-30");
+        crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
         cmd(&mut rt, Key::Text("k".into()));
         let (text, n) = read(&mut rt, |st| {
@@ -1837,7 +1909,7 @@ mod tests {
     fn opened_from_a_channel_or_a_role_in_sets_to_it() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, WIDE);
-        rt.click("channel-eval");
+        crate::ui_tests::tap(&mut rt, "channel-eval");
         rt.frame(1.0 / 60.0);
         cmd(&mut rt, Key::Text("k".into()));
         assert_eq!(
@@ -1847,7 +1919,7 @@ mod tests {
         search(&mut rt, "box");
         assert_eq!(searches(&fake).last().unwrap(), "q=box&in=eval");
         press(&mut rt, Key::Escape);
-        rt.click("role-surveyor");
+        crate::ui_tests::tap(&mut rt, "role-surveyor");
         rt.frame(1.0 / 60.0);
         cmd(&mut rt, Key::Text("k".into()));
         assert_eq!(
@@ -1882,7 +1954,7 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         for chip in ["chip-in", "chip-from"] {
-            rt.click(chip);
+            crate::ui_tests::tap(&mut rt, chip);
             rt.frame(1.0 / 60.0);
             let shown = texts(&rt);
             let name = if chip == "chip-in" { "Scout's page" } else { "Scout" };
@@ -1897,7 +1969,7 @@ mod tests {
                 1,
                 "a role with a Direct row is listed once"
             );
-            rt.click(if chip == "chip-in" { "pick-in-0" } else { "pick-from-0" });
+            crate::ui_tests::tap(&mut rt, if chip == "chip-in" { "pick-in-0" } else { "pick-from-0" });
             rt.frame(1.0 / 60.0);
         }
     }
@@ -1926,13 +1998,13 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         assert!(!has(&rt, "chip-kind-clear"), "an unset chip has no cross");
-        rt.click("chip-kind");
+        crate::ui_tests::tap(&mut rt, "chip-kind");
         rt.frame(1.0 / 60.0);
-        rt.click("pick-kind-2");
+        crate::ui_tests::tap(&mut rt, "pick-kind-2");
         rt.frame(1.0 / 60.0);
         assert!(texts(&rt).iter().any(|t| t == "Kind: Tickets"));
         crate::ui::icons::assert_glyph(&rt, "chip-kind-clear", "Clear Kind");
-        rt.click("chip-kind-clear");
+        crate::ui_tests::tap(&mut rt, "chip-kind-clear");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| shown(st).unwrap().kind.is_none()));
         assert!(!has(&rt, "chip-kind-clear"));
@@ -1945,7 +2017,7 @@ mod tests {
         let mut rt = home(&fake, (width, 800.0));
         open(&mut rt, "side-search");
         search(&mut rt, "box");
-        rt.click("result-30");
+        crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
         rt
     }
@@ -2005,7 +2077,7 @@ mod tests {
         open_found(&mut rt, "post");
         rt.frame(1.0 / 60.0);
         let posts = |rt: &Runtime<State>| {
-            rt.elements()
+            crate::ui_tests::on_screen(rt)
                 .iter()
                 .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("post-")))
                 .count()
@@ -2016,11 +2088,11 @@ mod tests {
             "one window of posts is built, not the {n} since the match"
         );
         assert!(has(&rt, "newer-posts"));
-        rt.click("newer-posts");
+        crate::ui_tests::tap(&mut rt, "newer-posts");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "post-1100"), "Newer posts adds the next window");
         assert!(posts(&rt) <= 2 * thread::WINDOW);
-        rt.click("newest-posts");
+        crate::ui_tests::tap(&mut rt, "newest-posts");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, &format!("post-{}", 1000 + n - 1)), "Newest goes to the newest post");
         assert!(!has(&rt, "newer-posts"));
@@ -2036,9 +2108,8 @@ mod tests {
             .to_rgba()
             .expect("has pixels");
         let scale = w as f32 / screen[2];
-        let all = rt.elements();
-        let e = all
-            .iter()
+        let e = crate::ui_tests::on_screen(rt)
+            .into_iter()
             .find(|e| e.text.as_deref() == Some(whole))
             .expect(whole);
         let [x, y, rw, rh] = e.rect.map(|v| v * scale);

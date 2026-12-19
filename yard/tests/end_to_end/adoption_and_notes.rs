@@ -420,7 +420,7 @@ fn a_head_moved_park_handed_to_another_taker_is_still_adopted() {
     let (ticket, _) = hand_pushed(&world, CheckState::Pending);
     world
         .store
-        .move_park(ticket, "flywheel", "surveyor", "yours", || Ok(()))
+        .move_park(ticket, "flywheel", "surveyor", Some("yours"), || Ok(()))
         .unwrap();
     assert_eq!(world.record(ticket).last().unwrap(), "park.moved");
     world.git.leave_unchanged_for(2);

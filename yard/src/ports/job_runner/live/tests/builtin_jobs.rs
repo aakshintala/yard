@@ -262,6 +262,39 @@ fn a_harness_error_is_kept_to_stderr() {
     assert!(end["text"].as_str().unwrap().contains(error), "{end}");
     let result = runner.result(&job).unwrap();
     assert!(!format!("{result:?}").contains(error));
+    // t-1094: a harness that exited unclean is failed with its exit code.
+    assert_eq!(result.usage.failure.as_deref(), Some("exit 1"));
+}
+
+/// t-1094: how a builtin job's harness ended is the job's failure: a kill
+/// with no result is a cut, a clean exit with no result the harness's
+/// error, and a clean end has none.
+#[test]
+fn a_builtin_jobs_failure_names_how_its_harness_ended() {
+    let failure_of = |name: &str, stdout: &str, exit: &str| {
+        let setup = Setup::new(name);
+        fs::write(setup.bin("claude.stdout"), stdout).unwrap();
+        fs::write(setup.bin("claude.exit"), exit).unwrap();
+        let runner = LiveJobRunner::new(setup.harnessed(&[]));
+        let job = runner
+            .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+            .unwrap();
+        runner.wait_for(&job, wait::bound()).unwrap();
+        runner.result(&job).unwrap().usage.failure
+    };
+    assert_eq!(
+        failure_of("failure-killed", "not a stream line\n", "137").as_deref(),
+        Some("cut")
+    );
+    // A clean exit with no result line is the harness's own error.
+    assert_eq!(
+        failure_of("failure-no-result", "not a stream line\n", "0").as_deref(),
+        Some("harness error")
+    );
+    assert_eq!(
+        failure_of("failure-clean", &recorded("clean-end.stdout"), "0"),
+        None
+    );
 }
 
 /// The supervisor removes secrets before it writes an event: the lane's
@@ -510,4 +543,73 @@ fn a_builtin_job_stops_through_ctl() {
             .contains("the job was stopped")
     );
     assert!(!dir.join("ctl").exists());
+}
+
+/// A ticketless activation spec: its ticket is `TicketId(0)`, as `yardd`
+/// builds it, and its key is `t-0-activation-<ms>-<id>`.
+fn ticketless_activation(setup: &Setup) -> JobSpec {
+    JobSpec {
+        ticket: TicketId(0),
+        models: None,
+        kind: JobKind::Activation,
+        brief: "## How an activation works\n\nThe brief.\n".to_string(),
+        activation: Some(super::super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+            compact_window_tokens: 120_000,
+            permission_wait_secs: None,
+        }),
+        ..setup.spec(JobKind::Activation)
+    }
+}
+
+/// An activation has no ticket: its spec carries `TicketId(0)` and its key
+/// is `t-0-activation-<ms>-<id>`. The order the runner writes must read back,
+/// as the job's own runner reads it.
+#[test]
+fn a_ticketless_activation_order_reads_back() {
+    let setup = Setup::new("ticketless");
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let spec = ticketless_activation(&setup);
+    let order = runner.prepare(&spec).unwrap();
+    assert_eq!(order.ticket, None);
+    let key = "t-0-activation-1-9";
+    runner.launch(key, &order).unwrap();
+    let text = std::fs::read_to_string(setup.job_dir(key).join(ORDER)).unwrap();
+    let read: Result<Order, _> = serde_json::from_str(&text);
+    assert!(read.is_ok(), "{}", read.unwrap_err());
+}
+
+/// A ticketless activation runs through `yard supervise`, which reads its
+/// order back, to its end. Its order says `"ticket":null`.
+#[test]
+fn a_ticketless_activation_runs_to_its_end() {
+    let setup = Setup::new("ticketless-run");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let spec = ticketless_activation(&setup);
+    let key = "t-0-activation-1-9";
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(setup.runs(), 1);
+    let text = fs::read_to_string(setup.job_dir(key).join(ORDER)).unwrap();
+    assert!(text.contains("\"ticket\":null"), "{text}");
+}
+
+/// An order written before `ticket` could be null still reads.
+#[test]
+fn an_order_with_a_ticket_still_reads() {
+    let setup = Setup::new("old-order");
+    let order = LiveJobRunner::new(setup.harnessed(&[]))
+        .prepare(&setup.spec(JobKind::Build))
+        .unwrap();
+    let text = serde_json::to_string(&order).unwrap();
+    assert!(text.contains("\"ticket\":\"t-3\""), "{text}");
+    let read: Order = serde_json::from_str(&text).unwrap();
+    assert_eq!(read.ticket, Some(TicketId(3)));
 }

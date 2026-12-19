@@ -344,7 +344,7 @@ mod tests {
         let mut rt = app(&fake, &passkey);
         send(&mut rt);
         until(&mut rt, open);
-        rt.click("signin-go");
+        crate::ui_tests::tap(&mut rt, "signin-go");
         until(&mut rt, |st| !open(st) && draft_empty(st));
         assert_eq!(passkey.asked(), ["c-login"]);
         assert_eq!(fake.token(KEPT).as_deref(), Some("tok-1"));
@@ -378,7 +378,7 @@ mod tests {
         rt.update(move |st, _| st.passkey = passkey);
         send(&mut rt);
         until(&mut rt, open);
-        rt.click("signin-go");
+        crate::ui_tests::tap(&mut rt, "signin-go");
         until(&mut rt, |st| !open(st) && draft_empty(st));
         assert_eq!(fake.token(KEPT).as_deref(), Some("tok-1"));
         let kept = read(&mut rt, |st| st.keychain.read(&service(KEPT)).unwrap());
@@ -454,7 +454,7 @@ mod tests {
         let mut rt = app(&fake, &Arc::new(Passkeys::signing()));
         send(&mut rt);
         until(&mut rt, open);
-        rt.click("signin-go");
+        crate::ui_tests::tap(&mut rt, "signin-go");
         // The line is set as the second answer lands, and the thread is then sending nothing: a
         // third write would have started in that same step.
         until(&mut rt, |st| {
@@ -482,7 +482,7 @@ mod tests {
             None,
             "the line shows only once the sheet is done"
         );
-        rt.click("signin-cancel");
+        crate::ui_tests::tap(&mut rt, "signin-cancel");
         rt.frame(1.0 / 60.0);
         assert!(!read(&mut rt, open));
         assert_eq!(error(&mut rt).as_deref(), Some(NOT_SENT));
@@ -498,10 +498,10 @@ mod tests {
         let mut rt = app(&fake, &passkey);
         send(&mut rt);
         until(&mut rt, open);
-        rt.click("signin-go");
+        crate::ui_tests::tap(&mut rt, "signin-go");
         until(&mut rt, |_| !passkey.asked().is_empty());
         // The prompt is still up when the owner cancels, and another write is refused.
-        rt.click("signin-cancel");
+        crate::ui_tests::tap(&mut rt, "signin-cancel");
         rt.frame(1.0 / 60.0);
         assert_eq!(error(&mut rt).as_deref(), Some(NOT_SENT));
         rt.update(|st, _| thread::send(st, 10));
@@ -541,7 +541,7 @@ mod tests {
         let mut rt = app(fake, &Arc::new(passkey));
         send(&mut rt);
         until(&mut rt, open);
-        rt.click("signin-go");
+        crate::ui_tests::tap(&mut rt, "signin-go");
         until(&mut rt, |st| st.signin.failed.is_some());
         let line = read(&mut rt, |st| st.signin.failed.as_ref().unwrap().line());
         assert!(read(&mut rt, open), "the sheet stays");
@@ -561,7 +561,7 @@ mod tests {
         rt.update(|st, _| {
             st.passkey = Arc::new(Passkeys::signing());
         });
-        rt.click("signin-go");
+        crate::ui_tests::tap(&mut rt, "signin-go");
         until(&mut rt, |st| !open(st) && draft_empty(st));
         assert_eq!(replies(&fake), 2);
     }
@@ -599,7 +599,7 @@ mod tests {
         send(&mut rt);
         until(&mut rt, open);
         fake.fall_silent();
-        rt.click("signin-go");
+        crate::ui_tests::tap(&mut rt, "signin-go");
         until(&mut rt, |st| st.signin.failed.is_some());
         assert!(
             texts(&rt).contains(
@@ -609,7 +609,11 @@ mod tests {
     }
 
     /// Finds the node of the accessibility tree named `name` with `role`.
-    fn node(tree: &serde_json::Value, name: &str, role: &str) -> Option<serde_json::Value> {
+    fn node(
+        tree: &rune::rune_json::Value,
+        name: &str,
+        role: &str,
+    ) -> Option<rune::rune_json::Value> {
         if tree["name"] == name && tree["role"] == role {
             return Some(tree.clone());
         }
@@ -624,7 +628,7 @@ mod tests {
         let fake = console();
         let (rt, line) = failed_with(&fake, Passkeys::cancelling());
         let tree = rt.accessibility_json();
-        let live = |n: Option<serde_json::Value>| {
+        let live = |n: Option<rune::rune_json::Value>| {
             n.is_some_and(|n| n["states"].to_string().contains("live-assertive"))
         };
         assert!(
@@ -644,7 +648,7 @@ mod tests {
         send(&mut rt);
         until(&mut rt, open);
         let focused = |rt: &Runtime<State>| {
-            rt.elements()
+            crate::ui_tests::on_screen(rt)
                 .into_iter()
                 .find(|e| e.focused)
                 .and_then(|e| e.key)

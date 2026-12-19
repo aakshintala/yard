@@ -6,9 +6,9 @@
 # main's history deleted: a merge that kept the branch's side would otherwise
 # skip a fixed test again with no one told.
 #
-#   - <base> is $FILE_SIZE_BASE, else origin/main, else HEAD^1 under
-#     GITHUB_EVENT_NAME=pull_request, as file-size.sh finds it. With no base
-#     the check prints that it skipped and passes. The base's history must be
+#   - <base> is $QUARANTINE_BASE, else origin/main, else HEAD^1 under
+#     GITHUB_EVENT_NAME=pull_request. With no base the check prints that it
+#     skipped and passes. The base's history must be
 #     whole: CI unshallows its checkout before running this.
 #   - For each entry file in the working tree that <base> does not have, it
 #     fails when `git log --diff-filter=D <base>` shows that path deleted,
@@ -16,9 +16,8 @@
 #   - The same goes for the entry's old place, a file straight in the
 #     directory before the workspace folders: a deletion there counts.
 #   - An entry never on main passes: the coordinator's quarantine PRs add files.
-#   - On main (GITHUB_EVENT_NAME=push, or FILE_SIZE_MODE=main) the base is
-#     HEAD^1, and a brought-back entry is a warning: the script exits 0, as
-#     file-size.sh does.
+#   - On main (GITHUB_EVENT_NAME=push, or QUARANTINE_MODE=main) the base is
+#     HEAD^1, and a brought-back entry is a warning: the script exits 0.
 #
 # Usage: quarantine-check.sh [<repo root>]
 #   <repo root>  default: the repo this script is in.
@@ -29,11 +28,11 @@ dir=yard/scripts/quarantine
 cd "$root"
 
 mode=pr
-if [ "${FILE_SIZE_MODE:-}" = main ] || { [ -z "${FILE_SIZE_MODE:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; }; then
+if [ "${QUARANTINE_MODE:-}" = main ] || { [ -z "${QUARANTINE_MODE:-}" ] && [ "${GITHUB_EVENT_NAME:-}" = push ]; }; then
   mode=main
 fi
 
-base="${FILE_SIZE_BASE:-}"
+base="${QUARANTINE_BASE:-}"
 if [ "$mode" = main ]; then
   # On main a push judges what its commit brought in: the base is the commit
   # before it, so an entry the push brought back that main had deleted warns.
@@ -46,7 +45,7 @@ elif [ -z "$base" ]; then
   fi
 fi
 if [ -z "$base" ] || ! git rev-parse -q --verify "$base" >/dev/null 2>&1; then
-  echo "quarantine-check: no base (FILE_SIZE_BASE, origin/main or HEAD^1 on main), skipped"
+  echo "quarantine-check: no base (QUARANTINE_BASE, origin/main or HEAD^1 on main), skipped"
   exit 0
 fi
 

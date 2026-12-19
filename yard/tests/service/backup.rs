@@ -224,9 +224,11 @@ fn a_failed_backup_is_tried_again_after_the_retry_delay() {
     std::fs::write(&dir, "").unwrap();
     let attempt = |world: &mut World, secs: u64| {
         world.clock.advance(Duration::from_secs(secs));
+        // The tick starts the copy; its failure is reported once it ends.
         let tried = world.dispatcher.tick();
+        let ended = world.dispatcher.finish_backup();
         world.dispatcher.settle();
-        tried.is_err()
+        tried.is_err() || ended.is_err()
     };
     let failed: Vec<bool> = [0, 30, 30, 240]
         .iter()

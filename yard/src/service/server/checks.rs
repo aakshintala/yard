@@ -1,4 +1,5 @@
-//! Checks on a request's command before it runs: reserved names, paths, and the names a command claims.
+//! Checks on a request's command before it runs: reserved names, paths, and the names a command claims;
+//! and whether one that ran wakes the dispatcher.
 
 use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
@@ -187,6 +188,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Miss(_)
         | Command::Session { .. }
         | Command::Journal { .. }
+        | Command::Shelf { .. }
         | Command::Search(crate::cli::SearchArgs { .. })
         | Command::Query(_)
         | Command::Activation { .. }
@@ -401,6 +403,7 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
             command: TicketCommand::New(new),
         } => new.by.as_deref(),
         Command::Role { command } => command.claimed(),
+        Command::Shelf { command } => command.claimed(),
         Command::Resolve(ResolveArgs { by: name, .. })
         | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),
@@ -417,4 +420,29 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
         } => by.as_deref(),
         _ => None,
     }
+}
+
+/// Whether `command`, once it has run, changes what a dispatcher tick acts
+/// on, so the dispatcher's wake is raised (pipeline.md, "Tick cadence").
+/// A config reload raises it itself, from any caller.
+pub(super) fn wakes_dispatcher(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Claim(_)
+            | Command::Unpark(_)
+            | Command::Answer(_)
+            | Command::Settle(_)
+            | Command::Approve(_)
+            | Command::Pause(_)
+            | Command::Resume(_)
+            | Command::Park {
+                command: ParkCommand::Move { .. }
+            }
+            | Command::Ticket {
+                command: TicketCommand::New(_)
+                    | TicketCommand::Close(_)
+                    | TicketCommand::Block(_)
+                    | TicketCommand::Unblock(_)
+            }
+    )
 }

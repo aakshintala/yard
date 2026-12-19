@@ -20,6 +20,48 @@ pub const REPAIR_BRIEF: &str = "repair.md";
 /// The heading a brief's ending lines start under.
 pub(super) const HOW_TO_END: &str = "## How to end";
 
+/// A brief's ending lines alone: from [`HOW_TO_END`] to the next heading or
+/// placeholder line. A brief puts its static text first and the job's own
+/// part, `{{docs}}` on, after its ending lines (t-1079), so a resumed
+/// session is not sent the ticket again. Empty when the brief has none.
+pub(super) fn how_to_end(template: &str) -> &str {
+    let Some(at) = template.find(HOW_TO_END) else {
+        return "";
+    };
+    let section = &template[at..];
+    let body = HOW_TO_END.len();
+    let stop = ["\n## ", "\n{{"]
+        .iter()
+        .filter_map(|mark| section[body..].find(mark))
+        .min()
+        .map_or(section.len(), |end| body + end + 1);
+    &section[..stop]
+}
+
+/// The heading where a repair brief's failure starts: the text before it is
+/// the same for every repair.
+pub(super) const REPAIR_FAILURE: &str = "## The local check failed";
+/// The heading where the merge-generated brief's list starts.
+pub(super) const GENERATED_LIST: &str = "## The generated files";
+
+/// A brief section split at `heading`: its static rules before it, its
+/// job's own text from it on. A section with no such heading, such as a
+/// repo's own, is all job text.
+pub(super) fn split_static<'a>(template: &'a str, heading: &str) -> (&'a str, &'a str) {
+    template
+        .find(heading)
+        .map_or(("", template), |at| template.split_at(at))
+}
+
+/// Put `rules` before the brief's job text, at its `{{docs}}`, where the
+/// static text ends (t-1079); at its end when it has none.
+pub(super) fn put_rules(template: &mut String, rules: &str) {
+    if !rules.is_empty() {
+        let at = template.find("{{docs}}").unwrap_or(template.len());
+        template.insert_str(at, &format!("{}\n\n", rules.trim_end()));
+    }
+}
+
 /// What a resumed session is told in place of the ticket, in the briefs
 /// dir: `{{news}}` is what is new on it since the session's last prompt,
 /// empty when nothing is.
@@ -269,6 +311,8 @@ pub(super) fn usage(record: &Value) -> Usage {
         // session's earlier runs, and times no run: these were `delegate`'s.
         cost_per_session: None,
         duration_ms: None,
+        // How the run ended is the runner's to say, not the record's.
+        failure: None,
         compactions: record
             .pointer("/yard/compactions")
             .and_then(Value::as_u64)
@@ -310,14 +354,42 @@ pub(super) fn logged_usage(used: &harness::Usage, picked: Option<&HarnessOrder>)
 /// says only whether its turn ended well, and what it recorded decides the
 /// rest. A questions job or a diagnosis that ends `NEEDS_CONTEXT` ended its
 /// turn well, as one that asked a question through the tool does.
+///
+/// A role activation that exited 0 is not judged by its status line: one
+/// ending `BLOCKED` or `NEEDS_CONTEXT` is waiting on someone, and the store
+/// reads its end reason from what it wrote (roles.md section 3, D-1071-1).
+/// Its typed blocks, `BLOCKED: environment:` and `BLOCKED: denied:`, still
+/// fail: the host or a guard stopped it.
 pub(super) fn record_state(kind: JobKind, record: Option<&Value>) -> JobState {
     let Some(record) = record else {
         return JobState::Failed;
     };
-    let asked = matches!(kind, JobKind::Questions | JobKind::Diagnose)
-        && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT");
-    match (done(record) || asked) && text(record).is_some() && tokens(record).is_ok() {
+    let status = record.pointer(STATUS).and_then(Value::as_str);
+    let asked =
+        matches!(kind, JobKind::Questions | JobKind::Diagnose) && status == Some("NEEDS_CONTEXT");
+    let activation = kind == JobKind::Activation;
+    if activation && text(record).is_some_and(typed_block) {
+        return JobState::Failed;
+    }
+    let waits = activation && matches!(status, Some("BLOCKED" | "NEEDS_CONTEXT"));
+    match (done(record) || asked || waits) && text(record).is_some() && tokens(record).is_ok() {
         true => JobState::Succeeded,
         false => JobState::Failed,
     }
+}
+
+/// Whether `text` ends with a typed block, the host's or a guard's:
+/// `BLOCKED: environment:` or `BLOCKED: denied:`, with or without a leading
+/// `STATUS:` and the colon after `BLOCKED`.
+pub(super) fn typed_block(text: &str) -> bool {
+    let Some(last) = text.lines().rfind(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    let last = last.trim();
+    let last = last.strip_prefix("STATUS:").unwrap_or(last).trim_start();
+    let Some(rest) = last.strip_prefix("BLOCKED") else {
+        return false;
+    };
+    let rest = rest.strip_prefix(':').unwrap_or(rest).trim_start();
+    rest.starts_with("environment:") || rest.starts_with("denied:")
 }

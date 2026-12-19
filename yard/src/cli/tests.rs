@@ -30,6 +30,8 @@ mod model_move;
 mod parks;
 mod recipients;
 mod red_main_verify;
+mod ruling_reason;
+mod shelf;
 mod spec_gap_ruling;
 mod split_answer;
 mod subscriptions;
@@ -924,7 +926,7 @@ fn unshown_thread(world: &mut World, file: Option<&Path>) -> (i64, String, Strin
     let shown = world.store.write_seq().unwrap();
     world
         .store
-        .record_prompt(activation.session_id.unwrap(), shown, "h", "j")
+        .record_prompt(activation.session_id.unwrap(), shown, Some(0), "h", "j")
         .unwrap();
     let root = world
         .yard(&[

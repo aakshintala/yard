@@ -630,7 +630,12 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
     assert_eq!(tail[0].name, "findings.settled");
     assert_eq!(
         tail[0].payload,
-        serde_json::json!({"findings": [1], "by": "flywheel", "cause": "disputed"})
+        serde_json::json!({
+            "findings": [1],
+            "by": "flywheel",
+            "cause": "disputed",
+            "ruling": "The widget warns; the doc line stands."
+        })
     );
     assert_eq!(tail[1].name, "unparked");
     assert_eq!(tail[1].payload["ruling"], decision.name());
@@ -679,13 +684,13 @@ fn review_models(world: &World, ticket: TicketId) -> Vec<String> {
 }
 
 /// The ticket's pushed head, as its newest `push.done` names it.
-fn pushed_head(world: &World, ticket: TicketId) -> String {
+pub(super) fn pushed_head(world: &World, ticket: TicketId) -> String {
     let events = world.store.events(ticket).unwrap();
     let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
     pushed.payload["commit"].as_str().unwrap().to_string()
 }
 
-fn approve(world: &World, ticket: TicketId, role: &str, head: &str) {
+pub(super) fn approve(world: &World, ticket: TicketId, role: &str, head: &str) {
     append(
         world,
         ticket,
@@ -879,6 +884,34 @@ fn a_change_to_a_required_check_waits_for_the_role_s_approval() {
     assert_eq!(review_models(&world, ticket), ["b-1"]);
 
     approve(&world, ticket, "surveyor", &pushed_head(&world, ticket));
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+}
+
+/// Admin passes every role check (identities.md, section 1): its approval of
+/// the head lets a check change merge though the repo names `surveyor`.
+#[test]
+fn an_admin_approval_lets_a_required_check_change_merge() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world.git.set_changed_paths(&["scripts/check"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+    let head = pushed_head(&world, ticket);
+    approve(&world, ticket, "flywheel", &head);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+    approve(&world, ticket, "admin", &head);
     assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
 }
 

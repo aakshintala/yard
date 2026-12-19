@@ -55,9 +55,6 @@ pub struct FakeGit {
     renumber: RefCell<Vec<Renumber>>,
     /// How many times `renumber_migrations` was called.
     renumber_calls: Cell<u32>,
-    /// Whether the next `clamp_ceilings` on the head merge of main amends
-    /// it, once; see [`FakeGit::set_clamp`].
-    clamp: Cell<bool>,
     /// The commits [`Git::renumber_migrations`] put on top of a job's.
     renumber_commits: RefCell<Vec<CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
@@ -82,6 +79,11 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    /// A worktree path the host-check reads (`pushed_paths`, `merge_base`,
+    /// `tree`) refuse, as a path another host recorded.
+    barred: RefCell<Option<std::path::PathBuf>>,
+    /// The worktree path each of those reads was given, in order.
+    read_paths: RefCell<Vec<std::path::PathBuf>>,
     /// What `branch_lines` returns.
     branch_lines: RefCell<Vec<FileLines>>,
     /// `pushed_paths` for one commit, over the list above.
@@ -153,6 +155,11 @@ pub struct FakeGit {
     missing: RefCell<Vec<String>>,
     /// Each commit `scratch_checkout` was asked for, oldest first.
     scratched: RefCell<Vec<CommitSha>>,
+    /// The tickets whose scratch checkout stands: made by `scratch_checkout`,
+    /// gone with `remove_worktree`, as the live port's is.
+    scratch_standing: RefCell<Vec<TicketId>>,
+    /// The tickets `remove_scratch_checkout` was called for, in order.
+    scratch_removed: RefCell<Vec<TicketId>>,
     /// Whether `scratch_checkout` finds no commit on the remote.
     scratch_gone: Cell<bool>,
     /// Run at each `scratch_checkout`, before it answers.
@@ -214,6 +221,9 @@ pub struct FakeGit {
     /// Where every commit left main: `c0`, the fake's base, until
     /// [`FakeGit::set_merge_base`] says otherwise.
     merge_base: RefCell<Option<CommitSha>>,
+    /// The diff `follow_up` gives up to each commit given one, whatever it
+    /// starts from: the PR's diff at that head.
+    branch_diffs: RefCell<HashMap<CommitSha, String>>,
     /// Once [`FakeGit::track_changes`] is called, whether the worktree holds
     /// a change: what `changed` answers, before any other rule.
     dirty: Cell<Option<bool>>,
@@ -282,7 +292,6 @@ impl FakeGit {
             main_merges: RefCell::new(HashMap::new()),
             renumber: RefCell::new(Vec::new()),
             renumber_calls: Cell::new(0),
-            clamp: Cell::new(false),
             renumber_commits: RefCell::new(Vec::new()),
             removed: RefCell::new(Vec::new()),
             cleared: RefCell::new(Vec::new()),
@@ -298,6 +307,8 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            barred: RefCell::new(None),
+            read_paths: RefCell::new(Vec::new()),
             branch_lines: RefCell::new(Vec::new()),
             pushed_paths_of: RefCell::new(HashMap::new()),
             workflows: RefCell::new(Vec::new()),
@@ -328,6 +339,8 @@ impl FakeGit {
             by_hand: RefCell::new(Vec::new()),
             missing: RefCell::new(Vec::new()),
             scratched: RefCell::new(Vec::new()),
+            scratch_standing: RefCell::new(Vec::new()),
+            scratch_removed: RefCell::new(Vec::new()),
             scratch_gone: Cell::new(false),
             on_scratch: RefCell::new(None),
             vanishing: RefCell::new(Vec::new()),
@@ -357,6 +370,7 @@ impl FakeGit {
             on_push_saved: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
             merge_base: RefCell::new(Some(CommitSha(BASE.to_string()))),
+            branch_diffs: RefCell::new(HashMap::new()),
             branch_adds: RefCell::new(Vec::new()),
             dirty: Cell::new(None),
             edit_at_reset_keep: Cell::new(false),
@@ -510,6 +524,16 @@ impl FakeGit {
     /// Every commit a `scratch_checkout` was made of, oldest first.
     pub fn scratched(&self) -> Vec<CommitSha> {
         self.scratched.borrow().clone()
+    }
+
+    /// Whether `ticket`'s scratch checkout stands: made and not removed since.
+    pub fn scratch_stands(&self, ticket: TicketId) -> bool {
+        self.scratch_standing.borrow().contains(&ticket)
+    }
+
+    /// The tickets whose scratch checkout alone was removed, in order.
+    pub fn scratch_removals(&self) -> Vec<TicketId> {
+        self.scratch_removed.borrow().clone()
     }
 
     /// Run `hook` at each `scratch_checkout`, so a test can see what came before it.
@@ -707,6 +731,27 @@ impl FakeGit {
         *self.changed_paths.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
     }
 
+    /// Make `pushed_paths`, `merge_base` and `tree` fail on `path`.
+    pub fn bar_path(&self, path: &std::path::Path) {
+        *self.barred.borrow_mut() = Some(path.to_path_buf());
+    }
+
+    /// The worktree path each `pushed_paths`, `merge_base` and `tree` call got.
+    pub fn read_paths(&self) -> Vec<std::path::PathBuf> {
+        self.read_paths.borrow().clone()
+    }
+
+    fn read_on(&self, worktree: &Worktree) -> Result<(), PortError> {
+        self.read_paths.borrow_mut().push(worktree.path.clone());
+        if self.barred.borrow().as_deref() == Some(worktree.path.as_path()) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!("{} is not a worktree here", worktree.path.display()),
+            });
+        }
+        Ok(())
+    }
+
     /// What `pushed_paths` returns for the source `commit` from now on.
     pub fn set_pushed_paths_of(&self, commit: &CommitSha, paths: &[&str]) {
         let paths = paths.iter().map(|path| path.to_string()).collect();
@@ -722,13 +767,6 @@ impl FakeGit {
     /// amends it as a new commit with `renumbers`, once.
     pub fn set_renumber(&self, renumbers: Vec<Renumber>) {
         *self.renumber.borrow_mut() = renumbers;
-    }
-
-    /// The next `clamp_ceilings` on a merge amends it as a new commit, once,
-    /// as a clamp of an over-size ceiling would: a commit on top when the
-    /// head is above the merge.
-    pub fn set_clamp(&self) {
-        self.clamp.set(true);
     }
 
     /// Make `commit` the head in place of `merge`, the head merge it
@@ -787,6 +825,14 @@ impl FakeGit {
     /// The files `follow_up` shows from now on.
     pub fn set_follow_up(&self, files: Vec<Remerged>) {
         *self.follow_up.borrow_mut() = files;
+    }
+
+    /// The diff `follow_up` gives up to `commit` from now on, from any
+    /// start: the PR's diff at that head, for an approval's carry-over.
+    pub fn set_branch_diff(&self, commit: &CommitSha, diff: &str) {
+        self.branch_diffs
+            .borrow_mut()
+            .insert(commit.clone(), diff.to_string());
     }
 
     /// What `diff_stat` returns from now on.
@@ -1165,6 +1211,10 @@ impl Git for FakeGit {
             return Ok(None);
         }
         self.scratched.borrow_mut().push(commit.clone());
+        let mut standing = self.scratch_standing.borrow_mut();
+        if !standing.contains(&ticket) {
+            standing.push(ticket);
+        }
         let mut worktree = located(ticket);
         worktree.path = PathBuf::from(format!("{}-check", worktree.path.display()));
         worktree.branch = format!("{}-check", worktree.branch);
@@ -1242,7 +1292,10 @@ impl Git for FakeGit {
     ) -> Result<FollowUp, PortError> {
         Ok(FollowUp {
             files: self.follow_up.borrow().clone(),
-            diff: format!("(the fake follow-up of {merge}..{head})"),
+            diff: match self.branch_diffs.borrow().get(head) {
+                Some(diff) => diff.clone(),
+                None => format!("(the fake follow-up of {merge}..{head})"),
+            },
             commits: {
                 let parents = self.parents.borrow();
                 let mut commits = Vec::new();
@@ -1298,7 +1351,8 @@ impl Git for FakeGit {
         Ok(self.differ_from.borrow().clone())
     }
 
-    fn pushed_paths(&self, _worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {
+    fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {
+        self.read_on(worktree)?;
         if let Some(paths) = self.pushed_paths_of.borrow().get(source) {
             return Ok(paths.clone());
         }
@@ -1617,32 +1671,6 @@ impl Git for FakeGit {
         Ok(Some(Renumbered { commit, renumbers }))
     }
 
-    fn clamp_ceilings(
-        &self,
-        _worktree: &Worktree,
-        merge: &CommitSha,
-    ) -> Result<Option<CommitSha>, PortError> {
-        let is_merge = self.main_merges.borrow().contains_key(merge)
-            || self.merges.borrow().contains_key(merge);
-        if !self.clamp.get() || !is_merge {
-            return Ok(None);
-        }
-        let head = self.branch_head();
-        self.clamp.set(false);
-        let commit = self.new_commit();
-        if &head != merge {
-            // A commit on top of the job's commits: a plain one.
-            self.parents.borrow_mut().insert(commit.clone(), head);
-            *self.head.borrow_mut() = Some(commit.clone());
-            return Ok(Some(commit));
-        }
-        self.parents
-            .borrow_mut()
-            .insert(commit.clone(), merge.clone());
-        self.amend_merge(merge, &commit);
-        Ok(Some(commit))
-    }
-
     fn undo_renumber(
         &self,
         worktree: &Worktree,
@@ -1734,7 +1762,8 @@ impl Git for FakeGit {
         Ok(found)
     }
 
-    fn tree(&self, _worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+    fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        self.read_on(worktree)?;
         let trees = self.trees.borrow();
         Ok(trees
             .get(commit)
@@ -1744,9 +1773,10 @@ impl Git for FakeGit {
 
     fn merge_base(
         &self,
-        _worktree: &Worktree,
+        worktree: &Worktree,
         _commit: &CommitSha,
     ) -> Result<Option<CommitSha>, PortError> {
+        self.read_on(worktree)?;
         Ok(self.merge_base.borrow().clone())
     }
 
@@ -1854,8 +1884,15 @@ impl Git for FakeGit {
         }
         let worktree = located(ticket);
         self.existing.borrow_mut().retain(|t| *t != ticket);
+        self.scratch_standing.borrow_mut().retain(|t| *t != ticket);
         self.removed.borrow_mut().push(worktree.clone());
         Ok(worktree)
+    }
+
+    fn remove_scratch_checkout(&self, _repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        self.scratch_standing.borrow_mut().retain(|t| *t != ticket);
+        self.scratch_removed.borrow_mut().push(ticket);
+        Ok(())
     }
 
     fn clear_build(

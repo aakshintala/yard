@@ -11,10 +11,6 @@ mod adoption_and_notes;
 mod branch_findings;
 #[path = "end_to_end/cache_suspect.rs"]
 mod cache_suspect;
-#[path = "end_to_end/ceilings_clamp.rs"]
-mod ceilings_clamp;
-#[path = "end_to_end/ceilings_raise.rs"]
-mod ceilings_raise;
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;
 #[path = "end_to_end/ci_fix.rs"]
@@ -31,6 +27,8 @@ mod close_and_reruns;
 mod close_issue;
 #[path = "end_to_end/diagnose_hosts.rs"]
 mod diagnose_hosts;
+#[path = "end_to_end/file_size_failures.rs"]
+mod file_size_failures;
 #[path = "end_to_end/fix_cancel.rs"]
 mod fix_cancel;
 #[path = "end_to_end/fix_ci.rs"]
@@ -81,6 +79,8 @@ mod rewritten;
 mod ruled_parks;
 #[path = "end_to_end/saved_work.rs"]
 mod saved_work;
+#[path = "end_to_end/second_review_carry.rs"]
+mod second_review_carry;
 #[path = "end_to_end/split_receipts.rs"]
 mod split_receipts;
 #[path = "end_to_end/verify_and_close.rs"]
@@ -107,7 +107,9 @@ use merge_repairs::{EditAtPick, file_world};
 use models_and_titles::{
     conflict_in_widget, conflict_on, conflicting_at_ci_wait, entry, from_repair, verify_files,
 };
-use nodes_and_second_review::{drive_on, second_review_conductor, second_review_world};
+use nodes_and_second_review::{
+    approve, drive_on, pushed_head, second_review_conductor, second_review_world,
+};
 use publish_first::PUBLISH_FIRST;
 use receipts::{
     append, check_key_command, drive, drive_with, earlier_receipt, empty_report,
@@ -457,9 +459,8 @@ mod workflow_edit {
         assert_eq!(record[record.len() - 2..], ["parked", "unparked"]);
         world.run(ticket);
         *remote.lock().unwrap() = Some(sha("c2"));
-        // Pushed after the send-back: a ruling is refused, a plain unpark goes on.
-        assert!(matches!(unpark(), Err(StoreError::Refused { .. })));
-        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+        // Pushed after the send-back: the ruling records the push and goes on.
+        unpark().unwrap();
         let record = world.record(ticket);
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
     }
@@ -656,22 +657,17 @@ mod workflow_edit {
     }
 
     /// The first row: the remote branch at the held head releases the park
-    /// by a plain unpark. A ruling is refused, so a send-back whose head
-    /// was pushed after the card was drawn does not go on with the change
-    /// (t-618).
+    /// by a plain unpark, or by a ruling, which is kept as the reason and
+    /// sends nothing back (t-1061).
     #[test]
-    fn a_ruling_after_the_held_head_was_pushed_is_refused_and_a_plain_unpark_goes_on() {
+    fn a_ruling_after_the_held_head_was_pushed_goes_on_like_a_plain_unpark() {
         let remote = Arc::new(Mutex::new(None));
         let world = world(remote.clone());
         let ticket = parked_edit(&world, None);
         *remote.lock().unwrap() = Some(sha("c1"));
 
-        let reason = ruling_refused(&world, ticket);
-        assert!(reason.contains("already on the remote"), "{reason}");
-        assert!(world.store.parked(ticket).unwrap());
-        assert!(!world.record(ticket).contains(&"push.done".to_string()));
-
-        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+        rule(&world, ticket).unwrap();
+        assert!(!world.store.parked(ticket).unwrap());
         let record = world.record(ticket);
         assert_eq!(record[record.len() - 2..], ["push.done", "unparked"]);
         world.git.set_workflow_files(&[file(

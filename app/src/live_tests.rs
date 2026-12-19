@@ -8,7 +8,8 @@
 //! `yardd` runs. That the fixtures match the server's reads is yard's own tests' (the console
 //! tests rebuild each fixture from a store), so this test does not compare them again (P-4552).
 //!
-//! That target directory is `target/yard-live`.
+//! That target directory is `target/yard-live`. The QA driver (`src/qa.rs`) starts its `yardd` with
+//! the same [`Live`].
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -64,10 +65,10 @@ fn built() -> &'static Built {
 }
 
 /// A running `yardd` on a store of its own, killed and its directory removed when dropped.
-struct Live {
+pub(crate) struct Live {
     dir: PathBuf,
-    origin: String,
-    http: Arc<Http>,
+    pub(crate) origin: String,
+    pub(crate) http: Arc<Http>,
     /// Flywheel's token, which `yard post` sends.
     role: String,
     /// The token of a running activation of flywheel, which asks permissions.
@@ -84,7 +85,7 @@ impl Drop for Live {
 }
 
 impl Live {
-    fn start(name: &str) -> Live {
+    pub(crate) fn start(name: &str) -> Live {
         // The port is free when chosen, and another process may take it before `yardd` binds it:
         // `yardd` then exits, and the whole start is tried again on a new port and a new store.
         for attempt in 0..5 {
@@ -148,7 +149,7 @@ impl Live {
     }
 
     /// A post from flywheel through `yard post`, which `yardd` writes: its id.
-    fn post(&self, args: &[&str]) -> u64 {
+    pub(crate) fn post(&self, args: &[&str]) -> u64 {
         let out = run(&built().yard, |c| {
             c.arg("--config")
                 .arg(self.dir.join("yard.toml"))
@@ -161,7 +162,7 @@ impl Live {
     }
 
     /// A question from flywheel to the owner, which opens a thread: its id.
-    fn ask(&self, title: &str) -> u64 {
+    pub(crate) fn ask(&self, title: &str) -> u64 {
         self.ask_kept(title, false)
     }
 
@@ -183,7 +184,7 @@ impl Live {
     }
 
     /// A question to the owner with a form card, as `yard post --card` posts one: its id.
-    fn ask_card(&self, title: &str) -> u64 {
+    pub(crate) fn ask_card(&self, title: &str) -> u64 {
         let card = json!({
             "fields": [
                 {"key": "day", "label": "Day", "type": "date"},
@@ -209,11 +210,12 @@ impl Live {
     }
 
     /// A tool call flywheel's activation puts to the owner, as `yard supervise` does: the
-    /// process waits for the answer. `yardd` has the request once it has run a moment.
-    fn ask_permission(&self) -> Child {
+    /// process waits for the answer, `command` its Bash input. `yardd` has the request once it
+    /// has run a moment.
+    pub(crate) fn ask_permission(&self, command: &str) -> Child {
         use std::io::Write;
         let input = json!({
-            "tool": "Bash", "input": "git push origin v1.2", "removed": 0,
+            "tool": "Bash", "input": command, "removed": 0,
             "reason": "The release needs the tag pushed.", "input_hash": "live",
         });
         let mut child = Command::new(&built().yard)
@@ -234,15 +236,20 @@ impl Live {
         child
     }
 
-    /// The thread and request id of the permission waiting on the owner, once `yardd` has it.
-    fn waiting_permission(&self, asker: &mut Child) -> (u64, String) {
+    /// The thread and request id of a permission waiting on the owner, once `yardd` has it,
+    /// leaving out the requests in `known`: the one a new asker made is the one not known.
+    pub(crate) fn waiting_permission(&self, asker: &mut Child, known: &[String]) -> (u64, String) {
         let start = Instant::now();
         loop {
             let owed = needs_you::get(&*self.http, &self.origin).unwrap();
             for topic in &owed.topics {
                 let read = thread::get(&*self.http, &self.origin, topic.id).unwrap();
-                let card = read.posts.iter().find_map(|p| p.permission.as_ref());
-                if let Some(card) = card.filter(|c| c.state == "waiting") {
+                let card = read
+                    .posts
+                    .iter()
+                    .filter_map(|p| p.permission.as_ref())
+                    .find(|c| c.state == "waiting" && !known.contains(&c.key()));
+                if let Some(card) = card {
                     return (topic.id, card.key());
                 }
             }
@@ -264,14 +271,14 @@ impl Live {
     }
 
     /// A reply from flywheel in thread `id`, to its last post: the reply's id.
-    fn note(&self, id: u64, text: &str) -> u64 {
+    pub(crate) fn note(&self, id: u64, text: &str) -> u64 {
         let read = thread::get(&*self.http, &self.origin, id).unwrap();
         let to = read.posts.last().unwrap().id.to_string();
         self.post(&["--kind", "post", "--reply-to", &to, "--text", text])
     }
 
     /// Opens a piece of work as the console's New channel does: its slug.
-    fn work(&self, name: &str) -> String {
+    pub(crate) fn work(&self, name: &str) -> String {
         let body = json!({ "name": name, "scope": "The app reads yardd." }).to_string();
         let url = format!("{}/api/works", self.origin);
         picture::write(&*self.http, Method::Json, &url, body.as_bytes()).unwrap();
@@ -283,7 +290,7 @@ impl Live {
     }
 
     /// Starts a thread in `slug`, tagging flywheel, through the client: its id, read back.
-    fn thread(&self, slug: &str, text: &str) -> u64 {
+    pub(crate) fn thread(&self, slug: &str, text: &str) -> u64 {
         let new = NewThread {
             text: text.into(),
             work: Some(slug.into()),
@@ -301,9 +308,15 @@ impl Live {
     }
 
     /// The app on this `yardd`, at `size`, with the real clock.
-    fn app(&self, size: (f32, f32)) -> Runtime<State> {
+    pub(crate) fn app(&self, size: (f32, f32)) -> Runtime<State> {
+        self.app_on(size, size == PHONE)
+    }
+
+    /// The app on this `yardd`, at `size`, laid out as on iPhone when `phone`.
+    pub(crate) fn app_on(&self, size: (f32, f32), phone: bool) -> Runtime<State> {
         let mut device = device(size, Profile::None);
         device.now = now;
+        device.phone = phone;
         let fetch: Arc<dyn Fetch> = self.http.clone();
         let mut rt = headless(ui::app(fetch, kept(&self.origin), device), size);
         rt.frame(0.0);
@@ -427,8 +440,8 @@ fn each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd() {
     assert_eq!(answer.values["day"], "2026-12-11");
     // App 7: a permission request from a running activation, allowed, and the process that
     // asked it hears the answer.
-    let mut asker = live.ask_permission();
-    let (topic, request) = live.waiting_permission(&mut asker);
+    let mut asker = live.ask_permission("git push origin v1.2");
+    let (topic, request) = live.waiting_permission(&mut asker, &[]);
     let read = thread::get(fetch, origin, topic).unwrap();
     let card = read
         .posts
@@ -484,13 +497,13 @@ fn the_phone_s_home_a_channel_a_thread_and_a_card_draw_what_yardd_holds() {
     redrawn(&mut rt, "a new question in Needs you", |rt| {
         has(rt, &format!("owed-{later}"))
     });
-    rt.click("back");
+    crate::ui_tests::tap(&mut rt, "back");
     redrawn(&mut rt, "Home again", |rt| {
         has(rt, &format!("channel-{slug}"))
     });
 
     // A channel: its thread, then a thread started under it while it is open.
-    rt.click(&format!("channel-{slug}"));
+    crate::ui_tests::tap(&mut rt, &format!("channel-{slug}"));
     until(
         &mut rt,
         |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Channel(Channel::Work(slug.clone()), "Live phone".into())),
@@ -509,7 +522,7 @@ fn the_phone_s_home_a_channel_a_thread_and_a_card_draw_what_yardd_holds() {
     );
 
     // A thread: its post, then a role's reply written while it is open.
-    rt.click(&format!("entry-{id}"));
+    crate::ui_tests::tap(&mut rt, &format!("entry-{id}"));
     until(
         &mut rt,
         |st| matches!(st.top(), Screen::Thread(t) if t.id == id),

@@ -64,9 +64,11 @@ screens! {
     Reports: reports,
     Search: search,
     Section: section,
+    Session: session,
     Setting: setting,
     Settings: settings,
     Sheet: sheet,
+    Shelf: shelf,
     Stub: stub,
     System: system,
     Thread: thread,
@@ -79,6 +81,7 @@ screens! {
 pub mod answers;
 pub mod attach;
 pub mod bar;
+pub mod card;
 pub mod cards;
 pub mod compose;
 mod emoji;
@@ -91,6 +94,7 @@ pub mod mac;
 mod mac_box;
 pub mod mark;
 mod measure;
+mod new_thread;
 mod notify;
 mod owner_cards;
 mod pause;
@@ -98,6 +102,7 @@ mod phone_box;
 mod places;
 mod post_actions;
 pub mod rich;
+mod rounds;
 pub mod signin;
 pub mod split;
 mod system_page;
@@ -151,6 +156,11 @@ pub struct Device {
     pub text_size: u32,
     /// The Mac box's formatting row is shown (`mac_box`). Set from the state when drawn.
     pub formatting: bool,
+    /// Home's New thread menu is open (`new_thread`). Set from the state when drawn.
+    pub new_thread: bool,
+    /// The pane is drawn as a card, with the line under its header (`card`). `None` under 900
+    /// points and on the iPhone, and on a screen drawn outside the Mac's shell. Set by `wide`.
+    pub card: Option<card::Card>,
 }
 
 impl Device {
@@ -169,6 +179,8 @@ impl Device {
             boxed: phone_box::Focus::default(),
             text_size: text_size::first(cfg!(target_os = "ios")),
             formatting: true,
+            new_thread: false,
+            card: None,
         }
     }
 }
@@ -183,6 +195,10 @@ pub struct State {
     pub about: bool,
     /// A channel's More menu is open (`hide.rs`).
     channel_more: bool,
+    /// Home's New thread menu of places is open (`new_thread.rs`).
+    new_thread: bool,
+    /// A shelf item's ⋯ menu and the "Put on shelf" picker (`shelf.rs`).
+    shelf: shelf::Open,
     /// The thread whose Move menu is open (`thread/bar/moving.rs`).
     thread_move: Option<u64>,
     /// A thread's rail, open as a panel or in its ⋯ sheet (`thread/rail.rs`).
@@ -218,7 +234,7 @@ pub struct State {
     pub tried: u32,
     /// Bumped by each thread opened: tells one screen of a thread from the next of the same one.
     opened: u64,
-    /// When an open thread reads again by itself: every [`thread::EVERY`] seconds.
+    /// When the thread on top reads again by itself: every [`thread::EVERY`] seconds.
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
     spare: TextEdit,
@@ -248,6 +264,9 @@ pub struct State {
     notify: notify::Status,
     /// iPhone's box that is focused, drawn as a card with the tab bar hidden (`phone_box`).
     boxed: Option<attach::Target>,
+    /// The element the screen just opened focuses, with the stack's focus generation it opened
+    /// at (see [`focus_opened`]).
+    opened_focus: Option<(u64, &'static str)>,
     /// iPhone's box whose + menu is open.
     plus: Option<attach::Target>,
     /// The Mac box's formatting row is shown, kept on the device (`mac_box`).
@@ -261,6 +280,9 @@ pub struct State {
     width: Cell<f32>,
     /// The left column's and the thread's widths kept on the device (`split`).
     widths: split::Widths,
+    /// The line under the header of the main card and of the side card, kept here so each holds
+    /// across the views drawn between two frames (`card`).
+    cards: [card::Card; 2],
     /// The place in the main column and the thread each place keeps (`places`).
     places: places::Places,
     /// What the menu's commands could run on when it was last set (`mac::sync`).
@@ -308,7 +330,7 @@ impl State {
         device: Device,
         handle: Option<AppHandle<State>>,
     ) -> State {
-        let screen = match prefs.get::<String>(ORIGIN) {
+        let screen = match crate::prefs::get::<String>(&prefs, ORIGIN) {
             Some(origin) => Screen::Home(home::Home::loading(origin)),
             None => Screen::Field(field::Field::new("")),
         };
@@ -329,6 +351,7 @@ impl State {
             notice: None,
             notify: notify::Status::default(),
             boxed: None,
+            opened_focus: None,
             plus: None,
             formatting: mac_box::kept(&prefs),
             link: None,
@@ -351,6 +374,7 @@ impl State {
             tried: 0,
             fetch,
             widths: split::Widths::kept(&prefs),
+            cards: [card::Card::new("main-rule"), card::Card::new("side-rule")],
             places: places::Places::default(),
             text_size: text_size::kept(&prefs, device.text_size),
             prefs,
@@ -358,6 +382,8 @@ impl State {
             device,
             about: false,
             channel_more: false,
+            new_thread: false,
+            shelf: shelf::Open::default(),
             thread_move: None,
             rail: thread::rail::Open::default(),
             hiding: Vec::new(),
@@ -389,7 +415,7 @@ impl State {
 
     /// The origin kept from the last address that passed.
     pub fn kept(&self) -> Option<String> {
-        self.prefs.get(ORIGIN)
+        crate::prefs::get(&self.prefs, ORIGIN)
     }
 
     fn screen(&self, id: u64) -> &Screen {
@@ -455,6 +481,15 @@ pub fn push(st: &mut State, screen: Screen) {
     drop(st.nav.push_at(id, st.clock));
 }
 
+/// Focuses `key` on the screen just opened. Under 900 points Rune's stack moves focus onto each
+/// page it opens and drops a focus asked for before that, so the page names `key` as the one it
+/// focuses (`initial_focus`), for this opening only: a return to it later leaves focus as the
+/// stack puts it.
+pub fn focus_opened(st: &mut State, tx: &mut Tx, key: &'static str, ring: bool) {
+    st.opened_focus = Some((st.nav.focus_generation(), key));
+    tx.focus_when_shown(key, ring);
+}
+
 /// Closes the screen drawn and returns to the one that opened it, or on a wide window with a
 /// place alone in the main column, to the place left before it (`places`). Does nothing at the
 /// bottom.
@@ -482,15 +517,18 @@ fn rail_covers(st: &State) -> bool {
 
 /// The second card's width beside the Tickets list, at first (console-api.md, "Two cards").
 const CARD: f32 = 560.0;
-/// The Tickets list keeps this much beside the card, and the card is never under `CARD_MIN`:
-/// from 900 points the card is always beside the list, so in a window too narrow for 560 it
-/// takes what the list leaves (app.md, Tickets in the app).
+/// The Tickets list keeps this much beside the card while the card is wider than `CARD_MIN`
+/// (console-api.md, "Two cards"); under that the card holds at `CARD_MIN` and the list takes
+/// what is left, as it folds by its own width. A ticket never covers its list from 900 points
+/// (Tickets, "A press"); only a thread covers its channel.
 const LIST_MIN: f32 = 320.0;
-const CARD_MIN: f32 = 240.0;
+const CARD_MIN: f32 = 460.0;
 
-/// The second card's width when the left column leaves `room` points for the list and the card.
+/// The second card's width when the left column leaves `room` points for the list's card, the
+/// second card and the room around both (`CARD_GAP` twice): `CARD` at first, narrowing as the
+/// window does so the list keeps `LIST_MIN`, and never under `CARD_MIN`.
 fn card_width(room: f32) -> f32 {
-    CARD.min(room - LIST_MIN).max(CARD_MIN)
+    CARD.min(room - LIST_MIN - 2.0 * CARD_GAP).max(CARD_MIN)
 }
 
 /// Whether `screen` is a ticket in the second card beside the Tickets list.
@@ -503,10 +541,13 @@ fn thread(screen: &Screen) -> bool {
     matches!(screen, Screen::Thread(_))
 }
 
-/// Whether `screen` opens in the rail on a wide window: a thread, or a report beside Reports'
-/// list (app.md, "Reports").
+/// Whether `screen` opens in the rail on a wide window: a thread, a report beside Reports'
+/// list (app.md, "Reports"), or a channel's shelf (app.md, "The shelf").
 fn rail(screen: &Screen) -> bool {
-    matches!(screen, Screen::Thread(_) | Screen::Report(_))
+    matches!(
+        screen,
+        Screen::Thread(_) | Screen::Report(_) | Screen::Shelf(_)
+    )
 }
 
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
@@ -547,10 +588,12 @@ pub fn open_place(st: &mut State, screen: Screen) {
     }
 }
 
-/// Opens a thread or a report: in place of one already open, else over what is drawn.
+/// Opens a thread, a report or a shelf: in place of one already open, else over what is drawn.
+/// A thread opened from a shelf goes over it, so closing the thread brings the shelf back.
 pub fn open_thread(st: &mut State, screen: Screen) {
     home::cancel_inbox(st);
-    if rail(st.top()) {
+    let over_shelf = matches!(st.top(), Screen::Shelf(_)) && !matches!(screen, Screen::Shelf(_));
+    if rail(st.top()) && !over_shelf {
         let id = st.next;
         st.next += 1;
         st.screens.push((id, screen));
@@ -605,6 +648,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= measure::step(st, now, tx);
     mac::sync(st);
     changed |= post_actions::sync(st);
+    changed |= shelf::sync(st);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;
@@ -620,14 +664,20 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= system::tick(st);
             changed |= answers::tick(st);
             changed |= ticket::tick(st);
+            changed |= session::tick(st);
             changed |= reports::tick(st);
             changed |= tickets::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}
     }
-    // An open thread reads on a quicker schedule than the lists (console-api.md, Refresh).
-    if st.open().any(thread) {
+    // The thread on top reads on a quicker schedule than the lists, and one under another
+    // screen reads nothing until it is on top again (console-api.md, Refresh).
+    if thread::uncover(st) {
+        st.thread_due = Some(now + thread::EVERY);
+        changed = true;
+    }
+    if thread(st.top()) {
         match st.thread_due {
             Some(due) if now >= due => {
                 st.thread_due = Some(now + thread::EVERY);
@@ -852,6 +902,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         unsaved: st.unsaved,
         text_size: st.text_size,
         formatting: st.formatting,
+        new_thread: st.new_thread,
         boxed: phone_box::Focus {
             on: st.boxed,
             menu: st.plus,
@@ -901,6 +952,8 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     mac_box::layer(st, &k, cx, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
+    new_thread::layer(st, &k, &mut layer);
+    shelf::layer(st, &k, &mut layer);
     post_actions::layer(st, &k, cx, &mut layer);
     thread::menu::layer(st, &k, cx, &mut layer);
     thread::bar::moving::layer(st, &k, &mut layer);
@@ -934,6 +987,15 @@ fn narrow(st: &State, k: &Kit, device: &Device, keyboard: bool) -> El {
             )
             .hide_bar(true)
             .background(k.c.bg_base)
+            .initial_focus(match st.screen(*id) {
+                // Search opens with its field in focus.
+                Screen::Search(_) => "search-field",
+                _ if st.nav.top() == id => st
+                    .opened_focus
+                    .filter(|(at, _)| *at == st.nav.focus_generation())
+                    .map_or("", |(_, key)| key),
+                _ => "",
+            })
         })
         .bind(|st: &mut State| &mut st.nav)
         .build(k);
@@ -984,27 +1046,45 @@ fn wide(
     let place = at.map(|i| above[i]);
     let side = rail.or(card);
     let left = st.widths.left();
-    let drawn_width = side.map_or(width - left, |s| {
+    // The side pane is its card and the room right of it (`CARD_GAP`); the widths are the cards'.
+    // A ticket's card is always beside its list; a thread's only while the window has room.
+    let side_card = side.map_or(0.0, |s| {
         if ticket_card(s) {
-            width - left - card_width(width - left)
-        } else if !st.widths.beside(width) {
-            width - left
+            card_width(width - left)
+        } else if st.widths.beside(width) {
+            st.widths.thread(width)
         } else {
-            width - left - st.widths.thread(width)
+            0.0
         }
     });
+    // What a pane is drawn in: its card's width.
+    let drawn_width = if side_card > 0.0 {
+        width - left - side_card - 2.0 * CARD_GAP
+    } else {
+        width - left - CARD_GAP
+    };
+    let side_inner = side_card;
+    // Each pane draws its own header and the line under it from its card (`card`).
+    let main_device = Device {
+        card: Some(st.cards[0].clone()),
+        ..device.clone()
+    };
+    let side_device = Device {
+        card: Some(st.cards[1].clone()),
+        ..device.clone()
+    };
     // A place opened over another, as Your picture over Settings, goes back to it.
     let main = match (place, at) {
         (Some(s @ Screen::Tickets(_)), Some(i)) => {
-            // The list folds by the column it is drawn in, not the window.
+            // The list folds by the card it is drawn in, not the window.
             let own = Device {
                 pane: [drawn_width, device.pane[1]],
-                ..device.clone()
+                ..main_device
             };
             draw(s, k, i > 0, &own)
         }
-        (Some(s), Some(i)) => draw(s, k, i > 0, device),
-        _ => needs::view_home(home, k),
+        (Some(s), Some(i)) => draw(s, k, i > 0, &main_device),
+        _ => needs::view_home(home, k, &main_device),
     };
     // System, and Settings with the screens it opens, fill the main column; an open thread is
     // kept but not drawn while they show (console-api.md, System and Moving about).
@@ -1023,7 +1103,17 @@ fn wide(
         .h_full()
         .min_h(0.0)
         .min_w(0.0)
-        .child(main);
+        .child(framed(
+            k,
+            "main-card",
+            main,
+            // Only the channel's post rows fill over the card's sides (t-1050).
+            if matches!(place, Some(Screen::Channel(_))) {
+                CARD_BORDER
+            } else {
+                0.0
+            },
+        ));
     let mut out = row()
         .w_full()
         .h_full()
@@ -1031,17 +1121,10 @@ fn wide(
     let mut beside = None;
     if let (Some(t), false) = (side, system) {
         let is_card = ticket_card(t);
-        let w = if is_card {
-            card_width(width - left)
-        } else if !st.widths.beside(width) {
-            0.0
-        } else {
-            st.widths.thread(width)
-        };
         let inner = if is_card {
             let own = Device {
-                pane: [w, device.pane[1]],
-                ..device.clone()
+                pane: [side_inner, device.pane[1]],
+                ..side_device
             };
             draw(t, k, false, &own)
         } else {
@@ -1049,12 +1132,19 @@ fn wide(
             // rail's, or the main column's when it covers it. A thread reads the window's pane.
             if matches!(t, Screen::Report(_)) {
                 let own = Device {
-                    pane: [if w > 0.0 { w } else { width - left }, device.pane[1]],
-                    ..device.clone()
+                    pane: [
+                        if side_card > 0.0 {
+                            side_inner
+                        } else {
+                            drawn_width
+                        },
+                        device.pane[1],
+                    ],
+                    ..side_device
                 };
                 draw(t, k, true, &own)
             } else {
-                draw(t, k, true, device)
+                draw(t, k, true, &side_device)
             }
         };
         let drawn = el()
@@ -1062,15 +1152,18 @@ fn wide(
             .h_full()
             .min_h(0.0)
             .fill(k.c.bg_base)
-            .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
-            .child(inner);
-        if w > 0.0 {
-            beside = Some((drawn.w(w), width - w));
+            .child(framed(k, "side-card", inner, 0.0));
+        if side_card > 0.0 {
+            let w = side_card + CARD_GAP;
+            beside = Some((drawn.w(w), width - w - CARD_GAP / 2.0));
         } else {
             middle = middle.child(drawn.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
         }
     }
     out = out.child(middle);
+    // Both panes are built: a scrolling area one did not draw no longer holds its line.
+    st.cards[0].settle();
+    st.cards[1].settle();
     let mut handles = vec![split::left_handle(k, &st.widths, width, left)];
     if let Some((drawn, x)) = beside {
         out = out.child(drawn);
@@ -1081,6 +1174,46 @@ fn wide(
     // The handles come last, so they lie over the panes they divide.
     (out.children(handles), to)
 }
+
+/// The room between a card and the window's edge, and between two cards; the left column
+/// meets the first card with none, as it sits flat on the base.
+const CARD_GAP: f32 = 8.0;
+/// A card's corners (console-api.md, "A card").
+const CARD_RADIUS: f32 = 14.0;
+
+/// A content pane from 900 points, as a card on the window's base (console-api.md, The Mac's
+/// shell, "A card"): a hairline border and corners of 14, the pane clipped to them. The holder
+/// keeps the pane's own rect, so the widths that drag are the pane's, gap included.
+fn framed(k: &Kit, key: &str, pane: El, inset: f32) -> El {
+    col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .min_w(0.0)
+        .pt(CARD_GAP)
+        .pr(CARD_GAP)
+        .pb(CARD_GAP)
+        .child(
+            col()
+                .key(key)
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .min_w(0.0)
+                .fill(k.c.bg_base)
+                .radius(CARD_RADIUS)
+                .border(CARD_BORDER, k.c.border_muted)
+                .clip_rounded(CARD_RADIUS)
+                // The border takes no layout room, and a channel's post rows fill their own
+                // surface (a swipe row does), so that pane sits inside its sides rather than over
+                // them (t-1050). The header and composer leave the top and foot clear.
+                .px(inset)
+                .child(pane),
+        )
+}
+
+/// A card's hairline, which its pane sits inside.
+const CARD_BORDER: f32 = 1.0;
 
 fn launch() -> State {
     State::new(

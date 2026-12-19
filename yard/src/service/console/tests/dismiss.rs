@@ -154,7 +154,7 @@ fn a_question_a_park_or_a_permission_is_refused_and_nothing_is_written() {
         .unwrap();
     world
         .store
-        .move_park(parked, "owner", "flywheel", "yours", || Ok(()))
+        .move_park(parked, "owner", "flywheel", Some("yours"), || Ok(()))
         .unwrap();
     // A park opens no thread (t-697): its notice to the owner is refused.
     let park = world

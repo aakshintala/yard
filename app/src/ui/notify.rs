@@ -16,8 +16,9 @@
 //! console takes the earlier ones back, and one the console can not be reached for stays kept until
 //! it is. The Mac waits on Rune for its address (`platform::notify::WAITS`).
 
+use rune::prefs::{FromPrefsValue, ToPrefsValue};
+use rune::rune_json::Value;
 use rune::{AppHandle, Tx};
-use serde::{Deserialize, Serialize};
 
 use super::{Screen, State};
 use crate::client::picture::WriteError;
@@ -49,10 +50,24 @@ pub struct Status {
 }
 
 /// A device the console keeps for this one.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Kept {
     origin: String,
     id: u64,
+}
+
+/// Kept as `[origin, id]`: Rune's preferences take typed values, not serde's.
+impl ToPrefsValue for Kept {
+    fn to_prefs_value(&self) -> Result<Value, String> {
+        (self.origin.as_str(), self.id).to_prefs_value()
+    }
+}
+
+impl FromPrefsValue for Kept {
+    fn from_prefs_value(value: &Value) -> Option<Self> {
+        let (origin, id) = <(String, u64)>::from_prefs_value(value)?;
+        Some(Kept { origin, id })
+    }
 }
 
 /// Reads the permission. Called once the saved session is back, so what it sends is signed in.
@@ -263,8 +278,10 @@ mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::platform::notify::{answer, set_permission, settings_opened};
-    use crate::ui::settings::tests::{click, reach, settings};
-    use crate::ui_tests::{KEPT as ORIGIN, PHONE, compare, has, read, runtime, texts, until};
+    use crate::ui::settings::tests::{reach, settings};
+    use crate::ui_tests::{
+        KEPT as ORIGIN, PHONE, click, compare, has, read, runtime, texts, until,
+    };
 
     fn push_on(fake: &Fake) {
         fake.serve(

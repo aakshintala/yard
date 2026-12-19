@@ -1,7 +1,8 @@
 //! The thread's rail (console-api.md, Screens, "The thread's rail" and "The thread's bar";
-//! D-795-1): Waiting on you, Decisions, Tickets this thread made, Also mentioned, and Continues
-//! and Continued in. Summary and On the shelf are not drawn. The questions come from the
-//! thread's posts and the tickets from `refs[]`.
+//! D-795-1): Waiting on you, Decisions, On the shelf, Tickets this thread made, Also mentioned,
+//! and Continues and Continued in. Summary is not drawn. The questions come from the thread's
+//! posts, the tickets from `refs[]`, and On the shelf from `shelf[]`: the items of the channel's
+//! shelf that came from this thread, each opening its file, link or ticket.
 //!
 //! From 900 points the rail is a 360 point panel that drops under the thread's bar from its own
 //! glyph there, and closes on the glyph, Escape or a press outside it (app.md, On the Mac). Under
@@ -14,7 +15,7 @@ use rune_kit::{
 
 use super::{Read, Thread};
 use crate::client::thread::{self as client, Ref};
-use crate::ui::{Screen, State, WIDE, cards};
+use crate::ui::{Screen, State, WIDE, cards, icons};
 
 /// The rail's glyph in the bar: a panel with its right column.
 static PANEL: Icon = Icon::svg(
@@ -59,6 +60,10 @@ enum Mark {
     Open,
     Done,
     Thread,
+    /// A shelf item, by its kind.
+    File,
+    Link,
+    Ticket,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +74,10 @@ enum Go {
     Thread(u64, String),
     /// "<n> done": opens the done tickets in place.
     Fold,
+    /// A file on the shelf, by its id: opens in the console's viewer.
+    File(String),
+    /// A link on the shelf: opens at its address.
+    Link(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +118,28 @@ fn of_ref(r: &Ref) -> Line {
         () => Mark::Open,
     };
     ticket(r, mark)
+}
+
+/// A shelf item from this thread: "Pinned" at the right when pinned, and a ticket's id.
+fn shelved(item: &crate::client::shelf::Item) -> Line {
+    let (mark, go) = match item.kind.as_str() {
+        "file" => (Mark::File, Go::File(item.reference.clone())),
+        "ticket" => (Mark::Ticket, Go::Ticket(item.reference.clone())),
+        _ => (Mark::Link, Go::Link(item.reference.clone())),
+    };
+    let shown = match (item.pinned_by.is_some(), item.kind == "ticket") {
+        (true, true) => Some(format!("Pinned · {}", item.reference)),
+        (true, false) => Some("Pinned".to_owned()),
+        (false, true) => Some(item.reference.clone()),
+        (false, false) => None,
+    };
+    Line {
+        mark,
+        title: item.title.clone(),
+        chosen: None,
+        shown,
+        go,
+    }
 }
 
 fn linked(l: &client::Linked) -> Line {
@@ -170,6 +201,7 @@ impl Rail {
         let sections = [
             ("Waiting on you", waiting),
             ("Decisions", decisions),
+            ("On the shelf", thread.shelf.iter().map(shelved).collect()),
             ("Tickets this thread made", made_lines),
             ("Also mentioned", mentioned),
             ("Continues, Continued in", continues),
@@ -323,6 +355,13 @@ fn press(st: &mut State, id: u64, go: &Go, tx: &mut Tx) {
                 super::open(st, origin, *to, title.clone());
             }
         }
+        Go::File(file) => {
+            if let (Some(t), Ok(file)) = (super::find(st, id), file.parse()) {
+                let url = crate::client::files::viewer(&t.origin, file);
+                crate::platform::open_url(tx, &url);
+            }
+        }
+        Go::Link(url) => crate::platform::open_url(tx, url),
         Go::Fold => {}
     }
 }
@@ -338,6 +377,9 @@ fn line(id: u64, at: usize, l: &Line, k: &Kit) -> El {
             .border(1.0, k.c.text_muted),
         Mark::Done => icon(&TICK, GLYPH + 3.0).color(k.c.success.fg),
         Mark::Thread => icon(&CHEVRON, GLYPH + 3.0).color(k.c.text_muted),
+        Mark::File => icon(&icons::FILE, GLYPH + 3.0).color(k.c.text_muted),
+        Mark::Link => icon(&icons::LINK, GLYPH + 3.0).color(k.c.text_muted),
+        Mark::Ticket => icon(&icons::TICKETS, GLYPH + 3.0).color(k.c.text_muted),
     };
     let mut words = col()
         .grow(1.0)
@@ -515,6 +557,13 @@ mod tests {
             r("t-13", "Hold fiber merges", "done", true, false, "t-13"),
             r("t-14", "The socket test", "done", false, false, "#40"),
         ]);
+        thread["shelf"] = serde_json::json!([
+            {"id": 7, "kind": "link", "ref": "https://example.com/disks", "title": "Disk prices",
+                "by": "owner", "at": 1796200000000_i64, "topic": 500,
+                "pinned_by": "owner", "pinned_at": 1796200060000_i64},
+            {"id": 4, "kind": "file", "ref": "2", "title": "queue.log", "by": "coder",
+                "at": 1796210460000_i64, "topic": 500},
+        ]);
         fake.serve("/api/topics/500", thread.to_string());
     }
 
@@ -523,7 +572,7 @@ mod tests {
         let mut out = Vec::new();
         for at in 0.. {
             let key = format!("rail-row-{at}");
-            let Some(l) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&key)) else {
+            let Some(l) = crate::ui_tests::on_screen(rt).into_iter().find(|e| e.key.as_deref() == Some(&key)) else {
                 break;
             };
             out.push(l.label.unwrap_or_default());
@@ -531,9 +580,10 @@ mod tests {
         out
     }
 
-    const HEADS: [&str; 5] = [
+    const HEADS: [&str; 6] = [
         "Waiting on you",
         "Decisions",
+        "On the shelf",
         "Tickets this thread made",
         "Also mentioned",
         "Continues, Continued in",
@@ -544,9 +594,8 @@ mod tests {
         for head in HEADS {
             assert!(shown.contains(&head.to_owned()), "{head}: {shown:?}");
         }
-        for left_out in ["Summary", "On the shelf"] {
-            assert!(!shown.contains(&left_out.to_owned()), "{left_out} is not drawn");
-        }
+        assert!(!shown.contains(&"Summary".to_owned()), "Summary is not drawn");
+        assert!(shown.contains(&"Pinned".to_owned()), "a pinned item says so: {shown:?}");
         assert!(shown.contains(&"#40".to_owned()), "a ref shows as sent: {shown:?}");
         assert_eq!(
             rows(rt),
@@ -554,6 +603,8 @@ mod tests {
                 "Keep the Mac's queue as a spare?",
                 "Pick the box's disk",
                 "Move the queue now, or after the third box worker?, Move now with 2 workers",
+                "Disk prices",
+                "queue.log",
                 // A parked ticket shows in Waiting on you and in its own section too.
                 "Pick the box's disk",
                 "Add a box worker",
@@ -571,12 +622,12 @@ mod tests {
         served(&fake);
         let mut rt = opened(&fake, WIDE, 500);
         assert!(!has(&rt, "thread-actions"), "no ⋯ from 900");
-        let glyph = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("thread-rail"));
+        let glyph = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("thread-rail"));
         assert_eq!(glyph.and_then(|e| e.label).as_deref(), Some("Thread details, 2 waiting on you"));
         assert!(texts(&rt).contains(&"2".to_owned()), "the amber count");
         assert!(!has(&rt, "rail-panel"));
 
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rail-panel"));
         let [x, y, w, h] = crate::ui_tests::rect(&rt, "rail-panel");
@@ -587,24 +638,24 @@ mod tests {
         crate::ui_tests::compare(&mut rt, "thread-rail-mac");
 
         // "3 done" opens the done tickets in place.
-        rt.click("rail-row-5");
+        crate::ui_tests::tap(&mut rt, "rail-row-7");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rail-panel"), "the fold opens in place");
-        let made: Vec<String> = rows(&rt)[3..8].to_vec();
+        let made: Vec<String> = rows(&rt)[5..10].to_vec();
         assert_eq!(made, ["Pick the box's disk", "Add a box worker", "Move the socket", "Shorten the run path", "Hold fiber merges"]);
 
         press(&mut rt, Key::Escape);
         assert!(!has(&rt, "rail-panel"), "Escape closes it");
         assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(_))), "and leaves the thread");
 
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         assert!(rows(&rt).contains(&"3 done".to_owned()), "the fold is shut again");
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "rail-panel"), "the glyph closes it");
 
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         rt.pointer_down(x - 40.0, y + h / 2.0);
         rt.frame(1.0 / 60.0);
@@ -613,13 +664,76 @@ mod tests {
         assert!(!has(&rt, "rail-panel"), "a press outside closes it");
 
         // A ticket row opens the ticket, and closes the panel.
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
-        rt.click("rail-row-1");
+        crate::ui_tests::tap(&mut rt, "rail-row-1");
         rt.frame(1.0 / 60.0);
         let ticket = read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Ticket(t) if t.id == "t-9")));
         assert!(ticket, "t-9 opens");
         assert!(!has(&rt, "rail-panel"));
+    }
+
+    fn item(kind: &str, reference: &str, pinned: bool) -> crate::client::shelf::Item {
+        crate::client::shelf::Item {
+            id: 1,
+            kind: kind.into(),
+            reference: reference.into(),
+            title: "T".into(),
+            by: "owner".into(),
+            at: 0,
+            topic: Some(500),
+            pinned_by: pinned.then(|| "owner".to_owned()),
+            pinned_at: None,
+            state: None,
+            lane: None,
+        }
+    }
+
+    #[test]
+    fn shelf_rows_go_to_their_item_and_a_pinned_ticket_keeps_its_id() {
+        assert_eq!(shelved(&item("file", "4", false)).go, Go::File("4".into()));
+        assert_eq!(shelved(&item("link", "https://e.test/", false)).go, Go::Link("https://e.test/".into()));
+        assert_eq!(shelved(&item("ticket", "t-9", false)).go, Go::Ticket("t-9".into()));
+        assert_eq!(shelved(&item("ticket", "t-9", false)).shown.as_deref(), Some("t-9"));
+        assert_eq!(shelved(&item("ticket", "t-9", true)).shown.as_deref(), Some("Pinned · t-9"));
+        assert_eq!(shelved(&item("file", "4", true)).shown.as_deref(), Some("Pinned"));
+        assert_eq!(shelved(&item("file", "4", false)).shown, None);
+    }
+
+    #[test]
+    fn pressing_a_shelf_file_row_or_link_row_opens_its_address() {
+        for (title, address) in [
+            ("Disk prices", "https://example.com/disks".to_owned()),
+            ("queue.log", crate::client::files::viewer(crate::ui_tests::KEPT, 2)),
+        ] {
+            let fake = Arc::new(Fake::console());
+            served(&fake);
+            let mut rt = opened(&fake, WIDE, 500);
+            rt.click("thread-rail");
+            rt.frame(1.0 / 60.0);
+            let at = rows(&rt).iter().position(|l| l == title).expect(title);
+            rt.click(&format!("rail-row-{at}"));
+            assert_eq!(rt.take_url_requests(), [address], "{title}");
+        }
+    }
+
+    #[test]
+    fn pressing_a_shelf_ticket_row_opens_the_ticket() {
+        let fake = Arc::new(Fake::console());
+        let mut thread: serde_json::Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+        thread["id"] = 500.into();
+        thread["shelf"] = serde_json::json!([
+            {"id": 9, "kind": "ticket", "ref": "t-44", "title": "Shelved ticket", "by": "owner",
+                "at": 1796200000000_i64, "topic": 500, "state": "open"},
+        ]);
+        fake.serve("/api/topics/500", thread.to_string());
+        let mut rt = opened(&fake, WIDE, 500);
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        let at = rows(&rt).iter().position(|l| l == "Shelved ticket").expect("the shelf row");
+        rt.click(&format!("rail-row-{at}"));
+        crate::ui_tests::until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Ticket(t) if t.id == "t-44")));
     }
 
     #[test]
@@ -628,19 +742,19 @@ mod tests {
         served(&fake);
         let mut rt = opened(&fake, PHONE, 500);
         assert!(!has(&rt, "thread-rail"), "no panel glyph under 900");
-        rt.click("thread-more");
+        crate::ui_tests::tap(&mut rt, "thread-more");
         rt.frame(1.0 / 60.0);
-        let line = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("thread-details"));
+        let line = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("thread-details"));
         assert_eq!(line.and_then(|e| e.label).as_deref(), Some("Thread details, 2 waiting on you"));
         assert!(!has(&rt, "rail-body"), "the rail waits for its line");
 
-        rt.click("thread-details");
+        crate::ui_tests::tap(&mut rt, "thread-details");
         rt.frame(1.0 / 60.0);
         rows_shown(&rt);
         crate::ui_tests::compare(&mut rt, "thread-rail-iphone");
 
         // A thread row opens that thread, and the sheet closes.
-        rt.click("rail-row-8");
+        crate::ui_tests::tap(&mut rt, "rail-row-10");
         crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 85));
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "rail-body"), "the sheet closed");
@@ -655,9 +769,9 @@ mod tests {
         let mut rt = opened(&fake, WIDE, 500);
         let [_, y, _, h] = crate::ui_tests::rect(&rt, "post-34");
         assert!(y < 0.0 || y + h > WIDE.1, "the question starts out of view: y {y}, h {h}");
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
-        rt.click("rail-row-2");
+        crate::ui_tests::tap(&mut rt, "rail-row-2");
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "rail-panel"));
         assert!(has(&rt, "post-34"), "the question is drawn");
@@ -670,7 +784,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         served(&fake);
         let mut rt = opened(&fake, WIDE, 500);
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rail-panel"));
         rt.update(|st, _| crate::ui::back(st));
@@ -680,7 +794,7 @@ mod tests {
         });
         crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 500));
         rt.frame(1.0 / 60.0);
-        rt.click("thread-rail");
+        crate::ui_tests::tap(&mut rt, "thread-rail");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rail-panel"), "one press opens it");
     }

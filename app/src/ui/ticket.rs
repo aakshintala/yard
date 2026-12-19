@@ -2,7 +2,8 @@
 //! the status block, the facts and the sections, read from `GET /api/tickets/{id}` and its
 //! sessions. From 900 points the facts are a 240-point rail beside a main column of at most 680
 //! that scrolls; narrower, one column with the facts as a tinted panel. A parked ticket's block
-//! holds Unpark and Answer, the page's only buttons, and Move to a role in ⋯.
+//! holds Unpark and Answer, the page's only buttons, and Move to a role in ⋯. The header's
+//! shelf glyph is "Put on shelf" (`shelf.rs`); the shelves it is on are the fact "On the shelf".
 //!
 //! Its Markdown (the problem, each section, Done-when items, decisions and a park's reason) draws
 //! as a post's does (`links::drawn`, app.md, Tickets in the app); titles stay plain.
@@ -16,10 +17,10 @@ use rune_kit::{Button, ButtonVariant, Kit, MarkdownStyle};
 
 use super::channel::{self, Place};
 use super::settings::note;
-use super::stub::Stub;
 use super::ticket_sheet::{self, Which};
 use super::{Device, Screen, State, home, links, thread, tickets};
 use crate::client::nav::Nav;
+use crate::client::shelf::Put;
 use crate::client::ticket::{self as client, Detail, Edge, Entry, Phase, Run, Stand};
 
 pub struct Ticket {
@@ -206,7 +207,7 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
             if st.device.phone {
                 st.boxed = Some(super::attach::Target::Reply(topic));
             }
-            return tx.focus_when_shown("reply", false);
+            return super::focus_opened(st, tx, "reply", false);
         }
         let (taker, id) = (t.taker.clone(), t.id.clone());
         channel::open(st, Place::Role(taker));
@@ -218,7 +219,7 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         if st.device.phone {
             st.boxed = Some(super::attach::Target::NewThread);
         }
-        tx.focus_when_shown("compose-text", false);
+        super::focus_opened(st, tx, "compose-text", false);
     }
 }
 
@@ -361,20 +362,38 @@ fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option<String>) {
 }
 
 pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
-    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
+    let mut bar = super::card::bar(device);
     if back {
+        bar = bar.child(super::icons::back(k));
+    }
+    // In a card the id is the title, at the card's size.
+    let id = if super::card::on(device) {
+        super::card::title(t.id.clone(), device, k)
+    } else {
+        text(t.id.clone()).font(k.ty.small).color(k.c.text_muted)
+    };
+    let id = id.min_w(0.0).key("ticket-id");
+    if super::card::on(device) {
+        // The ticket's own title is the quiet line after its id.
+        let quiet = match &t.read {
+            Read::Ready(d) => super::card::quiet(d.title.clone(), device, k),
+            Read::Loading => super::card::waiting(false, device, k),
+            Read::Failed => super::card::waiting(true, device, k),
+            Read::Missing => None,
+        };
+        bar = bar.child(super::card::words(id, quiet));
+    } else {
+        bar = bar.child(id.grow(1.0));
+    }
+    if matches!(t.read, Read::Ready(_)) {
+        let (at, id) = (t.at, t.id.clone());
         bar = bar.child(
-            super::icons::back(k),
+            super::icons::glyph(&super::icons::SHELF, "Put on shelf")
+                .on_press(move |st: &mut State| super::shelf::ask(st, Put::Ticket(id.clone()), Some(at)))
+                .build(k)
+                .key("ticket-put-shelf"),
         );
     }
-    bar = bar.child(
-        text(t.id.clone())
-            .font(k.ty.small)
-            .color(k.c.text_muted)
-            .grow(1.0)
-            .min_w(0.0)
-            .key("ticket-id"),
-    );
     if t.card && !back {
         let at = t.at;
         bar = bar
@@ -427,13 +446,17 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
             .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
             .scroll(ScrollSpec::default())
             .children(facts(t, d, false, k));
-        let scroller = col()
-            .key("ticket-main")
-            .grow(1.0)
-            .min_w(0.0)
-            .h_full()
-            .scroll(ScrollSpec::default())
-            .child(main);
+        let rail = super::card::follow_beside(rail, device);
+        let scroller = super::card::follow(
+            col()
+                .key("ticket-main")
+                .grow(1.0)
+                .min_w(0.0)
+                .h_full()
+                .scroll(ScrollSpec::default())
+                .child(main),
+            device,
+        );
         // The ticket is 680 points wide with its rail beside it, the two centred together, so the
         // rail stays by the text on a wide window (console-api.md, "The Mac's shell, from 900px").
         let pair = row()
@@ -442,7 +465,7 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
             .h_full()
             .child(scroller)
             .child(rail);
-        page.child(
+        page.children(super::card::on(device).then(|| super::card::rule(device, k))).child(
             row()
                 .w_full()
                 .grow(1.0)
@@ -467,7 +490,7 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
             .child(head)
             .child(panel)
             .child(body);
-        page.child(
+        page.children(super::card::on(device).then(|| super::card::rule(device, k))).child(super::card::follow(
             col()
                 .key("ticket-main")
                 .w_full()
@@ -475,7 +498,8 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(main),
-        )
+            device,
+        ))
     }
 }
 
@@ -645,6 +669,10 @@ fn facts(t: &Ticket, d: &Detail, panel: bool, k: &Kit) -> Vec<El> {
             );
         }
         list.push(("Threads", threads));
+    }
+    if !d.shelves.is_empty() {
+        let shelves = d.shelves.iter().map(|s| quiet(s.title.clone()).key(format!("ticket-shelf-{}", s.work.as_deref().unwrap_or("general"))));
+        list.push(("On the shelf", col().gap(4.0).children(shelves)));
     }
     if let Some(at) = d.filed_at() {
         list.push(("Filed", quiet(super::when(at))));
@@ -941,16 +969,13 @@ fn step(e: &Entry, nav: Option<&Nav>, key: String, k: &Kit) -> El {
         Some(Stand::Failure) => {
             let mut r = line(e.at, e.line(), true, k);
             if let Some(run) = e.run {
-                let stub = format!("Session {run}");
                 r = r.child(
                     text("Log")
                         .font(k.ty.ui)
                         .color(k.c.text_base)
                         .role("link")
                         .label(format!("Log of session {run}"))
-                        .on_press(move |st: &mut State| {
-                            super::push(st, Screen::Stub(Stub::new(stub.clone())))
-                        })
+                        .on_press(move |st: &mut State| super::session::open(st, run, None))
                         .key(format!("step-log-{key}")),
                 );
             }
@@ -1007,7 +1032,7 @@ fn step(e: &Entry, nav: Option<&Nav>, key: String, k: &Kit) -> El {
 }
 
 /// The Sessions card (console-api.md, Sessions; D-327-1 (4)): a row per run, each opening the
-/// "Not built yet" stub until the run page is built.
+/// run's page.
 fn sessions(t: &Ticket, k: &Kit) -> El {
     let runs = t.runs.as_deref().unwrap_or_default();
     let mut s = section("ticket-sessions", "Sessions", Some(runs.len().to_string()), k);
@@ -1034,7 +1059,7 @@ fn sessions(t: &Ticket, k: &Kit) -> El {
             None => "running".into(),
         });
         detail.push(format!("{} events", r.events));
-        let stub = format!("Session {}", r.id);
+        let run = r.id;
         s = s.child(
             row()
                 .key(format!("session-{}", r.id))
@@ -1044,7 +1069,7 @@ fn sessions(t: &Ticket, k: &Kit) -> El {
                 .center_y()
                 .role("button")
                 .label(name.clone())
-                .on_press(move |st: &mut State| super::push(st, Screen::Stub(Stub::new(stub.clone()))))
+                .on_press(move |st: &mut State| super::session::open(st, run, None))
                 .child(text(name).font(k.ty.ui).color(k.c.text_base))
                 .child(
                     text(detail.join(" · "))

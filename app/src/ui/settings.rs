@@ -35,9 +35,7 @@ pub struct Settings {
 pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
-        bar = bar.child(
-            super::icons::back(k),
-        );
+        bar = bar.child(super::icons::back(k));
     }
     bar.child(
         text(title.to_owned())
@@ -47,6 +45,19 @@ pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
             .min_w(0.0)
             .fit(k),
     )
+}
+
+/// [`head`] for a pane drawn as a card or not, by `device`.
+fn head_in(title: &str, quiet: &str, back: bool, k: &Kit, device: &Device) -> El {
+    let mut bar = super::card::bar(device);
+    if back {
+        bar = bar.child(super::icons::back(k));
+    }
+    let title = super::card::title(title, device, k).min_w(0.0).fit(k);
+    if super::card::on(device) {
+        return bar.child(super::card::words(title, super::card::quiet(quiet, device, k)));
+    }
+    bar.child(title.grow(1.0))
 }
 
 /// Opens Settings: from the gear at the top right of home under 900 points, from the foot of
@@ -494,8 +505,9 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
         .key("settings")
         .w_full()
         .h_full()
-        .child(head("Settings", back, k))
-        .child(
+        .child(head_in("Settings", "This device and the console", back, k, device))
+        .children(super::card::on(device).then(|| super::card::rule(device, k)))
+        .child(super::card::follow(
             col()
                 .key("settings-list")
                 .w_full()
@@ -503,7 +515,8 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(list),
-        )
+            device,
+        ))
         .child(foot(system, &p.origin, device, k))
 }
 
@@ -519,7 +532,7 @@ pub(super) mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, MAC, PHONE, compare, has, home_settled, kept, press, read, rect, runtime,
+        KEPT, MAC, PHONE, click, compare, has, home_settled, kept, press, read, rect, runtime,
         settings_open,
         texts, until,
     };
@@ -531,23 +544,23 @@ pub(super) mod tests {
         rt
     }
 
-    pub(crate) fn click(rt: &mut Runtime<State>, key: &str) {
-        rt.click(key);
-        rt.frame(1.0 / 60.0);
-    }
 
-    /// Scrolls the list of Settings until the row `key` is in view.
+    /// Scrolls the list the row `key` is in (Settings', or a section's) until the row shows.
     pub(crate) fn reach(rt: &mut Runtime<State>, key: &str) {
         for _ in 0..8 {
-            let rect = |k: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect);
-            let (Some(list), Some(at)) = (rect("settings-list"), rect(key)) else {
+            let Some(e) = crate::ui_tests::element(rt, key) else {
                 return;
             };
-            if at[1] >= list[1] && at[1] + at[3] <= list[1] + list[3] {
+            if e.visible[3] >= e.rect[3] {
                 return;
             }
-            let dy = if at[1] < list[1] { 300.0 } else { -300.0 };
-            rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, dy);
+            // Over the row's list: what shows of the row, else the middle of the screen.
+            let screen = crate::ui_tests::element(rt, "kit-root").expect("the kit's root").rect;
+            let (x, y) = match e.visible[3] > 0.0 {
+                true => (e.visible[0] + e.visible[2] / 2.0, e.visible[1] + e.visible[3] / 2.0),
+                false => (screen[2] / 2.0, screen[3] / 2.0),
+            };
+            rt.wheel(x, y, if e.rect[1] < y { 300.0 } else { -300.0 });
             for _ in 0..40 {
                 rt.frame(1.0 / 60.0);
             }
@@ -677,7 +690,7 @@ pub(super) mod tests {
         fake.serve("/api/push", crate::fixtures::push::PUSH_OFF);
         fake.hold_reads("/api/push");
         let mut rt = home(&fake, PHONE);
-        rt.click("home-settings");
+        crate::ui_tests::tap(&mut rt, "home-settings");
         rt.frame(1.0 / 60.0);
         until(&mut rt, |st| matches!(st.top(), Screen::Settings(_)));
         assert!(read(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_none())));
@@ -1033,7 +1046,7 @@ pub(super) mod tests {
 
     /// The ink of the first text showing `words`.
     fn ink_of(rt: &Runtime<State>, words: &str) -> rune::Color {
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| e.text.as_deref() == Some(words))
             .unwrap_or_else(|| panic!("no {words:?} in {:?}", texts(rt)))

@@ -7,6 +7,7 @@
 //! It takes the calls the worker takes from yardd (`launch`, `find`,
 //! `result`, `fetch`, `cancel`, `git`), plus `jobs`, which lists its job dirs
 //! for `register.jobs`, `repos`, which lists its clones for `capacity.repos`,
+//! `cargo`, which `yard doctor` sends to learn what a build gets,
 //! and it sends `ended` when a job ends, which the
 //! worker forwards as `finished`.
 //!
@@ -52,6 +53,7 @@ use crate::ports::job_runner::{
 };
 use crate::types::TicketId;
 
+mod cargo;
 mod remove;
 
 /// How long `watch` gives a job dir's supervisor to take its lock.
@@ -339,6 +341,7 @@ impl Runner {
                     .map(Answer::Value)
                     .map_err(|e| failed(e.to_string())),
             ),
+            Message::Cargo { id, repos } => (id, self.cargo(&repos)),
             Message::ToolsTree {
                 id,
                 repo,
@@ -554,11 +557,7 @@ impl Runner {
         if let Some(parent) = dir.parent() {
             fs::create_dir_all(parent).map_err(|error| io(parent, error))?;
         }
-        for part in parts
-            .iter()
-            .copied()
-            .chain([order.ticket.to_string().as_str()])
-        {
+        for part in parts.iter().copied().chain([order.key_ticket().as_str()]) {
             private_dir(&dir).map_err(|error| io(&dir, error))?;
             dir.push(part);
         }
@@ -694,7 +693,7 @@ impl Runner {
         arrived: Instant,
         open: impl FnOnce() -> bool,
     ) -> Result<Answer, PortError> {
-        let ticket = order.ticket.to_string();
+        let ticket = order.key_ticket();
         if key_ticket(key) != Some(ticket.as_str()) {
             return Err(failed(format!("key {key} is not of {ticket}")));
         }
@@ -1568,9 +1567,6 @@ impl Runner {
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }
-                GitCall::ClampCeilings { worktree, merge } => {
-                    json(serde_json::to_value(git.clamp_ceilings(&worktree, &merge)?))
-                }
                 GitCall::AbortMerge { worktree } => {
                     json(serde_json::to_value(git.abort_merge(&worktree)?))
                 }
@@ -1720,6 +1716,9 @@ impl Runner {
                 GitCall::RemoveWorktree { repo } => {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
+                GitCall::RemoveScratchCheckout { repo } => json(serde_json::to_value(
+                    git.remove_scratch_checkout(&repo, ticket)?,
+                )),
                 GitCall::ScratchCheckout { repo, commit } => json(serde_json::to_value(
                     git.scratch_checkout(&repo, ticket, &commit)?,
                 )),

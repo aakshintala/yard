@@ -58,6 +58,7 @@ fn a_fix_is_verified_even_when_its_last_open_finding_was_settled() {
         findings: vec![FindingId(1)],
         by: "flywheel".to_string(),
         cause: Some(Cause::Disputed),
+        ruling: None,
     });
     assert_eq!(at(&events, None), Position::Run(Step::Verify));
 }
@@ -668,6 +669,7 @@ fn a_settled_stuck_finding_parks_no_more() {
         findings: vec![FindingId(1)],
         by: "flywheel".to_string(),
         cause: Some(Cause::Disputed),
+        ruling: None,
     });
     assert_eq!(
         next_step(TicketKind::Task.into(), &Facts::fold(&events)),
@@ -1141,12 +1143,9 @@ fn a_fix_step_with_every_finding_settled_and_a_green_head_starts_no_job() {
         findings: vec![FindingId(1)],
         by: "flywheel".to_string(),
         cause: Some(Cause::Disputed),
+        ruling: None,
     });
-    events.push(Event::TicketPlaced {
-        node: "fix".to_string(),
-        by: "coordinator".to_string(),
-        decision: "D-1-1".to_string(),
-    });
+    // Not placed at fix: a placement runs the fix whatever is open (t-1037).
     let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
 }
@@ -1158,6 +1157,7 @@ fn a_fix_step_with_one_open_finding_and_a_green_head_still_runs() {
         findings: vec![FindingId(1)],
         by: "flywheel".to_string(),
         cause: Some(Cause::Disputed),
+        ruling: None,
     });
     events.push(Event::TicketPlaced {
         node: "fix".to_string(),
@@ -1178,6 +1178,7 @@ fn an_unpark_with_every_finding_settled_and_a_green_head_goes_on_to_merge() {
         findings: vec![FindingId(1)],
         by: "flywheel".to_string(),
         cause: Some(Cause::Disputed),
+        ruling: None,
     });
     events.push(Event::Parked(ParkReport {
         step: Step::Fix,

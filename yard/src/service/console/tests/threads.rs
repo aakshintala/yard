@@ -1,7 +1,7 @@
 //! The thread reads and writes of console-api.md ticket 15 through a
 //! socket: `GET /api/nav`, the thread list's queries, a thread, Direct, and
 //! the writes that start, place, unsubscribe and continue a thread and open a
-//! piece of work or a stream, each in its tier.
+//! channel, each in its tier.
 
 use std::collections::BTreeSet;
 
@@ -515,8 +515,8 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
         (&nav["works"][1]["open"], &nav["works"][1]["waiting"]),
         (&json!(0), &json!(false))
     );
-    // A stream's thread between roles counts in the stream, not in the
-    // owner's lists.
+    // A kept channel's thread between roles counts in the channel, not in
+    // the owner's lists.
     placed(
         &world,
         "switchyard",
@@ -645,6 +645,30 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
         .append_event(t, "merge.done", &json!({}))
         .unwrap();
     assert_eq!(json_of(&world, "/api/nav")["merged_today"], 1);
+}
+
+/// `open_tickets` on `GET /api/nav` counts every ticket not closed, a blocked
+/// or held one included, so Home need not read the whole list (t-1095).
+#[test]
+fn nav_counts_the_open_tickets() {
+    let world = world("nav-open-tickets", Duration::from_secs(5));
+    let open = || {
+        json_of(&world, "/api/nav")["open_tickets"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(open(), 0);
+    let first = super::tickets::ticket(&world, "example/yard", "First", "", None);
+    let held = super::tickets::ticket(&world, "example/yard", "Held", "", None);
+    let until = crate::types::Timestamp(1_796_601_600_000);
+    world
+        .store
+        .hold(held, &crate::store::Hold::Date { until })
+        .unwrap();
+    let blocked = crate::store::testing::ticket(&world.store, "Blocked", &[first]).id;
+    assert_eq!(open(), 3);
+    world.store.close_ticket(first).unwrap();
+    assert_eq!(open(), 2, "{blocked} is still open");
 }
 
 #[test]
@@ -1562,7 +1586,7 @@ fn a_thread_started_with_no_role_is_triaged_and_is_trouble_after_an_hour_until_p
 }
 
 #[test]
-fn works_opens_a_piece_of_work_in_a_session_and_a_stream_with_its_challenge() {
+fn works_opens_a_channel_in_a_session_and_one_with_a_keeper_with_its_challenge() {
     let (world, phone) = enrolled_with("threads-works", false);
     let works = "/api/works";
     let value = ok(
@@ -1590,20 +1614,25 @@ fn works_opens_a_piece_of_work_in_a_session_and_a_stream_with_its_challenge() {
         json!({"name": "Docs", "scope": ""}),
         json!({"name": long, "scope": "Too long."}),
         json!({"name": "Docs", "scope": "Two\nlines."}),
-        json!({"name": "Docs", "scope": "A keeper.", "keeper": "surveyor"}),
     ] {
         refused(&world, &phone, works, bad, "400");
     }
-    // A stream's body is checked once its challenge is through.
-    for bad in [
-        json!({"name": "Docs", "scope": "No keeper.", "stream": true}),
-        json!({"name": "Docs", "scope": "Odd keeper.", "stream": true, "keeper": "nobody"}),
-    ] {
-        let (code, value) = pressed(&world, &phone, works, &bad.to_string());
-        assert_eq!(code, "400", "{bad}: {value}");
-    }
-    // A stream is an action: refused without its challenge, then opened.
-    let stream = json!({"name": "Flaky tests", "scope": "One per test.", "stream": true, "keeper": "switchyard"}).to_string();
+    // A keeper's body is checked once its challenge is through.
+    let bad = json!({"name": "Docs", "scope": "Odd keeper.", "keeper": "nobody"});
+    let (code, value) = pressed(&world, &phone, works, &bad.to_string());
+    assert_eq!(code, "400", "{bad}: {value}");
+    // The console's old `stream` flag is read and ignored: it opens a
+    // channel without a keeper.
+    let (code, value) = write(
+        &world,
+        &phone,
+        works,
+        &json!({"name": "Docs", "scope": "Old flag.", "stream": true}),
+    );
+    assert_eq!(code, "200", "{value}");
+    // A keeper is an action: refused without its challenge, then opened.
+    let stream = json!({"name": "Flaky tests", "scope": "One per test.", "keeper": "switchyard"})
+        .to_string();
     let answer = request(
         world.addr,
         Some(&phone.session),
@@ -1619,15 +1648,15 @@ fn works_opens_a_piece_of_work_in_a_session_and_a_stream_with_its_challenge() {
     assert_eq!(code, "200", "{value}");
     let nav = json_of(&world, "/api/nav");
     assert_eq!(
-        (&nav["works"][1]["slug"], &nav["works"][1]["keeper"]),
+        (&nav["works"][2]["slug"], &nav["works"][2]["keeper"]),
         (&json!("flaky-tests"), &json!("switchyard"))
     );
 }
 
 #[test]
-fn with_signed_writes_on_a_stream_needs_an_assertion_and_the_session_writes_do_not() {
+fn with_signed_writes_a_kept_channel_needs_an_assertion_and_the_session_writes_do_not() {
     let (world, phone) = enrolled_with("threads-signed", true);
-    let stream = json!({"name": "Flaky tests", "scope": "One per test.", "stream": true, "keeper": "switchyard"});
+    let stream = json!({"name": "Flaky tests", "scope": "One per test.", "keeper": "switchyard"});
     let (code, value) = write(&world, &phone, "/api/works", &stream);
     assert_eq!(
         (code.as_str(), &value["error"]),
@@ -1703,7 +1732,7 @@ fn an_answer_stores_the_owners_words_after_the_option() {
 }
 
 #[test]
-fn work_and_all_combine_and_a_non_stream_work_lists_only_the_owners_threads_without_all() {
+fn a_channel_lists_every_thread_in_it_the_owner_subscribed_or_not() {
     let (world, phone) = enrolled_with("threads-work-all", false);
     open_work(&world, "eval", None);
     open_work(&world, "flaky-tests", Some("switchyard"));
@@ -1733,7 +1762,7 @@ fn work_and_all_combine_and_a_non_stream_work_lists_only_the_owners_threads_with
         .store
         .place_topic(between, Some("eval"), "surveyor")
         .unwrap();
-    let in_stream = placed(
+    let in_kept = placed(
         &world,
         "switchyard",
         "flywheel",
@@ -1743,13 +1772,24 @@ fn work_and_all_combine_and_a_non_stream_work_lists_only_the_owners_threads_with
     );
 
     let list = |query: &str| ids(&json_of(&world, &format!("/api/topics?{query}")));
-    // An ordinary piece of work lists what the owner takes part in.
-    assert_eq!(list("work=eval"), [mine]);
-    // `all` widens the membership and keeps the work.
+    // A channel lists every thread in it, the owner subscribed or not, and
+    // `all` changes nothing there.
+    assert_eq!(list("work=eval"), [mine, between]);
     assert_eq!(list("work=eval&all=1"), [mine, between]);
-    assert!(!list("work=eval&all=1").contains(&elsewhere));
-    // A stream lists its threads in full without it.
-    assert_eq!(list("work=flaky-tests"), [in_stream]);
+    assert!(!list("work=eval").contains(&elsewhere));
+    // The owner's default list still holds only what it takes part in.
+    assert!(!list("").contains(&between));
+    // A channel with a keeper reads the same way.
+    assert_eq!(list("work=flaky-tests"), [in_kept]);
+    // Its count is the threads in it that need the owner: none here.
+    let nav = json_of(&world, "/api/nav");
+    let eval = nav["works"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["slug"] == "eval")
+        .unwrap();
+    assert_eq!((&eval["open"], &eval["needs_you"]), (&json!(2), &json!(0)));
 }
 
 #[test]

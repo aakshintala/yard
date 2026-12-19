@@ -18,10 +18,9 @@ impl Facts {
         self.second_review.as_ref().is_some_and(|due| {
             Some(&due.head) == self.head.as_ref()
                 && due.check.is_empty()
-                && !self
-                    .approvals
-                    .iter()
-                    .any(|(role, head)| *role == due.role && *head == due.head)
+                && !self.approvals.iter().any(|(role, head)| {
+                    (*role == due.role || role == crate::store::ADMIN) && *head == due.head
+                })
         })
     }
 
@@ -291,6 +290,9 @@ impl Facts {
                 Event::SecondReviewApproved { role, head } => {
                     facts.approvals.push((role.clone(), head.clone()));
                 }
+                Event::SecondReviewCarried { role, to, .. } => {
+                    facts.approvals.push((role.clone(), to.clone()));
+                }
                 Event::Diagnosed {
                     report,
                     verdict,
@@ -392,6 +394,7 @@ impl Facts {
                     facts.head_job = Some(JobKind::Build);
                     facts.repaired = false;
                     facts.check_failed = None;
+                    facts.placed_built = true;
                 }
                 Event::CeilingsRaised { commit, .. } => {
                     // Yard's raise of the ceilings is the head from here on,
@@ -487,8 +490,10 @@ impl Facts {
                         log,
                     });
                 }
-                Event::TicketPlaced { node, .. } => {
+                Event::TicketPlaced { node, decision, .. } => {
                     facts.placed = Some(node.clone());
+                    facts.placed_decision = Some(decision.clone());
+                    facts.placed_built = false;
                     facts.placed_repaired = false;
                     facts.placed_fixed = false;
                     facts.last_done = None;
@@ -1052,6 +1057,10 @@ impl Facts {
                 Event::ResolutionNoted { .. } => facts.noted = true,
                 Event::IssueClosed { .. } => facts.issue_closed = true,
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
+                Event::CheckWorktreeMade { .. } => {}
+                Event::CheckWorktreeRemoved { host } => {
+                    facts.check_worktrees_removed.push(host.clone());
+                }
                 Event::PrClosed { .. } => facts.pr_closed = true,
                 Event::SaveUnused { .. } => facts.save_unused = true,
                 Event::BranchDeleted { .. } => facts.branch_deleted = true,
@@ -1118,6 +1127,8 @@ impl Facts {
                     recheck,
                     ..
                 } => {
+                    // A plain reason is no decision the repair answers.
+                    let ruling = &ruling.clone().filter(|r| crate::conductor::names_decision(r));
                     facts.lost.clear();
                     facts.token_lost.clear();
                     facts.ci_fix = None;

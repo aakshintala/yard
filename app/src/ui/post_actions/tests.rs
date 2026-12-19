@@ -58,14 +58,17 @@ fn tooltip(rt: &mut Runtime<State>, key: &str) -> Option<String> {
 }
 
 fn name(rt: &Runtime<State>, key: &str) -> Option<String> {
-    rt.elements()
+    crate::ui_tests::on_screen(rt)
         .into_iter()
         .find(|e| e.key.as_deref() == Some(key))
         .and_then(|e| e.accessible_name)
 }
 
 fn keys(rt: &Runtime<State>) -> Vec<String> {
-    rt.elements().into_iter().filter_map(|e| e.key).collect()
+    crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .filter_map(|e| e.key)
+        .collect()
 }
 
 fn thread(st: &State) -> Option<&crate::ui::thread::Thread> {
@@ -87,7 +90,10 @@ fn draft(rt: &mut Runtime<State>) -> String {
 
 /// The key of the field holding focus: the keyed element whose path holds the focused one.
 fn focused(rt: &Runtime<State>) -> Option<String> {
-    let path = rt.elements().into_iter().find(|e| e.focused)?.path;
+    let path = crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .find(|e| e.focused)?
+        .path;
     ["reply", "compose-text", "emoji-search", "thread-title"]
         .into_iter()
         .find(|k| {
@@ -240,7 +246,7 @@ fn a_quick_reaction_reacts_in_one_press_and_draws_a_chip() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 90);
     hover(&mut rt, "acts-91");
-    rt.click("acts-91-react-thumbs up");
+    crate::ui_tests::tap(&mut rt, "acts-91-react-thumbs up");
     frames(&mut rt, 2);
     let sent = wrote(&mut rt, &fake, "/api/posts/91/reactions");
     assert_eq!(sent, vec![(Method::Json, json!({"emoji": "👍"}))]);
@@ -258,7 +264,7 @@ fn pressing_the_owners_chip_takes_the_reaction_away() {
         name(&rt, "acts-90-chip-0").as_deref(),
         Some("+1 1, you reacted")
     );
-    rt.click("acts-90-chip-0");
+    crate::ui_tests::tap(&mut rt, "acts-90-chip-0");
     frames(&mut rt, 2);
     let sent = wrote(&mut rt, &fake, "/api/posts/90/reactions");
     assert_eq!(sent, vec![(Method::Delete, json!({"emoji": "+1"}))]);
@@ -294,7 +300,7 @@ fn a_right_click_more_and_the_menu_key_open_one_menu() {
     assert!(!has(&rt, "menu-reply"));
     // ⋮ on the bar opens the same menu.
     hover(&mut rt, "acts-91");
-    rt.click("acts-91-more");
+    crate::ui_tests::tap(&mut rt, "acts-91-more");
     frames(&mut rt, 2);
     assert!(mac.iter().all(|k| has(&rt, k)), "{:?}", keys(&rt));
     press(&mut rt, Key::Escape);
@@ -323,7 +329,7 @@ fn with_text_selected_the_mac_offers_quote_above_it_and_in_the_menu() {
     rt.secondary_up(x + w / 2.0, y + h / 2.0);
     frames(&mut rt, 2);
     assert!(has(&rt, "menu-quote"));
-    rt.click("menu-quote");
+    crate::ui_tests::tap(&mut rt, "menu-quote");
     frames(&mut rt, 2);
     assert_eq!(draft(&mut rt), "> About two hours.\n\n");
     assert_eq!(quoting(&mut rt), Some(91));
@@ -342,7 +348,7 @@ fn quote_goes_after_what_the_box_holds_and_the_reply_answers_the_last_post_quote
     frames(&mut rt, 2);
     // On the iPhone Quote sits just under the selection.
     assert!(rect(&rt, "quote-91")[1] > rect(&rt, "body-91")[1]);
-    rt.click("quote-91");
+    crate::ui_tests::tap(&mut rt, "quote-91");
     frames(&mut rt, 2);
     assert_eq!(draft(&mut rt), "Before\n\n> About two hours.\n\n");
     assert_eq!(quoting(&mut rt), Some(91));
@@ -354,7 +360,7 @@ fn reply_in_thread_on_a_post_answers_it_and_the_reply_carries_reply_to() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 90);
     hover(&mut rt, "acts-91");
-    rt.click("acts-91-reply");
+    crate::ui_tests::tap(&mut rt, "acts-91-reply");
     frames(&mut rt, 2);
     assert_eq!(quoting(&mut rt), Some(91));
     assert_eq!(focused(&rt).as_deref(), Some("reply"));
@@ -398,8 +404,7 @@ fn a_swipe_inside_a_block_that_scrolls_sideways_scrolls_it_and_does_not_reply() 
     let mut rt = opened(&fake, PHONE, 600);
     // The block's box, and how far it is scrolled (the offset the runtime keeps by its key).
     let sideways = |rt: &Runtime<State>| {
-        let block = rt
-            .elements()
+        let block = crate::ui_tests::on_screen(rt)
             .into_iter()
             .filter(|e| e.scroll_axes[0] && e.rect[1] >= rect(rt, "body-602")[1])
             .map(|e| e.rect)
@@ -462,7 +467,7 @@ fn on_the_iphone_a_long_press_shows_the_reaction_row_above_the_menu() {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
     assert!(rect(&rt, "post-menu-reactions")[1] < rect(&rt, "menu-reply")[1]);
-    rt.click("menu-react-eyes");
+    crate::ui_tests::tap(&mut rt, "menu-react-eyes");
     let sent = wrote(&mut rt, &fake, "/api/posts/91/reactions");
     assert_eq!(sent, vec![(Method::Json, json!({"emoji": "👀"}))]);
 }
@@ -472,13 +477,13 @@ fn copy_text_copy_link_and_share_take_the_post() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 90);
     long_press(&mut rt, "acts-91");
-    rt.click("menu-copy");
+    crate::ui_tests::tap(&mut rt, "menu-copy");
     frames(&mut rt, 2);
     long_press(&mut rt, "acts-91");
-    rt.click("menu-link");
+    crate::ui_tests::tap(&mut rt, "menu-link");
     frames(&mut rt, 2);
     long_press(&mut rt, "acts-91");
-    rt.click("menu-share");
+    crate::ui_tests::tap(&mut rt, "menu-share");
     frames(&mut rt, 2);
     let (copied, shared) = read(&mut rt, |st| {
         (st.acts.copied.clone(), st.acts.shared.clone())
@@ -499,10 +504,10 @@ fn forward_opens_a_thread_there_with_the_post_quoted_and_linked_unsent() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 90);
     hover(&mut rt, "acts-91");
-    rt.click("acts-91-forward");
+    crate::ui_tests::tap(&mut rt, "acts-91-forward");
     frames(&mut rt, 2);
     assert!(has(&rt, "forward-picker-dialog"), "{:?}", keys(&rt));
-    rt.click("forward-0");
+    crate::ui_tests::tap(&mut rt, "forward-0");
     frames(&mut rt, 4);
     let text = read(&mut rt, |st| {
         st.screens.iter().find_map(|(_, s)| match s {
@@ -531,7 +536,7 @@ fn add_reaction_opens_a_picker_of_every_emoji_with_a_search_field() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 90);
     hover(&mut rt, "acts-91");
-    rt.click("acts-91-add");
+    crate::ui_tests::tap(&mut rt, "acts-91-add");
     frames(&mut rt, 2);
     assert!(
         has(&rt, "emoji-search") && has(&rt, "emoji-rocket"),
@@ -541,7 +546,7 @@ fn add_reaction_opens_a_picker_of_every_emoji_with_a_search_field() {
     rt.update(|st, _| st.acts.search.text = "rock".into());
     frames(&mut rt, 2);
     assert!(has(&rt, "emoji-rocket") && !has(&rt, "emoji-eyes"));
-    rt.click("emoji-rocket");
+    crate::ui_tests::tap(&mut rt, "emoji-rocket");
     let sent = wrote(&mut rt, &fake, "/api/posts/91/reactions");
     assert_eq!(sent, vec![(Method::Json, json!({"emoji": "🚀"}))]);
 }
@@ -556,12 +561,12 @@ fn the_picker_offers_every_emoji_a_cat_a_flag_and_a_skin_tone() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, WIDE, 90);
         hover(&mut rt, "acts-91");
-        rt.click("acts-91-add");
+        crate::ui_tests::tap(&mut rt, "acts-91-add");
         frames(&mut rt, 2);
         rt.update(|st, _| st.acts.search.text = search.into());
         frames(&mut rt, 2);
         assert!(has(&rt, key), "no {key} for {search:?}");
-        rt.click(key);
+        crate::ui_tests::tap(&mut rt, key);
         let sent = wrote(&mut rt, &fake, "/api/posts/91/reactions");
         assert_eq!(sent, vec![(Method::Json, json!({"emoji": emoji}))]);
     }
@@ -575,12 +580,12 @@ fn on_a_channel_entry_chips_draw_and_reply_opens_the_thread_with_its_box_in_focu
         name(&rt, "acts-entry-75-chip-0").as_deref(),
         Some("+1 1, you reacted")
     );
-    rt.click("acts-entry-75-chip-0");
+    crate::ui_tests::tap(&mut rt, "acts-entry-75-chip-0");
     let sent = wrote(&mut rt, &fake, "/api/posts/75/reactions");
     assert_eq!(sent, vec![(Method::Delete, json!({"emoji": "+1"}))]);
     hover(&mut rt, "acts-entry-75");
     assert!(has(&rt, "acts-entry-75-bar"));
-    rt.click("acts-entry-75-reply");
+    crate::ui_tests::tap(&mut rt, "acts-entry-75-reply");
     for _ in 0..600 {
         if has(&rt, "reply") {
             break;
@@ -679,7 +684,7 @@ fn an_ordinary_threads_root_has_no_reply_in_its_swipe_bar_or_menu() {
     hover(&mut rt, "acts-701");
     assert!(has(&rt, "acts-701-bar"), "{:?}", keys(&rt));
     assert!(!has(&rt, "acts-701-reply"), "{:?}", keys(&rt));
-    rt.click("acts-701-more");
+    crate::ui_tests::tap(&mut rt, "acts-701-more");
     frames(&mut rt, 2);
     assert!(
         has(&rt, "menu-copy") && !has(&rt, "menu-reply"),
@@ -708,10 +713,12 @@ fn an_ordinary_threads_root_has_no_reply_in_its_swipe_bar_or_menu() {
 #[test]
 fn a_direct_threads_first_message_keeps_reply_and_answers_it() {
     let fake = Arc::new(Fake::console());
+    // At the Mac's 800 points, inside the card's 52-point header, the first message's actions
+    // still show and its Reply answers it.
     let mut rt = opened(&fake, WIDE, 90);
     hover(&mut rt, "acts-90");
     assert!(has(&rt, "acts-90-reply"), "{:?}", keys(&rt));
-    rt.click("acts-90-reply");
+    crate::ui_tests::tap(&mut rt, "acts-90-reply");
     frames(&mut rt, 2);
     assert_eq!(quoting(&mut rt), Some(90));
     let mut rt = opened(&fake, PHONE, 90);
@@ -726,7 +733,7 @@ fn quote_on_a_roots_text_makes_the_reply_answer_the_root() {
     let mut rt = opened(&fake, WIDE, 700);
     rt.update(|_, tx| tx.select_all_text("body-701"));
     frames(&mut rt, 3);
-    rt.click("quote-701");
+    crate::ui_tests::tap(&mut rt, "quote-701");
     frames(&mut rt, 2);
     assert_eq!(draft(&mut rt), "> Root words\n\n");
     assert_eq!(quoting(&mut rt), Some(701));
@@ -745,7 +752,7 @@ fn share_sends_the_whole_post_however_long() {
     ordinary(&fake, 700, "Root", &text);
     let mut rt = opened(&fake, PHONE, 700);
     long_press(&mut rt, "acts-702");
-    rt.click("menu-share");
+    crate::ui_tests::tap(&mut rt, "menu-share");
     frames(&mut rt, 2);
     let shared = read(&mut rt, |st| st.acts.shared.clone());
     assert_eq!(shared.len(), 1);
@@ -796,9 +803,9 @@ fn copy_text_and_share_on_a_cut_entry_take_the_whole_post() {
         ("acts-entry-75-more", "menu-share"),
     ] {
         hover(&mut rt, "acts-entry-75");
-        rt.click(more);
+        crate::ui_tests::tap(&mut rt, more);
         frames(&mut rt, 2);
-        rt.click(item);
+        crate::ui_tests::tap(&mut rt, item);
         for _ in 0..600 {
             let n = read(&mut rt, |st| st.acts.copied.len() + st.acts.shared.len());
             if n > 0 && item == "menu-copy" || n > 1 {
@@ -821,9 +828,9 @@ fn forward_of_a_cut_entry_quotes_the_whole_post() {
     let fake = Arc::new(Fake::console());
     let mut rt = cut_entry(&fake, TALL, &whole);
     hover(&mut rt, "acts-entry-75");
-    rt.click("acts-entry-75-forward");
+    crate::ui_tests::tap(&mut rt, "acts-entry-75-forward");
     frames(&mut rt, 2);
-    rt.click("forward-0");
+    crate::ui_tests::tap(&mut rt, "forward-0");
     let mut text = String::new();
     for _ in 0..600 {
         text = read(&mut rt, |st| {
@@ -850,10 +857,10 @@ fn two_quick_taps_on_a_reaction_write_in_order_one_at_a_time() {
     let mut rt = opened(&fake, WIDE, 90);
     fake.hold_writes();
     hover(&mut rt, "acts-91");
-    rt.click("acts-91-react-thumbs up");
+    crate::ui_tests::tap(&mut rt, "acts-91-react-thumbs up");
     frames(&mut rt, 2);
     hover(&mut rt, "acts-91");
-    rt.click("acts-91-react-thumbs up");
+    crate::ui_tests::tap(&mut rt, "acts-91-react-thumbs up");
     frames(&mut rt, 2);
     for _ in 0..50 {
         rt.frame(1.0 / 60.0);
@@ -889,12 +896,12 @@ fn plus_one_and_eyes_each_react_in_one_press() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 90);
     hover(&mut rt, "acts-91");
-    rt.click("acts-91-react-+1");
+    crate::ui_tests::tap(&mut rt, "acts-91-react-+1");
     let sent = wrote(&mut rt, &fake, "/api/posts/91/reactions");
     assert_eq!(sent, vec![(Method::Json, json!({"emoji": "+1"}))]);
     frames(&mut rt, 4);
     hover(&mut rt, "acts-91");
-    rt.click("acts-91-react-eyes");
+    crate::ui_tests::tap(&mut rt, "acts-91-react-eyes");
     for _ in 0..600 {
         if writes(&fake, "/api/posts/91/reactions").len() == 2 {
             break;
@@ -924,4 +931,33 @@ fn on_the_mac_a_right_click_on_a_list_row_opens_the_threads_menu() {
     ] {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
+}
+
+#[test]
+fn put_on_shelf_on_a_cut_entry_offers_a_link_past_the_cut() {
+    let whole = format!(
+        "{}see https://example.test/after-the-cut",
+        "mid ".repeat(300)
+    );
+    let fake = Arc::new(Fake::console());
+    let mut rt = cut_entry(&fake, TALL, &whole);
+    hover(&mut rt, "acts-entry-75");
+    rt.click("acts-entry-75-more");
+    frames(&mut rt, 2);
+    assert!(
+        has(&rt, "menu-shelf"),
+        "a cut root may hold a link past the cut"
+    );
+    rt.click("menu-shelf");
+    for _ in 0..600 {
+        if has(&rt, "shelf-to-general") {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(
+        has(&rt, "shelf-to-general"),
+        "the whole post was read and its link is asked for"
+    );
 }

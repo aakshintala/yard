@@ -132,15 +132,15 @@ A `spec_gap` finding parks the ticket at once. Fix rounds cannot repair a ticket
 | When | The position would start a fix or merge and an open finding has cause `spec_gap` (from the last `review.done` or `verify.done` cause for it) that no `unparked` since names in `findings` |
 | Step | `fix`, before the fix job starts: the park is not a round |
 | `seen` | `spec gap for <role>: [<id>] <first line of text>`, one per finding |
-| Who is asked | The role that filed the ticket, from the new column `tickets.filed_by` (migration `<stamp>_ticket_filed_by.sql`, NULL for tickets filed before it). `yard ticket new` sets it from the actor. When it is NULL, `owner`, `yardd` or not a configured role, surveyor is asked, as owner of triage (spec 4.2). Config sets the last fallback: the repo's `[repos.<name>.import] triage` role, else `[console] triage`, is asked before surveyor (parks.md section 2) |
+| Who is asked | The role that filed the ticket, from the new column `tickets.filed_by` (migration `<stamp>_ticket_filed_by.sql`, NULL for tickets filed before it). `yard ticket new` sets it from the actor. When it is NULL, `owner`, `yardd` or not a configured role, the ticket's repo's role (`[repos.<name>] role`) is asked, as owner of triage (spec 4.2; parks.md section 2; amended: owner 2026-12-19, one role per repo) |
 | How it is asked | A `park` activation of that role (roles.md section 3), whatever its `parks` list holds: `spec_gap` ignores a `parks` override when the park's taker is chosen. Until activations exist, `yardd` posts an `alert` from `yardd` to that role with the ticket and the `seen` text |
 
 The role's moves:
 
 | Move | Command | Effect |
 |---|---|---|
-| Rule | `yard unpark <ticket> --ruling <text> [--doc <path>]` | Records `<text>` as a `role` decision (`D-<ticket>-<n>`) and appends `unparked` with `ruling` (the decision's name) and `findings` (the `spec_gap` ids it answers), in one transaction. The finding stays open with cause `spec_gap`; the next fix job gets the decision in its Amendments and implements it, and the verify closes it as usual. The ruling decides the finding: a surveyor hold a verify put on it is answered too, now and after any later verify, so the fix step fixes it and parks no `surveyor` asking again (t-616). The alert names this command as the one that rules |
-| The reviewer is wrong | `yard settle <ticket> <finding> --text <why>` (needs #85) | Closes the finding as `disputed`; when no unanswered `spec_gap` finding is left, it also releases the park |
+| Rule | `yard unpark <ticket> --ruling <text> [--doc <path>]` | Records `<text>` as a `role` decision (`D-<ticket>-<n>`) and appends `unparked` with `ruling` (the decision's name) and `findings` (the `spec_gap` ids it answers), in one transaction. The finding stays open with cause `spec_gap`; the next fix job gets the decision in its Amendments and implements it, and the verify closes it as usual. The ruling decides the finding: a `surveyor` hold a verify put on it is answered too, now and after any later verify, so the fix step fixes it and parks no `surveyor` asking again (t-616). On a `finding_stuck` park, where a ruled gap's fix was verified open twice, the ruling closes the stuck `spec_gap` findings as `yard settle` does (`findings.settled` with cause `disputed` and the ruling, before `unparked`): a verify reads the finding's own text and would keep it open and park again (t-1059). The alert names this command as the one that rules |
+| The reviewer is wrong | `yard settle <ticket> <finding> --ruling <why>` (needs #85; `--text` is its older name) | Closes the finding as `disputed`; when no unanswered `spec_gap` finding is left, it also releases the park |
 | The ticket is wrong | `yard ticket close <ticket> --note <why>` | The ticket closes; the role files the corrected ticket |
 
 `UNDECIDED:` findings. Every finding the review would have started with `UNDECIDED:` is a `spec_gap` finding, so the doc-line path of spec 4.5 and contracts.md Reviews is not reached by new findings. A lane's proposed doc line would be a ruling no role made; the `spec_gap` park asks for a ruling a role records. The `surveyor` field of `verify.done`, `ParkReason::Surveyor` and the `UNDECIDED:` prefix stay readable for records from before this design, and are removed in a later ticket once no open ticket holds one. Internal `spec_gap` findings park too, so there is one path.
@@ -206,7 +206,7 @@ roles.md section 9's `misses` table gains three columns and one kind:
 | Row | Written when |
 |---|---|
 | `against` `questions` | The record holds a `questions.done` |
-| `against` `tickets.filed_by` | `tickets.filed_by` is a configured role. When it is NULL, `owner`, `yardd` or not a role, no filer row is written: surveyor, asked as the fallback, did not file the ticket, and the owner's misses are not counted |
+| `against` `tickets.filed_by` | `tickets.filed_by` is a configured role. When it is NULL, `owner`, `yardd` or not a role, no filer row is written: the repo's role, asked as the fallback, did not file the ticket, and the owner's misses are not counted |
 
 A ruling that only points at a document line that already settled the question is not a gap: the review gave the finding the wrong cause. `yard unpark <ticket> --ruling <text> --doc <path> --not-a-gap` says so:
 
@@ -318,7 +318,7 @@ A defect whose cause a role has already confirmed before filing is filed as a `t
 | When | The last `diagnose.done` has verdict `not_found` and no `unparked` with a `ruling`, no `diagnose.again` and no `capture.filed` follows it |
 | Step | `diagnose` |
 | `seen` | `no cause found; ruled out: <ruled_out joined by " \| ">` |
-| Who | The roles whose `parks` list holds `cause_not_found`; surveyor when none does |
+| Who | The roles whose `parks` list holds `cause_not_found`; the ticket's repo's role when none does |
 
 The role's moves:
 
@@ -343,7 +343,7 @@ The diagnosis says so with `local: false`, and names where the fix is proven: `h
 | `local: false`, `host` named, mark changed after | The local check on the diagnosed host is the proof, so it must run there: when the ticket's mark no longer names that host (a role cleared or changed it) at the check, the ticket parks `no_ci_job` at `check`, `seen` `the diagnosis proves the fix by the local check on host <host>, and the ticket is <not marked for any host\|marked host:<other>> now`, before a check runs elsewhere. `--ci-job` or `--waive-proof` rules on it |
 | `local: false`, `ci_job` null | The repo has no job that runs where the bug shows. Parks with `no_ci_job` at `diagnose`, `seen` `reproduces only <where>; no CI job runs there` |
 
-`no_ci_job` is a new `ParkReason`. Who: the roles whose `parks` list holds it; surveyor, owner of the ticket, when none does: one of the two moves, waiving the proof, is a judgement about the ticket. Moves, each an explicit flag, never parsed from ruling text:
+`no_ci_job` is a new `ParkReason`. Who: the roles whose `parks` list holds it; the ticket's repo's role, owner of the ticket, when none does: one of the two moves, waiving the proof, is a judgement about the ticket. Moves, each an explicit flag, never parsed from ruling text:
 
 | Move | Command | Effect |
 |---|---|---|
@@ -369,7 +369,7 @@ The predictors from Evidence, and where each is answered:
 | New behaviour the area's document does not cover | The question pass, below |
 | A fix mixed with the check that proves it | The question pass, below |
 
-A new file `briefs/questions-task.md`, appended by `prepare` to the question brief of a `task` ticket only, as `check-repair.md` is appended:
+A new file `briefs/questions-task.md`, added by `prepare` to the question brief of a `task` ticket only, just before its `## How to end`, so it stays in the static text ahead of the ticket (t-1079):
 
 > ## Two more checks for a task
 >

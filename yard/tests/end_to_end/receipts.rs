@@ -1405,6 +1405,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         findings: vec![FindingId(1)],
         by: "surveyor".to_string(),
         cause: Some(yard::store::Cause::Disputed),
+        ruling: None,
     };
     let (name, payload) = settled.to_row().unwrap();
     world

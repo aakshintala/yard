@@ -380,8 +380,8 @@ impl Store {
             };
             take(&post);
         } else {
-            let parked = crate::store::last_record(rows)
-                .map(Event::from_row)
+            let parked = crate::store::open_stop(rows)
+                .map(|at| Event::from_row(&rows[at]))
                 .and_then(Result::ok);
             match parked {
                 Some(Event::Parked(report)) if report.reason == ParkReason::Question => {
@@ -1384,7 +1384,9 @@ mod tests {
             .record_owner_said(&said(Some(id), None, start))
             .unwrap();
         store.retract_decision(&only.name(), "owner").unwrap();
-        let row = store.unpark(id, "surveyor", || Ok(())).unwrap();
+        let row = store
+            .unpark_why(id, "surveyor", false, Some("r"), || Ok(()))
+            .unwrap();
         assert_eq!(row.payload["ruling"], kept.name().as_str());
 
         // An earlier record replaced by a later one: the later is the ruling.
@@ -1398,7 +1400,9 @@ mod tests {
             .record_owner_said(&said(Some(id), None, store.now()))
             .unwrap();
         store.retract_decision(&second.name(), "owner").unwrap();
-        let row = store.unpark(id, "surveyor", || Ok(())).unwrap();
+        let row = store
+            .unpark_why(id, "surveyor", false, Some("r"), || Ok(()))
+            .unwrap();
         assert_eq!(row.payload["ruling"], first.name().as_str());
 
         // A newer record said earlier than an older one is replaced by it.
@@ -1410,7 +1414,9 @@ mod tests {
         store
             .record_owner_said(&said(Some(id), None, start))
             .unwrap();
-        let row = store.unpark(id, "surveyor", || Ok(())).unwrap();
+        let row = store
+            .unpark_why(id, "surveyor", false, Some("r"), || Ok(()))
+            .unwrap();
         assert_eq!(row.payload["ruling"], said_later.name().as_str());
     }
 

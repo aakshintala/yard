@@ -36,6 +36,8 @@ A new number in code that fits none of these is a review finding. contracts.md, 
 
 Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] start_command`, the command System shows to start `yardd` while it is not answering (console-api.md (System); none by default); `[console] time_zone`, an IANA name such as `Europe/Berlin` that the times in a card's text are written in (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check`, `check_tests` and `format` commands, its `park_clean` and `park_clean_after` (repos.md section 3, Idle worktrees), which decide what `yardd` deletes and when, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's labels, logins and import rules; the pipelines (pipeline.md). These are permissions, identities, places, or commands. The file is still the owner's. `roles.d` is kept too (roles.md (Where a role's table lives)): each role's table, `roles.d/<name>.toml`, and its charter, `roles.d/<name>.md`, beside `yard.toml`, are files only, written by admin (by hand, or with `yard role add` and moved aside with `yard role remove`) and in force at a reload; config load reads them after `yard.toml`. `[owner] once_days` (default 7) is kept too: it decides how long a `once` owner answer on a topic, and a `pending` one, approve, so it is part of what the owner's answers mean (identities.md section 4a).
 
+`[roles] standup_chair` is kept and has no default name (roles.md section 4, t-1066): a load with one role table and no `standup_chair` makes that role the chair; with two or more and none, the load fails with a message naming the key and the roles, saying to set it; a chair that names no configured role fails the load, at `yardd`'s start and at `yard role add` alike.
+
 Pipelines are kept although a change to a pipeline rule is the team's to decide: a pipeline says which checks and reviews stand between a change and `main`, and removing a node is loosening a guard. The team decides and ratifies the change; admin applies it with the file and a reload.
 
 Operating settings, the whole list:
@@ -56,8 +58,8 @@ Operating settings, the whole list:
 | `limits.github_timeout_secs` | 30 | 5 to 300 |
 | `console.stuck_minutes` | 60 | At least 5. When a running job is called stuck |
 | `console.silent_minutes` | 120 | 10 to 1440. Minutes a post a role was sent may wait, with no later post or command from it, before System calls the role silent (console-api.md (System)) |
-| `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `switchyard` | A configured role's name, or a list of them: the first takes the alert and the rest get a copy. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)) |
-| `alerts.token_cap` | `flywheel` | The same |
+| `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `"<chief of staff>"` | A configured role's name, or a list of them: the first takes the alert and the rest get a copy. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)) |
+| `alerts.token_cap` | `"<chief of staff>"` | The same |
 | `alerts.owner_after_minutes` | 60 | At least 1. Minutes an alert may go unanswered by its role before the owner gets it |
 | `alerts.present_minutes` | 20 | At least 1. Minutes a role counts as present after its last `yard wait` or write, and after `yardd` starts (console-api.md, Alerts a role acts on) |
 | `console.yardd_replies_to` | The role `unknown_filer` names | A configured role's name. Who reads the owner's reply to a post from `yardd` (console-api.md (A reply to `yardd`)) |

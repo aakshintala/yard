@@ -263,6 +263,9 @@ pub struct Facts {
     pub noted: bool,
     pub issue_closed: bool,
     pub worktree_removed: bool,
+    /// The hosts whose worktrees of the ticket the close removed besides
+    /// its own host's, where a host check ran (`after_merge.check_worktree_removed`).
+    pub check_worktrees_removed: Vec<String>,
     pub pr_closed: bool,
     pub branch_deleted: bool,
     /// The unused save the close found and noted, before its delete of the
@@ -276,7 +279,8 @@ pub struct Facts {
     /// `second_review` paths its diff touches, and the files that change
     /// what a required check does.
     pub second_review: Option<SecondReviewDue>,
-    /// Each `second_review.approved`: the role and the head it approved.
+    /// Each `second_review.approved`, and each `second_review.carried` as an
+    /// approval of the head it carried to: the role and the head.
     pub approvals: Vec<(String, CommitSha)>,
     /// The newest event that counts toward `limits.no_progress`, and how many
     /// times in a row the record shows it. Every event counts, known to the
@@ -363,6 +367,12 @@ pub struct Facts {
     /// The node a role last put the ticket at (`yard ticket place`): the
     /// walk starts there.
     pub placed: Option<String>,
+    /// The decision the last placement was made under: a job the placement
+    /// runs is told it (t-1037).
+    pub placed_decision: Option<String>,
+    /// A build ended since the last placement: a walk placed at a build
+    /// node runs the build until then, whatever the head (t-1037).
+    pub placed_built: bool,
     /// A repair (or a repair that changed nothing) ended since the last
     /// placement: a walk placed at a repair node finds it done.
     pub placed_repaired: bool,

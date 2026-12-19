@@ -321,7 +321,7 @@ mod tests {
 
     use super::super::{Screen, State, home};
     use crate::fixtures::Fake;
-    use crate::ui_tests::{KEPT, PHONE, has, kept, rect, runtime, texts, until};
+    use crate::ui_tests::{KEPT, PHONE, click, has, kept, rect, runtime, texts, until};
 
     fn home(fake: &Arc<Fake>) -> Runtime<State> {
         let mut rt = runtime(fake, kept(KEPT), PHONE);
@@ -330,14 +330,9 @@ mod tests {
         rt
     }
 
-    fn click(rt: &mut Runtime<State>, key: &str) {
-        rt.click(key);
-        rt.frame(1.0 / 60.0);
-    }
-
     /// The buttons in the bar, left to right, by their names.
     fn tabs(rt: &Runtime<State>) -> Vec<(String, [f32; 4])> {
-        let all = rt.elements();
+        let all = crate::ui_tests::on_screen(rt);
         let bar = all
             .iter()
             .find(|e| e.key.as_deref() == Some("home-bar"))
@@ -436,7 +431,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let rt = home(&fake);
         // Home's lists mark a work channel with ◇ of their own; only the bar's texts count here.
-        let all = rt.elements();
+        let all = crate::ui_tests::on_screen(&rt);
         let bar = all
             .iter()
             .find(|e| e.key.as_deref() == Some("home-bar"))
@@ -556,8 +551,7 @@ mod tests {
         );
         assert_eq!(inks[1], inks[2]);
         assert_eq!(inks[1], inks[3]);
-        let title = rt
-            .elements()
+        let title = crate::ui_tests::on_screen(&rt)
             .into_iter()
             .find(|e| e.key.as_deref() == Some("home-title"))
             .expect("title")
@@ -730,7 +724,8 @@ mod tests {
         );
         assert!(plus[0] > PHONE.0 / 2.0, "at the right: {plus:?}");
         click(&mut rt, "home-new");
-        assert!(matches!(rt.state.top(), Screen::Stub(s) if s.name == "New thread"));
+        assert!(rt.state.new_thread, "it opens the menu of places");
+        assert!(!matches!(rt.state.top(), Screen::Stub(_)));
     }
 
     #[test]

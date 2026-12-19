@@ -554,6 +554,8 @@ fn detail(
         "question": question,
         "decisions": decisions,
         "threads": threads(store, ticket.id)?,
+        // The shelves it is on (console-api.md, The channel's shelf).
+        "shelves": super::shelf::of_ticket(store, ticket.id)?,
         "spend": Spent::of(&store.jobs(ticket.id)?),
         // Its merge hold (move.md, section 3), or null.
         "merge_hold": store.merge_hold(ticket.id)?,
@@ -971,7 +973,7 @@ fn short(commit: &crate::types::CommitSha) -> &str {
 }
 
 /// One line for an event, or `None` for one the phases leave out.
-pub(super) fn step_text(event: &Event) -> Option<String> {
+pub(crate) fn step_text(event: &Event) -> Option<String> {
     Some(match event {
         Event::Claimed { holder, .. } => {
             let host = holder.strip_prefix("run@").unwrap_or(holder);
@@ -1127,7 +1129,10 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
                 None => said,
             }
         }
-        Event::FindingsSettled { by, .. } => format!("Findings settled by {by}"),
+        Event::FindingsSettled { by, ruling, .. } => match ruling {
+            Some(ruling) => format!("Findings settled by {by}: {ruling}"),
+            None => format!("Findings settled by {by}"),
+        },
         Event::FindingsCauseSet { cause, by, .. } => {
             format!("Findings' cause set to {cause} by {by}")
         }
@@ -1152,10 +1157,17 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
         }
         Event::SecondReviewDue { .. } => "Merge waits for a second review".to_string(),
         Event::SecondReviewApproved { role, .. } => format!("Approved by {role}"),
+        Event::SecondReviewCarried { role, from, to } => {
+            format!("{role}'s approval of {from} carried to {to}: only main merged since")
+        }
         Event::Parked(report) => format!("Parked: {}", park_reason(report.reason)),
         Event::RoundsAcknowledged { by } => format!("Rounds acknowledged by {by}"),
         Event::Unparked {
-            by, why, pushed, ..
+            by,
+            ruling,
+            why,
+            pushed,
+            ..
         } => {
             let mut text = match by.is_empty() {
                 true => "Unparked".to_string(),
@@ -1167,8 +1179,10 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
                     short(&crate::types::CommitSha(sha.clone()))
                 );
             }
-            if let Some(why) = why {
-                text += &format!(": {why}");
+            // The ruling names the decision that holds the reason; a bare
+            // unpark's reason is its `why` (console-api.md, "A ruling").
+            if let Some(reason) = ruling.as_ref().or(why.as_ref()) {
+                text += &format!(": {reason}");
             }
             text
         }
@@ -1196,6 +1210,19 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
                 "Review tier set to {}",
                 payload["tier"].as_str().unwrap_or("?")
             ),
+            // A record from before t-1036 holds the reason as `why`.
+            crate::store::PARK_MOVED => {
+                let mut text = format!(
+                    "Park moved from {} to {} by {}",
+                    payload["from"].as_str().unwrap_or("?"),
+                    payload["to"].as_str().unwrap_or("?"),
+                    payload["by"].as_str().unwrap_or("?")
+                );
+                if let Some(ruling) = payload["ruling"].as_str().or(payload["why"].as_str()) {
+                    text += &format!(": {ruling}");
+                }
+                text
+            }
             "placement.moved" => format!(
                 "Moved from {} to {}",
                 payload["from"].as_str().unwrap_or("?"),
@@ -1207,6 +1234,8 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
         | Event::ResolutionNoted { .. }
         | Event::IssueClosed { .. }
         | Event::WorktreeRemoved { .. }
+        | Event::CheckWorktreeMade { .. }
+        | Event::CheckWorktreeRemoved { .. }
         | Event::BranchDeleted { .. }
         | Event::JobModelPicked { .. }
         | Event::JobStarted { .. }
@@ -1450,9 +1479,13 @@ mod tests {
         let payload = json!({"step": "build", "reason": "ci_failed", "seen": "", "logs": []});
         store.append_event(id, "parked", &payload).unwrap();
         store
-            .move_park(id, OWNER, "flywheel", "only you can merge past it", || {
-                Ok(())
-            })
+            .move_park(
+                id,
+                OWNER,
+                "flywheel",
+                Some("only you can merge past it"),
+                || Ok(()),
+            )
             .unwrap();
         let waits = waiting(&store).unwrap();
         assert_eq!(waits.len(), 1, "{waits:?}");

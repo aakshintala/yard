@@ -1,0 +1,51 @@
+settings "" 0 28 899 706 bg=#e0e0e0 ink=#202020
+back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Settings" 68 42 815 21 bg=#e0e0e0 ink=#202020
+settings-list "" 0 76 899 617 bg=#e0e0e0 ink=#202020
+- "This device and your others" 0 76 899 32 bg=#e0e0e0 ink=#808080
+- "laptop" 16 118 771 20 bg=#e0e0e0 ink=#202020
+- "Never used" 795 122 60 12 bg=#e0e0e0 ink=#606060
+- "phone" 16 158 716 20 bg=#e0e0e0 ink=#202020
+- "Last used 2 Dec 13:43" 740 162 115 12 bg=#e0e0e0 ink=#606060
+- "Add a device" 16 198 839 20 bg=#e0e0e0 ink=#202020
+- "What you see" 0 228 899 32 bg=#e0e0e0 ink=#808080
+- "Text size" 16 270 802 20 bg=#e0e0e0 ink=#202020
+- "100%" 826 274 29 12 bg=#e0e0e0 ink=#606060
+- "Notifications" 16 310 839 20 bg=#e0e0e0 ink=#202020
+- "Hidden channels" 16 350 839 20 bg=#e0e0e0 ink=#202020
+settings-picture "" 0 380 899 40 bg=#e0e0e0 ink=#202020 label="Your picture"
+- "Your picture" 16 390 839 20 bg=#e0e0e0 ink=#202020
+- "How Yard runs" 0 420 899 32 bg=#e0e0e0 ink=#808080
+- "Models" 16 462 780 20 bg=#e0e0e0 ink=#202020
+- "5 settings" 804 466 51 12 bg=#e0e0e0 ink=#606060
+- "Limits and timeouts" 16 502 775 20 bg=#e0e0e0 ink=#202020
+- "16 settings" 799 506 56 12 bg=#e0e0e0 ink=#606060
+- "Files" 16 542 710 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 4.7 GB used" 734 546 121 12 bg=#e0e0e0 ink=#606060
+- "Roles" 16 582 839 20 bg=#e0e0e0 ink=#202020
+- "The record" 0 612 899 32 bg=#e0e0e0 ink=#808080
+- "Answers recorded for you" 16 654 824 20 bg=#e0e0e0 ink=#202020
+- "4" 848 658 7 12 bg=#e0e0e0 ink=#606060
+- "Backups" 16 694 744 20 bg=#e0e0e0 ink=#202020
+- "Last 2 Dec 14:00" 768 698 87 12 bg=#e0e0e0 ink=#202020
+- "Stopping things" 0 724 899 32 under the bar
+- "Restart a role" 16 766 839 20 under the bar
+- "Stop a lane" 16 806 839 20 empty
+- "Restart the workers" 16 846 839 20 empty
+settings-foot "" 0 694 899 40 bg=#e0e0e0 ink=#202020
+settings-version "" 16 702 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
+- "Yard 7.8.9" 28 704 61 20 bg=#e0e0e0 ink=#202020
+settings-yardd "yardd 0.1.0" 109 708 56 12 bg=#e0e0e0 ink=#606060
+settings-origin "https://yard.example.ts.net" 173 708 139 12 bg=#e0e0e0 ink=#606060
+settings-address "" 757 702 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
+- "Change address" 769 704 102 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 109 769 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 357 743 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 327 769 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 450 742 217 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 539 769 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 666 742 217 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 756 769 37 12 bg=#e0e0e0 ink=#606060

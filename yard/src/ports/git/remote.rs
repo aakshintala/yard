@@ -202,18 +202,6 @@ impl Git for RemoteGit {
         })
     }
 
-    fn clamp_ceilings(
-        &self,
-        worktree: &Worktree,
-        merge: &CommitSha,
-    ) -> Result<Option<CommitSha>, PortError> {
-        let merge = merge.clone();
-        self.in_worktree(worktree, |worktree| GitCall::ClampCeilings {
-            worktree,
-            merge,
-        })
-    }
-
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
         self.in_worktree(worktree, |worktree| GitCall::AbortMerge { worktree })
     }
@@ -522,6 +510,11 @@ impl Git for RemoteGit {
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::RemoveWorktree { repo })
+    }
+
+    fn remove_scratch_checkout(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        let repo = repo.to_string();
+        self.call(ticket, GitCall::RemoveScratchCheckout { repo })
     }
 
     fn scratch_checkout(

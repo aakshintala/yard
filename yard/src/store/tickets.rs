@@ -676,6 +676,8 @@ impl Store {
             "UPDATE tickets SET activation = ?2, labels = ?3 WHERE id = ?1",
             params![ticket.id.0, activation, labels_text(&labels)?],
         )?;
+        // A ticket filed from a channel's thread goes on its shelf.
+        self.shelve_filed_ticket(&ticket, *activation)?;
         self.ticket(ticket.id)
     }
 
@@ -1520,6 +1522,17 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         Ok(ids)
+    }
+
+    /// How many tickets are open, in every repo: the count Home draws beside
+    /// Tickets (`GET /api/nav`, `open_tickets`).
+    pub fn open_ticket_count(&self) -> Result<usize, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM tickets WHERE state = ?1",
+            params![text(&TicketState::Open)?],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
     }
 
     /// How many open tickets of `repo` have an open pull request, by yard's

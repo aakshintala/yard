@@ -1,0 +1,38 @@
+thread "" 0 28 899 706 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 28 899 48 bg=#e0e0e0 ink=#202020
+back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 124 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+thread-more "" 850 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 862 42 9 20 bg=#e0e0e0 ink=#202020
+thread-posts "" 0 76 899 482 bg=#e0e0e0 ink=#202020
+thread-top "" 16 333 867 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 406 361 88 12 bg=#e0e0e0 ink=#606060
+- "Reply" 1 400 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 389 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 397 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 389 24 20 bg=#e0e0e0 ink=#202020
+- "11:50" 84 393 26 12 bg=#e0e0e0 ink=#808080
+- "If I answer in two places, which counts?\u{a0}\u{e000}" 54 411 829 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 456 29 12 bg=#e0e0e0 ink=#202020
+- "Coordinator" 54 445 74 20 bg=#e0e0e0 ink=#202020
+- "12:00" 134 449 28 12 bg=#e0e0e0 ink=#808080
+- "Merged." 54 467 829 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 513 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 502 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 510 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 502 24 20 bg=#e0e0e0 ink=#202020
+- "12:01" 84 506 26 12 bg=#e0e0e0 ink=#808080
+- "Good.\u{a0}\u{e000}" 54 524 829 22 bg=#e0e0e0 ink=#202020
+reply "" 18 617 863 51 bg=#e0e0e0 ink=#808080
+send "" 825 668 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 109 769 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 357 743 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 327 769 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 450 742 217 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 539 769 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 666 742 217 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 756 769 37 12 bg=#e0e0e0 ink=#606060

@@ -139,7 +139,7 @@ time, .num { font-family: system-ui, -apple-system, sans-serif; font-variant-num
 <script src="fixtures.js"></script>
 <script>
 // Role colours spread round the hue circle; dark green is the owner's alone. Same map in mock-mac.html.
-const COL = { owner: "#1E5A44", surveyor: "#2F5DA8", flywheel: "#7B3FA0", switchyard: "#B5452B", coordinator: "#B4306A", design: "#8A6A00", yardd: "#66736C" };
+const COL = { owner: "#1E5A44", alder: "#2F5DA8", birch: "#7B3FA0", cedar: "#B5452B", coordinator: "#B4306A", design: "#8A6A00", yardd: "#66736C" };
 const NAME = r => r === "owner" ? "You" : r === "yardd" ? "Yard" : r[0].toUpperCase() + r.slice(1);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, x => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[x]);
 const sameDay = (a, b) => new Date(a).toDateString() === new Date(b).toDateString();
@@ -155,11 +155,11 @@ function md(s) { const out = []; let ul = false;
     if (/^\s*[-*] /.test(ln)) { if (!ul) { out.push("<ul>"); ul = true; } out.push(`<li>${inl.replace(/^\s*[-*] /, "")}</li>`); continue; }
     if (ul) { out.push("</ul>"); ul = false; } if (ln.trim()) out.push(`<p>${inl}</p>`); }
   if (ul) out.push("</ul>"); return out.join(""); }
-const ROLES = ["owner", "surveyor", "flywheel", "switchyard", "coordinator", "design"];
+const ROLES = ["owner", "alder", "birch", "cedar", "coordinator", "design"];
 // Event lines as sentences: capitalised names, "You" for the owner, actor first.
 function evText(s) {
   const m = s.match(/^(\w+) added by (\w+)\.?$/); if (m) s = `${m[2]} added ${m[1]}.`;
-  s = s.replace(/\b(owner|surveyor|flywheel|switchyard|coordinator|design)\b/gi, w => NAME(w.toLowerCase()));
+  s = s.replace(/\b(owner|alder|birch|cedar|coordinator|design)\b/gi, w => NAME(w.toLowerCase()));
   return s.endsWith(".") || s.endsWith('"') ? s : s + ".";
 }
 const Q = new URLSearchParams(location.search), GLASS = true, SYS = ["paused", "down"].includes(Q.get("sys")) ? Q.get("sys") : "running";
@@ -168,7 +168,7 @@ const J = p => p in window.FIX ? Promise.resolve(structuredClone(window.FIX[p]))
 let nav, list, moreCh = false, lastChan = null; const cache = {};
 const app = document.getElementById("app");
 // Mock reactions, keyed by post id (a thread's root post id is the thread id).
-const RX = { p1179: { "👍": ["design", "surveyor"] }, p1183: { "✅": ["surveyor"], "👀": ["owner"] }, p10: { "👀": ["design"] } };
+const RX = { p1179: { "👍": ["design", "alder"] }, p1183: { "✅": ["alder"], "👀": ["owner"] }, p10: { "👀": ["design"] } };
 const rxHtml = k => { const r = RX[k] || {}; return Object.keys(r).filter(e => r[e].length).map(e => `<button class="${r[e].includes("owner") ? "me" : ""}" data-react="${e}" title="${r[e].map(NAME).join(", ")}">${e} <span class="num">${r[e].length}</span></button>`).join(""); };
 const slugOf = t => t.work || "general";
 const needsMe = t => t.owes.includes("owner") && t.state === "open";

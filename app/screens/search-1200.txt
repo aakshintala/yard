@@ -3,8 +3,8 @@ home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
 home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
 - "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 28 75 209 20 bg=#e0e0e0 ink=#606060
-- "⌘K" 247 79 25 12 bg=#e0e0e0 ink=#808080
+- "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
 home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
 needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
@@ -42,29 +42,32 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-search "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-- "Search" 446 42 608 21 bg=#e0e0e0 ink=#202020
-search-capsule "" 446 76 608 36 bg=#e0e0e0 ink=#202020
-search-field "" 458 78 584 32 bg=#e0e0e0 ink=#202020
-- "box" 470 84 560 21 bg=#e0e0e0 ink=#202020 label="Search"
-chip-kind "" 446 120 52 24 bg=#e0e0e0 ink=#202020 label="Kind"
-- "Kind" 458 122 28 20 bg=#e0e0e0 ink=#202020
-chip-in "" 506 120 35 24 bg=#e0e0e0 ink=#202020 label="In"
-- "In" 518 122 11 20 bg=#e0e0e0 ink=#202020
-chip-from "" 550 120 56 24 bg=#e0e0e0 ink=#202020 label="From"
-- "From" 562 122 32 20 bg=#e0e0e0 ink=#202020
-search-list "" 430 153 640 647 bg=#e0e0e0 ink=#202020
-result-30 "" 430 153 640 76 bg=#e0e0e0 ink=#202020 label="Moving the merge queue to the box"
-- "Moving the merge queue to the box" 446 163 539 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 10:52" 993 163 61 20 bg=#e0e0e0 ink=#606060
-- "Fiber cutover · 4 matches" 446 185 608 12 bg=#e0e0e0 ink=#606060
-- "You: Can the merge queue run on the box now, or is the box still too small?" 446 199 608 20 bg=#e0e0e0 ink=#606060
-result-50 "" 430 230 640 96 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "Socket test fails on the box only" 446 240 538 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 10:00" 992 240 62 20 bg=#e0e0e0 ink=#606060
-- "Flaky tests · 2 matches" 446 262 608 12 bg=#e0e0e0 ink=#606060
-- "Switchyard: The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 446 276 608 40 bg=#e0e0e0 ink=#606060
-result-t-56 "" 430 327 640 54 bg=#e0e0e0 ink=#202020 label="t-56 Show a version skew between the box and a Mac lane host"
-- "t-56 Show a version skew between the box and a Mac lane host" 446 337 536 20 bg=#e0e0e0 ink=#202020
-- "2 Dec 08:00" 990 337 64 20 bg=#e0e0e0 ink=#606060
-- "Ticket · open" 446 359 608 12 bg=#e0e0e0 ink=#606060
+search "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+- "Search" 442 50 608 21 bg=#e0e0e0 ink=#202020
+search-capsule "" 442 84 608 36 bg=#e0e0e0 ink=#202020
+search-field "" 454 86 584 32 bg=#e0e0e0 ink=#202020
+- "box" 466 92 560 21 bg=#e0e0e0 ink=#202020 label="Search"
+chip-kind "" 442 128 52 24 bg=#e0e0e0 ink=#202020 label="Kind"
+- "Kind" 454 130 28 20 bg=#e0e0e0 ink=#202020
+chip-in "" 502 128 35 24 bg=#e0e0e0 ink=#202020 label="In"
+- "In" 514 130 11 20 bg=#e0e0e0 ink=#202020
+chip-from "" 546 128 56 24 bg=#e0e0e0 ink=#202020 label="From"
+- "From" 558 130 32 20 bg=#e0e0e0 ink=#202020
+search-list "" 426 161 640 631 bg=#e0e0e0 ink=#202020
+result-30 "" 426 161 640 76 bg=#e0e0e0 ink=#202020 label="Moving the merge queue to the box"
+- "Moving the merge queue to the box" 442 171 539 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 10:52" 989 171 61 20 bg=#e0e0e0 ink=#606060
+- "Fiber cutover · 4 matches" 442 193 608 12 bg=#e0e0e0 ink=#606060
+- "You: Can the merge queue run on the box now, or is the box still too small?" 442 207 608 20 bg=#e0e0e0 ink=#606060
+result-50 "" 426 238 640 96 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "Socket test fails on the box only" 442 248 538 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 10:00" 988 248 62 20 bg=#e0e0e0 ink=#606060
+- "Flaky tests · 2 matches" 442 270 608 12 bg=#e0e0e0 ink=#606060
+- "Switchyard: The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 442 284 608 40 bg=#e0e0e0 ink=#606060
+result-t-56 "" 426 335 640 54 bg=#e0e0e0 ink=#202020 label="t-56 Show a version skew between the box and a Mac lane host"
+- "t-56 Show a version skew between the box and a Mac lane host" 442 345 536 20 bg=#e0e0e0 ink=#202020
+- "2 Dec 08:00" 986 345 64 20 bg=#e0e0e0 ink=#606060
+- "Ticket · open" 442 367 608 12 bg=#e0e0e0 ink=#606060
+search-sign-in "" 426 389 640 52 bg=#e0e0e0 ink=#202020
+- "Sign in to search sessions" 442 389 608 20 bg=#e0e0e0 ink=#202020
+- "Sign in" 454 419 42 20 bg=#e0e0e0 ink=#202020

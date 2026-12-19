@@ -210,9 +210,10 @@ fn a_worker_restarted_with_a_check_a_fix_and_a_questions_job_running_keeps_all_t
             "{key}: {jobs:?}"
         );
     }
-    fs::write(lane.join("go"), "").unwrap();
     // Each is found by key through its runner, so a pass over it waits on
-    // it rather than erroring or launching it again.
+    // it rather than erroring or launching it again. The check is still
+    // waiting for `go` here: `call` drops lines that are not its reply, so a
+    // `finished` sent during these calls would be lost.
     for (n, key) in keys.iter().enumerate() {
         let id = 10 + n as u64;
         match yardd.call(

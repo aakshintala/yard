@@ -34,7 +34,13 @@ fn token_cap_key(role: &str, day: &str) -> String {
 
 /// The key of the failed-activation alert of `role` on `subject`: the
 /// next activation that starts on it ends the alert.
-fn failed_key(role: &str, subject: Subject) -> String {
+///
+/// A subject that is no park, post or topic (a commitment, a `wake_on`
+/// match) is keyed by its ticket when it has one (D-1075-1, 3).
+fn failed_key(role: &str, subject: Subject, ticket: Option<TicketId>) -> String {
+    if let (SubjectKind::Due | SubjectKind::Improve, Some(ticket)) = (subject.kind, ticket) {
+        return format!("{}ticket:{ticket}", failed_prefix(role));
+    }
     // A topic and its root post are one subject, as `session_before` and
     // `queue_activation` read them: both are keyed as the topic.
     let subject = match subject.kind {
@@ -1137,7 +1143,7 @@ impl Store {
         self.joined(|| {
             let row = self.activation(id)?;
             let back = format!("{} started again on this", super::cards::cap(&row.role));
-            let key = failed_key(&row.role, row.subject()?);
+            let key = failed_key(&row.role, row.subject()?, row.ticket);
             self.end_alerts(&key, &back)?;
             self.conn.execute(
                 "UPDATE role_alerts SET closed_by = NULL WHERE key = ?1",
@@ -1328,7 +1334,12 @@ impl Store {
         // An event came while it ran: whatever it ended as, it starts a
         // fresh one (section 5). A stop dropped the ones before it.
         let mut follow_up = row.again;
-        if reason.retried() {
+        // Its ticket or subject is over, or is itself a failure alert: a
+        // failed end alerts no one and restarts nothing (D-1075-1).
+        let over = reason.retried() && self.subject_settled(&row, subject)?;
+        if over {
+            follow_up = false;
+        } else if reason.retried() {
             // A restart of a resume that failed is the activation's first
             // fresh start, not a second try: it gets its own restart.
             let second_try = match row.retry_of {
@@ -1339,6 +1350,9 @@ impl Store {
                 None => false,
             };
             match second_try {
+                // A failure alert's own activation alerts no one, however
+                // it ends twice, and restarts no more (D-1075-1, 4).
+                true if self.subject_is_alert(subject)? => {}
                 true => {
                     let reason = text(&reason)?;
                     let looker = self
@@ -1373,7 +1387,7 @@ impl Store {
                             more = list.more;
                         }
                     }
-                    let key = failed_key(&row.role, subject);
+                    let key = failed_key(&row.role, subject, row.ticket);
                     let post = self.raise_alert(super::alerts::Raise {
                         kind: super::alerts::AlertKind::ActivationFailed,
                         key: key.clone(),
@@ -1437,6 +1451,63 @@ impl Store {
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// Whether the work of `row` is over (D-1075-1): its ticket is closed,
+    /// or its subject is closed or answered. A failed end of it raises no
+    /// alert and restarts nothing.
+    fn subject_settled(&self, row: &Activation, subject: Subject) -> Result<bool, StoreError> {
+        if let Some(ticket) = row.ticket
+            && self.ticket(ticket)?.state == TicketState::Closed
+        {
+            return Ok(true);
+        }
+        let Some(id) = subject.id else {
+            return Ok(false);
+        };
+        Ok(match subject.kind {
+            SubjectKind::Topic | SubjectKind::Post => {
+                let post = self.post(id)?;
+                let root = post.topic.unwrap_or(id);
+                self.refuse_settled(root).is_err()
+                    || self.conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                                        AND (reply_to = ?2 OR topic = ?2))",
+                        params![row.role, id],
+                        |row| row.get(0),
+                    )?
+            }
+            SubjectKind::Park => match row.ticket {
+                Some(ticket) => self.conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND seq > ?2
+                                    AND name IN ('unparked', 'close.requested'))",
+                    params![ticket.0, id],
+                    |row| row.get(0),
+                )?,
+                None => false,
+            },
+            SubjectKind::Due if subject.wake.is_none() => matches!(
+                self.commitment(id)?.state,
+                CommitmentState::Done | CommitmentState::Dropped
+            ),
+            SubjectKind::Due | SubjectKind::Improve => false,
+        })
+    }
+
+    /// Whether `subject` is a failure alert, or a thread of one: no alert
+    /// is raised about an alert (D-1075-1, 4).
+    fn subject_is_alert(&self, subject: Subject) -> Result<bool, StoreError> {
+        let Some(id) = subject.id else {
+            return Ok(false);
+        };
+        Ok(match (subject.kind, subject.wake) {
+            (SubjectKind::Topic | SubjectKind::Post, _) | (SubjectKind::Due, Some(Wake::Post)) => {
+                let post = self.post(id)?;
+                post.kind == PostKind::Alert
+                    || self.post(post.topic.unwrap_or(id))?.kind == PostKind::Alert
+            }
+            _ => false,
+        })
     }
 
     /// Section 3's end reason of a job that exited.
@@ -1524,7 +1595,7 @@ impl Store {
             ),
             SubjectKind::Improve => true,
         };
-        if !settled && self.awaits_opened_topic(row)? {
+        if !settled && (self.awaits_opened_topic(row)? || self.awaits_its_writes(row)?) {
             return Ok(EndReason::Waiting);
         }
         Ok(match settled {
@@ -1557,6 +1628,39 @@ impl Store {
             }
         }
         Ok(false)
+    }
+
+    /// Whether `row`, about its subject, posted to another name or added a
+    /// commitment, and nothing addressed to its role has arrived since
+    /// (section 3, `waiting`; D-1071-1). A write is about the subject when
+    /// it carries the activation's ticket, or no ticket; a post to `all` is
+    /// to no one in particular.
+    fn awaits_its_writes(&self, row: &Activation) -> Result<bool, StoreError> {
+        let ticket = row.ticket.map(|ticket| ticket.0);
+        let (last, last_post): (Option<i64>, Option<i64>) = self.conn.query_row(
+            "SELECT MAX(at), MAX(post) FROM (
+                 SELECT at, id AS post FROM posts
+                 WHERE activation = ?1 AND sender = ?2 AND addressee NOT IN (?2, 'all')
+                   AND (ticket IS NULL OR ticket IS ?3)
+                 UNION ALL
+                 SELECT created_at AS at, NULL AS post FROM commitments
+                 WHERE activation = ?1 AND (ticket IS NULL OR ticket IS ?3))",
+            params![row.id, row.role, ticket],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let Some(last) = last else {
+            return Ok(false);
+        };
+        let arrived: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM posts p
+                            WHERE (p.at > ?2 OR (p.at = ?2 AND p.kind <> 'park' AND p.id > ?3)) AND p.sender <> ?1 AND p.kind <> 'closed'
+                              AND (p.addressee = ?1
+                                   OR EXISTS (SELECT 1 FROM post_recipients r
+                                              WHERE r.post = p.id AND r.name = ?1)))",
+            params![row.role, last, last_post.unwrap_or(0)],
+            |row| row.get(0),
+        )?;
+        Ok(!arrived)
     }
 
     /// The role attached to topic `id` with a fresh heartbeat, if any.

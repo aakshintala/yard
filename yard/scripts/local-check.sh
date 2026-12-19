@@ -5,7 +5,7 @@
 #
 # Always, in this order:
 #   - the scans that take seconds: repo-checks.sh (merge-check, leak scan,
-#     deploy, briefs, fixtures, hermetic), the file-size ratchet, the
+#     deploy, briefs, fixtures, hermetic), the
 #     quarantine bring-back check (quarantine-check.sh), the
 #     console's fixture contract when its paths changed, and cargo fmt;
 #   - clippy on every target;
@@ -116,7 +116,6 @@ part() {
 }
 
 part repo-checks . sh yard/scripts/repo-checks.sh
-part file-size yard bash scripts/file-size.sh
 part quarantine yard bash scripts/quarantine-check.sh
 part contract yard bash console/contract.sh --if-changed "${CHECK_BASE:-origin/main}"
 part fmt yard cargo fmt --check

@@ -303,13 +303,6 @@ pub const WIP_SUBJECT: &str = "yard: uncommitted work at the end of a job";
 /// a save only with this line too, and exactly one parent.
 pub const WIP_TRAILER: &str = "Yard-Wip: saved";
 
-/// The ceilings file of the file-size ratchet, from the repo root.
-pub const CEILINGS_FILE: &str = "yard/scripts/file-size-ceilings.txt";
-
-/// The script that lowers ceilings above their files' sizes after a merge
-/// of main (t-896), from the repo root.
-pub const CLAMP_SCRIPT: &str = "yard/scripts/file-size-clamp.sh";
-
 /// The message of the commit yard adds on top of a repair job's commits
 /// when it renumbers the branch's migrations over them (t-802): a subject,
 /// then a trailer as the save commits carry.
@@ -476,19 +469,6 @@ pub trait Git {
         head: &CommitSha,
     ) -> Result<Option<CommitSha>, PortError>;
 
-    /// When `merge`, a merge commit, is the head or below it, the worktree
-    /// is clean, the merge changed [`CEILINGS_FILE`] from its first parent
-    /// and the tree has [`CLAMP_SCRIPT`]: run the script with the merge's
-    /// second parent, main, and record the entries it lowered (t-896): the
-    /// merge amended when it is the head, a commit on top of the job's
-    /// commits otherwise. The new head, or `None`, with nothing changed,
-    /// when it lowered nothing, failed, or changed any other file.
-    fn clamp_ceilings(
-        &self,
-        worktree: &Worktree,
-        merge: &CommitSha,
-    ) -> Result<Option<CommitSha>, PortError>;
-
     /// Drop a merge left in progress, if any: the worktree is back at its head.
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError>;
 
@@ -635,8 +615,10 @@ pub trait Git {
     ) -> Result<Vec<String>, PortError>;
 
     /// The paths each commit a push of `source` would send changes: those
-    /// of `source` that `origin/<main>` (as last fetched) lacks, each
-    /// against every parent, so an edit a later commit reverts is seen. A
+    /// of `source` that `origin/<main>` (as last fetched) lacks, each on its
+    /// own, so an edit a later commit reverts is seen. A merge counts only
+    /// what it changed past git's own merge of its parents (an evil edit, a
+    /// conflict's resolution), not what a merge of main brought in. A
     /// full sha the worktree lacks is fetched from origin first: it may be
     /// another ticket's push. An error when `source` is still not a commit
     /// the worktree can read.
@@ -756,6 +738,12 @@ pub trait Git {
     /// ticket, so this needs no record of having made it: a worktree that
     /// does not exist, or is already gone, is removed with success.
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
+
+    /// Delete the ticket's scratch checkout ([`Git::scratch_checkout`]) and
+    /// its Git registration, and nothing else: the ticket's own worktree and
+    /// branch stay, as a returned ticket's do. One that does not exist is
+    /// removed with success.
+    fn remove_scratch_checkout(&self, repo: &str, ticket: TicketId) -> Result<(), PortError>;
 
     /// Delete the build output in the ticket's worktree, found by repo and
     /// ticket: each of `paths` (the repo's `park_clean`, relative to the

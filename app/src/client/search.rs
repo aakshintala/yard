@@ -15,6 +15,8 @@ pub const LONGEST: usize = 200;
 pub enum Failed {
     /// The console refused `q` for its length, a 400.
     TooLong,
+    /// Sessions' search wants a reader: 401 `sign_in` (console-api.md, Sessions).
+    SignIn,
     Read(ReadError),
 }
 
@@ -22,7 +24,7 @@ pub enum Failed {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Query {
     pub words: String,
-    /// `topic` or `ticket`.
+    /// `topic` or `ticket`; `session` asks sessions' own search instead.
     pub kind: Option<String>,
     /// A work slug, `general` or `role:<name>`.
     pub place: Option<String>,
@@ -79,12 +81,14 @@ pub struct Page {
     pub next_before: Option<Value>,
 }
 
-/// A result: a thread or a ticket.
+/// A result: a thread or a ticket, or an event of a session, which sessions' own search gives.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Found {
     Topic(Topic),
     Ticket(Ticket),
+    #[serde(skip)]
+    Session(super::sessions::Hit),
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

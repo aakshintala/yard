@@ -13,7 +13,7 @@ fn filed_from(world: &World, topic: i64, title: &str) -> TicketId {
 }
 
 /// A ticket titled `title` filed by a flywheel activation of `subject`.
-fn filed_by(world: &World, subject: &str, title: &str) -> TicketId {
+pub(super) fn filed_by(world: &World, subject: &str, title: &str) -> TicketId {
     let mut routing = crate::store::ParkRouting::default();
     let on = crate::store::Activating {
         wake_on: Vec::new(),
@@ -44,7 +44,7 @@ fn filed_by(world: &World, subject: &str, title: &str) -> TicketId {
     };
     store
         .with_activation(id, "flywheel")
-        .new_ticket(&new)
+        .new_ticket_by(Some("flywheel"), &new)
         .unwrap()
         .id
 }
@@ -97,12 +97,12 @@ fn a_ticket_parked_on_the_owner_waits_on_owner_and_one_moved_or_released_does_no
     let owner = parked(&world, "Owner holds");
     world
         .store
-        .move_park(owner, "owner", "flywheel", "yours", || Ok(()))
+        .move_park(owner, "owner", "flywheel", Some("yours"), || Ok(()))
         .unwrap();
     let moved = parked(&world, "Role holds");
     world
         .store
-        .move_park(moved, "surveyor", "flywheel", "yours", || Ok(()))
+        .move_park(moved, "surveyor", "flywheel", Some("yours"), || Ok(()))
         .unwrap();
     let released = parked(&world, "Released");
     world.store.unpark(released, "owner", || Ok(())).unwrap();

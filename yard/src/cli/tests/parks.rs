@@ -214,7 +214,7 @@ fn main_turning_red_after_an_ordinary_review_does_not_defer_its_findings() {
     assert!(findings[0].unasked);
 
     world.github.set_main_red("main-1", &["ci"]);
-    let unpark = ["unpark", "t-1", "--by", "surveyor"];
+    let unpark = ["unpark", "t-1", "--by", "surveyor", "--why", "go on"];
     world.yard(&unpark).unwrap();
     drive(&world);
     let findings = world.store.findings(TicketId(1)).unwrap();
@@ -504,7 +504,7 @@ fn unparking_a_round_limit_park_acknowledges_the_round() {
 #[test]
 fn a_tier_change_after_a_round_limit_park_does_not_hide_it_from_the_unpark() {
     let unparks: [&[&str]; 2] = [
-        &["unpark", "t-1", "--by", "flywheel"],
+        &["unpark", "t-1", "--by", "flywheel", "--why", "go on"],
         &[
             "unpark",
             "t-1",
@@ -542,7 +542,9 @@ fn a_tier_change_after_a_round_limit_park_does_not_hide_it_from_the_unpark() {
 #[test]
 fn unparking_another_park_acknowledges_nothing() {
     let world = parked_on_failed("unpark-no-ack", JobKind::Build);
-    world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
+    world
+        .yard(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"])
+        .unwrap();
     let record = world.store.events(TicketId(1)).unwrap();
     assert!(!record.iter().any(|e| e.name == "rounds.acknowledged"));
     assert_eq!(record.last().unwrap().name, "unparked");
@@ -1056,7 +1058,7 @@ fn a_cause_not_found_parks_until_a_ruling_sends_it_to_build() {
     let record = world.store.events(TicketId(1)).unwrap();
     assert_eq!(record.last().unwrap().payload["for"], "surveyor");
     let error = world
-        .yard(&["unpark", "t-1", "--by", "surveyor"])
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
         .unwrap_err();
     assert!(error.to_string().contains("--ruling"), "{error}");
     let ruling = "src/widget.rs:42: the loop stops one short; reproduce with widget::drops";
@@ -1424,7 +1426,7 @@ fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
     let both = both.iter().chain(&["--note", NOTE]);
     assert!(Cli::try_parse_from(both).is_err());
     let refused: [&[&str]; 3] = [
-        &["unpark", "t-1", "--by", "surveyor"],
+        &["unpark", "t-1", "--by", "surveyor", "--why", "go on"],
         &[
             "unpark",
             "t-1",
@@ -1450,7 +1452,7 @@ fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
         assert!(world.yard(unpark).is_err(), "{unpark:?}");
     }
     let error = world
-        .yard(&["unpark", "t-1", "--by", "surveyor"])
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
         .unwrap_err();
     assert!(error.to_string().contains("--ruling"), "{error}");
     assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
@@ -1587,7 +1589,7 @@ fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_ag
     assert_eq!((started(JobKind::Fix), started(JobKind::Verify)), (1, 1));
 
     world
-        .yard(&["unpark", "t-1", "--by", "switchyard"])
+        .yard(&["unpark", "t-1", "--by", "switchyard", "--why", "go on"])
         .unwrap();
     world.jobs.script(
         JobKind::Verify,
@@ -2147,10 +2149,14 @@ fn a_bare_unpark_names_a_settled_decision_recorded_since_the_park() {
             .unwrap()
     };
     let unpark = || {
-        world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
+        world
+            .yard(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"])
+            .unwrap();
         let record = store.events(id).unwrap();
         assert_eq!(record.last().unwrap().name, "unparked");
-        record.last().unwrap().payload.get("ruling").cloned()
+        // A bare unpark's plain reason is its `ruling` too; only a name counts.
+        let ruling = record.last().unwrap().payload.get("ruling").cloned();
+        ruling.filter(|r| r.as_str().is_some_and(|r| r.starts_with("D-")))
     };
     decide(DecisionKind::Team, "Maybe build it from the parser down.");
     assert_eq!(unpark(), None);
@@ -2270,6 +2276,49 @@ fn answer_then_sends_a_question_back_only_to_an_earlier_node() {
     assert_eq!(store.decisions(id).unwrap().len(), 1);
 }
 
+/// t-1073: `yard answer --owner-said` on a job's `question` park names the
+/// job's question as the one asked even when a record that is not an
+/// annotation or a release comes after the park.
+#[test]
+fn owner_said_answer_names_the_job_question_after_a_later_record() {
+    use crate::conductor::{ParkReport, Step};
+    use crate::ports::job_runner::JobKind;
+
+    let world = World::new("answer-owner-said-later");
+    world.new_ticket("a", &[]);
+    let (store, id) = (&world.store, TicketId(1));
+    let run = store.start_run(id, "test-host").unwrap();
+    let job = store.new_job(run, id, JobKind::Build).unwrap();
+    let asked = json!({"question": "Refuse or evict?", "kind": "design", "checked": "docs"});
+    store
+        .insert_handoff(job.id, id, "build", "question", &asked)
+        .unwrap();
+    let park = Event::Parked(ParkReport {
+        step: Step::Build,
+        reason: ParkReason::Question,
+        seen: "the build job asks (design): Refuse or evict?".to_string(),
+        logs: Vec::new(),
+    });
+    let (name, payload) = park.to_row().unwrap();
+    store.append_event(id, &name, &payload).unwrap();
+    store
+        .append_event(id, "tier.set", &json!({"tier": "high"}))
+        .unwrap();
+    world
+        .yard(&[
+            "answer",
+            "t-1",
+            "--by",
+            "surveyor",
+            "--owner-said",
+            "Refuse.",
+        ])
+        .unwrap();
+    let said = store.session_answers("surveyor").unwrap();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].record.asked.as_deref(), Some("Refuse or evict?"));
+}
+
 /// `--then` is for a job's question: the question pass's park refuses it.
 #[test]
 fn answer_then_is_refused_on_the_question_pass_park() {
@@ -2322,6 +2371,55 @@ fn answer_works_after_the_park_moved() {
         .yard(&["answer", "t-1", "--by", "flywheel", "--text", "A fade."])
         .unwrap();
     assert_eq!(store.events(id).unwrap().last().unwrap().name, "unparked");
+}
+
+/// t-1073: a questions park the conductor made, moved by admin to
+/// another role, is answered by that role, and the ticket runs on.
+#[test]
+fn a_moved_questions_park_is_answered_by_its_new_taker_and_runs() {
+    use crate::ports::job_runner::JobKind;
+
+    let world = World::new("answer-moved-run");
+    world.new_ticket("Work", &[]);
+    world.jobs.script(
+        JobKind::Questions,
+        JobState::Succeeded,
+        JobOutput::Questions {
+            questions: vec!["Fade or cut?".to_string()],
+            description: Default::default(),
+            warning: None,
+            estimate: None,
+            split: Vec::new(),
+        },
+    );
+    let parked = drive(&world);
+    assert_eq!(parked.code, EXIT_PARK, "{}", parked.text);
+    // A record that is neither an annotation nor a release, after the
+    // park, leaves it open: `yard unpark` reads it as parked on questions,
+    // so `yard answer` must take it too.
+    world
+        .store
+        .append_event(TicketId(1), "tier.set", &json!({"tier": "high"}))
+        .unwrap();
+    world
+        .yard_as(
+            "admin",
+            &["park", "move", "t-1", "--to", "flywheel", "--by", "admin"],
+        )
+        .unwrap();
+    let names = |world: &World| -> Vec<String> {
+        let events = world.store.events(TicketId(1)).unwrap();
+        events.into_iter().map(|event| event.name).collect()
+    };
+    assert_eq!(names(&world).last().unwrap(), "park.moved");
+    world
+        .yard_as(
+            "flywheel",
+            &["answer", "t-1", "--by", "flywheel", "--text", "A fade."],
+        )
+        .unwrap_or_else(|error| panic!("{error}: {:?}", names(&world)));
+    let done = drive(&world);
+    assert_eq!(done.code, EXIT_DONE, "{}: {:?}", done.text, names(&world));
 }
 
 /// A block, unblock, edit, hold, mark or priority change between a
@@ -2595,7 +2693,7 @@ fn a_bare_unpark_refuses_a_questions_park_and_names_yard_answer() {
     let world = parked_on_questions("unpark-questions-bare");
     let record = world.store.events(TicketId(1)).unwrap();
     let error = world
-        .yard(&["unpark", "t-1", "--by", "surveyor"])
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
         .unwrap_err();
     assert!(
         error
@@ -2630,4 +2728,58 @@ fn unpark_recheck_refuses_a_questions_park_and_names_yard_answer() {
         "{error}"
     );
     assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+}
+
+/// t-1094: the reason a job failed reaches `jobs.reason` through the
+/// conductor's own end: a form-less blocked STATUS line gives its kind, and
+/// what the runner said of a harness that timed out or crashed is kept.
+#[test]
+fn a_failed_build_stores_why_through_the_conductor() {
+    use crate::ports::job_runner::{Blocked, BlockedKind, Usage};
+
+    let reasons = |world: &World| -> Vec<String> {
+        let rows = world
+            .store
+            .query("select reason from jobs where state = 'failed' order by id")
+            .unwrap();
+        rows.rows
+            .iter()
+            .map(|row| row[0].as_str().unwrap_or("NULL").to_string())
+            .collect()
+    };
+    let blocked = |kind| {
+        JobOutput::Blocked(Blocked {
+            kind,
+            text: "stopped".to_string(),
+            command: None,
+            cwd: None,
+            refused: None,
+            reading: None,
+        })
+    };
+    for (kind, want) in [
+        (BlockedKind::Environment, "blocked: environment"),
+        (BlockedKind::Denied, "blocked: denied"),
+    ] {
+        let world = World::new("blocked-reason");
+        world.new_ticket("Work", &[]);
+        world
+            .jobs
+            .script(JobKind::Build, JobState::Failed, blocked(kind));
+        drive(&world);
+        assert_eq!(reasons(&world), [want]);
+    }
+    for failure in ["timeout", "exit 3"] {
+        let world = World::new("usage-reason");
+        world.new_ticket("Work", &[]);
+        world.jobs.use_usage(Usage {
+            failure: Some(failure.to_string()),
+            ..Usage::default()
+        });
+        world
+            .jobs
+            .script(JobKind::Build, JobState::Failed, JobOutput::None);
+        drive(&world);
+        assert_eq!(reasons(&world)[0], failure);
+    }
 }

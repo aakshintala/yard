@@ -23,7 +23,6 @@ use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
 
 pub mod bundle;
-mod clamp;
 mod clear;
 mod diff;
 mod plumbing;
@@ -191,7 +190,7 @@ fn failed(message: String) -> PortError {
 }
 
 /// `owner/name` as a relative path, refusing anything that could leave the root.
-fn repo_path(repo: &str) -> Result<PathBuf, PortError> {
+pub(crate) fn repo_path(repo: &str) -> Result<PathBuf, PortError> {
     let parts: Vec<&str> = repo.split('/').collect();
     let plain = |part: &&str| {
         !part.is_empty()

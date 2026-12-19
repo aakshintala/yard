@@ -22,7 +22,7 @@ What yard has today: a ticket with `repo`, `title`, `body`, `state`, `kind`, `ti
 
 1. The roles trial (section 5a): the coordinator runs on activations, not a long session.
 2. Fiber's v1.0.0 ships on the old tools, and yard's own backlog is mostly done.
-3. After Fiber's repo moves (sections 6 to 8), the roles merge into three: product (design and surveyor), operator (flywheel and the coordinator), and tools and machines (switchyard, which stays apart as roles.md says).
+3. After Fiber's repo moves (sections 6 to 8), each repo has one role, and a chief of staff outside yard holds the machines and the tools (roles.md section 1, Areas). Amended: owner 2026-12-19, one role per repo; it replaces the plan to merge the roles into three.
 4. Fiber 2 is built in Fiber's existing repo, on yard; yard's own pieces come across where they fit. The trial's first batch (section 10) is early Fiber 2 work once v1.0.0 has shipped.
 
 ## 1. What comes across
@@ -66,8 +66,8 @@ kind = { "bug" = "bug", "enhancement" = "task", "test-only" = "task" }
 diagnose_first = [{ title_prefix = "Flaky tests:" }]
 skip_labels = ["security"]
 default_kind = "task"
-triage = "design"              # takes gates, unlabelled and unmapped parks; unset, [console] triage
-scheduler = "flywheel"         # takes a park file with no for: line
+triage = "<role>"              # takes gates, unlabelled and unmapped parks; unset, the repo's role
+scheduler = "<role>"           # takes a park file with no for: line; unset, the repo's role
 blocked_marker = '(?i)\bblock(s|ed|er|ing)?\b'
 ```
 
@@ -97,7 +97,7 @@ The state at import, from a map in the same config table:
 "needs-plan"      = "ready"
 "blocked"         = "blocked"
 "needs-owner"     = { park = "owner" }
-"needs-triage"    = { park = "surveyor" }
+"needs-triage"    = { park = "<role>" }
 ```
 
 | Result | What the import writes |
@@ -113,7 +113,7 @@ An issue with several mapped labels. Of its state labels the most cautious wins:
 
 Two open issues that block each other cannot both have an edge, since the store takes none that closes a cycle. The lower is written first with an `issue` hold on the other, and is parked `imported` for the triage role with `seen` naming both, so a person decides which waits.
 
-The roles the import names are config: `triage` and `scheduler` (default `flywheel`); `unmapped_blocker` defaults to the triage role. `triage` is optional: unset, the repo's triage role is `[console] triage`, and with no console `surveyor` (D-741-1). The same role takes the repo's imported parks, its outside-comment topics, its bugs' milestone asks (order.md section 7) and its unclaimed `spec_gap` parks (parks.md section 2), all resolved by one function, `Config::repo_triage`. A repo's own key comes first because `[console] triage` places the owner's threads across every project, while a repo's triage belongs with that repo's design role.
+The roles the import names are config: `triage` and `scheduler`, each defaulting to the repo's role (`[repos.<name>] role`, roles.md section 1, Areas); `unmapped_blocker` defaults to the triage role. `triage` is optional: unset, the repo's triage role is the repo's role (amended: owner 2026-12-19, one role per repo; it replaces D-741-1's fallback to `[console] triage`). The same role takes the repo's imported parks, its outside-comment topics, its bugs' milestone asks (order.md section 7) and its unclaimed `spec_gap` parks (parks.md section 2), all resolved by one function, `Config::repo_triage`. A repo's own key comes first because `[console] triage` places the owner's threads across every project, while a repo's triage belongs with that repo's role.
 
 Blockers that are not tickets. Most of a large repo's blocked issues wait on something that happens by itself, and a topic each for a role would be fifty topics nobody needs. A blocker rule is a pattern over a blocking sentence and what to do:
 
@@ -171,7 +171,7 @@ After a drain, some tickets are parked with a branch and an open PR. The import 
 | Step | Detail |
 |---|---|
 | The worktree | Made from the ticket's `branch`, not from the base |
-| Branch gone | The branch is not on the remote: park `branch_missing` (default taker flywheel, `seen` names the branch). It never falls back to a fresh branch. The taker pushes the branch back and unparks, or closes the ticket |
+| Branch gone | The branch is not on the remote: park `branch_missing` (default taker the ticket's repo's role, `seen` names the branch). It never falls back to a fresh branch. The taker pushes the branch back and unparks, or closes the ticket |
 | The brief | The briefs of the jobs that write to the branch, build, diagnose and fix, gain one paragraph (reviews and verifies get none): "Work on this ticket exists on this branch (PR #N). Read the diff against the base first, and the decisions below, which were made about it. Keep what is right and finish the ticket by adding commits on top. Never rebase, squash or rewrite the branch." N is read live when the brief is made (`find_pr(repo, branch)`); with no open PR the paragraph drops "(PR #N)". The ticket's imported rulings are in the brief as its decisions (roles.md) |
 | Rounds already used | The ticket carries `rounds_before`, from the park file's `round:` line. The conductor's round number is that plus its own, so a ticket imported at round 3 reaches the round limit after its first fix on yard, not after six more |
 | The record | Starts empty. The existing commits were checked and reviewed by other tools, which yard cannot vouch for, so the conductor runs the local check, the CI wait and both reviews on the head as for any build |
@@ -212,7 +212,9 @@ So new work is filed in yard, and GitHub stays the public front door. A role fil
 
 ## 5a. Before the move: the roles trial
 
-The coordinator role runs only as activations (roles.md section 3) for 3 days, with no long session. Its charter and brief are yard's (roles.md sections 1 and 3). The person the product answers to reaches it only through the app; attaching to a terminal is break-glass and counts as a failure. The tooling role (switchyard) holds deploys, restarts, drains and recovery while the trial runs.
+Where roles run until then, and what makes activations the normal mode, is roles.md, "Where roles run today"; this section does not restate it. It sets only the trial's own rules and bars.
+
+The coordinator role runs only as activations (roles.md section 3) for 3 days, with no long session. Its charter and brief are yard's (roles.md sections 1 and 3). The person the product answers to reaches it only through the app; attaching to a terminal is break-glass and counts as a failure. The chief of staff (roles.md section 1, Areas) holds deploys, restarts, drains and recovery while the trial runs.
 
 The model. The trial uses the same model and effort as the long session it replaces, so decision quality is compared on context, not model. The model does not change mid-trial; if quota runs short, the trial stops early and reports its tokens.
 
@@ -274,7 +276,7 @@ Preconditions:
 
 | Needed | From |
 |---|---|
-| The box install | The owner's step list |
+| The install on yardd's host | The owner's step list |
 | Per-repo settings, slots, required checks, caps and guards | repos.md sections 2 to 5 |
 | A list of models per step, and readings from jobs | models.md (A list per step) and models.md (The quota reading) |
 | Parks with takers and topics; `environment` and `denied` | parks.md (Every park has one taker) |
@@ -304,7 +306,7 @@ After 14 days with no back-out the old tools are removed by their own PRs (spec 
 
 ## 9. Roles and briefs
 
-Roles. Each role needs a charter file for yard (roles.md section 1). A role drafts its own from its current role document: what it is responsible for and what it may decide stay; every command of the old tools is replaced by yard's or dropped. Another role ratifies the draft, and the owner approves its section `## May decide` (roles.md section 1). Five roles move: design, surveyor, flywheel, the coordinator and switchyard. The coordinator's draft is due before the roles trial (section 5a) and the others' before section 6's trial ends, because each trial is where they are tested. After the switch they merge into the three of the Order section, by charter edits under roles.md section 1.
+Roles. Each role needs a charter file for yard (roles.md section 1). A role drafts its own from its current role document: what it is responsible for and what it may decide stay; every command of the old tools is replaced by yard's or dropped. Another role ratifies the draft, and the owner approves its section `## May decide` (roles.md section 1). The roles that move are each repo's role (roles.md section 1, Areas); the chief of staff stays a long session by design. Before the owner's ruling of 2026-12-19 (one role per repo) five roles were to move, each with its own area. The coordinator's draft is due before the roles trial (section 5a) and the others' before section 6's trial ends, because each trial is where they are tested. After the switch each repo keeps its one role and the chief of staff stays outside yard (the Order section), by charter edits under roles.md section 1.
 
 Not every duty has a yard command, and none is needed: deploying the tools, administering a host, keeping guards and allowlists, and reviewing yard's own PRs are done with the role's own tools, and the charter says so. A role's own repo becomes one more configured repo when its tickets move, by this same document.
 
@@ -385,8 +387,8 @@ The batch passes when, within 7 days of its start, 3 of the 4 have merged under 
 | Docs | `always`: `AGENTS.md`, `docs/workflow.md`, `GLOSSARY.md`. `by_step` build: `docs/code-quality.md`, `docs/code-quality/lints.md`, `docs/testing.md`. `by_label` `area:tui`: `docs/testing/screens.md`, `docs/testing/fakes.md`. `rule`: "When code and a doc disagree, the doc wins." |
 | Models | The builder and its reviewer come from different model families, as Fiber's workflow requires. A model the old tools keep out of review stays out |
 | Pull requests | Opened as drafts, with the `mutants` label, and marked ready when the review rounds are done (below) |
-| Round limit | 4. Rounds 2 and 3 need the flywheel role's grant, which on yard is an unpark with a ruling |
-| Parks | Process parks (rounds, CI, the nightly, PR shape) go to flywheel. Spec gaps, builder questions and anything a user sees go to surveyor. Host and tool parks go to switchyard. The workaround that sends yard's own parks to design ends before Fiber is configured |
+| Round limit | 4. Rounds 2 and 3 need Fiber's role's grant, which on yard is an unpark with a ruling |
+| Parks | Every park goes to Fiber's role, except host and tool parks, which go to the chief of staff (parks.md section 2; amended: owner 2026-12-19, one role per repo). The workaround that sends yard's own parks to design ends before Fiber is configured |
 
 ### What is left
 
@@ -394,17 +396,17 @@ The batch passes when, within 7 days of its start, 3 of the 4 have merged under 
 |---|---|---|
 | F1 | The new box installed, with yard's worker on it | Owner, then the yard coordinator |
 | F2 | Fiber's block in yard's config, as above; `yard doctor` clean for it | Yard coordinator |
-| F3 | The old tools' ready list skips `yard` issues | Flywheel |
-| F4 | `failed_test_pattern` for cargo-nextest, measured, and the local check's time on the box read from the old tools' gate journals | Yard coordinator |
+| F3 | The old tools' ready list skips `yard` issues | Fiber's role |
+| F4 | `failed_test_pattern` for cargo-nextest, measured, and the local check's time on yardd's host read from the old tools' gate journals | Yard coordinator |
 | F5 | A second review for named paths (below) | Yard ticket |
-| F6 | The charters for flywheel and surveyor on yard: what each decides and which parks it takes | Each role, ratified by the other |
+| F6 | The charter for Fiber's role on yard: what it decides and which parks it takes | Fiber's role, ratified as roles.md section 1 (Areas, Ratifying) says |
 | F7 | The old tools' figure for hands per merged ticket, for the batch's kind of ticket. Counted on 2026-12-12 over 7 merged `ready-for-agent` tickets: a median of 1 flywheel ruling and a mean of 2.3, or 2 and 3.3 counting the mark-ready step. `needs-plan` tickets take 6 to 15 | Done |
 | F8 | t-350's findings that a second repo needs | Yard tickets |
 | F9 | Draft pull requests (below) | Done |
 
 ### A second review for named paths
 
-Fiber's surveyor asks for a second review, from a third model family or a surveyor approval on the PR, on changes to its reviewer, its sandbox and permission code, and its release and update channel. A quiet change there is a safety regression. Yard has no rule for this.
+Fiber's role asks for a second review, from a third model family or the role's approval on the PR, on changes to its reviewer, its sandbox and permission code, and its release and update channel. A quiet change there is a safety regression. Yard has no rule for this.
 
 A repo's config names the paths, with the role whose approval stands in for the second review:
 
@@ -419,12 +421,12 @@ paths = [
   "crates/extensions/src/release", "crates/extensions/src/update",
   "scripts/release",
 ]
-role = "surveyor"
+role = "<role>"
 ```
 
 The paths are prefixes, so a test file beside the code matches too: weakening a test there is the same regression. The list is Fiber's, as its surveyor settled it: the reviewer, the sandbox and permission rules, the record of what the reviewer allowed, provider login, and the release and update channels of Fiber and its extensions.
 
-When a pushed head's diff touches a named path, the merge waits for one more review, from a model family neither the builder nor the first reviewer used, or for `role`'s approval of that head, given with `yard approve <ticket> --head <sha>`. The wait is a merge wait with cause `second_review`, not a park; `yard ticket show` and `yard status` show it and what it waits for. The merge step records what the head touches as `second_review.due`, and the pipeline's `second_review` node, after `behaviour_review`, runs the review once the findings already open are fixed. It takes the `review` list and skips every family on the ticket's build, fix and first review jobs, a first review attempt that failed included. A fix that later runs on the second reviewer's family voids that review: the merge waits for `role`. An approval counts only while its role is the repo's current `role`; after the role changes, an old approval neither merges the head nor stops the review. With none left the cause stays `second_review` and its detail says no third family is configured, until `role` approves. Its findings go through the usual fix rounds, and their verifies are that node's. An approval counts only for the head being merged: a new head needs a new one.
+When a pushed head's diff touches a named path, the merge waits for one more review, from a model family neither the builder nor the first reviewer used, or for `role`'s approval of that head, given with `yard approve <ticket> --head <sha>`. The wait is a merge wait with cause `second_review`, not a park; `yard ticket show` and `yard status` show it and what it waits for. The merge step records what the head touches as `second_review.due`, and the pipeline's `second_review` node, after `behaviour_review`, runs the review once the findings already open are fixed. It takes the `review` list and skips every family on the ticket's build, fix and first review jobs, a first review attempt that failed included. A fix that later runs on the second reviewer's family voids that review: the merge waits for `role`. An approval counts only while its role is the repo's current `role`; after the role changes, an old approval neither merges the head nor stops the review. With none left the cause stays `second_review` and its detail says no third family is configured, until `role` approves. Its findings go through the usual fix rounds, and their verifies are that node's. An approval counts only for the head being merged: a new head needs a new one, with one exception (DECISION-1062-1). An approval of an earlier head carries to the head being merged when every commit after it, first parent, is a merge of main onto the one before, and the PR's diff against where it left main is byte-identical to the approved head's. The merge step then records `second_review.carried`, naming the role, the approved head (`from`) and the new head (`to`), and that counts as the role's approval of `to`. Any other change still needs a new approval, and so does a merge whose conflict resolution slipped in an edit, since the diff then differs. A commit the clone cannot read carries nothing.
 
 A diff that changes what a required check does needs `role`'s approval whatever the paths, as Fiber's workflow already says; no review stands in for it. The files that change a required check are anything under `.github/workflows/`, whether or not `check_paths` lists it, those the repo's `check`, `check_build`, `check_test`, `check_tests`, `format` and `merge_check` commands name as a path (a command's first word, when it holds a `/`), and the prefixes of the key's `check_paths`. Yard guesses no further.
 
@@ -449,7 +451,7 @@ The details:
 
 - `draft` defaults to false, so a repo without the table opens PRs ready. Config load refuses `draft = true` with no `draft_checks`, and an empty name in either list.
 - The PR is marked ready at the merge step, after a merge hold is read, through GitHub's GraphQL `markPullRequestReadyForReview`; REST has no call for it. The record gets `pr.ready`, and from then on every head waits for `required_checks`, as does the CI wait clock.
-- An error that may clear (a 5xx, a timeout, a rate limit) is waited out once, as other GitHub calls are, and recorded as `pr.ready_retry`. A refusal (403, 404, 422), or a second such error, parks with cause `ready_failed`, with GitHub's status and message in `seen`. The park goes to the repo's tools role, by default switchyard (parks.md, section 2).
+- An error that may clear (a 5xx, a timeout, a rate limit) is waited out once, as other GitHub calls are, and recorded as `pr.ready_retry`. A refusal (403, 404, 422), or a second such error, parks with cause `ready_failed`, with GitHub's status and message in `seen`. The park goes to the role `[alerts] host` names, the chief of staff (parks.md, section 2).
 - `yard doctor` reads the agents App's installation on each repo with `draft = true` and fails when it lacks `pull_requests: write`. When it cannot read the installation, for example because the key is readable only by yardd, it says so in a note. Yard never widens the installation.
 
 ### Not in the batch

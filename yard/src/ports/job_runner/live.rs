@@ -78,7 +78,8 @@ const COST_ESTIMATED: &str = "/result/costEstimated";
 
 /// The environment names a check inherits. Everything else in this process's
 /// environment, which may hold secrets, is left out.
-const CHECK_ENV: [&str; 6] = ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
+pub(crate) const CHECK_ENV: [&str; 6] =
+    ["PATH", "HOME", "USER", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
 
 /// The environment names a command under `yard slot run` does not inherit
 /// from its caller: a lane's Fiber session, which makes Fiber's own hub tests
@@ -480,7 +481,10 @@ fn split_effort(name: &str) -> (&str, Option<&str>) {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
     pub kind: JobKind,
-    pub ticket: TicketId,
+    /// The job's ticket. `None` (`null`) for a job with no ticket, such as
+    /// an activation, whose key starts `t-0-`: `TicketId` refuses `t-0`.
+    #[serde(default)]
+    pub ticket: Option<TicketId>,
     pub worktree: PathBuf,
     /// The ids of the findings the job is sent.
     pub findings: Vec<i64>,
@@ -601,6 +605,14 @@ pub struct Order {
     /// slot, so output in the worktree is left behind. Absent: no.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub measure_build: bool,
+}
+
+impl Order {
+    /// The ticket part of the job's key: `t-<n>`, or `t-0` for a job with
+    /// no ticket.
+    pub fn key_ticket(&self) -> String {
+        self.ticket.unwrap_or(TicketId(0)).to_string()
+    }
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -952,7 +964,7 @@ fn read(path: &Path) -> Result<Option<String>, PortError> {
 /// has one, and `NAME=value` sets it, so a host's entry, which comes later,
 /// overrides the repo's. `path` stands for `PATH`: this process's own is
 /// never passed on.
-fn check_env_values<'a>(
+pub(crate) fn check_env_values<'a>(
     entries: impl Iterator<Item = &'a str>,
     path: &OsString,
 ) -> Vec<(&'a str, std::ffi::OsString)> {

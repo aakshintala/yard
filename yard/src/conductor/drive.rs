@@ -51,7 +51,6 @@ use crate::types::{
 use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
-mod ceilings;
 mod merge_readback;
 mod model_pin;
 mod notes;
@@ -760,8 +759,18 @@ impl Conductor<'_> {
                     step: Step::WaitCi,
                     on: Wait::ChecksPending,
                 } if self.others.is_some() => {
-                    match self.host_checks(ticket, run, &facts, Step::WaitCi) {
-                        Ok(()) => Outcome::Wait {
+                    // The check runs git on the worktree: a ticket just moved
+                    // here has it made first, not the old host's path (t-1039).
+                    match self
+                        .relocate(&mut located, Step::WaitCi, ticket, &facts)
+                        .and_then(|moved| match moved {
+                            true => Ok(true),
+                            false => self
+                                .host_checks(ticket, run, &facts, Step::WaitCi)
+                                .map(|()| false),
+                        }) {
+                        Ok(true) => continue,
+                        Ok(false) => Outcome::Wait {
                             step: Step::WaitCi,
                             on: Wait::ChecksPending,
                         },

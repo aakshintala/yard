@@ -41,7 +41,7 @@
 #   <dir>  the workspace, default: the dir above this script's (yard/).
 # Prints `<path>:<line>: <what>` for each break, path from <dir>, then one
 # summary line, and exits 1 on any break. Needs only bash and perl, no build:
-# the lane check and PR CI run it next to file-size.sh, and the library test
+# the lane check and PR CI run it, and the library test
 # `testing::tests::test_code_reaches_the_host_only_through_the_helpers` runs
 # it, so `cargo test` covers the rule with this one scanner.
 set -euo pipefail

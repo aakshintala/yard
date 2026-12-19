@@ -179,21 +179,15 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         receipt: Option<JobId>,
     },
-    /// Check job `job` on `commit` failed on file size alone (t-702): yard
-    /// runs its own raise of the ceilings next, in this pass. The event
-    /// records the check job's end before the raise starts, so the raise is
-    /// a job of its own. Nothing in the position changes: the raise's
-    /// `check.ceilings_raised`, or the normal failed-check path, follows.
+    /// Read only, never written since t-1051 (size never gates): check job
+    /// `job` on `commit` failed on file size alone and yard raised the
+    /// ceilings next (t-702).
     #[serde(rename = "check.file_size_only")]
     CheckFileSizeOnly { job: JobId, commit: CommitSha },
-    /// The local check on `from` failed on file size alone, within the
-    /// 3,000-line stop, and yard raised the ceilings itself (t-702,
-    /// `docs/design/pipeline.md` section 5): job `job` ran
-    /// `yard/scripts/file-size-raise.sh`, which raised each grown file's
-    /// entry under a new reason line and ran `file-size.sh` again, passing.
-    /// The conductor committed the raise as `commit`, the head from here on.
-    /// It is not a passed check: the failed check does not show the rest of
-    /// it passed, so the check runs on `commit` in full.
+    /// Read only, never written since t-1051 (size never gates): the local
+    /// check on `from` failed on file size alone and yard's raise of the
+    /// ceilings, job `job`, was committed as `commit`, the head from then
+    /// on. It is not a passed check: the check ran on `commit` in full.
     #[serde(rename = "check.ceilings_raised")]
     CeilingsRaised {
         job: JobId,
@@ -850,7 +844,7 @@ pub enum Event {
     /// `Store::settle_findings` with closing them and setting each one's
     /// `findings.cause` to `disputed`, which nothing changes after. `yard
     /// settle` also records the ruling as a `role` decision in that
-    /// transaction.
+    /// transaction, and keeps its text as `ruling`.
     #[serde(rename = "findings.settled")]
     FindingsSettled {
         findings: Vec<FindingId>,
@@ -859,6 +853,12 @@ pub enum Event {
         /// records from before finding causes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<Cause>,
+        /// The reason the findings were settled, as given with `yard settle
+        /// --ruling` (console-api.md, "A ruling"); drawn on the settle's
+        /// Activity line. Absent on records from before t-1036 and on an
+        /// owner's or admin's settle that gave none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ruling: Option<String>,
     },
     /// A role corrected the cause a verify gave open findings of one ticket
     /// (`yard finding cause`, review-rounds.md section 1d): each takes `cause`
@@ -952,6 +952,20 @@ pub enum Event {
     /// are gone.
     #[serde(rename = "after_merge.worktree_removed")]
     WorktreeRemoved { path: std::path::PathBuf },
+    /// A host check is about to make its `<ticket>-check` scratch checkout on
+    /// `host`: recorded before it runs, so a check that never passes still
+    /// leaves the host named for the close and the sweeps to clean (repos.md
+    /// section 2, t-1065).
+    #[serde(rename = "host_check.worktree_made")]
+    CheckWorktreeMade { host: String },
+    /// After merge or close, beside the worktree's removal: the ticket's
+    /// worktrees on `host`, where one of the repo's `host_checks` ran for it,
+    /// are gone, its `<ticket>-check` scratch checkout with them (repos.md
+    /// section 2, t-1065). Appended by the close, or by the sweep at the
+    /// host's next registration, or yardd's next start for a host it runs
+    /// in-process, when the host did not answer at the close.
+    #[serde(rename = "after_merge.check_worktree_removed")]
+    CheckWorktreeRemoved { host: String },
     /// After merge, before the branch's delete removes its wip ref: that ref
     /// held a save commit, `commit`, the last pushed head does not hold.
     /// Appended with a yardd `note` "Saved work <sha> was not used" to the
@@ -1003,10 +1017,22 @@ pub enum Event {
     /// `role` approved the head `head` for merge (`yard approve` by the repo's
     /// `second_review.role`). It counts only while `head` is the head being
     /// merged and `role` is the repo's current `second_review.role`: a new head
-    /// needs a new approval. It is an annotation: it leaves a park the ticket's
-    /// last record. Not a conductor event.
+    /// needs a new approval, unless it carries (`second_review.carried`). It
+    /// is an annotation: it leaves a park the ticket's last record. Not a
+    /// conductor event.
     #[serde(rename = "second_review.approved")]
     SecondReviewApproved { role: String, head: CommitSha },
+    /// The merge step carried `role`'s approval of `from` to the head being
+    /// merged, `to` (move.md, "A second review for named paths"): every
+    /// commit after `from` up to `to`, first parent, is a merge of main, and
+    /// the diff of `to` against where it left main is byte-identical to that
+    /// of `from`. It then counts as `role`'s approval of `to`.
+    #[serde(rename = "second_review.carried")]
+    SecondReviewCarried {
+        role: String,
+        from: CommitSha,
+        to: CommitSha,
+    },
     /// The model job `job` of `kind` failed without reaching a model, as `rule`
     /// shows, or is a build (not a check repair or a merge) that the runner
     /// read as succeeded, whatever its text says, with no `yard job end`
@@ -1344,6 +1370,19 @@ pub fn default_review_node(kind: ReviewKind) -> &'static str {
     }
 }
 
+/// Whether an `unparked`'s `ruling` names a decision (`D-<ticket>-<n>`)
+/// and so is one the fold acts on, or is a role's plain reason.
+pub fn names_decision(ruling: &str) -> bool {
+    let mut parts = ruling.split('-');
+    let digits = |part: Option<&str>| {
+        part.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    parts.next() == Some("D")
+        && digits(parts.next())
+        && digits(parts.next())
+        && parts.next().is_none()
+}
+
 impl Event {
     /// The default pipeline's `job` node this event is the result of, by
     /// its brief; `None` for an event no job node writes.
@@ -1473,6 +1512,13 @@ impl Event {
         };
         let mut event: Event =
             serde_json::from_value(json!({ "name": row.name, "payload": payload }))?;
+        // An older `unparked` kept a bare unpark's reason as `why`; it reads
+        // as the `ruling` (console-api.md, "A ruling"), with no migration.
+        if let Event::Unparked { ruling, why, .. } = &mut event
+            && ruling.is_none()
+        {
+            *ruling = why.take();
+        }
         // The default pipeline's node is what a record with none reads as.
         match &mut event {
             Event::Reviewed { kind, node, .. }

@@ -18,7 +18,7 @@ impl LiveJobRunner {
         // Every model session yardd starts, on every harness, is told to
         // run its commands in the foreground (harness.md, section 1). It
         // rides beside the prompt, not in it: a resume replaces the prompt,
-        // and the supervisor puts the section last, after `ending`.
+        // and the supervisor puts the section first, before the brief and `ending`.
         if order.prompt.is_some() {
             let every = self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?;
             // The CPU rule reaches every lane: a repo's `every-job.md`
@@ -43,7 +43,7 @@ impl LiveJobRunner {
     ) -> Result<Order, PortError> {
         let mut order = Order {
             kind: spec.kind,
-            ticket: spec.ticket,
+            ticket: (spec.ticket.0 > 0).then_some(spec.ticket),
             worktree: spec.worktree.clone(),
             findings: spec.findings.iter().map(|finding| finding.id.0).collect(),
             prompt: None,
@@ -170,19 +170,26 @@ impl LiveJobRunner {
             (None, None) => format!("{}.md", spec.kind),
         };
         let briefs = &self.config.briefs;
-        let template = briefs.read(&name).map_err(failed)?;
+        let mut template = briefs.read(&name).map_err(failed)?;
         order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
+        // What a merge says of its generated files: the static rules join
+        // the brief's static text, only the list stays in the conflict.
         let generated = match spec.conflict.as_ref().map(|conflict| &conflict.generated) {
             Some(generated) if !generated.is_empty() => {
                 let section = briefs.read(MERGE_GENERATED_BRIEF).map_err(failed)?;
-                generated_section(&section, generated)
+                let (rules, list) = split_static(&section, GENERATED_LIST);
+                put_rules(&mut template, rules);
+                generated_section(list, generated)
             }
             _ => String::new(),
         };
+        // The task section is static, so it joins the brief's static text
+        // before its ending lines, not the ticket after them (t-1079).
         if spec.kind == JobKind::Questions && spec.ticket_kind == TicketKind::Task {
             let section = briefs.read(TASK_QUESTIONS_BRIEF).map_err(failed)?;
-            spec.brief = format!("{}\n\n{}", spec.brief, section.trim_end());
+            let at = template.find(HOW_TO_END).unwrap_or(template.len());
+            template.insert_str(at, &format!("{}\n\n", section.trim_end()));
         }
         order.restore = spec.lane.restore.clone();
         order.compact_window_tokens = spec.lane.compact_window_tokens;
@@ -194,20 +201,32 @@ impl LiveJobRunner {
         if let Some(failure) = &spec.repair {
             let output = check_output(&self.config.state, &failure.log);
             let repair = briefs.read(REPAIR_BRIEF).map_err(failed)?;
-            let section = repair_section(repair.trim_end(), failure, &output);
+            let (rules, details) = split_static(repair.trim_end(), REPAIR_FAILURE);
+            let details = repair_section(details, failure, &output);
             // A repair that resumes the session that wrote the code is
             // sent the failure, what is new and how to end: it holds the
             // ticket and its own work already.
             if let Some(news) = &spec.lane.news {
-                let end = template.find(HOW_TO_END).map_or("", |at| &template[at..]);
-                let end = fill(end, &spec, &self.config.base_branch, &generated);
+                let end = fill(
+                    how_to_end(&template),
+                    &spec,
+                    &self.config.base_branch,
+                    &generated,
+                );
+                let section = match rules.is_empty() {
+                    true => details,
+                    false => format!("{}\n\n{details}", rules.trim_end()),
+                };
                 order.prompt = Some(format!(
                     "{section}\n\n{}\n\n{end}",
                     resumed_brief(briefs, news)?.trim_end()
                 ));
                 return Ok(order);
             }
-            spec.brief = format!("{}\n\n{}", spec.brief, section);
+            // The static rules join the brief's static text, and the
+            // failure follows the ticket (t-1079).
+            put_rules(&mut template, rules);
+            spec.brief = format!("{}\n\n{details}", spec.brief);
         }
         // A resumed node is sent its ask, its own input and how to end, with
         // what is new on the ticket in place of the ticket: the session read

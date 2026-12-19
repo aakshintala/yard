@@ -116,6 +116,10 @@ pub struct Shared {
     /// The log of dropped and refused connections, one line per peer and
     /// reason per minute.
     pub drops: drops::Drops,
+    /// The dispatcher's wake signal: raised by what changes what a tick acts
+    /// on, so the next tick need not wait out `tick_secs` (pipeline.md,
+    /// "Tick cadence").
+    pub wake: dispatcher::Wake,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -411,6 +415,7 @@ impl Shared {
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
             push: Arc::default(),
             drops: drops::Drops::default(),
+            wake: dispatcher::Wake::default(),
         }
     }
 
@@ -616,10 +621,23 @@ pub trait Lanes: Send + Sync {
     }
 
     /// Remove `ticket`'s worktree of `repo` on `host`, which the ticket was
-    /// moved off (parks.md section 3, Moved after a lane wait): through the
+    /// moved off (parks.md section 3, Moved after a lane wait), or where a
+    /// host check of the closed ticket left one (repos.md section 2): through the
     /// host's worker when it has one. Lanes with no worktrees have none to
     /// remove.
     fn remove_worktree(
+        &self,
+        _host: &str,
+        _repo: &str,
+        _ticket: TicketId,
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    /// Remove `ticket`'s scratch checkout of `repo` on `host`, and nothing of
+    /// its own worktree: for a returned ticket, which keeps that where it is
+    /// placed (repos.md section 2).
+    fn remove_scratch_checkout(
         &self,
         _host: &str,
         _repo: &str,

@@ -393,7 +393,7 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::ui::thread::tests::opened;
     use crate::ui::{Screen, State};
-    use crate::ui_tests::{PHONE, WIDE, has, read, texts};
+    use crate::ui_tests::{PHONE, WIDE, has, read, rect, texts};
 
     #[test]
     fn a_title_is_one_line_not_empty_and_at_most_120_bytes() {
@@ -418,9 +418,9 @@ mod tests {
     }
 
     fn pick(rt: &mut Runtime<State>, item: &str) {
-        rt.click("thread-more");
+        crate::ui_tests::tap(rt, "thread-more");
         rt.frame(1.0 / 60.0);
-        rt.click(item);
+        crate::ui_tests::tap(rt, item);
         rt.frame(1.0 / 60.0);
     }
 
@@ -428,7 +428,7 @@ mod tests {
     fn the_threads_menu_holds_rename_move_summarise_and_unsubscribe_and_never_closes() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, WIDE, 90);
-        rt.click("thread-more");
+        crate::ui_tests::tap(&mut rt, "thread-more");
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
         for item in ["Rename", "Move", "Summarise", "Unsubscribe"] {
@@ -438,8 +438,7 @@ mod tests {
         for gone in ["Mark done", "Reopen", "Mute", "Unmute", "Done"] {
             assert!(!shown.iter().any(|t| t == gone), "{gone}: {shown:?}");
         }
-        let named: Vec<String> = rt
-            .elements()
+        let named: Vec<String> = crate::ui_tests::on_screen(&rt)
             .into_iter()
             .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("thread-")))
             .filter_map(|e| e.accessible_name)
@@ -455,7 +454,7 @@ mod tests {
         assert!(has(&rt, "thread-title"));
         rt.update(|st, _| st.acts.thread.title.text = "Touch ID prompt".into());
         rt.frame(1.0 / 60.0);
-        rt.click("thread-rename-save");
+        crate::ui_tests::tap(&mut rt, "thread-rename-save");
         assert_eq!(wrote(&mut rt, &fake, "title"), json!({"title": "Touch ID prompt"}));
     }
 
@@ -466,7 +465,7 @@ mod tests {
         pick(&mut rt, "thread-rename");
         rt.update(|st, _| st.acts.thread.title.text = " ".into());
         rt.frame(1.0 / 60.0);
-        rt.click("thread-rename-save");
+        crate::ui_tests::tap(&mut rt, "thread-rename-save");
         rt.frame(1.0 / 60.0);
         let titles: Vec<_> = fake.written().into_iter().filter(|(_, url, _)| url.ends_with("/title")).collect();
         assert!(titles.is_empty(), "{titles:?}");
@@ -477,7 +476,7 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, WIDE, 90);
         pick(&mut rt, "thread-move");
-        rt.click("thread-move-0");
+        crate::ui_tests::tap(&mut rt, "thread-move-0");
         assert_eq!(wrote(&mut rt, &fake, "place"), json!({"general": true}));
     }
 
@@ -505,7 +504,7 @@ mod tests {
             let fake = Arc::new(Fake::console());
             in_a_conversation(&fake);
             let mut rt = opened(&fake, device, 90);
-            rt.click("thread-more");
+            crate::ui_tests::tap(&mut rt, "thread-more");
             rt.frame(1.0 / 60.0);
             let shown = texts(&rt);
             assert!(shown.iter().any(|t| t == "Move"), "no Move: {shown:?}");
@@ -558,14 +557,32 @@ mod tests {
         assert!(shown.iter().any(|t| t == "Short summary"), "{shown:?}");
         assert!(shown.iter().any(|t| t.starts_with("Summary as of ")), "{shown:?}");
         // The item now hides it.
-        rt.click("thread-more");
+        crate::ui_tests::tap(&mut rt, "thread-more");
         rt.frame(1.0 / 60.0);
         assert!(texts(&rt).iter().any(|t| t == "Hide summary"));
-        rt.click("thread-summarise");
+        crate::ui_tests::tap(&mut rt, "thread-summarise");
         rt.frame(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "thread-summary"));
         assert_eq!(summaries(&fake), 0);
+    }
+
+    /// console-api.md, "A card": the header's line is under the 52-point header, so a summary
+    /// shown under the bar sits below the line and not between the header and it.
+    #[test]
+    fn a_shown_summary_sits_under_the_headers_line_not_above_it() {
+        let fake = Arc::new(Fake::console());
+        summarised(&fake, 91);
+        let mut rt = opened(&fake, WIDE, 90);
+        pick(&mut rt, "thread-summarise");
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "thread-summary"));
+        let (card, bar) = (rect(&rt, "side-card"), rect(&rt, "thread-bar"));
+        let (rule, summary) = (rect(&rt, "side-rule"), rect(&rt, "thread-summary"));
+        assert_eq!(rule[1], bar[1] + bar[3], "the line is right under the header: {rule:?} {bar:?}");
+        assert_eq!(rule[1] - card[1], 52.0, "the header is 52 tall");
+        assert!(summary[1] >= rule[1] + rule[3], "the summary is under the line: {summary:?} {rule:?}");
     }
 
     #[test]
@@ -586,7 +603,7 @@ mod tests {
         pick(&mut rt, "thread-rename");
         rt.update(|st, _| st.acts.thread.title.text = "Touch ID prompt".into());
         rt.frame(1.0 / 60.0);
-        rt.click("thread-rename-save");
+        crate::ui_tests::tap(&mut rt, "thread-rename-save");
         wrote(&mut rt, &fake, "title");
         for _ in 0..60 {
             rt.frame(1.0 / 60.0);
@@ -602,7 +619,7 @@ mod tests {
         pick(&mut rt, "thread-rename");
         rt.update(|st, _| st.acts.thread.title.text = "Touch ID prompt".into());
         rt.frame(1.0 / 60.0);
-        rt.click("thread-rename-save");
+        crate::ui_tests::tap(&mut rt, "thread-rename-save");
         for _ in 0..600 {
             if title(&mut rt) == "Touch ID prompt" {
                 return;
@@ -617,15 +634,15 @@ mod tests {
     fn on_the_iphone_the_threads_menu_is_a_sheet_of_rows() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 90);
-        rt.click("thread-more");
+        crate::ui_tests::tap(&mut rt, "thread-more");
         rt.frame(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
-        let keys: Vec<String> = rt.elements().into_iter().filter_map(|e| e.key).collect();
+        let keys: Vec<String> = crate::ui_tests::on_screen(&rt).into_iter().filter_map(|e| e.key).collect();
         assert!(keys.iter().any(|k| k.contains("sheet")), "{keys:?}");
         for k in ["thread-rename", "thread-move", "thread-summarise", "thread-unsubscribe"] {
             assert!(has(&rt, k), "no {k}");
         }
-        rt.click("thread-unsubscribe");
+        crate::ui_tests::tap(&mut rt, "thread-unsubscribe");
         assert_eq!(wrote(&mut rt, &fake, "unsubscribe"), json!({}));
     }
 }

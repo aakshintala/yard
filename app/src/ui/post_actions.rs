@@ -760,24 +760,53 @@ fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
         );
     }
-    m.item(
-        MenuItem::new("Copy text")
-            .key("menu-copy")
-            .shortcut("⌘C")
-            .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_text(st, at, tx)),
-    )
-    .item(
-        MenuItem::new("Copy link")
-            .key("menu-link")
-            .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_link(st, at, tx)),
-    )
-    .separator()
-    .item(
-        MenuItem::new("Share…")
-            .key("menu-share")
-            .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
-    )
-    .build_overlay(k, layer);
+    m = m
+        .item(
+            MenuItem::new("Copy text")
+                .key("menu-copy")
+                .shortcut("⌘C")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_text(st, at, tx)),
+        )
+        .item(
+            MenuItem::new("Copy link")
+                .key("menu-link")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_link(st, at, tx)),
+        );
+    if offers_shelf(st, at) {
+        m = m.item(
+            MenuItem::new("Put on shelf")
+                .key("menu-shelf")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| put_on_shelf(st, at, tx)),
+        );
+    }
+    m.separator()
+        .item(
+            MenuItem::new("Share…")
+                .key("menu-share")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
+        )
+        .build_overlay(k, layer);
+}
+
+/// Whether the post offers "Put on shelf": it has a web link, or it is an entry's root cut short
+/// (`Said::cut`), whose whole text may hold one past the cut.
+fn offers_shelf(st: &State, at: At) -> bool {
+    said(st, at).is_some_and(|s| s.cut || !super::shelf::links(&s.words).is_empty())
+}
+
+/// "Put on shelf": the post's whole text is read (`with_words`), and each web link in it is put.
+fn put_on_shelf(st: &mut State, at: At, tx: &mut Tx) {
+    with_words(st, at, tx, |st, _, words, tx| {
+        let puts: Vec<_> = super::shelf::links(&words)
+            .into_iter()
+            .map(|(url, title)| crate::client::shelf::Put::Link { url, title })
+            .collect();
+        if puts.is_empty() {
+            attach::notice(st, "No link in this post", tx);
+        } else {
+            super::shelf::ask_links(st, puts);
+        }
+    });
 }
 
 /// A line of a sheet: pressing it runs `press`.
@@ -844,13 +873,17 @@ fn sheet(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
             st.acts.selecting = Some(at);
         }));
     }
-    rows = rows
-        .child(sheet_row("menu-link", "Copy link", k, move |st, tx| {
-            copy_link(st, at, tx)
-        }))
-        .child(sheet_row("menu-share", "Share…", k, move |st, tx| {
-            share(st, at, tx)
+    rows = rows.child(sheet_row("menu-link", "Copy link", k, move |st, tx| {
+        copy_link(st, at, tx)
+    }));
+    if offers_shelf(st, at) {
+        rows = rows.child(sheet_row("menu-shelf", "Put on shelf", k, move |st, tx| {
+            put_on_shelf(st, at, tx)
         }));
+    }
+    rows = rows.child(sheet_row("menu-share", "Share…", k, move |st, tx| {
+        share(st, at, tx)
+    }));
     Sheet::new("post-sheet", &st.acts.sheet)
         .label("Post actions")
         .bind(|st: &mut State| &mut st.acts.sheet)

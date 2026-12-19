@@ -1,6 +1,6 @@
 # Installing yardd
 
-yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for the box (Linux). Run them from the `yard/` directory of a checkout. `owner/name` stands for each repo yard serves; repeat its steps per repo.
+yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for yardd's host (Linux). Run them from the `yard/` directory of a checkout. `owner/name` stands for each repo yard serves; repeat its steps per repo.
 
 ## 1. Binaries and briefs
 
@@ -44,11 +44,12 @@ sudo chmod 710 /var/lib/yard-lane
 sudo chmod 750 /var/lib/yard-worker
 for user in yard yard-worker yard-lane; do sudo usermod -aG yard-clients "$user"; done
 sudo usermod -aG yard-clients yard-role-<name>     # once per role user
+sudo usermod -aG yard-worker yard      # so `yard doctor` reads worker.toml and asks the runner
 ```
 
-The socket's group is `yard-clients` (`[service] socket_group`, section 7) and its mode is 0660. `/etc/yard/yard.toml` is in that group too (section 7), so every user that runs `yard` reads it and reaches the socket: that is why `yard`, `yard-worker` and `yard-lane` are members. A unit's `SupplementaryGroups=` reaches only its own processes, not a `sudo -u yard` shell (`yard doctor`, section 8) or `sudo -u yard-lane` (the clone, section 6). The worker and runner units name the group as well; `yardd`'s drop-in does (section 8). A role user picks the group up at its next login. The token a caller sends decides what it may do. With `socket_group` set, that drop-in makes `/run/yard` mode 0711 and nothing but the socket is in it: a member of the group passes through to the socket, and nobody lists the directory. Without `socket_group` (a single-host install), install no drop-in and make no group: the socket keeps `yardd`'s group and `/run/yard` stays 0750. The database stays in `/var/lib/yard`, which only `yard` can enter.
+`yard` is also in `yard-worker`: `yard doctor`, run as `yard`, reads `/etc/yard/worker.toml` (root:`yard-worker`, 0640) and asks the runner, whose socket is 0660 group `yard-worker`, to run `cargo --version` as the lane user (t-1067). The token file is 0400 `yard-worker`, so the group does not reach it. The socket's group is `yard-clients` (`[service] socket_group`, section 7) and its mode is 0660. `/etc/yard/yard.toml` is in that group too (section 7), so every user that runs `yard` reads it and reaches the socket: that is why `yard`, `yard-worker` and `yard-lane` are members. A unit's `SupplementaryGroups=` reaches only its own processes, not a `sudo -u yard` shell (`yard doctor`, section 8) or `sudo -u yard-lane` (the clone, section 6). The worker and runner units name the group as well; `yardd`'s drop-in does (section 8). A role user picks the group up at its next login. The token a caller sends decides what it may do. With `socket_group` set, that drop-in makes `/run/yard` mode 0711 and nothing but the socket is in it: a member of the group passes through to the socket, and nobody lists the directory. Without `socket_group` (a single-host install), install no drop-in and make no group: the socket keeps `yardd`'s group and `/run/yard` stays 0750. The database stays in `/var/lib/yard`, which only `yard` can enter.
 
-`/var/lib/yard-lane` is group `yard-worker`, mode 0710, not 0700. The worker reads the free space on the lanes disk with `statvfs` on the runner's worktrees root, under it; under 0700 that call is refused, the disk is reported unreadable and every build is held. 0710 lets the worker's group pass through to that path and list nothing; the four directories under it (section 9) stay 0700, so the worker still cannot enter the clones or worktrees. This holds on every host with a runner, the box and a lane host whose `yardd` is elsewhere (section 9). Section 10 lists every path's owner and mode.
+`/var/lib/yard-lane` is group `yard-worker`, mode 0710, not 0700. The worker reads the free space on the lanes disk with `statvfs` on the runner's worktrees root, under it; under 0700 that call is refused, the disk is reported unreadable and every build is held. 0710 lets the worker's group pass through to that path and list nothing; the four directories under it (section 9) stay 0700, so the worker still cannot enter the clones or worktrees. This holds on every host with a runner, yardd's host and a lane host whose `yardd` is elsewhere (section 9). Section 10 lists every path's owner and mode.
 
 ## 3. Directories
 
@@ -62,7 +63,7 @@ sudo install -d -o yard -g yard -m 0700 /srv/backup/yard   # on the second disk
 
 ## 4. Toolchain and harnesses
 
-On the box, jobs run as `yard-lane` and get its toolchain and logins (section 9); this section is for a single-host install, whose jobs run in `yardd`. Jobs and the check run with `[jobs] path` as their `PATH`. systemd's default `PATH` has neither of the programs below.
+On yardd's host, jobs run as `yard-lane` and get its toolchain and logins (section 9); this section is for a single-host install, whose jobs run in `yardd`. Jobs and the check run with `[jobs] path` as their `PATH`. systemd's default `PATH` has neither of the programs below.
 
 - The check: `yard/rust-toolchain.toml` pins a toolchain, so `cargo` must be rustup's. Install rustup as `yard`, without its shell profile edits:
 
@@ -133,7 +134,7 @@ Edit it. Set at least:
 | `[service] backup_dir` | `/srv/backup/yard` |
 | `[service] host` | The `[hosts]` entry yardd runs passes on |
 | `[service] socket_group` | `yard-clients` |
-| `[service] worker_listen` | The box's tailnet address and a port, for its worker |
+| `[service] worker_listen` | yardd's host's tailnet address and a port, for its worker |
 | `[hosts.<name>] worker_token` | `/etc/yard/yardd-worker.token`, in the table of the host `[service] host` names |
 
 `[jobs] path` is required: `yardd` will not start without it, and says so naming the key and the file, with the `PATH` it was started with as a line to copy in. Every job and check `yardd` starts, and `yardd`'s own git, run with it as their `PATH`, and with nothing of the `PATH` of the shell or unit that started `yardd`. Name every directory a check's programs and the harnesses live in; `yard doctor` names a check's program it does not find there.
@@ -185,11 +186,11 @@ sudo systemctl enable --now yardd
 sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor
 ```
 
-The drop-in is for a config that sets `[service] socket_group` (the box, as above). On a single-host install, skip its two lines. yardd will not start while a path it writes is not writable by `yard` or a brief is missing; `journalctl -u yardd` names each. `yard doctor` checks those and the rest: the key files, each clone (present, `origin` reachable, a git identity set), each harness's program and each program the check starts on `[jobs] path`. It prints one line per check and exits 1 if any failed. Run it as `yard`, after the start (the socket directory exists only while yardd runs). `yard status` alone does not show that a ticket can run.
+The drop-in is for a config that sets `[service] socket_group` (yardd's host, as above). On a single-host install, skip its two lines. yardd will not start while a path it writes is not writable by `yard` or a brief is missing; `journalctl -u yardd` names each. `yard doctor` checks those and the rest: the key files, each clone (present, `origin` reachable, a git identity set), each harness's program and each program the check starts on `[jobs] path`. It prints one line per check and exits 1 if any failed. Run it as `yard`, after the start (the socket directory exists only while yardd runs). `yard status` alone does not show that a ticket can run.
 
 ## 9. The worker and its runner
 
-The box runs its lanes through a worker (`docs/design/worker.md`, section 7), never in `yardd`. It is two processes, each with its own user (section 2), so the code a job runs cannot read the worker's token:
+yardd's host runs its lanes through a worker (`docs/design/worker.md`, section 7), never in `yardd`. It is two processes, each with its own user (section 2), so the code a job runs cannot read the worker's token:
 
 - `yard-worker.service` runs `yard worker` as `yard-worker`. It holds this host's worker token, talks to yardd and starts nothing itself.
 - `yard-runner.service` runs `yard runner` as `yard-lane`, in `yard-lanes.slice`. It starts every job, check and git command the worker asks for, and listens on `/run/yard-runner/runner.sock` (mode 0660, owner `yard-lane`, group `yard-worker`). The worker cannot enter `yard-lane`'s directories: a job's supervisor listens for a decision or a note on a socket in `/run/yard-runner/runner.send/` (mode 0750, group `yard-worker`), which the worker reaches, and the supervisor takes one only from a user other than `yard-lane`; the runner lists the clones for the worker's `capacity`, and refuses a connection from `yard-lane` itself, so a job cannot use the socket.
@@ -207,7 +208,7 @@ Then, as `yard-lane` with its home in place of `/var/lib/yard`, set up the toolc
 sudo loginctl enable-linger yard-lane
 ```
 
-The worker's token. The two users of section 2 come first: with a worker and runner on one user, every job could read the token. Issue it through `yardd`, which runs since section 8, as admin, and write it to the worker's `token_file` only, in `/var/lib/yard-worker`, a directory the worker writes: it rotates the token itself before it ends, through `worker.token.next` beside it. Only `yard-worker` reads it, not its group, which the runner shares. `<host>` is the box's name in `[hosts]`. This is an owner step:
+The worker's token. The two users of section 2 come first: with a worker and runner on one user, every job could read the token. Issue it through `yardd`, which runs since section 8, as admin, and write it to the worker's `token_file` only, in `/var/lib/yard-worker`, a directory the worker writes: it rotates the token itself before it ends, through `worker.token.next` beside it. Only `yard-worker` reads it, not its group, which the runner shares. `<host>` is yardd's host's name in `[hosts]`. This is an owner step:
 
 ```sh
 ( umask 077; sudo -u yard env YARD_CONFIG=/etc/yard/yard.toml yard token issue --identity worker:<host> > worker.token )
@@ -231,6 +232,8 @@ The worker and the runner share one config. The runner ignores `token_file`:
 ```sh
 sudo install -o root -g yard-worker -m 0640 worker.example.toml /etc/yard/worker.toml
 ```
+
+Keep it at that mode: it may hold the worker's token. `yard doctor` checks its mode and owner by stat, so it passes as `yard`, which cannot read the file, and fails a file the group can write or another user can read, naming the mode it wants. Run as a user that cannot read it, doctor leaves out the worker token's lines, which need the file's contents.
 
 Edit it. Set at least:
 
@@ -445,14 +448,14 @@ Run it as root, while `yardd` runs: the socket exists only then. It prints one l
 
 ## 11. The Mac as a second lane host
 
-A Mac runs lanes for tickets that need macOS (`docs/design/worker.md`, ticket W7). `yardd` stays on the box. The Mac's worker and runner run as the owner's own account, started by hand: no launchd unit ships, and none is installed. So the Mac takes only tickets marked `host:mac` whose text came from inside the team (`docs/design/identities.md`, section 3).
+A Mac runs lanes for tickets that need macOS (`docs/design/worker.md`, ticket W7). `yardd` stays on its own host. The Mac's worker and runner run as the owner's own account, started by hand: no launchd unit ships, and none is installed. So the Mac takes only tickets marked `host:mac` whose text came from inside the team (`docs/design/identities.md`, section 3).
 
 No GitHub credential is kept on the Mac or in either host's clones. Every git process yard starts on the Mac asks `yard credential` for a token. That command gets a 1-hour agents-App token from `yardd` over the network API: read-only for a job, and the conductor's set for the worker's push. yard's git ignores the owner's own git config and keychain helper (section 6).
 
-On the box, as root:
+On yardd's host, as root:
 
-1. `[service] worker_listen` is the box's tailnet address (section 7). Allow the Mac to reach that port in the tailnet's access rules. This is an owner step.
-2. Turn on the network API, which the Mac's git and jobs use for tokens. In `/etc/yard/yard.toml` add the table below, restart `yardd`, then put HTTPS in front of the loopback port. `origin` is the name `tailscale serve` gives the box: `yardd` answers a request whose `Host` is not that name or the loopback address with 421. The proxy also serves the console, which has its own sign-in. Allow the Mac to reach it in the tailnet's access rules. This is an owner step.
+1. `[service] worker_listen` is yardd's host's tailnet address (section 7). Allow the Mac to reach that port in the tailnet's access rules. This is an owner step.
+2. Turn on the network API, which the Mac's git and jobs use for tokens. In `/etc/yard/yard.toml` add the table below, restart `yardd`, then put HTTPS in front of the loopback port. `origin` is the name `tailscale serve` gives yardd's host: `yardd` answers a request whose `Host` is not that name or the loopback address with 421. The proxy also serves the console, which has its own sign-in. Allow the Mac to reach it in the tailnet's access rules. This is an owner step.
 
 ```toml
 [console]
@@ -484,7 +487,7 @@ worker_token = "/etc/yard/mac-worker.token"
 
 On the Mac, as the owner:
 
-1. Build `yard` from the commit the box runs, and install it where the config below names it. A worker whose version or protocol differs from `yardd`'s is refused, with a reason naming both builds. `/usr/local/bin` must be on the `PATH` of the shell that runs the steps below. Install each harness's program and log each harness in.
+1. Build `yard` from the commit yardd's host runs, and install it where the config below names it. A worker whose version or protocol differs from `yardd`'s is refused, with a reason naming both builds. `/usr/local/bin` must be on the `PATH` of the shell that runs the steps below. Install each harness's program and log each harness in.
 
 ```sh
 cargo build --release
@@ -492,7 +495,7 @@ sudo install -d -m 755 /usr/local/bin
 sudo install -m 755 target/release/yard /usr/local/bin/yard
 ```
 
-2. Make `~/yard` and put the token from the box in `~/yard/worker.token`, mode 0600. Remove the copy you carried it in:
+2. Make `~/yard` and put the token from yardd's host in `~/yard/worker.token`, mode 0600. Remove the copy you carried it in:
 
 ```sh
 install -d -m 700 ~/yard
@@ -516,7 +519,7 @@ only_marked = true
 runner = "run/runner.sock"
 ```
 
-`yardd` is the box's `worker_listen`. `url` is the box's network API (`[client] url`), which jobs and git use to reach `yardd`. `runner` replaces the default under `/run`, which macOS does not have. `path` is the `PATH` every job and check on the Mac runs with, whatever the shell that starts the worker has: name the directories of `cargo`, `git` and each harness's program (`command -v cargo` shows one).
+`yardd` is yardd's host's `worker_listen`. `url` is yardd's host's network API (`[client] url`), which jobs and git use to reach `yardd`. `runner` replaces the default under `/run`, which macOS does not have. `path` is the `PATH` every job and check on the Mac runs with, whatever the shell that starts the worker has: name the directories of `cargo`, `git` and each harness's program (`command -v cargo` shows one).
 
 4. Set the identity yard commits as. yard's git ignores the owner's own git config except `user.name` and `user.email`, which it copies from the global one, and `yard worker` refuses to start without both:
 
@@ -541,11 +544,11 @@ yard runner --config ~/yard/worker.toml
 yard worker --config ~/yard/worker.toml
 ```
 
-On the box, `yard status` lists `mac` as connected. Mark a ticket for it with `yard ticket mark <id> host:mac`.
+On yardd's host, `yard status` lists `mac` as connected. Mark a ticket for it with `yard ticket mark <id> host:mac`.
 
-To restart the worker, stop it with Ctrl-C and run the same command again. Each job runs in its own session, so it keeps running. The new worker reports the job to `yardd` when it registers, and its pass waits on it as before. Restart the runner the same way. While the worker is down, no new job starts on the Mac. A job stops by itself once the host's lease ends (`[service] worker_lease_secs`), but only for a job that does not touch the lease: it is a file in the owner's account at `~/yard/jobs/lease`, which every job there can write, and the Mac has no second user to keep it from them (`docs/design/worker.md`, section 5). A job that rewrites it outlives a lost worker. On the Mac a job runs as the worker's user and can write the lease file, so the lease is a timer for an honest job and not a control. The box's two users make it binding there. The rules above, marked tickets only and no outside text, are what bound that.
+To restart the worker, stop it with Ctrl-C and run the same command again. Each job runs in its own session, so it keeps running. The new worker reports the job to `yardd` when it registers, and its pass waits on it as before. Restart the runner the same way. While the worker is down, no new job starts on the Mac. A job stops by itself once the host's lease ends (`[service] worker_lease_secs`), but only for a job that does not touch the lease: it is a file in the owner's account at `~/yard/jobs/lease`, which every job there can write, and the Mac has no second user to keep it from them (`docs/design/worker.md`, section 5). A job that rewrites it outlives a lost worker. On the Mac a job runs as the worker's user and can write the lease file, so the lease is a timer for an honest job and not a control. yardd's host's two users make it binding there. The rules above, marked tickets only and no outside text, are what bound that.
 
-On the Mac a job runs as the worker's user and can write the lease file, so the lease is a timer for an honest job and not a control. The box's two users make it binding there.
+On the Mac a job runs as the worker's user and can write the lease file, so the lease is a timer for an honest job and not a control. yardd's host's two users make it binding there.
 
 ## 12. The review worker and its runner
 
@@ -620,7 +623,7 @@ A repo whose tickets live as GitHub issues run by older tools moves onto yard in
 
 The rehearsal reads the real repo and writes nothing to it. It makes no other call against the repo, and it uses a scratch store and a scratch config, `deploy/rehearsal.toml`, never the running store or its config. A lane's token reads only its own ticket's repo, so a role runs it, not a lane. The role reads the repo with a read-only rehearsal App, not the agents App: the agents App's key is readable by `yardd` alone (section 5), and a role is never given it.
 
-1. Check that a dry run makes no write to GitHub, from the `yard/` directory of a checkout at the release the box runs:
+1. Check that a dry run makes no write to GitHub, from the `yard/` directory of a checkout at the release yardd's host runs:
 
    ```sh
    cargo test --lib a_dry_run_makes_no_write_to_github

@@ -46,7 +46,7 @@ The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
 - `repo` in a response is the name part of `tickets.repo` (`owner/name` → `name`).
 - "Today" means since 00:00 on `yardd`'s clock.
 - Lists come newest first, except where a table says otherwise.
-- Refresh: the app polls every 10 seconds, and every 5 seconds while a thread is open on screen, so a role's post shows without a reload. It fetches the endpoints behind what is on screen and what the left column's counts need. It stops while the page is hidden or a confirm sheet is open, and fetches at once when the page shows again or the owner changes place. It redraws only when a response changed, and never over text the owner is typing: in a thread it redraws the posts and leaves the box alone. Polling a handful of small reads is cheap, where server-sent events or a websocket need a second code path in `yardd`.
+- Refresh: the app polls every 10 seconds, and every 5 seconds while a thread is open on screen (in the native app, only the thread on top of the screens: a thread another screen covers reads nothing, and reads at once when it is on top again, t-1095), so a role's post shows without a reload. It fetches the endpoints behind what is on screen and what the left column's counts need. It stops while the page is hidden or a confirm sheet is open, and fetches at once when the page shows again or the owner changes place. It redraws only when a response changed, and never over text the owner is typing: in a thread it redraws the posts and leaves the box alone. Polling a handful of small reads is cheap, where server-sent events or a websocket need a second code path in `yardd`.
 - Text entry: every place the owner writes is a plain `<textarea>`, with no autocorrect overrides or custom input of any kind, so the system's dictation and dictation tools that paste text work in it. A half-written post is kept in `localStorage` under `yard.draft.<topic id>` (a new thread's under `yard.draft.note.<role>`) on every `input` event, restored when the thread opens again, and cleared when yardd accepts the write. So switching to another thread and back keeps it.
 - Source words used below: "tickets", "events", "claims", "jobs", "runs", "slots", "reviews", "decisions" are the store tables of those names. "posts" is the board's table (`id`, `at`, `sender`, `addressee`, `kind`, `ticket`, `reply_to`, `body`, `detail`). "memory" is state `yardd` holds only in memory (see contracts.md, Service). "not stored yet" means nothing holds it today.
 
@@ -60,7 +60,7 @@ One page, one code path for data and rendering; the width picks the layout in CS
 
 ## Words on the page
 
-The page says what a thing is, in plain words. Railway words name the product, the roles and the machines (yard, switchyard, surveyor, roundhouse), never a state or an action. Every word the page shows, and the store's word under it:
+The page says what a thing is, in plain words. Railway words name the product and the machines (yard, roundhouse), and each role's chosen name names it (roles.md section 1, Naming); none names a state or an action. Every word the page shows, and the store's word under it:
 
 | The page says | The store and this doc also say |
 |---|---|
@@ -134,6 +134,7 @@ The left column. Fixture: `fixtures/nav.json`.
 | `needs_you` | integer | The entries in Needs you, plus `pending_answers` | topics, parks, decisions |
 | `pending_answers` | integer | Answers a role recorded in the owner's name that are `pending`: each waits for the owner to confirm it on System (identities.md section 4a), and Needs you links there | decisions, decision_events |
 | `merged_today` | integer | Tickets merged today | events |
+| `open_tickets` | integer | Tickets not closed, in every repo, blocked and held ones included: the count Home draws beside Tickets, so it need not read `GET /api/tickets` (t-1095) | tickets.state |
 | `works[].slug`, `works[].name` | string | The channels | works |
 | `works[].scope` | string | The one line saying what belongs in it | works.scope |
 | `works[].keeper` | string or null | The channel's keeper; `null` with none | works.keeper |
@@ -288,7 +289,7 @@ Every ticket, open or closed, blocked and held ones included (D-713-1). No pagin
 | `tickets[].park` | object or null | While `state` is `parked`: `{taker, reason, cause, since}`, the role or owner that takes it, the reason in words, the park alert's Cause and when it parked; `null` otherwise or with no open park | parks |
 | `tickets[].updated_at` | integer (ms) | The time of its latest event, for the "recently updated" sort; its filing time with none | events.at |
 | `tickets[].position` | string | Where it is, in a few words | `position()` over events, plus the last event's payload; for `done`, `merge.done`.pr |
-| `tickets[].tone` | `normal`, `warn`, `bad`, `good` | Colour of the position | `bad`: parked for a reason other than an edge wait; `warn`: parked on an edge (questions, surveyor); `good`: done |
+| `tickets[].tone` | `normal`, `warn`, `bad`, `good` | Colour of the position | `bad`: parked for a reason other than an edge wait; `warn`: parked on an edge (`questions`, `surveyor`); `good`: done |
 | `tickets[].labels` | string array | The ticket's labels; `improve` marks one a self-improvement run filed (roles.md section 4) | tickets.labels |
 | `tickets[].priority` | `urgent`, `normal`, `low` | The ticket's own level (order.md section 2) | tickets.priority |
 | `tickets[].priority_effective` | `urgent`, `normal`, `low` | The level in effect: the highest of its own, its `fixes_main` mark's while its repo's main or release run is red, and that of every open ticket it blocks (order.md sections 3 and 4); its own for a closed ticket | `Store::effective_priorities` |
@@ -337,7 +338,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `findings[].closed` | integer or null | Round whose verify closed it (a verify is sent every finding open when it starts, so a retried verify can close one an earlier verify added), or the round in which a settle closed it; `null` while open | `verify.done`, `findings.settled` |
 | `round_causes[].round` | integer | The fix round, from 1 | `fix.done`, in order |
 | `round_causes[].causes[]` | `{cause, share}` | Each cause of the findings the round's fix was sent, with the fraction of the round it takes: 1/`n` per finding of `n`, by the cause the store holds now. The shares of a round sum to 1; a round sent no findings (a CI fix) has none | `fix.done`.findings, findings.cause |
-| `note` | string or null | Why a ready ticket waits, such as a hold | not stored yet (a hold is a flywheel post today); `null` until it is |
+| `note` | string or null | Why a ready ticket waits, such as a hold | not stored yet (a hold is a role's post today); `null` until it is |
 | `done_when` | string[] | The ticket's done-when list | the `## Done when` list in tickets.body |
 | `phases[].name` | string | `Filed`, then one per entry of a stage: `Build`, `Review round <n>`, `Fix`, `Merged`, or `Closed` for a close with no merge. A stage entered twice is two phases | events, in record order: `claim.done` enters Build, a code or behaviour `review.done` or a `verify.done` enters the round after the fixes so far, each `fix.done` a Fix, `merge.done` Merged; a ticket in flight enters the phase of the step it is at |
 | `phases[].state` | `done`, `now`, `parked`, `merged` | `now` for an open ticket's last phase, `parked` for a parked one's | events and `position()` |
@@ -386,7 +387,7 @@ Fixture: `fixtures/roles.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `roles[].name` | string | Role name | the keys of the config's `[roles]` tables, or surveyor, flywheel and switchyard without one (`Config::role_names`) |
+| `roles[].name` | string | Role name | the keys of the config's `[roles]` tables, and the roles `[repos.<name>] role` names (`Config::role_names`) |
 | `roles[].doing` | string or null | The one line the role sets; `null` until it sets one | role_status.doing, set by `yard status --role <name> --doing <s> [--waiting <s>]...` |
 | `roles[].since` | ms or null | When it set that line; setting the same line again keeps the time | role_status.since |
 
@@ -684,8 +685,8 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/actions/pause` | `{}` or `{"reason": "..."}` | Pauses launching (memory), holding the reason when given: one line, at most 200 bytes, else 400 |
 | `POST /api/actions/resume` | `{}` or `{"confirm": true}` | Resumes launching. Answers 409 `confirm` while the pause holds a reason or a base branch is red, unless the body confirms; checked against the state at the press, not what the page last loaded |
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Cancels the role's running activation through the job runner; the next tag, note or commitment starts a fresh one. 404 for an unknown role, 409 `<role> has nothing running` otherwise. Until activations run through `yardd` (roles.md section 3), it answers 409. Confirm sheet: "Stops <role>'s current session. It starts again the next time something is addressed to it." |
-| `POST /api/actions/restart-workers` | `{}` | Sends `restart` (worker.md, section 2) to the worker of every connected host, the box's own included; each re-execs itself and its jobs keep running. A host that is not connected is named in the 200 `text` and does not fail the press. A worker that drops between the press's read and the send is named there as `not reached`. The press's one post is written after the sends and names the hosts that took the restart and, apart, those not reached; it is not written when none took it, and if writing it fails the 200 `text` says the press was not recorded. The confirm sheet says jobs keep running |
-| `POST /api/actions/stop-lane` | `{"ticket": "t-<n>", "why": "..."}` | The whole-lane stop, which is a stop like `yard job stop`: `why` is required (400 when blank), and the worktree's head and the paths of its uncommitted files are read first. It records `job.stopped` for each job of the ticket that has not ended, with `why`, the head and the paths, and sends the role that takes the `stopped` park (flywheel unless a `parks` list holds `stopped`) a notice with the reason from `owner`. Then it parks with reason `stopped` (for that role) a ticket that holds a live claim and is not parked, then cancels its running job, when one runs, through the job runner; a ticket waiting on CI can be stopped. 409 for a parked, closed or unclaimed ticket, 404 for an unknown id. Any live claim counts, a role's or a remote worker's included: a job on a worker's host runs through this yardd's runner for that host, and is cancelled there. The park is the fence: a pass that began before it ends as one that lost its claim and starts no job after it. Every job start reads the record under a per-ticket fence that the park takes too, so a start already past that read when Stop is pressed has its job running before the park commits, and the cancel, which comes after, stops it. The fence stays held through the scan, so a pass that an unpark lets in starts its job after the scan and is not stopped by it. A cancel that fails, for the whole ticket or for one job, is retried on every tick, and the 200 `text` says so |
+| `POST /api/actions/restart-workers` | `{}` | Sends `restart` (worker.md, section 2) to the worker of every connected host, yardd's host's own included; each re-execs itself and its jobs keep running. A host that is not connected is named in the 200 `text` and does not fail the press. A worker that drops between the press's read and the send is named there as `not reached`. The press's one post is written after the sends and names the hosts that took the restart and, apart, those not reached; it is not written when none took it, and if writing it fails the 200 `text` says the press was not recorded. The confirm sheet says jobs keep running |
+| `POST /api/actions/stop-lane` | `{"ticket": "t-<n>", "why": "..."}` | The whole-lane stop, which is a stop like `yard job stop`: `why` is required (400 when blank), and the worktree's head and the paths of its uncommitted files are read first. It records `job.stopped` for each job of the ticket that has not ended, with `why`, the head and the paths, and sends the role that takes the `stopped` park (the ticket's repo's role unless a `parks` list holds `stopped`) a notice with the reason from `owner`. Then it parks with reason `stopped` (for that role) a ticket that holds a live claim and is not parked, then cancels its running job, when one runs, through the job runner; a ticket waiting on CI can be stopped. 409 for a parked, closed or unclaimed ticket, 404 for an unknown id. Any live claim counts, a role's or a remote worker's included: a job on a worker's host runs through this yardd's runner for that host, and is cancelled there. The park is the fence: a pass that began before it ends as one that lost its claim and starts no job after it. Every job start reads the record under a per-ticket fence that the park takes too, so a start already past that read when Stop is pressed has its job running before the park commits, and the cancel, which comes after, stops it. The fence stays held through the scan, so a pass that an unpark lets in starts its job after the scan and is not stopped by it. A cancel that fails, for the whole ticket or for one job, is retried on every tick, and the 200 `text` says so |
 | `POST /api/tickets/{id}/unpark` | `{}`, `{"note": "..."}`, either with `"confirm": true` | Signed. `yard unpark` by `owner`, with the note when given (parks.md section 2). The note is recorded as an `owner` decision in the owner's words, the ruling the unpark runs with (identities.md section 4a). Refused with 409 when the ticket is not parked. Parked is what the position fold says, not the last record: a `tier.set` or `park.moved` after the park leaves it parked (contracts.md, `unparked`). While a ticket it is blocked on is open, answers 409 `confirm` with one reason per open blocker in `detail`, unless the body carries `"confirm": true`; the 409 consumes the challenge, so the retry takes a new one. Writes no post of its own: the `unparked` event and the note's decision record it |
 | `POST /api/tickets/{id}/park-move` | `{"to": "<role>", "why": "..."}` | Signed. `yard park move` by `owner`. 409 when the ticket is not parked. Writes no post of its own |
 | `POST /api/tickets/{id}/park-move` on a ticket that is not parked | | 409. Nothing is written |
@@ -729,11 +730,11 @@ A browser offers WebAuthn only in a secure context: an `https` page, or `http://
 tailscale serve --bg --https=443 http://127.0.0.1:7878
 ```
 
-The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only from the owner's tailnet. `[console] rp_id` is that host name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. `GET /auth/origin` answers `{"origin": "<[console] origin or null>"}` with no session, behind the same `Host` check as everything else (421 otherwise). When a page is opened on `localhost` or a loopback address and the origin names another host, the enrol page and the console say that passkeys work only at the console's own address, and link to it, at the view open when the link is shown; a draft is kept per origin, so the sign-in sheet tells the owner to copy unsent text first; there is no notice when the origin is itself localhost or unset. For tests and work on the box itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
+The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only from the owner's tailnet. `[console] rp_id` is that host name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. `GET /auth/origin` answers `{"origin": "<[console] origin or null>"}` with no session, behind the same `Host` check as everything else (421 otherwise). When a page is opened on `localhost` or a loopback address and the origin names another host, the enrol page and the console say that passkeys work only at the console's own address, and link to it, at the view open when the link is shown; a draft is kept per origin, so the sign-in sheet tells the owner to copy unsent text first; there is no notice when the origin is itself localhost or unset. For tests and work on yardd's host itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
 
 ### Enrol
 
-1. Admin runs `yard owner enroll --label phone` on the box. It prints a one-time code, good for 10 minutes; `yardd` stores its SHA-256. `yard owner list` prints the live passkeys and `yard owner revoke <id>` ends one.
+1. Admin runs `yard owner enroll --label phone` on yardd's host. It prints a one-time code, good for 10 minutes; `yardd` stores its SHA-256. `yard owner list` prints the live passkeys and `yard owner revoke <id>` ends one.
 2. The owner opens `/enrol` on the phone and types the code. The page posts `{"code"}` to `POST /auth/enrol/options`, which answers with WebAuthn creation options (user verification required), and calls `navigator.credentials.create`.
 3. The page posts `{"code", "credential"}` to `POST /auth/enrol`. `yardd` verifies the credential and, in one transaction, marks the code used and stores the credential: its id, its COSE public key, its counter and the label.
 
@@ -769,7 +770,7 @@ The board's threads are a chat between peers. Anyone posts in any thread, a subs
 | Part | Rule |
 |---|---|
 | A thread | A root post and every post that replies to it. A topic in the store. Threads never close, and there is no command or setting that closes one. Lists sort by last post |
-| Who may post | Any configured role and the owner may post in any thread. A lane never posts: its token is refused `post` (identities.md (Commands by identity)), because its text can come from a repository. A lane asks through its job's `question` outcome, which parks the ticket with reason `questions` for its taker (parks.md section 2, the role that filed the ticket, else surveyor); the park's notice wakes that role, and `yard answer` sends the lane on. So a lane needs no tag and no thread, and cannot choose who it wakes |
+| Who may post | Any configured role and the owner may post in any thread. A lane never posts: its token is refused `post` (identities.md (Commands by identity)), because its text can come from a repository. A lane asks through its job's `question` outcome, which parks the ticket with reason `questions` for its taker (parks.md section 2, the role that filed the ticket, else the ticket's repo's role); the park's notice wakes that role, and `yard answer` sends the lane on. So a lane needs no tag and no thread, and cannot choose who it wakes |
 | Kept on every post | `--seen` and the stale check on every post into an existing thread, and an activation's check against what its session has read |
 | Secrets | `yardd` replaces every secret it holds (each token loaded or issued, the App keys' text) with `[redacted]` in a post's body as it is written, with the redaction function of descriptions.md section 4 |
 | Detail | `posts.detail` (text, null when none), written only by `yardd`: what goes under "Show the detail" on a card (What `yardd` posts), kept apart from the body. `body` and `detail` together keep the post size limit. Posts written before the column have none and are drawn as before |
@@ -880,7 +881,7 @@ A channel is a place to talk: something such as one design being built, or a flo
 | `yard post ... --work <slug>` on a root | Opens the thread already placed | Anyone who may post the root |
 | `yard work hide <slug>`, `yard work show <slug>` | Hides or shows a channel | The owner |
 
-The triage role is `[console] triage`, default `surveyor`.
+The triage role is `[console] triage`; unset, the role of the first repo in config order (amended: owner 2026-12-19, one role per repo).
 
 | Item | Rule |
 |---|---|
@@ -943,7 +944,7 @@ The press answers 200 with `{"ok": true, "text": "...", "summary": {...}, "job":
 
 | Item | Rule |
 |---|---|
-| Picked up | A role has picked a post up when `yardd` first gave it to that role: returned from `yard wait --for <role>`, printed by `yard read --for <role>`, printed by `yard read --id` or `--topic` to a call made with that role's own token, or put in the brief of the role's job (an entry that the brief renders, not text a post body holds). A `--for` read made by anyone but that role records nothing. A `yard wait --for <role>` made by that role or by admin records the pick-up: until each role's session runs on the box with its own token (identities.md section 1), role sessions call `yard` as admin, and `wait` is the call a session makes to receive its posts. Once role sessions hold role tokens, an admin wait records nothing again. `yardd` records the first time, per post and role (`post_pickups`: `post`, `role`, `at`) |
+| Picked up | A role has picked a post up when `yardd` first gave it to that role: returned from `yard wait --for <role>`, printed by `yard read --for <role>`, printed by `yard read --id` or `--topic` to a call made with that role's own token, or put in the brief of the role's job (an entry that the brief renders, not text a post body holds). A `--for` read made by anyone but that role records nothing. A `yard wait --for <role>` made by that role or by admin records the pick-up: until each role's session runs on yardd's host with its own token (identities.md section 1), role sessions call `yard` as admin, and `wait` is the call a session makes to receive its posts. Once role sessions hold role tokens, an admin wait records nothing again. `yardd` records the first time, per post and role (`post_pickups`: `post`, `role`, `at`) |
 | Whose pick-up counts | Each role subscribed to the thread when the owner's post is written |
 | The tick | The owner's own post carries one tick at the end of its text: a bare check mark, grey when `yardd` has stored it, blue when every role above has picked it up. One tick, not two: stored and delivered are one moment here. Its label says the state, "Sent" or "Picked up by <role>, <time>", one line per role, so it is not told by colour alone. |
 | What it does not say | That the role has read the message with understanding, or will act. A session that is running but busy picks a post up at its next wait |
@@ -1026,11 +1027,13 @@ Five cards describe faults a role repairs. They go to that role, and reach the o
 
 | Card | Goes to | Setting, with its default |
 |---|---|---|
-| A host is down | The role that runs the machines | `[alerts] host = "switchyard"` |
-| GitHub does not answer for a repo | The same | `[alerts] github_repo = "switchyard"` |
-| A check has been queued too long | The same | `[alerts] ci_queued = "switchyard"` |
-| A role reached its day's token cap | The role that paces the work | `[alerts] token_cap = "flywheel"` |
-| An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "switchyard"` |
+| A host is down | The role that runs the machines, the chief of staff (roles.md section 1, Areas) | `[alerts] host = "<chief of staff>"` |
+| GitHub does not answer for a repo | The same | `[alerts] github_repo = "<chief of staff>"` |
+| A check has been queued too long | The same | `[alerts] ci_queued = "<chief of staff>"` |
+| A role reached its day's token cap | The role that paces quota across repos, the chief of staff | `[alerts] token_cap = "<chief of staff>"` |
+| An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "<chief of staff>"` |
+
+An activation ends badly when it ends `unsettled`, `timeout`, `failed` or `compacted` (roles.md, How an activation ends). One that exits 0 ending `BLOCKED` or `NEEDS_CONTEXT` is not `failed`: after posting to another role or adding a commitment it ends `waiting` and counts toward no `activation_failed` alert; with no write it is `unsettled`. A typed block (`BLOCKED: environment:`, `BLOCKED: denied:`) or a non-zero exit is `failed` (D-1071-1).
 
 Each role key takes a role's name or a list of names: the first takes the alert and the rest get a copy. A name that is not a configured role, or an empty list, fails config load. A role listed twice counts once. Yard records each copy when it writes it, so the alert's end closes every copy, whatever the list says by then. A copy written before yard recorded them is found by its text, whoever it went to. A role's close of its copy ends an alert a role may close (an activation that ended badly twice), as its close of the first role's post does, and a long writes list continues in the topic of each copy. A dispatch stop's alert goes to each role `[alerts] host` lists as a plain post, with no copy to close.
 
@@ -1038,17 +1041,17 @@ The same table routes the condition alerts of parks.md section 1, which are not 
 
 | Condition | Key, with its default |
 |---|---|
-| `main:<repo>` | `main = "flywheel"` |
-| `release:<repo>` | `release = "flywheel"` |
-| `quota:<step>` | `quota = "flywheel"` |
-| `ci:<repo>` | `ci = "switchyard"` |
+| `main:<repo>` | `main`, unset: the repo's role (`[repos.<name>] role`) |
+| `release:<repo>` | `release`, unset: the repo's role (`[repos.<name>] role`) |
+| `quota:<step>` | `quota = "<chief of staff>"` |
+| `ci:<repo>` | `ci = "<chief of staff>"` |
 | `fit:<step>` | `fit`, unset: the role `host` names |
-| `github` | `github = ["switchyard", "flywheel"]` |
-| A failed check outside the repo's main checks (dispatcher) | `check_outside_main = "flywheel"` |
+| `github` | `github = ["<chief of staff>"]`, and every repo's role gets a copy |
+| A failed check outside the repo's main checks (dispatcher) | `check_outside_main`, unset: the repo's role (`[repos.<name>] role`) |
 
 The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.
 
-One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. parks.md section 1's `host:<name>` condition still holds the tickets that need the host and counts in the rounds report, but it raises no alert of its own. The host's other conditions, `host:<name>:disk`, `:memory` and `:harness`, keep their alerts after `[waits] alert_after_minutes`, and those go to the role `[alerts] host` names. They are not among the five alerts, so they get no owner card, hand-on or time limit.
+One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. parks.md section 1's `host:<name>` condition still holds the tickets that need the host and counts in the rounds report, but it raises no alert of its own. The host's other conditions, `host:<name>:disk`, `:memory` and `:harness`, keep their alerts after `[waits] alert_after_minutes`, and those go to the role `[alerts] host` names. They are not among the five alerts, so they get no owner card, hand-on or time limit. Amended: owner 2026-12-19, one role per repo. The machines' alerts and quota go to the chief of staff; a repo's own conditions go to its role.
 
 An alert from `yardd` to a role is the root of a thread, with `yardd` and the role subscribed, so the role can reply on it: its reply is its mark that it has the fault, and its notes on the fault stay with the alert. It starts one activation, not two: roles.md section 3 starts a `post` activation for an alert addressed to a role and a `topic` one for a topic opened to it, and this alert is both. The `post` trigger owns it, and the topic trigger does not fire for a root that `yardd` wrote as an alert. This holds for every alert `yardd` sends a role, the condition alerts of parks.md section 1 included.
 
@@ -1081,7 +1084,7 @@ A park opens no thread. It is an entry in the ticket page's Activity and a notic
 | Headline | `<id> stopped in <step>: <cause>`, such as `t-596 stopped in diagnose: the box was overloaded`. `<step>` is the park's step as recorded; a park at merge reads `stopped before merge`, one with no step `stopped`. Cut to 140 bytes in the cause only, at a character boundary with "…" |
 | Cause | The `summary` of the job's form when the job that stopped wrote one; otherwise the per-reason cause below, which names the thing yard holds; otherwise the reason's headline in the Headlines table |
 | Body, first paragraph | What happened, in at most three sentences: the job's `details` (or `question`, cut to 400 bytes at a sentence end), or for a park no job wrote, the facts the per-reason cause is built from |
-| Body, next step | One line starting `Next:` with what ends the stop for this reason and the command, such as `Next: unpark when the box is quieter (yard unpark t-596).` Fixed per reason, in the per-reason table |
+| Body, next step | One line starting `Next:` with what ends the stop for this reason and the command, such as `Next: unpark when yardd's host is quieter (yard unpark t-596).` Fixed per reason, in the per-reason table |
 | Body, last line | `Ticket: <full title>`, never cut |
 | To the owner | The same headline and body, and when the owner is the taker, the two controls of the park card after the next step |
 | Detail | As for every card: under "Show the detail" |
@@ -1161,7 +1164,7 @@ A channel is a place to talk, made when someone needs one. No channel follows a 
 | Item | Rule |
 |---|---|
 | A notice to a role | Yard's notice about a ticket (a park, a stop, a repaired conflict, outside comments, a wait) is a line in the ticket's activity log and is delivered to the role. It opens no thread and is drawn in no channel. A notice `yardd` writes about a ticket (a repeated-conflict report, outside comments) records a `notice.sent` event with its taker and headline in the same transaction, and the ticket's Activity draws it as "Notice to <taker>: <headline>" |
-| A ruling | `yard unpark`, `yard settle` and `yard park move` by a role require a reason (`--ruling`). It is stored as `ruling` on the event the command appends (`unparked`, `findings.settled`, `park.moved`; contracts.md) and drawn on that event's activity line. The command with no reason is refused: "a role's <command> needs --ruling: the reason, in one line" |
+| A ruling | `yard unpark`, `yard settle` and `yard park move` by a role require a reason (`--ruling`). It is stored as `ruling` on the event the command appends (`unparked`, `findings.settled`, `park.moved`; contracts.md) and drawn on that event's activity line. The command with no reason is refused: "a role's <command> needs --ruling: the reason, in one line". The owner and admin are not refused, nor a role's `unpark` of a `workflow_edit` park whose pushed head is on the remote, which records the push the role made (parks.md section 3b, t-1061); with no reason `settle` records no decision and the event stores no `ruling`. `settle --text` and `park move --why` are older names of `--ruling`, and yardd reads an older client's `text` or `why` as the ruling. On `findings.settled` and `park.moved`, `ruling` is the reason's text; a `park.moved` from before t-1036 holds it as `why` and is drawn the same, with no migration. On `unparked`, `ruling` was already the name of the decision that holds the reason, which the position fold reads as a ruled unpark, so the line draws that decision's text and name; a bare unpark's reason is `--why`, stored as `why` and drawn as its ruling (t-1036) |
 | A notice to the owner | Is in Needs you and opens the ticket's page with its park at the top. One with no ticket follows "One rule for every card to the owner" |
 
 ### The Tickets place
@@ -1319,7 +1322,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 
 | Item | Rule |
 |---|---|
-| Needs you | The first section, headed "Needs you": every item that needs the owner (The board, "Needs you"). An entry is drawn in full, with its place ("#console", "Surveyor") after the name, and stays until it no longer needs the owner. With none it reads "Nothing waits on you." An alert's entry carries Dismiss. While the section holds an alert, its heading carries "Dismiss alerts", which first asks "Take <n> alerts out of Needs you? Questions and stops stay." and then dismisses every alert the section shows, in one `POST /api/needs-you/dismiss` |
+| Needs you | The first section, headed "Needs you": every item that needs the owner (The board, "Needs you"). An entry is drawn in full, with its place ("#console", "<Role>") after the name, and stays until it no longer needs the owner. With none it reads "Nothing waits on you." An alert's entry carries Dismiss. While the section holds an alert, its heading carries "Dismiss alerts", which first asks "Take <n> alerts out of Needs you? Questions and stops stay." and then dismisses every alert the section shows, in one `POST /api/needs-you/dismiss` |
 | Unread | The second section, headed "Unread": every other thread the owner is subscribed to that holds an unread post, the latest post first. An entry is its root cut at two lines, then one quiet line of the latest post, "<Name>: <its first line>". Opening the thread marks it read, and it leaves the section at the next read. With none it reads "All read." |
 | Its count | The count beside Inbox, in the left column and in the phone's bar, is the Needs you section's alone. Unread threads make Inbox bold and add no number |
 
@@ -1385,7 +1388,7 @@ Every channel, General included, has one shelf: the files, tickets and links wor
 | Sections | Pinned, then Tickets, then "From threads, newest first". Tickets lists each ticket on the shelf that is not pinned, open first, as a live card: its title, id, state and lane or time. The last section holds the files and links that are not pinned. An empty section is not drawn |
 | A row | The kind's glyph, the title, the kind in grey, and under it who added it and when; a pinned row adds "Pinned by <name>". Pressing a file or link row opens it; a ticket row opens the ticket's side card |
 | Pin | Any item can be pinned or unpinned from its ⋯, by anyone. Pinned items sit in Pinned, oldest pin first |
-| Put on shelf | A ticket's page and a post's link offer "Put on shelf", which asks for a channel, the current one first. A ticket can be on many shelves; its page lists them under "On the shelf" |
+| Put on shelf | A ticket's page and a post's links offer "Put on shelf", which asks for a channel, the current one first; a post with several links first asks which one, and links in code are not offered. A ticket can be on many shelves; its page lists them under "On the shelf" |
 | Remove | "Remove from shelf" in an item's ⋯. Removing a file leaves it on its post |
 | Where it shows | The channel's bar has a Shelf control, a shelf glyph, after the subscribers. From 900px it opens the shelf in the right panel when no thread is open, and shows as pressed; opening a thread replaces it, and closing the thread brings it back. Below 900px it is the first line of the channel's ⋯ sheet and opens the shelf as a full sheet |
 
@@ -1394,11 +1397,12 @@ Every channel, General included, has one shelf: the files, tickets and links wor
 | Where | Rule |
 |---|---|
 | Store | `shelf_items`: `id`, `work` (a slug, or null for General), `kind` (`file`, `ticket` or `link`), `ref` (the file id, ticket id or URL), `title`, `by`, `at`, `topic` (the thread it came from, or null), `pinned_by`, `pinned_at`. One row per `work` and `ref` |
-| Reads | `GET /api/works/{slug}/shelf` and `GET /api/general/shelf`: `{"pinned": [...], "tickets": [...], "items": [...]}`, each item `{id, kind, ref, title, by, at, topic, pinned_by, pinned_at}`, a ticket item adding `{state, lane}` |
-| Reads | `GET /api/topics/{id}` gains `shelf[]`, the items whose `topic` is that thread. `GET /api/tickets/{id}` gains `shelves[]`, `{work, title}` |
-| Writes | `POST /api/works/{slug}/shelf` (or `/api/general/shelf`) with `{"ticket": "t-<n>"}` or `{"url": "...", "title": "..."}`: 400 `ref` for an unknown ticket or a URL that is not http or https, 409 for one already on that shelf. `POST /api/shelf/{id}/pin` with `{"pinned": true}` or `false`. `DELETE /api/shelf/{id}`. All are session writes |
-| `yardd` | Writes the `file` row when a post with files is written and the `ticket` row when a ticket is filed with a `topic`, each with the thread's channel and `topic` |
-| `yard shelf` | `ls <work>`, `put <work> --ticket <id>` or `--url <url> --title <t>`, `pin <id>`, `unpin <id>`, `rm <id>` |
+| Reads | `GET /api/works/{slug}/shelf` and `GET /api/general/shelf`: `{"pinned": [...], "tickets": [...], "items": [...]}`, each item `{id, kind, ref, title, by, at, topic, pinned_by, pinned_at}`, a ticket item adding `{state, lane}`: `state` as `GET /api/tickets` gives it, `lane` the host of its newest run while it is running, else null. `pinned` is oldest pin first, `tickets` open first then newest first, `items` newest first. An unknown slug is 404 (t-1045) |
+| Reads | `GET /api/topics/{id}` gains `shelf[]`, the items whose `topic` is that thread. `GET /api/tickets/{id}` gains `shelves[]`, `{work, title}`: the slug and name, or null and "General" |
+| Writes | `POST /api/works/{slug}/shelf` (or `/api/general/shelf`) with `{"ticket": "t-<n>"}` or `{"url": "...", "title": "..."}`, replying `{ok, text, item}` with the new item as a read draws it; a ticket item takes the ticket's title, and the row's `topic` is null. A body with neither `ticket` nor `url`, with both, or with a `title` beside a `ticket` is 400 `body`. A `url` with no `title`, or an empty one, is 400 `title`: the title does not default to the URL. 400 `ref` for an unknown ticket or a URL that is not http or https, 409 `duplicate` for one already on that shelf, 404 for an unknown slug (D-1046-1, t-1046) |
+| Writes | `POST /api/shelf/{id}/pin` with `{"pinned": true}` or `false`, replying `{ok, text, item}`. Both are idempotent: pinning a pinned item is 200 and keeps its first `pinned_by` and `pinned_at`; unpinning one that is not pinned is 200 and changes nothing. `DELETE /api/shelf/{id}`, with no body or `{}`, replies `{ok, text, id}`. Either is 404 `missing` for an id no shelf holds. All the shelf writes are session writes (D-1046-1, t-1046) |
+| `yardd` | Writes the `file` row when a post with files is written and the `ticket` row when a ticket is filed with a `topic`, each with the thread's channel and `topic`. A ticket is filed with a `topic` when the activation that files it has a `topic` or `post` subject; its row's `by` is the filer. A post in a Direct conversation, or in no thread, adds no row: a Direct conversation is in no channel (t-1045) |
+| `yard shelf` | `ls <work>`, `put <work> --ticket <id>` or `--url <url> --title <t>`, `pin <id>`, `unpin <id>`, `rm <id>`. `ls --general` and `put --general ...` take General's shelf in place of `<work>`; giving both `<work>` and `--general`, or neither, is a usage error, as is a put with neither `--ticket` nor `--url` or with both. There is no reserved slug word. Pin and unpin are idempotent as in the API. A write's `--by` names a role or the owner, who alone may change a shelf; `ls` is open to all (D-1046-1, t-1046) |
 
 ### The question card
 

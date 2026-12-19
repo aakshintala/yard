@@ -1204,7 +1204,7 @@ fn a_parks_who_is_its_taker_and_follows_a_move() {
     assert_eq!(one["park"]["who"], "flywheel");
     world
         .store
-        .move_park(id, "surveyor", "flywheel", "yours now", || Ok(()))
+        .move_park(id, "surveyor", "flywheel", Some("yours now"), || Ok(()))
         .unwrap();
     let one = json_of(&world, &format!("/api/tickets/{id}"));
     assert_eq!(one["park"]["who"], "surveyor");

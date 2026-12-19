@@ -1,7 +1,8 @@
 //! What an install needs before a ticket can run. `yardd` refuses to start
 //! on the first two groups (paths it writes, the briefs); `yard doctor`
-//! checks those and the rest: the App keys, each repo's clone, and the
-//! programs jobs run.
+//! checks those and the rest: the App keys, each repo's clone, the
+//! programs jobs run, and, asked of this host's runner, the cargo each
+//! repo's build gets.
 //!
 //! Holds: `yard doctor` and the checks `yardd` will not start without. They
 //! open no descriptor on the store: `yard config reload` runs them in a running
@@ -682,16 +683,214 @@ pub fn token_checks(config: &Config, worker: Option<&crate::worker::WorkerConfig
     checks
 }
 
+/// The build tools as a build gets them: one line per configured repo,
+/// asked of the runner on `socket`, the process that runs every check and
+/// job on this host, as its user and in the repo's clone, so the toolchain
+/// the repo pins is the one checked. The line names the user the runner
+/// reports, which on the box is the lane user, not the doctor's (D-1067-1).
+pub fn runner_cargo_checks(config: &Config, socket: &Path) -> Vec<Check> {
+    let repos: Vec<String> = config.repos.keys().cloned().collect();
+    if repos.is_empty() {
+        return Vec::new();
+    }
+    cargo_checks(&repos, ask_runner_cargo(socket, &repos))
+}
+
+/// The runner's answer to `cargo` for `repos`, or why there is none.
+fn ask_runner_cargo(
+    socket: &Path,
+    repos: &[String],
+) -> Result<crate::worker::protocol::CargoReport, String> {
+    use crate::worker::protocol::Message;
+    let not_answering = |error: &dyn std::fmt::Display| {
+        format!(
+            "the runner at {} is not answering: {error}",
+            socket.display()
+        )
+    };
+    let mut stream =
+        std::os::unix::net::UnixStream::connect(socket).map_err(|e| not_answering(&e))?;
+    // Each repo's cargo may take its own few minutes when rustup first
+    // installs a pinned toolchain.
+    let wait = Duration::from_secs(300 * repos.len() as u64 + 30);
+    stream
+        .set_read_timeout(Some(wait))
+        .map_err(|e| not_answering(&e))?;
+    let call = Message::Cargo {
+        id: 1,
+        repos: repos.to_vec(),
+    };
+    stream
+        .write_all(call.line().as_bytes())
+        .map_err(|e| not_answering(&e))?;
+    let mut reader = std::io::BufReader::new(stream);
+    loop {
+        match crate::worker::read(&mut reader) {
+            Ok(Some(Message::Reply { id: 1, ok })) => {
+                return serde_json::from_value(ok)
+                    .map_err(|e| format!("the runner at {}: {e}", socket.display()));
+            }
+            Ok(Some(Message::Error { id: 1, error })) => {
+                return Err(format!(
+                    "the runner at {}: {}",
+                    socket.display(),
+                    error.message
+                ));
+            }
+            // An `ended` sent to every connection, or another reply.
+            Ok(Some(_)) => continue,
+            Ok(None) => return Err(not_answering(&"it closed the connection")),
+            Err(error) => return Err(not_answering(&error)),
+        }
+    }
+}
+
+/// The lines for `repos` from the runner's answer: `cargo <version> as
+/// <user>`, or a failure with cargo's output; every repo fails, naming the
+/// socket, when the runner could not be asked.
+fn cargo_checks(
+    repos: &[String],
+    asked: Result<crate::worker::protocol::CargoReport, String>,
+) -> Vec<Check> {
+    let report = match asked {
+        Ok(report) => report,
+        Err(why) => {
+            return repos
+                .iter()
+                .map(|repo| Check::new(repo.clone(), Err(format!("cargo: {why}"))))
+                .collect();
+        }
+    };
+    let user = &report.user;
+    repos
+        .iter()
+        .map(|repo| {
+            let run = report.repos.iter().find(|run| &run.repo == repo);
+            let result = match run {
+                None => Err(format!("cargo as {user}: the runner gave no answer for it")),
+                Some(run) if run.status == Some(0) => {
+                    let version = run.output.lines().next().unwrap_or("").trim();
+                    return Check {
+                        note: Some(format!("{version} as {user}")),
+                        ..Check::new(repo.clone(), Ok(()))
+                    };
+                }
+                Some(run) => Err(match run.status {
+                    Some(code) => {
+                        format!("cargo --version as {user} exited {code}: {}", run.output)
+                    }
+                    None => format!("cargo --version as {user}: {}", run.output),
+                }),
+            };
+            Check::new(repo.clone(), result)
+        })
+        .collect()
+}
+
 /// Whether an App key file is a regular file this process can open and no
 /// other user can read or write. Opened, never read: yardd reads it only to
 /// sign.
 /// Where INSTALL.md puts a lane host's worker config.
 const INSTALLED_WORKER_CONFIG: &str = "/etc/yard/worker.toml";
 
+/// The worker config named by `YARD_WORKER_CONFIG`, else the installed
+/// one's path. In a test neither: the install of the host the tests run on,
+/// whose jobs have `YARD_WORKER_CONFIG` set, and its runner must not reach
+/// them.
+fn host_worker_config() -> (Option<PathBuf>, &'static Path) {
+    match cfg!(test) {
+        true => (None, Path::new("/nonexistent/yard/worker.toml")),
+        false => (
+            std::env::var_os("YARD_WORKER_CONFIG")
+                .filter(|named| !named.is_empty())
+                .map(PathBuf::from),
+            Path::new(INSTALLED_WORKER_CONFIG),
+        ),
+    }
+}
+
 /// The worker config the doctor reads: the one named, else the installed one
 /// when there is one.
 fn worker_config_path<'a>(named: Option<&'a Path>, installed: &'a Path) -> Option<&'a Path> {
     named.or_else(|| installed.exists().then_some(installed))
+}
+
+/// The mode INSTALL.md gives a lane host's `worker.toml`: the worker's
+/// group reads it, and no other user can, since it may hold the worker's
+/// token.
+const WORKER_CONFIG_MODE: u32 = 0o640;
+
+/// The worker config's mode and owner, by stat alone, so a user that cannot
+/// read the file still checks it. It fails when the group can write it or
+/// another user can read or write it; the note names its owner and group.
+/// When this user cannot read it, the note says the worker token's and the
+/// runner's cargo lines, which need its contents, were not checked.
+fn worker_config_check(path: &Path, open: &OpenFn) -> Check {
+    use std::os::unix::fs::MetadataExt;
+    let name = format!("worker config {}", path.display());
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) => return Check::new(name, Err(format!("{}: {error}", path.display()))),
+    };
+    let mode = meta.mode() & 0o7777;
+    let owner = crate::accounts::user_name(meta.uid()).unwrap_or_else(|| meta.uid().to_string());
+    let group = crate::accounts::group_name(meta.gid()).unwrap_or_else(|| meta.gid().to_string());
+    let problem = worker_config_problem(mode, meta.uid(), &group)
+        .map_err(|problem| format!("{}: {problem}", path.display()));
+    let unreadable = refused_to_read(open(path));
+    let note = match unreadable {
+        false => format!("{owner}:{group} {mode:04o}"),
+        true => format!(
+            "{owner}:{group} {mode:04o}; not readable by this user, so the worker token's \
+             and the runner's cargo lines were not checked"
+        ),
+    };
+    Check {
+        note: Some(note),
+        ..Check::new(name, problem)
+    }
+}
+
+/// The group INSTALL.md gives a lane host's `worker.toml`.
+const WORKER_CONFIG_GROUP: &str = "yard-worker";
+
+/// How doctor tries to open a file; a test swaps in a refusal.
+type OpenFn = dyn Fn(&Path) -> std::io::Result<()>;
+
+fn open_file(path: &Path) -> std::io::Result<()> {
+    fs::File::open(path).map(drop)
+}
+
+/// Whether opening a file was refused for permission.
+fn refused_to_read(opened: std::io::Result<()>) -> bool {
+    matches!(opened, Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied)
+}
+
+/// Whether a worker config's owner, group and permission bits are the
+/// install's: owned by root, group `yard-worker`, the group reads it, the
+/// group does not write it and others have nothing.
+fn worker_config_problem(mode: u32, uid: u32, group: &str) -> Result<(), String> {
+    let wants = format!("wants {WORKER_CONFIG_MODE:04o} (owner root, group {WORKER_CONFIG_GROUP})");
+    match (mode & 0o027, mode & 0o040) {
+        (0, 0o040) => {}
+        (0, _) => {
+            return Err(format!(
+                "mode {mode:04o} gives the group no read, so the worker cannot start from it; \
+                 {wants}"
+            ));
+        }
+        _ => {
+            return Err(format!(
+                "mode {mode:04o} lets other users read or write it; {wants}"
+            ));
+        }
+    }
+    if uid != 0 || group != WORKER_CONFIG_GROUP {
+        return Err(format!(
+            "owned by uid {uid} group {group}, so a user other than root can read it; {wants}"
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the user `uid` can create, rename and remove files in `dir`: write
@@ -895,18 +1094,29 @@ struct Args {
     /// worker. Run on the host that has the file.
     #[arg(long)]
     worker: Vec<PathBuf>,
-    /// This host's worker config, for the worker token's lines. Absent, the
-    /// installed `/etc/yard/worker.toml` when there is one; else they are
-    /// left out.
-    #[arg(long, env = "YARD_WORKER_CONFIG")]
+    /// This host's worker config, for the worker token's lines and the
+    /// runner's cargo lines. Absent, the installed `/etc/yard/worker.toml`
+    /// when there is one; else they are left out.
+    /// `YARD_WORKER_CONFIG` when the flag is absent.
+    #[arg(long)]
     worker_config: Option<PathBuf>,
 }
 
 /// `yard doctor`: print every check, `ok` or `FAIL` with its reason, and
 /// return 1 when any failed. Run it as the user yardd runs as.
 pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
+    cli_to(args, &mut std::io::stdout(), &open_file)
+}
+
+/// `cli`, writing its report to `out`.
+#[cfg(test)]
+fn run(args: impl IntoIterator<Item = OsString>, out: &mut impl Write) -> u8 {
+    cli_to(args, out, &open_file)
+}
+
+/// `cli`, writing its report to `out`, opening files with `open`.
+fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write, open: &OpenFn) -> u8 {
     let args = Args::parse_from(args);
-    let mut out = std::io::stdout();
     let config = match Config::load(&args.config) {
         Ok(config) => config,
         Err(error) => {
@@ -916,20 +1126,35 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
     };
     // A lane host's unit sets `YARD_WORKER_CONFIG`; a plain `yard doctor`
     // there reads the config the install puts at the same place.
-    let worker_path = worker_config_path(
-        args.worker_config.as_deref(),
-        Path::new(INSTALLED_WORKER_CONFIG),
-    );
-    let worker = match worker_path.map(crate::worker::WorkerConfig::load) {
+    let (from_env, installed) = host_worker_config();
+    let named = args.worker_config.or(from_env);
+    let worker_path = worker_config_path(named.as_deref(), installed);
+    // Its mode and owner come from a stat, which needs no read: the install's
+    // 0640 root:yard-worker file is one the user `yard` cannot read.
+    let mode_check = worker_path.map(|path| worker_config_check(path, open));
+    let worker = match worker_path.filter(|path| !refused_to_read(open(path))) {
         None => None,
-        Some(Ok(worker)) => Some(worker),
-        Some(Err(error)) => {
-            let _ = writeln!(out, "FAIL worker config: {error}");
-            return 1;
-        }
+        Some(path) => match crate::worker::WorkerConfig::load(path) {
+            Ok(worker) => Some(worker),
+            Err(error) => {
+                for check in mode_check.iter() {
+                    let _ = match &check.problem {
+                        None => writeln!(out, "ok   {}", check.name),
+                        Some(problem) => writeln!(out, "FAIL {}: {problem}", check.name),
+                    };
+                }
+                let _ = writeln!(out, "FAIL worker config: {error}");
+                return 1;
+            }
+        },
     };
     let mut checks = all_checks(&config);
+    checks.extend(mode_check);
     checks.extend(token_checks(&config, worker.as_ref()));
+    // Builds run in this host's runner, as its user: cargo is asked of it.
+    if let Some(worker) = &worker {
+        checks.extend(runner_cargo_checks(&config, &worker.runner));
+    }
     for file in &args.worker {
         match crate::worker::WorkerConfig::load(file) {
             Ok(worker) => checks.extend(worker_checks(&worker)),
@@ -954,5 +1179,7 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
     u8::from(checks.iter().any(|check| check.problem.is_some()))
 }
 
+#[cfg(test)]
+mod cargo_tests;
 #[cfg(test)]
 mod tests;
