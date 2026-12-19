@@ -2729,3 +2729,57 @@ fn unpark_recheck_refuses_a_questions_park_and_names_yard_answer() {
     );
     assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
 }
+
+/// t-1094: the reason a job failed reaches `jobs.reason` through the
+/// conductor's own end: a form-less blocked STATUS line gives its kind, and
+/// what the runner said of a harness that timed out or crashed is kept.
+#[test]
+fn a_failed_build_stores_why_through_the_conductor() {
+    use crate::ports::job_runner::{Blocked, BlockedKind, Usage};
+
+    let reasons = |world: &World| -> Vec<String> {
+        let rows = world
+            .store
+            .query("select reason from jobs where state = 'failed' order by id")
+            .unwrap();
+        rows.rows
+            .iter()
+            .map(|row| row[0].as_str().unwrap_or("NULL").to_string())
+            .collect()
+    };
+    let blocked = |kind| {
+        JobOutput::Blocked(Blocked {
+            kind,
+            text: "stopped".to_string(),
+            command: None,
+            cwd: None,
+            refused: None,
+            reading: None,
+        })
+    };
+    for (kind, want) in [
+        (BlockedKind::Environment, "blocked: environment"),
+        (BlockedKind::Denied, "blocked: denied"),
+    ] {
+        let world = World::new("blocked-reason");
+        world.new_ticket("Work", &[]);
+        world
+            .jobs
+            .script(JobKind::Build, JobState::Failed, blocked(kind));
+        drive(&world);
+        assert_eq!(reasons(&world), [want]);
+    }
+    for failure in ["timeout", "exit 3"] {
+        let world = World::new("usage-reason");
+        world.new_ticket("Work", &[]);
+        world.jobs.use_usage(Usage {
+            failure: Some(failure.to_string()),
+            ..Usage::default()
+        });
+        world
+            .jobs
+            .script(JobKind::Build, JobState::Failed, JobOutput::None);
+        drive(&world);
+        assert_eq!(reasons(&world)[0], failure);
+    }
+}

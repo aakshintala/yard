@@ -311,6 +311,8 @@ pub(super) fn usage(record: &Value) -> Usage {
         // session's earlier runs, and times no run: these were `delegate`'s.
         cost_per_session: None,
         duration_ms: None,
+        // How the run ended is the runner's to say, not the record's.
+        failure: None,
         compactions: record
             .pointer("/yard/compactions")
             .and_then(Value::as_u64)
