@@ -1409,6 +1409,53 @@ mod tests {
         assert_eq!(h.rows().len(), 2);
     }
 
+    /// t-1075: a ticket closed while its park activation fails a second
+    /// time raises no "failed twice" alert, and nothing restarts.
+    #[test]
+    fn closing_a_ticket_with_two_failed_activations_on_it_raises_no_alert() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        for _ in 0..2 {
+            h.jobs
+                .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        }
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let [second] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+        h.store.close_ticket(t1).unwrap();
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+        assert!(h.alerts().iter().all(|alert| !alert.contains("twice")));
+        assert!(h.tick().is_empty());
+        assert_eq!(h.rows().len(), 2);
+    }
+
+    /// D-1075-1: a topic closed before its activation fails a second time
+    /// raises no alert; an open one still does.
+    #[test]
+    fn a_topic_closed_before_the_second_failure_raises_no_alert() {
+        let h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        for _ in 0..4 {
+            h.jobs
+                .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        }
+        let [_first] = h.tick().try_into().unwrap();
+        let [second] = h.tick().try_into().unwrap();
+        h.store.resolve_topic(root, "yardd", Some("done")).unwrap();
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+        assert!(h.alerts().iter().all(|alert| !alert.contains("twice")));
+
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        h.tick();
+        h.tick();
+        h.tick();
+        let [alert] = h.alerts().try_into().unwrap();
+        assert!(alert.contains("twice"), "{alert}");
+    }
+
     #[test]
     fn a_failed_job_ends_failed_and_a_topic_the_other_side_owes_ends_waiting() {
         let h = harness("");
@@ -4116,6 +4163,34 @@ mod tests {
                 Some("Box is reachable again")
             );
             assert_eq!(to(&h, "owner").len(), 1);
+        }
+
+        /// D-1075-1, 4: an activation whose subject is an alert never
+        /// raises a failure alert of its own.
+        #[test]
+        fn an_alert_activation_that_ends_failed_twice_posts_nothing() {
+            let h = harness("wake_on = [\"post:alert\"]\n[alerts]\nhost = \"flywheel\"\n");
+            h.store.waiter_opened("switchyard", None).unwrap();
+            for _ in 0..2 {
+                h.jobs
+                    .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+            }
+            raise(&h, AlertKind::Host, "host box", None);
+            let [first] = h.tick().try_into().unwrap();
+            let [second] = h.tick().try_into().unwrap();
+            assert!(h.tick().is_empty());
+            assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+            assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+            assert!(to(&h, "switchyard").is_empty());
+            assert!(to(&h, "owner").is_empty());
+            assert!(
+                h.store
+                    .open_alert_keys(AlertKind::ActivationFailed)
+                    .unwrap()
+                    .is_empty()
+            );
+            assert!(h.tick().is_empty());
+            assert_eq!(h.rows().len(), 2);
         }
     }
 

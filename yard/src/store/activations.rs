@@ -34,7 +34,13 @@ fn token_cap_key(role: &str, day: &str) -> String {
 
 /// The key of the failed-activation alert of `role` on `subject`: the
 /// next activation that starts on it ends the alert.
-fn failed_key(role: &str, subject: Subject) -> String {
+///
+/// A subject that is no park, post or topic (a commitment, a `wake_on`
+/// match) is keyed by its ticket when it has one (D-1075-1, 3).
+fn failed_key(role: &str, subject: Subject, ticket: Option<TicketId>) -> String {
+    if let (SubjectKind::Due | SubjectKind::Improve, Some(ticket)) = (subject.kind, ticket) {
+        return format!("{}ticket:{ticket}", failed_prefix(role));
+    }
     // A topic and its root post are one subject, as `session_before` and
     // `queue_activation` read them: both are keyed as the topic.
     let subject = match subject.kind {
@@ -1137,7 +1143,7 @@ impl Store {
         self.joined(|| {
             let row = self.activation(id)?;
             let back = format!("{} started again on this", super::cards::cap(&row.role));
-            let key = failed_key(&row.role, row.subject()?);
+            let key = failed_key(&row.role, row.subject()?, row.ticket);
             self.end_alerts(&key, &back)?;
             self.conn.execute(
                 "UPDATE role_alerts SET closed_by = NULL WHERE key = ?1",
@@ -1339,6 +1345,9 @@ impl Store {
                 None => false,
             };
             match second_try {
+                // Its subject is over, or is itself a failure alert: the
+                // second failure alerts no one and restarts nothing (D-1075-1).
+                true if self.no_failed_alert(&row, subject)? => {}
                 true => {
                     let reason = text(&reason)?;
                     let looker = self
@@ -1373,7 +1382,7 @@ impl Store {
                             more = list.more;
                         }
                     }
-                    let key = failed_key(&row.role, subject);
+                    let key = failed_key(&row.role, subject, row.ticket);
                     let post = self.raise_alert(super::alerts::Raise {
                         kind: super::alerts::AlertKind::ActivationFailed,
                         key: key.clone(),
@@ -1437,6 +1446,51 @@ impl Store {
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// Whether an activation of `row` failing twice raises no alert
+    /// (D-1075-1): its ticket is closed, its subject is closed or answered,
+    /// or its subject is itself an alert, so no alert is raised about an
+    /// alert.
+    fn no_failed_alert(&self, row: &Activation, subject: Subject) -> Result<bool, StoreError> {
+        if let Some(ticket) = row.ticket
+            && self.ticket(ticket)?.state == TicketState::Closed
+        {
+            return Ok(true);
+        }
+        let Some(id) = subject.id else {
+            return Ok(false);
+        };
+        Ok(match subject.kind {
+            SubjectKind::Topic | SubjectKind::Post => {
+                let post = self.post(id)?;
+                let root = post.topic.unwrap_or(id);
+                post.kind == PostKind::Alert
+                    || self.post(root)?.kind == PostKind::Alert
+                    || self.refuse_settled(root).is_err()
+                    || (subject.kind == SubjectKind::Post
+                        && self.conn.query_row(
+                            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                                            AND (reply_to = ?2 OR topic = ?2))",
+                            params![row.role, id],
+                            |row| row.get(0),
+                        )?)
+            }
+            SubjectKind::Park => match row.ticket {
+                Some(ticket) => self.conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND seq > ?2
+                                    AND name IN ('unparked', 'close.requested'))",
+                    params![ticket.0, id],
+                    |row| row.get(0),
+                )?,
+                None => false,
+            },
+            SubjectKind::Due if subject.wake.is_none() => matches!(
+                self.commitment(id)?.state,
+                CommitmentState::Done | CommitmentState::Dropped
+            ),
+            SubjectKind::Due | SubjectKind::Improve => false,
+        })
     }
 
     /// Section 3's end reason of a job that exited.
