@@ -55,11 +55,13 @@ fn a_kept_save_is_laid_over_when_the_same_ticket_reaches_a_job_from_wait_ci() {
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
     assert_eq!(times(&world, ticket, "wait_ci.merged_main_before_rerun"), 1);
     assert_eq!(world.git.restored(), Vec::<CommitSha>::new());
-    // CI fails on the merged head and main moves again, now conflicting: a
+    // CI fails on the merged head, on another check than before (a repeat
+    // goes to the fix: t-1104), and main moves again, now conflicting: a
     // repair job takes the same ticket from this step, and its start lays the
     // save over, once.
     let head = world.git.current_head(&world.worktree(ticket)).unwrap();
-    let failed = FakeGitHub::snapshot(&head, CheckState::Failed);
+    let mut failed = FakeGitHub::snapshot(&head, CheckState::Failed);
+    failed.checks[0].name = "lint".to_string();
     world.github.set_pr(PrNumber(1), failed).unwrap();
     conflict_against(&world, 1);
     let report = world.run(ticket);
