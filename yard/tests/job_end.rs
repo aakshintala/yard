@@ -21,7 +21,7 @@ use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::{CheckState, PrWait};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
-    Diagnosis, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick,
+    Diagnosis, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
 };
 use yard::store::{LanePlace, NewTicket, Store, StoreError, TicketKind};
 use yard::types::{PrNumber, TicketId, Tier, Timestamp};
@@ -2166,6 +2166,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
                 program: claude.display().to_string(),
                 models: vec!["example/".to_string()],
                 carries_env: true,
+                cache_ttl_minutes: None,
             },
         )]
         .into(),
@@ -2393,6 +2394,8 @@ fn a_fix_after_a_build_is_one_session_with_two_jobs() {
     assert_eq!(spec.lane.compact_window_tokens, Some(150_000));
     let lane = world.store.lane_session(ticket).unwrap().unwrap();
     assert_eq!(lane.job, fix.handle);
+    // Its last turn is the fix's, a resume inside the cache TTL.
+    assert!(lane.last_ended_at.is_some());
 
     // Reviews and verifies are always fresh.
     let sessions = job_sessions(&world, ticket);
@@ -2462,6 +2465,70 @@ fn a_fix_on_another_model_starts_new_and_is_sent_the_builds_handoff() {
     assert_ne!(of(JobKind::Build), of(JobKind::Fix));
     let lane = world.store.lane_session(ticket).unwrap().unwrap();
     assert_eq!(lane.model.as_deref(), Some("example/b-1"));
+}
+
+/// pipeline.md section 4, "The session-age rule": a lane session records its
+/// last turn and transcript size, and a fix picked past the harness's cache
+/// TTL with a transcript over `[jobs] resume_max_tokens` starts new, `why`
+/// `size`, sent the build's form whole and the PR's unsettled findings.
+#[test]
+fn a_fix_past_the_cache_ttl_over_the_token_limit_starts_new_with_a_handoff() {
+    let world = World::new("lane-size");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    world.jobs.use_usage(Usage {
+        last_context: Some(200_000),
+        ..Usage::default()
+    });
+    // The review runs after the build's turn ended: six minutes pass, past
+    // the 5 a model no harness here serves is given, inside the claim's 10.
+    let clock = world.clock.clone();
+    world.jobs.on_start(JobKind::Review, move |_| {
+        clock.advance(Duration::from_secs(6 * 60));
+    });
+    // The build's final text carries what its form does not.
+    world.jobs.script_text(
+        JobKind::Build,
+        JobState::Succeeded,
+        JobOutput::None,
+        "TEXT-OUTSIDE-THE-FORM-5e3",
+    );
+
+    build_then_fix(&world, ticket);
+
+    assert_eq!(world.jobs.resumed(), Vec::new());
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("new".to_string(), Some("size".to_string()))]
+    );
+    let started = world.jobs.started();
+    let fix = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Fix)
+        .unwrap();
+    assert!(fix.brief.contains("resume_max_tokens"), "{}", fix.brief);
+    assert!(fix.brief.contains("APPROACH-7f1"), "{}", fix.brief);
+    assert!(
+        fix.brief.contains("TEXT-OUTSIDE-THE-FORM-5e3"),
+        "{}",
+        fix.brief
+    );
+    assert!(
+        fix.brief.contains("### The PR's unsettled findings"),
+        "{}",
+        fix.brief
+    );
+    assert!(
+        fix.brief.contains("the fourth item is still dropped"),
+        "{}",
+        fix.brief
+    );
+    let lane = world.store.lane_session(ticket).unwrap().unwrap();
+    assert!(lane.last_ended_at.is_some());
+    let size = lane.transcript.unwrap();
+    assert_eq!((size.tokens, size.estimated), (200_000, false));
 }
 
 /// pipeline.md section 4: the runner starts a resume and the harness then

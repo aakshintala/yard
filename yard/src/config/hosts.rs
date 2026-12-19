@@ -197,6 +197,12 @@ pub struct Jobs {
         deserialize_with = "keep_days_at_least_one"
     )]
     pub session_keep_days: u64,
+    /// The transcript size, in tokens, under which a session past its
+    /// harness's cache TTL is still resumed; over it a fresh session starts
+    /// with a handoff (`docs/design/pipeline.md`, section 4, "The
+    /// session-age rule").
+    #[serde(default = "default_resume_max_tokens")]
+    pub resume_max_tokens: u64,
     /// Environment names the check inherits besides `PATH`, `HOME`, `USER`,
     /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
     #[serde(default)]
@@ -237,6 +243,17 @@ pub struct Harness {
     /// a harness that does not (`docs/design/harness.md`, section 1).
     #[serde(default = "yes")]
     pub carries_env: bool,
+    /// How long, in minutes, the provider keeps a session's prompt cache
+    /// warm after its last turn: inside it a session is resumed, whatever
+    /// its size (`docs/design/pipeline.md`, section 4, "The session-age
+    /// rule"). Unset, the harness's known TTL: `claude` 60, `codex` 30, any
+    /// other 5 until measured.
+    #[serde(default)]
+    pub cache_ttl_minutes: Option<u64>,
+}
+
+fn default_resume_max_tokens() -> u64 {
+    crate::session_age::DEFAULT_RESUME_MAX_TOKENS
 }
 
 fn yes() -> bool {
@@ -244,6 +261,17 @@ fn yes() -> bool {
 }
 
 impl Harness {
+    /// The cache TTL of the harness named `name`: its `cache_ttl_minutes`,
+    /// else the TTL known for that harness.
+    pub fn cache_ttl(&self, name: &str) -> std::time::Duration {
+        let minutes = self.cache_ttl_minutes.unwrap_or(match name {
+            "claude" => 60,
+            "codex" => 30,
+            _ => crate::session_age::UNMEASURED_TTL_MINUTES,
+        });
+        std::time::Duration::from_secs(minutes.saturating_mul(60))
+    }
+
     /// Whether it serves `model`: one of its `models` is the name or a
     /// prefix of it.
     pub fn serves(&self, model: &str) -> bool {

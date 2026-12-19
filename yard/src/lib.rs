@@ -32,6 +32,7 @@ pub mod ports;
 pub mod push;
 pub mod sends;
 pub mod service;
+pub mod session_age;
 pub mod session_log;
 pub mod settings;
 pub mod standup;

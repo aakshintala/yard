@@ -335,6 +335,7 @@ impl Setup {
                     program: p(&self.bin("claude")).to_string(),
                     models: vec!["example/".to_string()],
                     carries_env: true,
+                    cache_ttl_minutes: None,
                 },
             )]
             .into(),
