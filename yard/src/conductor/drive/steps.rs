@@ -601,7 +601,7 @@ impl Conductor<'_> {
                 return Ok(());
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, step, worktree, main, paths)?;
+                self.start_merge_repair(ticket.id, step, worktree, main, paths, Vec::new())?;
                 return Ok(());
             }
             // The ruling's merge of main found main already in the

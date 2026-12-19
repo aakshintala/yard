@@ -138,7 +138,7 @@ impl Conductor<'_> {
                 Ok(true)
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket, step, worktree, main, paths)?;
+                self.start_merge_repair(ticket, step, worktree, main, paths, failed)?;
                 Ok(true)
             }
             MergeMain::UpToDate => Ok(false),
@@ -198,7 +198,7 @@ impl Conductor<'_> {
                 (commit, Some(base))
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, step, worktree, main, paths)?;
+                self.start_merge_repair(ticket.id, step, worktree, main, paths, Vec::new())?;
                 return Ok(false);
             }
         };
@@ -356,6 +356,7 @@ impl Conductor<'_> {
         worktree: &Worktree,
         main: CommitSha,
         files: Vec<String>,
+        failed: Vec<String>,
     ) -> Result<(), Halt> {
         self.overlap_gate(ticket, step, worktree, &files)?;
         let generated = self.generated_files(&files);
@@ -369,6 +370,7 @@ impl Conductor<'_> {
                 main,
                 files,
                 after_job,
+                failed,
             },
         )?;
         if !generated.is_empty() {

@@ -510,6 +510,12 @@ pub enum Event {
         /// same main, parked and unparked, is not adopted.
         #[serde(default)]
         after_job: Option<JobId>,
+        /// What failed in CI on the head when CI's failure is why main was
+        /// merged, as `wait_ci.merged_main_before_rerun`'s `failed` has it
+        /// (t-1104); the repaired merge (`merge.repaired`) carries it on.
+        /// Empty otherwise, and in records from before it.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<String>,
     },
     /// Merging main conflicted in `files`, which the repo's `generated` does
     /// not match and which the pushed head of `behind`, an open ticket ahead of

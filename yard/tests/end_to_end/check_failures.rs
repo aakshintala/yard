@@ -96,7 +96,10 @@ fn a_conflict_merging_main_after_a_ci_failure_is_repaired_every_time() {
         // CI fails on the repaired merge, and main moves on again.
         let head = world.git.current_head(&world.worktree(ticket)).unwrap();
         assert_eq!(world.git.pushed().last(), Some(&head));
-        let failed = FakeGitHub::snapshot(&head, CheckState::Failed);
+        // Each head fails a different check: the same one again after a
+        // repaired merge is a repeat, which goes to the fix (t-1104).
+        let mut failed = FakeGitHub::snapshot(&head, CheckState::Failed);
+        failed.checks[0].name = format!("ci-{n}");
         world.github.set_pr(PrNumber(1), failed).unwrap();
     }
     assert_eq!(times(&world, ticket, "merge.repair_started"), 3);

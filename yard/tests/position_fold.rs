@@ -1053,6 +1053,7 @@ impl World {
                 main: sha("main1"),
                 files: vec!["src/lib.rs".to_string()],
                 after_job: None,
+                failed: Vec::new(),
             },
             Step::MergeMain => {
                 let commit = self.commit("m");
@@ -1408,6 +1409,7 @@ fn any_event(rng: &mut Rng) -> Event {
             main: commit,
             files: vec!["a".to_string()],
             after_job: None,
+            failed: Vec::new(),
         },
         36 => Event::MergeRepaired {
             job,
@@ -1876,6 +1878,7 @@ fn a_conflict_park_holds_until_its_unpark() {
             main: sha("main1"),
             files: vec!["src/lib.rs".to_string()],
             after_job: None,
+            failed: Vec::new(),
         },
         park(Step::Merge, ParkReason::MergeConflict),
     ]);

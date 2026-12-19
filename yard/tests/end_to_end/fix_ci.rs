@@ -751,3 +751,87 @@ fn a_different_ci_failure_on_the_merged_head_merges_main_again() {
     let merges = payloads(&world, ticket, "wait_ci.merged_main_before_rerun");
     assert_eq!(merges[1]["failed"], serde_json::json!(["widgets::other"]));
 }
+
+/// A first failure whose merge of main conflicts is repaired, and the repaired
+/// head failing the same test again goes to the fix, with no second merge of
+/// main (t-1104).
+#[test]
+fn a_repeat_after_a_repaired_merge_goes_to_the_fix_without_merging_main_again() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world
+        .github
+        .set_pr(PrNumber(1), failing("c1", &["test"], 1))
+        .unwrap();
+    world
+        .github
+        .add_failed_log(&sha("c1"), "test", "test widgets::count ... FAILED");
+    world.git.set_merge_main(MergeMain::Conflict {
+        main: sha("main1"),
+        paths: vec!["src/widget.rs".to_string()],
+    });
+    world.run(ticket);
+    let started = payloads(&world, ticket, "merge.repair_started");
+    assert_eq!(started[0]["failed"], serde_json::json!(["widgets::count"]));
+    let repaired = payloads(&world, ticket, "merge.repaired");
+    assert_eq!(repaired.len(), 1, "{:?}", world.record(ticket));
+    let head = sha(repaired[0]["commit"].as_str().unwrap());
+    world
+        .github
+        .set_pr(PrNumber(1), failing(&head.0, &["test"], 1))
+        .unwrap();
+    world
+        .github
+        .add_failed_log(&head, "test", "test widgets::count ... FAILED");
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    assert_eq!(
+        named_times(&record, "wait_ci.merged_main_before_rerun"),
+        0,
+        "{record:?}"
+    );
+    assert!(record.contains(&"wait_ci.failed".to_string()), "{record:?}");
+    assert!(world.github.reruns().is_empty(), "a repeat is no flake");
+}
+
+/// A failure naming no test repeats on the same workflow's job, and is new on
+/// another workflow's job of the same name.
+#[test]
+fn a_no_test_failure_repeats_on_the_same_workflow_job_and_not_on_another_workflows() {
+    for (second, repeats) in [("CI", true), ("Release", false)] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.github.open_with(CheckState::Pending);
+        world.run(ticket);
+        world
+            .github
+            .set_pr(PrNumber(1), failing("c1", &["build"], 1))
+            .unwrap();
+        world
+            .github
+            .add_failed_log_in(&sha("c1"), "CI", 1, "build", "error: no test line");
+        world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+        world.run(ticket);
+        let merges = payloads(&world, ticket, "wait_ci.merged_main_before_rerun");
+        assert_eq!(merges[0]["failed"], serde_json::json!(["job:CI/build"]));
+        world
+            .github
+            .set_pr(PrNumber(1), failing("m1", &["build"], 1))
+            .unwrap();
+        world
+            .github
+            .add_failed_log_in(&sha("m1"), second, 1, "build", "error: no test line");
+        world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+
+        world.run(ticket);
+
+        let record = world.record(ticket);
+        let merged = named_times(&record, "wait_ci.merged_main_before_rerun");
+        assert_eq!(merged, if repeats { 1 } else { 2 }, "{second}: {record:?}");
+    }
+}

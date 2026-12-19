@@ -427,6 +427,10 @@ pub struct Reruns {
 /// A failed CI job and its log.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedLog {
+    /// The Actions run the job belongs to; `0` when the adapter has none.
+    pub run: i64,
+    /// The workflow the job is in; empty when the adapter has none.
+    pub workflow: String,
     pub job: String,
     /// Empty when GitHub no longer has it.
     pub log: String,

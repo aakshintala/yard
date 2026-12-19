@@ -571,6 +571,9 @@ pub struct MergeRepair {
     /// The ticket's newest job when the repair started; see
     /// [`Event::MergeRepairStarted`].
     pub after_job: Option<JobId>,
+    /// What failed in CI when this merge began; see
+    /// [`Event::MergeRepairStarted`].
+    pub failed: Vec<String>,
 }
 
 /// A merge of main a fix job finished (`merge.repaired`).

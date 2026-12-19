@@ -633,6 +633,7 @@ impl Facts {
                     main,
                     files,
                     after_job,
+                    failed,
                 } => {
                     facts.settle_owed();
                     facts.merge_repair = Some(MergeRepair {
@@ -640,6 +641,7 @@ impl Facts {
                         files: files.clone(),
                         job: None,
                         after_job: *after_job,
+                        failed: failed.clone(),
                     });
                 }
                 // A model wrote this merge: its `merge.resolved` sends the
@@ -660,6 +662,14 @@ impl Facts {
                     });
                     facts.repaired = false;
                     facts.check_failed = None;
+                    // A repaired merge made for a CI failure counts as
+                    // wait_ci's merge of main for it (t-1104).
+                    facts.ci_merged_failure = match (&facts.pushed, &facts.merge_repair) {
+                        (Some(pushed), Some(repair)) if !repair.failed.is_empty() => {
+                            Some((pushed.clone(), repair.failed.clone()))
+                        }
+                        _ => None,
+                    };
                     facts.merge_repair = None;
                     facts.merge_grant = true;
                     facts.repaired_merge = Some(MergeRepair {
@@ -667,6 +677,7 @@ impl Facts {
                         files: files.clone(),
                         job: Some(*job),
                         after_job: None,
+                        failed: Vec::new(),
                     });
                     facts.repairs.push(Repaired {
                         main: main.clone(),

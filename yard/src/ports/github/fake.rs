@@ -781,7 +781,21 @@ impl FakeGitHub {
 
     /// A failed job's log on `commit`, for [`GitHub::failed_logs`].
     pub fn add_failed_log(&self, commit: &CommitSha, job: &str, log: &str) {
+        self.add_failed_log_in(commit, "", 0, job, log);
+    }
+
+    /// [`Self::add_failed_log`] for a job of `workflow`'s run `run`.
+    pub fn add_failed_log_in(
+        &self,
+        commit: &CommitSha,
+        workflow: &str,
+        run: i64,
+        job: &str,
+        log: &str,
+    ) {
         let log = FailedLog {
+            run,
+            workflow: workflow.to_string(),
             job: job.to_string(),
             log: log.to_string(),
         };
