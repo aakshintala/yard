@@ -57,6 +57,11 @@ fn find(st: &mut State, id: u64) -> Option<&mut NewChannel> {
 
 type Job = Arc<dyn Fn(&dyn crate::client::Fetch, &str) -> Result<Opened, WriteError> + Send + Sync>;
 
+/// The console's `oneLine`: not empty, no line break, at most 140 UTF-8 bytes.
+fn one_line(s: &str) -> bool {
+    !s.is_empty() && !s.contains('\n') && s.len() <= 140
+}
+
 /// Open: the console's own checks before sending, as its form makes them, then the write.
 fn confirm(st: &mut State) {
     let id = *st.nav.top();
@@ -66,11 +71,11 @@ fn confirm(st: &mut State) {
     };
     let name = s.name.text.trim().to_owned();
     let scope = s.scope.text.trim().to_owned();
-    if name.is_empty() || name.contains('\n') {
+    if !one_line(&name) {
         s.line = Some("Give it a name of one line".into());
         return;
     }
-    if scope.is_empty() || scope.contains('\n') {
+    if !one_line(&scope) {
         s.line = Some("Say in one line what belongs in it".into());
         return;
     }
@@ -333,5 +338,51 @@ mod tests {
         click(&mut rt, "new-channel-open");
         assert!(shows(&rt, "Say in one line what belongs in it"));
         assert!(sent(&fake).is_empty());
+    }
+
+    #[test]
+    fn a_name_or_scope_over_140_bytes_is_refused_by_its_own_words_as_the_console_does() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, PHONE);
+        click(&mut rt, "channels-new");
+        // 70 two-byte letters are 140 bytes and pass; 71 are 142 bytes though only 71 characters.
+        let ok = "é".repeat(70);
+        let long = "é".repeat(71);
+        type_in(&mut rt, &long, "Measuring.");
+        click(&mut rt, "new-channel-open");
+        assert!(shows(&rt, "Give it a name of one line"), "{:?}", texts(&rt));
+        type_in(&mut rt, "Eval", &long);
+        click(&mut rt, "new-channel-open");
+        assert!(shows(&rt, "Say in one line what belongs in it"), "{:?}", texts(&rt));
+        assert!(sent(&fake).is_empty());
+        type_in(&mut rt, &ok, &ok);
+        click(&mut rt, "new-channel-open");
+        assert_eq!(sent(&fake).len(), 1, "140 bytes is sent");
+    }
+
+    #[test]
+    fn on_the_mac_the_plus_shows_while_the_channels_are_hovered_and_the_phone_always_draws_it() {
+        let fake = Arc::new(Fake::console());
+        let opacity = |rt: &Runtime<State>| {
+            rt.elements().into_iter().find(|e| e.key.as_deref() == Some("channels-new")).map(|e| e.opacity)
+        };
+        let mut rt = home(&fake, MAC);
+        rt.pointer_move(1.0, 1.0);
+        until(&mut rt, |_| true);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(opacity(&rt), Some(0.0), "not drawn at rest");
+        let [x, y, w, h] = {
+            let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("channel-general")).unwrap();
+            e.rect
+        };
+        rt.pointer_move(x + w / 2.0, y + h / 2.0);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(opacity(&rt), Some(1.0), "drawn while a channel row is hovered");
+        let phone = home(&fake, PHONE);
+        assert_eq!(opacity(&phone), Some(1.0));
     }
 }
