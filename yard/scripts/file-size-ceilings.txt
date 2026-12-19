@@ -2503,7 +2503,8 @@
 # t-1040: grew 2172 -> 2196 lines
 # t-1040: grew 2196 -> 2250 lines
 # t-1040: grew 2250 -> 2260 lines
-2260 app/src/ui_tests.rs
+# t-1044: grew 2260 -> 2268 lines
+2268 app/src/ui_tests.rs
 # t-697: the last merge of main with t-697's unparked fields
 1740 yard/src/conductor/event.rs
 # t-697: the ticket Activity draws a notice to a role
