@@ -27,6 +27,61 @@ fn a_fast_forward_to_main_is_a_main_merge() {
     );
 }
 
+/// A branch is on main once a merge of main into it would change nothing,
+/// merged or not; main's commit that carries the change is the first one
+/// touching the branch's own paths that holds the branch's files.
+#[test]
+fn already_on_main_names_mains_commit_once_the_branch_diff_is_empty() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "work", "one\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    assert_eq!(sandbox.git.already_on_main(&worktree).unwrap(), None);
+
+    // Main lands the same change, then something unrelated, none merged into the branch.
+    sandbox.push_to_main("same", "work", "one\n");
+    let carrier = sandbox.remote_head("main");
+    sandbox.push_to_main("later", "upstream", "upstream\n");
+    assert_eq!(
+        sandbox.git.already_on_main(&worktree).unwrap(),
+        Some(OnMain {
+            commit: Some(CommitSha(carrier))
+        })
+    );
+}
+
+/// Main landed the branch's commits whole (a merge or fast-forward, not a
+/// squash) and the branch merged main: no commit is exclusive to it, and it
+/// is still on main.
+#[test]
+fn already_on_main_holds_when_main_landed_the_branch_commits_whole() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "work", "one\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.fast_forward_main_to_branch(&worktree.branch);
+    sandbox.git.merge_main(&worktree).unwrap();
+    assert_eq!(
+        sandbox.git.already_on_main(&worktree).unwrap(),
+        Some(OnMain { commit: None })
+    );
+}
+
+/// Main reverting the change after the last fetch is seen: the branch
+/// differs again.
+#[test]
+fn already_on_main_fetches_main_and_sees_a_revert() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "work", "one\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.push_to_main("same", "work", "one\n");
+    assert!(sandbox.git.already_on_main(&worktree).unwrap().is_some());
+    sandbox.push_to_main("revert", "work", "zero\n");
+    assert_eq!(sandbox.git.already_on_main(&worktree).unwrap(), None);
+}
+
 #[test]
 fn ahead_of_main_is_false_on_a_fresh_branch_and_true_after_a_commit() {
     let sandbox = Sandbox::new();
@@ -462,4 +517,25 @@ fn two_lanes_write_one_clone_at_once() {
             }
         });
     }
+}
+
+/// A later edit of the same file, elsewhere in it, is not the commit that
+/// carries the branch's change.
+#[test]
+fn already_on_main_does_not_name_a_later_edit_of_the_same_file() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("base", "shared", "a\nb\nc\nd\ne\nf\ng\nh\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "shared", "A\nb\nc\nd\ne\nf\ng\nh\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+
+    sandbox.push_to_main("same", "shared", "A\nb\nc\nd\ne\nf\ng\nh\n");
+    let carrier = sandbox.remote_head("main");
+    sandbox.push_to_main("edit", "shared", "A\nb\nc\nd\ne\nf\ng\nH\n");
+    assert_eq!(
+        sandbox.git.already_on_main(&worktree).unwrap(),
+        Some(OnMain {
+            commit: Some(CommitSha(carrier))
+        })
+    );
 }

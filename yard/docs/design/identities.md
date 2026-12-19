@@ -297,6 +297,7 @@ Mac lanes stay on the owner's account, narrowed by three rules that `yardd` enfo
 
 The `host:` mark:
 - A ticket carries at most one `host:` mark. Marking again replaces it. `yard ticket mark <id> host --clear` removes it, as `not-harness` clears.
+- On a host that also takes unmarked tickets, a ticket marked for it gets the next free lane, job slot or build slot there before unmarked tickets of its priority (order.md section 3, A ticket marked for a host goes first there).
 - `ticket mark` refuses, and writes nothing, what it can know when the mark is set: a `<name>` that is not a configured host, a host that does not serve the ticket's repo, and an `outside` ticket marked for an `only_marked` host.
 - What can only be known later is recorded when the ticket is passed over at placement: the host is down, its caps are full, or the ticket became `outside` after it was marked. `yard ticket show` and `yard status` print that reason, for example "held for host <name>: down". A marked ticket that cannot be placed is never silent.
 - The three rules bind every path that claims, an explicit `yard run` and an asked host included. A claim that breaks one is refused with the reason and writes nothing.

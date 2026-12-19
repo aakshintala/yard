@@ -840,6 +840,7 @@ fn a_ci_fix_on_an_imported_ticket_counts_the_rounds_before_yard() {
         kind: TicketKind::Task,
         diagnose_first: false,
         rounds_before,
+        labels: Default::default(),
         pipeline: publish_first(),
         limits: Limits::DEFAULT,
     };
