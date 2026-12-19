@@ -233,8 +233,9 @@ impl Store {
     /// record `rows`, by parks.md section 3b: nothing when the park is not
     /// `workflow_edit`; else `push.done` of the held head, once the remote
     /// branch is at it and, for a `permissions:` change, the owner has
-    /// approved. With `ruling`, a remote branch where it was at the park
-    /// (nothing pushed) appends nothing: the ruling's fix job is owed. A
+    /// approved, with or without `ruling` (a ruling there is the unpark's
+    /// reason, t-1061). With `ruling`, a remote branch where it was at the
+    /// park (nothing pushed) appends nothing: the ruling's fix job is owed. A
     /// park a close's save opened appends nothing, and refuses a ruling
     /// (D-262-1). Refused, naming why, otherwise.
     pub(super) fn release_workflow_edit(
@@ -281,16 +282,10 @@ impl Store {
         let repo = self.ticket(ticket).map_err(|e| e.to_string())?.repo;
         let now = heads(&repo, branch)?.map(|head| head.0);
         if now.as_deref() == Some(commit) {
-            // A ruling says the change should not go on, and the held head
-            // is on the remote already: sending it back would not undo that,
-            // and recording the push would go on against the ruling.
-            if ruling {
-                return Err(format!(
-                    "{ticket}'s held head {commit} is already on the remote branch {branch}, so \
-                     a ruling cannot send the change back: unpark without a ruling to record \
-                     the push and go on, or close the ticket"
-                ));
-            }
+            // The held head is on the remote: the push is recorded and the
+            // ticket goes on, with or without a ruling. A ruling here is the
+            // reason for the unpark, never a send-back: the change is pushed
+            // and a fix job would not undo that (t-1061).
             if let Some(question) = held.payload["question"].as_i64()
                 && !self
                     .owner_approved(ticket, question)
@@ -495,6 +490,28 @@ impl Store {
         })
     }
 
+    /// Whether `ticket`'s open park is a `workflow_edit` one a role may
+    /// unpark with no reason: the unpark records the push the role made, and
+    /// is refused while the held head is not on the remote (t-1061). A held
+    /// close's park (at `after_merge`) counts only once the close's commit is
+    /// on its ref ([`Store::closed_push`]): its unpark checks nothing, so a
+    /// role that pushed nothing gives a reason as for any park.
+    pub fn parked_workflow_edit(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let rows = self.events(ticket)?;
+        let park = since_release(&rows)
+            .iter()
+            .rev()
+            .find(|row| row.name == "parked");
+        Ok(match park {
+            Some(row) if row.payload["reason"] != "workflow_edit" => false,
+            Some(row) if row.payload["step"] == "after_merge" => {
+                self.closed_push(ticket, &rows).is_some()
+            }
+            Some(_) => true,
+            None => false,
+        })
+    }
+
     /// Record that `by` got `commit` as a bundle of `ticket`'s
     /// `workflow_edit` park: `park.bundled`. In one transaction it reads
     /// the park again and refuses unless it is the very park `park` was
@@ -526,6 +543,14 @@ impl Store {
         }
         Ok(row)
     }
+}
+
+/// The commit of the `push.done` among `events`, which
+/// [`Store::release_workflow_edit`] returned: the sha an `unparked` records
+/// as `pushed`.
+pub(super) fn pushed_commit(events: &[(String, Value)]) -> Option<String> {
+    let (_, done) = events.iter().find(|(name, _)| name == "push.done")?;
+    done["commit"].as_str().map(str::to_string)
 }
 
 /// The rows after the last release of the ticket.

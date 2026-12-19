@@ -310,14 +310,42 @@ pub(super) fn logged_usage(used: &harness::Usage, picked: Option<&HarnessOrder>)
 /// says only whether its turn ended well, and what it recorded decides the
 /// rest. A questions job or a diagnosis that ends `NEEDS_CONTEXT` ended its
 /// turn well, as one that asked a question through the tool does.
+///
+/// A role activation that exited 0 is not judged by its status line: one
+/// ending `BLOCKED` or `NEEDS_CONTEXT` is waiting on someone, and the store
+/// reads its end reason from what it wrote (roles.md section 3, D-1071-1).
+/// Its typed blocks, `BLOCKED: environment:` and `BLOCKED: denied:`, still
+/// fail: the host or a guard stopped it.
 pub(super) fn record_state(kind: JobKind, record: Option<&Value>) -> JobState {
     let Some(record) = record else {
         return JobState::Failed;
     };
-    let asked = matches!(kind, JobKind::Questions | JobKind::Diagnose)
-        && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT");
-    match (done(record) || asked) && text(record).is_some() && tokens(record).is_ok() {
+    let status = record.pointer(STATUS).and_then(Value::as_str);
+    let asked =
+        matches!(kind, JobKind::Questions | JobKind::Diagnose) && status == Some("NEEDS_CONTEXT");
+    let activation = kind == JobKind::Activation;
+    if activation && text(record).is_some_and(typed_block) {
+        return JobState::Failed;
+    }
+    let waits = activation && matches!(status, Some("BLOCKED" | "NEEDS_CONTEXT"));
+    match (done(record) || asked || waits) && text(record).is_some() && tokens(record).is_ok() {
         true => JobState::Succeeded,
         false => JobState::Failed,
     }
+}
+
+/// Whether `text` ends with a typed block, the host's or a guard's:
+/// `BLOCKED: environment:` or `BLOCKED: denied:`, with or without a leading
+/// `STATUS:` and the colon after `BLOCKED`.
+pub(super) fn typed_block(text: &str) -> bool {
+    let Some(last) = text.lines().rfind(|line| !line.trim().is_empty()) else {
+        return false;
+    };
+    let last = last.trim();
+    let last = last.strip_prefix("STATUS:").unwrap_or(last).trim_start();
+    let Some(rest) = last.strip_prefix("BLOCKED") else {
+        return false;
+    };
+    let rest = rest.strip_prefix(':').unwrap_or(rest).trim_start();
+    rest.starts_with("environment:") || rest.starts_with("denied:")
 }
