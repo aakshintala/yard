@@ -286,7 +286,7 @@ Commands:
 |---|---|
 | `yard commitment add --role <r> --when <trigger> --then <text> [--repeat]` | Adds an open commitment. Refused at `commitments_cap`. With `--repeat` it fires on every match and is stored with `repeat` 1, under the limits above |
 | `yard commitment list [--role <r>] [--state open\|fired\|all]` | Lists them, oldest first |
-| `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop` |
+| `yard commitment done <id> [--text <s>]` | Marks it done. Refused on a repeating commitment, whose end is `drop`. Refused on an `at:` (or `in:`) commitment that has not fired, with "C-<n> is due at <T> and has not fired; finish it after it fires, or drop it with --why": for a time trigger the time is the point, and a role that reads the text in its brief must not act on it early (t-1070). A post, topic or ticket trigger may be done before it fires. Nothing about the commitment is hidden from the role |
 | `yard commitment drop <id> --why <s>` | Marks it dropped |
 
 `--role` is trusted text until identities enforcement is on, as `--by` is today. From then the role is the actor. Inside an activation the CLI sends `YARD_ACTIVATION`, and `yardd` takes the role from the activation.
