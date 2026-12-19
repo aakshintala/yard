@@ -1,9 +1,9 @@
 //! A post's actions (console-api.md, Screens, "A post's actions", "Reactions" and "Quoting a
 //! part of a post"), on a post in a thread, on a channel entry's root and on a message of a
-//! Direct conversation: the hover bar on the
-//! Mac, the swipe to reply over Rune's `SwipeRow` (the gesture is the app's: it commits at
-//! `SWIPE_COMMIT` points or on a flick), the row's one menu a long press, a right click and the
-//! menu key open, the reaction chips, Quote, Share and Forward.
+//! Direct conversation: the hover bar on the Mac, the swipe to reply over Rune's `SwipeRow` (the
+//! gesture is the app's, shared with Needs you's swipe to dismiss: it commits at `SWIPE_COMMIT`
+//! points or on a flick), the row's one menu a long press, a right click and the menu key open,
+//! the reaction chips, Quote, Share and Forward.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -263,67 +263,97 @@ pub(super) const SWIPE_FLICK_SPEED: f32 = 600.0;
 /// …once the finger has travelled this far right.
 pub(super) const SWIPE_FLICK_MIN: f32 = 16.0;
 
+/// Whether a release `travel` points along a swipe's way, moving that way at `speed` points a
+/// second, commits it: past [`SWIPE_COMMIT`], or a flick (D-1017-1). Needs you's swipe left to
+/// dismiss, the finger's and the Mac trackpad's, commits by the same test (D-1145-1).
+pub(super) fn swipe_commits(travel: f32, speed: f32) -> bool {
+    travel >= SWIPE_COMMIT || (travel >= SWIPE_FLICK_MIN && speed >= SWIPE_FLICK_SPEED)
+}
+
+/// The haptic a swipe gives where it commits.
+pub(super) fn swipe_haptic(tx: &mut Tx) {
+    tx.haptic(Haptic::Impact(ImpactStrength::Medium));
+}
+
 /// The swipe right to reply on the iPhone, in place of Rune's full swipe, which commits only past
-/// a share of the row's width and never on a flick. It claims a finger's horizontal drag before
-/// Rune's row does, with the same settings, so a mouse and a mostly vertical drag (the list's
-/// scroll) are left as they were. While the finger moves right the row slides open by as much,
-/// showing Reply under it. The drag counts only while horizontal, travel at least twice as wide
-/// as tall. `Drag::data` holds 1 while past the commit point, so the haptic fires once there.
+/// a share of the row's width and never on a flick. Its long press opens the row's menu.
 fn swipe_to_reply(at: At, child: El) -> El {
+    fn acts(st: &mut State) -> &mut SwipeState<At> {
+        &mut st.acts.swipe
+    }
+    let reply_to = move |st: &mut State, tx: &mut Tx| reply(st, at, tx);
+    swipe_commit(child, at, SwipeSide::Leading, acts, reply_to)
+        // A held finger is a secondary press on the element that owns the touch, now this one:
+        // it opens the row's menu as Rune's row would.
+        .on_secondary_press(move |st: &mut State, p: PointerPress, _: &mut Tx| {
+            drop(st.acts.swipe.open_context_menu(at, [p.x, p.y]));
+        })
+}
+
+/// A finger's swipe that commits in one motion, around `child`, the row of Rune's `SwipeRow`
+/// `id` bound to `swipe`: right for `SwipeSide::Leading` (swipe to reply), left for
+/// `SwipeSide::Trailing` (Needs you's Dismiss, D-1145-1). It claims a finger's horizontal drag
+/// before Rune's row does, so a mouse and a mostly vertical drag (the list's scroll) are left as
+/// they were. While the finger moves the row slides open by as much, showing the side's action
+/// under it; a release that [`swipe_commits`] runs `commit`, and any other springs back with
+/// nothing done. The drag counts only while horizontal, travel at least twice as wide as tall.
+/// `Drag::data` holds 1 while past the commit point, so the haptic fires once there.
+pub(super) fn swipe_commit<Id: Clone + PartialEq + 'static>(
+    child: El,
+    id: Id,
+    side: SwipeSide,
+    swipe: fn(&mut State) -> &mut SwipeState<Id>,
+    commit: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    // Physical, not logical: a swipe to reply is a finger moving right in any layout direction
+    // (D-1017-1), and a swipe to dismiss one moving left.
+    let way = match side {
+        SwipeSide::Leading => 1.0,
+        SwipeSide::Trailing => -1.0,
+    };
     el().w_full()
         .min_w(0.0)
         .child(child)
         .touch_drag_axis(true)
         .claims_drag_axis(true)
         .drag_threshold(f32::INFINITY)
-        // A held finger is a secondary press on the element that owns the touch, now this one:
-        // it opens the row's menu as Rune's row would.
-        .on_secondary_press(move |st: &mut State, p: PointerPress, _: &mut Tx| {
-            drop(st.acts.swipe.open_context_menu(at, [p.x, p.y]));
-        })
         .on_drag(move |st: &mut State, d: &mut Drag, tx: &mut Tx| {
             if !d.touch() {
                 return;
             }
-            // Physical, not logical: a swipe to reply is a finger moving right in any layout
-            // direction (D-1017-1).
-            let dx = d.dx;
-            let level = dx.abs() >= 2.0 * d.dy.abs();
+            let travel = way * d.dx;
+            let level = d.dx.abs() >= 2.0 * d.dy.abs();
             match d.phase {
                 Phase::Down => d.data = 0.0,
                 Phase::Move => {
                     let open = if level {
-                        dx.clamp(0.0, d.w.max(0.0))
+                        travel.clamp(0.0, d.w.max(0.0))
                     } else {
                         0.0
                     };
+                    let row = swipe(st);
                     drop(match open > 0.0 {
-                        true => st.acts.swipe.step(SwipeEvent::Open {
-                            id: at,
-                            side: SwipeSide::Leading,
+                        true => row.step(SwipeEvent::Open {
+                            id: id.clone(),
+                            side,
                             width: open,
                         }),
-                        false => st.acts.swipe.close_row(at),
+                        false => row.close_row(id.clone()),
                     });
-                    let past = level && dx >= SWIPE_COMMIT;
+                    let past = level && travel >= SWIPE_COMMIT;
                     if past && d.data == 0.0 {
-                        tx.haptic(Haptic::Impact(ImpactStrength::Medium));
+                        swipe_haptic(tx);
                     }
                     d.data = if past { 1.0 } else { 0.0 };
                 }
                 Phase::Up => {
-                    drop(st.acts.swipe.close_row(at));
-                    let v = d.velocity()[0];
-                    let flick = v;
-                    let commit = !d.cancelled()
-                        && level
-                        && (dx >= SWIPE_COMMIT
-                            || (dx >= SWIPE_FLICK_MIN && flick >= SWIPE_FLICK_SPEED));
-                    if commit {
+                    drop(swipe(st).close_row(id.clone()));
+                    let speed = way * d.velocity()[0];
+                    if !d.cancelled() && level && swipe_commits(travel, speed) {
                         if d.data == 0.0 {
-                            tx.haptic(Haptic::Impact(ImpactStrength::Medium));
+                            swipe_haptic(tx);
                         }
-                        reply(st, at, tx);
+                        commit(st, tx);
                     }
                 }
             }

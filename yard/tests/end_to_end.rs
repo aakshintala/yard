@@ -7,6 +7,8 @@
 
 #[path = "end_to_end/adoption_and_notes.rs"]
 mod adoption_and_notes;
+#[path = "end_to_end/already_on_main.rs"]
+mod already_on_main;
 #[path = "end_to_end/branch_findings.rs"]
 mod branch_findings;
 #[path = "end_to_end/cache_suspect.rs"]

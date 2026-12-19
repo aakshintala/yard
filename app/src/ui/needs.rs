@@ -5,7 +5,8 @@
 //! (D-1019-1). "<n> more" opens it on iPhone, and on the Mac it is the main column until a place
 //! is picked.
 //!
-//! An alert's row is dismissed by a swipe left, a touch's or the Mac trackpad's two fingers, or
+//! An alert's row is dismissed by a swipe left in one motion, a touch's or the Mac trackpad's two
+//! fingers, committing as swipe-to-reply does (`post_actions::swipe_commits`, D-1145-1), or
 //! several at once in Select (app.md, Needs you; D-843-1). Each sends one write naming every
 //! topic, so all go or none do; each row it took shows "Dismissed" for a second, then leaves.
 
@@ -15,6 +16,7 @@ use rune::{El, GesturePhase, ScrollSpec, Tx, WheelEvent, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState};
 
 use super::card;
+use super::post_actions::{SWIPE_COMMIT, swipe_commit, swipe_commits, swipe_haptic};
 use super::home::{self, Home, Read};
 use super::owner_cards::{self, Land};
 use super::{Device, Fit, Screen, State};
@@ -24,9 +26,6 @@ use crate::client::needs_you::Owed;
 
 /// How long a dismissed row shows "Dismissed" before it leaves.
 const SHOWN: f64 = 1.0;
-
-/// Points a trackpad's two fingers move sideways over a row to open or close its swipe.
-const REVEAL: f32 = 40.0;
 
 pub struct Needs {
     pub owed: Vec<Owed>,
@@ -87,9 +86,22 @@ pub struct Dismissing {
     bar_line: Option<String>,
     /// The row swiped open.
     swipe: SwipeState<u64>,
-    /// The row a trackpad's sideways gesture is over, and how far it has moved.
-    wheel: Option<(u64, f32)>,
+    /// The trackpad's sideways gesture over a row.
+    wheel: Option<Wheel>,
     writes: Writes,
+}
+
+/// A trackpad's two fingers moving sideways over a row.
+#[derive(Clone, Copy)]
+struct Wheel {
+    row: u64,
+    /// Points moved, negative to the left.
+    moved: f32,
+    /// Points moved up or down, whichever way.
+    down: f32,
+    /// When its last event came, and the speed it moved at then, in points a second.
+    at: f64,
+    speed: f32,
 }
 
 /// Gives every Needs you drawn the writes `State` holds.
@@ -369,49 +381,74 @@ fn dismiss_chosen(st: &mut State) {
 }
 
 /// A trackpad's two fingers moving sideways over row `id` (never a touch, whose swipe is the
-/// row's own, nor a mouse wheel): left opens its Dismiss, right closes it.
-fn wheel(st: &mut State, id: u64, ev: WheelEvent) -> bool {
+/// row's own, nor a mouse wheel). As a finger's swipe does, moving left slides the row over its
+/// Dismiss; the gesture commits only when it ends, by the same test (D-1145-1 (2)): past
+/// `SWIPE_COMMIT` to the left, or a flick. Otherwise the row springs back with nothing sent.
+fn wheel(st: &mut State, id: u64, ev: WheelEvent, tx: &mut Tx) -> bool {
     if ev.touch || ev.momentum || !ev.precise {
         return false;
     }
     let Some(d) = dismissing(st) else {
         return false;
     };
-    let sideways = ev.dx.abs() > ev.dy.abs();
-    let mut opened = false;
-    let handled = match (ev.phase, &mut d.wheel) {
-        (GesturePhase::Ended, _) => {
-            let Some((_, moved)) = d.wheel.take().filter(|(row, _)| *row == id) else {
-                return false;
-            };
-            if moved <= -REVEAL {
-                opened = true;
-                let width = d.swipe.config().action_width;
-                let side = SwipeSide::Trailing;
-                drop(d.swipe.step(SwipeEvent::Open { id, side, width }));
-            } else if moved >= REVEAL {
-                drop(d.swipe.close_row(id));
-            }
-            true
+    let now = ev.time.unwrap_or(0.0);
+    if ev.phase == GesturePhase::Ended {
+        let Some(w) = d.wheel.take().filter(|w| w.row == id) else {
+            return false;
+        };
+        drop(d.swipe.close_row(id));
+        let level = w.moved.abs() >= 2.0 * w.down;
+        // Fingers resting before they lift are no flick.
+        let speed = if now - w.at <= 0.1 { -w.speed } else { 0.0 };
+        let commit = level && !ev.cancelled && swipe_commits(-w.moved, speed);
+        if commit && -w.moved < SWIPE_COMMIT {
+            swipe_haptic(tx);
         }
-        (GesturePhase::Moved, Some((row, moved))) if *row == id => {
-            *moved += ev.dx;
-            true
+        if commit {
+            dismiss(st, vec![id], false);
         }
-        _ if sideways => {
-            d.wheel = Some((id, ev.dx));
-            true
-        }
-        _ => {
-            d.wheel = None;
-            false
-        }
-    };
-    if opened {
-        st.dismissals.row_lines.retain(|(row, _)| *row != id);
-        sync(st);
+        return level && w.moved != 0.0;
     }
-    handled
+    // Every event of the gesture counts, the first too (a gesture may arrive as one movement), and
+    // so does its vertical travel: as a finger's, it counts only while twice as wide as tall.
+    let fresh = !matches!(d.wheel, Some(w) if w.row == id);
+    let w = d.wheel.get_or_insert(Wheel {
+        row: id,
+        moved: 0.0,
+        down: 0.0,
+        at: now,
+        speed: 0.0,
+    });
+    if fresh {
+        *w = Wheel {
+            row: id,
+            moved: 0.0,
+            down: 0.0,
+            at: now,
+            speed: 0.0,
+        };
+        // No span is known for a first event: take it as one frame's.
+        w.speed = ev.dx * 60.0;
+    } else if now > w.at {
+        w.speed = ev.dx / (now - w.at) as f32;
+        w.at = now;
+    }
+    let was = if w.moved.abs() >= 2.0 * w.down { -w.moved } else { 0.0 };
+    w.moved += ev.dx;
+    w.down += ev.dy.abs();
+    let open = if w.moved.abs() >= 2.0 * w.down { -w.moved } else { 0.0 };
+    drop(match open > 0.0 {
+        true => d.swipe.step(SwipeEvent::Open {
+            id,
+            side: SwipeSide::Trailing,
+            width: open,
+        }),
+        false => d.swipe.close_row(id),
+    });
+    if was < SWIPE_COMMIT && open >= SWIPE_COMMIT {
+        swipe_haptic(tx);
+    }
+    open > 0.0
 }
 
 /// Select's circle: empty, or filled with a tick when chosen.
@@ -490,7 +527,15 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
             format!("swipe-{id}"),
             id,
             &d.swipe,
-            home::owed_entry(t, nav, line, k),
+            // The swipe left dismisses in one motion, as swipe-to-reply replies (D-1145-1); the
+            // tray's Dismiss is what the row slides over, and its accessibility action.
+            swipe_commit(
+                home::owed_entry(t, nav, line, k),
+                id,
+                SwipeSide::Trailing,
+                swipe,
+                move |st: &mut State, _: &mut Tx| dismiss(st, vec![id], false),
+            ),
         )
         .trailing(
             SwipeAction::new("dismiss", "Dismiss")
@@ -498,10 +543,11 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
                 .disabled(locked(d))
                 .on_trigger(move |st: &mut State| dismiss(st, vec![id], false)),
         )
+        .trailing_full_swipe(false)
         .context_menu(false)
         .bind(swipe)
         .build(k)
-        .on_wheel(move |st: &mut State, ev, _: &mut Tx| wheel(st, id, ev)),
+        .on_wheel(move |st: &mut State, ev, tx: &mut Tx| wheel(st, id, ev, tx)),
     )
 }
 

@@ -205,6 +205,15 @@ impl Conductor<'_> {
                 if self.worktree_moved(ticket.id, worktree, head)? {
                     return Ok(());
                 }
+                // A branch whose diff against main is empty has nothing to
+                // merge: another PR landed its change. CI would find no file
+                // to test, and every run would fail the same way, so the
+                // ticket closes before any push or CI wait (pipeline.md,
+                // "Already on main"). Every head, a merge of main's too,
+                // passes here before it is pushed.
+                if self.close_if_on_main(ticket.id, worktree)? {
+                    return Ok(());
+                }
                 // No lane or conductor token may push a workflow edit: the
                 // push is held for a role with the `workflows` grant, and a
                 // `permissions:` change asks the owner too.
@@ -543,6 +552,51 @@ impl Conductor<'_> {
         Ok(self.append(ticket.id, &event)?)
     }
 
+    /// [`Self::close_if_on_main`] for a ticket whose `position` is a wait on
+    /// CI. Its own frame, so the loop that calls it stays small.
+    #[inline(never)]
+    pub(super) fn closed_on_main_while_waiting(
+        &self,
+        ticket: TicketId,
+        position: &Position,
+        facts: &Facts,
+    ) -> Result<bool, ConductorError> {
+        let (
+            Position::Wait {
+                step: Step::WaitCi, ..
+            },
+            Some(worktree),
+        ) = (position, &facts.worktree)
+        else {
+            return Ok(false);
+        };
+        match self.close_if_on_main(ticket, worktree) {
+            Ok(closed) => Ok(closed),
+            Err(Halt::Error(error)) => Err(error),
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Request the ticket's close `already_on_main` when the branch's diff
+    /// against main is empty, and say whether it did. Its own frame, so the
+    /// close event is not on [`Self::step`]'s stack.
+    #[inline(never)]
+    pub(super) fn close_if_on_main(
+        &self,
+        ticket: TicketId,
+        worktree: &Worktree,
+    ) -> Result<bool, Halt> {
+        let Some(on_main) = self.git.already_on_main(worktree)? else {
+            return Ok(false);
+        };
+        let close = Event::CloseRequested {
+            reason: already_on_main_reason(on_main.commit.as_ref()),
+            by: crate::store::YARDD.to_string(),
+        };
+        self.append(ticket, &close)?;
+        Ok(true)
+    }
+
     /// The park `events` place the ticket at, if any. Its own frame, so the
     /// folded `Facts` is not on [`Self::step`]'s stack.
     #[inline(never)]
@@ -655,6 +709,7 @@ impl Conductor<'_> {
         let worktree = need(&facts.worktree, "a worktree")?;
         let size = crate::conductor::split::size(
             &self.git.branch_lines(worktree)?,
+            &self.git.moved_lines(worktree)?,
             &self.settings().generated(),
         );
         let limit = self.settings().split_lines().saturating_mul(2);
@@ -665,8 +720,10 @@ impl Conductor<'_> {
             step,
             reason: ParkReason::TooBig,
             seen: format!(
-                "the branch changes {} lines, over {limit} (twice split_lines)\npaths: {}",
+                "the branch changes {} lines, over {limit} (twice split_lines), \
+                 counting {} moved lines once\npaths: {}",
                 size.lines,
+                size.moved,
                 size.named_paths(10)
             ),
             logs: Vec::new(),
