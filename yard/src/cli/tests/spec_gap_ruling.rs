@@ -160,10 +160,15 @@ fn a_ruling_on_a_stuck_spec_gap_finding_settles_it_or_is_refused() {
     let ruled = world.yard(&["unpark", "t-1", "--by", "surveyor", "--ruling", NOTE]);
     // This build settles rather than refuses (t-1059).
     assert!(ruled.is_ok(), "{ruled:?}");
-    if ruled.is_ok() {
-        assert!(
-            world.store.open_findings(TicketId(1)).unwrap().is_empty(),
-            "the ruling released the park and left the stuck spec_gap finding open"
-        );
-    }
+    assert!(
+        world.store.open_findings(TicketId(1)).unwrap().is_empty(),
+        "the ruling released the park and left the stuck spec_gap finding open"
+    );
+    let record = world.store.events(TicketId(1)).unwrap();
+    let tail = &record[record.len() - 2..];
+    assert_eq!(tail[0].name, "findings.settled");
+    assert_eq!(tail[0].payload["findings"], json!([1]));
+    assert_eq!(tail[0].payload["cause"], "disputed");
+    assert_eq!(tail[0].payload["ruling"], NOTE);
+    assert_eq!(tail[1].name, "unparked");
 }
