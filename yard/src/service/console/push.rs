@@ -6,12 +6,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Answer, Console, Request, passkey, writes};
-use crate::push::{LABEL_MAX_CHARS, PushKey, apns, binding, check_endpoint, device_keys, key_path};
+use crate::push::{LABEL_MAX_CHARS, PushKey, apns, binding, key_path};
 use crate::store::{OWNER, PushSwitches, Store, format_stamp};
 
 /// `GET`: the public key, the switches and the devices.
 pub const PUSH: &str = "/api/push";
-/// `POST`: subscribe a device. `DELETE .../{id}`: remove one.
+/// `POST`: subscribe the Yard app on a device. `DELETE .../{id}`: remove a
+/// device.
 pub const SUBSCRIPTIONS: &str = "/api/push/subscriptions";
 /// `POST`: send one notification to every device.
 pub const TEST: &str = "/api/push/test";
@@ -32,31 +33,15 @@ fn device_of(path: &str) -> Option<i64> {
         .ok()
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Subscription {
-    endpoint: String,
-    keys: Keys,
-    label: String,
-}
-
 /// The Yard app's form: its push token and the push host's environment
 /// (app.md, Server).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AppSubscription {
-    #[allow(dead_code)]
     kind: String,
     token: String,
     environment: String,
     label: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Keys {
-    p256dh: String,
-    auth: String,
 }
 
 fn not_allowed(allow: &'static str) -> Answer {
@@ -164,69 +149,17 @@ impl Console {
         })
     }
 
-    /// `POST /api/push/subscriptions`: 409 `contact` while `push_contact`
-    /// is unset, 400 `host` for an endpoint the rules refuse.
+    /// `POST /api/push/subscriptions`: the Yard app on a device, `"kind":
+    /// "apns"`. The page's Web Push form is gone with the page (t-1129): any
+    /// other kind is refused 400. The token is in no answer, log or event.
     fn subscribe(&self, by: &passkey::Admitted, request: &Request<'_>) -> Answer {
-        let app = json_body::<Value>(request).is_ok_and(|body| body["kind"] == "apns");
-        if app {
-            return self.subscribe_app(by, request);
-        }
-        let subscription = match json_body::<Subscription>(request) {
-            Ok(subscription) => subscription,
-            Err(refusal) => return refusal.answer(),
-        };
-        let config = self.config.get();
-        let console = config.console.as_ref();
-        if console
-            .and_then(|console| console.push_contact.as_ref())
-            .is_none()
-        {
-            return writes::Refusal::coded(
-                409,
-                "contact",
-                "notifications need [console] push_contact, which the owner sets",
-            )
-            .answer();
-        }
-        let hosts = console.map_or(&[][..], |console| &console.push_hosts[..]);
-        if let Err(why) = check_endpoint(&subscription.endpoint, hosts) {
-            return writes::Refusal::coded(400, "host", &why).answer();
-        }
-        if let Err(why) = device_keys(&subscription.keys.p256dh, &subscription.keys.auth) {
-            return writes::Refusal::new(400, why).answer();
-        }
-        let label = match label_of(&subscription.label) {
-            Ok(label) => label,
-            Err(refusal) => return refusal.answer(),
-        };
-        self.push_write(by, |store| {
-            // Read inside the write transaction, so a rotation cannot land
-            // between reading the key and storing the device.
-            let key = PushKey::open(&key_path(&self.config.get())).map_err(|error| {
-                eprintln!("yardd: console {SUBSCRIPTIONS}: the push key: {error}");
-                writes::Refusal::new(500, "the push key could not be read")
-            })?;
-            let bound_to = binding(&self.config.get(), &key);
-            let id = store.add_push_device(
-                &subscription.endpoint,
-                &subscription.keys.p256dh,
-                &subscription.keys.auth,
-                label,
-                &bound_to,
-                OWNER,
-            )?;
-            Ok(json!({ "ok": true, "id": id, "text": "Notifications are on for this device" }))
-        })
-    }
-
-    /// `POST /api/push/subscriptions` with `"kind": "apns"`: the Yard app
-    /// on a device. It needs no `push_contact`, which goes only to the Web
-    /// Push services. The token is in no answer, log or event.
-    fn subscribe_app(&self, by: &passkey::Admitted, request: &Request<'_>) -> Answer {
         let subscription = match json_body::<AppSubscription>(request) {
             Ok(subscription) => subscription,
             Err(refusal) => return refusal.answer(),
         };
+        if subscription.kind != "apns" {
+            return writes::Refusal::coded(400, "kind", "kind is apns").answer();
+        }
         if let Err(why) = apns::check_token(&subscription.token) {
             return writes::Refusal::new(400, why).answer();
         }
@@ -238,6 +171,8 @@ impl Console {
             Err(refusal) => return refusal.answer(),
         };
         self.push_write(by, |store| {
+            // Read inside the write transaction, so a rotation cannot land
+            // between reading the key and storing the device.
             let key = PushKey::open(&key_path(&self.config.get())).map_err(|error| {
                 eprintln!("yardd: console {SUBSCRIPTIONS}: the push key: {error}");
                 writes::Refusal::new(500, "the push key could not be read")

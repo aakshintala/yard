@@ -1,5 +1,5 @@
 //! Notifications through a socket (console-api.md, Amendment 2026-12-05
-//! (9), ticket 36): the subscription writes, the switches, "Send a test",
+//! (9), ticket 36): the app's subscription writes, the switches, "Send a test",
 //! the in-view header, the trouble line, and a push service that never
 //! answers.
 
@@ -67,8 +67,18 @@ fn read(world: &World, session: &str, path: &str) -> Value {
     serde_json::from_str(&reply).unwrap()
 }
 
-/// What a browser sends for device `n`.
-fn subscription(n: u8, endpoint: &str) -> Value {
+/// What the Yard app sends for device `n`.
+fn app(n: u8) -> Value {
+    json!({
+        "kind": "apns",
+        "token": format!("{n:02x}").repeat(32),
+        "environment": "sandbox",
+        "label": format!("Phone {n}"),
+    })
+}
+
+/// What the page's Web Push form sent for device `n`, before the page went.
+fn browser(n: u8, endpoint: &str) -> Value {
     let secret = p256::SecretKey::from_slice(&[n; 32]).unwrap();
     json!({
         "endpoint": endpoint,
@@ -82,16 +92,29 @@ fn subscription(n: u8, endpoint: &str) -> Value {
 
 const ENDPOINT: &str = "https://web.push.apple.com/QGabc";
 
+/// A browser device stored as the page's form stored one, under the current
+/// key and origin: the sender still serves a row made before the page went.
+fn web_device(world: &World, n: u8) -> i64 {
+    let key = crate::push::PushKey::open(&crate::push::key_path(&world.config)).unwrap();
+    let form = browser(n, ENDPOINT);
+    world
+        .store
+        .add_push_device(
+            ENDPOINT,
+            form["keys"]["p256dh"].as_str().unwrap(),
+            form["keys"]["auth"].as_str().unwrap(),
+            &format!("Phone {n}"),
+            &crate::push::binding(&world.config, &key),
+            crate::store::OWNER,
+        )
+        .unwrap()
+}
+
 /// A device is stored, listed and removed; each is audited.
 #[test]
 fn a_subscription_is_stored_listed_and_removed() {
     let (world, phone) = console("push-subscribe", true);
-    let (code, reply) = write(
-        &world,
-        &phone.session,
-        "/api/push/subscriptions",
-        &subscription(1, ENDPOINT),
-    );
+    let (code, reply) = write(&world, &phone.session, "/api/push/subscriptions", &app(1));
     assert_eq!(code, "200", "{reply}");
     let id = reply["id"].as_i64().unwrap();
     let push = read(&world, &phone.session, "/api/push");
@@ -137,35 +160,25 @@ fn a_subscription_is_stored_listed_and_removed() {
     assert_eq!(actions, ["push.subscribed", "push.removed"]);
 }
 
-/// An endpoint on a host not listed, a suffix of one, plain `http` or
-/// another port is refused 400 `host`, and nothing is stored.
+/// The page's Web Push form is refused with the page gone (t-1129), as is
+/// a kind other than `apns` and a label over 40 characters; nothing is
+/// stored.
 #[test]
-fn an_endpoint_off_the_list_is_refused() {
-    let (world, phone) = console("push-host", true);
-    for endpoint in [
-        "https://push.example.com/x",
-        "https://evil.web.push.apple.com/x",
-        "https://web.push.apple.com.example.com/x",
-        "http://web.push.apple.com/x",
-        "https://web.push.apple.com:8443/x",
-        "https://127.0.0.1/x",
-    ] {
-        let (code, reply) = write(
-            &world,
-            &phone.session,
-            "/api/push/subscriptions",
-            &subscription(1, endpoint),
-        );
-        assert_eq!(code, "400", "{endpoint}");
-        assert_eq!(reply["error"], "host", "{endpoint}: {reply}");
-    }
-    let mut bad = subscription(1, ENDPOINT);
-    bad["keys"]["p256dh"] = json!("bm90IGEga2V5");
-    assert_eq!(
-        write(&world, &phone.session, "/api/push/subscriptions", &bad).0,
-        "400"
+fn only_the_apps_form_is_taken() {
+    let (world, phone) = console("push-kind", true);
+    let (code, reply) = write(
+        &world,
+        &phone.session,
+        "/api/push/subscriptions",
+        &browser(1, ENDPOINT),
     );
-    let mut long = subscription(1, ENDPOINT);
+    assert_eq!(code, "400", "{reply}");
+    let mut web = app(1);
+    web["kind"] = json!("web");
+    let (code, reply) = write(&world, &phone.session, "/api/push/subscriptions", &web);
+    assert_eq!(code, "400", "{reply}");
+    assert_eq!(reply["error"], "kind", "{reply}");
+    let mut long = app(1);
     long["label"] = json!("x".repeat(41));
     assert_eq!(
         write(&world, &phone.session, "/api/push/subscriptions", &long).0,
@@ -179,11 +192,11 @@ fn an_endpoint_off_the_list_is_refused() {
 #[test]
 fn a_label_is_counted_in_characters() {
     let (world, phone) = console("push-label", true);
-    let mut wide = subscription(1, ENDPOINT);
+    let mut wide = app(1);
     wide["label"] = json!("é".repeat(40));
     let (code, reply) = write(&world, &phone.session, "/api/push/subscriptions", &wide);
     assert_eq!(code, "200", "{reply}");
-    let mut empty = subscription(2, ENDPOINT);
+    let mut empty = app(2);
     empty["label"] = json!("  ");
     assert_eq!(
         write(&world, &phone.session, "/api/push/subscriptions", &empty).0,
@@ -228,22 +241,6 @@ fn the_read_gives_the_key_fingerprint_and_its_time() {
     assert!(push.get("fingerprint").is_none() && push.get("made_at").is_none());
 }
 
-/// While `push_contact` is unset a subscription is refused 409 `contact`.
-#[test]
-fn a_subscription_waits_for_the_contact() {
-    let (world, phone) = console("push-contact", false);
-    let (code, reply) = write(
-        &world,
-        &phone.session,
-        "/api/push/subscriptions",
-        &subscription(1, ENDPOINT),
-    );
-    assert_eq!(code, "409", "{reply}");
-    assert_eq!(reply["error"], "contact");
-    assert_eq!(read(&world, &phone.session, "/api/push")["contact"], false);
-    assert!(world.store.push_devices().unwrap().is_empty());
-}
-
 /// The four switches are written and read back; an unknown one is refused.
 #[test]
 fn the_switches_are_written() {
@@ -285,15 +282,7 @@ impl Transport for Kept {
 #[test]
 fn a_test_and_the_in_view_header_reach_the_sender() {
     let (world, phone) = console("push-hub", true);
-    let id = write(
-        &world,
-        &phone.session,
-        "/api/push/subscriptions",
-        &subscription(1, ENDPOINT),
-    )
-    .1["id"]
-        .as_i64()
-        .unwrap();
+    let id = web_device(&world, 1);
     let kept = Arc::new(Kept::default());
     let mut pusher = Pusher::new(
         world.config.clone(),
@@ -347,15 +336,7 @@ fn a_test_and_the_in_view_header_reach_the_sender() {
 #[test]
 fn a_failing_device_raises_the_trouble_line() {
     let (world, phone) = console("push-trouble", true);
-    let id = write(
-        &world,
-        &phone.session,
-        "/api/push/subscriptions",
-        &subscription(1, ENDPOINT),
-    )
-    .1["id"]
-        .as_i64()
-        .unwrap();
+    let id = web_device(&world, 1);
     let push_lines = |system: &Value| -> Vec<Value> {
         system["trouble"]
             .as_array()
@@ -418,12 +399,7 @@ impl Transport for Silent {
 #[test]
 fn a_push_service_that_never_answers_holds_up_no_post_and_no_read() {
     let (world, phone) = console("push-silent", true);
-    write(
-        &world,
-        &phone.session,
-        "/api/push/subscriptions",
-        &subscription(1, ENDPOINT),
-    );
+    web_device(&world, 1);
     let (release, wait) = mpsc::channel();
     let (entered, is_stuck) = mpsc::channel();
     let hub: Arc<Hub> = world.shared.push.clone();
