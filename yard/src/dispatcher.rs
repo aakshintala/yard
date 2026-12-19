@@ -1,6 +1,6 @@
 //! The dispatcher: the part of `yardd` that launches conductor passes.
 //!
-//! Each tick it makes a backup when one is due, fires the commitments whose
+//! Each tick it starts a backup on its own thread when one is due, fires the commitments whose
 //! time has come, reads main's CI for every repo, then, unless launching is paused, launches a pass on its own thread
 //! for each ticket that may run:
 //!
@@ -178,6 +178,8 @@ pub struct Dispatcher {
     /// The nightly push off the host, while one runs (contracts.md, the
     /// store, "Off-host push").
     push: Option<JoinHandle<()>>,
+    /// The hourly backup, while one runs on its own thread (t-1092).
+    backup: Option<backup::Running>,
     /// When the next backup is due, on the clock's monotonic reading: now
     /// when none was tried, `backup_secs` after one written,
     /// `backup_retry_secs` after one that failed.
@@ -231,6 +233,7 @@ impl Dispatcher {
             shared,
             passes: Vec::new(),
             push: None,
+            backup: None,
             next_backup: None,
             last_span_delete: None,
             last_poll: HashMap::new(),
@@ -312,12 +315,13 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// Wait for every pass this dispatcher launched, and the backup push,
-    /// to end.
+    /// Wait for every pass this dispatcher launched, the hourly backup and
+    /// the backup push, to end; a backup that ends here starts its push.
     pub fn settle(&mut self) {
         for pass in self.passes.drain(..) {
             let _ = pass.join();
         }
+        let _ = self.finish_backup();
         if let Some(push) = self.push.take() {
             let _ = push.join();
         }

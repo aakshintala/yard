@@ -88,6 +88,74 @@ fn config(name: &str) -> (Config, TempDir) {
     (config, dir)
 }
 
+/// The hourly copy must not hold the tick: a slow copy runs off the caller's
+/// thread (t-1092).
+#[test]
+fn a_slow_backup_does_not_hold_the_tick() {
+    let (config, _dir) = config("backup-off-thread");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let began = std::time::Instant::now();
+    let _ = dispatcher.backup_by(Timestamp(1_000), |_: &backup::Copier, _: Timestamp| {
+        std::thread::sleep(Duration::from_millis(500));
+        Ok(PathBuf::from("backups/slow.db.gz"))
+    });
+    assert!(
+        began.elapsed() < Duration::from_millis(200),
+        "the caller waited {:?} for the copy",
+        began.elapsed()
+    );
+    dispatcher.settle();
+}
+
+/// While a backup runs, a tick with another due starts none; the one
+/// running is taken once it ends, and the next waits `backup_secs` from
+/// then (t-1092).
+#[test]
+fn a_due_backup_does_not_start_while_one_runs() {
+    let (config, _dir) = config("backup-one-at-a-time");
+    let every = config.service.backup_secs;
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let mut dispatcher =
+        Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
+    let now = Timestamp(1_000);
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let started = dispatcher.backup_by(now, move |_: &backup::Copier, _: Timestamp| {
+        let _ = wait.recv();
+        Ok(PathBuf::from("backups/first.db.gz"))
+    });
+    assert!(matches!(started, Ok(None)), "{started:?}");
+
+    // Past when the next would be due, the first still runs.
+    fake.advance(Duration::from_secs(every + 1));
+    let second = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ran = second.clone();
+    let not_ended = dispatcher.backup_by(now, move |_: &backup::Copier, _: Timestamp| {
+        ran.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(PathBuf::from("backups/second.db.gz"))
+    });
+    assert!(matches!(not_ended, Ok(None)), "{not_ended:?}");
+
+    // Once the first ends, its copy is taken and none starts beside it.
+    release.send(()).unwrap();
+    while !dispatcher.backup.as_ref().unwrap().handle.is_finished() {
+        std::thread::yield_now();
+    }
+    let taken = dispatcher.backup_by(now, |_: &backup::Copier, _: Timestamp| {
+        panic!("a backup started just after one was written")
+    });
+    assert_eq!(taken.unwrap(), Some(PathBuf::from("backups/first.db.gz")));
+    assert!(dispatcher.backup.is_none());
+    dispatcher.settle();
+    assert!(
+        !second.load(std::sync::atomic::Ordering::SeqCst),
+        "a second backup ran beside the first"
+    );
+}
+
 /// A failed backup that took longer than `backup_retry_secs` still waits
 /// that long after it ends (D22): the deadline is read after the
 /// attempt, not before it. A failure alerts the owner, once a day.
@@ -99,12 +167,13 @@ fn a_slow_failed_backup_waits_the_retry_delay_after_it_ends() {
     let clock: Arc<dyn Clock> = fake.clone();
     let mut dispatcher =
         Dispatcher::new(config, clock, Arc::new(Failing), Arc::new(Shared::new(1))).unwrap();
-    let tries = std::cell::Cell::new(0);
+    let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let tried = || tries.load(std::sync::atomic::Ordering::SeqCst);
     let fail = |took: u64| {
         let fake = fake.clone();
-        let tries = &tries;
-        move |_: &Dispatcher, _: Timestamp| {
-            tries.set(tries.get() + 1);
+        let tries = tries.clone();
+        move |_: &backup::Copier, _: Timestamp| {
+            tries.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             fake.advance(Duration::from_secs(took));
             Err(DispatchError::Backup {
                 path: PathBuf::from("backups"),
@@ -113,17 +182,24 @@ fn a_slow_failed_backup_waits_the_retry_delay_after_it_ends() {
         }
     };
     let now = Timestamp(1_000);
-    // An attempt that ran twice the retry delay before it failed.
-    assert!(dispatcher.backup_by(now, fail(2 * retry)).is_err());
-    assert_eq!(tries.get(), 1);
+    // An attempt that ran twice the retry delay before it failed: the tick
+    // starts it, and a later one takes its failure.
+    assert!(matches!(
+        dispatcher.backup_by(now, fail(2 * retry)),
+        Ok(None)
+    ));
+    assert!(dispatcher.end_backup(true).unwrap().is_err());
+    assert_eq!(tried(), 1);
     // Half the delay after it ended, the next tick does not try again.
     fake.advance(Duration::from_secs(retry / 2));
-    assert!(dispatcher.backup_by(now, fail(0)).is_ok());
-    assert_eq!(tries.get(), 1);
+    assert!(matches!(dispatcher.backup_by(now, fail(0)), Ok(None)));
+    assert!(dispatcher.backup.is_none());
+    assert_eq!(tried(), 1);
     // The whole delay after it ended, it does.
     fake.advance(Duration::from_secs(retry / 2));
-    assert!(dispatcher.backup_by(now, fail(0)).is_err());
-    assert_eq!(tries.get(), 2);
+    assert!(matches!(dispatcher.backup_by(now, fail(0)), Ok(None)));
+    assert!(dispatcher.end_backup(true).unwrap().is_err());
+    assert_eq!(tried(), 2);
 
     let alerts = dispatcher
         .store

@@ -1,4 +1,4 @@
-//! The hourly backup of the store, and the nightly push that follows it
+//! The hourly backup of the store, on its own thread, and the nightly push that follows it
 //! (contracts.md, the store).
 //!
 //! Holds: The hourly backup: writing, gzipping and pruning copies in
@@ -7,49 +7,130 @@
 //! Edit it for: The backup schedule, its copies' names and pruning.
 
 use std::path::{Path, PathBuf};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
-use super::{DAY_MS, DispatchError, Dispatcher};
+use super::{DAY_MS, DispatchError, Dispatcher, said};
+use crate::config::Service;
 use crate::service::backup_push;
 use crate::store::{PRE_MIGRATION_KEEP, Store};
 use crate::types::Timestamp;
 
+/// The hourly copy on its own thread: what it returns, with the monotonic
+/// reading when it ended, and the wall clock of the tick that started it.
+pub(super) struct Running {
+    pub(super) handle: JoinHandle<(Result<PathBuf, DispatchError>, Duration)>,
+    now: Timestamp,
+}
+
+/// What the hourly copy works with on its own thread: a store connection of
+/// its own, so the dispatcher's stays free for the tick.
+pub(super) struct Copier {
+    store: Store,
+    service: Service,
+    /// Whether a push was reading `files/` when the copy started.
+    push_running: bool,
+}
+
 impl Dispatcher {
-    /// Write a backup when none was tried in this run of the service or the
-    /// next is due, then delete the oldest beyond `backup_keep`, and start
-    /// the nightly push when one is due. The schedule runs on the monotonic
-    /// clock, read after the attempt ends: `backup_secs` after a backup
+    /// Start a backup when none was tried in this run of the service or the
+    /// next is due and none is running; when the one running has ended, take
+    /// its result, delete the oldest beyond `backup_keep`, and start the
+    /// nightly push when one is due. The copy runs on its own thread, so the
+    /// tick never waits for it (t-1092). The schedule runs on the monotonic
+    /// clock, read when the attempt ends: `backup_secs` after a backup
     /// written, `backup_retry_secs` after one that failed, however long the
     /// failing one took. A failure alerts the owner, once a UTC day. The name
     /// carries the wall clock, so after the wall clock steps back the new
     /// backup sorts first, and the prune never deletes it.
     pub(super) fn backup(&mut self, now: Timestamp) -> Result<(), DispatchError> {
-        if let Some(written) = self.backup_by(now, Self::write_backup)? {
+        if let Some(written) = self.backup_by(now, Copier::write)? {
             self.start_push(now, written);
         }
         Ok(())
     }
 
     /// [`Dispatcher::backup`] with the attempt `write` makes, and no push:
-    /// the copy written, or `None` when none was due.
+    /// the copy a backup that ended since the last call wrote, or `None`
+    /// when none ended. A due backup starts here on its own thread; while
+    /// one runs, no other starts.
     pub(super) fn backup_by(
         &mut self,
         now: Timestamp,
-        write: impl FnOnce(&Self, Timestamp) -> Result<PathBuf, DispatchError>,
+        write: impl FnOnce(&Copier, Timestamp) -> Result<PathBuf, DispatchError> + Send + 'static,
     ) -> Result<Option<PathBuf>, DispatchError> {
-        if self
-            .next_backup
-            .is_some_and(|next| self.clock.monotonic() < next)
+        let ended = self.end_backup(false);
+        if self.backup.is_none()
+            && self
+                .next_backup
+                .is_none_or(|next| self.clock.monotonic() >= next)
         {
-            return Ok(None);
+            self.start_backup(now, write);
         }
-        let written = write(self, now);
+        ended.transpose()
+    }
+
+    /// Wait for the backup running to end and take it as a tick would: a
+    /// copy written starts its push; a failure is returned.
+    pub fn finish_backup(&mut self) -> Result<(), DispatchError> {
+        let now = self.clock.now();
+        if let Some(written) = self.end_backup(true).transpose()? {
+            self.start_push(now, written);
+        }
+        Ok(())
+    }
+
+    /// Start `write` on its own thread, with a store connection of its own.
+    fn start_backup(
+        &mut self,
+        now: Timestamp,
+        write: impl FnOnce(&Copier, Timestamp) -> Result<PathBuf, DispatchError> + Send + 'static,
+    ) {
+        let file = self.file.clone();
+        let clock = self.clock.clone();
+        let service = self.config.service.clone();
+        let push_running = self.push.as_ref().is_some_and(|push| !push.is_finished());
+        let handle = std::thread::spawn(move || {
+            let written = Store::open_configured(&file, clock.clone())
+                .map_err(DispatchError::from)
+                .and_then(|store| {
+                    let copier = Copier {
+                        store,
+                        service,
+                        push_running,
+                    };
+                    write(&copier, now)
+                });
+            (written, clock.monotonic())
+        });
+        self.backup = Some(Running { handle, now });
+    }
+
+    /// Take the result of the backup running, once it has ended, or, with
+    /// `wait`, once it ends: set when the next is due and alert the owner on
+    /// a failure. `None` when none was started, or without `wait` while one
+    /// runs.
+    pub(super) fn end_backup(&mut self, wait: bool) -> Option<Result<PathBuf, DispatchError>> {
+        if !wait && !self.backup.as_ref()?.handle.is_finished() {
+            return None;
+        }
+        let Running { handle, now } = self.backup.take()?;
+        let (written, ended) = handle.join().unwrap_or_else(|panic| {
+            let error = DispatchError::Backup {
+                path: self.config.service.backup_dir.clone(),
+                source: std::io::Error::other(format!(
+                    "the backup thread panicked: {}",
+                    said(&*panic)
+                )),
+            };
+            (Err(error), self.clock.monotonic())
+        });
         let service = &self.config.service;
         let wait = match written {
             Ok(_) => service.backup_secs,
             Err(_) => service.backup_retry_secs,
         };
-        self.next_backup = Some(self.clock.monotonic() + Duration::from_secs(wait));
+        self.next_backup = Some(ended + Duration::from_secs(wait));
         if let Err(error) = &written {
             let day = crate::store::format_at(Timestamp(now.0 - now.0.rem_euclid(DAY_MS)));
             let key = format!("the store's backup on {}", &day[..10]);
@@ -61,20 +142,34 @@ impl Dispatcher {
                 eprintln!("yardd: alerting {key}: {error}");
             }
         }
-        written.map(Some)
+        Some(written)
     }
 
-    /// Write one gzipped backup, check it opens and reads whole, and prune.
+    /// Write one gzipped backup on this thread, with a store connection of
+    /// its own, as the backup's thread does.
+    #[cfg(test)]
     pub(super) fn write_backup(&self, now: Timestamp) -> Result<PathBuf, DispatchError> {
-        let service = &self.config.service;
+        let copier = Copier {
+            store: Store::open_configured(&self.file, self.clock.clone())?,
+            service: self.config.service.clone(),
+            push_running: self.push.as_ref().is_some_and(|push| !push.is_finished()),
+        };
+        copier.write(now)
+    }
+}
+
+impl Copier {
+    /// Write one gzipped backup, check it opens and reads whole, and prune.
+    pub(super) fn write(&self, now: Timestamp) -> Result<PathBuf, DispatchError> {
+        let service = &self.service;
         let dir = &service.backup_dir;
         let error = |source| DispatchError::Backup {
             path: dir.clone(),
             source,
         };
         std::fs::create_dir_all(dir).map_err(error)?;
-        // An hourly copy cut short leaves its `.partial`; only this thread
-        // writes them, so none is in flight.
+        // An hourly copy cut short leaves its `.partial`; only one backup
+        // runs at a time, so none is in flight.
         for entry in std::fs::read_dir(dir).map_err(error)? {
             let path = entry.map_err(error)?.path();
             let name = path.file_name().and_then(|name| name.to_str());
@@ -115,7 +210,7 @@ impl Dispatcher {
         // One `files/` beside the copies, synced after each (D-318-1 part 2).
         // While a push reads `files/` it is left as it is: the sync waits for
         // the next hourly backup, so a pushed copy's files are all there.
-        if self.push.as_ref().is_none_or(|push| push.is_finished()) {
+        if !self.push_running {
             crate::store::sync_files(&self.store.files_dir()?, &dir.join("files"))?;
         }
         // The hourly copies, gzipped or from before gzip, to `backup_keep`;
@@ -129,7 +224,9 @@ impl Dispatcher {
         prune(before, PRE_MIGRATION_KEEP).map_err(error)?;
         Ok(written)
     }
+}
 
+impl Dispatcher {
     /// Push `copy` to the destinations due one, on its own thread, unless
     /// the last push is still running: then the next hourly backup does.
     pub(super) fn start_push(&mut self, now: Timestamp, copy: PathBuf) {
