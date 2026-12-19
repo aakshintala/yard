@@ -45,6 +45,7 @@ IOS_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
 # A Rune line in Cargo.toml: `<name> = { git = "<url>", rev = "<commit>" ... }`.
 RUNE_LINE = re.compile(r'^([A-Za-z0-9_-]+)\s*=\s*\{\s*git\s*=\s*"([^"]+)",\s*rev\s*=\s*"([0-9a-f]+)"')
 TABLE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+SETEXT = re.compile(r"^\s{0,3}(?:=+|-+)\s*$")
 HEADING = re.compile(r"^\s{0,3}#{1,6}\s+(.*?)\s*#*\s*$")
 # The report goes in a pull request's body, which GitHub caps at 65,536 characters.
 REPORT_CAP = 60_000
@@ -200,16 +201,20 @@ def read_files(clone: Path, rev: str, paths: list[str]) -> dict[str, str]:
             out[path] = data[at : at + size].decode(errors="replace")
             at += size + 1
         else:
-            out[path] = ""
+            raise Refused(f"{path} is not in Rune at {rev[:12]}: {data[at:end].decode(errors='replace')}")
     return out
 
 
 def title(path: str, text: str) -> str:
     """A changelog note's title: its first Markdown heading, else its path."""
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
         m = HEADING.match(line)
         if m and m.group(1):
             return m.group(1)
+        # A Setext heading: a line of text underlined with === or ---.
+        if line.strip() and i + 1 < len(lines) and SETEXT.match(lines[i + 1]) and not line.lstrip().startswith(("-", "*", "+", ">", "|")):
+            return line.strip()
     return path
 
 
@@ -217,7 +222,9 @@ def newest_first(clone: Path, old: str, new: str, paths: list[str]) -> list[str]
     """The notes in the order their commits made them, newest first."""
     rank: dict[str, int] = {}
     group = 0
-    for line in git(clone, "log", "--format=tformat:@@", "--name-only", "--diff-filter=A", f"{old}..{new}", "--", "changelog/").splitlines():
+    log = git(clone, "log", "-z", "--format=tformat:@@", "--name-only", "--diff-filter=A", f"{old}..{new}", "--", "changelog/")
+    for line in log.split("\0"):
+        line = line.removeprefix("\n")
         if line == "@@":
             group += 1
         elif line and line not in rank:
@@ -227,11 +234,11 @@ def newest_first(clone: Path, old: str, new: str, paths: list[str]) -> list[str]
     return sorted(by_name, key=lambda p: rank.get(p, group + 1))
 
 
-def rune_changes(clone: Path, url: str, old: str, new: str) -> tuple[list[str], list[str], list[str], str]:
+def rune_changes(clone: Path, url: str, old: str, new: str) -> tuple[list[str], list[str], list[str], list[str], list[str], str]:
     """The report's section on Rune: its head (the compare link, the count of commits and the
     lines CHANGELOG.md gained), the changelog notes' titles newest first, the full section, and
     the compare link, where the titles left out can be read."""
-    head = [f"## What changed in Rune, {old[:12]} to {new[:12]}", ""]
+    head = [f"## What changed in Rune, {old[:12]} to {new[:12]}", ""]  # the compare link and the count
     compare = ""
     if url.startswith("https://github.com/"):
         compare = f"{url.removesuffix('.git')}/compare/{old}...{new}"
@@ -245,44 +252,52 @@ def rune_changes(clone: Path, url: str, old: str, new: str) -> tuple[list[str], 
         for line in git(clone, "diff", "--unified=0", old, new, "--", "CHANGELOG.md").splitlines()
         if line.startswith("+") and not line.startswith("+++")
     ]
-    notes = git(clone, "diff", "--name-only", "--diff-filter=A", old, new, "--", "changelog/").split()
+    notes = [p for p in git(clone, "diff", "-z", "--name-only", "--diff-filter=A", old, new, "--", "changelog/").split("\0") if p]
     notes = newest_first(clone, old, new, notes)
     texts = read_files(clone, new, notes)
-    head += ["### Changelog", ""]
-    head += ["Rune's CHANGELOG.md lists the changes that can move an app's output without a code change."]
-    head += [""] + (added if any(a.strip() for a in added) else ["No entry added to CHANGELOG.md."]) + [""]
+    extra = ["### Changelog", "", "Rune's CHANGELOG.md lists the changes that can move an app's output without a code change."]
+    extra += [""] + (added if any(a.strip() for a in added) else ["No entry added to CHANGELOG.md."]) + [""]
     titles = [f"- {title(path, texts[path])}" for path in notes]
-    full = list(head)
+    full = head + extra
     for path in notes:
         full += [f"#### {path}", "", texts[path].rstrip(), ""]
     full += [f"### Commits ({len(log)})", ""] + [f"- {entry}" for entry in log] + [""]
-    if titles:
-        head += [f"### Changelog notes ({len(titles)})", ""]
-    return head, titles, full, compare
+    notes_head = [f"### Changelog notes ({len(titles)})", ""] if titles else []
+    return head, extra, notes_head, titles, full, compare
 
 
-def fit(lines: list[str], titles: list[str], more_at: str, cap: int = REPORT_CAP) -> str:
-    """The report: `lines`, then as many titles as fit in `cap` characters, ending with how many
-    were left out and where they are."""
+def fit(pre: list[str], essential: list[str], extra: list[str], notes_head: list[str], titles: list[str], more_at: str, cap: int = REPORT_CAP) -> str:
+    """The report in at most `cap` characters: `pre`, the `essential` lines (the compare link and
+    the commit count), `extra`, then as many titles as fit, ending with how many were left out
+    and where they are. When the rest does not fit, `extra` goes first, then the end of `pre`;
+    the essential lines and the closing line stay."""
 
     def text(body: list[str]) -> str:
         return "\n".join(body).rstrip() + "\n"
 
-    if len(text(lines + titles)) <= cap:
-        return text(lines + titles)
-    budget = cap - len(text(lines)) - len(f"\nand {len(titles)} more: {more_at}\n")
-    shown: list[str] = []
-    for t in titles:
-        if len(t) + 1 > budget:
-            break
-        shown.append(t)
-        budget -= len(t) + 1
-    report = text(lines + shown + [f"and {len(titles) - len(shown)} more: {more_at}"])
-    if len(report) > cap:
-        # What comes before the titles alone is too long: cut it, and say where the rest is.
-        tail = "\n\nThe report is cut here; the rest is in target/rune-bump-full.md.\n"
-        report = report[: cap - len(tail)] + tail
-    return report
+    def closing(shown: int) -> list[str]:
+        return [f"and {len(titles) - shown} more: {more_at}"] if shown < len(titles) else []
+
+    if len(text(pre + essential + extra + notes_head + titles)) <= cap:
+        return text(pre + essential + extra + notes_head + titles)
+    pointer = ["The rest of this report is in target/rune-bump-full.md.", ""]
+    tail = notes_head + closing(0)
+    for middle in (extra, pointer):
+        fixed = pre + essential + middle
+        budget = cap - len(text(fixed + tail)) - 1
+        if budget >= 0:
+            shown: list[str] = []
+            for t in titles:
+                if len(t) + 1 > budget:
+                    break
+                shown.append(t)
+                budget -= len(t) + 1
+            return text(fixed + notes_head + shown + closing(len(shown)))
+    # Even `pre` is too long: cut its end.
+    keep = essential + pointer + tail
+    room = cap - len(text(keep)) - len("\n\n(cut here)\n")
+    cut = text(pre)[: max(room, 0)].rstrip()
+    return text([cut, "", "(cut here)", ""] + keep)
 
 
 def takes_start_check(app: Path) -> bool:
@@ -415,21 +430,21 @@ def main(argv: list[str]) -> int:
     for name, ok, tail in steps:
         if ok is False:
             report += [f"### {name}: the last lines", "", "```", tail, "```", ""]
-    rune_head, titles, rune_full, compare = rune_changes(clone, url, old, new)
+    essential, extra, notes_head, titles, rune_full, compare = rune_changes(clone, url, old, new)
     screens = screens_diff(app)
     full_path = app / "target" / "rune-bump-full.md"
     full_path.parent.mkdir(parents=True, exist_ok=True)
     full_path.write_text("\n".join(report + app_lines + screens + rune_full).rstrip() + "\n")
     more_at = compare or "target/rune-bump-full.md"
-    body = report + app_lines + screens + rune_head
-    if len("\n".join(body)) > REPORT_CAP and "<details><summary>The diff</summary>" in screens:
+    pre = report + app_lines + screens
+    if len("\n".join(pre + essential + extra)) > REPORT_CAP and "<details><summary>The diff</summary>" in screens:
         # The screens' diff alone fills the body: the report keeps the stat and points at the rest.
         cut = screens.index("<details><summary>The diff</summary>")
         end = screens.index("</details>") + 1
         screens = screens[:cut] + ["The diff is in target/rune-bump-full.md.", ""] + screens[end:]
-        body = report + app_lines + screens + rune_head
+        pre = report + app_lines + screens
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(fit(body, titles, more_at))
+    out.write_text(fit(pre, essential, extra, notes_head, titles, more_at))
     print(f"\nbump-rune: report written to {out}, the full report to {full_path}")
     if failed:
         print(f"bump-rune: failed: {', '.join(failed)}", file=sys.stderr)

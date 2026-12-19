@@ -607,3 +607,78 @@ fn a_bump_with_two_thousand_notes_fits_a_pull_request_body() {
     assert_eq!(run.full.matches("A long description").count(), 2000 * 20);
     std::fs::remove_dir_all(dir).ok();
 }
+
+#[test]
+fn notes_are_titled_by_setext_headings_and_ordered_by_commit_even_with_spaces_in_names() {
+    let dir = scratch("order");
+    let (repo, old, _) = rune(&dir);
+    write(
+        &repo.join("changelog/unreleased/zzz first note.md"),
+        "Setext title\n============\n\nText.\n",
+    );
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "First note"]);
+    write(
+        &repo.join("changelog/unreleased/aaa-second.md"),
+        "# Second added\n",
+    );
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "Second note"]);
+    let app = app(
+        &dir,
+        &format!("file://{}", repo.display()),
+        &old,
+        "fn main() {}\n",
+    );
+    let run = bump(&app, &[], "");
+    assert_eq!(run.code, complete_here(), "{}", run.stderr);
+    let r = &run.report;
+    let second = r.find("- Second added\n").expect(r);
+    let first = r.find("- Setext title\n").expect(r);
+    assert!(second < first, "newest commit first:\n{r}");
+    assert!(!r.contains("zzz"), "{r}");
+    assert!(run.full.contains("Text."), "{}", run.full);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn a_huge_changelog_addition_keeps_the_commit_count_and_the_closing_line() {
+    let dir = scratch("hugeadd");
+    let (repo, old, _) = rune(&dir);
+    let mut changelog = std::fs::read_to_string(repo.join("CHANGELOG.md")).unwrap();
+    for i in 0..4000 {
+        changelog.push_str(&format!(
+            "- Entry number {i} with some words to fill space.\n"
+        ));
+    }
+    write(&repo.join("CHANGELOG.md"), &changelog);
+    for i in 0..2000 {
+        write(
+            &repo.join(format!("changelog/unreleased/2026-12-11-note-{i:04}.md")),
+            &format!("# Note title number {i:04} padded to be long enough\n"),
+        );
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "Many"]);
+    let app = app(
+        &dir,
+        &format!("file://{}", repo.display()),
+        &old,
+        "fn main() {}\n",
+    );
+    let run = bump(&app, &[], "");
+    assert_eq!(run.code, complete_here(), "{}", run.stderr);
+    let r = &run.report;
+    assert!(r.chars().count() <= 60_000, "{}", r.chars().count());
+    assert!(r.contains("Commits: 2."), "the count is kept");
+    assert!(
+        !r.contains("Entry number 3999"),
+        "the big addition is left out"
+    );
+    let last = r.trim_end().lines().last().unwrap();
+    assert!(
+        last.starts_with("and ") && last.contains(" more: "),
+        "{last}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
