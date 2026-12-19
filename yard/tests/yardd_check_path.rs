@@ -223,7 +223,14 @@ fn yardd_started_with_an_empty_path_runs_a_check_that_finds_its_program() {
     };
     assert_eq!(check.state, Some(JobState::Succeeded), "{check:?}");
     let seen = std::fs::read_to_string(&marker).unwrap();
-    assert_eq!(seen.trim(), path, "the check ran with [jobs] path");
+    // `[jobs] path`, with the directory of the `yard` yardd runs put first
+    // (t-1105), so a stale `yard` the path finds never shadows it.
+    let yard_dir = Path::new(env!("CARGO_BIN_EXE_yardd")).parent().unwrap();
+    assert_eq!(
+        seen.trim(),
+        format!("{}:{path}", yard_dir.display()),
+        "the check ran with [jobs] path, the running yard's directory first"
+    );
     drop(daemon);
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -446,3 +446,159 @@ fn a_model_jobs_command_drops_the_callers_wrapper_names() {
         "the order's own was lost"
     );
 }
+
+/// t-1105: a job's `PATH` starts with the directory of the `yard` yardd runs,
+/// so the plain `yard` in a job is yardd's own build, not an older one.
+#[test]
+fn a_model_jobs_path_puts_the_running_yard_first() {
+    let setup = Setup::new("path-yard-first");
+    let runner = setup.runner();
+    let order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    let command = runner
+        .model_command(JobKind::Build, &setup.root, &order)
+        .unwrap();
+    let path = command
+        .get_envs()
+        .find(|(key, _)| *key == OsStr::new("PATH"))
+        .and_then(|(_, value)| value.map(OsStr::to_os_string))
+        .unwrap();
+    let first = std::env::split_paths(&path).next().unwrap();
+    assert_eq!(Some(first.as_path()), yard_binary().parent());
+}
+
+/// t-1105: an activation that is launched, and runs plain `yard` inside the
+/// harness, runs the build yardd runs and not a stale `yard` that comes
+/// earlier on the configured `PATH`; that `yard` takes `post --kind post`.
+#[test]
+fn an_activations_plain_yard_is_the_running_build() {
+    let setup = Setup::new("path-yard-activation");
+    // A local server stands for yardd: it takes one request and answers it
+    // as yardd answers an accepted post.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut config = setup.config();
+    config.url = Some(format!("http://{}", listener.local_addr().unwrap()));
+    let runner = LiveJobRunner::new(config);
+    let server = thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut got = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let body = loop {
+            let n = stream.read(&mut chunk).unwrap();
+            got.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&got).into_owned();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                if body.len() >= length || n == 0 {
+                    break (head.to_string(), body.to_string());
+                }
+            }
+        };
+        let answer = r#"{"ok":{"value":{},"text":"posted 1","code":0}}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+            answer.len()
+        )
+        .unwrap();
+        body
+    });
+    // A stale build, first on the configured `PATH` after the fake harness.
+    let stale = setup.bin("yard");
+    fs::write(&stale, "#!/bin/sh\necho stale-yard\nexit 3\n").unwrap();
+    fs::set_permissions(&stale, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        setup.bin("claude.pre"),
+        "command -v yard > \"$dir/yard.which\"\n\
+         yard --version > \"$dir/yard.version\" 2>&1\n\
+         yard post --kind post --from coordinator --text hi > \"$dir/yard.post\" 2>&1\n\
+         echo $? > \"$dir/yard.post.status\"\n",
+    )
+    .unwrap();
+    setup.record("DONE", "Posted.");
+    let spec = JobSpec {
+        brief: "## How an activation works\n\nThe brief.\n".to_string(),
+        activation: Some(crate::ports::job_runner::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+            compact_window_tokens: 120_000,
+            permission_wait_secs: None,
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let key = "t-0-activation-1000-9";
+    let job = runner.start(key, &spec).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read = |name: &str| fs::read_to_string(setup.bin(name)).unwrap();
+    assert_eq!(
+        read("yard.which").trim(),
+        yard_binary().display().to_string()
+    );
+    let own = crate::testing::command(yard_binary())
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(own.status.success());
+    assert_eq!(read("yard.version"), String::from_utf8(own.stdout).unwrap());
+    // The post was accepted: the CLI exited 0 on the server's answer, and
+    // the server saw a `post` command of kind `post` with the activation's token.
+    let post = read("yard.post");
+    assert_eq!(read("yard.post.status").trim(), "0", "{post}");
+    assert!(post.contains("posted 1"), "{post}");
+    let (head, body) = server.join().unwrap();
+    assert!(head.contains("Bearer role-token-for-9"), "{head}");
+    let sent: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(sent["command"]["post"]["kind"], "post", "{body}");
+}
+
+/// t-1105: a job with a tools link keeps the running yard's directory ahead
+/// of the link's `bin`, so a `yard` the tools carry does not shadow it.
+#[test]
+fn a_tools_link_does_not_put_a_stale_yard_ahead_of_the_running_one() {
+    let setup = Setup::new("path-yard-tools");
+    let runner = setup.runner();
+    let tools = setup.root.join("tools-version");
+    fs::create_dir_all(tools.join("bin")).unwrap();
+    fs::write(tools.join("bin/yard"), "#!/bin/sh\nexit 3\n").unwrap();
+    std::os::unix::fs::symlink(&tools, setup.root.join(TOOLS_LINK)).unwrap();
+    let order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    let command = runner
+        .model_command(JobKind::Build, &setup.root, &order)
+        .unwrap();
+    let path = command
+        .get_envs()
+        .find(|(key, _)| *key == OsStr::new("PATH"))
+        .and_then(|(_, value)| value.map(OsStr::to_os_string))
+        .unwrap();
+    let dirs: Vec<_> = std::env::split_paths(&path).collect();
+    let tools_bin = setup.root.join(TOOLS_LINK).join("bin");
+    let at = |dir: &std::path::Path| dirs.iter().position(|d| d == dir).unwrap();
+    assert_eq!(dirs[0].as_path(), yard_binary().parent().unwrap());
+    assert!(at(&tools_bin) > 0);
+}
+
+/// t-1105: the running yard's directory goes first once, and a later copy
+/// of it in the configured `PATH` is dropped.
+#[test]
+fn yard_first_puts_its_directory_first_once() {
+    use crate::ports::job_runner::live::runner::yard_first;
+    let path = OsString::from("/usr/bin:/opt/yard/bin:/bin");
+    assert_eq!(
+        yard_first(std::path::Path::new("/opt/yard/bin/yard"), &path),
+        OsString::from("/opt/yard/bin:/usr/bin:/bin")
+    );
+    assert_eq!(yard_first(std::path::Path::new("yard"), &path), path);
+}
