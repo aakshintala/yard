@@ -313,6 +313,20 @@ impl Store {
             None => None,
         };
         let standup_word = standup.and_then(|_| super::super::standup::standup_line(&new.body));
+        // A post in a role's standing topic (kind `dm`) is stored as
+        // addressed to that role, whatever the client sent, so no other
+        // role's `post:<kind>` wake matches it; the role's own post there
+        // is to the owner. A role tagged in is still subscribed and sent it
+        // (roles.md, The standing topic; t-1147).
+        let dm = match &thread {
+            Some(root) => self
+                .standing_role(root.id)?
+                .map(|role| match new.sender == role {
+                    true => OWNER.to_string(),
+                    false => role,
+                }),
+            None => None,
+        };
         // The chair's summary of a stand-up.
         let summary = self.check_summary(new)?;
         let given = work.is_some();
@@ -350,7 +364,9 @@ impl Store {
             }
             // A post in a thread goes to everyone subscribed to it: it names
             // no addressee (console-api.md, The board).
-            (PostKind::Post, Some(_)) if thread.is_some() && new.addressee.is_some() => {
+            (PostKind::Post, Some(_))
+                if thread.is_some() && dm.is_none() && new.addressee.is_some() =>
+            {
                 return Err(StoreError::Board(
                     "a post in a thread goes to everyone subscribed to it: drop --to, and \
                      --tag a name to send it the post"
@@ -381,7 +397,10 @@ impl Store {
                 self.check_seen(&new.sender, Some(root.id), seen, None)?;
                 self.reopen_for_verdict(root, &new.sender, said.0)?;
                 verdict = Some(said.0);
-                ("all".to_string(), Some(root.id))
+                (
+                    dm.clone().unwrap_or_else(|| "all".to_string()),
+                    Some(root.id),
+                )
             }
             (PostKind::Post, Some(_)) if let Some(root) = &thread => {
                 self.given_seen(root.id, seen)?;
@@ -397,7 +416,10 @@ impl Store {
                         tagged.push(reader);
                     }
                 }
-                ("all".to_string(), Some(root.id))
+                (
+                    dm.clone().unwrap_or_else(|| "all".to_string()),
+                    Some(root.id),
+                )
             }
             (_, reply_to) => {
                 if let Some(id) = reply_to {

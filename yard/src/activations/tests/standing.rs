@@ -80,7 +80,7 @@ fn two_owner_notes_an_hour_apart_are_two_activations_of_one_dm_session() {
             first_note.topic,
             first_note.addressee.as_str()
         ),
-        (PostKind::Post, Some(root), "all")
+        (PostKind::Post, Some(root), ROLE)
     );
     h.jobs.hold(true);
     let [first] = h.tick().try_into().unwrap();
@@ -241,7 +241,7 @@ fn an_owner_note_after_a_third_member_joined_still_owes_the_role() {
         .unwrap();
     assert_eq!(h.store.subscribers(root).unwrap().len(), 3);
     let later = note(&h, None, &[], None);
-    assert_eq!((later.topic, later.addressee.as_str()), (Some(root), "all"));
+    assert_eq!((later.topic, later.addressee.as_str()), (Some(root), ROLE));
     assert!(h.store.topic(root).unwrap().unread_by(ROLE));
 }
 
@@ -263,14 +263,15 @@ fn the_standing_topic_is_between_the_owner_and_the_role_though_yardd_opened_it()
     let mut members = topic.subscribers.clone();
     members.sort();
     assert_eq!(members, vec![ROLE.to_string(), "owner".to_string()]);
-    // Every reply goes to the thread's subscribers; the owner's line tags
-    // the role, not a `yardd` reader: the topic is the owner's and the role's.
+    // Every reply goes to the thread's subscribers, stored to the other side
+    // (t-1147); the owner's line tags the role, not a `yardd` reader: the
+    // topic is the owner's and the role's.
     let reply = h.post(ROLE, "", PostKind::Post, Some(root));
-    assert_eq!(h.store.post(reply).unwrap().addressee, "all");
+    assert_eq!(h.store.post(reply).unwrap().addressee, "owner");
     let note = note(&h, None, &[], None);
     assert_eq!(
         (note.topic, note.addressee.as_str(), &note.tags[..]),
-        (Some(root), "all", &[ROLE.to_string()][..])
+        (Some(root), ROLE, &[ROLE.to_string()][..])
     );
     let answer = h.post("owner", "", PostKind::Post, Some(reply));
     assert_eq!(h.store.post(answer).unwrap().tags, [ROLE]);
@@ -297,4 +298,91 @@ fn a_notice_nobody_can_reply_to_settles_on_the_roles_clean_exit() {
     assert_eq!(h.row(run).end_reason, Some(EndReason::Settled));
     assert!(h.alerts().is_empty(), "no activation-failed alert");
     assert_eq!(h.rows().len(), 1);
+}
+
+#[test]
+fn an_owner_reply_with_no_to_in_a_standing_topic_is_stored_to_its_role() {
+    let (h, root) = standing();
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: None,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(root),
+        body: "a reply".to_string(),
+    };
+    let reply = h.store.new_post_placed(&new, &[], None, None).unwrap();
+    assert_eq!(reply.topic, Some(root));
+    assert_eq!(
+        reply.addressee, ROLE,
+        "stored as addressed to the topic's role"
+    );
+}
+
+/// t-1147: a post in a standing topic reaches no other role. `surveyor`
+/// wakes on every `post` to it or to all; the owner's reply with no `to`,
+/// one whose client named `surveyor`, and the role's own answer are each
+/// stored to the other side of the conversation, so `surveyor` never wakes.
+#[test]
+fn a_post_in_a_standing_topic_wakes_no_other_role_whatever_its_to_says() {
+    let (h, root) = standing();
+    h.store
+        .add_repeating_commitment(OTHER, "post:post", "read posts", 30, Some(1))
+        .unwrap();
+    let post = |sender: &str, to: Option<&str>, reply_to: i64| {
+        let new = NewPost {
+            sender: sender.to_string(),
+            addressee: to.map(str::to_string),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(reply_to),
+            body: "a line".to_string(),
+        };
+        h.store.new_post_placed(&new, &[], None, None).unwrap()
+    };
+    let bare = post("owner", None, root);
+    let widened = post("owner", Some(OTHER), bare.id);
+    let answer = post(ROLE, None, bare.id);
+    assert_eq!(
+        [&bare, &widened, &answer].map(|p| p.addressee.as_str()),
+        [ROLE, ROLE, "owner"]
+    );
+    assert!(
+        h.rows().iter().all(|row| row.role == ROLE),
+        "only the topic's role activates: {:?}",
+        h.rows()
+    );
+    assert!(
+        !h.store
+            .subscribers(root)
+            .unwrap()
+            .contains(&OTHER.to_string())
+    );
+}
+
+/// t-1147: a role tagged into a standing topic is still subscribed and sent
+/// the post, though it is stored to the topic's role.
+#[test]
+fn a_role_tagged_into_a_standing_topic_is_still_subscribed() {
+    let (h, root) = standing();
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: None,
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(root),
+        body: "surveyor, see this".to_string(),
+    };
+    let post = h
+        .store
+        .new_post_placed(&new, &[OTHER.to_string()], None, None)
+        .unwrap();
+    assert_eq!(post.addressee, ROLE);
+    assert!(
+        h.store
+            .subscribers(root)
+            .unwrap()
+            .contains(&OTHER.to_string())
+    );
+    assert!(h.rows().iter().any(|row| row.role == OTHER));
 }
