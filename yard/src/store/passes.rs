@@ -1,0 +1,107 @@
+//! A role's pass on a post it was woken on (roles.md section 3, "How an
+//! activation ends"; D-1142-1): `yard topic pass <post> --why <line>`
+//! records on the caller's activation that it read the post and has
+//! nothing to add, so a clean exit ends it `settled` with no post. The
+//! pass is a column of the activation, never a row on the topic.
+//!
+//! Holds: the pass and its refusals.
+//!
+//! Edit it for: what a pass may settle, or what it records.
+
+use rusqlite::params;
+use serde::Serialize;
+
+use super::lessons::SubjectKind;
+use super::posts::OWNER;
+use super::{ActivationState, Store, StoreError};
+
+/// The longest `--why` taken, in bytes after trimming.
+pub const PASS_WHY_MAX_BYTES: usize = 200;
+
+/// A pass: the post read, and why the role has nothing to add.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Pass {
+    pub post: i64,
+    pub why: String,
+}
+
+impl Store {
+    /// Record on the caller's activation that it read `post` and has
+    /// nothing to add, for `why`. The post is the activation's `post`
+    /// subject, or for a `topic` subject a post by another writer since the
+    /// role last posted there. Refused when any such post is one the owner
+    /// addressed to the role by name, or wrote in the role's standing
+    /// topic: those need a reply (D-1142-1, 2). A second pass
+    /// replaces the first.
+    pub fn pass_post(&self, post: i64, why: &str) -> Result<Pass, StoreError> {
+        let refuse = |text: String| Err(StoreError::Activation(text));
+        let why = why.trim();
+        if why.is_empty() || why.contains('\n') || why.len() > PASS_WHY_MAX_BYTES {
+            return refuse(format!(
+                "--why is one line of 1 to {PASS_WHY_MAX_BYTES} bytes: why you have nothing to add"
+            ));
+        }
+        let Some(id) = self.caller_activation() else {
+            return refuse("yard topic pass runs from an activation's token".to_string());
+        };
+        let tx = self.join()?;
+        let row = self.activation(id)?;
+        if row.state != ActivationState::Running {
+            return refuse(format!("activation A-{id} is not running"));
+        }
+        let subject = row.subject()?;
+        // The posts that woke it: for a post subject that post; for a topic
+        // subject the topic's posts by others since the role last posted
+        // there. The pass must be on one of them, and an owner post to the
+        // role in the window needs a reply whichever post is passed.
+        let window: Vec<super::Post> = match (subject.kind, subject.id) {
+            (SubjectKind::Post, Some(subject)) => vec![self.post(subject)?],
+            (SubjectKind::Topic, Some(topic)) => {
+                let thread = self.topic(topic)?;
+                let all: Vec<_> = std::iter::once(thread.root).chain(thread.replies).collect();
+                let since = (all.iter())
+                    .filter(|each| each.sender == row.role)
+                    .map(|each| each.id)
+                    .max()
+                    .unwrap_or(0);
+                (all.into_iter())
+                    .filter(|each| each.id > since && each.sender != row.role)
+                    .collect()
+            }
+            _ => {
+                return refuse(format!(
+                    "a pass settles a post or a topic; A-{id} was woken on {}, which a clean \
+                     exit settles",
+                    row.subject
+                ));
+            }
+        };
+        if !window.iter().any(|each| each.id == post) {
+            return refuse(format!(
+                "post {post} is not what A-{id} was woken on ({})",
+                row.subject
+            ));
+        }
+        let standing = self.standing_topic(&row.role)?;
+        if let Some(owed) = window.iter().find(|each| {
+            each.sender == OWNER
+                && (each.addressee == row.role || standing == Some(each.topic.unwrap_or(each.id)))
+        }) {
+            return refuse(format!(
+                "post {} is the owner's to {}: it needs a reply, not a pass",
+                owed.id, row.role
+            ));
+        }
+        self.conn.execute(
+            "UPDATE activations SET pass_post = ?2, pass_why = ?3 WHERE id = ?1",
+            params![id, post, why],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(Pass {
+            post,
+            why: why.to_string(),
+        })
+    }
+}

@@ -1,0 +1,176 @@
+//! The daily token cap and budget: what it holds, how it counts, and the
+//! day turning.
+
+use super::*;
+
+#[test]
+fn the_cap_holds_at_the_sum_counting_no_usage_as_zero() {
+    let h = harness("max_tokens_per_day = 100");
+    h.jobs.use_tokens(None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.store.stop_activation(first).unwrap();
+    h.tick();
+    let row = h.row(first);
+    // Unknown is not zero in the row, and so not in the JSON that
+    // `yard activation list` and `show` print from it; the cap counts it
+    // as zero.
+    assert_eq!((row.tokens, row.usage.as_deref()), (None, Some("unknown")));
+    let json = serde_json::to_value(&row).unwrap();
+    assert_eq!(json["usage"], "unknown");
+    assert!(json["tokens"].is_null(), "{json}");
+    assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 0);
+    h.jobs.use_tokens(Some(100));
+    h.post("switchyard", ROLE, PostKind::Post, None);
+    let [second] = h.tick().try_into().unwrap();
+    h.store.stop_activation(second).unwrap();
+    h.tick();
+    assert_eq!(h.row(second).tokens, Some(100));
+    assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
+    let held = h.post("surveyor", ROLE, PostKind::Post, None);
+    assert!(h.tick().is_empty());
+    let [last] = h.rows()[2..].to_vec().try_into().unwrap();
+    assert_eq!(
+        (last.subject, last.state),
+        (format!("topic:{held}"), ActivationState::Queued)
+    );
+    let [alert] = h.alerts().try_into().unwrap();
+    assert!(alert.contains("100 tokens") && alert.contains("max_tokens_per_day of 100"));
+}
+
+#[test]
+fn the_day_turning_releases_held_starts_and_the_owner_is_alerted_once() {
+    // No self-improvement run takes a start when the day turns.
+    let h = harness("max_tokens_per_day = 100\nmax_parallel = 4\nimprove_every_hours = 0");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.store.stop_activation(first).unwrap();
+    h.tick();
+    let (t1, t2) = (
+        ticket(&h.store, "one", &[]).id,
+        ticket(&h.store, "two", &[]).id,
+    );
+    h.park(t1);
+    h.store.append_event(t1, "unparked", &json!({})).unwrap();
+    h.park(t1);
+    h.park(t2);
+    assert!(h.tick().is_empty());
+    assert!(h.tick().is_empty());
+    assert_eq!(h.alerts().len(), 1, "one alert for three held starts");
+    // The owner's own note is never held.
+    let note = h.post("owner", ROLE, PostKind::Post, None);
+    let [started] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(started).subject, format!("post:{note}"));
+    h.post(ROLE, "", PostKind::Post, Some(note));
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(started).end_reason, Some(EndReason::Settled));
+    h.jobs.use_tokens(Some(10));
+    // The card stays open while the day lasts, and closes once it turns.
+    let root = |h: &Harness| {
+        let filter = PostFilter {
+            addressee: "owner",
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        };
+        h.store.read_posts(&filter).unwrap()[0].id
+    };
+    let card = root(&h);
+    h.store.close_token_caps().unwrap();
+    assert!(h.store.topic(card).unwrap().open);
+    h.clock.advance(DAY);
+    h.store.close_token_caps().unwrap();
+    let topic = h.store.topic(card).unwrap();
+    assert!(!topic.open);
+    assert_eq!(
+        topic.replies.last().unwrap().body,
+        format!(
+            "A new day began: {} may work again",
+            crate::store::cards::cap(ROLE)
+        )
+    );
+    let parks: Vec<Activation> = h
+        .rows()
+        .into_iter()
+        .filter(|row| row.subject.starts_with("park:"))
+        .collect();
+    // Queued order, one at a time per ticket.
+    assert_eq!(h.tick(), vec![parks[0].id, parks[2].id]);
+    assert_eq!(h.tick()[0], parks[1].id);
+}
+
+#[test]
+fn the_cap_counts_what_a_running_job_reported_and_across_midnight() {
+    let h = harness("max_tokens_per_day = 100\nmax_parallel = 4\nactivation_max_minutes = 3000");
+    h.jobs.hold(true);
+    h.jobs.use_tokens(Some(100));
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(first).state, ActivationState::Running);
+    assert_eq!(h.row(first).tokens, Some(100));
+    assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
+    // Another subject waits though the role has a free place.
+    h.post("switchyard", ROLE, PostKind::Post, None);
+    assert!(h.tick().is_empty());
+    assert_eq!(h.alerts().len(), 1);
+    // The day turns while the first still runs: its figure still counts.
+    h.clock.advance(DAY);
+    assert!(h.tick().is_empty());
+    assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
+    assert_eq!(h.alerts().len(), 2, "one alert for the new day");
+}
+
+#[test]
+fn a_manual_start_is_held_by_the_cap_unless_it_is_an_owners_note() {
+    let h = harness("max_tokens_per_day = 100");
+    h.jobs.use_tokens(Some(100));
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.store.stop_activation(first).unwrap();
+    h.tick();
+    let topic = Subject::of(SubjectKind::Topic, Some(root));
+    let manual = h.store.start_activation(ROLE, topic, ROLE).unwrap();
+    assert!(!manual.uncapped);
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(manual.id).state, ActivationState::Queued);
+    let note = h.post("owner", ROLE, PostKind::Post, None);
+    let [started] = h.tick().try_into().unwrap();
+    h.store.stop_activation(started).unwrap();
+    h.tick();
+    let again = Subject::of(SubjectKind::Post, Some(note));
+    let manual = h.store.start_activation(ROLE, again, ROLE).unwrap();
+    assert!(manual.uncapped);
+    assert_eq!(h.tick(), vec![manual.id]);
+}
+
+#[test]
+fn a_role_with_no_budget_waits_for_the_owner() {
+    let h = build("");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.post("surveyor", ROLE, PostKind::Alert, None);
+    assert!(h.rows().is_empty());
+    let note = h.post("owner", ROLE, PostKind::Post, None);
+    let [row] = h.rows().try_into().unwrap();
+    assert_eq!(row.subject, format!("post:{note}"));
+}
+
+#[test]
+fn a_start_the_cap_holds_keeps_no_place_on_its_ticket_for_an_owners_note() {
+    let h = harness("max_tokens_per_day = 100");
+    h.jobs.use_tokens(Some(100));
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.post_on("surveyor", ROLE, t1);
+    let [first] = h.tick().try_into().unwrap();
+    // It ends unsettled with the cap used up: its restart is held.
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+    let held = h.rows()[1].clone();
+    assert_eq!(held.state, ActivationState::Queued);
+    let note = h.post_on("owner", ROLE, t1);
+    let started = h.tick();
+    let owners = h.rows()[2].clone();
+    assert_eq!(owners.subject, format!("post:{note}"));
+    assert_eq!(started, vec![owners.id]);
+    assert_eq!(h.row(held.id).state, ActivationState::Queued);
+}
