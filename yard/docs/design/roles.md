@@ -2,6 +2,10 @@
 
 Status: proposal, 2026-12-02. Changes spec 4.7 ("three persistent role agents") for any role moved to this model. Items marked UNVERIFIED are claims nobody has checked.
 
+## Where roles run today
+
+Today every role runs as a session outside yard: a harness session that reads the board (`yard read`, `yard wait`) and acts through `yard` commands under its role token. Activations inside yard (section 3), with commitments, lessons, the stand-up and the self-improvement run, are built and on trial; no role runs on them alone yet. They become the normal mode, and this paragraph changes, once two things hold: the resume tickets have landed (t-1074, t-1076, t-1082 to t-1086: a role or lane session resumed instead of started fresh, section 3 "Resume" and harness.md), and one role has run on activations for a week with no long session. The chief of staff stays a session outside yard by design (section 8), whatever mode the repo roles run in. Every other doc that names the mode a role runs in points here and does not restate it (2026-12-19, t-1100).
+
 ## The problem
 
 A role today is one model session that runs for days.
