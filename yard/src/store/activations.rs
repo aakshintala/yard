@@ -1524,7 +1524,7 @@ impl Store {
             ),
             SubjectKind::Improve => true,
         };
-        if !settled && self.awaits_opened_topic(row)? {
+        if !settled && (self.awaits_opened_topic(row)? || self.awaits_its_writes(row)?) {
             return Ok(EndReason::Waiting);
         }
         Ok(match settled {
@@ -1557,6 +1557,39 @@ impl Store {
             }
         }
         Ok(false)
+    }
+
+    /// Whether `row`, about its subject, posted to another name or added a
+    /// commitment, and nothing addressed to its role has arrived since
+    /// (section 3, `waiting`; D-1071-1). A write is about the subject when
+    /// it carries the activation's ticket, or no ticket; a post to `all` is
+    /// to no one in particular.
+    fn awaits_its_writes(&self, row: &Activation) -> Result<bool, StoreError> {
+        let ticket = row.ticket.map(|ticket| ticket.0);
+        let last: Option<i64> = self.conn.query_row(
+            "SELECT MAX(at) FROM (
+                 SELECT at FROM posts
+                 WHERE activation = ?1 AND sender = ?2 AND addressee NOT IN (?2, 'all')
+                   AND (ticket IS NULL OR ticket IS ?3)
+                 UNION ALL
+                 SELECT created_at AS at FROM commitments
+                 WHERE activation = ?1 AND (ticket IS NULL OR ticket IS ?3))",
+            params![row.id, row.role, ticket],
+            |row| row.get(0),
+        )?;
+        let Some(last) = last else {
+            return Ok(false);
+        };
+        let arrived: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM posts p
+                            WHERE p.at > ?2 AND p.sender <> ?1 AND p.kind <> 'closed'
+                              AND (p.addressee = ?1
+                                   OR EXISTS (SELECT 1 FROM post_recipients r
+                                              WHERE r.post = p.id AND r.name = ?1)))",
+            params![row.role, last],
+            |row| row.get(0),
+        )?;
+        Ok(!arrived)
     }
 
     /// The role attached to topic `id` with a fresh heartbeat, if any.

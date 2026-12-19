@@ -1424,6 +1424,104 @@ mod tests {
         assert!(h.alerts().is_empty());
     }
 
+    impl Harness {
+        /// The role's alert to surveyor on `ticket`: a post in no thread.
+        fn alert_on(&self, ticket: TicketId) -> i64 {
+            let alert = NewPost {
+                sender: ROLE.to_string(),
+                addressee: Some("surveyor".to_string()),
+                kind: PostKind::Alert,
+                ticket: Some(ticket),
+                reply_to: None,
+                body: "The park needs a design ruling".to_string(),
+            };
+            self.store.new_post(&alert).unwrap().id
+        }
+    }
+
+    /// D-1071-1, the rehearsal's case: a park activation that alerted
+    /// another role and added a commitment, then ended `STATUS: BLOCKED`
+    /// with exit 0 (a succeeded job, `record_state`), ends `waiting` and is
+    /// not retried.
+    #[test]
+    fn a_blocked_park_activation_that_alerted_another_role_and_committed_ends_waiting() {
+        let mut h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.jobs.script_text(
+            JobKind::Activation,
+            JobState::Succeeded,
+            JobOutput::None,
+            "Alerted surveyor.\nSTATUS: BLOCKED",
+        );
+        h.park(t1);
+        let [id] = h.tick().try_into().unwrap();
+        h.writing(Some(id));
+        h.alert_on(t1);
+        h.store
+            .add_commitment(ROLE, &format!("ticket:{t1}:merged"), "check it", 30)
+            .unwrap();
+        h.writing(None);
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+        assert_eq!(h.rows().len(), 1);
+        assert!(h.alerts().iter().all(|alert| !alert.contains("twice")));
+    }
+
+    /// D-1071-1: a blocked activation that wrote nothing is `unsettled`,
+    /// retried once; one whose write was followed by a post to its role is
+    /// too, since what it waited on has come.
+    #[test]
+    fn a_blocked_activation_with_no_write_or_an_answer_since_ends_unsettled() {
+        let mut h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let [retry] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+        assert_eq!(h.row(retry).retry_of, Some(first));
+        h.store.append_event(t1, "unparked", &json!({})).unwrap();
+        h.tick();
+
+        let t2 = ticket(&h.store, "two", &[]).id;
+        h.jobs.hold(true);
+        h.park(t2);
+        let [id] = h.tick().try_into().unwrap();
+        h.writing(Some(id));
+        h.alert_on(t2);
+        h.writing(None);
+        h.clock.advance(Duration::from_secs(60));
+        h.post_on("surveyor", ROLE, t2);
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
+    }
+
+    /// D-1071-1: `BLOCKED: environment:` fails the job (`record_state`), and
+    /// the activation ends `failed` and is retried, whatever it wrote.
+    #[test]
+    fn a_blocked_environment_activation_ends_failed_and_retries() {
+        let mut h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.jobs.script_text(
+            JobKind::Activation,
+            JobState::Failed,
+            JobOutput::None,
+            "BLOCKED: environment: the disk is full",
+        );
+        h.park(t1);
+        let [id] = h.tick().try_into().unwrap();
+        h.writing(Some(id));
+        h.post_on(ROLE, "surveyor", t1);
+        h.writing(None);
+        h.jobs.hold(false);
+        let [retry] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Failed));
+        assert_eq!(h.row(retry).retry_of, Some(id));
+    }
+
     #[test]
     fn a_reply_to_the_owners_note_ends_waiting_though_nothing_needs_the_owner() {
         let h = harness("");
