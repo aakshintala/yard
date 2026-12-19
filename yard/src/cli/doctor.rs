@@ -704,7 +704,7 @@ const WORKER_CONFIG_MODE: u32 = 0o640;
 /// another user can read or write it; the note names its owner and group.
 /// When this user cannot read it, the note says the worker token's lines,
 /// which need its contents, are left out.
-fn worker_config_check(path: &Path) -> Check {
+fn worker_config_check(path: &Path, open: &OpenFn) -> Check {
     use std::os::unix::fs::MetadataExt;
     let name = format!("worker config {}", path.display());
     let meta = match fs::metadata(path) {
@@ -716,7 +716,7 @@ fn worker_config_check(path: &Path) -> Check {
     let group = crate::accounts::group_name(meta.gid()).unwrap_or_else(|| meta.gid().to_string());
     let problem = worker_config_problem(mode, meta.uid(), &group)
         .map_err(|problem| format!("{}: {problem}", path.display()));
-    let unreadable = refused_to_read(fs::File::open(path).map(drop));
+    let unreadable = refused_to_read(open(path));
     let note = match unreadable {
         false => format!("{owner}:{group} {mode:04o}"),
         true => format!(
@@ -732,6 +732,13 @@ fn worker_config_check(path: &Path) -> Check {
 
 /// The group INSTALL.md gives a lane host's `worker.toml`.
 const WORKER_CONFIG_GROUP: &str = "yard-worker";
+
+/// How doctor tries to open a file; a test swaps in a refusal.
+type OpenFn = dyn Fn(&Path) -> std::io::Result<()>;
+
+fn open_file(path: &Path) -> std::io::Result<()> {
+    fs::File::open(path).map(drop)
+}
 
 /// Whether opening a file was refused for permission.
 fn refused_to_read(opened: std::io::Result<()>) -> bool {
@@ -976,11 +983,11 @@ struct Args {
 /// `yard doctor`: print every check, `ok` or `FAIL` with its reason, and
 /// return 1 when any failed. Run it as the user yardd runs as.
 pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
-    cli_to(args, &mut std::io::stdout())
+    cli_to(args, &mut std::io::stdout(), &open_file)
 }
 
 /// `cli`, writing its report to `out`.
-fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write) -> u8 {
+fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write, open: &OpenFn) -> u8 {
     let args = Args::parse_from(args);
     let config = match Config::load(&args.config) {
         Ok(config) => config,
@@ -997,8 +1004,8 @@ fn cli_to(args: impl IntoIterator<Item = OsString>, out: &mut dyn Write) -> u8 {
     );
     // Its mode and owner come from a stat, which needs no read: the install's
     // 0640 root:yard-worker file is one the user `yard` cannot read.
-    let mode_check = worker_path.map(worker_config_check);
-    let worker = match worker_path.filter(|path| !refused_to_read(fs::File::open(path).map(drop))) {
+    let mode_check = worker_path.map(|path| worker_config_check(path, open));
+    let worker = match worker_path.filter(|path| !refused_to_read(open(path))) {
         None => None,
         Some(path) => match crate::worker::WorkerConfig::load(path) {
             Ok(worker) => Some(worker),

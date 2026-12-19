@@ -1277,6 +1277,7 @@ fn a_malformed_worker_toml_still_reports_its_mode() {
             worker.into(),
         ],
         &mut out,
+        &open_file,
     );
     let out = String::from_utf8(out).unwrap();
     assert_eq!(code, 1);
@@ -1292,10 +1293,43 @@ fn a_worker_toml_readable_by_others_names_the_file_and_the_mode_wanted() {
     let worker = dir.join("worker.toml");
     fs::write(&worker, include_str!("../../../worker.example.toml")).unwrap();
     fs::set_permissions(&worker, fs::Permissions::from_mode(0o644)).unwrap();
-    let check = worker_config_check(&worker);
+    let check = worker_config_check(&worker, &open_file);
     let problem = check.problem.expect("0644 should fail");
     assert!(problem.contains(&worker.display().to_string()), "{problem}");
     assert!(problem.contains("mode 0644"), "{problem}");
     assert!(problem.contains("wants 0640"), "{problem}");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A `worker.toml` this user may not open is neither loaded nor failed: doctor
+/// names it unreadable and leaves out the worker token's lines. The refusal is
+/// injected, so the test holds whoever runs it. The same malformed file, opened
+/// for real, is loaded and fails, which shows the skip is the refusal's doing.
+#[test]
+fn an_unreadable_worker_toml_is_noted_and_not_loaded() {
+    use std::io::{Error, ErrorKind};
+    let dir = temp_dir("worker-toml-denied");
+    let path = install(&dir);
+    let worker = dir.join("worker.toml");
+    fs::write(&worker, "not [ toml").unwrap();
+    let args = || -> Vec<std::ffi::OsString> {
+        vec![
+            "doctor".into(),
+            "--config".into(),
+            path.clone().into(),
+            "--worker-config".into(),
+            worker.clone().into(),
+        ]
+    };
+    let deny = |_: &Path| Err(Error::from(ErrorKind::PermissionDenied));
+    let mut denied = Vec::new();
+    cli_to(args(), &mut denied, &deny);
+    let denied = String::from_utf8(denied).unwrap();
+    assert!(denied.contains("not readable by this user"), "{denied}");
+    assert!(!denied.contains("FAIL worker config:"), "{denied}");
+    let mut opened = Vec::new();
+    assert_eq!(cli_to(args(), &mut opened, &open_file), 1);
+    let opened = String::from_utf8(opened).unwrap();
+    assert!(opened.contains("FAIL worker config:"), "{opened}");
     let _ = fs::remove_dir_all(&dir);
 }
