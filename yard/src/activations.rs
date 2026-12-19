@@ -115,6 +115,8 @@ fn end_if_over(
         // Marked running but never started: the start crashed.
         (false, None, None) => Exit::Job { succeeded: false },
         (false, None, Some(handle)) => {
+            // Alive after this start: a loss later is not the start's.
+            store.note_seen_running(row.id);
             match jobs.reported_tokens(handle) {
                 Ok(Some(tokens)) => store
                     .record_running_tokens(row.id, tokens)
@@ -201,9 +203,13 @@ fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>)
     read_cut(jobs, handle).map(|(read, _)| read)
 }
 
-/// Whether `row` started before the newest run of `yardd` did: that run
-/// found it still running when it started (D-1114-1, 2).
+/// Whether `row` started before the newest run of `yardd` did and this run
+/// never saw it running: that run found it cut off when it started (D-1114-1, 2).
 fn found_at_start(store: &Store, row: &Activation) -> Result<bool, String> {
+    // One this run saw alive survived the start: its loss is a fault.
+    if store.was_seen_running(row.id) {
+        return Ok(false);
+    }
     let run = store.yardd_run_now().map_err(|error| error.to_string())?;
     Ok(match (run, row.started_at) {
         (Some(run), Some(started)) => started.0 < run.started_at.0,
@@ -472,7 +478,7 @@ fn start(
         let session = session.as_ref().filter(|session| session.job.is_some())?;
         let ended_well = matches!(
             before.end_reason,
-            Some(EndReason::Waiting | EndReason::Settled)
+            Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
         );
         let handle = before.handle.clone().map(JobHandle)?;
         (ended_well && before.model.as_deref() == Some(name.as_str()) && jobs.can_resume(&handle))
@@ -1484,6 +1490,30 @@ mod tests {
         assert_eq!(h.row(third).end_reason, Some(EndReason::Unsettled));
         let [alert] = h.alerts().try_into().unwrap();
         assert!(alert.contains(&format!("A-{third}")) && alert.contains("twice"));
+    }
+
+    /// D-1114-1, 2: a job the new run saw still running, that ends lost
+    /// later while yardd stays up, is a real failure and alerts.
+    #[test]
+    fn a_job_that_survived_the_restart_and_is_lost_later_fails_and_alerts() {
+        let h = harness("");
+        h.store.start_yardd_run().unwrap();
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.jobs.script_cut(JobKind::Activation);
+        let [second] = h.tick().try_into().unwrap();
+        h.jobs.hold(true);
+        assert!(h.tick().is_empty());
+        restart_yardd(&h);
+        // The new run finds it still running.
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(second).state, ActivationState::Running);
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+        let [alert] = h.alerts().try_into().unwrap();
+        assert!(alert.contains(&format!("A-{second}")) && alert.contains("twice"));
     }
 
     /// D-1114-1, 2: a job lost while yardd stays up is a real failure, and
@@ -3053,8 +3083,12 @@ mod tests {
     }
 
     #[test]
-    fn the_next_activation_resumes_the_session_only_after_waiting_or_settled() {
-        for end in [EndReason::Waiting, EndReason::Settled] {
+    fn the_next_activation_resumes_the_session_only_after_waiting_settled_or_interrupted() {
+        for end in [
+            EndReason::Waiting,
+            EndReason::Settled,
+            EndReason::Interrupted,
+        ] {
             let (h, first, next) = next_after(end);
             let [(from, _)] = h.jobs.resumed().try_into().unwrap();
             assert_eq!(Some(from.0), h.row(first).handle, "{end:?}");
@@ -3064,21 +3098,20 @@ mod tests {
     }
 
     #[test]
-    fn the_next_activation_starts_fresh_after_any_end_but_waiting_or_settled() {
+    fn the_next_activation_starts_fresh_after_any_other_end() {
         for end in [
             EndReason::Unsettled,
             EndReason::Timeout,
             EndReason::Failed,
             EndReason::Stopped,
             EndReason::Compacted,
-            EndReason::Interrupted,
         ] {
             let (h, first, next) = next_after(end);
             assert!(h.jobs.resumed().is_empty(), "{end:?}");
             let row = h.row(next);
             assert_eq!((row.resumes, row.resumed), (Some(first), false), "{end:?}");
             // A timeout's and a cut job's are not scripted with a text.
-            if !matches!(end, EndReason::Timeout | EndReason::Interrupted) {
+            if !matches!(end, EndReason::Timeout) {
                 let brief = h.jobs.started().last().unwrap().brief.clone();
                 let text = format!("A-{first}'s final text:\nearlier words");
                 assert!(brief.contains(&text), "{end:?}\n{brief}");
