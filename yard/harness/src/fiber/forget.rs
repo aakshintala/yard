@@ -45,7 +45,7 @@ static RECENT: Mutex<Option<HashMap<PathBuf, (Instant, Listed)>>> = Mutex::new(N
 
 /// Run `f` with every [`forget`] it makes on this thread, outside a
 /// [`one_listing`], reusing a listing of the hub up to `window` old, from
-/// any thread, before listing it again. For a worker host, where each
+/// any thread, before listing it again; each use renews the listing. For a worker host, where each
 /// removal of a sweep is its own call and no one scope spans them
 /// (t-1121). A session that exits in a worktree within `window` after the
 /// listing is not seen by a removal that reuses it.
@@ -124,9 +124,13 @@ fn listed(hub: &mut Hub, socket: &Path) -> Result<Listed, String> {
             Some(window) => {
                 let mut recent = RECENT.lock().unwrap_or_else(|e| e.into_inner());
                 let recent = recent.get_or_insert_with(HashMap::new);
-                if let Some((at, rows)) = recent.get(socket)
+                // A use renews the listing: a sweep whose removals each come
+                // within `window` of the last keeps one listing however long
+                // it runs; an idle gap longer than `window` ends it.
+                if let Some((at, rows)) = recent.get_mut(socket)
                     && at.elapsed() < window
                 {
+                    *at = Instant::now();
                     return Ok(rows.clone());
                 }
                 let rows = list(hub)?;
@@ -484,6 +488,32 @@ mod tests {
         }
         assert_eq!(*lists.lock().unwrap(), 2);
         assert_eq!(deleted.lock().unwrap().len(), 2);
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    /// A sweep longer than the window, its removals each within the window
+    /// of the last, lists once; a gap past the window lists again.
+    #[test]
+    fn a_sweep_longer_than_the_window_lists_once_and_an_idle_gap_lists_again() {
+        let home = home("slide");
+        let row = |id: &str, workspace: &str| json!({"session_id": id, "workspace": workspace});
+        let (_, lists) = counted_hub(&home, json!([row("s_1", "/w/t-1")]), json!([]), "none");
+        let fiber_home = home.display().to_string();
+        let var = move |name: &str| (name == "FIBER_HOME").then(|| fiber_home.clone());
+        let window = Duration::from_millis(400);
+        reuse_listing_within(window, || {
+            for ticket in 10..16 {
+                forget(Path::new(&format!("/w/t-{ticket}")), &var).unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        });
+        // About 900 ms, over twice the window: still one listing.
+        assert_eq!(*lists.lock().unwrap(), 2);
+        std::thread::sleep(window * 2);
+        reuse_listing_within(window, || {
+            forget(Path::new("/w/t-20"), &var).unwrap();
+        });
+        assert_eq!(*lists.lock().unwrap(), 4);
         let _ = std::fs::remove_dir_all(&home);
     }
 
