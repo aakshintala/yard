@@ -28,6 +28,7 @@ pub mod thread;
 pub mod ticket;
 pub mod tickets;
 pub mod topics;
+pub mod works;
 
 use std::collections::HashMap;
 use std::sync::RwLock;

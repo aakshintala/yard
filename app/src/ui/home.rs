@@ -173,6 +173,27 @@ pub(super) fn role_names(st: &mut State) -> Vec<String> {
     roles
 }
 
+/// Puts the channel `slug` just opened into the nav Home has, until the next read gives it.
+pub(super) fn add_work(st: &mut State, slug: &str, name: &str, kind: &str) {
+    if let Some(Home {
+        read: Read::Ready(lists),
+        ..
+    }) = find(st)
+        && !lists.nav.works.iter().any(|w| w.slug == slug)
+    {
+        lists.nav.works.push(nav::Work {
+            slug: slug.to_owned(),
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            open: 0,
+            needs_you: 0,
+            unread: 0,
+            last_at: None,
+            hidden: false,
+        });
+    }
+}
+
 /// Holds `hash` as the owner's picture in the nav Home has, until the next read gives it.
 pub(super) fn set_owner_picture(st: &mut State, hash: Option<String>) {
     if let Some(Home {
@@ -819,7 +840,7 @@ fn direct(nav: &Nav, k: &Kit) -> El {
 }
 
 /// General, then pieces of work, then streams, each by latest post; hidden ones are left out.
-fn channels(nav: &Nav, k: &Kit) -> El {
+fn channels(nav: &Nav, k: &Kit, hover: bool) -> El {
     let mut rows: Vec<(&str, Channel, String, String, u32)> = vec![(
         "general",
         Channel::General,
@@ -844,7 +865,23 @@ fn channels(nav: &Nav, k: &Kit) -> El {
                 }),
         );
     }
-    let mut out = col().w_full().child(heading("Channels", k));
+    // The heading, with "+" for a new channel beside it (app.md, "New channel").
+    let add = super::icons::glyph(&super::icons::PLUS, "New channel")
+        .on_press(super::new_channel::open)
+        .build(k)
+        .key("channels-new");
+    // On the Mac the "+" shows while the heading or a row is hovered or it has focus; a touch
+    // screen has no hover, so the phone always draws it.
+    let add = if hover { add.group_opacity(0.0, 1.0) } else { add };
+    // Pinned over the heading's right end, so the rows under it keep their places.
+    let head = el()
+        .w_full()
+        .child(heading("Channels", k).w_full())
+        .child(add.pin(None, Some(2.0), Some(4.0), None));
+    let mut out = col().w_full().child(head);
+    if hover {
+        out = out.hover_group();
+    }
     for (slug, channel, sign, shown, unread) in rows {
         let place = Place::Channel(channel, shown.clone());
         let open = move |st: &mut State| channel::open(st, place.clone());
@@ -1070,7 +1107,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
             .w_full()
             .pb(foot)
             .child(header(home, true, k))
-            .child(channels(&lists.nav, k))
+            .child(channels(&lists.nav, k, !device.phone))
             .child(direct(&lists.nav, k))
             .child(yard(Some(lists), health, k)),
         // Down, with no lists to draw: the System row stays the way to System.
@@ -1179,7 +1216,7 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .w_full()
                 .pb(16.0)
                 .child(inbox)
-                .child(channels(&lists.nav, k))
+                .child(channels(&lists.nav, k, true))
                 .child(direct(&lists.nav, k))
                 .child(yard(Some(lists), health, k))
         }

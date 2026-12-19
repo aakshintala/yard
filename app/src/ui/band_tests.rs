@@ -230,6 +230,10 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     });
     settled(&mut rt);
     out.push(("ticket-sheet", rt));
+    let mut rt = home_ready(size);
+    rt.update(|st, _| crate::ui::new_channel::open(st));
+    settled(&mut rt);
+    out.push(("new-channel", rt));
     out.push(("text-size", settings(&["settings-text-size"])));
     let mut rt = home_ready(size);
     rt.update(|st, _| {
@@ -373,7 +377,7 @@ fn no_screen_draws_anything_in_the_band() {
         for size in [(600.0, 800.0), WIDE] {
             let screens = every_screen(size);
             let shown: Vec<&str> = screens.iter().map(|(n, _)| *n).collect();
-            assert_eq!(shown.len(), 27, "every Screen variant: {shown:?}");
+            assert_eq!(shown.len(), 28, "every Screen variant: {shown:?}");
             for (name, mut rt) in screens {
                 mac_window(&mut rt, top);
                 let opened = crate::ui_tests::read(&mut rt, |st| match st.top() {
@@ -401,6 +405,7 @@ fn no_screen_draws_anything_in_the_band() {
                     Screen::Shelf(_) => "shelf",
                     Screen::Ticket(_) => "ticket",
                     Screen::TicketSheet(_) => "ticket-sheet",
+                    Screen::NewChannel(_) => "new-channel",
                     Screen::TextSize(_) => "text-size",
                     Screen::NoPost(_) => "no-post",
                     Screen::Tickets(_) => "tickets",
