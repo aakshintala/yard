@@ -66,6 +66,7 @@ fn spec(dir: &Path) -> Spec {
         prompt_tool: None,
         keep_days: None,
         compact_tokens: None,
+        startup: None,
         status: true,
     }
 }
@@ -486,4 +487,41 @@ fn a_prompt_tool_goes_on_argv_with_its_timeout() {
     let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
     assert!(!argv.contains("--permission-prompt-tool"), "{argv}");
     assert!(!argv.contains("--mcp-config"), "{argv}");
+}
+
+#[test]
+fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
+    let _serial = serial();
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
+    std::fs::write(
+        dir.join("1.sh"),
+        "printf '%s %s' \"$CLAUDE_CODE_DISABLE_CLAUDE_MDS\" \"$ENABLE_CLAUDEAI_MCP_SERVERS\" > \"$d/1.strip\"\n",
+    )
+    .unwrap();
+    let system = dir.join("system.md");
+    let stripped = Spec {
+        startup: Some(harness::Startup {
+            system_file: Some(system.clone()),
+        }),
+        ..spec(&dir)
+    };
+    let done = harness::run(&stripped, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE");
+    let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
+    assert!(argv.contains("--disable-slash-commands\n"), "{argv}");
+    assert!(argv.contains("--strict-mcp-config\n"), "{argv}");
+    let file = format!("--append-system-prompt-file\n{}\n", system.display());
+    assert!(argv.contains(&file), "{argv}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("1.strip")).unwrap(),
+        "1 false"
+    );
+    // A job with no startup gets none of it.
+    let dir = fake();
+    std::fs::write(dir.join("1.stdout"), stream("clean-end")).unwrap();
+    harness::run(&spec(&dir), &Handle::default(), &mut |_| {});
+    let argv = std::fs::read_to_string(dir.join("1.argv")).unwrap();
+    assert!(!argv.contains("--disable-slash-commands"), "{argv}");
+    assert!(!argv.contains("--append-system-prompt-file"), "{argv}");
 }

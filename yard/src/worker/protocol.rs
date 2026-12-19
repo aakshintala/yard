@@ -1342,6 +1342,7 @@ mod tests {
             head: None,
             ending: None,
             every_job: None,
+            system: None,
             token_limit: None,
             measure_build: false,
         };
