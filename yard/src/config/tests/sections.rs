@@ -162,7 +162,7 @@ fn owner_once_days_defaults_to_7_and_is_at_least_1() {
 fn two_roles_listing_one_park_reason_fail_the_load_naming_both() {
     let full = testing::text("yard.db");
     let text = full
-        + "\n[roles.flywheel]\nparks = [\"ci_failed\", \"round_limit\"]\n\
+        + "\n[roles]\nstandup_chair = \"flywheel\"\n\n[roles.flywheel]\nparks = [\"ci_failed\", \"round_limit\"]\n\
                \n[roles.surveyor]\nparks = [\"round_limit\"]\n";
     let error = Config::parse(&text, Path::new("")).unwrap_err().to_string();
     assert!(error.contains("round_limit"), "{error}");
@@ -174,7 +174,7 @@ fn two_roles_listing_one_park_reason_fail_the_load_naming_both() {
 fn park_routing_reads_parks_lists_and_workflows_holders_in_file_order() {
     let full = testing::text("yard.db");
     let text = full.clone()
-        + "\n[roles.zeta]\nmay = [\"workflows\"]\nparks = [\"ci_failed\"]\n\
+        + "\n[roles]\nstandup_chair = \"zeta\"\n\n[roles.zeta]\nmay = [\"workflows\"]\nparks = [\"ci_failed\"]\n\
                \n[roles.alpha]\nmay = [\"workflows\"]\n";
     let routing = Config::parse(&text, Path::new("")).unwrap().park_routing();
     assert_eq!(
@@ -183,8 +183,8 @@ fn park_routing_reads_parks_lists_and_workflows_holders_in_file_order() {
     );
     assert_eq!(routing.workflows, ["zeta", "alpha", "switchyard"]);
     assert_eq!(routing.parks["ci_failed"], "zeta");
-    let before =
-        full.clone() + "\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n";
+    let before = full.clone()
+        + "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n";
     let routing = Config::parse(&before, Path::new(""))
         .unwrap()
         .park_routing();
