@@ -279,3 +279,49 @@ fn a_role_unparks_a_pushed_workflow_edit_park_bare_or_with_a_ruling() {
         }
     }
 }
+
+/// A held close's park (at `after_merge`) checks no remote head when
+/// unparked, so a role's bare unpark of it is refused until the close's
+/// commit is on its ref; given a reason it goes on as for any park (t-1061).
+#[test]
+fn a_bare_unpark_of_a_held_close_park_needs_the_close_pushed() {
+    for (name, remote, bare_ok) in [
+        ("close-none", None, false),
+        ("close-pushed", Some("s1"), true),
+    ] {
+        let mut world = World::new(name);
+        world.new_ticket("Close with a workflow edit", &[]);
+        let head = remote.map(|sha| crate::types::CommitSha(sha.to_string()));
+        world.store = world
+            .store
+            .with_branch_heads(std::sync::Arc::new(move |_, _| Ok(head.clone())));
+        let held = json!({"commit": "s1", "paths": []});
+        let append = |name: &str, payload: &serde_json::Value| {
+            world
+                .store
+                .append_event(TicketId(1), name, payload)
+                .unwrap();
+        };
+        append(crate::store::CLOSE_HELD, &held);
+        append(
+            "parked",
+            &json!({"step": "after_merge", "reason": "workflow_edit", "seen": "s", "logs": []}),
+        );
+        let bare = world.yard(&["unpark", "t-1", "--by", "surveyor"]);
+        assert_eq!(bare.is_ok(), bare_ok, "{name}: {bare:?}");
+        if !bare_ok {
+            let error = bare.unwrap_err().to_string();
+            assert!(error.contains("needs --ruling"), "{name}: {error}");
+            world
+                .yard(&[
+                    "unpark",
+                    "t-1",
+                    "--by",
+                    "surveyor",
+                    "--why",
+                    "closing anyway",
+                ])
+                .unwrap();
+        }
+    }
+}

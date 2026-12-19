@@ -490,16 +490,26 @@ impl Store {
         })
     }
 
-    /// Whether `ticket`'s open park is a `workflow_edit` one. A role may
-    /// unpark it with no reason: the unpark records the push the role made,
-    /// and is refused while the held head is not on the remote (t-1061).
+    /// Whether `ticket`'s open park is a `workflow_edit` one a role may
+    /// unpark with no reason: the unpark records the push the role made, and
+    /// is refused while the held head is not on the remote (t-1061). A held
+    /// close's park (at `after_merge`) counts only once the close's commit is
+    /// on its ref ([`Store::closed_push`]): its unpark checks nothing, so a
+    /// role that pushed nothing gives a reason as for any park.
     pub fn parked_workflow_edit(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let rows = self.events(ticket)?;
         let park = since_release(&rows)
             .iter()
             .rev()
             .find(|row| row.name == "parked");
-        Ok(park.is_some_and(|row| row.payload["reason"] == "workflow_edit"))
+        Ok(match park {
+            Some(row) if row.payload["reason"] != "workflow_edit" => false,
+            Some(row) if row.payload["step"] == "after_merge" => {
+                self.closed_push(ticket, &rows).is_some()
+            }
+            Some(_) => true,
+            None => false,
+        })
     }
 
     /// Record that `by` got `commit` as a bundle of `ticket`'s
