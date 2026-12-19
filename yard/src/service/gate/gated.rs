@@ -512,10 +512,21 @@ impl Gated<'_> {
             }
             .on_host(self.store, self.host());
             let fix_now = &mut |asked: &Need| asked.ticket.is_some_and(|t| (self.need)(t).fix);
-            match self
-                .slots
-                .take_refreshing(key, self.queue, &need, &noted, &mut || false, fix_now)
-            {
+            let marks = &mut |asked: &Need| {
+                asked.ticket.map(|t| {
+                    let now = (self.need)(t).on_host(self.store, self.host());
+                    (now.marked, now.level)
+                })
+            };
+            match self.slots.take_refreshing_marked(
+                key,
+                self.queue,
+                &need,
+                &noted,
+                &mut || false,
+                fix_now,
+                marks,
+            ) {
                 Ok(taken) => number = Some(taken),
                 Err(why) => {
                     if job {

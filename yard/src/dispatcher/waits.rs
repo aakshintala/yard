@@ -474,21 +474,18 @@ impl LaneKey {
     }
 
     /// Move each marked ticket in `keyed`, sorted by [`LaneKey::order`],
-    /// before the unmarked tickets of its level directly ahead of it,
-    /// stopping at a ticket of another level, a red main's fix, an `urgent`
-    /// one or another marked one (DECISION-1102-1). A marked ticket runs on
-    /// its host alone, so going first there takes a lane from no other host.
+    /// before the earliest unmarked ticket of its level ahead of it, whatever
+    /// tickets of other levels or marked for other hosts lie between; a red
+    /// main's fix and an `urgent` ticket stay where they are (DECISION-1102-1).
+    /// A marked ticket runs on its host alone, so going first there takes a
+    /// lane from no other host.
     pub fn promote_marked<T>(keyed: &mut Vec<(LaneKey, T)>) {
         for at in 0..keyed.len() {
             let key = keyed[at].0;
             if !key.marked {
                 continue;
             }
-            let mut to = at;
-            while to > 0 && key.passes(&keyed[to - 1].0) {
-                to -= 1;
-            }
-            if to < at {
+            if let Some(to) = keyed[..at].iter().position(|(ahead, _)| key.passes(ahead)) {
                 let entry = keyed.remove(at);
                 keyed.insert(to, entry);
             }

@@ -541,3 +541,43 @@ fn a_marked_ticket_goes_before_unmarked_tickets_of_its_level() {
     // behind the normal ones.
     assert_eq!(keyed[5].0.ahead_on(&keyed[6].0), "milestone");
 }
+
+/// A marked ticket goes before an unmarked one of its level though a ticket
+/// of another level, or one marked for another host, lies between them
+/// (DECISION-1102-1).
+#[test]
+fn a_marked_ticket_passes_other_levels_and_other_marks() {
+    let normal = |id, milestone| LaneKey {
+        milestone,
+        ..key(id)
+    };
+    let low = |id, milestone| LaneKey {
+        level: Some(Priority::Low),
+        milestone,
+        ..key(id)
+    };
+    let marked = |key: LaneKey| LaneKey {
+        marked: true,
+        ..key
+    };
+    let ids = |keyed: &[(LaneKey, ())]| keyed.iter().map(|(key, _)| key.id).collect::<Vec<_>>();
+    // Milestone before level: unmarked normal, unmarked low, marked normal.
+    let mut keyed: Vec<(LaneKey, ())> = vec![
+        (normal(1, 0), ()),
+        (low(2, 1), ()),
+        (marked(normal(3, 2)), ()),
+    ];
+    keyed.sort_by_key(|(key, _)| key.order());
+    assert_eq!(ids(&keyed), [1, 2, 3].map(t));
+    LaneKey::promote_marked(&mut keyed);
+    assert_eq!(ids(&keyed), [3, 1, 2].map(t));
+    // A ticket marked for another host ahead of it does not stop it.
+    let mut keyed: Vec<(LaneKey, ())> = vec![
+        (normal(1, 0), ()),
+        (marked(normal(2, 1)), ()),
+        (marked(normal(3, 2)), ()),
+    ];
+    keyed.sort_by_key(|(key, _)| key.order());
+    LaneKey::promote_marked(&mut keyed);
+    assert_eq!(ids(&keyed), [2, 3, 1].map(t));
+}

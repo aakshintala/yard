@@ -117,7 +117,13 @@ pub fn take(
             .ticket
             .is_some_and(|ticket| super::gate::fixes_red_main(store, ticket))
     };
-    match host_slots.take_refreshing(&key, bound, &need, &|_| {}, gone, fix_now) {
+    let marks = &mut |asked: &super::gate::Need| {
+        asked.ticket.map(|_| {
+            let now = asked.clone().on_host(store, &host);
+            (now.marked, now.level)
+        })
+    };
+    match host_slots.take_refreshing_marked(&key, bound, &need, &|_| {}, gone, fix_now, marks) {
         Ok(slot) if gone() => {
             host_slots.free_key(&key);
             Ok(output(
