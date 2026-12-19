@@ -868,6 +868,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
             program: "claude".to_string(),
             models: vec!["example/".to_string()],
             carries_env: true,
+            cache_ttl_minutes: None,
         },
     );
     let runner = RemoteJobRunner {

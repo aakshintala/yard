@@ -18,6 +18,7 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::Kind;
+use crate::session_age::Verdict;
 use crate::store::{
     Activation, ActivationState, CANCELLED, EndReason, Ended, Exit, Helper, Started, Store,
     StoreError, Subject, SubjectKind, TicketKind,
@@ -419,6 +420,71 @@ pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Opt
     }
 }
 
+/// What the session-age rule says of resuming role session `session`, whose
+/// last turn ran on `was`, on the model `name` (`crate::session_age`).
+fn session_age(
+    store: &Store,
+    config: &Config,
+    session: Option<&crate::store::RoleSession>,
+    ended_at: Option<crate::types::Timestamp>,
+    was: Option<&str>,
+    name: &str,
+) -> Result<Verdict, String> {
+    let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
+    let next = serving(Some(name));
+    let ttl = next.map_or(
+        Duration::from_secs(crate::session_age::UNMEASURED_TTL_MINUTES * 60),
+        |(harness, table)| table.cache_ttl(harness),
+    );
+    let size = match session {
+        Some(session) => store
+            .session_transcript(session.id)
+            .map_err(|error| error.to_string())?,
+        None => None,
+    };
+    Ok(crate::session_age::decide(
+        &crate::session_age::LastTurn {
+            model: was,
+            harness: serving(was).map(|(harness, _)| harness),
+            at: session
+                .and_then(|session| session.last_ended_at)
+                .or(ended_at),
+            size,
+        },
+        &crate::session_age::NextTurn {
+            model: Some(name),
+            harness: next.map(|(harness, _)| harness),
+            now: store.now(),
+            ttl,
+            max_tokens: config.jobs.resume_max_tokens,
+        },
+    ))
+}
+
+/// The handoff a role session started fresh for its size is sent: `before`'s
+/// final text whole, and the unsettled findings of its ticket's PR.
+fn activation_handoff(store: &Store, before: &Activation) -> Result<String, String> {
+    let final_text = before
+        .log
+        .as_deref()
+        .and_then(|log| std::fs::read_to_string(log).ok())
+        .unwrap_or_default();
+    let findings = match before.ticket {
+        Some(ticket) => store
+            .open_findings(ticket)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|finding| (finding.id.0, finding.body))
+            .collect(),
+        None => Vec::new(),
+    };
+    let label = format!("A-{}", before.id);
+    Ok(crate::session_age::handoff(
+        Some((&label, &final_text)),
+        &findings,
+    ))
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 fn start(
     store: &Store,
@@ -499,6 +565,41 @@ fn start(
             .is_none(),
         None => false,
     };
+    // The session-age rule (`crate::session_age`): another model or
+    // harness starts fresh; past the harness's cache TTL, a transcript over
+    // `[jobs] resume_max_tokens` starts fresh with a handoff. The one-line
+    // resume of an `unsettled` end is aged by that end's own session, and
+    // by its end time when it had none (an `improve` run).
+    let aged = match &unsettled {
+        Some(earlier) => earlier
+            .session_id
+            .map(|id| store.role_session(id))
+            .transpose()
+            .map_err(|error| error.to_string())?,
+        None => session.clone(),
+    };
+    let age = match (&before, &aged, &unsettled) {
+        (Some(before), aged, Some(_)) => Some(session_age(
+            store,
+            config,
+            aged.as_ref(),
+            before.ended_at,
+            before.model.as_deref(),
+            &name,
+        )?),
+        (Some(before), Some(aged), None) => Some(session_age(
+            store,
+            config,
+            Some(aged),
+            None,
+            before.model.as_deref(),
+            &name,
+        )?),
+        _ => None,
+    };
+    // The session-age rule decides: inside the TTL, or under the limit, a
+    // session is resumed, whatever the window (D-tokens-1).
+    let past_half = past_half && age != Some(Verdict::Resume);
     let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
         let session = match (&unsettled, &session) {
             (Some(_), _) if earlier_reset => return None,
@@ -512,9 +613,26 @@ fn start(
                 Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
             );
         let handle = before.handle.clone().map(JobHandle)?;
-        (ended_well && before.model.as_deref() == Some(name.as_str()) && jobs.can_resume(&handle))
-            .then_some((before, session, handle))
+        (ended_well
+            && age == Some(Verdict::Resume)
+            && before.model.as_deref() == Some(name.as_str())
+            && jobs.same_harness(&handle, &name)
+            && jobs.can_resume(&handle))
+        .then_some((before, session, handle))
     });
+    // A session the rule starts fresh for its size is sent its own final
+    // text whole and the PR's unsettled findings, not the cut final text
+    // alone of the returning-subject block.
+    let text = match (&before, age) {
+        (Some(before), Some(Verdict::Handoff)) => {
+            let handoff = activation_handoff(store, before)?;
+            match handoff.is_empty() {
+                true => text,
+                false => format!("{}\n\n{handoff}", text.trim_end()),
+            }
+        }
+        _ => text,
+    };
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;
     let applied = brief
@@ -5958,8 +6076,15 @@ mod tests {
     }
 
     #[test]
-    fn with_compaction_hooks_off_a_session_past_half_the_window_is_not_resumed() {
-        for (context, resumed) in [(60_000, false), (40_000, true)] {
+    fn with_compaction_hooks_off_the_session_age_rule_decides_not_the_window() {
+        // (context, seconds after the last turn, resumed): inside the TTL or
+        // under the limit a session resumes, past half the window or not.
+        for (context, later, resumed) in [
+            (60_000, 0, true),
+            (60_000, 7_200, true),
+            (200_000, 0, true),
+            (200_000, 7_200, false),
+        ] {
             let h = harness("compaction_hooks = false\ncompact_window_tokens = 100000");
             h.jobs.resumable();
             let t1 = ticket(&h.store, "one", &[]).id;
@@ -5969,11 +6094,97 @@ mod tests {
             });
             h.settled_park(t1);
             h.jobs.use_usage(Usage::default());
+            h.clock.advance(Duration::from_secs(later));
             h.park(t1);
             h.jobs.hold(true);
             h.tick();
-            assert_eq!(h.jobs.resumed().len() == 1, resumed, "{context}");
+            assert_eq!(h.jobs.resumed().len() == 1, resumed, "{context} {later}");
         }
+    }
+
+    #[test]
+    fn a_session_whose_harness_changed_on_the_same_model_starts_fresh() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.settled_park(t1);
+        h.jobs.change_harness();
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        assert_eq!(h.jobs.resumed(), Vec::new());
+    }
+
+    #[test]
+    fn a_session_past_the_ttl_over_the_limit_starts_fresh_with_the_whole_final_text_and_findings() {
+        use crate::store::{Cause, Held, ReviewKind};
+        use crate::types::CommitSha;
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let lease = Duration::from_secs(3_600);
+        h.store.claim(t1, "lane-a", lease).unwrap();
+        let run = h.store.start_run(t1, "lane-host").unwrap();
+        let review = h.store.new_job(run, t1, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        let (_, ids) = h
+            .store
+            .record_review(
+                Held {
+                    ticket: t1,
+                    holder: "lane-a",
+                    lease,
+                },
+                ReviewKind::Code,
+                &commit,
+                review,
+                &[(
+                    "the cache is never warmed".to_string(),
+                    Cause::Implementation,
+                )],
+                |id, ids| {
+                    crate::conductor::Event::Reviewed {
+                        node: None,
+                        job: review,
+                        review: id,
+                        commit: commit.clone(),
+                        findings: ids.to_vec(),
+                        kind: ReviewKind::Code,
+                        causes: vec![Cause::Implementation; ids.len()],
+                    }
+                    .to_row()
+                },
+            )
+            .unwrap();
+        let long = format!("{}END-OF-FINAL-TEXT", "y".repeat(3_000));
+        h.jobs.script_text(
+            JobKind::Activation,
+            JobState::Succeeded,
+            JobOutput::None,
+            &long,
+        );
+        h.jobs.use_usage(Usage {
+            last_context: Some(200_000),
+            ..Usage::default()
+        });
+        h.settled_park(t1);
+        h.jobs.use_usage(Usage::default());
+        h.clock.advance(Duration::from_secs(7_200));
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        assert_eq!(h.jobs.resumed(), Vec::new());
+        let started = h.jobs.started();
+        let brief = &started.last().unwrap().brief;
+        assert!(
+            brief.contains("## Handoff from the earlier session"),
+            "{brief}"
+        );
+        assert!(brief.contains(&long), "{brief}");
+        assert!(
+            brief.contains(&format!("- F-{}: the cache is never warmed", ids[0].0)),
+            "{brief}"
+        );
     }
 
     #[test]

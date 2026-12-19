@@ -643,6 +643,10 @@ impl Conductor<'_> {
         state: JobState,
         mut result: JobResult,
     ) -> Result<(JobState, JobResult, Option<ParkReport>), Halt> {
+        // The lane session's last turn and transcript size, for the
+        // session-age rule; here rather than in `run_job`, whose frame is at
+        // the stack limit.
+        self.lane_turn_ended(spec, job, &result)?;
         let kind = spec.kind;
         // A review's or a verify's findings are in its form, never in its
         // text: a form the job sent is its output (`docs/design/pipeline.md`,
