@@ -43,6 +43,7 @@ reads! {
     roles,
     rounds,
     search,
+    sessions,
     settings,
     shelf,
     system,
@@ -108,6 +109,8 @@ pub struct Fake {
     writes_held: (Mutex<bool>, Condvar),
     /// While set, a read of this path is recorded but its answer is held back.
     reads_held: (Mutex<Option<String>>, Condvar),
+    /// A read whose path starts with this is answered with the status.
+    failing: Mutex<Option<(String, u16)>>,
     /// Every upload: its URL, its `X-Yard-File-Name` and its bytes.
     uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
     /// The answer to every upload, or `None` to store each under the next id.
@@ -146,6 +149,7 @@ impl Fake {
             session: Mutex::default(),
             writes_held: (Mutex::new(false), Condvar::new()),
             reads_held: (Mutex::new(None), Condvar::new()),
+            failing: Mutex::new(None),
             uploads: Mutex::default(),
             upload_answer: Mutex::default(),
             held: (Mutex::new(false), Condvar::new()),
@@ -286,6 +290,12 @@ impl Fake {
     }
 
     /// Holds back the answer to every read of `path`, once it is recorded, until `release_reads`.
+    /// From now on answer a read of a path that starts with `prefix` with `status`, or with no
+    /// answer at all for status 0 (a timeout); `None` stops.
+    pub fn fail_reads(&self, prefix: &str, status: Option<u16>) {
+        *self.failing.lock().unwrap() = status.map(|s| (prefix.to_owned(), s));
+    }
+
     pub fn hold_reads(&self, path: &str) {
         *self.reads_held.0.lock().unwrap() = Some(path.to_owned());
     }
@@ -385,11 +395,12 @@ fn path(url: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Whether a read wants a signed-in session: a ticket's sessions (console-api.md,
-/// `GET /api/tickets/{id}/sessions`).
+/// Whether a read wants a signed-in session: a ticket's sessions, a run's events and the search
+/// of them (console-api.md, Sessions).
 fn owner_only(url: &str) -> bool {
     let path = path(url);
-    path.starts_with("/api/tickets/") && path.ends_with("/sessions")
+    (path.starts_with("/api/tickets/") && path.ends_with("/sessions"))
+        || path.starts_with("/api/sessions/")
 }
 
 impl Fake {
@@ -420,6 +431,17 @@ impl Fake {
             held = self.reads_held.1.wait(held).unwrap();
         }
         drop(held);
+        if let Some((prefix, status)) = &*self.failing.lock().unwrap()
+            && path.starts_with(prefix.as_str())
+        {
+            if *status == 0 {
+                return Err(NoAnswer);
+            }
+            return Ok(Answer {
+                status: *status,
+                body: "{\"error\":\"boom\"}".into(),
+            });
+        }
         if let (Mode::Console, Some(body)) = (
             &*self.mode.lock().unwrap(),
             self.bodies.lock().unwrap().get(&path),
