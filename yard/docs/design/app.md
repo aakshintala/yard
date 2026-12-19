@@ -422,3 +422,42 @@ Reports draws console-api.md's Reports: the "Standing" list and "The week" (t-79
 - The week has the three ranges, This week, 30 days and 90 days, and opens on this week each time: the choice is not remembered. Each range is its own `GET /api/reports?range=`. This week always draws a value on each bar's total, at any text size: a value wider than its bar is centred above its own bar (each of a day's two bars has its own), kept inside the chart at the edges, judged against the width the chart is drawn in (the rail's on the Mac, not the window's), and may run into the gap between bars, and when neighbouring values would touch the chart grows taller and puts every value on a line of its own above its bar. With 30 and 90 days only the highest bar and the latest day are labelled, once when they are the same day (a day with two bars labels both); every day's numbers are in the hover box (a press and hold on iPhone) and each day is one VoiceOver element.
 - Each chart has a box over its bars that reads the range's totals. On the Mac, hovering a day shows that day's date and numbers in the box. On iPhone, a press and hold on a day shows them, and lifting closes it. Each day is one VoiceOver element, read as its date and numbers.
 - A standing report is drawn whole from `GET /api/reports/standing?repo=`: byline, verdict, path, findings and the folded detail. A finding opens and folds by its row, and a detail row by its name.
+
+## The page in the app
+
+Every screen and control of console-api.md's page, as built in the app or left out with its reason (t-309). A screen built by its own ticket names it; what t-309 built, and each difference it made, is said in the row. A link between two built screens is never missing: a row that opens another screen opens the built one, and the only stub left is the Notifications sheet's, which t-306 replaces.
+
+| Of the page | In the app |
+|---|---|
+| Every screen: the name Yard, Markdown, light and dark, the colours, role marks, times | Built (t-786, t-787) |
+| The hash routes and the page's keys | Left out: the app has no address. Places and Back follow the place model (On the Mac, A place keeps its thread) and the keys are menu commands |
+| One set of status marks | Built: one set of marks for Good, Watch, Bad, Paused and Last known, used by the health dot, System, reports and a machine's row, each with its sign or word (`system_page.rs`) |
+| The Mac's left column: "Yard" and the health dot, Search, Inbox, Channels, Direct, Tickets, System, Reports, Settings | Built (t-786, t-713, t-796) |
+| A new channel | Built here: "+" beside "Channels", named "New channel", opens a sheet for the name and the scope that sends `POST /api/works`, then opens the new channel; a refusal stays on the sheet. On the Mac the "+" is always drawn, not only while hovered: Rune's hover is not reached from a heading's row, and the control stays in the focus order either way |
+| A card, Two cards, Widths | Built (t-1016) |
+| The thread beside its channel, Resizing, the keyboard on a handle | Built (t-794, D-735-1); the rail's 240 to 520 point boundary is not built (D-795-1) |
+| Expand and "Collapse thread" | Built here: in the thread's bar while the thread sits beside its channel; the thread covers its channel at its own width, and the left column stays. It lasts until the thread is closed. With no address, nothing like `?solo=1` keeps it past a relaunch |
+| Closing, Moving about, System, A narrow window | Built (t-794, D-1004-1) |
+| Floating controls on the phone | Built for the bottom bar, the box, Inbox's select bar, Home's "+" and the Yard pill: rounded panels set 12 points in, a 0 4 16 shadow at 15%, the page's colour at 80% over a 16-point blur, solid when the device asks for reduced transparency. A channel's and a thread's top controls are left out and stay a header row: floating them needs every list under them (a channel, a role's page, a thread) to scroll beneath and clear them, which is each screen's own scroll work |
+| The bar | Built (t-572) |
+| Home on the phone, its rows, Settings | Built (t-786) |
+| Home's channels | Built here: "+" beside the heading; channels that need the owner or hold an unread post first, then by latest activity; six shown, then "More channels", which reads "Fewer channels" once open |
+| A new thread on Home | Built here: the round "+" opens General with its box focused, as the Mac's New thread command does (On the Mac) |
+| A channel's top and a thread's top on the phone | Built as header rows (t-786); see Floating controls |
+| A channel and a role's page: the timeline, entries, the reply line, needs you, New replies, Mark all read | Built (t-787, Console 63) |
+| An entry's eight-line fold | Left out: the page cuts a root at 600 bytes and never built the eight-line fold, and Rune's line clamp holds one text, not a post's Markdown blocks. "Show more" on a cut root and "Show less" at its foot are built here: Show more reads the whole root (the thread's first post) and draws it in the entry |
+| Inbox | Built (t-788). "Dismiss alerts" is replaced by a swipe on a row and Select, which dismisses the chosen rows in one write (D-843-1) |
+| The thread's bar, the thread, the rail | Built (t-794, t-795, t-787) |
+| The channel's shelf | Left out for now: the rail draws no On the shelf (On the Mac) and a channel's bar has no Shelf control. The shelf's reads and writes are new in `yardd` (t-1046), and drawing them is an App ticket of its own |
+| The question card, Other cards | Built (t-787, t-1016) |
+| A post's actions, Reactions, Forward, Share | Built (t-303) |
+| Hide and Show of a channel | Built (t-304) |
+| Quoting a part of a post, the box, Where a new thread goes, the Direct box, A send that got no answer | Built (t-787, Direct, The box on iPhone, The box on the Mac) |
+| Spacing | Built in each screen's drawing |
+| Search | Built (Search in the app) |
+| Files on a post, Pictures and marks | Built (Files on a post in the app, t-787) |
+| Notifications and its sheet | The sheet is a stub until t-306 |
+| System, Settings, a role's sheet | Built |
+| Tickets and the ticket page | Built (t-713, t-487; Tickets in the app) |
+| Reports | Built (t-796; Reports in the app) |
+| Sessions | Built (Sessions in search, the session run page) |

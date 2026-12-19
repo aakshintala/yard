@@ -230,6 +230,8 @@ pub struct Channel {
     /// Where the foot of each entry with no reply is: its last line, or "Show more" when its
     /// root is cut.
     feet: HashMap<u64, [f32; 4]>,
+    /// Cut roots opened with "Show more": the whole text once the thread's read lands.
+    whole: HashMap<u64, Option<String>>,
     /// Since when, on the app's clock, each unread entry with no reply has had its foot on
     /// screen.
     dwell: HashMap<u64, f64>,
@@ -293,6 +295,7 @@ impl Channel {
             view: None,
             rects: HashMap::new(),
             feet: HashMap::new(),
+            whole: HashMap::new(),
             dwell: HashMap::new(),
             stepped: None,
             laid: 0,
@@ -933,7 +936,7 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
                     last = Some(d);
                 }
                 rows = rows.child(match item {
-                    direct::Item::Thread(r) => entry(r, &c.origin, nav, k),
+                    direct::Item::Thread(r) => entry(r, c.whole.get(&r.id), &c.origin, nav, k),
                     direct::Item::Message(p) => {
                         let newest = c.messages.last().is_some_and(|n| n.id == p.id);
                         let fold = c.threads.iter().find(|t| t.root == p.id);

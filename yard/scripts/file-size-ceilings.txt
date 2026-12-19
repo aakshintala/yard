@@ -2601,3 +2601,7 @@
 1921 yard/src/service/console.rs
 # t-1046: StoreError gains the Shelf refusal and the shelf types are re-exported
 1751 yard/src/store/mod.rs
+# t-309: a cut root's Show more and Show less fetch and keep the whole root
+2360 app/src/ui/channel.rs
+# t-309: the drawing shows the new channel sheet's keys
+2269 app/src/ui_tests.rs

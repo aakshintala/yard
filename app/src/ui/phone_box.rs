@@ -111,13 +111,7 @@ pub fn view(p: Parts, device: &Device, k: &Kit) -> El {
             None => (out, None),
         }
     };
-    let shell = |b: El| {
-        b.key("phone-shell")
-            .w_full()
-            .fill(k.c.bg_base)
-            .border(1.0, k.c.border_muted)
-            .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
-    };
+    let shell = |b: El| super::bar::panel(b.key("phone-shell").w_full(), k);
     if focused {
         let controls = row()
             .key("phone-controls")

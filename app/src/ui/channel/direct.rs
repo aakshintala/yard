@@ -248,7 +248,7 @@ pub(super) fn message(
                 direct: true,
             };
             let root = markdown(p, at, nav, k);
-            el().w_full().child(entry_with(&as_row(p, t), origin, nav, k, Some(root)))
+            el().w_full().child(entry_with(&as_row(p, t), None, origin, nav, k, Some(root)))
         }
         None => alone(p, standing, origin, nav, k),
     };

@@ -4,7 +4,9 @@
 //! under every screen the stack shows but the address field. The current tab has a tinted pill
 //! behind it, and Home carries the health dot while yard is paused or down. Settings is the gear
 //! at the top right of home, New thread the round "+" on home, and System a row in home's "Yard"
-//! list.
+//! list. Every floating control is drawn as [`panel`].
+
+use std::cell::Cell;
 
 use rune::{El, Icon, col, el, icon, row, text};
 
@@ -26,6 +28,30 @@ enum Tab {
     Inbox,
     Tickets,
     Search,
+}
+
+thread_local! {
+    /// The device asks for reduced transparency. Set as each frame is drawn.
+    static SOLID: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sets whether floating panels draw a solid fill: the device asks for reduced transparency.
+pub(super) fn set_solid(solid: bool) {
+    SOLID.with(|s| s.set(solid));
+}
+
+/// A floating control's panel (console-api.md, "The phone, under 900px", "Floating controls"):
+/// the page's colour at 80% over the content behind it blurred by 20 points, a soft shadow and a
+/// hairline edge. When the device asks for reduced transparency the fill is solid and nothing
+/// blurs. Its radius is the caller's.
+pub(super) fn panel(e: El, k: &Kit) -> El {
+    let e = e
+        .border(1.0, k.c.border_muted)
+        .shadow(4.0, 16.0, k.c.text_base.alpha(0.15));
+    match SOLID.with(Cell::get) {
+        true => e.fill(k.c.bg_base),
+        false => e.fill(k.c.bg_base.alpha(0.8)).backdrop_blur(16.0),
+    }
 }
 
 /// The tab the screen drawn belongs to: Search, Inbox, Tickets, else Home.
@@ -265,50 +291,51 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
             .pt(4.0)
             .pb(10.0)
             .child(
-                row()
-                    .w_full()
-                    .px(4.0)
-                    .py(4.0)
-                    .radius((TAB + 8.0) / 2.0)
-                    .fill(k.c.bg_base.alpha(0.8))
-                    .border(1.0, k.c.border_muted)
-                    .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
-                    .child(tab(
-                        "bar-home",
-                        home_icon(health, now == Tab::Home, k),
-                        "Home",
-                        home_label,
-                        now == Tab::Home,
-                        go_home,
-                        k,
-                    ))
-                    .child(tab(
-                        "bar-inbox",
-                        inbox_icon(needs, now == Tab::Inbox, k),
-                        "Inbox",
-                        inbox_label,
-                        now == Tab::Inbox,
-                        open_inbox,
-                        k,
-                    ))
-                    .child(tab(
-                        "bar-tickets",
-                        glyph("bar-tickets", &TICKETS_FORMS, now == Tab::Tickets, k),
-                        "Tickets",
-                        "Tickets".into(),
-                        now == Tab::Tickets,
-                        open_tickets,
-                        k,
-                    ))
-                    .child(tab(
-                        "bar-search",
-                        glyph("bar-search", &SEARCH_FORMS, now == Tab::Search, k),
-                        "Search",
-                        "Search".into(),
-                        now == Tab::Search,
-                        open_search,
-                        k,
-                    )),
+                panel(
+                    row()
+                        .key("bar-panel")
+                        .w_full()
+                        .px(4.0)
+                        .py(4.0)
+                        .radius((TAB + 8.0) / 2.0),
+                    k,
+                )
+                .child(tab(
+                    "bar-home",
+                    home_icon(health, now == Tab::Home, k),
+                    "Home",
+                    home_label,
+                    now == Tab::Home,
+                    go_home,
+                    k,
+                ))
+                .child(tab(
+                    "bar-inbox",
+                    inbox_icon(needs, now == Tab::Inbox, k),
+                    "Inbox",
+                    inbox_label,
+                    now == Tab::Inbox,
+                    open_inbox,
+                    k,
+                ))
+                .child(tab(
+                    "bar-tickets",
+                    glyph("bar-tickets", &TICKETS_FORMS, now == Tab::Tickets, k),
+                    "Tickets",
+                    "Tickets".into(),
+                    now == Tab::Tickets,
+                    open_tickets,
+                    k,
+                ))
+                .child(tab(
+                    "bar-search",
+                    glyph("bar-search", &SEARCH_FORMS, now == Tab::Search, k),
+                    "Search",
+                    "Search".into(),
+                    now == Tab::Search,
+                    open_search,
+                    k,
+                )),
             ),
     )
 }
@@ -730,7 +757,61 @@ mod tests {
         );
         assert!(plus[0] > PHONE.0 / 2.0, "at the right: {plus:?}");
         click(&mut rt, "home-new");
-        assert!(matches!(rt.state.top(), Screen::Stub(s) if s.name == "New thread"));
+        for _ in 0..3 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(matches!(rt.state.top(), Screen::Channel(c)
+        if c.place == crate::ui::channel::Place::Channel(
+            crate::client::topics::Channel::General,
+            "General".into(),
+        )));
+        assert_eq!(
+            rt.state.boxed,
+            Some(crate::ui::attach::Target::NewThread),
+            "the box is the card"
+        );
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
+        assert!(
+            focused.is_some_and(|p| p.contains("compose-text")),
+            "its field has focus"
+        );
+    }
+
+    #[test]
+    fn the_floating_panels_are_translucent_and_blurred_and_solid_with_reduced_transparency() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        let panels = ["bar-panel", "home-new"];
+        let of = |rt: &Runtime<State>, key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.path.ends_with(key))
+                .unwrap_or_else(|| panic!("{key} is drawn"))
+        };
+        for key in panels {
+            let e = of(&rt, key);
+            assert_eq!(e.backdrop_blur, 16.0, "{key} blurs what is behind it");
+            assert!(
+                (e.fill.a - 0.8).abs() < 0.01,
+                "{key}'s fill is 80%: {:?}",
+                e.fill
+            );
+        }
+        rt.set_system_reduced_transparency(true);
+        rt.frame(1.0 / 60.0);
+        for key in panels {
+            let e = of(&rt, key);
+            assert_eq!(e.backdrop_blur, 0.0, "{key} does not blur");
+            assert!(
+                (e.fill.a - 1.0).abs() < 0.01,
+                "{key}'s fill is solid: {:?}",
+                e.fill
+            );
+        }
     }
 
     #[test]
