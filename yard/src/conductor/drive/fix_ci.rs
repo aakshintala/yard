@@ -408,7 +408,7 @@ impl Conductor<'_> {
         if logs.is_empty() {
             log_text.push_str("\nGitHub gave no log for these checks.\n");
         }
-        for FailedLog { job, log } in &logs {
+        for FailedLog { job, log, .. } in &logs {
             let tail = match log.is_empty() {
                 true => "(GitHub no longer has this log)".to_string(),
                 false => last_lines(log, CI_LOG_LINES),
@@ -499,6 +499,8 @@ mod tests {
 
     fn log(job: &str) -> FailedLog {
         FailedLog {
+            run: 0,
+            workflow: String::new(),
             job: job.to_string(),
             log: format!("{job} failed"),
         }

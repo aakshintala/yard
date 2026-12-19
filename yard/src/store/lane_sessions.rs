@@ -28,6 +28,10 @@ pub struct LaneSession {
     pub revision: Option<i64>,
     pub compactions: i64,
     pub reset_at: Option<Timestamp>,
+    /// When its last turn ended, and its transcript size then: what the
+    /// session-age rule reads (`crate::session_age`).
+    pub last_ended_at: Option<Timestamp>,
+    pub transcript: Option<crate::session_age::TranscriptSize>,
 }
 
 /// Where a lane's session runs: what a job must share with it to resume it.
@@ -38,8 +42,8 @@ pub struct LanePlace<'a> {
     pub worktree: &'a str,
 }
 
-const COLUMNS: &str =
-    "id, job, model, host, worktree, prompted_at, revision, compactions, reset_at";
+const COLUMNS: &str = "id, job, model, host, worktree, prompted_at, revision, compactions, reset_at, last_ended_at, \
+     transcript_tokens, transcript_estimated";
 
 fn row_lane(row: &Row<'_>) -> rusqlite::Result<LaneSession> {
     let at = |index: usize| -> rusqlite::Result<Option<Timestamp>> {
@@ -55,6 +59,17 @@ fn row_lane(row: &Row<'_>) -> rusqlite::Result<LaneSession> {
         revision: row.get(6)?,
         compactions: row.get(7)?,
         reset_at: at(8)?,
+        last_ended_at: at(9)?,
+        transcript: row.get::<_, Option<i64>>(10)?.map(|tokens| {
+            crate::session_age::TranscriptSize {
+                tokens: tokens.max(0) as u64,
+                estimated: row
+                    .get::<_, Option<bool>>(11)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(true),
+            }
+        }),
     })
 }
 
@@ -105,7 +120,9 @@ impl Store {
             true => self.conn.execute(
                 "UPDATE sessions SET job = ?2, model = ?3, host = ?4, worktree = ?5,
                      prompted_at = ?6, revision = ?7, reset_at = NULL, reset_by = NULL,
-                     reset_why = NULL, compactions = 0, created_at = ?6
+                     reset_why = NULL, compactions = 0, created_at = ?6,
+                     last_ended_at = NULL, transcript_tokens = NULL,
+                     transcript_estimated = NULL
                  WHERE kind = 'lane' AND key = ?1",
                 params![
                     key,

@@ -121,7 +121,7 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
         payload(got),
         json!({
             "aps": { "alert": { "title": "surveyor", "body": "needs you" }, "badge": 1 },
-            "thread": root,
+            "thread": root.to_string(),
         })
     );
     let body = String::from_utf8_lossy(&got.body);
@@ -155,7 +155,8 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
         sent["aps"]["alert"],
         json!({ "title": "flywheel", "body": "wants to run a command" })
     );
-    assert_eq!(sent["thread"], card);
+    // A string: the app's `rune-notify` drops a user-info value that is a number.
+    assert_eq!(sent["thread"], json!(card.to_string()));
     assert!(!sent.to_string().contains("rm -rf"));
     assert_eq!(got[0].headers["apns-priority"], "10");
 

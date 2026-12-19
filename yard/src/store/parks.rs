@@ -403,6 +403,29 @@ pub(super) fn run_start<'a>(
     since
 }
 
+/// The body of a `yard note` on `ticket`: the headline `A note for the
+/// next job on <ticket>`, then the text. A `Read at` line among the text's
+/// first two lines moves to the line under that headline, where
+/// `check_major` looks for it (t-1117).
+fn note_body(ticket: TicketId, text: &str) -> String {
+    let headline = format!("A note for the next job on {ticket}");
+    let text = text.trim();
+    match super::major::read_at_line(text) {
+        Some((at, read_at)) => {
+            let rest: Vec<&str> = (text.lines().enumerate())
+                .filter(|(index, _)| *index != at)
+                .map(|(_, line)| line)
+                .collect();
+            let body = super::headed(&headline, rest.join("\n").trim());
+            match body.split_once('\n') {
+                Some((head, rest)) => format!("{head}\n{read_at}\n{rest}"),
+                None => format!("{body}\n{read_at}"),
+            }
+        }
+        None => super::headed(&headline, text),
+    }
+}
+
 impl Store {
     /// The store with `routing` as who takes each park. A store opened
     /// without it uses the default roles. Panics when the store cannot be
@@ -655,7 +678,7 @@ impl Store {
             kind: super::PostKind::Decision,
             ticket: Some(ticket),
             reply_to: None,
-            body: super::headed(&format!("A note for the next job on {ticket}"), text),
+            body: note_body(ticket, text),
         };
         let reach = super::NewReach {
             replaces,

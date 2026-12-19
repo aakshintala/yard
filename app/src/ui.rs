@@ -96,6 +96,7 @@ mod mac_box;
 pub mod mark;
 mod measure;
 mod new_thread;
+mod notify;
 mod owner_cards;
 mod pause;
 mod phone_box;
@@ -260,6 +261,8 @@ pub struct State {
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
     notice: Option<(String, f64)>,
+    /// This device's notifications: the permission and the address sent.
+    notify: notify::Status,
     /// iPhone's box that is focused, drawn as a card with the tab bar hidden (`phone_box`).
     boxed: Option<attach::Target>,
     /// The element the screen just opened focuses, with the stack's focus generation it opened
@@ -347,6 +350,7 @@ impl State {
             pictures: crate::pictures::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
+            notify: notify::Status::default(),
             boxed: None,
             opened_focus: None,
             plus: None,
@@ -607,12 +611,18 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
         mac::shown(st, visible, tx);
     }
     st.hidden = !visible;
+    if visible {
+        notify::refresh(st);
+    }
     channel::direct::check(st);
 }
 
 /// The app went behind another, or came to the front.
 fn front(st: &mut State, focused: bool, _: &mut Tx) {
     st.behind = !focused;
+    if focused {
+        notify::refresh(st);
+    }
     channel::direct::check(st);
 }
 
@@ -1267,7 +1277,9 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     let mut app = App::new(spec)
         .on_key_capture(keys)
         .on_visibility(shown)
-        .on_focus(front);
+        .on_focus(front)
+        // The iPhone's push address (app.md, Notifications); Rune's hook does nothing on the Mac yet.
+        .on_remote_notification_token(|st, got, _| notify::token(st, got));
     if cfg!(target_os = "macos") {
         for item in mac::items(mac::Enabled::default()) {
             app = app.menu_item(item);
@@ -1287,6 +1299,11 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     let ready = handle.clone();
     let clock = handle.clone();
     let count = handle.clone();
+    // A press on a notification, set before the app runs so the one that launched it comes too.
+    let pressed = handle.clone();
+    crate::platform::notify::on_press(move |thread| {
+        pressed.update(move |st, _| notify::pressed(st, thread));
+    });
     app.init(move || {
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));
         st.keep_session = flags.data_dir.is_none();

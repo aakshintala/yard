@@ -18,6 +18,7 @@ use std::time::Duration;
 use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
 use crate::service::actor::Kind;
+use crate::session_age::Verdict;
 use crate::store::{
     Activation, ActivationState, CANCELLED, EndReason, Ended, Exit, Helper, Started, Store,
     StoreError, Subject, SubjectKind, TicketKind,
@@ -95,12 +96,16 @@ fn end_if_over(
         (true, _, _) => Exit::Stopped,
         // A job the supervisor cancelled at its limit while yardd was down
         // ended `failed`, but the limit is what ended it.
+        // A job cut off with no exit recorded, of an activation started
+        // before this run of yardd: the restart ended it, not the role
+        // (D-1114-1, 2). One cut while yardd stays up is a real failure.
         (false, Some(JobState::Failed), Some(handle)) => {
-            let read = read(jobs, handle)?;
+            let (read, cut) = read_cut(jobs, handle)?;
             let timed_out = read.0.log.as_deref().is_some_and(log_timed_out);
             ended = Some(read);
             match timed_out {
                 true => Exit::Timeout,
+                false if cut && found_at_start(store, row)? => Exit::Interrupted,
                 false => Exit::Job { succeeded: false },
             }
         }
@@ -111,6 +116,8 @@ fn end_if_over(
         // Marked running but never started: the start crashed.
         (false, None, None) => Exit::Job { succeeded: false },
         (false, None, Some(handle)) => {
+            // Alive after this start: a loss later is not the start's.
+            store.note_seen_running(row.id);
             match jobs.reported_tokens(handle) {
                 Ok(Some(tokens)) => store
                     .record_running_tokens(row.id, tokens)
@@ -158,6 +165,7 @@ fn end_if_over(
         Exit::Timeout => "timeout",
         Exit::Job { .. } => "its session exited",
         Exit::Compacted => "compacted",
+        Exit::Interrupted => "a restart of yardd cut it off",
     };
     cancel_helpers(store, jobs, row.id, why)?;
     store
@@ -193,6 +201,28 @@ fn handle(jobs: &dyn JobRunner, row: &Activation) -> Result<Option<JobHandle>, S
 /// compactions its session showed, from the harness's own transcript or
 /// stream, else from the count in its record.
 fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>), String> {
+    read_cut(jobs, handle).map(|(read, _)| read)
+}
+
+/// Whether `row` started before the newest run of `yardd` did and this run
+/// never saw it running: that run found it cut off when it started (D-1114-1, 2).
+fn found_at_start(store: &Store, row: &Activation) -> Result<bool, String> {
+    // One this run saw alive survived the start: its loss is a fault.
+    if store.was_seen_running(row.id) {
+        return Ok(false);
+    }
+    let run = store.yardd_run_now().map_err(|error| error.to_string())?;
+    Ok(match (run, row.started_at) {
+        (Some(run), Some(started)) => started.0 < run.started_at.0,
+        _ => false,
+    })
+}
+
+/// [`read`], and whether the job was cut short with no end recorded.
+fn read_cut(
+    jobs: &dyn JobRunner,
+    handle: &JobHandle,
+) -> Result<((Ended, Option<u32>), bool), String> {
     let result = jobs.result(handle).map_err(|error| error.to_string())?;
     let seen = match jobs.compactions_confirmed(handle, true) {
         Ok(Some(seen)) => Some(seen),
@@ -214,7 +244,7 @@ fn read(jobs: &dyn JobRunner, handle: &JobHandle) -> Result<(Ended, Option<u32>)
         cost_per_session: result.usage.cost_per_session,
         last_context: result.usage.last_context,
     };
-    Ok((ended, seen))
+    Ok(((ended, seen), result.cut))
 }
 
 /// The brief `name` gets for `subject` from the store as it is now.
@@ -277,7 +307,9 @@ fn activation_brief(
 /// What `yard activation restore` prints for activation `id` after a
 /// compaction (section 10): the brief as built now, with the subject header
 /// in place of part 6, the sequence number the store was read at and the
-/// hash of the brief's fixed part the text carries. It records nothing: the caller records the compaction with [`restored`]
+/// record of the brief's fixed part the text carries
+/// ([`crate::brief::Brief::fixed_record`]). It records nothing: the caller
+/// records the compaction with [`restored`]
 /// once the text has been printed, so a restore that never reached the
 /// harness is not counted as one that did.
 pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, String), String> {
@@ -296,7 +328,7 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
         + &store
             .restore_tail(row.session_id)
             .map_err(|error| error.to_string())?;
-    Ok((text, shown_seq, brief.stable_hash()))
+    Ok((text, shown_seq, brief.fixed_record()))
 }
 
 /// Record the compaction of activation `id` that [`restore`]'s text put
@@ -388,6 +420,65 @@ pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Opt
     }
 }
 
+/// What the session-age rule says of resuming role session `session`, whose
+/// last turn ran on `was`, on the model `name` (`crate::session_age`).
+fn session_age(
+    store: &Store,
+    config: &Config,
+    session: &crate::store::RoleSession,
+    was: Option<&str>,
+    name: &str,
+) -> Result<Verdict, String> {
+    let serving = |model: Option<&str>| model.and_then(|model| config.harness_for(model));
+    let next = serving(Some(name));
+    let ttl = next.map_or(
+        Duration::from_secs(crate::session_age::UNMEASURED_TTL_MINUTES * 60),
+        |(harness, table)| table.cache_ttl(harness),
+    );
+    let size = store
+        .session_transcript(session.id)
+        .map_err(|error| error.to_string())?;
+    Ok(crate::session_age::decide(
+        &crate::session_age::LastTurn {
+            model: was,
+            harness: serving(was).map(|(harness, _)| harness),
+            at: session.last_ended_at,
+            size,
+        },
+        &crate::session_age::NextTurn {
+            model: Some(name),
+            harness: next.map(|(harness, _)| harness),
+            now: store.now(),
+            ttl,
+            max_tokens: config.jobs.resume_max_tokens,
+        },
+    ))
+}
+
+/// The handoff a role session started fresh for its size is sent: `before`'s
+/// final text whole, and the unsettled findings of its ticket's PR.
+fn activation_handoff(store: &Store, before: &Activation) -> Result<String, String> {
+    let final_text = before
+        .log
+        .as_deref()
+        .and_then(|log| std::fs::read_to_string(log).ok())
+        .unwrap_or_default();
+    let findings = match before.ticket {
+        Some(ticket) => store
+            .open_findings(ticket)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|finding| (finding.id.0, finding.body))
+            .collect(),
+        None => Vec::new(),
+    };
+    let label = format!("A-{}", before.id);
+    Ok(crate::session_age::handoff(
+        Some((&label, &final_text)),
+        &findings,
+    ))
+}
+
 /// Build `row`'s brief, record it with the row running, and start its job.
 fn start(
     store: &Store,
@@ -445,16 +536,49 @@ fn start(
             .is_none_or(|context| context > role.compact_window_tokens / 2),
         _ => false,
     };
+    // The session-age rule (`crate::session_age`): another model or
+    // harness starts fresh; past the harness's cache TTL, a transcript over
+    // `[jobs] resume_max_tokens` starts fresh with a handoff.
+    let age = match (&before, &session) {
+        (Some(before), Some(session)) => Some(session_age(
+            store,
+            config,
+            session,
+            before.model.as_deref(),
+            &name,
+        )?),
+        _ => None,
+    };
+    // The session-age rule decides: inside the TTL, or under the limit, a
+    // session is resumed, whatever the window (D-tokens-1).
+    let past_half = past_half && age != Some(Verdict::Resume);
     let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
         let session = session.as_ref().filter(|session| session.job.is_some())?;
         let ended_well = matches!(
             before.end_reason,
-            Some(EndReason::Waiting | EndReason::Settled)
+            Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
         );
         let handle = before.handle.clone().map(JobHandle)?;
-        (ended_well && before.model.as_deref() == Some(name.as_str()) && jobs.can_resume(&handle))
-            .then_some((before, session, handle))
+        (ended_well
+            && age == Some(Verdict::Resume)
+            && before.model.as_deref() == Some(name.as_str())
+            && jobs.same_harness(&handle, &name)
+            && jobs.can_resume(&handle))
+        .then_some((before, session, handle))
     });
+    // A session the rule starts fresh for its size is sent its own final
+    // text whole and the PR's unsettled findings, not the cut final text
+    // alone of the returning-subject block.
+    let text = match (&before, age) {
+        (Some(before), Some(Verdict::Handoff)) => {
+            let handoff = activation_handoff(store, before)?;
+            match handoff.is_empty() {
+                true => text,
+                false => format!("{}\n\n{handoff}", text.trim_end()),
+            }
+        }
+        _ => text,
+    };
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;
     let applied = brief
@@ -603,7 +727,7 @@ fn start(
                 session.id,
                 shown_seq,
                 shown_event,
-                &brief.stable_hash(),
+                &brief.fixed_record(),
                 &handle.0,
             )
             .map_err(|error| error.to_string())?;
@@ -1422,6 +1546,87 @@ mod tests {
         assert!(alert.contains(&format!("A-{second}")) && alert.contains("twice"));
         assert!(h.tick().is_empty());
         assert_eq!(h.rows().len(), 2);
+    }
+
+    /// `yardd` stops and starts again a minute later: a new run.
+    fn restart_yardd(h: &Harness) {
+        h.clock.advance(Duration::from_secs(60));
+        h.store.start_yardd_run().unwrap();
+    }
+
+    /// t-1114: an activation left running across a restart of `yardd`,
+    /// whose job the restart cut off, ends `interrupted`: after an
+    /// unsettled one on the same subject it raises no "failed twice"
+    /// alert and is queued again.
+    #[test]
+    fn an_activation_cut_off_by_a_restart_after_an_unsettled_one_is_queued_again_with_no_alert() {
+        let h = harness("");
+        h.store.start_yardd_run().unwrap();
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        // The first exits without posting: unsettled, and started again.
+        let [first] = h.tick().try_into().unwrap();
+        // The restart is running when yardd restarts, and its job is lost.
+        h.jobs.script_cut(JobKind::Activation);
+        let [second] = h.tick().try_into().unwrap();
+        h.jobs.hold(true);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(second).state, ActivationState::Running);
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+        assert_eq!(h.row(second).retry_of, Some(first));
+        restart_yardd(&h);
+        h.jobs.hold(false);
+        let [third] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Interrupted));
+        assert_eq!(h.row(third).retry_of, Some(second));
+        assert!(h.alerts().is_empty(), "{:?}", h.alerts());
+        // A real failure after it is the second in a row: the interrupted
+        // one is skipped, so it alerts (D-1114-1, 3).
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(third).end_reason, Some(EndReason::Unsettled));
+        let [alert] = h.alerts().try_into().unwrap();
+        assert!(alert.contains(&format!("A-{third}")) && alert.contains("twice"));
+    }
+
+    /// D-1114-1, 2: a job the new run saw still running, that ends lost
+    /// later while yardd stays up, is a real failure and alerts.
+    #[test]
+    fn a_job_that_survived_the_restart_and_is_lost_later_fails_and_alerts() {
+        let h = harness("");
+        h.store.start_yardd_run().unwrap();
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        let [first] = h.tick().try_into().unwrap();
+        h.jobs.script_cut(JobKind::Activation);
+        let [second] = h.tick().try_into().unwrap();
+        h.jobs.hold(true);
+        assert!(h.tick().is_empty());
+        restart_yardd(&h);
+        // The new run finds it still running.
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(second).state, ActivationState::Running);
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+        let [alert] = h.alerts().try_into().unwrap();
+        assert!(alert.contains(&format!("A-{second}")) && alert.contains("twice"));
+    }
+
+    /// D-1114-1, 2: a job lost while yardd stays up is a real failure, and
+    /// a second one in a row still alerts.
+    #[test]
+    fn a_job_lost_while_yardd_stays_up_fails_and_a_second_alerts() {
+        let h = harness("");
+        h.store.start_yardd_run().unwrap();
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        h.jobs.script_cut(JobKind::Activation);
+        h.jobs.script_cut(JobKind::Activation);
+        let [first] = h.tick().try_into().unwrap();
+        let [second] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+        let [alert] = h.alerts().try_into().unwrap();
+        assert!(alert.contains(&format!("A-{second}")) && alert.contains("twice"));
     }
 
     /// t-1075: a ticket closed while its park activation fails a second
@@ -2958,14 +3163,27 @@ mod tests {
                 h.tick();
                 next = again(&h);
             }
+            EndReason::Interrupted => {
+                h.jobs.script_cut(JobKind::Activation);
+                h.jobs.hold(true);
+                h.park(t1);
+                [first] = h.tick().try_into().unwrap();
+                restart_yardd(&h);
+                h.jobs.hold(false);
+                [next] = h.tick().try_into().unwrap();
+            }
         }
         assert_eq!(h.row(first).end_reason, Some(end));
         (h, first, next)
     }
 
     #[test]
-    fn the_next_activation_resumes_the_session_only_after_waiting_or_settled() {
-        for end in [EndReason::Waiting, EndReason::Settled] {
+    fn the_next_activation_resumes_the_session_only_after_waiting_settled_or_interrupted() {
+        for end in [
+            EndReason::Waiting,
+            EndReason::Settled,
+            EndReason::Interrupted,
+        ] {
             let (h, first, next) = next_after(end);
             let [(from, _)] = h.jobs.resumed().try_into().unwrap();
             assert_eq!(Some(from.0), h.row(first).handle, "{end:?}");
@@ -2975,7 +3193,7 @@ mod tests {
     }
 
     #[test]
-    fn the_next_activation_starts_fresh_after_unsettled_timeout_failed_stopped_or_compacted() {
+    fn the_next_activation_starts_fresh_after_any_other_end() {
         for end in [
             EndReason::Unsettled,
             EndReason::Timeout,
@@ -2987,7 +3205,8 @@ mod tests {
             assert!(h.jobs.resumed().is_empty(), "{end:?}");
             let row = h.row(next);
             assert_eq!((row.resumes, row.resumed), (Some(first), false), "{end:?}");
-            if end != EndReason::Timeout {
+            // A timeout's and a cut job's are not scripted with a text.
+            if !matches!(end, EndReason::Timeout) {
                 let brief = h.jobs.started().last().unwrap().brief.clone();
                 let text = format!("A-{first}'s final text:\nearlier words");
                 assert!(brief.contains(&text), "{end:?}\n{brief}");
@@ -5106,6 +5325,97 @@ mod tests {
         assert!(!second.contains("newest rule first"), "{second}");
     }
 
+    /// One turn of a resumable session on topic `root`: it runs and ends
+    /// waiting on its own reply.
+    fn waiting_turn(h: &Harness, root: i64) {
+        h.jobs.hold(true);
+        let [id] = h.tick().try_into().unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.jobs.hold(false);
+        h.tick();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+    }
+
+    fn always_lesson(text: &str, evidence: i64, replaces: Option<i64>) -> NewLesson {
+        NewLesson {
+            role: ROLE.to_string(),
+            kind: LessonKind::Fact,
+            scopes: vec!["always".to_string()],
+            evidence: format!("P-{evidence}"),
+            text: text.to_string(),
+            replaces,
+        }
+    }
+
+    #[test]
+    fn a_changed_always_lesson_reaches_a_resumed_session_alone() {
+        let h = harness("");
+        h.jobs.resumable();
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        let kept = h
+            .store
+            .add_lesson(&always_lesson("KEPT-LESSON stays", root, None), 8000)
+            .unwrap()
+            .id;
+        let old = h
+            .store
+            .add_lesson(&always_lesson("OLD-LESSON goes", root, None), 8000)
+            .unwrap()
+            .id;
+        waiting_turn(&h, root);
+        let new = h
+            .store
+            .add_lesson(&always_lesson("NEW-LESSON comes", root, Some(old)), 8000)
+            .unwrap()
+            .id;
+        h.post("surveyor", "", PostKind::Post, Some(root));
+        waiting_turn(&h, root);
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        let fixed = section(&prompt, "Lessons, always: what changed");
+        assert!(
+            fixed.contains(&format!("- L-{new}: NEW-LESSON comes")),
+            "{prompt}"
+        );
+        assert!(fixed.contains(&format!("L-{old}")), "{prompt}");
+        assert!(!prompt.contains(&format!("L-{kept}")), "{prompt}");
+        assert!(!prompt.contains("KEPT-LESSON"), "{prompt}");
+        let charter = std::fs::read_to_string(h.config.role(ROLE).charter.unwrap()).unwrap();
+        let line = charter
+            .lines()
+            .rfind(|line| !line.trim().is_empty())
+            .unwrap();
+        assert!(!prompt.contains(line), "{prompt}");
+        assert!(!prompt.contains("## Charter"), "{prompt}");
+        assert!(!prompt.contains("## Authority"), "{prompt}");
+        assert!(!prompt.contains("## How an activation works"), "{prompt}");
+        assert!(prompt.contains("replaces the earlier one"), "{prompt}");
+    }
+
+    #[test]
+    fn a_changed_charter_reaches_a_resumed_session_without_the_rest_of_the_fixed_part() {
+        let h = harness("");
+        h.jobs.resumable();
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.store
+            .add_lesson(&always_lesson("KEPT-LESSON stays", root, None), 8000)
+            .unwrap();
+        waiting_turn(&h, root);
+        std::fs::write(
+            h.config.role(ROLE).charter.unwrap(),
+            "# Flywheel\n\nLand tickets, newest rule first.\n",
+        )
+        .unwrap();
+        h.post("surveyor", "", PostKind::Post, Some(root));
+        waiting_turn(&h, root);
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(prompt.contains("## Charter"), "{prompt}");
+        assert!(prompt.contains("newest rule first"), "{prompt}");
+        assert!(!prompt.contains("KEPT-LESSON"), "{prompt}");
+        assert!(!prompt.contains("## Lessons, always"), "{prompt}");
+        assert!(!prompt.contains("## Authority"), "{prompt}");
+        assert!(!prompt.contains("## How an activation works"), "{prompt}");
+    }
+
     #[test]
     fn a_session_reset_starts_fresh_with_the_returning_subject_block() {
         let h = harness("");
@@ -5496,8 +5806,15 @@ mod tests {
     }
 
     #[test]
-    fn with_compaction_hooks_off_a_session_past_half_the_window_is_not_resumed() {
-        for (context, resumed) in [(60_000, false), (40_000, true)] {
+    fn with_compaction_hooks_off_the_session_age_rule_decides_not_the_window() {
+        // (context, seconds after the last turn, resumed): inside the TTL or
+        // under the limit a session resumes, past half the window or not.
+        for (context, later, resumed) in [
+            (60_000, 0, true),
+            (60_000, 7_200, true),
+            (200_000, 0, true),
+            (200_000, 7_200, false),
+        ] {
             let h = harness("compaction_hooks = false\ncompact_window_tokens = 100000");
             h.jobs.resumable();
             let t1 = ticket(&h.store, "one", &[]).id;
@@ -5507,11 +5824,97 @@ mod tests {
             });
             h.settled_park(t1);
             h.jobs.use_usage(Usage::default());
+            h.clock.advance(Duration::from_secs(later));
             h.park(t1);
             h.jobs.hold(true);
             h.tick();
-            assert_eq!(h.jobs.resumed().len() == 1, resumed, "{context}");
+            assert_eq!(h.jobs.resumed().len() == 1, resumed, "{context} {later}");
         }
+    }
+
+    #[test]
+    fn a_session_whose_harness_changed_on_the_same_model_starts_fresh() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.settled_park(t1);
+        h.jobs.change_harness();
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        assert_eq!(h.jobs.resumed(), Vec::new());
+    }
+
+    #[test]
+    fn a_session_past_the_ttl_over_the_limit_starts_fresh_with_the_whole_final_text_and_findings() {
+        use crate::store::{Cause, Held, ReviewKind};
+        use crate::types::CommitSha;
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let lease = Duration::from_secs(3_600);
+        h.store.claim(t1, "lane-a", lease).unwrap();
+        let run = h.store.start_run(t1, "lane-host").unwrap();
+        let review = h.store.new_job(run, t1, JobKind::Review).unwrap().id;
+        let commit = CommitSha("c1".to_string());
+        let (_, ids) = h
+            .store
+            .record_review(
+                Held {
+                    ticket: t1,
+                    holder: "lane-a",
+                    lease,
+                },
+                ReviewKind::Code,
+                &commit,
+                review,
+                &[(
+                    "the cache is never warmed".to_string(),
+                    Cause::Implementation,
+                )],
+                |id, ids| {
+                    crate::conductor::Event::Reviewed {
+                        node: None,
+                        job: review,
+                        review: id,
+                        commit: commit.clone(),
+                        findings: ids.to_vec(),
+                        kind: ReviewKind::Code,
+                        causes: vec![Cause::Implementation; ids.len()],
+                    }
+                    .to_row()
+                },
+            )
+            .unwrap();
+        let long = format!("{}END-OF-FINAL-TEXT", "y".repeat(3_000));
+        h.jobs.script_text(
+            JobKind::Activation,
+            JobState::Succeeded,
+            JobOutput::None,
+            &long,
+        );
+        h.jobs.use_usage(Usage {
+            last_context: Some(200_000),
+            ..Usage::default()
+        });
+        h.settled_park(t1);
+        h.jobs.use_usage(Usage::default());
+        h.clock.advance(Duration::from_secs(7_200));
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        assert_eq!(h.jobs.resumed(), Vec::new());
+        let started = h.jobs.started();
+        let brief = &started.last().unwrap().brief;
+        assert!(
+            brief.contains("## Handoff from the earlier session"),
+            "{brief}"
+        );
+        assert!(brief.contains(&long), "{brief}");
+        assert!(
+            brief.contains(&format!("- F-{}: the cache is never warmed", ids[0].0)),
+            "{brief}"
+        );
     }
 
     #[test]

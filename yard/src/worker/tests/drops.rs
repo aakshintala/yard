@@ -116,6 +116,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
             program: "claude".to_string(),
             models: vec!["example/".to_string()],
             carries_env: true,
+            cache_ttl_minutes: None,
         },
     );
     let runner = RemoteJobRunner {
