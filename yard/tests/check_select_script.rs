@@ -48,7 +48,10 @@ fn a_module_maps_to_its_lib_tests_and_its_test_binary() {
         ["lib ports::", "lib worker::"]
     );
     assert_eq!(
-        chosen(&["yard/tests/end_to_end/receipts.rs", "yard/tests/job_end.rs"]),
+        chosen(&[
+            "yard/tests/end_to_end/receipts.rs",
+            "yard/tests/job_end/fix_resume.rs"
+        ]),
         ["test end_to_end", "test job_end"]
     );
     assert_eq!(chosen(&["yard/harness/src/lib.rs"]), ["harness"]);

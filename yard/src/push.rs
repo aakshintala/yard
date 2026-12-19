@@ -297,6 +297,11 @@ pub struct Notice {
     pub thread: Option<i64>,
     /// When a permission card expires; `None` for every other notice.
     pub expires_at: Option<Timestamp>,
+    /// The thread's title, for a permission card, whose `title` is a fixed
+    /// line: what a keyed device is sent encrypted (D-311-1). Set by
+    /// [`Pusher::notify`] from the card's thread; `None` for every other
+    /// notice, and for a card whose thread is not found.
+    pub sealed_title: Option<String>,
 }
 
 impl Notice {
@@ -309,6 +314,7 @@ impl Notice {
             title: PERMISSION_BODY.to_string(),
             thread: Some(thread),
             expires_at: Some(expires_at),
+            sealed_title: None,
         }
     }
 
@@ -320,6 +326,7 @@ impl Notice {
             title: TEST_TITLE.to_string(),
             thread: None,
             expires_at: None,
+            sealed_title: None,
         }
     }
 
@@ -330,6 +337,7 @@ impl Notice {
             title: cut(title, TITLE_MAX_BYTES).to_string(),
             thread,
             expires_at: None,
+            sealed_title: None,
         }
     }
 
@@ -858,6 +866,19 @@ impl Pusher {
     /// A test passes every rule; a permission card passes the minute. The
     /// minute counts only a notification that is sent.
     pub fn notify(&mut self, store: &Store, notice: &Notice) -> Result<(), StoreError> {
+        let titled;
+        let notice = match (notice.why, notice.thread) {
+            (Why::Permission, Some(card)) if notice.sealed_title.is_none() => {
+                let mut with = notice.clone();
+                with.sealed_title = store.topic(card).ok().map(|topic| {
+                    let title = topic.stored_title.clone().unwrap_or_else(|| topic.title());
+                    cut(&title, TITLE_MAX_BYTES).to_string()
+                });
+                titled = with;
+                &titled
+            }
+            _ => notice,
+        };
         let now = self.clock.monotonic();
         if self.held_back(store, notice, None, now)? {
             return Ok(());
@@ -957,6 +978,7 @@ impl Pusher {
         let to = apns::To {
             device: &device.endpoint,
             environment: device.environment.as_deref().unwrap_or(""),
+            key: device.device_key.as_deref(),
             hosts: &console.push_hosts,
             topic: &settings.topic,
             token: &token,

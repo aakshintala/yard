@@ -665,7 +665,33 @@ impl Config {
         // first, so the rest deserializes as the role tables it is.
         let (authority, authority_given) = authority::take(&mut table)?;
         let as_written = sets.is_empty() && !authority_given;
+        // The watch's keys the file leaves unset (pipeline.md section 8).
+        let unset: Vec<&str> = ["stall", "churn", "idle"]
+            .into_iter()
+            .filter(|key| {
+                table
+                    .get("alerts")
+                    .and_then(toml::Value::as_table)
+                    .is_none_or(|alerts| !alerts.contains_key(*key))
+            })
+            .collect();
         let (mut config, standup, chair_given) = deserialize(text, table, as_written)?;
+        // The watch is the coordinator's: a config that names one routes the
+        // keys it leaves unset there, not to the pacing role.
+        if config
+            .roles
+            .as_ref()
+            .is_some_and(|roles| roles.contains_key("coordinator"))
+        {
+            for key in unset {
+                let to = RoleList::of(&["coordinator"]);
+                match key {
+                    "stall" => config.alerts.stall = to,
+                    "churn" => config.alerts.churn = to,
+                    _ => config.alerts.idle = to,
+                }
+            }
+        }
         config.file = std::sync::Arc::new((text.to_string(), base.to_path_buf()));
         config.standup = standup;
         config.authority = authority;

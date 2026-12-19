@@ -50,7 +50,7 @@ pub struct Parts {
     pub full: bool,
     /// Send would send now.
     pub ready: bool,
-    /// Send's key, and its name: "Send", or "Send answer" with a picked option.
+    /// Send's key, and its name.
     pub send_key: &'static str,
     pub send_label: &'static str,
     /// The draft is being sent: nothing is attached meanwhile.
@@ -60,10 +60,18 @@ pub struct Parts {
 
 /// The text field as the box's state wants it: one line while not focused; while focused,
 /// growing with its text up to 40% of the screen's height. The box draws its own border.
+///
+/// The keyboard's Return makes a new line and Send sends (app.md, Lists and quotes), so the
+/// field asks for a plain Return: Rune then shows the keyboard's default return key, not "send"
+/// (t-1141).
 pub fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
-    let field = field.plain().width(None).on_key_preview(
-        move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| super::mac_box::key(st, to, ev, tx),
-    );
+    let field = field
+        .plain()
+        .width(None)
+        .return_inserts_newline(true)
+        .on_key_preview(move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            super::mac_box::key(st, to, ev, tx)
+        });
     if device.boxed.on == Some(to) {
         field
             .auto_grow(1, 64)
@@ -271,12 +279,13 @@ pub fn menu(st: &State, k: &Kit, layer: &mut Vec<El>) {
         .build_overlay(k, layer);
 }
 
-/// A thread's reply box. `send` is whether Send would send now, and its name.
+/// A thread's reply box. `ready` is whether Send would send now. Send sends the reply only: a
+/// picked option is answered by its card's own Send answer.
 pub fn reply(
     t: &Thread,
     field: El,
     chips: Option<El>,
-    send: (bool, &'static str),
+    ready: bool,
     device: &Device,
     k: &Kit,
 ) -> El {
@@ -286,11 +295,10 @@ pub fn reply(
         field_key: "reply",
         label: "Reply",
         text: t.draft.text.clone(),
-        // A picked option makes Send answer ready with no note, so the row offers Send too.
-        full: !t.draft.text.trim().is_empty() || !t.files.is_empty() || t.cards.pick.is_some(),
-        ready: send.0,
+        full: !t.draft.text.trim().is_empty() || !t.files.is_empty(),
+        ready,
         send_key: "send",
-        send_label: send.1,
+        send_label: "Send",
         sending: t.sending,
         chips,
     };
@@ -452,6 +460,26 @@ pub(crate) mod tests {
             _ => String::new(),
         });
         assert!(draft.contains("second"), "the draft stays: {draft:?}");
+    }
+
+    /// Return makes a new line in the iPhone box and sends nothing (t-1141): the field asks for a
+    /// plain Return, which is also what gives the keyboard its default return key, not "send".
+    #[test]
+    fn return_inserts_newline_in_the_reply_box_and_sends_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        focus(&mut rt);
+        for c in "Hi".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        press(&mut rt, Key::Enter);
+        frame(&mut rt);
+        let draft = crate::ui_tests::read(&mut rt, |st| match st.top() {
+            Screen::Thread(t) => t.draft.text.clone(),
+            _ => String::new(),
+        });
+        assert_eq!(draft, "Hi\n", "Return made a new line and sent nothing");
+        assert!(has(&rt, "phone-controls"), "the box keeps its focus");
     }
 
     #[test]
@@ -635,7 +663,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_picked_option_offers_send_answer_in_the_unfocused_row_with_no_note() {
+    fn a_picked_option_puts_no_send_in_the_unfocused_row_with_no_note() {
+        // The answer is the card's own Send answer: a pick alone gives the box nothing to send.
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         rt.update(|st, _| {
@@ -645,7 +674,7 @@ pub(crate) mod tests {
         });
         frame(&mut rt);
         assert!(!has(&rt, "phone-controls"));
-        assert!(has(&rt, "send"));
+        assert!(!has(&rt, "send"));
     }
 
     #[test]

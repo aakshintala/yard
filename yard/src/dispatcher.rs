@@ -80,6 +80,7 @@ mod passes;
 mod reserve;
 mod serving;
 mod upkeep;
+mod watch;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,
     stopped, takes_lane, unrooted_move,
@@ -199,6 +200,8 @@ pub struct Dispatcher {
     next_backup: Option<Duration>,
     /// When the closed wait spans were last deleted, on the same clock.
     last_span_delete: Option<Duration>,
+    /// When the watch last read, on the same clock (`watch`).
+    last_watch: Option<Duration>,
     /// When each repo's issues were last polled, on the same clock.
     last_poll: HashMap<String, Duration>,
     /// The release hold's reads (order.md, Amendment 2026-12-09).
@@ -252,6 +255,7 @@ impl Dispatcher {
             backup: None,
             next_backup: None,
             last_span_delete: None,
+            last_watch: None,
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
             hand_reads: hand_ci::HandReads::default(),
@@ -487,6 +491,8 @@ impl Dispatcher {
         self.ask_triage();
         self.read_hosts();
         self.read_serving();
+        // The watch's conditions alert as they open (D-1148-1).
+        self.watch();
         // A harness wait on a host whose worker is not connected cannot be
         // told from a gap: that host's own wait alerts (D-164-2). A
         // `serves_none` sent its one alert when it opened (D-820-1).

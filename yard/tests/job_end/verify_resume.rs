@@ -3,7 +3,10 @@
 //! a small fix in the findings' files resumes it, a fix over 200 lines or one
 //! touching another file is verified fresh.
 
-use super::*;
+use yard::ports::job_runner::{JobHandle, JobKind, JobSpec};
+use yard::types::TicketId;
+
+use crate::world::*;
 
 /// A world whose reviews and verifies run on one model, so the session-age
 /// rule allows the resume, with the fix's diff since the reviewed head
