@@ -462,3 +462,318 @@ fn compactions_are_counted_on_the_day_each_happened_not_the_day_its_activation_e
     let by = |day: &str| days.iter().find(|d| d.day == day).unwrap().compactions;
     assert_eq!((by("1970-01-01"), by("1970-01-02")), (1, 0));
 }
+
+/// The text up to and including the fixed part's closing line.
+fn fixed(text: &str) -> &str {
+    let end = text.find(crate::brief::FIXED_CLOSE).unwrap() + crate::brief::FIXED_CLOSE.len();
+    &text[..end]
+}
+
+#[test]
+fn restore_is_a_fresh_brief_with_the_subject_header_and_the_first_briefs_fixed_part() {
+    let h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.jobs.hold(true);
+    h.park(t1);
+    let [id] = h.tick().try_into().unwrap();
+    let first = h.jobs.started().last().unwrap().brief.clone();
+    // A commitment made after the session started.
+    h.store
+        .add_commitment(
+            ROLE,
+            &format!("ticket:{t1}:merged"),
+            "file the follow-up",
+            30,
+        )
+        .unwrap();
+    let restored = h.restore(id, "m1");
+    assert_eq!(fixed(&restored), fixed(&first));
+    assert!(restored.contains("file the follow-up"), "{restored}");
+    // Every part but the subject is the brief built now, byte for byte.
+    let fresh = h.fresh(id).framed();
+    let subject = section(&fresh, "Subject");
+    let header = section(&restored, "Subject");
+    assert!(!subject.is_empty() && !header.is_empty());
+    assert_eq!(restored, fresh.replacen(subject, header, 1));
+    assert!(header.starts_with(&format!("Ticket {t1} (")), "{header}");
+    assert!(
+        header.contains(&format!("`yard ticket show {t1}`")),
+        "{header}"
+    );
+    assert!(
+        header.contains("### The newest posts on the subject\n"),
+        "{header}"
+    );
+}
+
+#[test]
+fn a_compaction_restore_recorded_is_counted_once_and_does_not_stop_the_activation() {
+    let h = harness("");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    let [id] = h.tick().try_into().unwrap();
+    h.restore(id, "m1");
+    h.restore(id, "m1");
+    assert_eq!(h.store.compactions_recorded(id).unwrap(), 1);
+    let session = h.row(id).session_id.unwrap();
+    assert_eq!(h.store.role_session(session).unwrap().compactions, 1);
+    h.jobs.use_usage(Usage {
+        compactions: Some(1),
+        ..Usage::default()
+    });
+    h.jobs.hold(false);
+    h.tick();
+    h.jobs.use_usage(Usage::default());
+    assert_ne!(h.row(id).end_reason, Some(EndReason::Compacted));
+    assert!(h.role_alerts().is_empty());
+    let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+    assert_eq!((day.compactions, day.sessions), (1, 1));
+}
+
+#[test]
+fn a_compacted_end_restarts_once_and_a_second_gives_one_alert_with_the_writes() {
+    let mut h = harness("");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.writing(Some(first));
+    let wrote = h.post(ROLE, "surveyor", PostKind::Post, None);
+    // A write that is no row of `writes`: a miss it marked.
+    let miss = h
+        .store
+        .add_miss(wrote, "context", ROLE, "asked again")
+        .unwrap()
+        .id;
+    h.writing(None);
+    h.jobs.use_usage(Usage {
+        compactions: Some(1),
+        ..Usage::default()
+    });
+    // The restart, and the role's activation on the alert it was sent.
+    let started = h.tick();
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Compacted));
+    let [second] = started
+        .iter()
+        .copied()
+        .filter(|id| h.row(*id).retry_of == Some(first))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    // The session was reset: the restart is fresh.
+    assert!(h.jobs.resumed().is_empty());
+    // The restart only marks a miss: the combined alert lists it.
+    h.writing(Some(second));
+    let miss_two = h
+        .store
+        .add_miss(wrote, "commitment", ROLE, "dropped it")
+        .unwrap()
+        .id;
+    h.writing(None);
+    let [alert] = h.role_alerts().try_into().unwrap();
+    assert!(alert.contains("was compacted"), "{alert}");
+    assert!(
+        alert.contains(&format!(
+            "A-{first} wrote: post P-{wrote}, miss marked M-{miss}"
+        )),
+        "{alert}"
+    );
+    assert!(h.alerts().is_empty());
+    // The second compacted end in the chain starts nothing and gives
+    // one alert, carrying the failure and the writes.
+    h.tick();
+    h.jobs.use_usage(Usage::default());
+    assert_eq!(h.row(second).end_reason, Some(EndReason::Compacted));
+    assert!(h.rows().iter().all(|row| row.retry_of != Some(second)));
+    let of_second = |alerts: Vec<String>| -> Vec<String> {
+        let name = format!("A-{second}");
+        alerts
+            .into_iter()
+            .filter(|alert| alert.contains(&name))
+            .collect()
+    };
+    assert!(of_second(h.role_alerts()).is_empty());
+    let [failed] = of_second(h.alerts()).try_into().unwrap();
+    assert!(failed.contains("twice"), "{failed}");
+    assert!(
+        failed.contains(&format!("A-{second} wrote: miss marked M-{miss_two}")),
+        "{failed}"
+    );
+}
+
+#[test]
+fn with_compaction_hooks_off_the_session_age_rule_decides_not_the_window() {
+    // (context, seconds after the last turn, resumed): inside the TTL or
+    // under the limit a session resumes, past half the window or not.
+    for (context, later, resumed) in [
+        (60_000, 0, true),
+        (60_000, 7_200, true),
+        (200_000, 0, true),
+        (200_000, 7_200, false),
+    ] {
+        let h = harness("compaction_hooks = false\ncompact_window_tokens = 100000");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.use_usage(Usage {
+            last_context: Some(context),
+            ..Usage::default()
+        });
+        h.settled_park(t1);
+        h.jobs.use_usage(Usage::default());
+        h.clock.advance(Duration::from_secs(later));
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        assert_eq!(h.jobs.resumed().len() == 1, resumed, "{context} {later}");
+    }
+}
+
+#[test]
+fn a_session_whose_harness_changed_on_the_same_model_starts_fresh() {
+    let h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.settled_park(t1);
+    h.jobs.change_harness();
+    h.park(t1);
+    h.jobs.hold(true);
+    h.tick();
+    assert_eq!(h.jobs.resumed(), Vec::new());
+}
+
+#[test]
+fn a_session_past_the_ttl_over_the_limit_starts_fresh_with_the_whole_final_text_and_findings() {
+    use crate::store::{Cause, Held, ReviewKind};
+    use crate::types::CommitSha;
+    let h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    let lease = Duration::from_secs(3_600);
+    h.store.claim(t1, "lane-a", lease).unwrap();
+    let run = h.store.start_run(t1, "lane-host").unwrap();
+    let review = h.store.new_job(run, t1, JobKind::Review).unwrap().id;
+    let commit = CommitSha("c1".to_string());
+    let (_, ids) = h
+        .store
+        .record_review(
+            Held {
+                ticket: t1,
+                holder: "lane-a",
+                lease,
+            },
+            ReviewKind::Code,
+            &commit,
+            review,
+            &[(
+                "the cache is never warmed".to_string(),
+                Cause::Implementation,
+            )],
+            |id, ids| {
+                crate::conductor::Event::Reviewed {
+                    node: None,
+                    job: review,
+                    review: id,
+                    commit: commit.clone(),
+                    findings: ids.to_vec(),
+                    kind: ReviewKind::Code,
+                    causes: vec![Cause::Implementation; ids.len()],
+                }
+                .to_row()
+            },
+        )
+        .unwrap();
+    let long = format!("{}END-OF-FINAL-TEXT", "y".repeat(3_000));
+    h.jobs.script_text(
+        JobKind::Activation,
+        JobState::Succeeded,
+        JobOutput::None,
+        &long,
+    );
+    h.jobs.use_usage(Usage {
+        last_context: Some(200_000),
+        ..Usage::default()
+    });
+    h.settled_park(t1);
+    h.jobs.use_usage(Usage::default());
+    h.clock.advance(Duration::from_secs(7_200));
+    h.park(t1);
+    h.jobs.hold(true);
+    h.tick();
+    assert_eq!(h.jobs.resumed(), Vec::new());
+    let started = h.jobs.started();
+    let brief = &started.last().unwrap().brief;
+    assert!(
+        brief.contains("## Handoff from the earlier session"),
+        "{brief}"
+    );
+    assert!(brief.contains(&long), "{brief}");
+    assert!(
+        brief.contains(&format!("- F-{}: the cache is never warmed", ids[0].0)),
+        "{brief}"
+    );
+}
+
+#[test]
+fn the_activation_directory_gets_the_hooks_merged_and_no_other_setting_changed() {
+    let dir = crate::testing::TempDir::new("activation-hooks", "merge");
+    let path = dir.join(HOOK_SETTINGS);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let theirs = json!({"model": "m", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}});
+    std::fs::write(&path, theirs.to_string()).unwrap();
+    hook_settings(&dir, true).unwrap();
+    let read = || -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+    };
+    let on = read();
+    assert_eq!(on["model"], "m");
+    assert_eq!(on["hooks"]["Stop"], theirs["hooks"]["Stop"]);
+    assert_eq!(
+        on["hooks"]["PreCompact"][0]["hooks"][0]["command"],
+        "yard activation compact-note"
+    );
+    assert_eq!(on["hooks"]["SessionStart"][0]["matcher"], "compact");
+    assert_eq!(
+        on["hooks"]["SessionStart"][0]["hooks"][0]["command"],
+        "yard activation restore"
+    );
+    hook_settings(&dir, true).unwrap();
+    assert_eq!(read(), on);
+    hook_settings(&dir, false).unwrap();
+    assert_eq!(read(), theirs);
+}
+
+#[test]
+fn a_start_writes_the_hooks_and_the_window_into_the_job() {
+    let h = harness("compact_window_tokens = 120000");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    h.tick();
+    let spec = h.jobs.started().last().unwrap().clone();
+    let settings = std::fs::read_to_string(spec.worktree.join(HOOK_SETTINGS)).unwrap();
+    assert!(settings.contains("yard activation restore"), "{settings}");
+    let job = spec.activation.unwrap();
+    assert_eq!(job.compact_window_tokens, 120_000);
+}
+
+#[test]
+fn the_hooks_input_names_the_compaction_by_the_transcripts_last_boundary() {
+    let dir = crate::testing::TempDir::new("activation-hooks", "transcript");
+    let transcript = dir.join("t.jsonl");
+    let lines = [
+        json!({"type": "user"}),
+        json!({"type": "system", "subtype": "compact_boundary", "uuid": "a",
+               "compactMetadata": {"preTokens": 1}}),
+        json!({"type": "system", "subtype": "compact_boundary", "uuid": "b",
+               "compactMetadata": {"preTokens": 155000, "postTokens": 21000}}),
+        json!({"type": "user", "isCompactSummary": true}),
+    ];
+    let text: Vec<String> = lines.iter().map(|line| line.to_string()).collect();
+    std::fs::write(&transcript, text.join("\n")).unwrap();
+    let hook = json!({"hook_event_name": "SessionStart", "source": "compact",
+                      "transcript_path": transcript.display().to_string()});
+    assert_eq!(
+        compaction_of(&hook),
+        (Some(155_000), Some(21_000), Some("turns:0".to_string()))
+    );
+    let read = json!({"before": 9, "after": null, "mark": "c"});
+    assert_eq!(compaction_of(&read), (Some(9), None, Some("c".to_string())));
+    assert_eq!(compaction_of(&json!({})), (None, None, None));
+}
