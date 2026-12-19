@@ -456,8 +456,8 @@ const BUG_FILINGS: [&str; 3] = ["finding.filed", "sighting.filed", "flake.filed"
 /// open bug filed by `finding.filed`, `sighting.filed` or `flake.filed`, in a
 /// repo with a milestone, still had none 24 hours after it was filed, and
 /// `yardd` sent note `post` about it to role `to`. `to` is the bug's repo's
-/// triage role: its `[repos.<name>.import] triage` when set, else `[console]
-/// triage`, else surveyor (`Config::repo_triage`, D-741-1); `[console] triage`
+/// triage role: its `[repos.<name>.import] triage` when set, else the repo's
+/// `role` (`Config::repo_triage`, D-741-1, D-1064-1); `[console] triage`
 /// keeps placing the owner's threads. Written once a bug.
 pub const TRIAGE_ASKED: &str = "triage.asked";
 
@@ -467,7 +467,7 @@ pub const TRIAGE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 
 impl Store {
     /// Post once to its repo's triage role ([`super::ParkRouting::repo_triage`]:
-    /// the repo's `import.triage`, else `[console] triage`; D-741-1) about each open bug the conductor filed
+    /// the repo's `import.triage`, else its `role`; D-741-1, D-1064-1) about each open bug the conductor filed
     /// from a review finding or a flake, in a repo with at least one
     /// milestone, that still has no milestone 24 hours after it was filed
     /// (`docs/design/order.md`, Amendment 2026-12-10, O8; D-531-1). The note

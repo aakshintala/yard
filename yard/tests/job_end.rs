@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use serde_json::json;
 use yard::conductor::{Conductor, Event, Outcome, ParkReason, Report, Step, Wait};
+use yard::config::Questions;
 use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
@@ -23,7 +24,7 @@ use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{
     Diagnosis, JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
 };
-use yard::store::{LanePlace, NewTicket, Store, StoreError, TicketKind};
+use yard::store::{LanePlace, NewTicket, ParkRouting, Store, StoreError, TicketKind};
 use yard::types::{PrNumber, TicketId, Tier, Timestamp};
 
 const REPO: &str = "example/widgets";
@@ -1851,38 +1852,57 @@ fn a_question_pass_ends_through_the_tool() {
     assert!(asked.get("warning").is_none(), "{asked}");
 }
 
-/// P3: a `question` parks with reason `question`, for the role its kind
-/// names: `design` to surveyor, `process` to flywheel, `tools` to
-/// switchyard. The park's text carries the question and what was checked.
+/// P3: a `question` parks with reason `question`, for the role `[questions]`
+/// names for its kind: `design` to surveyor, `process` to flywheel, `tools`
+/// to switchyard. With no `[questions]`, it parks for the ticket's repo's
+/// role (parks.md section 2, D-1064-1), whatever its kind. The park's text
+/// carries the question and what was checked.
 #[test]
 fn a_question_parks_for_the_role_its_kind_names() {
+    let named = |role: &str| Some(role.to_string());
+    let by_kind = Questions {
+        design: named("surveyor"),
+        process: named("flywheel"),
+        tools: named("switchyard"),
+    };
     for (kind, role) in [
         ("design", "surveyor"),
         ("process", "flywheel"),
         ("tools", "switchyard"),
     ] {
-        let world = World::new(&format!("route-{kind}"));
-        let ticket = world.ticket();
-        let form = json!({
-            "question": "Refuse or evict? Refuse keeps the API.",
-            "kind": kind,
-            "checked": "docs/widgets.md, all of it",
-            "summary": "whether to refuse or evict",
-        });
-        world.ends_with(JobKind::Build, ticket, "question", form.to_string());
+        for (questions, expected) in [
+            (by_kind.clone(), role),
+            (Questions::default(), "coordinator"),
+        ] {
+            let mut world = World::new(&format!("route-{kind}-{expected}"));
+            let routing = ParkRouting {
+                questions,
+                repo_roles: [(REPO.to_string(), "coordinator".to_string())].into(),
+                ..ParkRouting::default()
+            };
+            world.store.set_routing(routing).unwrap();
+            let ticket = world.ticket();
+            let form = json!({
+                "question": "Refuse or evict? Refuse keeps the API.",
+                "kind": kind,
+                "checked": "docs/widgets.md, all of it",
+                "summary": "whether to refuse or evict",
+            });
+            world.ends_with(JobKind::Build, ticket, "question", form.to_string());
 
-        let report = world.run(ticket);
+            let report = world.run(ticket);
 
-        let Outcome::Park(park) = report.outcome else {
-            panic!("expected a park: {report:?}");
-        };
-        assert_eq!(park.reason, ParkReason::Question, "{kind}");
-        assert_eq!(park.step, Step::Build, "{kind}");
-        assert!(park.seen.contains("Refuse or evict?"), "{}", park.seen);
-        assert!(park.seen.contains("docs/widgets.md"), "{}", park.seen);
-        let parked = world.named(ticket, "parked");
-        assert_eq!(parked[0]["reason"], "question", "{kind}");
-        assert_eq!(parked[0]["for"], role, "{kind}");
+            let Outcome::Park(park) = report.outcome else {
+                panic!("expected a park: {report:?}");
+            };
+            assert_eq!(park.reason, ParkReason::Question, "{kind}");
+            assert_eq!(park.step, Step::Build, "{kind}");
+            assert!(park.seen.contains("Refuse or evict?"), "{}", park.seen);
+            assert!(park.seen.contains("docs/widgets.md"), "{}", park.seen);
+            let parked = world.named(ticket, "parked");
+            assert_eq!(parked[0]["reason"], "question", "{kind}");
+            assert_eq!(parked[0]["for"], expected, "{kind} {expected}");
+        }
     }
 }
 

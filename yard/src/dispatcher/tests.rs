@@ -377,13 +377,14 @@ fn the_daily_delete_removes_github_calls_past_their_days() {
     assert_eq!(routes(&dispatcher.store), ["/new"]);
 }
 
-/// Order O8 (D-531-1, D-741-1): in a repo with no `import.triage`, the
-/// post goes to `[console] triage`, not to `surveyor`.
+/// Order O8 (D-531-1, D-741-1, D-1064-1): in a repo with no
+/// `import.triage`, the post goes to the repo's role, not to `[console]
+/// triage`.
 #[test]
-fn an_untriaged_bug_is_posted_to_the_console_triage_role() {
+fn an_untriaged_bug_is_posted_to_the_repos_role() {
     let dir = TempDir::new("disp", "triage-role");
     let text = format!(
-        "{}\n[console]\nlisten = \"127.0.0.1:0\"\ntriage = \"flywheel\"\n",
+        "{}\n[console]\nlisten = \"127.0.0.1:0\"\ntriage = \"switchyard\"\n",
         crate::config::testing::text("yard.db")
     );
     let config = Config::parse(&text, dir.path()).unwrap();

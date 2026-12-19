@@ -245,7 +245,7 @@ impl Pass {
             _ => CHECK.to_string(),
         };
         let repo = format!(
-            "[repos.\"{REPO}\"]\nbase_branch = \"main\"\ncheck = {check:?}\n\
+            "[repos.\"{REPO}\"]\nbase_branch = \"main\"\nrole = \"flywheel\"\ncheck = {check:?}\n\
              ci_start_minutes = 15\nrequired_checks = [\"ci\"]\nmain_checks = [\"ci\"]\n\n"
         );
         let url = github.url.clone();

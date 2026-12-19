@@ -652,7 +652,9 @@ impl Lane {
                     .is_some_and(|c| c.capacity().is_some())
         });
 
-        let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+        let store = Store::open(&config.database, Arc::new(SystemClock))
+            .unwrap()
+            .with_routing(config.park_routing());
         let ticket = store
             .new_ticket(&NewTicket {
                 github_issue: None,
