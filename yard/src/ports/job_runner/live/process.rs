@@ -41,17 +41,33 @@ pub(super) fn read_start(pid: u32) -> Start {
     else {
         return Start::Unreadable;
     };
-    let text = String::from_utf8_lossy(&out.stdout);
+    classify_ps(out.status.success(), &out.stdout, pid_exists(pid))
+}
+
+/// Whether `pid` names a process now (signal 0 reaches it, or is refused).
+fn pid_exists(pid: u32) -> bool {
+    // SAFETY: kill takes plain integers and touches no memory; signal 0
+    // only asks whether the pid exists.
+    let gone = unsafe { kill(pid as i32, 0) } != 0
+        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
+    !gone
+}
+
+/// Read what `ps` gave for a pid. A failed `ps` with nothing on stdout is
+/// "no such process" only when the pid is indeed gone; for a pid that exists
+/// it is a `ps` that could not answer (t-1115), so unreadable, not gone.
+pub(super) fn classify_ps(success: bool, stdout: &[u8], exists: bool) -> Start {
+    let text = String::from_utf8_lossy(stdout);
     let text = text.trim();
     if text.is_empty() {
-        return match out.status.success() {
+        return match success || exists {
             true => Start::Unreadable,
             false => Start::Gone,
         };
     }
     match text.split_once(' ') {
         Some((state, _)) if state.starts_with('Z') => Start::Gone,
-        Some((_, start)) if out.status.success() && !start.trim().is_empty() => {
+        Some((_, start)) if success && !start.trim().is_empty() => {
             Start::At(start.trim().to_string())
         }
         _ => Start::Unreadable,
@@ -71,11 +87,7 @@ pub(super) fn lock_held_with(lock: &str, start_of: impl Fn(u32) -> Start) -> boo
     let Ok(pid) = pid.trim().parse::<u32>() else {
         return false;
     };
-    // SAFETY: kill takes plain integers and touches no memory; signal 0
-    // only asks whether the pid exists.
-    let gone = unsafe { kill(pid as i32, 0) } != 0
-        && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH);
-    if gone {
+    if !pid_exists(pid) {
         return false;
     }
     let start = start.trim();
@@ -104,6 +116,25 @@ mod lock_held_tests {
         assert!(lock_held_with(&lock, |_| Start::At(
             "Thu Jan  1 00:00:00 1970".to_string()
         )));
+    }
+}
+
+#[cfg(test)]
+mod classify_tests {
+    use super::*;
+
+    /// t-1115: a `ps` that fails with no output for a pid that exists did not
+    /// answer; it must not read as a gone process.
+    #[test]
+    fn a_failed_ps_for_a_live_pid_is_unreadable_not_gone_test() {
+        assert_eq!(classify_ps(false, b"", true), Start::Unreadable);
+        assert_eq!(classify_ps(false, b"", false), Start::Gone);
+        assert_eq!(classify_ps(false, b"  \n", true), Start::Unreadable);
+        assert_eq!(classify_ps(true, b"Z Thu Jan 1", true), Start::Gone);
+        assert_eq!(
+            classify_ps(true, b"S Thu Jan  1 00:00:00 1970\n", true),
+            Start::At("Thu Jan  1 00:00:00 1970".into())
+        );
     }
 }
 
