@@ -42,10 +42,10 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-channel "" 300 36 892 756 bg=#e0e0e0 ink=#202020
-- "Coordinator" 316 52 96 21 bg=#e0e0e0 ink=#202020
-channel-counts "1 thread" 420 56 41 12 bg=#e0e0e0 ink=#808080
-channel-list "" 300 89 892 550 bg=#e0e0e0 ink=#202020
+channel "" 301 36 890 756 bg=#e0e0e0 ink=#202020
+- "Coordinator" 317 52 96 21 bg=#e0e0e0 ink=#202020
+channel-counts "1 thread" 421 56 41 12 bg=#e0e0e0 ink=#808080
+channel-list "" 301 89 890 550 bg=#e0e0e0 ink=#202020
 - "2 Dec" 731 347 30 12 bg=#e0e0e0 ink=#808080
 - "Reply" 339 389 29 12 bg=#e0e0e0 ink=#c02060
 - "Coordinator" 370 371 74 20 bg=#e0e0e0 ink=#202020

@@ -86,6 +86,12 @@ impl System {
     pub(super) fn busy(&self) -> bool {
         self.reading
     }
+
+    /// The newest read's rounds report has landed, whole or failed.
+    #[cfg(test)]
+    pub(super) fn rounds_landed(&self) -> bool {
+        self.rounds_ok.max(self.rounds_bad) >= self.seq
+    }
 }
 
 pub(super) fn find(st: &mut State) -> Option<&mut System> {

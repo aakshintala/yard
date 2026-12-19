@@ -570,6 +570,11 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         .iter()
         .position(|e| e.key.as_deref() == Some("settings-list") && screen[2] != PHONE.0)
         .map(|at| (at, all[at].rect[1] + all[at].rect[3]));
+    // System's list, too, ends above the window's foot on the Mac, and clips its rows there.
+    let system_foot = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some("system-list") && screen[2] != PHONE.0)
+        .map(|at| (at, all[at].rect[1] + all[at].rect[3]));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k) || is_tick(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
@@ -599,15 +604,23 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
             _ => (e.rect[1] >= screen[1]).then_some(e.rect),
         };
         // A text that reaches past the window's foot is checked on the part inside it. A sliver of
-        // under half its height shows only glyph tips, whose inks differ with the host's
+        // under half its height, above the window's foot or the foot of the list that holds it
+        // (Settings' or System's, on the Mac), shows only glyph tips, whose inks differ with the host's
         // rasteriser (macOS and Linux sample different ones there): it is marked, with the colour the
         // text is set in, not sampled.
         let foot = screen[1] + screen[3];
-        let clip = held
+        let clip = [held, system_foot]
+            .into_iter()
+            .flatten()
             .filter(|&(at, _)| i > at)
-            .map_or(foot, |(_, end)| end.min(foot));
+            .fold(foot, |clip, (_, end)| end.min(clip));
+        // A text below a list's foot but above the window's is cut by the window's foot alone.
         let sliver = text.is_some()
-            && seen.is_some_and(|[_, y, _, h]| y < clip && (clip - y) < h * 0.5 - 0.5);
+            && seen.is_some_and(|[_, y, _, h]| {
+                [clip, foot]
+                    .into_iter()
+                    .any(|c| y < c && (c - y) < h * 0.5 - 0.5)
+            });
         let seen = seen.map(|[x, y, w, h]| {
             if text.is_some() && y + h > foot + 0.5 {
                 [x, y, w, (foot - y).max(0.0)]
