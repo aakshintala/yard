@@ -28,9 +28,10 @@ pub struct Pass {
 impl Store {
     /// Record on the caller's activation that it read `post` and has
     /// nothing to add, for `why`. The post is the activation's `post`
-    /// subject, or a post in its `topic` subject. Refused on a post the
-    /// owner addressed to the role by name, or wrote in the role's
-    /// standing topic: those need a reply (D-1142-1, 2). A second pass
+    /// subject, or for a `topic` subject a post by another writer since the
+    /// role last posted there. Refused when any such post is one the owner
+    /// addressed to the role by name, or wrote in the role's standing
+    /// topic: those need a reply (D-1142-1, 2). A second pass
     /// replaces the first.
     pub fn pass_post(&self, post: i64, why: &str) -> Result<Pass, StoreError> {
         let refuse = |text: String| Err(StoreError::Activation(text));
@@ -48,12 +49,25 @@ impl Store {
         if row.state != ActivationState::Running {
             return refuse(format!("activation A-{id} is not running"));
         }
-        let read = self.post(post)?;
-        let root = read.topic.unwrap_or(read.id);
         let subject = row.subject()?;
-        let woken = match (subject.kind, subject.id) {
-            (SubjectKind::Post, Some(subject)) => subject == post,
-            (SubjectKind::Topic, Some(topic)) => topic == root,
+        // The posts that woke it: for a post subject that post; for a topic
+        // subject the topic's posts by others since the role last posted
+        // there. The pass must be on one of them, and an owner post to the
+        // role in the window needs a reply whichever post is passed.
+        let window: Vec<super::Post> = match (subject.kind, subject.id) {
+            (SubjectKind::Post, Some(subject)) => vec![self.post(subject)?],
+            (SubjectKind::Topic, Some(topic)) => {
+                let thread = self.topic(topic)?;
+                let all: Vec<_> = std::iter::once(thread.root).chain(thread.replies).collect();
+                let since = (all.iter())
+                    .filter(|each| each.sender == row.role)
+                    .map(|each| each.id)
+                    .max()
+                    .unwrap_or(0);
+                (all.into_iter())
+                    .filter(|each| each.id > since && each.sender != row.role)
+                    .collect()
+            }
             _ => {
                 return refuse(format!(
                     "a pass settles a post or a topic; A-{id} was woken on {}, which a clean \
@@ -62,18 +76,20 @@ impl Store {
                 ));
             }
         };
-        if !woken {
+        if !window.iter().any(|each| each.id == post) {
             return refuse(format!(
                 "post {post} is not what A-{id} was woken on ({})",
                 row.subject
             ));
         }
-        if read.sender == OWNER
-            && (read.addressee == row.role || self.standing_topic(&row.role)? == Some(root))
-        {
+        let standing = self.standing_topic(&row.role)?;
+        if let Some(owed) = window.iter().find(|each| {
+            each.sender == OWNER
+                && (each.addressee == row.role || standing == Some(each.topic.unwrap_or(each.id)))
+        }) {
             return refuse(format!(
-                "post {post} is the owner's to {}: it needs a reply, not a pass",
-                row.role
+                "post {} is the owner's to {}: it needs a reply, not a pass",
+                owed.id, row.role
             ));
         }
         self.conn.execute(

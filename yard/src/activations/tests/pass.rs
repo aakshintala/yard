@@ -180,8 +180,67 @@ fn a_pass_is_refused_off_its_subject_without_a_token_or_without_a_reason() {
         let refused = h.store.pass_post(post.id, why).unwrap_err().to_string();
         assert!(refused.contains("--why is one line"), "{refused}");
     }
-    // The topic's root is in the subject too.
+    // The topic's root is in the window while the role has not posted.
     h.store.pass_post(root, "surveyor's to answer").unwrap();
     h.writing(None);
     assert_eq!(h.row(id).pass.map(|pass| pass.post), Some(root));
+}
+
+/// The owner's `all` post in the role's own standing topic needs a reply:
+/// a pass on the topic's root, or on any post of the window, is refused.
+#[test]
+fn a_pass_on_the_root_of_the_roles_own_topic_with_an_owner_post_is_refused() {
+    let (mut h, _) = subscribed();
+    let own = h.store.standing_topic(ROLE).unwrap().unwrap();
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: Some("all".to_string()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: Some(own),
+        body: "a lead-in".to_string(),
+    };
+    let post = h.store.new_post_placed(&new, &[], None, None).unwrap();
+    h.jobs.hold(true);
+    h.tick();
+    let id = running(&h);
+    h.writing(Some(id));
+    for target in [own, post.id] {
+        let refused = h.store.pass_post(target, "x").unwrap_err().to_string();
+        assert!(refused.contains("needs a reply, not a pass"), "{refused}");
+    }
+    h.writing(None);
+    assert_eq!(h.row(id).pass, None);
+}
+
+/// A post the role already answered is not what woke it: after the role
+/// posted in the topic, a pass on an older post is refused.
+#[test]
+fn a_pass_on_a_post_before_the_roles_own_reply_is_refused() {
+    let (mut h, root) = subscribed();
+    let old = note_to(&h, OTHER, None);
+    h.store
+        .new_post_placed(
+            &NewPost {
+                sender: ROLE.to_string(),
+                addressee: Some("all".to_string()),
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: Some(root),
+                body: "noted".to_string(),
+            },
+            &[],
+            None,
+            None,
+        )
+        .unwrap();
+    let fresh = note_to(&h, OTHER, None);
+    h.jobs.hold(true);
+    h.tick();
+    let id = running(&h);
+    h.writing(Some(id));
+    let refused = h.store.pass_post(old.id, "x").unwrap_err().to_string();
+    assert!(refused.contains("is not what"), "{refused}");
+    h.store.pass_post(fresh.id, "x").unwrap();
+    h.writing(None);
 }
