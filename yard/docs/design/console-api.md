@@ -33,7 +33,7 @@ Three break-glass pages stay, served by `yardd` from plain HTML with no framewor
 | `/pause` | Passkey sign-in (the page itself, without a session), then launching's state in one line ("Running", or "Paused by <who> since <time>: <reason>"), Pause with an optional reason (`POST /api/actions/pause`) and Resume (`POST /api/actions/resume`, with its confirm step) |
 | `/files/{id}` | The file viewer (Files on a post), which the app opens in the browser |
 
-`/` serves one small static page with no script (D-1128-1): one line says the page moved to the Yard app, then links to `/enrol` and `/pause` and a line naming the viewer's address, `/files/<id>`. It needs no session, as the pages it names sign in for themselves. A 404 at `/` would read as a broken `yardd` to an owner who opens the old address in a crisis. Each break-glass page carries its own style inline; none loads a shared stylesheet, so `sw.js`, the manifest, the icon, the typeface and the vendored parser are still served but used by no page.
+`/` serves one small static page with no script (D-1128-1): one line says the page moved to the Yard app, then links to `/enrol`, `/pause` and the file viewer (`/files/`; a file's own address is `/files/<id>`, which the app opens, so the link alone answers 404 until an id follows). It needs no session, as the pages it names sign in for themselves. A 404 at `/` would read as a broken `yardd` to an owner who opens the old address in a crisis. Each break-glass page carries its own style inline; none loads a shared stylesheet, so `sw.js`, the manifest, the icon, the typeface and the vendored parser are still served but used by no page.
 
 The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
 

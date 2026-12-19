@@ -368,6 +368,7 @@ fn the_root_links_the_break_glass_pages_and_runs_no_script() {
     assert!(home.contains("moved to the Yard app"), "{home}");
     assert!(home.contains(r#"<a href="enrol">"#), "{home}");
     assert!(home.contains(r#"<a href="pause">"#), "{home}");
+    assert!(home.contains(r#"<a href="files/">"#), "{home}");
     assert!(home.contains("files/&lt;id&gt;"), "{home}");
     assert!(!home.contains("<script"), "{home}");
     for gone in ["/app.js", "/app.css", "/index.html"] {
