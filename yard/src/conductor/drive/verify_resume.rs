@@ -50,7 +50,7 @@ fn named_files(text: &str) -> Vec<String> {
             .trim_end_matches(['.', ':']);
         let path = match path_line(word) {
             Some((path, _)) => path.trim_matches('`'),
-            None if looks_like_file(word) => word,
+            None if names_a_file(word) => word,
             None => continue,
         };
         if !paths.iter().any(|known| known == path) {
@@ -60,16 +60,20 @@ fn named_files(text: &str) -> Vec<String> {
     paths
 }
 
+/// Whether an uncited `word` names a file: it reads as one, and its last
+/// segment does too, so prose like "and/or" is no file.
+fn names_a_file(word: &str) -> bool {
+    looks_like_file(word) && looks_like_file(word.rsplit('/').next().unwrap_or(word))
+}
+
 /// Whether `path`, as git names it from the repo's root, is the file a
-/// finding `named`: the same path, or one ends the other at a `/`, since a
-/// finding may name it from a crate's root or by its file name alone.
+/// finding `named`: the same path, or `path` ends with it at a `/`, since a
+/// finding may name it from a crate's root or by its file name alone. A
+/// finding's longer path never names a shorter changed one.
 fn same_file(path: &str, named: &str) -> bool {
     let named = named.trim_start_matches("./");
-    let ends = |long: &str, short: &str| {
-        long.strip_suffix(short)
-            .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
-    };
-    ends(path, named) || ends(named, path)
+    path.strip_suffix(named)
+        .is_some_and(|rest| rest.is_empty() || rest.ends_with('/'))
 }
 
 /// What a resumed verify is sent in place of the ticket: the ask, then the
@@ -86,6 +90,32 @@ pub(super) fn verify_news(brief: &str) -> String {
          diff itself for new problems.\n\n{}",
         brief[from..].trim()
     )
+}
+
+/// The transcript size of the session the newest of `runs` ended, oldest
+/// first, each a run's size and whether it resumed the session before it: a
+/// resumed run adds to it ([`TranscriptSize::after_resume`]), another starts
+/// a session of its own.
+fn session_size(runs: &[(Option<TranscriptSize>, bool)]) -> Option<TranscriptSize> {
+    runs.iter()
+        .fold(None, |size, (run, resumed)| match resumed {
+            true => TranscriptSize::after_resume(size, *run),
+            false => *run,
+        })
+}
+
+/// Whether the newest start of `job` resumed a session.
+fn resumed_pick(events: &[Event], job: JobId) -> bool {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::JobModelPicked {
+                job: id, session, ..
+            } if *id == job => Some(session.as_deref() == Some("resumed")),
+            _ => None,
+        })
+        .unwrap_or(false)
 }
 
 impl Conductor<'_> {
@@ -113,7 +143,7 @@ impl Conductor<'_> {
         if self.last_retried_for(spec, SESSION_REFUSED, Some(job))? {
             return Ok(LanePlan::Fresh(Some("refused")));
         }
-        let reviewer = events.iter().rev().find_map(|event| match event {
+        let of_node = |event: &Event| match event {
             Event::Reviewed {
                 job,
                 kind,
@@ -124,7 +154,12 @@ impl Conductor<'_> {
                 job, node: raised, ..
             } if raised.as_deref().unwrap_or("code_review") == node => Some(*job),
             _ => None,
-        });
+        };
+        // Every review and verify job of the node, oldest first: the newest
+        // is the reviewer, and the ones before it that it resumed in turn
+        // make up its session's transcript.
+        let chain: Vec<JobId> = events.iter().filter_map(of_node).collect();
+        let reviewer = chain.last().copied();
         let Some(reviewer) = reviewer else {
             return Ok(LanePlan::Fresh(Some("no_reviewer")));
         };
@@ -176,13 +211,23 @@ impl Conductor<'_> {
         let Some(handle) = from.handle.clone() else {
             return Ok(LanePlan::Fresh(Some("refused")));
         };
-        // The session-age rule, as for the lane's session: the reviewer's
-        // transcript size is estimated from its run's output.
-        let size = from
-            .log
-            .as_deref()
-            .and_then(crate::session_age::transcript_bytes)
-            .and_then(|bytes| TranscriptSize::of_run(None, Some(bytes)));
+        // The session-age rule, as for the lane's session: the transcript
+        // size of the reviewer's session, grown by each verify that resumed it.
+        let jobs = self.store.jobs(spec.ticket)?;
+        let runs: Vec<(Option<TranscriptSize>, bool)> = chain
+            .iter()
+            .filter_map(|id| jobs.iter().find(|job| job.id == *id))
+            .map(|job| {
+                let run = TranscriptSize::of_run(
+                    job.usage.last_context,
+                    job.log
+                        .as_deref()
+                        .and_then(crate::session_age::transcript_bytes),
+                );
+                (run, resumed_pick(&events, job.id))
+            })
+            .collect();
+        let size = session_size(&runs);
         let verdict = self.turn_age(from.model.as_deref(), from.ended_at, size, model);
         if let crate::session_age::Verdict::Fresh(_) = verdict {
             return Ok(LanePlan::Fresh(verdict.why()));
@@ -272,6 +317,40 @@ mod tests {
         assert!(same_file("src/widget.rs", "./src/widget.rs"));
         assert!(!same_file("yard/src/big_widget.rs", "widget.rs"));
         assert!(!same_file("src/list.rs", "src/widget.rs"));
+        // A finding that names `other/src/widget.rs` does not name `src/widget.rs`.
+        assert!(!same_file("src/widget.rs", "other/src/widget.rs"));
+    }
+
+    #[test]
+    fn a_resumed_verify_adds_to_the_session_it_resumed() {
+        let est = |tokens: u64| TranscriptSize::of_run(None, Some(tokens * 4));
+        let size = session_size(&[(est(90_000), false), (est(20_000), true)]).unwrap();
+        assert_eq!(size.tokens, 110_000);
+        // A third round counts both, and a fresh verify starts over.
+        let runs = [
+            (est(90_000), false),
+            (est(20_000), true),
+            (est(5_000), true),
+        ];
+        assert_eq!(session_size(&runs).unwrap().tokens, 115_000);
+        let runs = [(est(90_000), false), (est(20_000), false)];
+        assert_eq!(session_size(&runs).unwrap().tokens, 20_000);
+        // A reported context is the whole transcript.
+        let reported = TranscriptSize::of_run(Some(130_000), Some(4));
+        let runs = [(est(90_000), false), (reported, true)];
+        assert_eq!(session_size(&runs).unwrap().tokens, 130_000);
+    }
+
+    #[test]
+    fn prose_with_a_slash_names_no_file() {
+        let fix = lines(&[("src/widget.rs", 5, 1)]);
+        let findings = ["A widget that is full and/or empty drops items."];
+        assert!(named_files(findings[0]).is_empty());
+        assert_eq!(fix_outgrows(&fix, &findings), None);
+        // With another finding that names a file, the fix must stay in it.
+        let findings = ["src/list.rs:3: and/or is mishandled"];
+        assert_eq!(named_files(findings[0]), vec!["src/list.rs"]);
+        assert_eq!(fix_outgrows(&fix, &findings), Some("fix_files"));
     }
 
     #[test]
