@@ -458,7 +458,7 @@ struct End {
 }
 
 /// The reason recorded on `decision.ended` when the owner gives none.
-const ENDED_ON_THE_CONSOLE: &str = "the owner ended it on the console";
+const ENDED_BY_THE_OWNER: &str = "the owner ended it";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -867,7 +867,7 @@ pub fn run(
             let why = why
                 .map(|why| why.trim().to_string())
                 .filter(|why| !why.is_empty())
-                .unwrap_or_else(|| ENDED_ON_THE_CONSOLE.to_string());
+                .unwrap_or_else(|| ENDED_BY_THE_OWNER.to_string());
             // `yard decision end` also takes a replaced record; the owner's
             // "End" is only for one that holds.
             let decision = store.decision_named(name).map_err(decision_refusal)?;

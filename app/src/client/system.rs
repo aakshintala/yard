@@ -1,6 +1,7 @@
 //! `GET /api/system`: the System page's read (console-api.md, System), the parts Home's status
 //! line and Settings read, and the answers roles recorded in the owner's name, with
-//! `POST /api/decisions/{id}/confirm` and `/retract` for one that is pending, and
+//! `POST /api/decisions/{id}/confirm` and `/retract` for one that is pending, `/end` for one that
+//! holds, and
 //! `POST /api/actions/pause` and `/resume`.
 
 use serde::Deserialize;
@@ -256,7 +257,7 @@ pub fn confirm(
     origin: &str,
     decision: &str,
 ) -> Result<(), WriteError> {
-    decide(fetch, passkey, origin, decision, "confirm")
+    decide(fetch, passkey, origin, decision, "confirm", b"{}")
 }
 
 /// `POST <origin>/api/decisions/<decision>/retract`: it is not what the owner said.
@@ -266,7 +267,23 @@ pub fn retract(
     origin: &str,
     decision: &str,
 ) -> Result<(), WriteError> {
-    decide(fetch, passkey, origin, decision, "retract")
+    decide(fetch, passkey, origin, decision, "retract", b"{}")
+}
+
+/// `POST <origin>/api/decisions/<decision>/end`: a record that holds is over. A session write;
+/// `why` is sent only when the owner gave one, so the server's default applies otherwise.
+pub fn end(
+    fetch: &dyn Fetch,
+    passkey: &dyn Signer,
+    origin: &str,
+    decision: &str,
+    why: Option<&str>,
+) -> Result<(), WriteError> {
+    let body = match why.map(str::trim).filter(|w| !w.is_empty()) {
+        Some(why) => serde_json::json!({ "why": why }).to_string(),
+        None => "{}".to_owned(),
+    };
+    decide(fetch, passkey, origin, decision, "end", body.as_bytes())
 }
 
 fn decide(
@@ -275,6 +292,7 @@ fn decide(
     origin: &str,
     decision: &str,
     what: &str,
+    body: &[u8],
 ) -> Result<(), WriteError> {
     // A decision is named `D-<ticket>-<n>` or `D-P<topic>-<n>`: anything else is not sent.
     if decision.is_empty()
@@ -287,9 +305,9 @@ fn decide(
     let path = format!("/api/decisions/{decision}/{what}");
     match what {
         // Confirming approves a keep-list item: signed, as an answer to such a question is
-        // (console-api.md, Each signed write). Retracting is a session write.
-        "confirm" => signed::write(fetch, passkey, origin, &path, b"{}").map(|_| ()),
-        _ => write(fetch, Method::Json, &format!("{origin}{path}"), b"{}").map(|_| ()),
+        // (console-api.md, Each signed write). Retracting and ending are session writes.
+        "confirm" => signed::write(fetch, passkey, origin, &path, body).map(|_| ()),
+        _ => write(fetch, Method::Json, &format!("{origin}{path}"), body).map(|_| ()),
     }
 }
 
