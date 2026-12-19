@@ -1,0 +1,187 @@
+//! `yard topic pass` (roles.md section 3, "How an activation ends";
+//! D-1142-1), through the engine: `flywheel` is subscribed to
+//! `surveyor`'s standing topic, and the owner's note there is surveyor's
+//! to answer.
+
+use super::*;
+
+const OTHER: &str = "surveyor";
+
+/// A harness where `flywheel` and `surveyor` both activate and have their
+/// standing topics, with `flywheel` subscribed to surveyor's, whose root
+/// is returned.
+fn subscribed() -> (Harness, i64) {
+    let h = harness(&format!(
+        "\n[roles.{OTHER}]\ncharter = {{CHARTER}}\n\
+         model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
+         max_tokens_per_day = 100000000\n"
+    ));
+    h.store
+        .open_standing_topics(&h.config.role_names())
+        .unwrap();
+    let root = h.store.standing_topic(OTHER).unwrap().unwrap();
+    h.store.subscribe_topic(root, ROLE).unwrap();
+    (h, root)
+}
+
+/// The owner's note to `to`, with no ticket: it lands in `to`'s standing
+/// topic, addressed to `all`.
+fn note_to(h: &Harness, to: &str, ticket: Option<TicketId>) -> crate::store::Post {
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: Some(to.to_string()),
+        kind: PostKind::Post,
+        ticket,
+        reply_to: None,
+        body: "A couple of pieces of feedback from the mobile app:".to_string(),
+    };
+    h.store.new_post_placed(&new, &[], None, None).unwrap()
+}
+
+/// The running activation of `ROLE`.
+fn running(h: &Harness) -> i64 {
+    let rows = h.rows();
+    let [row] = rows
+        .iter()
+        .filter(|row| row.role == ROLE && row.state == ActivationState::Running)
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    row.id
+}
+
+/// The alerts that name `ROLE`.
+fn role_alerts(h: &Harness) -> Vec<String> {
+    let name = "Flywheel";
+    (h.alerts().into_iter())
+        .filter(|alert| alert.contains(name) || alert.contains(ROLE))
+        .collect()
+}
+
+/// The ticket's case: two owner notes in a row on another role's standing
+/// topic, each read and passed with no post, end `settled` twice, start
+/// no restart of the role and raise no "failed twice" alert.
+#[test]
+fn two_passes_in_a_row_on_an_owner_note_settle_and_alert_nothing() {
+    let (mut h, root) = subscribed();
+    let mut ended = Vec::new();
+    for _ in 0..2 {
+        let post = note_to(&h, OTHER, None);
+        assert_eq!((post.topic, post.addressee.as_str()), (Some(root), "all"));
+        h.jobs.hold(true);
+        h.tick();
+        let id = running(&h);
+        assert_eq!(h.row(id).subject, format!("topic:{root}"));
+        h.writing(Some(id));
+        let pass = h
+            .store
+            .pass_post(post.id, " surveyor owns this topic ")
+            .unwrap();
+        assert_eq!(pass.why, "surveyor owns this topic");
+        h.writing(None);
+        h.jobs.hold(false);
+        h.tick();
+        let row = h.row(id);
+        assert_eq!(row.end_reason, Some(EndReason::Settled));
+        assert_eq!(
+            row.pass,
+            Some(crate::store::Pass {
+                post: post.id,
+                why: "surveyor owns this topic".to_string()
+            })
+        );
+        // The activations list shows the pass and why.
+        let line = crate::cli::activation_line(&row);
+        assert!(
+            line.contains(&format!(
+                "passed post {}: surveyor owns this topic",
+                post.id
+            )),
+            "{line}"
+        );
+        ended.push(id);
+        h.clock.advance(Duration::from_secs(60));
+    }
+    assert!(role_alerts(&h).is_empty(), "{:?}", role_alerts(&h));
+    let retries = (h.rows().into_iter())
+        .filter(|row| row.role == ROLE && ended.iter().any(|id| row.retry_of == Some(*id)))
+        .count();
+    assert_eq!(retries, 0);
+    // The pass draws no row on the topic.
+    let topic = h.store.topic(root).unwrap();
+    assert!(topic.replies.iter().all(|reply| reply.sender != ROLE));
+}
+
+/// Without the pass, the same quiet end is `unsettled`, restarted, and the
+/// second alerts, as before: what the pass is for.
+#[test]
+fn a_quiet_end_with_no_pass_is_still_unsettled_and_alerts_twice() {
+    let (h, _) = subscribed();
+    note_to(&h, OTHER, None);
+    h.jobs.hold(true);
+    h.tick();
+    let id = running(&h);
+    h.jobs.hold(false);
+    h.tick();
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
+    h.tick();
+    let [alert] = role_alerts(&h).try_into().unwrap();
+    assert!(alert.contains("twice"), "{alert}");
+}
+
+/// A post the owner addressed to the role by name, or wrote in its
+/// standing topic, needs a reply: the pass is refused with that reason
+/// and records nothing (D-1142-1, 2).
+#[test]
+fn a_pass_on_the_owners_note_to_the_role_is_refused() {
+    for ticketed in [false, true] {
+        let (mut h, _) = subscribed();
+        let own = h.store.standing_topic(ROLE).unwrap().unwrap();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        let post = note_to(&h, ROLE, ticketed.then_some(t1));
+        match ticketed {
+            false => assert_eq!(post.topic, Some(own)),
+            true => assert_eq!((post.topic, post.addressee.as_str()), (None, ROLE)),
+        }
+        h.jobs.hold(true);
+        h.tick();
+        let id = running(&h);
+        h.writing(Some(id));
+        let refused = h
+            .store
+            .pass_post(post.id, "nothing")
+            .unwrap_err()
+            .to_string();
+        h.writing(None);
+        assert!(refused.contains("needs a reply, not a pass"), "{refused}");
+        assert_eq!(h.row(id).pass, None);
+    }
+}
+
+/// A pass names the post the activation was woken on, runs from an
+/// activation's token, and gives a reason of one line.
+#[test]
+fn a_pass_is_refused_off_its_subject_without_a_token_or_without_a_reason() {
+    let (mut h, root) = subscribed();
+    let post = note_to(&h, OTHER, None);
+    let elsewhere = h.post(OTHER, "all", PostKind::Post, None);
+    h.jobs.hold(true);
+    h.tick();
+    let id = running(&h);
+    let refused = h.store.pass_post(post.id, "x").unwrap_err().to_string();
+    assert!(refused.contains("activation's token"), "{refused}");
+    h.writing(Some(id));
+    let refused = h.store.pass_post(elsewhere, "x").unwrap_err().to_string();
+    assert!(
+        refused.contains(&format!("is not what A-{id} was woken on (topic:{root})")),
+        "{refused}"
+    );
+    for why in ["", "  ", "two\nlines"] {
+        let refused = h.store.pass_post(post.id, why).unwrap_err().to_string();
+        assert!(refused.contains("--why is one line"), "{refused}");
+    }
+    // The topic's root is in the subject too.
+    h.store.pass_post(root, "surveyor's to answer").unwrap();
+    h.writing(None);
+    assert_eq!(h.row(id).pass.map(|pass| pass.post), Some(root));
+}

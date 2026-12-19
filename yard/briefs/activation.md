@@ -43,6 +43,7 @@ where `reply.md` starts with the line `Merge is safe: the check failed on a know
 ## Replies
 
 Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
+Nothing to add, as on another role's thread: run `yard topic pass <post> --why <line>` to end settled; the owner's post to you needs a reply.
 A reply starts every role subscribed to the thread, so it asks one question whose answer changes what you do next, or gives one thing the reader can do; "Agreed?" on what you may already do is not a question: act.
 
 A reply that asks the owner anything carries `--to owner`.

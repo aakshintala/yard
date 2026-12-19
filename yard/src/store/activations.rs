@@ -232,6 +232,10 @@ pub struct Activation {
     /// Permission requests refused at once because too many were waiting
     /// for the owner (harness.md, Amendment 2026-12-05; D-283-1, 2).
     pub permissions_refused: i64,
+    /// `yard topic pass`: the post it read and had nothing to add to, and
+    /// why. It ends the activation `settled` with no post (section 3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pass: Option<super::Pass>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -260,7 +264,8 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
      (SELECT SUM(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
-       WHERE jobs.parent = activations.id AND jobs.kind = 'helper')";
+       WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
+     pass_post, pass_why";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -334,6 +339,13 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
                 },
                 unknown: row.get(41)?,
             }
+        },
+        pass: match (
+            row.get::<_, Option<i64>>(42)?,
+            row.get::<_, Option<String>>(43)?,
+        ) {
+            (Some(post), Some(why)) => Some(super::Pass { post, why }),
+            _ => None,
         },
     })
 }
@@ -1583,6 +1595,11 @@ impl Store {
         }
         if !succeeded {
             return Ok(EndReason::Failed);
+        }
+        // `yard topic pass`: it read the post and had nothing to add, so a
+        // clean exit settles it with no post (D-1142-1).
+        if row.pass.is_some() && matches!(subject.kind, SubjectKind::Topic | SubjectKind::Post) {
+            return Ok(EndReason::Settled);
         }
         let id = subject.id.unwrap_or_default();
         // A repeating commitment stays open through its fires: a clean exit

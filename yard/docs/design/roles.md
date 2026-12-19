@@ -514,7 +514,7 @@ Resuming is the rule since section 10. What the evidence measured, 116k to 167k 
 | `answer` | It answers a question addressed to it |
 | `post` | Anything else it adds: a report a commitment's text asks for, a self-improvement run's report, a thread it opens to talk |
 
-It does not post status that restates what the console shows: ticket states, parks, merges, CI results, which lanes run. The preamble says: "Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted." Every subscriber but the writer gets each post (console-api.md, Who gets a post), so a post to another role starts it: it asks one question whose answer changes what the writer does next, or makes one request the reader can act on. "Agreed?", "anything else?", "let me know" and "OK to proceed?" on something the role may already do are not questions: it acts. A reply that gives what the other asked for adds something, since the asker waits on it: a ruling, a ratification, a fix someone waits on, or "done" or "blocked" on work it was handed. Roots stamped with an activation and with no `reply_to` are counted per day (section 9).
+It does not post status that restates what the console shows: ticket states, parks, merges, CI results, which lanes run. The preamble says: "Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted." Next to it, it names `yard topic pass` (section 3, How an activation ends) as the way to end settled on a post the role has nothing to add to. Every subscriber but the writer gets each post (console-api.md, Who gets a post), so a post to another role starts it: it asks one question whose answer changes what the writer does next, or makes one request the reader can act on. "Agreed?", "anything else?", "let me know" and "OK to proceed?" on something the role may already do are not questions: it acts. A reply that gives what the other asked for adds something, since the asker waits on it: a ruling, a ratification, a fix someone waits on, or "done" or "blocked" on work it was handed. Roots stamped with an activation and with no `reply_to` are counted per day (section 9).
 
 ### How an activation ends
 
@@ -522,13 +522,15 @@ The session ends when its process exits. The preamble tells it to stop once the 
 
 | End reason | When |
 |---|---|
-| `settled` | The post answered or ratified, the owner's post answered by a post that replies to it, the alert resolved, the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
+| `settled` | The post answered or ratified, the owner's post answered by a post that replies to it, a post or thread it was woken on passed with `yard topic pass` (below), the alert resolved, the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
 | `waiting` | The subject is a thread the role has posted in, nothing after its last post there is addressed to it or tags it, and another name is subscribed to it; or the activation opened a thread to another role about its subject's ticket and the same holds there; or, about its subject (its ticket, or no ticket), the activation posted to another name (not `all`) or added a commitment, and nothing addressed to the role has arrived since its last such write (D-1071-1) |
 | `unsettled` | Neither |
 | `timeout` | Stopped at `activation_max_minutes` |
 | `failed` | The job failed: a non-zero exit, a typed block (`BLOCKED: environment:` or `BLOCKED: denied:`, the host or a guard stopped it), or a status other than `DONE`, `DONE_WITH_CONCERNS`, `BLOCKED` or `NEEDS_CONTEXT`. An activation that exits 0 ending `BLOCKED` or `NEEDS_CONTEXT` waits on someone: its end reason comes from the rows above, `unsettled` when it wrote nothing (D-1071-1) |
 | `compacted` | The harness compacted the session and `yard activation restore` did not record it (section 10); the session is reset |
 | `interrupted` | `yardd` found it still running when it started (the new run never saw it alive), and its job had ended `lost` (its supervisor went with no exit recorded) because `yardd` stopped or restarted. A job that ends `lost` while `yardd` stays up is a real fault and ends `failed` (D-1114-1) |
+
+A role woken on a post it has nothing to add to, such as a thread another role owns, ends settled without posting by recording a pass: `yard topic pass <post> --why <one line>`, from its activation's token (D-1142-1). The post is the activation's `post` subject or a post in its `topic` subject. A pass is refused, with that reason, on a post the owner addressed to the role by name (`--to <role>`) or wrote in the role's standing topic (section 10): those need a reply. The pass is stored on the activation (`pass_post`, `pass_why`; a second replaces the first), and `yard activation list` prints it with its reason; it is drawn as no row on the topic, so the owner's threads carry no "nothing to add" lines. A clean exit with a pass ends `settled` before the rows above are read; an exit that fails still ends `failed`.
 
 An `unsettled`, `timeout`, `failed` or `compacted` activation is started once more, fresh, with the earlier activation's final text added to the subject; an `interrupted` one is queued again when `yardd` starts and resumes its session, as after `waiting` or `settled`, when the usual rules for a resume allow (same model, a job the runner can resume, not past half the window without hooks), else it starts fresh. A `stopped` one is not started again, and the next event on its subject starts fresh too, with the earlier final text when there is one. A second one in a row on the same subject posts an `alert` to the role `[alerts] activation_failed` names and starts nothing more; console-api.md (Alerts a role acts on) says when the owner gets it. No alert is posted, and nothing more starts, when the activation's ticket is closed, its subject is closed or answered (a park unparked or closed, a thread resolved, a post replied to, a commitment done or dropped), or its subject is itself an alert: no alert is raised about an alert (D-1075-1). The alert is keyed by role and subject, or by role and ticket for a subject that is no park, post or thread; once it ends (the role closes its topic or the owner closes the card), two new failures in a row on that key alert once more. Every `compacted` stop also posts an alert to the role listing that activation's writes; when it is the second in a row, the one alert carries both the failure and the writes. An `interrupted` activation is skipped in the "second in a row" count: it never alerts, it is no failure, and it does not reset the count either, so one real failure after the restart still alerts when the activation before the interrupted one ended without settling (D-1114-1, 3). The unsettled measure (section 9) does not count it.
 
@@ -586,6 +588,7 @@ Table `activations`:
 | `queued_at`, `started_at`, `ended_at` | Ms |
 | `tokens_in`, `cache_read`, `cache_write`, `tokens_out`, `wall_ms` | Section 6; NULL when the job record lacks them |
 | `log` | Path of the final text |
+| `pass_post`, `pass_why` | The post `yard topic pass` named and its `--why`, or NULL (section 3, How an activation ends; D-1142-1) |
 
 Activations are not rows in `jobs`: `jobs.run_id` needs a run, and a run needs a ticket.
 
@@ -721,7 +724,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 
 | Order | Part | Budget (bytes) | About (tokens) | Stable | Order within the part, and the cut |
 |---|---|---|---|---|---|
-| 1 | `briefs/activation.md` | 7,700, fixed | 1,900 | Yes | Fixed text; a test fails when the file is larger |
+| 1 | `briefs/activation.md` | 7,800, fixed | 1,950 | Yes | Fixed text; a test fails when the file is larger |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
@@ -733,7 +736,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 7a | Headlines: what the role's other sessions wrote | 3,000 (`headlines_max_bytes`) | 750 | No | Section 10, Headlines. The `improve` brief has none: its inputs (section 4) already list the period's writes |
 | 7b | The role's journal | 4,000 (`journal_max_bytes`) and 2,000 (`journal_session_max_bytes`) | 1,500 | No | Section 10, The journal. The `improve` brief has none: the period's lines are one of its inputs |
 | | The authority file (section 1), between parts 1 and 2 | 6,000 (`authority_max_bytes`) | 1,500 | Yes | Config load fails when it is larger |
-| | Total | 97,700, within `brief_max_bytes` 98,304 | 24,400 | | |
+| | Total | 97,800, within `brief_max_bytes` 98,304 | 24,450 | | |
 
 Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn, of every subject at once. A full brief is at most about 24k tokens. A subject takes a median of 1 wake or 3 turns, so most sessions stay near their brief; one that runs long grows to `compact_window_tokens` and is compacted with its state put back (section 10). The budgets are defaults sized to what a first prompt needs, not limits on what a session may read: every part ends with the command that prints the rest.
 

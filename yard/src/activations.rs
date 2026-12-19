@@ -1314,6 +1314,7 @@ pub fn helper_output(helper: &Helper) -> Result<crate::cli::Output, String> {
 
 #[cfg(test)]
 mod tests {
+    mod pass;
     mod standing;
     mod standup;
 

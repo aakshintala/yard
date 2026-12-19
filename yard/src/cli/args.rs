@@ -967,6 +967,18 @@ pub enum TopicCommand {
         #[arg(long)]
         by: Option<String>,
     },
+    /// Record that you read a post you were woken on and have nothing to
+    /// add: your activation then ends settled with no post. Runs from an
+    /// activation's token. Refused on a post the owner addressed to you by
+    /// name, or wrote in your standing topic: those need a reply. Writes no
+    /// post; `yard activation list` shows the pass and its reason.
+    Pass {
+        /// The post: your activation's subject post, or a post in its topic.
+        post: i64,
+        /// Why you have nothing to add, in one line.
+        #[arg(long)]
+        why: String,
+    },
     /// Subscribe to the thread a post is in: every later post there reaches
     /// you through `yard wait` and starts your activation. Writes no post.
     Subscribe {
