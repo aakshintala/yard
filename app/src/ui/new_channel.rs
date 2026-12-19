@@ -179,10 +179,14 @@ fn dispatch(st: &mut State, id: u64, title: String, job: Job, again: bool) {
     let started = super::run(
         st,
         move |f| held(f, &origin),
-        move |st, outcome, _| match outcome {
-            Outcome::Failed(WriteError::SignIn) if !again => {
+        move |st, outcome, _| {
+            // Only the sheet that sent the create, open and on top, may prompt for a sign-in: a
+            // closed or covered sheet drops the answer and sends nothing again.
+            let asking = *st.nav.top() == id && find(st, id).is_some();
+            match outcome {
+            Outcome::Failed(WriteError::SignIn) if !again && asking => {
                 let then: super::signin::Again = Box::new(move |st, signed| {
-                    if signed {
+                    if signed && find(st, id).is_some() {
                         dispatch(st, id, title, job, true);
                     } else {
                         landed(st, id, title, Outcome::Failed(WriteError::SignIn));
@@ -191,6 +195,7 @@ fn dispatch(st: &mut State, id: u64, title: String, job: Job, again: bool) {
                 super::signin::refused(st, then);
             }
             outcome => landed(st, id, title, outcome),
+            }
         },
     );
     if !started {
@@ -211,7 +216,6 @@ fn landed(st: &mut State, id: u64, title: String, outcome: Outcome) {
         return;
     };
     s.busy = false;
-    let name = s.name.text.trim().to_owned();
     match outcome {
         Outcome::Made(opened) => {
             // The nav calls a channel with a keeper a stream (console-api.md, The nav read).
@@ -224,7 +228,7 @@ fn landed(st: &mut State, id: u64, title: String, outcome: Outcome) {
             } else {
                 // Another screen covers the sheet: it opens nothing over that screen, and Open
                 // finds the channel by its slug.
-                s.unanswered = Some((works::slug_of(&name), title.clone()));
+                s.unanswered = Some((works::slug_of(&title), title.clone()));
                 s.line = Some("The channel was made. Open opens it.".into());
                 home::add_work(st, &opened.slug, &title, kind);
                 home::refresh(st);
@@ -232,11 +236,11 @@ fn landed(st: &mut State, id: u64, title: String, outcome: Outcome) {
         }
         Outcome::Failed(e) => s.line = Some(e.line()),
         Outcome::NotSent => {
-            s.unanswered = Some((works::slug_of(&name), name));
+            s.unanswered = Some((works::slug_of(&title), title));
             s.line = Some(WriteError::NoAnswer.line());
         }
         Outcome::Maybe => {
-            s.unanswered = Some((works::slug_of(&name), name));
+            s.unanswered = Some((works::slug_of(&title), title));
             s.line = Some("Yard did not answer; the channel may have been made".into());
         }
     }
@@ -671,6 +675,52 @@ mod tests {
         fake.fail_reads("/api/works/", None);
         fake.serve("/api/works/fiber-cutover/shelf", "{}");
         type_in(&mut rt, "FIBER CUTOVER", "Again.");
+        click(&mut rt, "new-channel-open");
+        on_a_channel(&mut rt);
+        let place = read(&mut rt, |st| match st.top() {
+            Screen::Channel(c) => c.place.clone(),
+            _ => unreachable!(),
+        });
+        assert_eq!(place, Place::Channel(Channel::Work("fiber-cutover".into()), "Fiber cutover".into()));
+    }
+
+    #[test]
+    fn a_sign_in_answer_for_a_closed_sheet_prompts_nothing_and_sends_nothing_again() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = sheet_ready(&fake);
+        fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
+        fake.hold_writes();
+        rt.click("new-channel-open");
+        rt.frame(1.0 / 60.0);
+        assert!(fake.wait_for_handled("/api/works", std::time::Duration::from_secs(10)));
+        // The sheet is closed before the 401 comes.
+        rt.update(|st, _| crate::ui::back(st));
+        rt.frame(1.0 / 60.0);
+        let before = DONE.with(|n| n.get());
+        fake.release_writes();
+        until_landed(&mut rt, before);
+        assert!(read(&mut rt, |st| !st.signin.open), "no sign-in prompt over the screen now on top");
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Home(_))));
+        let handled = |f: &Fake| f.handled().iter().filter(|u| u.ends_with("/api/works")).count();
+        assert_eq!(handled(&fake), 1, "nothing is sent again");
+    }
+
+    #[test]
+    fn two_unanswered_sends_keep_the_name_first_sent_for_the_channel_a_read_back_finds() {
+        let fake = Arc::new(Fake::console());
+        fake.lose_writes(false);
+        fake.fail_reads("/api/works/fiber-cutover/shelf", Some(404));
+        let mut rt = sheet_ready(&fake);
+        click(&mut rt, "new-channel-open");
+        on_the_sheet(&mut rt);
+        // Only the capitals change, so it is the same channel; again no answer, and none found.
+        type_in(&mut rt, "FIBER CUTOVER", "Again.");
+        click(&mut rt, "new-channel-open");
+        on_the_sheet(&mut rt);
+        assert!(shows(&rt, "Not sent: Yard did not answer"), "{:?}", texts(&rt));
+        // Now the read-back finds it: the channel opens under the first name.
+        fake.fail_reads("/api/works/fiber-cutover/shelf", None);
+        fake.serve("/api/works/fiber-cutover/shelf", "{}");
         click(&mut rt, "new-channel-open");
         on_a_channel(&mut rt);
         let place = read(&mut rt, |st| match st.top() {

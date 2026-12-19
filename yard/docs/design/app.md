@@ -450,7 +450,7 @@ Every screen and control of console-api.md's page, as built in the app or left o
 | An entry's eight-line fold | Left out: the page cuts a root at 600 bytes and never built the eight-line fold, and Rune's line clamp holds one text, not a post's Markdown blocks. "Show more" on a cut root and "Show less" at its foot are built here: Show more reads the whole root (the thread's first post) and draws it in the entry as a post is drawn, Markdown and links included |
 | Inbox | Built (t-788). "Dismiss alerts" is replaced by a swipe on a row and Select, which dismisses the chosen rows in one write (D-843-1) |
 | The thread's bar, the thread, the rail | Built (t-794, t-795, t-787) |
-| The channel's shelf | Left out for now: the rail draws no On the shelf (On the Mac) and a channel's bar has no Shelf control. The shelf's reads and writes are new in `yardd` (t-1046), and drawing them is an App ticket of its own |
+| The channel's shelf | Built (t-1042; see On the Mac, The shelf): the channel's Shelf glyph from 900 points and More's Shelf under it (`hide.rs`, key `channel-shelf`), the thread rail's "On the shelf" (`thread/rail.rs`) and "Put on shelf" in a ticket page's header (`ticket.rs`) and in a post's ⋯ |
 | The question card, Other cards | Built (t-787, t-1016) |
 | A post's actions, Reactions, Forward, Share | Built (t-303) |
 | Hide and Show of a channel | Built (t-304) |

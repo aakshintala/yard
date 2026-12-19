@@ -1173,13 +1173,12 @@ pub(crate) mod tests {
             crate::access_tests::check(&mut rt, "channel-phone");
         }
 
-        let mut rt = opened(&fake, WIDE, "channel-identities");
+        // Tall enough that no row is cut by the list's edge: the ink under a cut differs on the
+        // Mac and on Linux, and this drawing is compared on both.
+        let mut rt = opened(&fake, (WIDE.0, 1100.0), "channel-identities");
         assert!(has(&rt, "home") && has(&rt, "channel"));
-        if cfg!(target_os = "macos") {
-            compare(&mut rt, "channel-1200");
-        } else {
-            crate::access_tests::check(&mut rt, "channel-1200");
-        }
+        assert!(rect(&rt, "entry-10")[1] >= rect(&rt, "channel-list")[1], "no row is cut at the top");
+        compare(&mut rt, "channel-1200");
     }
 
     #[test]
