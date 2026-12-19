@@ -47,7 +47,7 @@ channel "" 301 36 790 676 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 388 56 117 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 1031 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 301 89 790 470 bg=#e0e0e0 ink=#202020
-- "2 Dec" 681 375 30 12 bg=#e0e0e0 ink=#c0c0c0
+- "2 Dec" 681 375 30 12 bg=#e0e0e0 ink=#808080
 - "Reply" 324 425 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 327 407 8 12 bg=#e0e0e0 ink=#202020
 - "Yard" 355 399 28 20 bg=#e0e0e0 ink=#202020
@@ -56,13 +56,6 @@ channel-list "" 301 89 790 470 bg=#e0e0e0 ink=#202020
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 355 423 720 20 bg=#e0e0e0 ink=#202020
 - "2 replies" 355 449 44 12 bg=#e0e0e0 ink=#606060
 - "Last reply 13:00" 427 449 82 12 bg=#e0e0e0 ink=#808080
-- "+1" 826 381 14 20 bg=#e0e0e0 ink=#202020
-- "👍" 866 381 9 20 bg=#e0e0e0 ink=#202020
-- "👀" 901 381 9 20 bg=#e0e0e0 ink=#202020
-- "☺+" 935 381 17 20 bg=#e0e0e0 ink=#202020
-- "↩" 979 381 15 20 bg=#e0e0e0 ink=#202020
-- "↪" 1020 381 15 20 bg=#e0e0e0 ink=#202020
-- "⋮" 1060 381 9 20 bg=#e0e0e0 ink=#202020
 - "Reply" 324 505 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 317 479 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 327 487 8 12 bg=#e0e0e0 ink=#202020
