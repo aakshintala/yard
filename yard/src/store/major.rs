@@ -1414,6 +1414,15 @@ mod tests {
                 "A note for the next job on {id}\nRead at e6d50d6620a2.\n\nProbe headline\nWhy."
             )
         );
+        let first = store
+            .note(id, "surveyor", "Read at: none.\nProbe headline\nWhy.", None)
+            .unwrap();
+        assert_eq!(
+            first.body,
+            format!("A note for the next job on {id}\nRead at: none.\n\nProbe headline\nWhy.")
+        );
+        let solo = store.note(id, "surveyor", "Read at e6d50d6620a2.", None);
+        assert!(solo.is_ok(), "{:?}", solo.err());
         let refused = store.note(id, "surveyor", "Probe headline\nWhy.\nRead at: none.", None);
         assert!(refused.is_err());
     }
