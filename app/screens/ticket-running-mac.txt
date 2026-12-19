@@ -45,6 +45,7 @@ main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "t-44" 368 52 36 21 bg=#e0e0e0 ink=#202020
 - "Replay a Mac lane's events after a network break" 412 56 255 12 bg=#e0e0e0 ink=#808080
+ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Replay a Mac lane's events after a network break" 324 89 504 42 bg=#e0e0e0 ink=#202020
 ticket-block "" 324 143 504 58 bg=#e0e0e0 ink=#202020
 - "◉" 336 155 9 34 bg=#e0e0e0 ink=#202020 label="Running"

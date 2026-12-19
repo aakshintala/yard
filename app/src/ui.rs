@@ -68,6 +68,7 @@ screens! {
     Setting: setting,
     Settings: settings,
     Sheet: sheet,
+    Shelf: shelf,
     Stub: stub,
     System: system,
     Thread: thread,
@@ -189,6 +190,8 @@ pub struct State {
     pub about: bool,
     /// A channel's More menu is open (`hide.rs`).
     channel_more: bool,
+    /// A shelf item's ⋯ menu and the "Put on shelf" picker (`shelf.rs`).
+    shelf: shelf::Open,
     /// The thread whose Move menu is open (`thread/bar/moving.rs`).
     thread_move: Option<u64>,
     /// A thread's rail, open as a panel or in its ⋯ sheet (`thread/rail.rs`).
@@ -369,6 +372,7 @@ impl State {
             device,
             about: false,
             channel_more: false,
+            shelf: shelf::Open::default(),
             thread_move: None,
             rail: thread::rail::Open::default(),
             hiding: Vec::new(),
@@ -526,10 +530,13 @@ fn thread(screen: &Screen) -> bool {
     matches!(screen, Screen::Thread(_))
 }
 
-/// Whether `screen` opens in the rail on a wide window: a thread, or a report beside Reports'
-/// list (app.md, "Reports").
+/// Whether `screen` opens in the rail on a wide window: a thread, a report beside Reports'
+/// list (app.md, "Reports"), or a channel's shelf (app.md, "The shelf").
 fn rail(screen: &Screen) -> bool {
-    matches!(screen, Screen::Thread(_) | Screen::Report(_))
+    matches!(
+        screen,
+        Screen::Thread(_) | Screen::Report(_) | Screen::Shelf(_)
+    )
 }
 
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
@@ -570,10 +577,12 @@ pub fn open_place(st: &mut State, screen: Screen) {
     }
 }
 
-/// Opens a thread or a report: in place of one already open, else over what is drawn.
+/// Opens a thread, a report or a shelf: in place of one already open, else over what is drawn.
+/// A thread opened from a shelf goes over it, so closing the thread brings the shelf back.
 pub fn open_thread(st: &mut State, screen: Screen) {
     home::cancel_inbox(st);
-    if rail(st.top()) {
+    let over_shelf = matches!(st.top(), Screen::Shelf(_)) && !matches!(screen, Screen::Shelf(_));
+    if rail(st.top()) && !over_shelf {
         let id = st.next;
         st.next += 1;
         st.screens.push((id, screen));
@@ -622,6 +631,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= measure::step(st, now, tx);
     mac::sync(st);
     changed |= post_actions::sync(st);
+    changed |= shelf::sync(st);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;
@@ -919,6 +929,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     mac_box::layer(st, &k, cx, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
+    shelf::layer(st, &k, &mut layer);
     post_actions::layer(st, &k, cx, &mut layer);
     thread::menu::layer(st, &k, cx, &mut layer);
     thread::bar::moving::layer(st, &k, &mut layer);
@@ -1022,11 +1033,13 @@ fn wide(
             0.0
         }
     });
+    // What a pane is drawn in: its card's width.
     let drawn_width = if side_card > 0.0 {
         width - left - side_card - 2.0 * CARD_GAP
     } else {
         width - left - CARD_GAP
     };
+    let side_inner = side_card;
     // Each pane draws its own header and the line under it from its card (`card`).
     let main_device = Device {
         card: Some(st.cards[0].clone()),
@@ -1066,7 +1079,17 @@ fn wide(
         .h_full()
         .min_h(0.0)
         .min_w(0.0)
-        .child(framed(k, "main-card", main));
+        .child(framed(
+            k,
+            "main-card",
+            main,
+            // Only the channel's post rows fill over the card's sides (t-1050).
+            if matches!(place, Some(Screen::Channel(_))) {
+                CARD_BORDER
+            } else {
+                0.0
+            },
+        ));
     let mut out = row()
         .w_full()
         .h_full()
@@ -1076,7 +1099,7 @@ fn wide(
         let is_card = ticket_card(t);
         let inner = if is_card {
             let own = Device {
-                pane: [side_card, device.pane[1]],
+                pane: [side_inner, device.pane[1]],
                 ..side_device
             };
             draw(t, k, false, &own)
@@ -1087,7 +1110,7 @@ fn wide(
                 let own = Device {
                     pane: [
                         if side_card > 0.0 {
-                            side_card
+                            side_inner
                         } else {
                             drawn_width
                         },
@@ -1105,7 +1128,7 @@ fn wide(
             .h_full()
             .min_h(0.0)
             .fill(k.c.bg_base)
-            .child(framed(k, "side-card", inner));
+            .child(framed(k, "side-card", inner, 0.0));
         if side_card > 0.0 {
             let w = side_card + CARD_GAP;
             beside = Some((drawn.w(w), width - w - CARD_GAP / 2.0));
@@ -1137,7 +1160,7 @@ const CARD_RADIUS: f32 = 14.0;
 /// A content pane from 900 points, as a card on the window's base (console-api.md, The Mac's
 /// shell, "A card"): a hairline border and corners of 14, the pane clipped to them. The holder
 /// keeps the pane's own rect, so the widths that drag are the pane's, gap included.
-fn framed(k: &Kit, key: &str, pane: El) -> El {
+fn framed(k: &Kit, key: &str, pane: El, inset: f32) -> El {
     col()
         .w_full()
         .h_full()
@@ -1155,11 +1178,18 @@ fn framed(k: &Kit, key: &str, pane: El) -> El {
                 .min_w(0.0)
                 .fill(k.c.bg_base)
                 .radius(CARD_RADIUS)
-                .border(1.0, k.c.border_muted)
+                .border(CARD_BORDER, k.c.border_muted)
                 .clip_rounded(CARD_RADIUS)
+                // The border takes no layout room, and a channel's post rows fill their own
+                // surface (a swipe row does), so that pane sits inside its sides rather than over
+                // them (t-1050). The header and composer leave the top and foot clear.
+                .px(inset)
                 .child(pane),
         )
 }
+
+/// A card's hairline, which its pane sits inside.
+const CARD_BORDER: f32 = 1.0;
 
 fn launch() -> State {
     State::new(

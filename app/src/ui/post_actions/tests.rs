@@ -932,3 +932,32 @@ fn on_the_mac_a_right_click_on_a_list_row_opens_the_threads_menu() {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
 }
+
+#[test]
+fn put_on_shelf_on_a_cut_entry_offers_a_link_past_the_cut() {
+    let whole = format!(
+        "{}see https://example.test/after-the-cut",
+        "mid ".repeat(300)
+    );
+    let fake = Arc::new(Fake::console());
+    let mut rt = cut_entry(&fake, TALL, &whole);
+    hover(&mut rt, "acts-entry-75");
+    rt.click("acts-entry-75-more");
+    frames(&mut rt, 2);
+    assert!(
+        has(&rt, "menu-shelf"),
+        "a cut root may hold a link past the cut"
+    );
+    rt.click("menu-shelf");
+    for _ in 0..600 {
+        if has(&rt, "shelf-to-general") {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(
+        has(&rt, "shelf-to-general"),
+        "the whole post was read and its link is asked for"
+    );
+}

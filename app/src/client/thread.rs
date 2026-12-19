@@ -201,6 +201,10 @@ pub struct Thread {
     /// The thread's summary (console-api.md, the thread read's `summary`).
     #[serde(default)]
     pub summary: Summary,
+    /// The items on its channel's shelf that came from it (console-api.md, `shelf[]`), oldest
+    /// first, for its rail.
+    #[serde(default)]
+    pub shelf: Vec<super::shelf::Item>,
 }
 
 /// The thread's summary: `text` is null until a job succeeds, and `upto` is the newest post it

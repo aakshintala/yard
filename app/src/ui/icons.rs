@@ -55,6 +55,12 @@ icons! {
     CLOSE = "close", r#"<path d="M18 6 6 18M6 6l12 12"/>"#;
     /// Retry: a circular arrow.
     RETRY = "retry", r#"<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>"#;
+    /// The channel's shelf: a shelf with two things standing on it.
+    SHELF = "shelf", r#"<path d="M3 20h18"/><rect x="5" y="9" width="5" height="11" rx="1"/><path d="m13.5 20 2.6-12.6a1 1 0 0 1 1.2-.8l1.9.4a1 1 0 0 1 .8 1.2L17.5 20"/><path d="M3 4h18"/>"#;
+    /// A file on a shelf: a page with its corner folded.
+    FILE = "file", r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/>"#;
+    /// A link on a shelf: two links of a chain.
+    LINK = "link", r#"<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>"#;
     /// More: three dots in a row.
     MORE = "more", r#"<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>"#;
     /// A row that opens a screen: a chevron pointing right.

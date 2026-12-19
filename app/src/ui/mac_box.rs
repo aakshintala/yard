@@ -43,6 +43,17 @@ pub(super) fn restore(st: &State, key: &str, words: &str, phone: bool) -> TextEd
 /// The box's icons are this many points square, in an `icons::TARGET` point square.
 const SIZE: f32 = 16.0;
 
+/// The box's padding on every side.
+const PAD: f32 = 2.0;
+
+/// How far the controls row's ends sit in from the box's border: +'s glyph, centred in its
+/// target, sits this far in from the left and the foot, and Send as far from the right and the
+/// foot (app.md, The box on the Mac).
+const INSET: f32 = PAD + (icons::TARGET - icons::GLYPH) / 2.0;
+
+/// The box's corner radius. Send's is this less `INSET`, so the two corners are concentric.
+const RADIUS: f32 = 22.0;
+
 macro_rules! glyphs {
     ($($name:ident = $key:literal, $body:literal;)*) => {
         $(
@@ -226,11 +237,11 @@ pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
     let mut out = col()
         .key(format!("{p}-rich"))
         .w_full()
-        .radius(10.0)
+        .radius(RADIUS)
         .border(1.0, k.c.border_muted)
         .fill(k.c.bg_base)
-        .px(4.0)
-        .py(2.0);
+        .px(PAD)
+        .py(PAD);
     if device.formatting {
         let mut fmt = row()
             .key(format!("{p}-formatting"))
@@ -259,7 +270,7 @@ pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
         .key(format!("{p}-controls"))
         .w_full()
         .flex_wrap()
-        .items_center()
+        .items_end()
         .child(attach::button(to, sending, k))
         .child(
             glyph(&AA, "Show formatting")
@@ -291,7 +302,13 @@ pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
                 .key(format!("{p}-at")),
         )
         .child(el().grow(1.0))
-        .child(send);
+        // The glyphs' targets reach the padding, their glyphs `INSET` in; Send's square is
+        // filled, so it is held off the padding by as much.
+        .child(
+            el().pr(INSET - PAD)
+                .pb(INSET - PAD)
+                .child(send.radius(RADIUS - INSET)),
+        );
     out.child(field).child(controls)
 }
 
@@ -652,6 +669,70 @@ pub(crate) mod tests {
             e.set_selection(0, end);
         });
         frame(rt);
+    }
+
+    #[test]
+    fn the_mac_reply_box_insets_send_as_far_as_plus() {
+        let fake = Arc::new(Fake::console());
+        let rt = opened(&fake, MAC, 10);
+        insets_send_as_far_as_plus(&rt, "reply-rich", "send");
+    }
+
+    #[test]
+    fn the_mac_new_thread_box_insets_send_as_far_as_plus() {
+        let fake = Arc::new(Fake::console());
+        let rt = crate::ui::channel::tests::opened(&fake, MAC, "channel-identities");
+        insets_send_as_far_as_plus(&rt, "compose", "compose-send");
+    }
+
+    /// Send's gaps to the box's right and foot are +'s glyph's to its left and foot, and Send's
+    /// corner is the box's less that inset.
+    fn insets_send_as_far_as_plus(rt: &Runtime<State>, rich: &str, send: &str) {
+        let all = rt.elements();
+        let rect = |k: &str| {
+            all.iter()
+                .find(|e| e.key.as_deref() == Some(k))
+                .unwrap_or_else(|| panic!("no {k}"))
+                .rect
+        };
+        let send_key = send;
+        let (bx, send) = (rect(rich), rect(send));
+        let plus = all
+            .iter()
+            .filter(|e| e.key.as_deref() == Some("attach"))
+            .map(|e| e.rect)
+            .find(|r| r[0] >= bx[0] && r[0] < bx[0] + bx[2] && r[1] >= bx[1])
+            .expect("no + in the box");
+        let glyph = all
+            .iter()
+            .find(|i| {
+                i.role == "icon"
+                    && i.rect[0] >= plus[0]
+                    && i.rect[1] >= plus[1]
+                    && i.rect[0] + i.rect[2] <= plus[0] + plus[2]
+                    && i.rect[1] + i.rect[3] <= plus[1] + plus[3]
+            })
+            .expect("+ draws no icon")
+            .rect;
+        let right = bx[0] + bx[2] - (send[0] + send[2]);
+        let below = bx[1] + bx[3] - (send[1] + send[3]);
+        let left = glyph[0] - bx[0];
+        let under = bx[1] + bx[3] - (glyph[1] + glyph[3]);
+        assert_eq!(
+            (right, below),
+            (left, under),
+            "Send gaps, then plus gaps; box {bx:?} send {send:?} plus {plus:?} glyph {glyph:?}"
+        );
+        assert_eq!(left, INSET, "the controls row's inset");
+        // The corners are concentric: Send's radius is the box's less the inset.
+        let radius = |k: &str| {
+            all.iter()
+                .find(|e| e.key.as_deref() == Some(k))
+                .unwrap()
+                .radius
+        };
+        assert_eq!(radius(rich), 22.0, "the box's corner radius");
+        assert_eq!(radius(send_key), 22.0 - INSET, "Send's corner radius");
     }
 
     #[test]

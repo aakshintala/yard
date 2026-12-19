@@ -1,5 +1,6 @@
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "t-38" 68 18 306 12 bg=#e0e0e0 ink=#606060
+- "t-38" 68 18 254 12 bg=#e0e0e0 ink=#606060
+ticket-put-shelf "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Ready list skips tickets whose claim lease expired" 16 48 358 42 bg=#e0e0e0 ink=#202020
 ticket-block "" 16 102 358 126 bg=#e0e0e0 ink=#202020
 - "●" 28 114 12 48 bg=#e0e0e0 ink=#806000 label="Parked"

@@ -145,6 +145,9 @@ pub struct Detail {
     pub closed_at: Option<i64>,
     #[serde(default)]
     pub filed: Option<i64>,
+    /// The shelves it is on (console-api.md, `shelves[]`).
+    #[serde(default)]
+    pub shelves: Vec<super::shelf::Shelved>,
 }
 
 impl Detail {

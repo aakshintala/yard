@@ -97,11 +97,11 @@ system-list "" 300 89 892 703 bg=#e0e0e0 ink=#202020
 - "Running 3" 920 753 63 20 bg=#e0e0e0 ink=#202020
 - "Parked 0" 1008 753 55 20 bg=#e0e0e0 ink=#202020
 - "Waiting 0" 1090 753 58 20 bg=#e0e0e0 ink=#202020
-- "t-49" 332 791 44 12 bg=#e0e0e0 ink=#e0e0e0
-- "Console 46: System: the page" 386 787 650 20 bg=#e0e0e0 ink=#e0e0e0
-- "in review" 1046 791 46 12 bg=#e0e0e0 ink=#e0e0e0
-- "box" 1102 791 19 12 bg=#e0e0e0 ink=#e0e0e0
-- "0 min" 1131 791 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "t-49" 332 791 44 12 cut by the foot ink=#606369ff
+- "Console 46: System: the page" 386 787 650 20 cut by the foot ink=#1a1c1fff
+- "in review" 1046 791 46 12 cut by the foot ink=#606369ff
+- "box" 1102 791 19 12 cut by the foot ink=#606369ff
+- "0 min" 1131 791 29 12 cut by the foot ink=#606369ff
 - "t-41" 332 821 44 12 empty
 - "Console 45: System: what is running" 386 817 655 20 empty
 - "building" 1051 821 41 12 empty
