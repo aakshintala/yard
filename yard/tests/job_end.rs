@@ -583,6 +583,28 @@ fn a_fix_cut_short_with_no_session_to_resume_starts_new() {
     );
 }
 
+/// t-1085: a cut retry whose resume the runner refuses at launch (a remote
+/// worker without the session) starts new, and the record says why `cut`.
+#[test]
+fn a_fix_cut_short_whose_resume_is_refused_at_launch_is_recorded_as_cut() {
+    let world = World::new("lane-cut-refused");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || {
+        world.jobs.refuse_resumes();
+        world.jobs.script_cut(JobKind::Fix);
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+    let picked = sessions_picked(&world, ticket, JobKind::Fix);
+    assert_eq!(
+        picked.last(),
+        Some(&("new".to_string(), Some("cut".to_string()))),
+        "{picked:?}"
+    );
+}
+
 /// t-1080: the retry of a job that recorded no result: on a `continue` node
 /// it resumes the lane's session, as any other author job does, and is sent
 /// only what is new.

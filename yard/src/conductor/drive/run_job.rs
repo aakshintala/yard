@@ -1064,7 +1064,12 @@ impl Conductor<'_> {
                 ..spec.clone()
             };
             let handle = self.start_fresh(step, spec, job)?;
-            self.lane_restarted(spec.ticket, job.id)?;
+            let why = if self.last_retried_for(spec, CUT, Some(job.id))? {
+                "cut"
+            } else {
+                "refused"
+            };
+            self.lane_restarted(spec.ticket, job.id, why)?;
             self.lane_prompted(spec, &job.key, &handle, true)?;
             return Ok((handle, true));
         }

@@ -398,9 +398,14 @@ impl Conductor<'_> {
 
     /// The pick of `job` said it resumes the lane's session and the runner
     /// refused at once, so a new one started: record the pick again as that,
-    /// `session` `new` and why `refused`, so the record names the session
+    /// `session` `new` and why `why` (`refused`, or `cut` for the retry of a cut job), so the record names the session
     /// the job ran in. The latest `job.model_picked` of a job is the one read.
-    pub(super) fn lane_restarted(&self, ticket: TicketId, job: JobId) -> Result<(), Halt> {
+    pub(super) fn lane_restarted(
+        &self,
+        ticket: TicketId,
+        job: JobId,
+        why: &str,
+    ) -> Result<(), Halt> {
         let picked = self
             .events(ticket)?
             .into_iter()
@@ -431,7 +436,7 @@ impl Conductor<'_> {
                     list,
                     chosen_by,
                     session: Some("new".to_string()),
-                    why: Some("refused".to_string()),
+                    why: Some(why.to_string()),
                 },
             )?;
         }
