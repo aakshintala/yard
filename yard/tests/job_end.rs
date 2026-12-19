@@ -544,6 +544,47 @@ fn a_fix_cut_short_is_retried_in_a_new_session_with_the_full_brief() {
     );
 }
 
+/// t-1080: the retry of a job that recorded no result is not a cut: on a
+/// `continue` node it resumes the lane's session, as any other author job
+/// does, and is sent only what is new. Only a cut starts a new session.
+#[test]
+fn a_fix_with_no_result_is_retried_by_resuming_the_lane_session() {
+    let world = World::new("lane-noresult");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || {
+        let (ended, none) = (JobState::Succeeded, JobOutput::None);
+        world
+            .jobs
+            .script_text(JobKind::Fix, ended, none, "I stopped.\n");
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+    let rules: Vec<_> = retries(&world, ticket)
+        .into_iter()
+        .map(|(_, rule)| rule)
+        .collect();
+    assert_eq!(rules, ["no_result"]);
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("resumed".to_string(), None), ("resumed".to_string(), None)]
+    );
+    let fixes: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Fix)
+        .collect();
+    assert_eq!(fixes.len(), 2);
+    assert!(fixes.iter().all(|fix| fix.lane.resume.is_some()), "{fixes:?}");
+    let news = fixes[1].lane.news.as_deref().unwrap_or_default();
+    // What is new carries the note the fresh retry's brief would.
+    assert!(news.contains("The last turn recorded no result"), "{news}");
+    assert!(news.contains(" M src/lib.rs"), "{news}");
+    assert!(news.contains("yard job end done"), "{news}");
+}
+
 #[test]
 fn a_failed_build_that_was_not_cut_is_not_retried() {
     let world = World::new("notcut");
