@@ -455,8 +455,14 @@ mod tests {
         let posts = store.posts_since(crate::types::Timestamp(0)).unwrap();
         let alert = posts.last().unwrap();
         assert_eq!(alert.kind, crate::store::PostKind::Alert);
-        assert!(alert.body.contains("test-host"), "{}", alert.body);
-        assert!(alert.body.contains("77, 78"), "{}", alert.body);
+        // What passes the template's three lines is in the detail.
+        let whole = format!(
+            "{}\n{}",
+            alert.body,
+            alert.detail.as_deref().unwrap_or_default()
+        );
+        assert!(whole.contains("test-host"), "{whole}");
+        assert!(whole.contains("77, 78"), "{whole}");
     }
 
     /// A failure after the drop rolls it back: the hold stays kept, so the

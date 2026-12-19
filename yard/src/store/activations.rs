@@ -1054,17 +1054,17 @@ impl Store {
         Ok(Verdict::Capped)
     }
 
-    /// What an activation on `subject` was doing, in words: its ticket's
-    /// title, else its topic's, else what kind of work it was.
+    /// What an activation on `subject` was doing, in words: its ticket's id
+    /// (a headline never holds a ticket's title), else its topic's title,
+    /// else what kind of work it was.
     fn subject_words(
         &self,
         subject: Subject,
         ticket: Option<TicketId>,
     ) -> Result<Vec<super::cards::Part>, StoreError> {
-        use super::cards::{fill, ticket_parts, words};
+        use super::cards::{fill, words};
         if let Some(ticket) = ticket {
-            let ticket = self.ticket(ticket)?;
-            return Ok(ticket_parts(&ticket.title, ticket.id).into());
+            return Ok(vec![words(self.ticket(ticket)?.id.to_string())]);
         }
         Ok(match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => {
@@ -1423,7 +1423,7 @@ impl Store {
                             .push(super::alerts::writes_list::writes_evidence(id, writes));
                         let held = card.detail.as_ref().map_or(0, |detail| detail.len() + 2);
                         let room =
-                            super::cards::POST_MAX_BYTES.saturating_sub(card.body().len() + held);
+                            super::cards::POST_MAX_BYTES.saturating_sub(card.held_len() + held);
                         if let (Some(detail), Some(list)) = (
                             &mut card.detail,
                             super::alerts::writes_list::writes_detail(id, writes, room),

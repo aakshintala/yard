@@ -28,11 +28,13 @@ impl Store {
         body: &str,
     ) -> Result<bool, StoreError> {
         // The check and the write are one transaction: two passes at the
-        // same key cannot both see no alert.
+        // same key cannot both see no alert. A key longer than the
+        // template's headline is whole only in the detail.
         let tx = self.join()?;
         let sent: bool = self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = 'yardd'
-             AND addressee = ?2 AND kind = 'alert' AND instr(body, ?1) > 0)",
+             AND addressee = ?2 AND kind = 'alert'
+             AND (instr(body, ?1) > 0 OR instr(COALESCE(detail, ''), ?1) > 0))",
             params![key, addressee],
             |row| row.get(0),
         )?;
@@ -151,8 +153,10 @@ impl Store {
         tags: &[String],
         headline: &str,
     ) -> Result<Post, StoreError> {
+        // Redacted before it is cut, so that a cut never leaves part of a
+        // name the redactor would mask.
         let new = NewPost {
-            body: headed(headline, &new.body),
+            body: headed(&self.redacted(headline), &new.body),
             ..new.clone()
         };
         self.new_post_with(&new, tags, (None, None), None)

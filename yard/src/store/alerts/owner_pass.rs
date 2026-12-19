@@ -128,8 +128,9 @@ impl Store {
                     })?;
             let card: Card = serde_json::from_str(&card)?;
             let link = alert.post.map_or(String::new(), |post| format!(" #{post}"));
+            // The link first: a line cut to the template's width keeps it.
             let text = format!("{}: {}", cut(&card.first, 600), cut(opening, 300));
-            lines.push((*id, format!("{text}{link}")));
+            lines.push((*id, format!("{link} {text}").trim().to_string()));
         }
         Ok(lines)
     }
@@ -142,7 +143,8 @@ impl Store {
         let card = Card {
             first: format!("{} things wait on you", due.len()),
             means: "Each is an alert its role did not take; open its thread.".to_string(),
-            act: vec!["Open a line's thread to see it.".to_string()],
+            act: Vec::new(),
+            controls: Vec::new(),
             evidence: lines,
             detail: Some(format!("alerts {}", ids.join(", "))),
             key: None,
@@ -186,6 +188,16 @@ mod tests {
 
     const MINUTE: Duration = Duration::from_secs(60);
 
+    /// A card's text and its detail: lines past the template's three are
+    /// kept in the detail.
+    fn whole(post: &Post) -> String {
+        format!(
+            "{}\n{}",
+            post.body,
+            post.detail.as_deref().unwrap_or_default()
+        )
+    }
+
     fn raise(store: &Store, key: &str) -> Result<Option<Post>, StoreError> {
         store.raise_alert(Raise {
             kind: AlertKind::GithubRepo,
@@ -194,6 +206,7 @@ mod tests {
                 first: format!("GitHub has not answered for {key}"),
                 means: "One ticket waits.".to_string(),
                 act: vec!["Nothing is needed from you: switchyard has it.".to_string()],
+                controls: Vec::new(),
                 evidence: Vec::new(),
                 detail: None,
                 key: None,
@@ -270,11 +283,11 @@ mod tests {
         );
         for (root, key) in roots.iter().zip(["a", "b", "c", "d"]) {
             assert!(
-                card.body.contains(&format!(
+                whole(&card).contains(&format!(
                     "GitHub has not answered for github:{key}: Switchyard has had this for"
-                )) && card.body.contains(&format!("#{root}")),
+                )) && whole(&card).contains(&format!("#{root}")),
                 "{}",
-                card.body
+                whole(&card)
             );
         }
         // Each counts as sent.
@@ -336,7 +349,11 @@ mod tests {
             card.body
         );
         for root in roots {
-            assert!(card.body.contains(&format!("#{root}")), "{}", card.body);
+            assert!(
+                whole(&card).contains(&format!("#{root}")),
+                "{}",
+                whole(&card)
+            );
         }
         assert!(!card.body.contains("About the role"), "{}", card.body);
         assert_eq!(owner_alerts(&store).len(), 6);
@@ -409,8 +426,9 @@ mod tests {
     fn a_batch_too_long_for_a_card_goes_on_a_second_card_with_every_link() {
         let (store, clock) = store();
         store.waiter_opened("switchyard", None).unwrap();
+        let mut roots = Vec::new();
         for n in 0..40 {
-            store
+            let root = store
                 .raise_alert(Raise {
                     kind: AlertKind::GithubRepo,
                     key: format!("github:{n}"),
@@ -424,16 +442,17 @@ mod tests {
                     subject: None,
                     away: None,
                 })
+                .unwrap()
                 .unwrap();
+            roots.push(root.id);
         }
         clock.advance(61 * MINUTE);
         let cards = store.alert_owner_quiet(60).unwrap();
         assert!(cards.len() > 1);
-        let count: usize = cards
-            .iter()
-            .map(|card| card.body.matches("Switchyard has had this for").count())
-            .sum();
-        assert_eq!(count, 40);
+        let all: String = cards.iter().map(whole).collect();
+        for root in roots {
+            assert!(all.contains(&format!("#{root} ")), "#{root}: {all}");
+        }
     }
 
     #[test]

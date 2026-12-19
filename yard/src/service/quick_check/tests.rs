@@ -102,10 +102,11 @@ fn an_earlier_failure_is_posted_once_and_its_marker_kept() {
     assert!(
         posts[0]
             .body
-            .starts_with("The store failed quick_check at 2026-12-13T18:05:00Z; it passes now."),
+            .starts_with("The store failed quick_check at 2026-12-13T18:05:00Z; it passes now\n\n"),
         "{}",
         posts[0].body
     );
+    crate::store::cards::tests::assert_budget("quick_check", &posts[0].body);
     assert!(posts[0].body.contains("Tree 20 page 94638"));
     assert!(!marker(&database).exists());
     let mut kept = marker(&database).into_os_string();

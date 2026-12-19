@@ -133,6 +133,7 @@ fn row_alert(row: &rusqlite::Row<'_>) -> rusqlite::Result<RoleAlert> {
 fn role_card(card: &Card) -> Card {
     Card {
         act: Vec::new(),
+        controls: Vec::new(),
         ..card.clone()
     }
 }
@@ -383,7 +384,8 @@ impl Store {
         let mut card: Card = serde_json::from_str(&card)?;
         card.means = match card.means.is_empty() {
             true => opening.to_string(),
-            false => format!("{opening} {}", card.means),
+            // Its own line: each keeps under the template's line width.
+            false => format!("{opening}\n\n{}", card.means),
         };
         // The card's list went on in replies in the role's topic: the
         // owner's topic holds them too (D-527-1). The owner's text is
@@ -397,7 +399,7 @@ impl Store {
             writes_list::reflow(
                 detail,
                 &more,
-                POST_MAX_BYTES.saturating_sub(card.body().len()),
+                POST_MAX_BYTES.saturating_sub(card.held_len()),
             )
         }) {
             card.detail = Some(list.detail);

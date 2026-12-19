@@ -199,11 +199,12 @@ fn a_slow_failed_backup_waits_the_retry_delay_after_it_ends() {
         .collect::<Vec<_>>();
     assert_eq!(alerts.len(), 1, "one alert a day, however many attempts");
     assert_eq!(alerts[0].addressee, "owner");
-    assert!(
-        alerts[0].body.contains("no space left"),
-        "{}",
-        alerts[0].body
+    let whole = format!(
+        "{}\n{}",
+        alerts[0].body,
+        alerts[0].detail.clone().unwrap_or_default()
     );
+    assert!(whole.contains("no space left"), "{}", whole);
 }
 
 /// The tick stores the session log of a job this host ran itself, and

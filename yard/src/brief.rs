@@ -1850,13 +1850,25 @@ fn subject_part(
             if let Some(post) = commitment.fired_post {
                 // The due post opens with its headline and a blank line,
                 // then the commitment's text, shown above: what follows it
-                // is the trigger and the match.
-                let body = store.post(post)?.body;
+                // is the trigger and the match. A text past the template's
+                // lines is held whole in the detail, and the trigger line
+                // may be there too.
+                let due = store.post(post)?;
+                let body = due.body;
                 let own = format!("{}: {}\n", commitment.name(), commitment.text);
                 let below = body.split_once("\n\n").map_or(&body[..], |(_, rest)| rest);
+                let from_trigger = |text: &str| -> Option<usize> {
+                    match text.starts_with("trigger: ") {
+                        true => Some(0),
+                        false => text.rfind("\ntrigger: ").map(|at| at + 1),
+                    }
+                };
+                let detail = due.detail.unwrap_or_default();
                 let rest = below
                     .strip_prefix(&own)
                     .or_else(|| body.strip_prefix(&own))
+                    .or_else(|| from_trigger(below).map(|at| &below[at..]))
+                    .or_else(|| from_trigger(&detail).map(|at| &detail[at..]))
                     .unwrap_or(&body);
                 let matched = format!("What matched, P-{post}:\n{}", plain(rest));
                 lead += &cut(matched.trim_end(), budget / 4);

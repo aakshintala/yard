@@ -103,9 +103,10 @@ pub fn alert_earlier(store: &Store, database: &Path, now: Timestamp) -> Result<(
                 "yardd: the marker {} cannot be read: {error}",
                 marker.display()
             );
+            // The template's short headline; the path and error after it.
             let body = format!(
-                "The store failed quick_check earlier and left {}, which yardd cannot read: \
-                 {error}. The store passes now.",
+                "yardd cannot read the quick_check marker\n\nThe store failed quick_check \
+                 earlier and left {}, which yardd cannot read: {error}. The store passes now.",
                 marker.display()
             );
             (body, false)
@@ -145,14 +146,16 @@ pub fn alert_earlier(store: &Store, database: &Path, now: Timestamp) -> Result<(
 fn earlier_body(text: &str) -> String {
     let (at, saved) = text.split_once('\n').unwrap_or((text, ""));
     format!(
-        "The store failed quick_check at {}; it passes now. What it said then:\n{}",
+        "The store failed quick_check at {}; it passes now\n\nWhat it said then:\n{}",
         at.trim(),
         saved.trim_end()
     )
 }
 
-/// Whether `yardd` already posted `body` to `addressee` as an alert.
+/// Whether `yardd` already posted `body` to `addressee` as an alert: the
+/// post holds it as the one template fits it, the rest in its detail.
 fn posted(store: &Store, addressee: &str, body: &str) -> Result<bool, StoreError> {
+    let body = crate::store::fit_text(body).0;
     let alerts = store.read_posts(&PostFilter {
         addressee,
         after: 0,

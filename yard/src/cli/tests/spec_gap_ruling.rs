@@ -50,7 +50,11 @@ fn a_spec_gap_ruling_decides_the_finding_and_no_surveyor_park_follows() {
         .filter(|post| post.kind == PostKind::Alert && post.sender == "yardd")
         .collect();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
-    let alert = &alerts[0].body;
+    let alert = &format!(
+        "{}\n{}",
+        alerts[0].body,
+        alerts[0].detail.clone().unwrap_or_default()
+    );
     assert!(
         alert.contains("`yard unpark t-1 --ruling <text>`") && alert.contains("no `yard settle`"),
         "{alert}"
