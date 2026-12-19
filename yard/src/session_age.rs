@@ -286,15 +286,13 @@ mod tests {
 
     #[test]
     fn a_transcript_is_the_stream_beside_the_final_text() {
-        let dir = std::env::temp_dir().join(format!("yard-tb-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testing::TempDir::new("session-age", "transcript");
         let log = dir.join("text");
         std::fs::write(&log, "short answer").unwrap();
         let log = log.display().to_string();
         assert_eq!(transcript_bytes(&log), Some(12));
         std::fs::write(dir.join("stdout"), vec![b'x'; 400_000]).unwrap();
         assert_eq!(transcript_bytes(&log), Some(400_000));
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
