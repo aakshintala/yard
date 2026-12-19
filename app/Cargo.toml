@@ -47,7 +47,7 @@ rune-notify = { git = "https://github.com/anomalyco/rune", rev = "61ddc2ebce27ad
 # Rune's open panel on the Mac: `Tx::open_file` and `Tx::open_files` show AppKit's `NSOpenPanel`
 # as a sheet, never modally (t-827). Off the Mac it would add D-Bus, which nothing here uses.
 [target.'cfg(target_os = "macos")'.dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "72bba9d4468f7faf082686834ffb3fa4ef859294", features = ["native-file-dialog"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "61ddc2ebce27ad5d65c9eba8110412aa083c9ac6", features = ["native-file-dialog"] }
 
 [dev-dependencies]
 # The icon test renders each of the Icon Composer file's layers (tests/install.rs). Rune already
