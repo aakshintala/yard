@@ -75,6 +75,7 @@ screens! {
     Ticket: ticket,
     TextSize: text_size,
     TicketSheet: ticket_sheet,
+    NewChannel: new_channel,
     Tickets: tickets,
 }
 
