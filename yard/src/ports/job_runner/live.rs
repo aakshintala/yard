@@ -480,7 +480,10 @@ fn split_effort(name: &str) -> (&str, Option<&str>) {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
     pub kind: JobKind,
-    pub ticket: TicketId,
+    /// The job's ticket. `None` (`null`) for a job with no ticket, such as
+    /// an activation, whose key starts `t-0-`: `TicketId` refuses `t-0`.
+    #[serde(default)]
+    pub ticket: Option<TicketId>,
     pub worktree: PathBuf,
     /// The ids of the findings the job is sent.
     pub findings: Vec<i64>,
@@ -601,6 +604,14 @@ pub struct Order {
     /// slot, so output in the worktree is left behind. Absent: no.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub measure_build: bool,
+}
+
+impl Order {
+    /// The ticket part of the job's key: `t-<n>`, or `t-0` for a job with
+    /// no ticket.
+    pub fn key_ticket(&self) -> String {
+        self.ticket.unwrap_or(TicketId(0)).to_string()
+    }
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each

@@ -616,7 +616,10 @@ impl Console {
             && !(read
                 && matches!(
                     write,
-                    writes::Target::Open | writes::Target::Permission(_) | writes::Target::Settings
+                    writes::Target::Open
+                        | writes::Target::Permission(_)
+                        | writes::Target::Settings
+                        | writes::Target::Shelve(_)
                 ))
         {
             // `by` is there only for a write past the tiers. A reaction is
@@ -634,14 +637,20 @@ impl Console {
                         _ => writes::Refusal::new(400, "name the channel: in=<channel>").answer(),
                     }
                 }
-                (Some(by), "POST", write) => self.write(&write, by, content_type, body),
+                (Some(by), "POST", write) if !matches!(write, writes::Target::ShelfItem(_)) => {
+                    self.write(&write, by, content_type, body)
+                }
                 (Some(by), "DELETE", writes::Target::React(id)) => {
                     self.write(&writes::Target::Unreact(id), by, content_type, body)
+                }
+                (Some(by), "DELETE", writes::Target::ShelfItem(id)) => {
+                    self.write(&writes::Target::Unshelve(id), by, content_type, body)
                 }
                 (_, _, write) => {
                     let mut answer = Answer::error(405, true);
                     answer.allow = Some(match write {
                         writes::Target::React(_) => "POST, DELETE",
+                        writes::Target::ShelfItem(_) => "DELETE",
                         _ => "POST",
                     });
                     answer
@@ -976,8 +985,11 @@ impl Console {
         let json = content_type
             .and_then(|value| value.split(';').next())
             .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
-        // Mark all read sends no body, so needs no type.
-        let bare = matches!(target, writes::Target::SeenIn(_)) && body.is_empty();
+        // Mark all read and a removal from a shelf send no body, so need no type.
+        let bare = matches!(
+            target,
+            writes::Target::SeenIn(_) | writes::Target::Unshelve(_)
+        ) && body.is_empty();
         let done = match json || bare {
             false => Err(writes::Refusal::new(
                 415,
@@ -1893,7 +1905,7 @@ mod roles;
 mod rounds;
 mod sessions;
 mod settings;
-mod shelf;
+pub(crate) mod shelf;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;

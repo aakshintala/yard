@@ -8,8 +8,8 @@
 use super::actor::{Actor, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, FileCommand, JobCommand,
-    JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RoleCommand, TicketCommand,
-    TokenCommand, UnparkArgs, WorkCommand, variant_args::*,
+    JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RoleCommand, ShelfCommand,
+    TicketCommand, TokenCommand, UnparkArgs, WorkCommand, variant_args::*,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -578,6 +578,16 @@ pub fn authorize(
         Command::Work {
             command: WorkCommand::List,
         } => Ok(()),
+        // Anyone reads a shelf; a role or the owner changes one (console-api.md,
+        // The channel's shelf).
+        Command::Shelf {
+            command: ShelfCommand::Ls { .. },
+        } => Ok(()),
+        Command::Shelf { .. } => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("change a channel's shelf: only a role or the owner may"),
+        },
         // A role's rights are kept settings: no role adds or removes one
         // (roles.md, Amendment 2026-12-09).
         Command::Role {
@@ -1035,6 +1045,8 @@ pub fn always_applied(command: &Command) -> bool {
             // New with the journal (roles.md, section 10): a lane or a
             // stranger never reads a role's lines, whatever `enforce`.
             | Command::Journal { .. }
+            // New with the shelf (console-api.md, The channel's shelf).
+            | Command::Shelf { .. }
             // New with the stand-up (roles.md, section 4).
             | Command::Ledger { .. }
             // New with search and query (roles.md, section 10): the same.

@@ -2536,7 +2536,7 @@
 # t-1024: the worker runs the base_holds git call
 # t-1032: grew 2015 -> 2081 lines
 # t-1032: grew 2081 -> 2096 lines
-2096 yard/src/worker/runner.rs
+2092 yard/src/worker/runner.rs
 2015 yard/src/worker/runner.rs
 # t-1016: the merge of main brought settings.rs to 1514 lines; the card's header, rule and follow wrapper grow it to 1527
 1527 app/src/ui/settings.rs
@@ -2576,3 +2576,12 @@
 2173 app/src/ui_tests.rs
 # t-1016: the Mac drawing marks a settings row cut by its list's foot, as it does one cut by the window's (CI drew its glyph tips at another ink)
 2182 app/src/ui_tests.rs
+# t-1046: the shelf's Writes and `yard shelf` rows carry the D-1046-1 rules
+2031 yard/docs/design/console-api.md
+# t-1046: `yard shelf` joins the command enum, its dispatch and the reads-only list
+# t-1046: grew 2231 -> 2233 lines
+2233 yard/src/cli.rs
+# t-1046: the shelf writes route POST and DELETE on /api/shelf/{id} and a bodiless removal
+1921 yard/src/service/console.rs
+# t-1046: StoreError gains the Shelf refusal and the shelf types are re-exported
+1751 yard/src/store/mod.rs
