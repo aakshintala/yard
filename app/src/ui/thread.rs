@@ -83,6 +83,9 @@ pub struct Thread {
     /// Bumped by each read of this thread; an older answer changes nothing.
     seq: u64,
     pub reading: bool,
+    /// Another screen has been drawn over it since it was last on top: it reads nothing while
+    /// covered, and reads once when it is on top again ([`uncover`]).
+    covered: bool,
     /// The newest post `yardd` has been told the owner has seen, and the one being told now.
     marked: u64,
     marking: Option<u64>,
@@ -330,6 +333,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         unsure,
         seq: 0,
         reading: false,
+        covered: false,
         marked: 0,
         marking: None,
         scroll: Rc::default(),
@@ -611,19 +615,41 @@ fn title_hit(t: &Thread) -> bool {
     })
 }
 
-/// Reads every open thread again every [`EVERY`] seconds, unless its last read has not landed.
+/// Reads the thread on top again every [`EVERY`] seconds, unless its last read has not landed. A
+/// thread another screen covers is not read (console-api.md, Refresh).
 pub(super) fn tick(st: &mut State) -> bool {
-    let ids: Vec<u64> = st
-        .open()
-        .filter_map(|s| match s {
-            Screen::Thread(t) if !t.reading => Some(t.id),
-            _ => None,
-        })
-        .collect();
-    for id in &ids {
-        refresh(st, *id);
+    let id = match st.top() {
+        Screen::Thread(t) if !t.reading => t.id,
+        _ => return false,
+    };
+    refresh(st, id);
+    true
+}
+
+/// Runs each frame: marks each thread under another screen as covered, and reads a covered
+/// thread at once when it is on top again, since it read nothing while covered. Returns whether
+/// a read started.
+pub(super) fn uncover(st: &mut State) -> bool {
+    let top = *st.nav.top();
+    for (i, screen) in st.screens.iter_mut() {
+        if let Screen::Thread(t) = screen
+            && *i != top
+        {
+            t.covered = true;
+        }
     }
-    !ids.is_empty()
+    let id = match st.top_mut() {
+        Screen::Thread(t) if t.covered => {
+            t.covered = false;
+            if t.reading {
+                return false;
+            }
+            t.id
+        }
+        _ => return false,
+    };
+    refresh(st, id);
+    true
 }
 
 /// The posts in the window.
@@ -1822,6 +1848,24 @@ pub(crate) mod tests {
         rt.frame(1.5);
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         assert_eq!(reads(&fake), before + 1);
+    }
+
+    #[test]
+    fn a_covered_thread_makes_no_requests() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.update(|st, _| super::super::push(st, Screen::Stub(super::super::stub::Stub::new("Over"))));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let reads = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/topics/10")).count();
+        let before = reads(&fake);
+        for _ in 0..4 {
+            rt.frame(2.0);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        rt.frame(0.1);
+        assert_eq!(reads(&fake), before, "a covered thread reads again");
     }
 
     #[test]

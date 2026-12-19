@@ -227,7 +227,7 @@ pub struct State {
     pub tried: u32,
     /// Bumped by each thread opened: tells one screen of a thread from the next of the same one.
     opened: u64,
-    /// When an open thread reads again by itself: every [`thread::EVERY`] seconds.
+    /// When the thread on top reads again by itself: every [`thread::EVERY`] seconds.
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
     spare: TextEdit,
@@ -641,8 +641,13 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}
     }
-    // An open thread reads on a quicker schedule than the lists (console-api.md, Refresh).
-    if st.open().any(thread) {
+    // The thread on top reads on a quicker schedule than the lists, and one under another
+    // screen reads nothing until it is on top again (console-api.md, Refresh).
+    if thread::uncover(st) {
+        st.thread_due = Some(now + thread::EVERY);
+        changed = true;
+    }
+    if thread(st.top()) {
         match st.thread_due {
             Some(due) if now >= due => {
                 st.thread_due = Some(now + thread::EVERY);
