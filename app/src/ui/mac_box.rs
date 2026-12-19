@@ -44,7 +44,7 @@ pub(super) fn restore(st: &State, key: &str, words: &str, phone: bool) -> TextEd
 const SIZE: f32 = 16.0;
 
 /// The box's padding on every side.
-const PAD: f32 = 4.0;
+const PAD: f32 = 2.0;
 
 /// How far the controls row's ends sit in from the box's border: +'s glyph, centred in its
 /// target, sits this far in from the left and the foot, and Send as far from the right and the

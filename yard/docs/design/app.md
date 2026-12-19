@@ -362,7 +362,7 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 
 The reply box and the new-thread box on the Mac format text as it is typed, as a chat app's box does, and send Markdown. The field is Rune's rich text field (`rune-edit`, `TextEdit::rich`); the app patches nothing in Rune.
 
-The box is one rounded rectangle (radius 22, padding 4, hairline border, the sheet colour) the width of the pane, in three rows:
+The box is one rounded rectangle (radius 22, padding 2, hairline border, the sheet colour) the width of the pane, in three rows:
 
 | Row | What it holds |
 |---|---|
@@ -370,7 +370,7 @@ The box is one rounded rectangle (radius 22, padding 4, hairline border, the she
 | Text | The rich field, with the placeholder "New thread in #<slug>", "Message <Role>" or "Reply". It grows with its text up to 40% of the window's height (less the box's padding, from the window's height as last drawn), then scrolls |
 | Controls | At the left: + (Attach, opening the picker), Aa (shows or hides the formatting row), the emoji button, @. At the right: Send as the up arrow, dimmed while the box holds no text and no file |
 
-- The controls row has one inset at both ends (t-1055): +'s glyph sits 16 points in from the box's left border and its foot (the padding and +'s 44 point target around its 20 point glyph), and Send's filled 44 point square sits 16 points in from the right border and the foot. Send's corner radius is the box's less that inset, 6, so the two corners are concentric; the box's radius is 22 so that this stays above nought. Send's square sits 12 points higher than the glyphs' targets, which reach the padding.
+- The controls row has one inset at both ends (t-1055): +'s glyph sits 14 points in from the box's left border and its foot (the padding and +'s 44 point target around its 20 point glyph), and Send's filled 44 point square sits 14 points in from the right border and the foot. Send's corner radius is the box's less that inset, 8, so the two corners are concentric; the box's radius is 22 so that this stays above nought. Send's square sits 12 points higher than the glyphs' targets, which reach the padding; the padding is 2 points so the box grows by only those 12.
 - Aa's choice is kept in the app's settings. The formatting row is shown at first.
 - Shortcuts: Command-B, Command-I, Command-Shift-X (strikethrough), Command-Shift-U (link, with the selection as its text; Command-K stays search), Command-Shift-7 and Command-Shift-8 (numbered and bulleted list), Command-Shift-9 (quote), Command-E (code), Command-Option-Shift-C (code block). Return sends; Shift-Return starts a new line, and inside a list or a quote a new item or quote line (Lists and quotes, below). Tab moves focus from the text to Send, and Shift-Tab from the text back through the box's controls, as in any Mac form; Tab never inserts a character in plain text. The exceptions: inside a list item, Tab and Shift-Tab indent and outdent the item; inside a code block, Tab inserts a tab; with the @ list open, Tab picks the highlighted role.
 - Link (D-938-1): the control and Command-Shift-U open a popover at the selection with two fields, Text and Link, Text filled from the selection. Return applies and Escape cancels. With no selection, an empty Text uses the URL as the text. With the caret in a link, the same popover edits it and adds Remove, which keeps the words and drops the link. A URL pasted over a selection makes the selection a link to it.

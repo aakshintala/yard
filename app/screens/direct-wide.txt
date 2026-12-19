@@ -45,33 +45,33 @@ main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 channel "" 300 36 892 756 bg=#e0e0e0 ink=#202020
 - "Coordinator" 316 52 96 21 bg=#e0e0e0 ink=#202020
 channel-counts "1 thread" 420 56 41 12 bg=#e0e0e0 ink=#808080
-channel-list "" 300 89 892 546 bg=#e0e0e0 ink=#202020
-- "2 Dec" 731 343 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 339 385 29 12 bg=#e0e0e0 ink=#c02060
-- "Coordinator" 370 367 74 20 bg=#e0e0e0 ink=#202020
-- "12:21" 452 371 26 12 bg=#e0e0e0 ink=#808080
-- "About two hours. The ticket is ready and ninth in line." 370 391 790 22 bg=#e0e0e0 ink=#202020
-- "Reply" 339 447 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 332 430 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 342 438 8 12 bg=#e0e0e0 ink=#202020
-- "You" 370 430 24 20 bg=#e0e0e0 ink=#202020
-- "12:22" 402 434 28 12 bg=#e0e0e0 ink=#808080
-- "Thanks. Tell me when it starts." 370 454 790 22 bg=#e0e0e0 ink=#202020
-- "Reply" 339 518 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 332 492 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 342 500 8 12 bg=#e0e0e0 ink=#202020
-- "You" 370 492 24 20 bg=#e0e0e0 ink=#202020
-- "12:24" 402 496 28 12 bg=#e0e0e0 ink=#808080
-- "Why is the prompt shown twice?" 370 516 790 20 bg=#e0e0e0 ink=#202020
-- "2 replies" 382 542 45 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:50" 455 542 83 12 bg=#e0e0e0 ink=#808080
-- "Reply" 339 589 29 12 bg=#e0e0e0 ink=#c02060
-- "Coordinator" 370 572 74 20 bg=#e0e0e0 ink=#202020
-- "12:26" 452 576 28 12 bg=#e0e0e0 ink=#808080
-- "It started." 370 596 790 22 bg=#e0e0e0 ink=#202020
+channel-list "" 300 89 892 550 bg=#e0e0e0 ink=#202020
+- "2 Dec" 731 347 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 339 389 29 12 bg=#e0e0e0 ink=#c02060
+- "Coordinator" 370 371 74 20 bg=#e0e0e0 ink=#202020
+- "12:21" 452 375 26 12 bg=#e0e0e0 ink=#808080
+- "About two hours. The ticket is ready and ninth in line." 370 395 790 22 bg=#e0e0e0 ink=#202020
+- "Reply" 339 451 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 332 434 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 342 442 8 12 bg=#e0e0e0 ink=#202020
+- "You" 370 434 24 20 bg=#e0e0e0 ink=#202020
+- "12:22" 402 438 28 12 bg=#e0e0e0 ink=#808080
+- "Thanks. Tell me when it starts." 370 458 790 22 bg=#e0e0e0 ink=#202020
+- "Reply" 339 522 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 332 496 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 342 504 8 12 bg=#e0e0e0 ink=#202020
+- "You" 370 496 24 20 bg=#e0e0e0 ink=#202020
+- "12:24" 402 500 28 12 bg=#e0e0e0 ink=#808080
+- "Why is the prompt shown twice?" 370 520 790 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 382 546 45 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:50" 455 546 83 12 bg=#e0e0e0 ink=#808080
+- "Reply" 339 593 29 12 bg=#e0e0e0 ink=#c02060
+- "Coordinator" 370 576 74 20 bg=#e0e0e0 ink=#202020
+- "12:26" 452 580 28 12 bg=#e0e0e0 ink=#808080
+- "It started." 370 600 790 22 bg=#e0e0e0 ink=#202020
 new-replies "" 622 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
 - "↑ 1 unread thread" 634 103 111 20 bg=#e0e0e0 ink=#202020
 - "Mark all read" 777 103 81 20 bg=#e0e0e0 ink=#202020
-compose "" 328 639 836 142 bg=#e0e0e0 ink=#202020
-compose-text "" 332 687 828 34 bg=#e0e0e0 ink=#808080
-compose-send "" 1104 720 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+compose "" 328 643 836 138 bg=#e0e0e0 ink=#202020
+compose-text "" 330 689 832 34 bg=#e0e0e0 ink=#808080
+compose-send "" 1106 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
