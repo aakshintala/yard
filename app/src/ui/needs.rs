@@ -685,13 +685,7 @@ fn bar(owed: &[Owed], d: &Dismissing, phone: bool, k: &Kit) -> El {
         .child(buttons);
     match phone {
         true => col().key("select-bar").w_full().px(12.0).pt(4.0).pb(10.0).child(
-            inner
-                .px(12.0)
-                .py(6.0)
-                .radius(22.0)
-                .fill(k.c.bg_base.alpha(0.8))
-                .border(1.0, k.c.border_muted)
-                .shadow(4.0, 16.0, k.c.text_base.alpha(0.15)),
+            super::bar::panel(inner.px(12.0).py(6.0).radius(22.0), k),
         ),
         false => col()
             .key("select-bar")

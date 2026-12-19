@@ -56,6 +56,7 @@ screens! {
     Home: home,
     Image: image,
     Needs: needs,
+    NewChannel: new_channel,
     NoPost: no_post,
     Notifications: notifications,
     Passkey: passkey,
@@ -75,7 +76,6 @@ screens! {
     Ticket: ticket,
     TextSize: text_size,
     TicketSheet: ticket_sheet,
-    NewChannel: new_channel,
     Tickets: tickets,
 }
 
@@ -204,6 +204,8 @@ pub struct State {
     thread_move: Option<u64>,
     /// A thread's rail, open as a panel or in its ⋯ sheet (`thread/rail.rs`).
     rail: thread::rail::Open,
+    /// The thread, by its screen's id on the stack, that Expand draws over its channel.
+    solo: Option<u64>,
     /// The works whose Hide or Show is out or being checked: one write at a time for each, so a
     /// late answer can not undo the owner's last press (`hide.rs`).
     hiding: Vec<String>,
@@ -387,6 +389,7 @@ impl State {
             shelf: shelf::Open::default(),
             thread_move: None,
             rail: thread::rail::Open::default(),
+            solo: None,
             hiding: Vec::new(),
             attempt: 0,
             settings_read: 0,
@@ -412,6 +415,12 @@ impl State {
     #[cfg(test)]
     pub fn due(&self) -> Option<f64> {
         self.due
+    }
+
+    /// The phone's box raised as the card, if any.
+    #[cfg(test)]
+    pub fn boxed(&self) -> Option<attach::Target> {
+        self.boxed
     }
 
     /// The origin kept from the last address that passed.
@@ -513,7 +522,23 @@ pub fn reset(st: &mut State, screen: Screen) {
 /// Whether a thread on top of the stack is drawn over the main column, as on a window too
 /// narrow for it beside ([`split::Widths::beside`]), or alone, as under [`WIDE`].
 fn rail_covers(st: &State) -> bool {
-    rail(st.top()) && !st.widths.beside(st.width.get())
+    rail(st.top()) && (!st.widths.beside(st.width.get()) || solo(st))
+}
+
+/// The thread on top was expanded by its Expand, so it covers its channel though it fits
+/// beside it. A screen pushed again has a new id, so closing the thread ends it.
+fn solo(st: &State) -> bool {
+    matches!(st.screens.last(), Some((id, Screen::Thread(_))) if st.solo == Some(*id))
+}
+
+/// Expand and Collapse thread: the top screen, if it is the thread `id`, covers its channel or
+/// goes back beside it.
+pub(in crate::ui) fn expand(st: &mut State, id: u64, on: bool) {
+    if let Some((at, Screen::Thread(t))) = st.screens.last()
+        && t.id == id
+    {
+        st.solo = on.then_some(*at);
+    }
 }
 
 /// The second card's width beside the Tickets list, at first (console-api.md, "Two cards").
@@ -881,6 +906,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     // Text follows the device's text size times the app's own (app.md, Accessibility, Text size).
     let device_scale = cx.system_text_scale();
     text_size::set_plain(st.device.text_size as f32 / 100.0);
+    bar::set_solid(cx.system_reduced_transparency());
     let k = text_size::kit(cx.system_dark(), device_scale, st.text_size);
     let [safe_top, right, bottom, left] = cx.safe_area();
     // An image opened at full size covers the window, on Rune's stack, at any width, with the
@@ -1047,12 +1073,13 @@ fn wide(
     let place = at.map(|i| above[i]);
     let side = rail.or(card);
     let left = st.widths.left();
+    split::set_fits(st.widths.beside(width), solo(st));
     // The side pane is its card and the room right of it (`CARD_GAP`); the widths are the cards'.
     // A ticket's card is always beside its list; a thread's only while the window has room.
     let side_card = side.map_or(0.0, |s| {
         if ticket_card(s) {
             card_width(width - left)
-        } else if st.widths.beside(width) {
+        } else if st.widths.beside(width) && !solo(st) {
             st.widths.thread(width)
         } else {
             0.0

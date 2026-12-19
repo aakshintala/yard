@@ -531,6 +531,17 @@ mod tests {
         assert_eq!(sessions(&fake, ORIGIN, "t-49").unwrap().len(), 2);
     }
 
+    /// `tickets/t-53.json` has no sessions fixture, so `DETAILS` cannot hold it.
+    #[test]
+    fn a_ticket_fixture_without_sessions_reads() {
+        let fake = Fake::console();
+        fake.serve("/api/tickets/t-53", fixture!("tickets/t-53.json"));
+        assert_eq!(
+            get(&fake, ORIGIN, "t-53").unwrap().expect("t-53").id,
+            "t-53"
+        );
+    }
+
     #[test]
     fn an_id_the_console_does_not_hold_is_none_and_one_that_is_not_an_id_is_never_asked() {
         let fake = Fake::console();

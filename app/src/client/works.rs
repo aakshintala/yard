@@ -40,6 +40,20 @@ pub fn open(
     scope: &str,
     keeper: Option<&str>,
 ) -> Result<Opened, WriteError> {
+    open_again(fetch, passkey, origin, name, scope, keeper, false)
+}
+
+/// [`open`], sent again after a send that got no answer: a 409 slug conflict then means the first
+/// send made the channel, so it is an `Opened` with the console's slug, not a refusal (D-309-1).
+pub fn open_again(
+    fetch: &dyn Fetch,
+    passkey: &dyn Signer,
+    origin: &str,
+    name: &str,
+    scope: &str,
+    keeper: Option<&str>,
+    again: bool,
+) -> Result<Opened, WriteError> {
     let path = "/api/works";
     let body = match keeper {
         Some(k) => json!({ "name": name, "scope": scope, "keeper": k }),
@@ -63,6 +77,12 @@ pub fn open(
         .ok()
         .and_then(|v| v["slug"].as_str().map(str::to_owned))
         .unwrap_or_else(|| slug_of(name));
+    if again && answer.status == 409 {
+        return Ok(Opened {
+            slug,
+            text: String::new(),
+        });
+    }
     let written = read_reply(answer)?;
     Ok(Opened {
         slug,

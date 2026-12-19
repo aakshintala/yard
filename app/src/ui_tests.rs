@@ -534,6 +534,10 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "tickets-error",
         "tickets-none",
         "pick-sort-0",
+        "new-channel-name",
+        "new-channel-scope",
+        "new-channel-create",
+        "new-channel-error",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = on_screen(rt)

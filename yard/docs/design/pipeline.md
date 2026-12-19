@@ -249,7 +249,7 @@ A node's `session` setting is one of two values:
 | `continue` | The lane's author session, resumed. The default for `job` nodes |
 | `fresh` | A new session that ends with the job and is never resumed |
 
-`review` nodes take no setting: a review is always fresh, and its verify resumes the reviewer only under the limits of "Reviewers" below. The shipped pipeline sets `fresh` on `questions`, which runs before the work has a shape, and `continue` on `diagnose`, `build`, `repair` and `fix`.
+`review` nodes take no setting: a review is always fresh, and its verify resumes the reviewer only under the limits of "Reviewers" below. The shipped pipeline sets `continue` on `questions`, `diagnose`, `build`, `repair` and `fix`: the question pass starts the lane's author session, diagnose or build resumes it, and an answered question resumes it too, each as the session-age rule below allows (t-1083). Rejected: `fresh` on `questions`, the earlier setting, because the work has no shape yet. Diagnose or build then read again the ticket, docs and code the question pass had just read, 20,000 to 60,000 tokens a ticket (DECISION-tokens-1).
 
 A `continue` node starts a new session, which then becomes the lane's author session, only when the old one cannot be resumed:
 

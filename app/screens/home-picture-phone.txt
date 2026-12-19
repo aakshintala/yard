@@ -14,12 +14,12 @@ home-settings "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "◇" 16 166 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 166 311 20 bg=#e0e0e0 ink=#202020
 - "1" 369 170 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 202 22 20 bg=#e0e0e0 ink=#808080
-- "Fiber cutover" 48 202 326 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 202 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 202 326 20 bg=#e0e0e0 ink=#202020
 - "◇" 16 238 22 20 bg=#e0e0e0 ink=#808080
-- "Release notes" 48 238 326 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 274 22 20 bg=#e0e0e0 ink=#808080
-- "Flaky tests" 48 274 326 20 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 238 326 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 274 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 274 326 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 302 390 32 bg=#e0e0e0 ink=#808080
 - "Coordinator" 48 343 326 20 bg=#e0e0e0 ink=#202020
 - "Surveyor" 48 381 326 20 bg=#e0e0e0 ink=#202020

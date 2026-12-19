@@ -7,6 +7,8 @@
 //!
 //! It also says whether the thread fits beside the channel.
 
+use std::cell::Cell;
+
 use rune::prefs::Prefs;
 use rune::{Color, Cursor, Drag, El, Key, KeyEvent, Orientation, Phase, Tx, el, row};
 use rune_kit::Kit;
@@ -81,6 +83,26 @@ impl Widths {
     pub fn thread(&self, width: f32) -> f32 {
         self.thread.clamp(THREAD_MIN, self.thread_max(width))
     }
+}
+
+thread_local! { static FITS: Cell<(bool, bool)> = const { Cell::new((false, false)) }; }
+
+/// Sets, as the wide window is drawn, whether a thread fits beside its channel there, and
+/// whether the thread on top was expanded over it.
+pub fn set_fits(fits: bool, solo: bool) {
+    FITS.with(|f| f.set((fits, solo)));
+}
+
+/// Whether a thread fitted beside its channel as the window was last drawn: the thread's
+/// Expand shows only then (console-api.md, Expand).
+pub fn fits() -> bool {
+    FITS.with(Cell::get).0
+}
+
+/// Whether the thread on top was drawn expanded over its channel; it then reads "Collapse
+/// thread".
+pub fn solo() -> bool {
+    FITS.with(Cell::get).1
 }
 
 /// Which boundary a handle moves.

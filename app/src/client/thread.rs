@@ -550,6 +550,13 @@ mod tests {
     }
 
     #[test]
+    fn a_permissions_whole_input_reads_from_the_consoles_fixture() {
+        let fake = Fake::console();
+        fake.serve("/api/permissions/21", fixture!("permissions/21.json"));
+        assert!(!permission_input(&fake, ORIGIN, "21").unwrap().is_empty());
+    }
+
+    #[test]
     fn a_thread_reads_its_refs_and_a_fixture_without_them_reads_none() {
         let fake = Fake::console();
         let older = serde_json::json!({"id": 501, "title": "T", "state": "open", "posts": []});
