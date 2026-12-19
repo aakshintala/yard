@@ -507,14 +507,53 @@ fn a_build_cut_short_on_a_runner_without_the_tool_gets_the_uncommitted_note() {
     assert!(!note.contains("yard job end"), "{note}");
 }
 
-/// D-546-1: the retry of a cut job is a fresh job with the full brief. A fix
-/// is a `continue` node, which would otherwise resume the lane's session and
-/// be sent only what is new.
+/// t-1085: the retry of a cut job on a `continue` node resumes the lane's
+/// session when the harness can resume it, and is sent only what is new, the
+/// note about uncommitted work with it.
 #[test]
-fn a_fix_cut_short_is_retried_in_a_new_session_with_the_full_brief() {
+fn a_fix_cut_short_is_retried_by_resuming_the_lane_session() {
     let world = World::new("lane-cut");
     let ticket = world.ticket();
     world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    build_then_fix_after(&world, ticket, || {
+        world.jobs.script_cut(JobKind::Fix);
+        world.jobs.on_start(JobKind::Fix, |_| {});
+    });
+    let rules: Vec<_> = retries(&world, ticket)
+        .into_iter()
+        .map(|(_, rule)| rule)
+        .collect();
+    assert_eq!(rules, ["cut"]);
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Fix),
+        [("resumed".to_string(), None), ("resumed".to_string(), None)]
+    );
+    let fixes: Vec<_> = world
+        .jobs
+        .started()
+        .into_iter()
+        .filter(|spec| spec.kind == JobKind::Fix)
+        .collect();
+    assert_eq!(fixes.len(), 2);
+    assert!(
+        fixes.iter().all(|fix| fix.lane.resume.is_some()),
+        "{fixes:?}"
+    );
+    let news = fixes[1].lane.news.as_deref().unwrap_or_default();
+    assert!(news.contains("The last turn recorded no result"), "{news}");
+    assert!(news.contains(" M src/lib.rs"), "{news}");
+}
+
+/// D-546-1, t-1085: a cut that left no session the harness can resume is
+/// retried as a fresh job in a new session with the full brief, why `cut`.
+#[test]
+fn a_fix_cut_short_with_no_session_to_resume_starts_new() {
+    let world = World::new("lane-cut-new");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.cuts_unresumable();
     world.jobs.use_model(JobKind::Build, "example/a-1", "a");
     world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
     build_then_fix_after(&world, ticket, || {
@@ -544,9 +583,9 @@ fn a_fix_cut_short_is_retried_in_a_new_session_with_the_full_brief() {
     );
 }
 
-/// t-1080: the retry of a job that recorded no result is not a cut: on a
-/// `continue` node it resumes the lane's session, as any other author job
-/// does, and is sent only what is new. Only a cut starts a new session.
+/// t-1080: the retry of a job that recorded no result: on a `continue` node
+/// it resumes the lane's session, as any other author job does, and is sent
+/// only what is new.
 #[test]
 fn a_fix_with_no_result_is_retried_by_resuming_the_lane_session() {
     let world = World::new("lane-noresult");

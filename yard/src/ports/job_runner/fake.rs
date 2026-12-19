@@ -69,6 +69,9 @@ pub struct FakeJobRunner {
     /// The `models` override each pick was asked with, in order.
     pick_models: RefCell<Vec<(JobKind, Option<JobKind>)>>,
     resumable: std::cell::Cell<bool>,
+    /// A cut job's session cannot be resumed: its harness left no session
+    /// file behind.
+    cuts_unresumable: std::cell::Cell<bool>,
     /// A resume the runner refuses at once although the job could be resumed.
     resume_refused: std::cell::Cell<bool>,
     /// The harness that serves a model is not the one the ended job ran in.
@@ -167,6 +170,7 @@ impl FakeJobRunner {
             refused: RefCell::new(Vec::new()),
             pick_models: RefCell::new(Vec::new()),
             resumable: std::cell::Cell::new(false),
+            cuts_unresumable: std::cell::Cell::new(false),
             resume_refused: std::cell::Cell::new(false),
             harness_changed: std::cell::Cell::new(false),
             resumed: RefCell::new(Vec::new()),
@@ -366,6 +370,11 @@ impl FakeJobRunner {
     /// Say that every ended job can be resumed from now on.
     pub fn resumable(&self) {
         self.resumable.set(true);
+    }
+
+    /// Say that a job cut short left no session to resume.
+    pub fn cuts_unresumable(&self) {
+        self.cuts_unresumable.set(true);
     }
 
     /// Make every resume fail at once, though the job can be resumed.
@@ -707,7 +716,9 @@ impl JobRunner for FakeJobRunner {
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
-        self.resumable.get() && self.job(job).is_ok()
+        self.resumable.get()
+            && self.job(job).is_ok()
+            && !(self.cuts_unresumable.get() && self.cut.borrow().contains(&job.0))
     }
 
     fn recorded_lost(&self, job: &JobHandle) -> bool {
