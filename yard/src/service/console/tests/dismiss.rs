@@ -299,3 +299,26 @@ fn a_dismissed_alert_never_opened_is_not_in_the_unread_list() {
     let read = json_of(&world, &format!("/api/topics/{one}"));
     assert_eq!(read["unread"], json!(false), "{read}");
 }
+
+#[test]
+fn a_reply_after_a_dismissal_is_unread_again() {
+    let (world, phone) = enrolled_with("dismiss-then-reply", false);
+    let one = alert(&world, "stale:8", "A park has waited 4 hours");
+    let (code, value) = dismiss(&world, &phone, &format!(r#"{{"topics": [{one}]}}"#));
+    assert_eq!(code, "200", "{value}");
+    let read = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(read["unread"], json!(false), "{read}");
+    world
+        .store
+        .new_post(&NewPost {
+            sender: "flywheel".to_string(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(one),
+            body: "The park came back\n\nIt waited again.".to_string(),
+        })
+        .unwrap();
+    let read = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(read["unread"], json!(true), "{read}");
+}
