@@ -466,7 +466,7 @@ An activation is one session `yardd` starts for one subject.
 | Subject kind | Starts when | Subject id | Ticket |
 |---|---|---|---|
 | `topic` | Another name posts in a thread the role is subscribed to: a thread opened to the role, a post in one it is in, or a tag (console-api.md, Who gets a post) | Root post id | The topic's ticket |
-| `post` | A `post` from `owner`, or an `alert` or `decision` post (a decision to ratify), is addressed to the role | Post id | The post's ticket |
+| `post` | A `post` from `owner`, or an `alert` or `decision` post (a decision to ratify), is addressed to the role. `yardd`'s alerts include a merge waiting on the role's second review of a head (move.md, "A second review for named paths"; t-1158) | Post id | The post's ticket |
 | `park` | A ticket parks with a reason in the role's `parks` | The `parked` event's seq | The ticket |
 | `due` | A commitment fires, or a `wake_on` trigger matches | Commitment id, or the matched record; for a match of a repeating commitment's trigger, its `due` post, written `due:F-<post id>`, so two matches before the role starts are two activations, each with its own ticket (an `every:` fire has no match and keeps the commitment id) | The trigger's ticket |
 | `improve` | The self-improvement run is due (section 4) | None | None |
@@ -522,7 +522,7 @@ The session ends when its process exits. The preamble tells it to stop once the 
 
 | End reason | When |
 |---|---|
-| `settled` | The post answered or ratified, the owner's post answered by a post that replies to it, the alert resolved, the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
+| `settled` | The post answered or ratified, the owner's post answered by a post that replies to it, the alert resolved (a second review's alert is resolved when its head is approved or replaced, t-1158), the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
 | `waiting` | The subject is a thread the role has posted in, nothing after its last post there is addressed to it or tags it, and another name is subscribed to it; or the activation opened a thread to another role about its subject's ticket and the same holds there; or, about its subject (its ticket, or no ticket), the activation posted to another name (not `all`) or added a commitment, and nothing addressed to the role has arrived since its last such write (D-1071-1) |
 | `unsettled` | Neither |
 | `timeout` | Stopped at `activation_max_minutes` |

@@ -1,0 +1,235 @@
+//! The alert that wakes a repo's `second_review` role when a merge waits on
+//! its approval (`docs/design/move.md`, "A second review for named paths";
+//! t-1158): one root post from `yardd` to the role per head, keyed by ticket
+//! and head, resolved when that head is approved or a new head replaces it.
+//!
+//! Holds: the alert's card, its key, and the writes that post and resolve it.
+//!
+//! Edit it for: what the alert says, or when it is posted or resolved.
+
+use super::cards::{Card, fill, first_line, words};
+use super::posts::{Post, PostKind};
+use super::{Store, StoreError};
+use crate::types::{PrNumber, TicketId};
+
+/// What a merge waiting on a role's second review is waiting on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecondReviewAsk<'a> {
+    pub ticket: TicketId,
+    pub title: &'a str,
+    pub pr: Option<PrNumber>,
+    pub head: &'a str,
+    /// The named paths the head's diff touches.
+    pub paths: &'a [String],
+    /// The files it changes that change what a required check does.
+    pub check: &'a [String],
+    pub role: &'a str,
+}
+
+/// The key of the alert for `ticket` at `head`.
+pub fn second_review_key(ticket: TicketId, head: &str) -> String {
+    format!("{}{head}", second_review_prefix(ticket))
+}
+
+fn second_review_prefix(ticket: TicketId) -> String {
+    format!("second-review {ticket} head ")
+}
+
+/// The alert's card: the ticket, PR and head, what the diff touches, and
+/// the `yard approve` line to run.
+pub fn second_review_card(ask: &SecondReviewAsk<'_>) -> Card {
+    let short = &ask.head[..ask.head.len().min(12)];
+    let means = if ask.check.is_empty() {
+        format!(
+            "Its merge waits for a review by a third model family or for your approval \
+             of head {}: the diff touches {}.",
+            ask.head,
+            ask.paths.join(", ")
+        )
+    } else {
+        format!(
+            "Its merge waits for your approval of head {}: the diff changes what a \
+             required check does ({}).",
+            ask.head,
+            ask.check.join(", ")
+        )
+    };
+    let mut evidence = vec![format!("Ticket: {} ({})", ask.title.trim(), ask.ticket)];
+    if let Some(pr) = ask.pr {
+        evidence.push(format!("PR: #{pr}"));
+    }
+    evidence.push(format!("Head: {}", ask.head));
+    if !ask.paths.is_empty() {
+        evidence.push(format!("Named paths: {}", ask.paths.join(", ")));
+    }
+    if !ask.check.is_empty() {
+        evidence.push(format!(
+            "Changes a required check: {}",
+            ask.check.join(", ")
+        ));
+    }
+    Card {
+        first: first_line(&[
+            words(format!("{} waits on your second review of ", ask.ticket)),
+            fill(short),
+        ]),
+        means,
+        act: vec![format!(
+            "Read the diff, then approve it: `yard approve {} --head {}`",
+            ask.ticket, ask.head
+        )],
+        evidence,
+        detail: None,
+        key: None,
+    }
+}
+
+impl Store {
+    /// Post the alert for `ask` to its role, as a root that starts the
+    /// role's activation, unless one for the same ticket and head was
+    /// posted already: the same head never posts twice. An open alert for
+    /// another head of the ticket is resolved first, as the head changed.
+    /// Returns the post when it wrote.
+    pub fn second_review_alert(
+        &self,
+        ask: &SecondReviewAsk<'_>,
+    ) -> Result<Option<Post>, StoreError> {
+        let tx = self.join()?;
+        self.resolve_second_reviews(
+            ask.ticket,
+            Some(ask.head),
+            &format!("A new head, {}, replaced this one", ask.head),
+        )?;
+        let post = self.card_once(
+            PostKind::Alert,
+            ask.role,
+            Some(ask.ticket),
+            &second_review_key(ask.ticket, ask.head),
+            second_review_card(ask),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(post)
+    }
+
+    /// Resolve every open second-review alert of `ticket` but the one for
+    /// the head `keep`, with `why` saying what ended it: its head approved
+    /// or replaced. The resolution settles the activation it started.
+    pub fn resolve_second_reviews(
+        &self,
+        ticket: TicketId,
+        keep: Option<&str>,
+        why: &str,
+    ) -> Result<(), StoreError> {
+        let kept = keep.map(|head| second_review_key(ticket, head));
+        for (key, root) in self.open_cards_to(None, &second_review_prefix(ticket))? {
+            if kept.as_deref() == Some(key.as_str()) {
+                continue;
+            }
+            self.resolve_topic(root, super::commitments::YARDD, Some(why))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{new_ticket, store};
+    use crate::store::{Activating, ActivationState, EndReason, Ended, Exit, ParkRouting};
+
+    /// A store whose surveyor takes activations.
+    fn activating(store: Store) -> Store {
+        let mut routing = ParkRouting::default();
+        routing.activating.insert(
+            "surveyor".to_string(),
+            Activating {
+                wake_on: Vec::new(),
+                max_parallel: 3,
+                max_minutes: 30,
+                max_tokens_per_day: Some(1_000_000),
+                improve_every_hours: 0,
+                always_max_bytes: 8000,
+            },
+        );
+        store.with_routing(routing)
+    }
+
+    fn ask<'a>(ticket: TicketId, head: &'a str, check: &'a [String]) -> SecondReviewAsk<'a> {
+        SecondReviewAsk {
+            ticket,
+            title: "Change the workflow",
+            pr: Some(PrNumber(7)),
+            head,
+            paths: &[],
+            check,
+            role: "surveyor",
+        }
+    }
+
+    /// One alert per head, a root that starts one activation; a new head
+    /// resolves the old one's.
+    #[test]
+    fn one_alert_per_head_and_a_new_head_resolves_the_old() {
+        let (store, _clock) = store();
+        let store = activating(store);
+        let ticket = store.new_ticket(&new_ticket("t", &[])).unwrap().id;
+        let check = vec![".github/workflows/ci.yml".to_string()];
+        let first = store
+            .second_review_alert(&ask(ticket, "abc", &check))
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.kind, PostKind::Alert);
+        assert_eq!(first.addressee, "surveyor");
+        assert!(first.body.contains("PR: #7"), "{}", first.body);
+        assert!(first.body.contains("yard approve"), "{}", first.body);
+        assert_eq!(
+            store
+                .second_review_alert(&ask(ticket, "abc", &check))
+                .unwrap(),
+            None
+        );
+        let woken = store.activations(Some("surveyor"), None).unwrap();
+        assert_eq!(woken.len(), 1);
+        assert_eq!(woken[0].subject, format!("post:{}", first.id));
+
+        let second = store
+            .second_review_alert(&ask(ticket, "def", &check))
+            .unwrap()
+            .unwrap();
+        assert!(!store.topic(first.id).unwrap().open);
+        assert!(store.topic(second.id).unwrap().open);
+    }
+
+    /// The activation an alert started settles once the alert is resolved
+    /// (its head approved), and is unsettled before.
+    #[test]
+    fn a_resolved_alert_settles_its_activation() {
+        let (store, _clock) = store();
+        let store = activating(store);
+        let ticket = store.new_ticket(&new_ticket("t", &[])).unwrap().id;
+        let check = vec![".github/workflows/ci.yml".to_string()];
+        store
+            .second_review_alert(&ask(ticket, "abc", &check))
+            .unwrap()
+            .unwrap();
+        let end = |store: &Store| {
+            let row = store
+                .activations(Some("surveyor"), None)
+                .unwrap()
+                .into_iter()
+                .find(|row| row.state != ActivationState::Ended)
+                .unwrap();
+            store
+                .end_activation(row.id, Exit::Job { succeeded: true }, &Ended::default())
+                .unwrap()
+                .end_reason
+        };
+        assert_eq!(end(&store), Some(EndReason::Unsettled));
+        store
+            .resolve_second_reviews(ticket, None, "surveyor approved abc")
+            .unwrap();
+        assert_eq!(end(&store), Some(EndReason::Settled));
+    }
+}

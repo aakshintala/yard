@@ -134,3 +134,109 @@ fn a_commit_that_is_not_a_main_merge_carries_no_approval() {
             .contains(&"second_review.carried".to_string())
     );
 }
+
+/// t-1158: a merge waiting on the role's second review posts once to that
+/// role, which starts its activation.
+#[test]
+fn a_second_review_due_posts_once_to_the_role() {
+    let world = second_review_world(&[("b-1", "b")]);
+    let conductor = second_review_conductor(&world);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    drive_with(&world, &conductor, ticket);
+    drive_with(&world, &conductor, ticket);
+
+    let posts: Vec<_> = world
+        .store
+        .posts_since(yard::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.addressee == "surveyor")
+        .collect();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+}
+
+/// The posts `yardd` wrote to `surveyor`, oldest first.
+fn surveyor_posts(world: &World) -> Vec<yard::store::Post> {
+    world
+        .store
+        .posts_since(yard::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.addressee == "surveyor" && post.sender == "yardd")
+        .collect()
+}
+
+/// t-1158: a head that changes a workflow waits on the role's approval and
+/// posts exactly one alert to the role, naming the ticket, the head, the
+/// file and the `yard approve` line; a new head that needs approval posts
+/// a second and resolves the first; approving that head resolves it, which
+/// settles the activation it started.
+#[test]
+fn a_second_review_posts_once_per_head_and_approval_resolves_it() {
+    let world = second_review_world(&[("b-1", "b")]);
+    let conductor = second_review_conductor(&world);
+    world.git.set_changed_paths(&[".github/workflows/ci.yml"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..3 {
+        assert!(matches!(
+            drive_with(&world, &conductor, ticket),
+            Outcome::Wait {
+                on: Wait::SecondReview(_),
+                ..
+            }
+        ));
+    }
+    let head = pushed_head(&world, ticket);
+    let posts = surveyor_posts(&world);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let first = &posts[0];
+    assert_eq!(first.kind, yard::store::PostKind::Alert);
+    assert_eq!(first.ticket, Some(ticket));
+    assert_eq!(first.reply_to, None);
+    assert!(first.body.contains(&format!("{ticket}")), "{}", first.body);
+    assert!(
+        first.body.contains(".github/workflows/ci.yml"),
+        "{}",
+        first.body
+    );
+    assert!(
+        first
+            .body
+            .contains(&format!("yard approve {ticket} --head {head}")),
+        "{}",
+        first.body
+    );
+    assert!(world.store.topic(first.id).unwrap().open);
+
+    // A merge of main whose diff differs is a new head that needs approval.
+    conflict_on(&world, &head);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.git.set_branch_diff(&sha(&head), "the first diff\n");
+    world.git.set_branch_diff(&sha("m1"), "another diff\n");
+    drive_with(&world, &conductor, ticket);
+    drive_with(&world, &conductor, ticket);
+    assert_eq!(pushed_head(&world, ticket), "m1");
+    let posts = surveyor_posts(&world);
+    let alerts: Vec<_> = posts
+        .iter()
+        .filter(|post| post.kind == yard::store::PostKind::Alert)
+        .collect();
+    assert_eq!(alerts.len(), 2, "{posts:?}");
+    assert!(alerts[1].body.contains("--head m1"), "{}", alerts[1].body);
+    assert!(!world.store.topic(alerts[0].id).unwrap().open);
+    assert!(world.store.topic(alerts[1].id).unwrap().open);
+
+    approve(&world, ticket, "surveyor", "m1");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert!(!world.store.topic(alerts[1].id).unwrap().open);
+    assert_eq!(
+        surveyor_posts(&world)
+            .iter()
+            .filter(|p| p.kind == yard::store::PostKind::Alert)
+            .count(),
+        2
+    );
+}
