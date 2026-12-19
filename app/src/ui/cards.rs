@@ -2554,9 +2554,13 @@ mod tests {
         rt.click("send");
         rt.frame(1.0 / 60.0);
         rt.update(|st, _| crate::ui::back(st));
-        // The write runs on a worker: only once the console has stored it may it fall silent.
+        // The write runs on a worker: only once the console has stored this answer and served
+        // its after-page may it fall silent. (The thread's own /seen write does not count.)
         assert!(
-            fake.wait_for_writes(1, std::time::Duration::from_secs(30)),
+            fake.wait_for_handled(
+                "/api/questions/18/answer",
+                std::time::Duration::from_secs(30)
+            ),
             "the answer reached the console"
         );
         fake.fall_silent();
