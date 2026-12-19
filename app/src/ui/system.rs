@@ -5,8 +5,9 @@
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, Kit};
 
-use super::{Device, Screen, State, system_page};
+use super::{Device, Screen, State, rounds, system_page};
 use crate::client::picture::WriteError;
+use crate::client::rounds::Rounds;
 use crate::client::system as client;
 
 pub struct System {
@@ -37,8 +38,21 @@ pub struct System {
     /// A pause (true) or resume (false) that got no reply: the next read says whether the console
     /// took it.
     pub(super) unanswered: Option<bool>,
+    /// The last rounds report read (`GET /api/rounds`), drawn under the page; none until one lands.
+    pub(super) rounds: Option<Box<Rounds>>,
+    /// When the report drawn was read.
+    pub(super) rounds_at: i64,
+    /// The newest read of the report failed while the page's read landed.
+    pub(super) rounds_failed: bool,
+    /// "Blocked on a ticket" shows every row, not the first ten: the page's alone, never kept.
+    pub(super) blocked_all: bool,
     /// Counts the reads; only the newest one lands.
     seq: u64,
+    /// The newest read whose report landed whole, and the newest whose report failed. A report
+    /// is stale while the failure is the newer; an older report that comes late never replaces a
+    /// newer one, and a failure never drops a report that is whole.
+    rounds_ok: u64,
+    rounds_bad: u64,
     /// The newest read has not landed.
     reading: bool,
 }
@@ -109,7 +123,13 @@ pub fn open(st: &mut State) {
             note: None,
             to_section: None,
             unanswered: None,
+            rounds: None,
+            rounds_at: 0,
+            rounds_failed: false,
+            blocked_all: false,
             seq: 0,
+            rounds_ok: 0,
+            rounds_bad: 0,
             reading: false,
         }),
     );
@@ -133,11 +153,42 @@ pub fn refresh(st: &mut State) {
     s.seq += 1;
     s.reading = true;
     let (origin, seq) = (s.origin.clone(), s.seq);
-    let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin);
-    let started = super::run(st, work, move |st, answer, _| landed(st, seq, now, answer.ok()));
+    // The report is read apart from the page and lands by itself, so a slow report holds nothing
+    // up; a report that fails keeps the last one read, as of when it was read.
+    let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin).ok();
+    let started = super::run(st, work, move |st, answer, _| landed(st, seq, now, answer));
     if !started {
         landed(st, seq, now, None);
+        return;
     }
+    let Some(s) = find(st) else { return };
+    let origin = s.origin.clone();
+    let work = move |fetch: &dyn crate::client::Fetch| crate::client::rounds::get(fetch, &origin).ok();
+    let started = super::run(st, work, move |st, report, _| landed_rounds(st, seq, now, report));
+    if !started {
+        landed_rounds(st, seq, now, None);
+    }
+}
+
+/// The rounds report asked for with read `seq` came back, or `None` when it failed.
+fn landed_rounds(st: &mut State, seq: u64, at: i64, report: Option<Rounds>) {
+    let Some(s) = find(st) else { return };
+    match report {
+        Some(report) if seq > s.rounds_ok => {
+            s.rounds = Some(Box::new(report));
+            s.rounds_at = at;
+            s.rounds_ok = seq;
+        }
+        Some(_) => {}
+        None => s.rounds_bad = s.rounds_bad.max(seq),
+    }
+    s.rounds_failed = s.rounds_bad > s.rounds_ok;
+}
+
+/// Lands a rounds answer as if read `seq` returned it.
+#[cfg(test)]
+pub(super) fn land_rounds_for_test(st: &mut State, seq: u64, at: i64, report: Option<Rounds>) {
+    landed_rounds(st, seq, at, report);
 }
 
 /// The read on the page's schedule while System is open (console-api.md, Refresh): what Home
@@ -234,6 +285,19 @@ pub fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
         }
         Read::Ready(sys) => {
             body = body.children(system_page::page(s, sys, &s.origin, device, k));
+            match &s.rounds {
+                Some(r) => body = body.children(rounds::view(s, r, device, k)),
+                None if s.rounds_failed => {
+                    body = body.child(
+                        text("Could not read the rounds report")
+                            .font(k.ty.ui)
+                            .color(k.c.text_muted)
+                            .wrap()
+                            .key("rounds-error"),
+                    )
+                }
+                None => {}
+            }
         }
     }
     col()

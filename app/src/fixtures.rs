@@ -41,6 +41,7 @@ reads! {
     push,
     reports,
     roles,
+    rounds,
     search,
     sessions,
     settings,

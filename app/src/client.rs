@@ -17,6 +17,7 @@ pub mod push;
 pub mod reactions;
 pub mod reports;
 pub mod roles;
+pub mod rounds;
 pub mod search;
 pub mod sessions;
 pub mod settings;

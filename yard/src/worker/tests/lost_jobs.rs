@@ -576,7 +576,7 @@ fn check_rig(name: &str, check: &str) -> CheckRig {
     };
     // The lane is no git repo: the check's base run cannot be made.
     let mut order = check_order(&lane);
-    order.ticket = ticket;
+    order.ticket = Some(ticket);
     let spec = order.check.as_mut().unwrap();
     spec.check = check.to_string();
     spec.check_tests = Some("true".to_string());

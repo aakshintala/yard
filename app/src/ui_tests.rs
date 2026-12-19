@@ -166,6 +166,22 @@ pub(crate) fn home_settled(st: &State) -> bool {
     !matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Loading))
 }
 
+/// Home is read and, in a window `width` points wide from 900, the place the Mac opens beside it
+/// is open with its own read landed. The beside channel reads on a task of its own: a drawing
+/// taken before it lands has the channel's title alone, centred 6 points lower, and no line of
+/// counts (t-1040).
+pub(crate) fn home_and_beside_settled(width: f32) -> impl Fn(&State) -> bool {
+    move |st| {
+        home_settled(st)
+            && (width < ui::WIDE
+                || st.depth() > 1
+                    && !matches!(
+                        st.top(),
+                        Screen::Channel(c) if matches!(c.read, ui::channel::Read::Loading)
+                    ))
+    }
+}
+
 pub(crate) fn press(rt: &mut Runtime<State>, key: Key) {
     rt.key(KeyEvent {
         key,
@@ -1043,7 +1059,7 @@ fn home_with(profile: Profile, size: (f32, f32)) -> Runtime<State> {
     let fake = Arc::new(Fake::console());
     let mut rt = runtime_with(&fake, kept(KEPT), device(size, profile), size);
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
+    until(&mut rt, home_and_beside_settled(size.0));
     rt
 }
 
@@ -1051,7 +1067,7 @@ fn home_with(profile: Profile, size: (f32, f32)) -> Runtime<State> {
 pub(crate) fn home_ready(size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), size);
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
+    until(&mut rt, home_and_beside_settled(size.0));
     rt
 }
 
@@ -1700,11 +1716,8 @@ fn home_over(fetch: &Arc<Console>, size: (f32, f32)) -> Runtime<State> {
     );
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
-    if size.0 >= ui::WIDE {
-        // The Mac opens General once Home's read lands.
-        until(&mut rt, |st| st.depth() > 1);
-    }
+    // The Mac opens General once Home's read lands; wait for General's own read too.
+    until(&mut rt, home_and_beside_settled(size.0));
     rt
 }
 
@@ -2187,4 +2200,69 @@ fn mac_left_column_has_yard_rows_and_phone_home_has_direct() {
         );
         assert!(!t.iter().any(|s| s == "Roles"), "Roles at {size:?}: {t:?}");
     }
+}
+
+/// A console that answers from the fixtures, except the channel's page of threads, which waits
+/// at a gate until it is let through.
+struct HeldChannel {
+    asked: AtomicUsize,
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl Fetch for HeldChannel {
+    fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+        if url.contains("/api/topics?") {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            let open = self.open.lock().unwrap();
+            let (_open, timeout) = self
+                .opened
+                .wait_timeout_while(open, Duration::from_secs(10), |open| !*open)
+                .unwrap();
+            assert!(!timeout.timed_out(), "the gate was never opened");
+        }
+        Fake::console().get(url)
+    }
+}
+
+#[test]
+fn t1040_home_ready_waits_for_the_beside_channel() {
+    let held = Arc::new(HeldChannel {
+        asked: AtomicUsize::new(0),
+        open: Mutex::new(false),
+        opened: Condvar::new(),
+    });
+    let mut rt = headless(
+        ui::app(
+            Arc::clone(&held) as _,
+            kept(KEPT),
+            device(WIDE, Profile::None),
+        ),
+        WIDE,
+    );
+    rt.frame(0.0);
+    rt.update(|st, _| ui::home::refresh(st));
+    // Home is read and General is open beside it, its read held at the gate.
+    let start = Instant::now();
+    while !(held.asked.load(Ordering::SeqCst) > 0 && read(&mut rt, home_settled)) {
+        rt.frame(1.0 / 60.0);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "General never asked"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !read(&mut rt, home_and_beside_settled(WIDE.0)),
+        "settled while General's read is held"
+    );
+    assert!(!has(&rt, "channel-counts"));
+    *held.open.lock().unwrap() = true;
+    held.opened.notify_all();
+    until(&mut rt, home_and_beside_settled(WIDE.0));
+    assert!(
+        has(&rt, "channel-counts"),
+        "General's counts line is drawn once it is read"
+    );
 }

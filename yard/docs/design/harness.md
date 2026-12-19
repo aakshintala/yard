@@ -60,7 +60,7 @@ Two guards live in `delegate` or read what it sets. Yard carries both, so a job 
 
 | Guard | Carried as |
 |---|---|
-| A host's `delegate` profile refuses whole harnesses on that host, with or without a ruling. It is live on the box | `worker.toml` gains `refuse_harness`, a list of harness names. The runner refuses to start a job on a listed harness, and the dispatcher offers that host no job that needs one. It is config and nothing more: yard does not read `delegate`'s profile or compare the two. The shipped example lists the key. Removing a name from the key widens what the host runs and is not a change a ticket makes |
+| A host's `delegate` profile refuses whole harnesses on that host, with or without a ruling. It is live on yardd's host | `worker.toml` gains `refuse_harness`, a list of harness names. The runner refuses to start a job on a listed harness, and the dispatcher offers that host no job that needs one. It is config and nothing more: yard does not read `delegate`'s profile or compare the two. The shipped example lists the key. Removing a name from the key widens what the host runs and is not a change a ticket makes |
 | `delegate` sets `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN` on a job, and the older ticket tools refuse to run where they are set | The supervisor sets both on every job, to the yard job's id, while those tools are installed on any lane host. They are dropped by the ticket that removes those tools, not by this design |
 
 A cost of copying: a fix made in `delegate` after a harness was copied does not reach the copy. Each harness's ticket compares the copy with `delegate`'s source of that day and lists what it took.
