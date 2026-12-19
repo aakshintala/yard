@@ -400,6 +400,9 @@ socket = "yardd.sock"
 host = "lane-host"
 # Optional: how often yardd looks for work, in seconds. Default 30.
 tick_secs = 30
+# Optional: the shortest wait, in seconds, between a tick and the next one
+# brought forward by a wake (a job's end, a command, a reload). Default 2.
+wake_floor_secs = 2
 # Optional: how long after a pass ends in a wait before it runs again, in
 # seconds. Default 60.
 wait_secs = 60

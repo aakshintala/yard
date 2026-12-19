@@ -334,6 +334,11 @@ pub enum StoreError {
         path: std::path::PathBuf,
         source: std::io::Error,
     },
+    #[error(
+        "the database {} has a migration pending: open it with yardd or the yard CLI first, which keep a copy",
+        .0.display()
+    )]
+    MigrationPending(std::path::PathBuf),
     #[error("the database could not be put in WAL mode (journal mode is {0})")]
     NotWal(String),
     #[error(
@@ -648,11 +653,23 @@ pub(crate) fn next_instance() -> u64 {
 }
 
 impl Store {
-    /// Open, or create, the database file in WAL mode and bring its schema up
-    /// to date.
+    /// Open, or create, the database file in WAL mode. A fresh store gets
+    /// its schema; one with a migration pending is refused and left as it
+    /// was, since only [`Store::open_backed_up`] writes the copy a migration
+    /// is promised (deploy/INSTALL.md).
     pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         #[cfg(test)]
         template::seed(path, clock.now());
+        // Checked read-only before `connect`, which would switch a store in
+        // rollback-journal mode to WAL for good.
+        if path.metadata().is_ok_and(|meta| meta.len() > 0) {
+            let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
+            let peek = Connection::open_with_flags(path, flags)?;
+            peek.busy_timeout(wal::BUSY_WAIT)?;
+            if migration_pending(&peek, MIGRATIONS, &baseline::squashes())? {
+                return Err(StoreError::MigrationPending(path.to_path_buf()));
+            }
+        }
         Store::prepare(Store::connect(path)?, clock)
     }
 
@@ -990,6 +1007,28 @@ impl Store {
 #[inline(never)]
 fn routed(config: &crate::config::Config, store: &Store) -> Result<ParkRouting, StoreError> {
     Ok(crate::settings::in_force(config, store)?.park_routing())
+}
+
+/// Whether opening `conn` would migrate it: a `migrations` table with no
+/// record (an initialization cut short) counts, as does pending work.
+fn migration_pending(
+    conn: &Connection,
+    migrations: &[(&str, &str)],
+    squashes: &[Vec<&str>],
+) -> Result<bool, StoreError> {
+    let tracked: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migrations')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !tracked {
+        return Ok(false);
+    }
+    let empty: bool =
+        conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM migrations)", [], |row| {
+            row.get(0)
+        })?;
+    Ok(empty || copy_name(conn, migrations, squashes)?.is_some())
 }
 
 /// The name of the last applied migration when opening would change the

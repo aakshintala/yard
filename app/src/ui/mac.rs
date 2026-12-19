@@ -233,7 +233,7 @@ fn new_thread(st: &mut State, tx: &mut Tx) {
     if super::rail_covers(st) {
         super::back(st);
     }
-    tx.focus_when_shown("compose-text", true);
+    super::focus_opened(st, tx, "compose-text", true);
 }
 
 /// Reply: the reply box of the open thread, quoting the last post.
@@ -306,13 +306,13 @@ fn keep_place(st: &mut State) {
             maximized: p.maximized,
             full_screen: p.full_screen,
         };
-        let _ = st.prefs.set(WINDOW, &placed);
+        let _ = crate::prefs::set(&mut st.prefs, WINDOW, &placed);
     }
 }
 
 /// The place the window was kept at, if any.
 pub(super) fn kept_place(prefs: &Prefs) -> Option<WindowPlacement> {
-    prefs.get::<Placed>(WINDOW).map(|p| WindowPlacement {
+    crate::prefs::get::<Placed>(prefs, WINDOW).map(|p| WindowPlacement {
         position: p.position,
         content_size: p.size,
         scale: p.scale,
@@ -352,6 +352,41 @@ mod tests {
     use rune::Runtime;
 
     use super::*;
+
+    /// D-943-1: the window's place saved by the old pin reads as `Placed` after the move.
+    #[test]
+    fn old_place_reads() {
+        let prefs = crate::prefs::tests::old_prefs("place");
+        let p = crate::prefs::get::<Placed>(&prefs, WINDOW).expect("the place reads");
+        assert_eq!(
+            (p.position, p.size, p.scale, p.maximized, p.full_screen),
+            ((-1440, 25), (1200, 800), 2.0, false, true)
+        );
+        assert!(kept_place(&prefs).is_some());
+    }
+
+    /// D-943-1: the pills and the formatting row saved by the old pin read after the move.
+    #[test]
+    fn old_box_reads() {
+        let prefs = crate::prefs::tests::old_prefs("mac-box");
+        assert!(
+            !super::super::mac_box::kept(&prefs),
+            "the formatting row was hidden"
+        );
+        let (words, pills) = crate::prefs::get::<(String, Vec<(usize, usize, String)>)>(
+            &prefs,
+            "draft:role:flywheel:pills",
+        )
+        .expect("the pills read");
+        assert_eq!(words, "@surveyor see #general and cc @design");
+        assert_eq!(
+            pills,
+            [
+                (0, 9, "surveyor".to_string()),
+                (30, 37, "design".to_string())
+            ]
+        );
+    }
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
@@ -615,8 +650,7 @@ mod tests {
             |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Channel(Channel::General, "General".into())),
         );
         assert!(general);
-        let focused = rt
-            .elements()
+        let focused = crate::ui_tests::on_screen(&rt)
             .into_iter()
             .find(|e| e.focused)
             .map(|e| e.path);
@@ -638,7 +672,7 @@ mod tests {
         for c in "look".chars() {
             press(&mut rt, Key::Text(c.to_string()));
         }
-        rt.click("compose-send");
+        crate::ui_tests::tap(&mut rt, "compose-send");
         until(
             &mut rt,
             |st| matches!(st.top(), Screen::Channel(c) if !c.sending),

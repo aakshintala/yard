@@ -827,15 +827,18 @@ pub(super) fn failed(message: String) -> PortError {
 /// job or check starts, so a reload between two of a pass's jobs is seen by
 /// the second. The runner a job started on goes on serving it.
 #[allow(clippy::type_complexity)]
-pub(super) struct FreshJobs<'a> {
+pub(crate) struct FreshJobs<'a> {
     live: &'a crate::config::Live,
     build: &'a dyn Fn(&Config) -> Result<Box<dyn JobRunner>, ConductorError>,
     current: std::cell::RefCell<(Arc<Config>, Rc<dyn JobRunner>)>,
+    /// Raised when a wait sees a job end, in this process or on a worker
+    /// (pipeline.md, "Tick cadence"); `None` raises nothing.
+    wake: Option<&'a crate::dispatcher::Wake>,
 }
 
 impl<'a> FreshJobs<'a> {
     #[allow(clippy::type_complexity)]
-    pub(super) fn new(
+    pub(crate) fn new(
         live: &'a crate::config::Live,
         build: &'a dyn Fn(&Config) -> Result<Box<dyn JobRunner>, ConductorError>,
         config: Arc<Config>,
@@ -845,7 +848,22 @@ impl<'a> FreshJobs<'a> {
             live,
             build,
             current: std::cell::RefCell::new((config, runner)),
+            wake: None,
         })
+    }
+
+    /// Raise `wake` whenever a wait sees a job end.
+    pub(crate) fn waking(self, wake: &'a crate::dispatcher::Wake) -> FreshJobs<'a> {
+        FreshJobs {
+            wake: Some(wake),
+            ..self
+        }
+    }
+
+    fn ended(&self) {
+        if let Some(wake) = self.wake {
+            wake.raise();
+        }
     }
 
     /// The runner for what starts now: made again at each start, from the
@@ -891,10 +909,16 @@ impl JobRunner for FreshJobs<'_> {
         self.held().stop(key)
     }
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
-        self.held().wait(job)
+        let state = self.held().wait(job)?;
+        self.ended();
+        Ok(state)
     }
     fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
-        self.held().wait_for(job, timeout)
+        let state = self.held().wait_for(job, timeout)?;
+        if state.is_some() {
+            self.ended();
+        }
+        Ok(state)
     }
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
         self.held().result(job)

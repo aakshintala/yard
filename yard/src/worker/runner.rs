@@ -1716,6 +1716,9 @@ impl Runner {
                 GitCall::RemoveWorktree { repo } => {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
+                GitCall::RemoveScratchCheckout { repo } => json(serde_json::to_value(
+                    git.remove_scratch_checkout(&repo, ticket)?,
+                )),
                 GitCall::ScratchCheckout { repo, commit } => json(serde_json::to_value(
                     git.scratch_checkout(&repo, ticket, &commit)?,
                 )),

@@ -654,10 +654,10 @@ mod tests {
     use rune::{Key, KeyEvent, Mods};
     use serde_json::json;
 
-    use super::super::settings::tests::{click, fill, reach, sent, settings, settled};
+    use super::super::settings::tests::{fill, reach, sent, settings, settled};
     use super::*;
     use crate::fixtures::Fake;
-    use crate::ui_tests::{KEPT, compare, has, press, read, texts};
+    use crate::ui_tests::{KEPT, click, compare, has, press, read, texts};
 
     /// Opens the section `row` of Settings, then the setting `key`.
     fn open(fake: &Arc<Fake>, row: &str, key: &str) -> rune::Runtime<State> {

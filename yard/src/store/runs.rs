@@ -243,6 +243,8 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             build: Default::default(),
             // Read for the System table alone, by its own query.
             worktree_build_mb: None,
+            // What the runner said becomes the row's `reason`, not read here.
+            failure: None,
         },
         tier: match row.get::<_, Option<String>>(20)? {
             Some(_) => Some(parsed(row, 20)?),
@@ -606,7 +608,9 @@ impl Store {
 
     /// Record how a job ended and what it used. The harness is the one
     /// `usage` names, else the one recorded at the pick, else, for a job
-    /// with a model, `unknown`: a model job never ends with no harness.
+    /// with a model, `unknown`: a model job never ends with no harness. A
+    /// failed job's `reason` is named by [`Store::failure_reason`]; one that
+    /// succeeded has none.
     pub fn finish_job_using(
         &self,
         job: JobId,
@@ -615,6 +619,10 @@ impl Store {
         tokens: Option<u64>,
         usage: &Usage,
     ) -> Result<(), StoreError> {
+        let reason = match state {
+            JobState::Succeeded => None,
+            JobState::Failed => Some(self.failure_reason(job, log, usage)?),
+        };
         self.conn.execute(
             "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5,
                  input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
@@ -624,7 +632,7 @@ impl Store {
                      CASE WHEN model IS NOT NULL THEN 'unknown' END),
                  harness_version = ?14,
                  model_reported = ?15, retries = ?16, sends_refused = ?17,
-                 cost_source = ?18, worktree_build_mb = ?19
+                 cost_source = ?18, worktree_build_mb = ?19, reason = ?20
              WHERE id = ?1",
             params![
                 job.0,
@@ -646,6 +654,7 @@ impl Store {
                 usage.sends_refused,
                 usage.cost_source(),
                 usage.worktree_build_mb,
+                reason,
             ],
         )?;
         // A check's measures go on the build that held its slot, under the
@@ -667,6 +676,44 @@ impl Store {
             params![job.0, usage.session_id, usage.harness],
         )?;
         Ok(())
+    }
+
+    /// Why `job`, ending failed with `log` and `usage`, failed: the short
+    /// value `jobs.reason` holds (`docs/design/pipeline.md`, "Why a job
+    /// failed"). The job-end form decides when the job sent one: its outcome,
+    /// or `blocked: <kind>`. Else how the runner says its harness ended
+    /// (`timeout`, `exit <n>`, `signal`, `lost`, `cut`, `stopped`, or a
+    /// `blocked: <kind>` read from its text), else what yardd's own end of it
+    /// says (`lost`, `stopped`, `discarded`, `not started`), else
+    /// `no_result`: the harness ended well with no result yard reads.
+    pub fn failure_reason(
+        &self,
+        job: JobId,
+        log: &str,
+        usage: &Usage,
+    ) -> Result<String, StoreError> {
+        if let Some(handoff) = self.handoff(job)? {
+            return Ok(match handoff.outcome.as_str() {
+                "blocked" => match handoff.form["blocked"]["kind"].as_str() {
+                    Some(kind) => format!("blocked: {kind}"),
+                    None => "blocked".to_string(),
+                },
+                outcome => outcome.to_string(),
+            });
+        }
+        if let Some(failure) = &usage.failure {
+            return Ok(failure.clone());
+        }
+        let ended = [
+            ("lost", "lost"),
+            ("stopped", "stopped"),
+            ("discarded", "discarded"),
+            (NOT_STARTED.trim_end_matches([':', ' ']), "not started"),
+        ];
+        let by_yardd = ended.into_iter().find(|(start, _)| log.starts_with(start));
+        Ok(by_yardd
+            .map_or("no_result", |(_, reason)| reason)
+            .to_string())
     }
 
     /// Record that `job` of `ticket` ended, in the next transaction fenced by
@@ -900,6 +947,73 @@ mod tests {
             .unwrap();
         assert_eq!(taken, (first, true));
         assert_eq!(store.jobs(id).unwrap().len(), 1);
+    }
+
+    /// t-1094: a failed job keeps why in `jobs.reason`: its form's outcome
+    /// or blocked kind when it ended by form, else how the runner says its
+    /// harness ended, else what yardd's own end says. One that succeeded
+    /// keeps none.
+    #[test]
+    fn a_failed_job_records_its_reason_and_a_succeeded_one_none() {
+        let (store, _) = store();
+        let unstarted = format!("{NOT_STARTED}yardd restarted");
+        let id = ticket(&store, "work", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let ended = |state, log: &str, failure: Option<&str>, form: Option<(&str, Value)>| {
+            let job = store.new_job(run, id, JobKind::Build).unwrap().id;
+            if let Some((outcome, form)) = form {
+                store
+                    .insert_handoff(job, id, "build", outcome, &form)
+                    .unwrap();
+            }
+            let usage = Usage {
+                failure: failure.map(String::from),
+                ..Usage::default()
+            };
+            store
+                .finish_job_using(job, state, log, None, &usage)
+                .unwrap();
+            store
+                .conn
+                .query_row("SELECT reason FROM jobs WHERE id = ?1", [job.0], |row| {
+                    row.get::<_, Option<String>>(0)
+                })
+                .unwrap()
+        };
+        let failed = |log, failure, form| ended(JobState::Failed, log, failure, form);
+        let blocked = serde_json::json!({"blocked": {"kind": "environment"}});
+        // The form decides, over how the harness ended.
+        assert_eq!(
+            failed("log", Some("timeout"), Some(("blocked", blocked))).as_deref(),
+            Some("blocked: environment")
+        );
+        let asked = serde_json::json!({"question": "which?"});
+        assert_eq!(
+            failed("log", None, Some(("question", asked))).as_deref(),
+            Some("question")
+        );
+        assert_eq!(
+            failed("log", Some("timeout"), None).as_deref(),
+            Some("timeout")
+        );
+        assert_eq!(
+            failed("log", Some("exit 1"), None).as_deref(),
+            Some("exit 1")
+        );
+        assert_eq!(failed(LOST_UNREAD, None, None).as_deref(), Some("lost"));
+        assert_eq!(
+            failed("stopped: by the owner", None, None).as_deref(),
+            Some("stopped")
+        );
+        assert_eq!(
+            failed(&unstarted, None, None).as_deref(),
+            Some("not started")
+        );
+        assert_eq!(failed("log", None, None).as_deref(), Some("no_result"));
+        assert_eq!(
+            ended(JobState::Succeeded, "log", Some("exit 1"), None),
+            None
+        );
     }
 
     #[test]
