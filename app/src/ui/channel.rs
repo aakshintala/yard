@@ -1226,7 +1226,7 @@ pub(crate) mod tests {
                 .into_iter()
                 .filter(|e| !e.exiting && e.text.as_deref() == Some("Identities"))
                 .map(|e| e.rect)
-                .last()
+                .next_back()
                 .expect("the title")
         };
         let before = title(&rt);
