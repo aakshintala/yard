@@ -432,7 +432,8 @@ pub fn compaction_of(hook: &serde_json::Value) -> (Option<u64>, Option<u64>, Opt
 fn session_age(
     store: &Store,
     config: &Config,
-    session: &crate::store::RoleSession,
+    session: Option<&crate::store::RoleSession>,
+    ended_at: Option<crate::types::Timestamp>,
     was: Option<&str>,
     name: &str,
 ) -> Result<Verdict, String> {
@@ -442,14 +443,19 @@ fn session_age(
         Duration::from_secs(crate::session_age::UNMEASURED_TTL_MINUTES * 60),
         |(harness, table)| table.cache_ttl(harness),
     );
-    let size = store
-        .session_transcript(session.id)
-        .map_err(|error| error.to_string())?;
+    let size = match session {
+        Some(session) => store
+            .session_transcript(session.id)
+            .map_err(|error| error.to_string())?,
+        None => None,
+    };
     Ok(crate::session_age::decide(
         &crate::session_age::LastTurn {
             model: was,
             harness: serving(was).map(|(harness, _)| harness),
-            at: session.last_ended_at,
+            at: session
+                .and_then(|session| session.last_ended_at)
+                .or(ended_at),
             size,
         },
         &crate::session_age::NextTurn {
@@ -529,9 +535,21 @@ fn start(
         .map(|id| store.role_session(id))
         .transpose()
         .map_err(|error| error.to_string())?;
-    let before = store
-        .session_before(row)
-        .map_err(|error| error.to_string())?;
+    // The restart of an `unsettled` activation follows that one, and
+    // resumes its conversation once with a one-line prompt (section 3);
+    // an `improve` run has no session, so it is found by `retry_of`.
+    let unsettled = row
+        .retry_of
+        .map(|id| store.activation(id))
+        .transpose()
+        .map_err(|error| error.to_string())?
+        .filter(|earlier| earlier.end_reason == Some(EndReason::Unsettled));
+    let before = match unsettled.clone() {
+        Some(earlier) => Some(earlier),
+        None => store
+            .session_before(row)
+            .map_err(|error| error.to_string())?,
+    };
     // Without the hooks that put state back, a session is never compacted
     // on purpose: one whose last turn read more than half the window starts
     // fresh, and so does one whose last turn's size is not known, since a
@@ -543,14 +561,44 @@ fn start(
             .is_none_or(|context| context > role.compact_window_tokens / 2),
         _ => false,
     };
+    // A session reset since (`job` cleared) is never resumed. The restart
+    // of an `unsettled` end goes by that end's session, which an `improve`
+    // run's restart does not share.
+    let earlier_reset = match unsettled.as_ref().and_then(|earlier| earlier.session_id) {
+        Some(id) => store
+            .role_session(id)
+            .map_err(|error| error.to_string())?
+            .job
+            .is_none(),
+        None => false,
+    };
     // The session-age rule (`crate::session_age`): another model or
     // harness starts fresh; past the harness's cache TTL, a transcript over
-    // `[jobs] resume_max_tokens` starts fresh with a handoff.
-    let age = match (&before, &session) {
-        (Some(before), Some(session)) => Some(session_age(
+    // `[jobs] resume_max_tokens` starts fresh with a handoff. The one-line
+    // resume of an `unsettled` end is aged by that end's own session, and
+    // by its end time when it had none (an `improve` run).
+    let aged = match &unsettled {
+        Some(earlier) => earlier
+            .session_id
+            .map(|id| store.role_session(id))
+            .transpose()
+            .map_err(|error| error.to_string())?,
+        None => session.clone(),
+    };
+    let age = match (&before, &aged, &unsettled) {
+        (Some(before), aged, Some(_)) => Some(session_age(
             store,
             config,
-            session,
+            aged.as_ref(),
+            before.ended_at,
+            before.model.as_deref(),
+            &name,
+        )?),
+        (Some(before), Some(aged), None) => Some(session_age(
+            store,
+            config,
+            Some(aged),
+            None,
             before.model.as_deref(),
             &name,
         )?),
@@ -560,11 +608,17 @@ fn start(
     // session is resumed, whatever the window (D-tokens-1).
     let past_half = past_half && age != Some(Verdict::Resume);
     let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
-        let session = session.as_ref().filter(|session| session.job.is_some())?;
-        let ended_well = matches!(
-            before.end_reason,
-            Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
-        );
+        let session = match (&unsettled, &session) {
+            (Some(_), _) if earlier_reset => return None,
+            (Some(_), _) => None,
+            (None, Some(session)) if session.job.is_some() => Some(session),
+            (None, _) => return None,
+        };
+        let ended_well = unsettled.is_some()
+            || matches!(
+                before.end_reason,
+                Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
+            );
         let handle = before.handle.clone().map(JobHandle)?;
         (ended_well
             && age == Some(Verdict::Resume)
@@ -688,33 +742,51 @@ fn start(
         failed_first: Vec::new(),
     };
     // A resume that fails starts fresh, from the full brief.
+    let held_event = session.as_ref().and_then(|held| held.shown_event);
     let adopted = adopt
         .as_ref()
         .map(|(run, _)| run.stable_hash.clone().unwrap_or_default());
     let attempt = match resume {
         Some((before, session, from)) => {
-            // A session from before the cursor was kept has read the store
-            // up to its last start.
-            let shown_seq = match session.shown_seq {
-                Some(seq) => seq,
-                None => store
-                    .write_seq_at(before.started_at.unwrap_or(before.queued_at))
-                    .map_err(|error| error.to_string())?,
+            // Set when the session gets only the one line: it saw nothing new.
+            let one_line = session.is_none().then(|| before.clone());
+            let (prompt, listed) = match session {
+                None => (
+                    crate::brief::unsettled_prompt(subject, row.ticket),
+                    held_event,
+                ),
+                Some(session) => {
+                    // A session from before the cursor was kept has read
+                    // the store up to its last start.
+                    let shown_seq = match session.shown_seq {
+                        Some(seq) => seq,
+                        None => store
+                            .write_seq_at(before.started_at.unwrap_or(before.queued_at))
+                            .map_err(|error| error.to_string())?,
+                    };
+                    let last = crate::brief::Resuming {
+                        id: before.id,
+                        end_reason: crate::cli::word(&before.end_reason).unwrap_or_default(),
+                        ended_at: before.ended_at.unwrap_or(before.queued_at),
+                        session: session.id,
+                        shown_seq,
+                        shown_event: session.shown_event,
+                        fixed_hash: session.fixed_hash.clone().or(before.stable_hash.clone()),
+                    };
+                    crate::brief::resume_prompt_shown(
+                        store, &row.role, &role, &brief, subject, &last,
+                    )
+                    .map_err(|error| error.to_string())?
+                }
             };
-            let last = crate::brief::Resuming {
-                id: before.id,
-                end_reason: crate::cli::word(&before.end_reason).unwrap_or_default(),
-                ended_at: before.ended_at.unwrap_or(before.queued_at),
-                session: session.id,
-                shown_seq,
-                shown_event: session.shown_event,
-                fixed_hash: session.fixed_hash.clone().or(before.stable_hash.clone()),
-            };
-            let (prompt, listed) =
-                crate::brief::resume_prompt_shown(store, &row.role, &role, &brief, subject, &last)
-                    .map_err(|error| error.to_string())?;
             // The cursor moves only to an event the prompt lists.
-            Some((before.id, from, prompt, listed.or(session.shown_event)))
+            Some((
+                before.id,
+                from,
+                prompt,
+                listed.or(session.as_ref().and_then(|held| held.shown_event)),
+                one_line,
+            ))
         }
         // The adopt prompt lists no events: the cursor stays where it was.
         None => adopt.map(|(run, from)| {
@@ -724,17 +796,42 @@ fn start(
                 from,
                 prompt,
                 session.as_ref().and_then(|s| s.shown_event),
+                None,
             )
         }),
     };
-    let resumed = attempt.and_then(|(from_id, from, prompt, event)| {
+    let resumed = attempt.and_then(|(from_id, from, prompt, event, one_line)| {
+        // The one line shows no decision: the session has read what the
+        // earlier activation had, no more. The horizon moves before the
+        // resumed job can run a command, and goes back if it never runs.
+        let prior = match &one_line {
+            Some(before) => match store.carry_seen(row.id, before.id) {
+                Ok(prior) => Some(prior),
+                Err(error) => {
+                    eprintln!(
+                        "yardd: resuming A-{from_id} for A-{}: {error}; starting it fresh",
+                        row.id
+                    );
+                    return None;
+                }
+            },
+            None => None,
+        };
         match jobs.resume(&key, &from, &spec, &prompt) {
-            Ok(handle) => Some((handle, prompt, event)),
+            Ok(handle) => Some((handle, prompt, event, one_line)),
             Err(error) => {
                 eprintln!(
                     "yardd: resuming A-{from_id} for A-{}: {error}; starting it fresh",
                     row.id
                 );
+                if let Some(prior) = prior
+                    && let Err(error) = store.restore_seen(row.id, prior)
+                {
+                    eprintln!(
+                        "yardd: A-{}: restoring its decision horizon: {error}",
+                        row.id
+                    );
+                }
                 None
             }
         }
@@ -745,17 +842,18 @@ fn start(
         (Some(_), Some(hash)) => hash,
         _ => brief.fixed_record(),
     };
-    let (handle, shown, shown_event) = match resumed {
-        Some((handle, prompt, event)) => {
+    let (handle, shown, shown_event, one_line) = match resumed {
+        Some((handle, prompt, event, one_line)) => {
             store
                 .set_activation_resumed(row.id)
                 .map_err(|error| error.to_string())?;
-            (handle, crate::brief::shown_posts(&prompt), event)
+            (handle, crate::brief::shown_posts(&prompt), event, one_line)
         }
         None => (
             jobs.start(&key, &spec).map_err(|error| error.to_string())?,
             brief.posts.clone(),
             brief.shown_event,
+            None,
         ),
     };
     store
@@ -769,8 +867,27 @@ fn start(
     // Every prompt stores the point it read the store at, the fixed part
     // the session now holds and the conversation it went to.
     if let Some(session) = &session {
+        // A one-line resume showed neither the new writes nor the brief's
+        // fixed part: the cursor and hash stay where the session last
+        // held them, so the next boundary carries what came since.
+        let (seq, hash) = match &one_line {
+            Some(before) => (
+                match session.shown_seq {
+                    Some(seq) => seq,
+                    None => store
+                        .write_seq_at(before.started_at.unwrap_or(before.queued_at))
+                        .map_err(|error| error.to_string())?,
+                },
+                session
+                    .fixed_hash
+                    .clone()
+                    .or(before.stable_hash.clone())
+                    .unwrap_or_default(),
+            ),
+            None => (shown_seq, fixed_hash),
+        };
         store
-            .record_prompt(session.id, shown_seq, shown_event, &fixed_hash, &handle.0)
+            .record_prompt(session.id, seq, shown_event, &hash, &handle.0)
             .map_err(|error| error.to_string())?;
     }
     // The role has the posts its brief or prompt shows once its job runs.
@@ -1302,6 +1419,36 @@ mod tests {
         assert!(alert.contains(&format!("A-{third}")) && alert.contains("twice"));
     }
 
+    /// A failed resume of an interrupted activation is the free one, as a
+    /// failed resume of a settled one: its fresh start still gets its retry.
+    #[test]
+    fn a_failed_resume_of_an_interrupted_activation_does_not_use_up_the_fresh_starts_retry() {
+        let h = harness("");
+        h.jobs.resumable();
+        h.store.start_yardd_run().unwrap();
+        h.jobs.script_cut(JobKind::Activation);
+        h.jobs.hold(true);
+        h.park(ticket(&h.store, "one", &[]).id);
+        let [first] = h.tick().try_into().unwrap();
+        restart_yardd(&h);
+        h.jobs.hold(false);
+        for _ in 0..2 {
+            h.jobs
+                .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        }
+        let [resumed] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Interrupted));
+        assert_eq!(h.row(resumed).retry_of, Some(first));
+        assert!(h.row(resumed).resumed);
+        let [fresh] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(fresh).retry_of, Some(resumed));
+        // The fresh start fails: it is restarted once, and nothing alerts.
+        let [again] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(fresh).end_reason, Some(EndReason::Failed));
+        assert_eq!(h.row(again).retry_of, Some(fresh));
+        assert!(h.alerts().is_empty(), "{:?}", h.alerts());
+    }
+
     /// D-1114-1, 2: a job the new run saw still running, that ends lost
     /// later while yardd stays up, is a real failure and alerts.
     #[test]
@@ -1742,9 +1889,8 @@ mod tests {
     }
 
     /// D-1071-1, the rehearsal's case: a park activation that alerted
-    /// another role and added a commitment, then ended `STATUS: BLOCKED`
-    /// with exit 0 (a succeeded job, `record_state`), ends `waiting` and is
-    /// not retried.
+    /// another role and added a commitment, then exited 0 (its `STATUS:
+    /// BLOCKED` line is not read), ends `waiting` and is not retried.
     #[test]
     fn a_blocked_park_activation_that_alerted_another_role_and_committed_ends_waiting() {
         let mut h = harness("");
@@ -1857,8 +2003,184 @@ mod tests {
         assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
     }
 
-    /// D-1071-1: `BLOCKED: environment:` fails the job (`record_state`), and
-    /// the activation ends `failed` and is retried, whatever it wrote.
+    /// An activation's text is never read for a status (roles.md section
+    /// 3): one that exits 0 with a last line `STATUS: BLOCKED` ends
+    /// `settled` when it unparked its ticket, and `unsettled` when it wrote
+    /// nothing.
+    #[test]
+    fn an_activation_ending_status_blocked_ends_by_the_store_alone() {
+        let h = harness("");
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.hold(true);
+        h.jobs.script_text(
+            JobKind::Activation,
+            JobState::Succeeded,
+            JobOutput::None,
+            "Unparked it.\nSTATUS: BLOCKED",
+        );
+        h.park(t1);
+        let [id] = h.tick().try_into().unwrap();
+        h.store.append_event(t1, "unparked", &json!({})).unwrap();
+        h.jobs.hold(false);
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
+
+        let t2 = ticket(&h.store, "two", &[]).id;
+        h.jobs.script_text(
+            JobKind::Activation,
+            JobState::Succeeded,
+            JobOutput::None,
+            "Looked.\nSTATUS: BLOCKED",
+        );
+        h.park(t2);
+        let [id] = h.tick().try_into().unwrap();
+        let [retry] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
+        assert_eq!(h.row(retry).retry_of, Some(id));
+    }
+
+    /// An `unsettled` end is restarted once by resuming the same session
+    /// with one line naming the subject and what would settle it; a second
+    /// `unsettled` end in a row posts the `activation_failed` alert.
+    #[test]
+    fn an_unsettled_end_resumes_its_session_once_with_one_line_then_alerts() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let [retry] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+        let [(from, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert_eq!(Some(from.0), h.row(first).handle);
+        assert_eq!(
+            prompt,
+            format!("{t1}'s park is still open: unpark it, answer it, or post why you can't.")
+        );
+        let row = h.row(retry);
+        assert_eq!(
+            (row.retry_of, row.resumes, row.resumed),
+            (Some(first), Some(first), true)
+        );
+        assert!(h.alerts().is_empty());
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(retry).end_reason, Some(EndReason::Unsettled));
+        assert_eq!(h.jobs.resumed().len(), 1);
+        let [alert] = h.alerts().try_into().unwrap();
+        assert!(alert.contains(&format!("A-{retry}")) && alert.contains("twice"));
+    }
+
+    /// The one-line resume shows the session nothing new, so its cursor and
+    /// fixed-part hash stay as the first activation left them.
+    #[test]
+    fn an_unsettled_resume_keeps_the_sessions_cursor_and_hash() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let sid = h.row(first).session_id.unwrap();
+        let (seq, hash) = {
+            let s = h.store.role_session(sid).unwrap();
+            (s.shown_seq, s.fixed_hash)
+        };
+        // A write after the first activation started.
+        ticket(&h.store, "two", &[]);
+        let [retry] = h.tick().try_into().unwrap();
+        assert!(h.row(retry).resumed);
+        let s = h.store.role_session(sid).unwrap();
+        assert_eq!((s.shown_seq, s.fixed_hash), (seq, hash));
+    }
+
+    /// The one-line resume shows no decision, so its decision horizon is the
+    /// first activation's, and a decision recorded between them is guarded
+    /// until read.
+    #[test]
+    fn an_unsettled_resume_keeps_the_decision_horizon() {
+        let mut h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let seen = h.store.seen_at_of(first);
+        assert!(seen.is_some());
+        h.decide(t1, "Cut it.");
+        let [retry] = h.tick().try_into().unwrap();
+        assert!(h.row(retry).resumed);
+        assert_eq!(h.store.seen_at_of(retry), seen);
+        // The retry's own decision is refused until it reads the earlier one.
+        h.writing(Some(retry));
+        let refused =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.decide(t1, "Keep it.")));
+        assert!(refused.is_err());
+    }
+
+    /// F-5122: the resumed process can record a decision as soon as it
+    /// runs, so its horizon is the earlier activation's before the resume
+    /// is launched, not after.
+    #[test]
+    fn an_unsettled_resume_has_the_decision_horizon_before_it_launches() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let seen = h.store.seen_at_of(first);
+        h.decide(t1, "Cut it.");
+        h.jobs.on_resume(|| panic!("launching"));
+        let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.tick()));
+        assert!(stopped.is_err());
+        let retry = h.rows().into_iter().find(|row| row.retry_of == Some(first));
+        assert_eq!(h.store.seen_at_of(retry.unwrap().id), seen);
+    }
+
+    /// F-5122: a resume that does not launch starts fresh with the horizon
+    /// a fresh start has, not the earlier activation's.
+    #[test]
+    fn a_refused_one_line_resume_starts_fresh_with_its_own_horizon() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let seen = h.store.seen_at_of(first);
+        h.decide(t1, "Cut it.");
+        h.jobs.refuse_resumes();
+        let [fresh] = h.tick().try_into().unwrap();
+        assert!(!h.row(fresh).resumed);
+        assert_ne!(h.store.seen_at_of(fresh), seen);
+    }
+
+    /// The resume of an `unsettled` end that fails after it launched starts
+    /// fresh, as a failed resume does; that fresh start's failure is the
+    /// second in a row.
+    #[test]
+    fn a_failed_resume_of_an_unsettled_end_starts_fresh_once() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        let [resumed] = h.tick().try_into().unwrap();
+        assert!(h.row(resumed).resumed);
+        let [fresh] = h.tick().try_into().unwrap();
+        assert_eq!(h.row(resumed).end_reason, Some(EndReason::Failed));
+        assert_eq!(h.row(fresh).retry_of, Some(resumed));
+        assert!(!h.row(fresh).resumed);
+        assert_eq!(h.jobs.resumed().len(), 1);
+        assert!(h.alerts().is_empty());
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+        let [alert] = h.alerts().try_into().unwrap();
+        assert!(alert.contains(&format!("A-{fresh}")) && alert.contains("twice"));
+    }
+
+    /// The fake runner is told the job failed, as a non-zero exit is: the
+    /// activation ends `failed` and is retried, whatever it wrote.
     #[test]
     fn a_blocked_environment_activation_ends_failed_and_retries() {
         let mut h = harness("");
@@ -2096,11 +2418,20 @@ mod tests {
             "{brief}"
         );
         assert_eq!(row.brief_bytes, Some(brief.len() as i64));
-        // A clean exit with no report is unsettled, and restarted once.
+        // A clean exit with no report is unsettled, and its session is
+        // resumed once with one line (D-1074-1).
+        h.jobs.resumable();
         h.jobs.hold(false);
         let [next] = h.tick().try_into().unwrap();
         assert_eq!(h.row(run).end_reason, Some(EndReason::Unsettled));
         assert_eq!(h.row(next).retry_of, Some(run));
+        assert!(h.row(next).resumed);
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert_eq!(
+            prompt,
+            "Your improve report is not written yet: write it with the command your brief \
+             names, or post why you can't."
+        );
         // The restart posts its report, and settles.
         let report = NewPost {
             sender: ROLE.to_string(),
@@ -2893,10 +3224,12 @@ mod tests {
     }
 
     #[test]
-    fn the_next_activation_resumes_the_session_only_after_waiting_settled_or_interrupted() {
+    fn the_next_activation_resumes_the_session_only_after_waiting_settled_unsettled_or_interrupted()
+    {
         for end in [
             EndReason::Waiting,
             EndReason::Settled,
+            EndReason::Unsettled,
             EndReason::Interrupted,
         ] {
             let (h, first, next) = next_after(end);
@@ -2910,7 +3243,6 @@ mod tests {
     #[test]
     fn the_next_activation_starts_fresh_after_any_other_end() {
         for end in [
-            EndReason::Unsettled,
             EndReason::Timeout,
             EndReason::Failed,
             EndReason::Stopped,
