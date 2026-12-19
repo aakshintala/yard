@@ -1167,8 +1167,8 @@ pub(crate) mod tests {
         assert!(has(&rt, "more-85"));
         assert!(rect(&rt, "entry-10")[1] < rect(&rt, "channel-list")[1],
             "the first row is cut by the list's top edge");
-        // A row cut by the list's edge draws differently on the Mac and on Linux, so the phone's
-        // drawing is compared on the Mac alone. The structure above holds on both.
+        // A row cut by the list's edge draws differently on the Mac and on Linux (the ink under
+        // the cut), so both drawings are compared on the Mac alone. The structure holds on both.
         if cfg!(target_os = "macos") {
             compare(&mut rt, "channel-phone");
         } else {
@@ -1177,7 +1177,11 @@ pub(crate) mod tests {
 
         let mut rt = opened(&fake, WIDE, "channel-identities");
         assert!(has(&rt, "home") && has(&rt, "channel"));
-        compare(&mut rt, "channel-1200");
+        if cfg!(target_os = "macos") {
+            compare(&mut rt, "channel-1200");
+        } else {
+            crate::access_tests::check(&mut rt, "channel-1200");
+        }
     }
 
     #[test]
