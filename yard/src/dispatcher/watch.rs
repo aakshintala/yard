@@ -4,7 +4,7 @@
 //!
 //! | Condition | Holds while |
 //! |---|---|
-//! | `stall:<ticket>` | the open ticket, not stopped and held by no other wait condition, has a running job or a PR open and no hold, and its last event is [`STALL_MINUTES`] old |
+//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition and with no hold, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) and last ticket event are both [`STALL_MINUTES`] old, or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
 //! | `idle:<host>` | the connected host has a lane free while a ticket it may take has waited on a lane [`IDLE_MINUTES`] |
 //!
@@ -18,7 +18,7 @@
 use super::*;
 use crate::store::{EventRow, OpenWait, Ticket, mark_bar};
 
-/// Minutes with no event before a claimed ticket or open PR is stalled.
+/// Minutes with no activity before a running job or open PR is stalled.
 pub const STALL_MINUTES: i64 = 45;
 /// Minutes a ticket waits on a lane, with one free on a host it may take,
 /// before the host's capacity counts as idle.
@@ -58,18 +58,32 @@ pub(super) fn pr_open(events: &[EventRow]) -> bool {
         .any(|event| matches!(event.name.as_str(), "merge.done" | "after_merge.pr_closed"))
 }
 
-/// The stall's detail when `events`' last is [`STALL_MINUTES`] old at
-/// `now`: that event, its age, and `wait`, the ticket's open wait.
+/// The stall's detail when the ticket has been quiet [`STALL_MINUTES`] at
+/// `now`, by the one liveness rule (pipeline.md, "The watch"; t-1167): with
+/// `job`, the newest activity of its running job (its job dir's last
+/// `events.jsonl` write or its stored session log), the newest of that and
+/// `events`' last decides; with none, `events`' last alone. `wait` is the
+/// ticket's open wait.
 pub(super) fn stall(
     events: &[EventRow],
+    job: Option<Timestamp>,
     now: Timestamp,
     wait: Option<&OpenWait>,
 ) -> Option<String> {
     let last = events.last()?;
+    if job.is_some_and(|job| (now.0 - job.0) / 60_000 < STALL_MINUTES) {
+        return None;
+    }
     let minutes = (now.0 - last.at.0) / 60_000;
     if minutes < STALL_MINUTES {
         return None;
     }
+    let job = job.map_or(String::new(), |job| {
+        format!(
+            " Its running job last wrote {} minutes ago.",
+            (now.0 - job.0) / 60_000
+        )
+    });
     let wait = wait.map_or(String::new(), |wait| {
         let host = wait
             .host
@@ -78,9 +92,39 @@ pub(super) fn stall(
         format!(" It waits on {}{host}.", wait.reason)
     });
     Some(format!(
-        "Its last event is {} at {minutes} minutes ago.{wait}",
+        "Its last event is {} at {minutes} minutes ago.{job}{wait}",
         last.name
     ))
+}
+
+/// The newest activity of `ticket`'s jobs still running in the store: the
+/// time its job dir's `events.jsonl` was last written, for a job whose
+/// handle is a dir this process can read, or of the last event its session
+/// log stored, for a job on a worker. `None` when none can be read.
+pub(super) fn job_activity(
+    store: &Store,
+    ticket: TicketId,
+) -> Result<Option<Timestamp>, StoreError> {
+    let mut newest: Option<Timestamp> = None;
+    for job in store
+        .jobs(ticket)?
+        .into_iter()
+        .filter(|job| job.state.is_none())
+    {
+        let written = job.handle.as_deref().and_then(|handle| {
+            let modified = std::fs::metadata(std::path::Path::new(handle).join("events.jsonl"))
+                .and_then(|meta| meta.modified())
+                .ok()?;
+            let ms = modified
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?
+                .as_millis();
+            Some(Timestamp(i64::try_from(ms).ok()?))
+        });
+        let stored = store.session_last_at(&job.key)?;
+        newest = newest.max(written).max(stored);
+    }
+    Ok(newest)
 }
 
 /// The churn's detail when `events` churn: the last two parks share a
@@ -212,8 +256,14 @@ impl Dispatcher {
             {
                 continue;
             }
+            // The one liveness rule (t-1167): a running job is judged by its
+            // own activity as well, never by the ticket's events alone.
+            let job = match running.contains(&id) {
+                true => job_activity(&self.store, id)?,
+                false => None,
+            };
             let wait = waits.iter().find(|wait| wait.ticket == id);
-            if let Some(detail) = stall(&events, now, wait) {
+            if let Some(detail) = stall(&events, job, now, wait) {
                 holds.insert(format!("stall:{id}"), detail);
             }
         }
@@ -286,10 +336,21 @@ mod tests {
     #[test]
     fn a_ticket_with_no_event_for_45_minutes_is_stalled() {
         let events = vec![event(1, "claim.done", json!({}), 0)];
-        assert_eq!(stall(&events, Timestamp(44 * MIN), None), None);
-        let detail = stall(&events, Timestamp(45 * MIN), None).unwrap();
+        assert_eq!(stall(&events, None, Timestamp(44 * MIN), None), None);
+        let detail = stall(&events, None, Timestamp(45 * MIN), None).unwrap();
         assert!(detail.contains("claim.done at 45 minutes ago"), "{detail}");
-        assert_eq!(stall(&[], Timestamp(99 * MIN), None), None);
+        assert_eq!(stall(&[], None, Timestamp(99 * MIN), None), None);
+    }
+
+    /// t-1167: a running job's own activity inside the window keeps its
+    /// ticket live; quiet past it, the stall holds and says so.
+    #[test]
+    fn a_running_jobs_own_activity_decides_its_stall() {
+        let events = vec![event(1, "job.model_picked", json!({}), 0)];
+        let live = Some(Timestamp(10 * MIN));
+        assert_eq!(stall(&events, live, Timestamp(54 * MIN), None), None);
+        let detail = stall(&events, live, Timestamp(55 * MIN), None).unwrap();
+        assert!(detail.contains("last wrote 45 minutes ago"), "{detail}");
     }
 
     #[test]

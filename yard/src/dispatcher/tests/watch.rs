@@ -195,6 +195,103 @@ fn a_running_job_with_no_pr_and_no_event_for_45_minutes_is_alerted_once() {
     assert!(!watched.open().contains(&format!("stall:{id}")));
 }
 
+/// t-1167: a running job whose job dir's `events.jsonl` was written inside the
+/// window is live, whatever the ticket's own last event says.
+#[test]
+fn a_running_job_still_writing_events_is_not_a_stall() {
+    let (mut watched, dir) = Watched::new("watch-live-job");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    let run = watched.store.start_run(id, "mac").unwrap();
+    let job = watched
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let jobdir = dir.path().join("job-live");
+    std::fs::create_dir_all(&jobdir).unwrap();
+    std::fs::write(jobdir.join("events.jsonl"), "{\"type\":\"usage\"}\n").unwrap();
+    watched
+        .store
+        .set_job_handle(job.id, jobdir.to_str().unwrap())
+        .unwrap();
+    watched.tick_after(0);
+    watched.tick_after(46);
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+}
+
+/// t-1167: a running job whose job dir's `events.jsonl` was last written
+/// past the window, and no ticket event inside it, is stalled.
+#[test]
+fn a_running_job_quiet_past_the_window_is_a_stall() {
+    let (mut watched, dir) = Watched::new("watch-quiet-job");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    let run = watched.store.start_run(id, "mac").unwrap();
+    let job = watched
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let jobdir = dir.path().join("job-quiet");
+    std::fs::create_dir_all(&jobdir).unwrap();
+    let events = jobdir.join("events.jsonl");
+    std::fs::write(&events, "{\"type\":\"usage\"}\n").unwrap();
+    // Written at the fake clock's start, so 46 minutes old at the alert.
+    std::fs::File::options()
+        .write(true)
+        .open(&events)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(1_000))
+        .unwrap();
+    watched
+        .store
+        .set_job_handle(job.id, jobdir.to_str().unwrap())
+        .unwrap();
+    watched.tick_after(0);
+    watched.tick_after(46);
+    let alerts = watched.alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains(&format!("stall:{id}")), "{alerts:?}");
+    assert!(
+        alerts[0].contains("last wrote 46 minutes ago"),
+        "{alerts:?}"
+    );
+}
+
+/// t-1167: a job on a worker is judged by the last event its session log
+/// stored in `yardd`, inside the window here, so no stall.
+#[test]
+fn a_running_job_whose_stored_session_log_is_fresh_is_not_a_stall() {
+    let (mut watched, _dir) = Watched::new("watch-remote-job");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    let run = watched.store.start_run(id, "mac").unwrap();
+    let job = watched
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Review)
+        .unwrap();
+    watched.tick_after(0);
+    watched.tick_after(40);
+    let at = 1_000 + 40 * 60_000;
+    watched
+        .store
+        .log_append(&job.key, 0, &[json!({"kind": "usage", "at": at})])
+        .unwrap();
+    watched.tick_after(6);
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+}
+
 /// t-1163: a ticket held with a stale claim and its PR open runs no job and
 /// waits on its hold; that is no stall.
 #[test]
