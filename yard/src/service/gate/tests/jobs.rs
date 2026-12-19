@@ -1222,6 +1222,7 @@ fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
     for (first, last, winner) in cases {
         let slots = Arc::new(BuildSlots::new(1));
         slots.reserve("x", None);
+        slots.set_refresh(Duration::from_millis(10));
         let truth = Arc::new(Mutex::new(first));
         let spawn = |ticket: i64| {
             let (slots, truth) = (slots.clone(), truth.clone());
@@ -1256,6 +1257,17 @@ fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
         let two = spawn(2);
         slots.until(|taken| taken.queued == 2);
         *truth.lock().unwrap() = last;
+        // Each waiter learns its own state only from the other's read, so
+        // free the slot once both entries show the new state: the winner
+        // then comes from the order, not from which thread wakes first.
+        slots.until(|taken| {
+            [1, 2].iter().all(|t| {
+                taken
+                    .waiting
+                    .get(&format!("t{t}"))
+                    .is_some_and(|waits| (waits.marked, waits.level) == last[t - 1])
+            })
+        });
         slots.free_key("x");
         slots.until(|taken| taken.keys.len() == 1);
         let held = slots.lock().keys.keys().next().cloned().unwrap();
