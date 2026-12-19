@@ -34,9 +34,8 @@ impl Harness {
 }
 
 /// D-1071-1, the rehearsal's case: a park activation that alerted
-/// another role and added a commitment, then ended `STATUS: BLOCKED`
-/// with exit 0 (a succeeded job, `record_state`), ends `waiting` and is
-/// not retried.
+/// another role and added a commitment, then exited 0 (its `STATUS:
+/// BLOCKED` line is not read), ends `waiting` and is not retried.
 #[test]
 fn a_blocked_park_activation_that_alerted_another_role_and_committed_ends_waiting() {
     let mut h = harness("");
@@ -149,8 +148,184 @@ fn a_post_to_the_role_in_the_same_millisecond_after_a_commitment_is_an_answer() 
     assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
 }
 
-/// D-1071-1: `BLOCKED: environment:` fails the job (`record_state`), and
-/// the activation ends `failed` and is retried, whatever it wrote.
+/// An activation's text is never read for a status (roles.md section
+/// 3): one that exits 0 with a last line `STATUS: BLOCKED` ends
+/// `settled` when it unparked its ticket, and `unsettled` when it wrote
+/// nothing.
+#[test]
+fn an_activation_ending_status_blocked_ends_by_the_store_alone() {
+    let h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.jobs.hold(true);
+    h.jobs.script_text(
+        JobKind::Activation,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Unparked it.\nSTATUS: BLOCKED",
+    );
+    h.park(t1);
+    let [id] = h.tick().try_into().unwrap();
+    h.store.append_event(t1, "unparked", &json!({})).unwrap();
+    h.jobs.hold(false);
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
+
+    let t2 = ticket(&h.store, "two", &[]).id;
+    h.jobs.script_text(
+        JobKind::Activation,
+        JobState::Succeeded,
+        JobOutput::None,
+        "Looked.\nSTATUS: BLOCKED",
+    );
+    h.park(t2);
+    let [id] = h.tick().try_into().unwrap();
+    let [retry] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
+    assert_eq!(h.row(retry).retry_of, Some(id));
+}
+
+/// An `unsettled` end is restarted once by resuming the same session
+/// with one line naming the subject and what would settle it; a second
+/// `unsettled` end in a row posts the `activation_failed` alert.
+#[test]
+fn an_unsettled_end_resumes_its_session_once_with_one_line_then_alerts() {
+    let h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    let [first] = h.tick().try_into().unwrap();
+    let [retry] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+    let [(from, prompt)] = h.jobs.resumed().try_into().unwrap();
+    assert_eq!(Some(from.0), h.row(first).handle);
+    assert_eq!(
+        prompt,
+        format!("{t1}'s park is still open: unpark it, answer it, or post why you can't.")
+    );
+    let row = h.row(retry);
+    assert_eq!(
+        (row.retry_of, row.resumes, row.resumed),
+        (Some(first), Some(first), true)
+    );
+    assert!(h.alerts().is_empty());
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(retry).end_reason, Some(EndReason::Unsettled));
+    assert_eq!(h.jobs.resumed().len(), 1);
+    let [alert] = h.alerts().try_into().unwrap();
+    assert!(alert.contains(&format!("A-{retry}")) && alert.contains("twice"));
+}
+
+/// The one-line resume shows the session nothing new, so its cursor and
+/// fixed-part hash stay as the first activation left them.
+#[test]
+fn an_unsettled_resume_keeps_the_sessions_cursor_and_hash() {
+    let h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    let [first] = h.tick().try_into().unwrap();
+    let sid = h.row(first).session_id.unwrap();
+    let (seq, hash) = {
+        let s = h.store.role_session(sid).unwrap();
+        (s.shown_seq, s.fixed_hash)
+    };
+    // A write after the first activation started.
+    ticket(&h.store, "two", &[]);
+    let [retry] = h.tick().try_into().unwrap();
+    assert!(h.row(retry).resumed);
+    let s = h.store.role_session(sid).unwrap();
+    assert_eq!((s.shown_seq, s.fixed_hash), (seq, hash));
+}
+
+/// The one-line resume shows no decision, so its decision horizon is the
+/// first activation's, and a decision recorded between them is guarded
+/// until read.
+#[test]
+fn an_unsettled_resume_keeps_the_decision_horizon() {
+    let mut h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    let [first] = h.tick().try_into().unwrap();
+    let seen = h.store.seen_at_of(first);
+    assert!(seen.is_some());
+    h.decide(t1, "Cut it.");
+    let [retry] = h.tick().try_into().unwrap();
+    assert!(h.row(retry).resumed);
+    assert_eq!(h.store.seen_at_of(retry), seen);
+    // The retry's own decision is refused until it reads the earlier one.
+    h.writing(Some(retry));
+    let refused =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.decide(t1, "Keep it.")));
+    assert!(refused.is_err());
+}
+
+/// F-5122: the resumed process can record a decision as soon as it
+/// runs, so its horizon is the earlier activation's before the resume
+/// is launched, not after.
+#[test]
+fn an_unsettled_resume_has_the_decision_horizon_before_it_launches() {
+    let h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    let [first] = h.tick().try_into().unwrap();
+    let seen = h.store.seen_at_of(first);
+    h.decide(t1, "Cut it.");
+    h.jobs.on_resume(|| panic!("launching"));
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| h.tick()));
+    assert!(stopped.is_err());
+    let retry = h.rows().into_iter().find(|row| row.retry_of == Some(first));
+    assert_eq!(h.store.seen_at_of(retry.unwrap().id), seen);
+}
+
+/// F-5122: a resume that does not launch starts fresh with the horizon
+/// a fresh start has, not the earlier activation's.
+#[test]
+fn a_refused_one_line_resume_starts_fresh_with_its_own_horizon() {
+    let h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    let [first] = h.tick().try_into().unwrap();
+    let seen = h.store.seen_at_of(first);
+    h.decide(t1, "Cut it.");
+    h.jobs.refuse_resumes();
+    let [fresh] = h.tick().try_into().unwrap();
+    assert!(!h.row(fresh).resumed);
+    assert_ne!(h.store.seen_at_of(fresh), seen);
+}
+
+/// The resume of an `unsettled` end that fails after it launched starts
+/// fresh, as a failed resume does; that fresh start's failure is the
+/// second in a row.
+#[test]
+fn a_failed_resume_of_an_unsettled_end_starts_fresh_once() {
+    let h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    let [first] = h.tick().try_into().unwrap();
+    h.jobs
+        .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+    h.jobs
+        .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+    let [resumed] = h.tick().try_into().unwrap();
+    assert!(h.row(resumed).resumed);
+    let [fresh] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(resumed).end_reason, Some(EndReason::Failed));
+    assert_eq!(h.row(fresh).retry_of, Some(resumed));
+    assert!(!h.row(fresh).resumed);
+    assert_eq!(h.jobs.resumed().len(), 1);
+    assert!(h.alerts().is_empty());
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+    let [alert] = h.alerts().try_into().unwrap();
+    assert!(alert.contains(&format!("A-{fresh}")) && alert.contains("twice"));
+}
+
+/// The fake runner is told the job failed, as a non-zero exit is: the
+/// activation ends `failed` and is retried, whatever it wrote.
 #[test]
 fn a_blocked_environment_activation_ends_failed_and_retries() {
     let mut h = harness("");

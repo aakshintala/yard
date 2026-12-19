@@ -279,3 +279,46 @@ fn a_reply_in_a_resolved_alerts_thread_is_unread_and_its_history_is_not() {
     let read = json_of(&world, &format!("/api/topics/{one}"));
     assert_eq!(read["unread"], json!(true), "{read}");
 }
+
+#[test]
+fn a_dismissed_alert_never_opened_is_not_in_the_unread_list() {
+    let (world, phone) = enrolled_with("dismiss-unread", false);
+    let one = alert(&world, "stale:9", "A park has waited 4 hours");
+    // Dismissed from the list by a swipe, never opened: no read mark.
+    let (code, value) = dismiss(&world, &phone, &format!(r#"{{"topics": [{one}]}}"#));
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(needs_you(&world), Vec::<i64>::new());
+    let inbox = json_of(&world, "/api/inbox");
+    let unread: Vec<i64> = inbox["unread"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|topic| topic["id"].as_i64())
+        .collect();
+    assert!(!unread.contains(&one), "dismissed alert is unread: {inbox}");
+    let read = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(read["unread"], json!(false), "{read}");
+}
+
+#[test]
+fn a_reply_after_a_dismissal_is_unread_again() {
+    let (world, phone) = enrolled_with("dismiss-then-reply", false);
+    let one = alert(&world, "stale:8", "A park has waited 4 hours");
+    let (code, value) = dismiss(&world, &phone, &format!(r#"{{"topics": [{one}]}}"#));
+    assert_eq!(code, "200", "{value}");
+    let read = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(read["unread"], json!(false), "{read}");
+    world
+        .store
+        .new_post(&NewPost {
+            sender: "flywheel".to_string(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(one),
+            body: "The park came back\n\nIt waited again.".to_string(),
+        })
+        .unwrap();
+    let read = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(read["unread"], json!(true), "{read}");
+}

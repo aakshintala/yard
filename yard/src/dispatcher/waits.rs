@@ -58,6 +58,14 @@ pub enum Refusal {
         host: String,
         lanes: u32,
     },
+    /// The host's free lanes are held for other repos with a ticket
+    /// waiting (repos.md section 5, "Lanes held for a repo"): `held` of its
+    /// `lanes`.
+    Reserved {
+        host: String,
+        lanes: u32,
+        held: u32,
+    },
     RepoLanes {
         host: String,
         repo: String,
@@ -122,6 +130,11 @@ impl fmt::Display for Refusal {
                 )
             }
             Refusal::LaneCap { host, lanes } => write!(f, "all {lanes} lanes on {host} are taken"),
+            Refusal::Reserved { host, lanes, held } => write!(
+                f,
+                "the free lanes on {host} are held for other repos' waiting tickets: \
+                 {held} of its {lanes} lanes are held"
+            ),
             Refusal::RepoLanes { host, repo, most } => {
                 write!(f, "{repo} has its {most} lanes on {host}")
             }
@@ -159,7 +172,7 @@ impl Refusal {
             | Refusal::RunMarked(_)
             | Refusal::Held(_)
             | Refusal::Blocked { .. } => None,
-            Refusal::LaneCap { .. } => Some(Reason::LaneCap),
+            Refusal::LaneCap { .. } | Refusal::Reserved { .. } => Some(Reason::LaneCap),
             Refusal::RepoLanes { .. } => Some(Reason::RepoLanes),
             Refusal::OpenPrs { .. } => Some(Reason::OpenPrs),
             Refusal::Guard { limit, .. } => Some(limit_reason(*limit)),
@@ -187,6 +200,7 @@ impl Refusal {
             | Refusal::NotListed { host, .. }
             | Refusal::Marked { host, .. }
             | Refusal::LaneCap { host, .. }
+            | Refusal::Reserved { host, .. }
             | Refusal::RepoLanes { host, .. }
             | Refusal::Unread(host)
             | Refusal::Guard { host, .. }
@@ -407,6 +421,10 @@ pub struct LaneKey {
     pub at: usize,
     pub urgent_at: Option<Timestamp>,
     pub milestone: usize,
+    /// The ticket carries a host mark (`host:<name>`): it can run on that
+    /// host alone, so it goes before the unmarked tickets of its level
+    /// directly ahead of it ([`LaneKey::promote_marked`], DECISION-1102-1).
+    pub marked: bool,
     pub id: TicketId,
 }
 
@@ -457,10 +475,43 @@ impl LaneKey {
         )
     }
 
+    /// Whether a marked ticket keyed `self` may go before `ahead`, an
+    /// unmarked ticket of its level, neither a red main's fix nor `urgent`.
+    fn passes(&self, ahead: &LaneKey) -> bool {
+        self.marked
+            && !ahead.marked
+            && self.not_fix
+            && ahead.not_fix
+            && self.tier() == 2
+            && ahead.tier() == 2
+            && self.level == ahead.level
+    }
+
+    /// Move each marked ticket in `keyed`, sorted by [`LaneKey::order`],
+    /// before the earliest unmarked ticket of its level ahead of it, whatever
+    /// tickets of other levels or marked for other hosts lie between; a red
+    /// main's fix and an `urgent` ticket stay where they are (DECISION-1102-1).
+    /// A marked ticket runs on its host alone, so going first there takes a
+    /// lane from no other host.
+    pub fn promote_marked<T>(keyed: &mut Vec<(LaneKey, T)>) {
+        for at in 0..keyed.len() {
+            let key = keyed[at].0;
+            if !key.marked {
+                continue;
+            }
+            if let Some(to) = keyed[..at].iter().position(|(ahead, _)| key.passes(ahead)) {
+                let entry = keyed.remove(at);
+                keyed.insert(to, entry);
+            }
+        }
+    }
+
     /// The first key on which `self`, given a lane first, went before
     /// `behind`.
     pub fn ahead_on(&self, behind: &LaneKey) -> &'static str {
-        if (self.not_fix, self.fixes_main_at) != (behind.not_fix, behind.fixes_main_at) {
+        if self.passes(behind) && self.order() > behind.order() {
+            "marked"
+        } else if (self.not_fix, self.fixes_main_at) != (behind.not_fix, behind.fixes_main_at) {
             "main_fix"
         } else if self.tier() != behind.tier() {
             "priority"

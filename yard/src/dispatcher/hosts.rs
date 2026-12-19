@@ -523,7 +523,10 @@ pub fn placement(
         }
         let used = in_flight.iter().filter(|(on, _)| on == host).count();
         let lanes = caps(store, config, shared, host)?.lanes;
-        let mut free = i64::from(lanes) - used as i64;
+        // Lanes other repos hold with a ticket waiting are not free to this
+        // one (repos.md section 5, "Lanes held for a repo").
+        let held = held_from(store, config, shared, host, repo, &in_flight)?;
+        let mut free = i64::from(lanes) - used as i64 - i64::from(held);
         // The repo's own ceiling on the host, under the host's cap: not one
         // the marked fix passes.
         let mut repo_full = false;

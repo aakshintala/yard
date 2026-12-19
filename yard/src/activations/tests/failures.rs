@@ -36,6 +36,36 @@ fn an_activation_cut_off_by_a_restart_after_an_unsettled_one_is_queued_again_wit
     assert!(alert.contains(&format!("A-{third}")) && alert.contains("twice"));
 }
 
+/// A failed resume of an interrupted activation is the free one, as a
+/// failed resume of a settled one: its fresh start still gets its retry.
+#[test]
+fn a_failed_resume_of_an_interrupted_activation_does_not_use_up_the_fresh_starts_retry() {
+    let h = harness("");
+    h.jobs.resumable();
+    h.store.start_yardd_run().unwrap();
+    h.jobs.script_cut(JobKind::Activation);
+    h.jobs.hold(true);
+    h.park(ticket(&h.store, "one", &[]).id);
+    let [first] = h.tick().try_into().unwrap();
+    restart_yardd(&h);
+    h.jobs.hold(false);
+    for _ in 0..2 {
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+    }
+    let [resumed] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Interrupted));
+    assert_eq!(h.row(resumed).retry_of, Some(first));
+    assert!(h.row(resumed).resumed);
+    let [fresh] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(fresh).retry_of, Some(resumed));
+    // The fresh start fails: it is restarted once, and nothing alerts.
+    let [again] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(fresh).end_reason, Some(EndReason::Failed));
+    assert_eq!(h.row(again).retry_of, Some(fresh));
+    assert!(h.alerts().is_empty(), "{:?}", h.alerts());
+}
+
 /// D-1114-1, 2: a job the new run saw still running, that ends lost
 /// later while yardd stays up, is a real failure and alerts.
 #[test]

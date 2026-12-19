@@ -139,6 +139,7 @@ fn a_pass_that_parks_ends_its_tickets_wait_for_a_job_slot() {
         not_fix: true,
         fixes_main_at: None,
         urgent_at: None,
+        unmarked: true,
         unclaimed: false,
         claimed_at: None,
         ticket: id,

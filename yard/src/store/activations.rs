@@ -1260,8 +1260,9 @@ impl Store {
 
     /// End a running activation, or a queued one whose start failed: record its end reason, read from the
     /// store, and what its job reported, in one transaction. An
-    /// `unsettled`, `timeout` or `failed` end queues one fresh restart; a
-    /// second in a row alerts `owner` instead. A `stopped` end starts
+    /// `unsettled`, `timeout` or `failed` end queues one restart (a
+    /// `timeout` or `failed` one's resumes its session when it may,
+    /// `crate::activations`); a second in a row alerts `owner` instead. A `stopped` end starts
     /// nothing. Another end with a new event on the subject while it ran
     /// queues a new activation.
     pub fn end_activation(
@@ -1360,10 +1361,14 @@ impl Store {
             follow_up = false;
         } else if reason.retried() {
             // A restart of a resume that failed is the activation's first
-            // fresh start, not a second try: it gets its own restart. An
-            // interrupted activation is skipped in the count: it is no
-            // failure, and does not reset it either (D-1114-1, 3).
-            let second_try = reason != EndReason::Interrupted && {
+            // fresh start, not a second try: it gets its own restart. The
+            // resume of an `unsettled` end is that end's one restart, so a
+            // failure of it starts fresh and the fresh start's end is the
+            // second in a row. An interrupted activation is skipped in the
+            // count: it is no failure, and does not reset it either
+            // (D-1114-1, 3).
+            let failed_resume = row.resumed && reason == EndReason::Failed;
+            let second_try = reason != EndReason::Interrupted && !failed_resume && {
                 let mut earlier = row.retry_of;
                 loop {
                     let Some(id) = earlier else {
@@ -1374,8 +1379,20 @@ impl Store {
                         earlier = earlier_row.retry_of;
                         continue;
                     }
+                    // A failed resume is the free one unless it resumed an
+                    // unsettled end: its predecessor, past any interrupted
+                    // one, is then a restart, not the first try.
+                    let mut before = earlier_row.retry_of;
+                    while let Some(id) = before {
+                        let row = self.activation(id)?;
+                        if row.end_reason != Some(EndReason::Interrupted) {
+                            break;
+                        }
+                        before = row.retry_of;
+                    }
                     break !(earlier_row.resumed
-                        && earlier_row.end_reason == Some(EndReason::Failed));
+                        && earlier_row.end_reason == Some(EndReason::Failed)
+                        && before.is_none());
                 }
             };
             match second_try {

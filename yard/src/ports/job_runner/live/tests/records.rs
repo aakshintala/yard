@@ -224,40 +224,35 @@ fn a_second_result_replaces_text_whole_and_leaves_the_first_readable() {
     assert!(text.starts_with("Built."), "{text}");
 }
 
-/// D-1071-1: a role activation that exits 0 ending `BLOCKED` or
-/// `NEEDS_CONTEXT` ended its turn well, and the store reads its end reason;
-/// its typed blocks, and the same statuses on another kind, fail.
+/// A role activation reports no status: its harness gives `DONE` on a
+/// clean exit and `ERROR` else, and a `STATUS:` line in its text, typed
+/// block or not, is never read (roles.md section 3).
 #[test]
-fn an_activation_ending_blocked_ended_well_unless_the_host_or_a_guard_stopped_it() {
+fn an_activation_is_judged_by_its_exit_and_never_by_its_text() {
     let state = |kind, status: &str, text: &str| {
         let record = serde_json::json!({ "status": status, "result": { "text": text } });
         record_state(kind, Some(&record))
     };
-    let waits = "Asked design.\nSTATUS: BLOCKED";
-    for status in ["BLOCKED", "NEEDS_CONTEXT", "DONE"] {
+    for text in [
+        "Asked design.\nSTATUS: BLOCKED",
+        "Tried.\nSTATUS: NEEDS_CONTEXT",
+        "Tried.\nBLOCKED: environment: the disk is full\n",
+        "Tried.\nSTATUS: BLOCKED denied: rm x | cwd: . | refused by: guard",
+        "Done.",
+    ] {
         assert_eq!(
-            state(JobKind::Activation, status, waits),
+            state(JobKind::Activation, "DONE", text),
             JobState::Succeeded,
-            "{status}"
+            "{text}"
+        );
+        assert_eq!(
+            state(JobKind::Activation, "ERROR", text),
+            JobState::Failed,
+            "{text}"
         );
     }
-    assert_eq!(state(JobKind::Activation, "ERROR", waits), JobState::Failed);
-    assert_eq!(state(JobKind::Build, "BLOCKED", waits), JobState::Failed);
-    for typed in [
-        "Tried.\nBLOCKED: environment: the disk is full\n",
-        "Tried.\nSTATUS: BLOCKED environment: the disk is full",
-        "Tried.\nSTATUS: BLOCKED denied: rm x | cwd: . | refused by: guard",
-        "BLOCKED: denied: rm x",
-    ] {
-        // The harness reads a typed line as no status line: `DONE` on a
-        // clean exit, `ERROR` else.
-        for status in ["DONE", "BLOCKED", "ERROR"] {
-            assert_eq!(
-                state(JobKind::Activation, status, typed),
-                JobState::Failed,
-                "{typed}"
-            );
-        }
-    }
-    assert!(!typed_block("BLOCKED: waiting on design"));
+    assert_eq!(
+        state(JobKind::Build, "BLOCKED", "STATUS: BLOCKED"),
+        JobState::Failed
+    );
 }

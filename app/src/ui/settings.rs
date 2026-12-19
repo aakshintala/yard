@@ -17,16 +17,16 @@ use super::section::{self, Kind};
 use super::{Device, Screen, State, field, open_about};
 use crate::client::Fetch;
 use crate::client::picture::WriteError;
-use crate::client::push;
+use crate::client::push::{self, Push};
 use crate::client::settings::{self as client, Settings as Read};
 use crate::client::system::{self, System};
 
 pub struct Settings {
     /// `None` until the reads land; then each read, `None` when it failed.
     pub read: Option<(Option<Read>, Option<System>)>,
-    /// `GET /api/push`'s `app_off`: why push to the app is off, as `yardd` words it. `None`
-    /// while it is on, or when the read failed.
-    pub app_off: Option<String>,
+    /// `GET /api/push`: whether push to the app is off, the switches and the devices. `None`
+    /// when the read failed.
+    pub push: Option<Push>,
     /// The console's address, as kept, shown at the foot.
     pub origin: String,
 }
@@ -64,7 +64,7 @@ fn head_in(title: &str, quiet: &str, back: bool, k: &Kit, device: &Device) -> El
 /// the left column from 900, and from the Mac's menu.
 pub fn open(st: &mut State) {
     let origin = st.kept().unwrap_or_default();
-    let settings = Settings { read: None, app_off: None, origin };
+    let settings = Settings { read: None, push: None, origin };
     super::open_place(st, Screen::Settings(settings));
     load(st);
 }
@@ -81,7 +81,7 @@ pub fn open_from_menu(st: &mut State, _: &mut Tx) {
         open(st);
     } else {
         let origin = st.kept().unwrap_or_default();
-        super::push(st, Screen::Settings(Settings { read: None, app_off: None, origin }));
+        super::push(st, Screen::Settings(Settings { read: None, push: None, origin }));
         load(st);
     }
 }
@@ -99,10 +99,10 @@ pub(super) fn load(st: &mut State) {
     super::run(
         st,
         move |f| {
-            let off = push::get(f, &origin).ok().and_then(|p| p.app_off);
-            ((client::get(f, &origin).ok(), system::get(f, &origin).ok()), off)
+            let push = push::get(f, &origin).ok();
+            ((client::get(f, &origin).ok(), system::get(f, &origin).ok()), push)
         },
-        move |st, ((read, system), off), _| land_read(st, this, &from, read, system, off),
+        move |st, ((read, system), push), _| land_read(st, this, &from, read, system, push),
     );
 }
 
@@ -114,7 +114,7 @@ fn land_read(
     from: &str,
     read: Option<Read>,
     system: Option<System>,
-    app_off: Option<String>,
+    push: Option<Push>,
 ) {
     if st.settings_read != this || st.kept().as_deref() != Some(from) {
         return;
@@ -127,11 +127,13 @@ fn land_read(
         match screen {
             Screen::Settings(p) => {
                 p.read = Some((read.clone(), system.clone()));
-                p.app_off.clone_from(&app_off);
+                p.push.clone_from(&push);
             }
+            // A write that is out ends with a read of its own, so a read that lands meanwhile
+            // would only show what the write is about to change.
             Screen::Notifications(n) => {
-                if app_off.is_some() {
-                    n.off.clone_from(&app_off);
+                if push.is_some() && !n.busy {
+                    n.push.clone_from(&push);
                 }
             }
             Screen::Section(s) => s.refresh(read.clone(), system.clone()),
@@ -235,14 +237,15 @@ fn open_picture(st: &mut State) {
     super::push(st, Screen::Picture(Picture::new(hash)));
 }
 
-/// Notifications: the line `yardd` sends while push to the app is off, else this device's
-/// notifications. `read` is false while Settings is still reading, when `app_off` is not known
-/// yet: the press then does nothing, so it cannot offer to turn on a push that is off.
-fn open_notifications(read: bool, off: Option<String>) -> impl Fn(&mut State) + 'static {
+/// Notifications, with what Settings read of `GET /api/push`. `read` is false while Settings is
+/// still reading, when `app_off` is not known yet: the press then does nothing, so it cannot
+/// offer to turn on a push that is off.
+fn open_notifications(read: bool, push: Option<Push>) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| {
         if read {
             let status = st.notify.clone();
-            super::push(st, Screen::Notifications(Notifications { off: off.clone(), status }));
+            let label = super::notify::label(st);
+            super::push(st, Screen::Notifications(Notifications::new(push.clone(), status, label)));
         }
     }
 }
@@ -478,7 +481,7 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
         )
         .child(
             line("settings-notifications".into(), "Notifications", None, false, k)
-                .on_press(open_notifications(p.read.is_some(), p.app_off.clone())),
+                .on_press(open_notifications(p.read.is_some(), p.push.clone())),
         )
         .child(
             line("settings-hidden".into(), "Hidden channels", None, false, k)
@@ -606,6 +609,7 @@ pub(super) mod tests {
                 Screen::Passkey(p) => !p.busy,
                 Screen::Act(a) => !a.busy && !a.reading,
                 Screen::Section(s) => !s.cards.sending(),
+                Screen::Notifications(n) => !n.busy,
                 _ => true,
             })
         });
@@ -679,7 +683,8 @@ pub(super) mod tests {
         assert!(shown.contains(&off), "the sheet draws app_off: {shown:?}");
         assert!(!shown.contains(&"Not built yet".to_owned()), "not the stub: {shown:?}");
         assert!(has(&rt, "notifications"), "the sheet is open: {shown:?}");
-        assert!(!shown.contains(&"iPhone, Safari".to_owned()), "no device list: {shown:?}");
+        // The off line stands in for the app's devices; the console's pages stay listed (t-306).
+        assert!(shown.contains(&"iPhone, Safari".to_owned()), "the page is listed: {shown:?}");
         assert!(!shown.contains(&"Turn on".to_owned()), "no Turn on: {shown:?}");
         compare(&mut rt, "notifications-off-phone");
     }
@@ -722,7 +727,9 @@ pub(super) mod tests {
         reach(&mut rt, "settings-notifications");
         click(&mut rt, "settings-notifications");
         let newest = read(&mut rt, |st| st.settings_read);
-        rt.update(|st, _| land_read(st, newest, KEPT, None, None, Some("Push to the app is off: set apns_topic in [console]".to_owned())));
+        let mut push: Push = serde_json::from_str(crate::fixtures::push::PUSH_OFF).unwrap();
+        push.app_off = Some("Push to the app is off: set apns_topic in [console]".to_owned());
+        rt.update(|st, _| land_read(st, newest, KEPT, None, None, Some(push)));
         rt.frame(1.0 / 60.0);
         assert!(texts(&rt).contains(&"Push to the app is off: set apns_topic in [console]".to_owned()));
     }

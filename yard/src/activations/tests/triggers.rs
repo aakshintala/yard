@@ -27,11 +27,20 @@ fn the_improve_run_starts_each_day_and_settles_by_its_report() {
         "{brief}"
     );
     assert_eq!(row.brief_bytes, Some(brief.len() as i64));
-    // A clean exit with no report is unsettled, and restarted once.
+    // A clean exit with no report is unsettled, and its session is
+    // resumed once with one line (D-1074-1).
+    h.jobs.resumable();
     h.jobs.hold(false);
     let [next] = h.tick().try_into().unwrap();
     assert_eq!(h.row(run).end_reason, Some(EndReason::Unsettled));
     assert_eq!(h.row(next).retry_of, Some(run));
+    assert!(h.row(next).resumed);
+    let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+    assert_eq!(
+        prompt,
+        "Your improve report is not written yet: write it with the command your brief \
+         names, or post why you can't."
+    );
     // The restart posts its report, and settles.
     let report = NewPost {
         sender: ROLE.to_string(),
