@@ -21,10 +21,29 @@ struct Dropped {
     latest: Option<(TicketId, i64, String)>,
 }
 
+#[cfg(not(test))]
 static DROPPED: Mutex<Dropped> = Mutex::new(Dropped {
     count: 0,
     latest: None,
 });
+
+// A test counts on its own thread, so a status test reads only its own drops.
+#[cfg(test)]
+thread_local! {
+    static DROPPED_HERE: Mutex<Dropped> = const { Mutex::new(Dropped { count: 0, latest: None }) };
+}
+
+/// Run `f` on the drop record.
+fn with_dropped<T>(f: impl FnOnce(&mut Dropped) -> T) -> T {
+    #[cfg(not(test))]
+    {
+        f(&mut DROPPED.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+    #[cfg(test)]
+    {
+        DROPPED_HERE.with(|d| f(&mut d.lock().unwrap_or_else(|p| p.into_inner())))
+    }
+}
 
 /// Every row of `rows` read, or the error of the first that does not parse.
 pub fn strict(rows: &[EventRow]) -> Result<Vec<Event>, StoreError> {
@@ -55,11 +74,10 @@ pub fn lenient_one(row: &EventRow) -> Option<Event> {
                 "yardd: dropped unparseable event: {} seq {} {}: {error}",
                 row.ticket, row.seq, row.name
             );
-            let mut dropped = DROPPED
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            dropped.count += 1;
-            dropped.latest = Some((row.ticket, row.seq, row.name.clone()));
+            with_dropped(|dropped| {
+                dropped.count += 1;
+                dropped.latest = Some((row.ticket, row.seq, row.name.clone()));
+            });
             None
         }
     }
@@ -67,22 +85,18 @@ pub fn lenient_one(row: &EventRow) -> Option<Event> {
 
 /// How many rows [`lenient`] dropped since start.
 pub fn dropped_count() -> u64 {
-    DROPPED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .count
+    with_dropped(|dropped| dropped.count)
 }
 
 /// The `yard status` line for the rows dropped since start; `None` when none.
 pub fn status_line() -> Option<String> {
-    let dropped = DROPPED
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let (ticket, seq, name) = dropped.latest.as_ref()?;
-    Some(format!(
-        "dropped unparseable events since start: {} (latest: {ticket} seq {seq} {name})",
-        dropped.count
-    ))
+    with_dropped(|dropped| {
+        let (ticket, seq, name) = dropped.latest.as_ref()?;
+        Some(format!(
+            "dropped unparseable events since start: {} (latest: {ticket} seq {seq} {name})",
+            dropped.count
+        ))
+    })
 }
 
 #[cfg(test)]

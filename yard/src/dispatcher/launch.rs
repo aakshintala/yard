@@ -282,7 +282,14 @@ impl Dispatcher {
                     let view = if started { &in_flight_quota } else { &quota };
                     let out_of_quota = match self.out_of_quota(view, &ticket, &events, on) {
                         Err(error @ StoreError::BadEvent { .. }) => {
-                            not_launched(id, &error);
+                            super::passes::unread_failed(
+                                &*self.lanes,
+                                &self.shared,
+                                &self.clock,
+                                &self.config,
+                                id,
+                                &error,
+                            );
                             continue;
                         }
                         other => other?,
@@ -310,7 +317,14 @@ impl Dispatcher {
                     &mut medians,
                 ) {
                     Err(error @ StoreError::BadEvent { .. }) => {
-                        not_launched(id, &error);
+                        super::passes::unread_failed(
+                            &*self.lanes,
+                            &self.shared,
+                            &self.clock,
+                            &self.config,
+                            id,
+                            &error,
+                        );
                         continue;
                     }
                     other => other?,
@@ -512,11 +526,4 @@ impl Dispatcher {
             }
         }
     }
-}
-
-/// A ticket the tick does not launch because a row of its record does not
-/// parse (t-1090): logged with the error, which names its seq and event. The
-/// ticket does not advance; the tick goes on to the next.
-fn not_launched(id: TicketId, error: &StoreError) {
-    eprintln!("yardd: {id} not launched: {error}");
 }

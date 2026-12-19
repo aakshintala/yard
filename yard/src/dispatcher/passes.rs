@@ -117,17 +117,7 @@ pub fn pass(
         // Another pass over the ticket is at work, or the claim went (a
         // close request drops it): neither is this pass failing.
         Err(error) if uncounted(error) => None,
-        Err(error) => {
-            let (since, count) = state.errors.entry(id).or_insert((0, 0));
-            // An unpark since the last error starts the count again.
-            if let Some((unparked, _)) = stored
-                && unparked != *since
-            {
-                (*since, *count) = (unparked, 0);
-            }
-            *count = (*count + 1).max(stored.map_or(0, |(_, count)| count));
-            (*count >= config.limits.pass_errors).then(|| error.to_string())
-        }
+        Err(error) => count_error(&mut state, config, id, stored, &error.to_string()),
         Ok(_) => {
             state.errors.remove(&id);
             None
@@ -162,6 +152,56 @@ pub fn pass(
         }
     }
     result
+}
+
+/// Count one error of `id`'s passes; the error's text when it is the
+/// `limits.pass_errors`th in a row, which parks the ticket.
+fn count_error(
+    state: &mut crate::service::State,
+    config: &Config,
+    id: TicketId,
+    stored: Option<(i64, u32)>,
+    error: &str,
+) -> Option<String> {
+    let (since, count) = state.errors.entry(id).or_insert((0, 0));
+    // An unpark since the last error starts the count again.
+    if let Some((unparked, _)) = stored
+        && unparked != *since
+    {
+        (*since, *count) = (unparked, 0);
+    }
+    *count = (*count + 1).max(stored.map_or(0, |(_, count)| count));
+    (*count >= config.limits.pass_errors).then(|| error.to_string())
+}
+
+/// A ticket the tick cannot judge because a row of its record does not parse
+/// (t-1090) fails as a pass would: it waits the configured wait, the error
+/// counts in its streak, and the `pass_errors`th in a row parks it
+/// `pass_failed`. No pass runs.
+pub(super) fn unread_failed(
+    lanes: &dyn Lanes,
+    shared: &Shared,
+    clock: &Arc<dyn Clock>,
+    config: &Config,
+    id: TicketId,
+    error: &StoreError,
+) {
+    eprintln!("yardd: {id} not launched: {error}");
+    let stored = stored_errors(config, clock, id).ok();
+    let again = clock.monotonic() + Duration::from_secs(config.service.wait_secs);
+    let mut state = shared.lock();
+    state.not_before.insert(id, again);
+    let Some(text) = count_error(&mut state, config, id, stored, &error.to_string()) else {
+        return;
+    };
+    drop(state);
+    match park_failed(config, clock, id, &text) {
+        Ok(()) => {
+            shared.lock().errors.remove(&id);
+            stop_jobs(lanes, shared, id, None);
+        }
+        Err(park) => eprintln!("yardd: parking {id}: {park}"),
+    }
 }
 
 impl Dispatcher {

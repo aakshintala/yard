@@ -882,3 +882,39 @@ fn status_lists_a_held_slot_on_the_review_worker_even_when_it_is_disconnected() 
         "{text}"
     );
 }
+
+/// `yard status` shows no dropped-events line at zero, and after a drop its
+/// count and the latest row's ticket, seq and name (t-1090).
+#[test]
+fn status_shows_dropped_events_only_when_there_are_some() {
+    use crate::ports::clock::Clock;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::types::Timestamp;
+    let dir = crate::testing::temp_path("status-dropped");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
+    let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
+    let shared = Shared::new(1);
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(value["dropped_events"], 0);
+    assert!(!text.contains("dropped unparseable"), "{text}");
+
+    let id = crate::store::testing::ticket(&store, "bad", &[]).id;
+    store
+        .append_event(id, "claim.done", &serde_json::json!({"bogus": 1}))
+        .unwrap();
+    let rows = store.events(id).unwrap();
+    let row = rows.last().unwrap();
+    for _ in 0..2 {
+        crate::conductor::event_read::lenient(std::slice::from_ref(row));
+    }
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(value["dropped_events"], 2);
+    let line = format!(
+        "dropped unparseable events since start: 2 (latest: {id} seq {} claim.done)",
+        row.seq
+    );
+    assert!(text.contains(&line), "{text}");
+}

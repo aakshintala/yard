@@ -84,3 +84,33 @@ fn a_bad_row_makes_out_of_quota_an_error() {
         "{out:?}"
     );
 }
+
+/// A bad row in a ticket's record counts toward its error streak as a pass
+/// error does: the `pass_errors`th tick that cannot read it parks it
+/// `pass_failed`, and the other ticket starts all the while.
+#[test]
+fn a_bad_row_counts_toward_the_pass_failed_park() {
+    let (mut config, _dir) = config("bad-row-park");
+    config.limits.pass_errors = 2;
+    let config = one_build_entry(config, 4);
+    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let dyn_clock: Arc<dyn Clock> = clock.clone();
+    let store = Store::open(&config.database, dyn_clock.clone()).unwrap();
+    let bad = ticket(&store, "bad", &[]).id;
+    bad_row(&store, bad);
+    let lanes = Arc::new(Noting(Mutex::new(Vec::new())));
+    let shared = Arc::new(Shared::new(4));
+    let mut dispatcher = Dispatcher::new(config.clone(), dyn_clock, lanes, shared).unwrap();
+    let parked = |store: &Store| {
+        store
+            .events(bad)
+            .unwrap()
+            .iter()
+            .any(|event| event.name == "parked")
+    };
+    assert!(dispatcher.tick().unwrap().is_empty());
+    assert!(!parked(&store));
+    clock.advance(Duration::from_secs(config.service.wait_secs + 1));
+    assert!(dispatcher.tick().unwrap().is_empty());
+    assert!(parked(&store));
+}

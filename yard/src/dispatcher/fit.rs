@@ -220,14 +220,22 @@ impl Dispatcher {
         let diagnoses = Shape::from(ticket).diagnoses();
         // Dispatch stops are read for the step the ticket is at, under the
         // node its pipeline runs it as; the others do not hold it.
-        let target = self.stop_target(ticket);
+        // A row that does not parse is the ticket's own error: it is
+        // returned before the shared cache is read or written (t-1090).
+        let target = match self.stop_target(ticket) {
+            Ok(target) => target,
+            Err(error) => {
+                eprintln!("yardd: {} fit unread: {error}", ticket.id);
+                return Fit::Unread;
+            }
+        };
         for kind in PIPELINE
             .into_iter()
             .filter(|kind| *kind != JobKind::Diagnose || diagnoses)
         {
             let tier = tiers.of(kind);
             let node = match &target {
-                Ok(Some((step, node))) if *step == kind => Some(node.as_str()),
+                Some((step, node)) if *step == kind => Some(node.as_str()),
                 _ => None,
             };
             let key = format!(
@@ -237,7 +245,6 @@ impl Dispatcher {
             let fit = *fits.entry(key).or_insert_with(|| {
                 match self.lanes.harness_gap(ticket.id, host, kind, tier) {
                     Some(true) => Fit::Gap(kind),
-                    Some(false) if target.is_err() => Fit::Unread,
                     Some(false) => match node {
                         Some(node) => self.stop_fit(ticket, host, kind, tier, node),
                         None => Fit::Fits,
