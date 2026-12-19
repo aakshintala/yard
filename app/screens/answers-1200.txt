@@ -69,6 +69,7 @@ confirm-state-D-118-2 "Holds" 328 350 46 16 bg=#e0e0e0 ink=#008020
 - "Recorded by" 328 489 96 20 bg=#e0e0e0 ink=#606060
 - "Surveyor, said 2 Dec 11:13" 436 489 728 20 bg=#e0e0e0 ink=#202020
 - "Not what I said" 340 519 92 20 bg=#e0e0e0 ink=#202020
+- "End" 464 519 24 20 bg=#e0e0e0 ink=#202020
 - "Not what I said" 328 581 94 16 bg=#e0e0e0 ink=#a04040
 - "Which disk should nightly backups go to?" 328 605 836 20 bg=#e0e0e0 ink=#202020
 - "Use the second disk for backups." 328 633 836 22 bg=#e0e0e0 ink=#202020
@@ -88,3 +89,4 @@ confirm-state-D-118-2 "Holds" 328 350 46 16 bg=#e0e0e0 ink=#008020
 - "Recorded by" 328 918 96 20 empty
 - "Surveyor, said 10 Sep 00:26" 436 918 728 20 empty
 - "Not what I said" 340 948 92 20 empty
+- "End" 464 948 24 20 empty

@@ -283,6 +283,11 @@ fn each_state_but_pending_has_its_tag_and_only_one_that_holds_a_button() {
             *state == "holds",
             "{state}"
         );
+        assert_eq!(
+            has(&rt, &format!("confirm-D-1-{i}-end")),
+            *state == "holds",
+            "{state}: only one that holds has End"
+        );
     }
     // One that holds is taken back as a pending one is: asked first, then sent.
     click(&mut rt, "confirm-D-1-5-no");
@@ -491,7 +496,16 @@ fn a_confirm_with_no_reply_stays_uncertain_while_the_read_that_checks_it_fails()
     click(&mut rt, "confirm-D-131-1-yes");
     // The write got no reply and the read that checks it fails as well.
     fake.fall_silent();
-    rt.update(|st, _| super::sent(st, "D-131-1".into(), true, Err(WriteError::NoAnswer), false));
+    rt.update(|st, _| {
+        super::sent(
+            st,
+            "D-131-1".into(),
+            Act::Confirm,
+            String::new(),
+            Err(WriteError::NoAnswer),
+            false,
+        )
+    });
     until(&mut rt, |st| st.settings_landed == st.settings_read);
     let line = error_under(&rt).unwrap_or_default();
     assert!(
@@ -551,4 +565,86 @@ fn an_open_answers_reads_again_and_a_card_answered_elsewhere_loses_its_buttons_a
     rt.update(|st, _| st.due = Some(0.0));
     until(&mut rt, |st| state_of(st, "D-500-1").is_some());
     assert!(has(&rt, "confirm-D-500-1-yes"));
+}
+
+/// End on an answer that holds asks first, with its effect and an optional why, reads
+/// "Ending…" while the write is out, and the read after it draws the card ended with no
+/// button (D-1099-1).
+#[test]
+fn end_on_a_held_answer_asks_then_sends_and_the_card_shows_it_ended() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/system", system_with("holds"));
+    fake.after_write(
+        "POST /api/decisions/D-131-1/end",
+        "/api/system",
+        system_with("ended"),
+    );
+    let mut rt = opened(&fake);
+    assert!(
+        has(&rt, "confirm-D-131-1-no"),
+        "a held answer keeps Not what I said"
+    );
+    click(&mut rt, "confirm-D-131-1-end");
+    assert!(shows(&rt, "End this answer?"));
+    assert!(shows(
+        &rt,
+        "The record stops holding; nothing is parked or undone."
+    ));
+    assert!(sent(&fake, "/api/decisions/D-131-1/end").is_empty());
+    click(&mut rt, "confirm-cancel-D-131-1");
+    assert!(!shows(&rt, "End this answer?"));
+    click(&mut rt, "confirm-D-131-1-end");
+    press(&mut rt, "confirm-why-D-131-1");
+    super::super::settings::tests::fill(&mut rt, "confirm-why-D-131-1", "the rotation is done");
+    fake.hold_writes();
+    press(&mut rt, "confirm-send-D-131-1");
+    until(&mut rt, |st| section(st).is_some_and(|s| s.cards.sending));
+    rt.frame(1.0 / 60.0);
+    assert!(shows(&rt, "Ending…"), "{:?}", texts(&rt));
+    fake.release_writes();
+    until(&mut rt, |st| {
+        settled(st) && state_of(st, "D-131-1").as_deref() == Some("ended")
+    });
+    assert_eq!(
+        sent(&fake, "/api/decisions/D-131-1/end"),
+        [json!({"why": "the rotation is done"})]
+    );
+    assert!(fake.challenges().is_empty(), "End is a session write");
+    assert_eq!(
+        text_of(&rt, "confirm-state-D-131-1").as_deref(),
+        Some("Ended")
+    );
+    for button in ["yes", "no", "end"] {
+        assert!(!has(&rt, &format!("confirm-D-131-1-{button}")), "{button}");
+    }
+}
+
+/// End with the why left empty sends no `why`, so the server's default applies; a refusal
+/// shows the server's message under the card.
+#[test]
+fn end_with_no_why_sends_none_and_a_refusal_says_the_servers_words() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/system", system_with("holds"));
+    fake.answer_writes(
+        409,
+        r#"{"error":"D-131-1 is ended: only a record that holds is ended"}"#,
+    );
+    let mut rt = opened(&fake);
+    click(&mut rt, "confirm-D-131-1-end");
+    click(&mut rt, "confirm-send-D-131-1");
+    assert_eq!(sent(&fake, "/api/decisions/D-131-1/end"), [json!({})]);
+    let error = error_under(&rt).unwrap_or_default();
+    assert!(
+        error.contains("D-131-1 is ended: only a record that holds is ended"),
+        "{error}"
+    );
+}
+
+/// Only an answer that holds has End: a pending one is confirmed or retracted, not ended.
+#[test]
+fn a_pending_answer_has_no_end() {
+    let fake = Arc::new(Fake::console());
+    let rt = opened(&fake);
+    assert!(has(&rt, "confirm-D-131-1-yes"));
+    assert!(!has(&rt, "confirm-D-131-1-end"));
 }
