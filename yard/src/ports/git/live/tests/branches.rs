@@ -518,3 +518,24 @@ fn two_lanes_write_one_clone_at_once() {
         });
     }
 }
+
+/// A later edit of the same file, elsewhere in it, is not the commit that
+/// carries the branch's change.
+#[test]
+fn already_on_main_does_not_name_a_later_edit_of_the_same_file() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("base", "shared", "a\nb\nc\nd\ne\nf\ng\nh\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "shared", "A\nb\nc\nd\ne\nf\ng\nh\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+
+    sandbox.push_to_main("same", "shared", "A\nb\nc\nd\ne\nf\ng\nh\n");
+    let carrier = sandbox.remote_head("main");
+    sandbox.push_to_main("edit", "shared", "A\nb\nc\nd\ne\nf\ng\nH\n");
+    assert_eq!(
+        sandbox.git.already_on_main(&worktree).unwrap(),
+        Some(OnMain {
+            commit: Some(CommitSha(carrier))
+        })
+    );
+}
