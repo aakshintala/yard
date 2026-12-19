@@ -98,6 +98,12 @@ pub fn key() -> Option<String> {
     let store: Option<&dyn crate::push_key::Store> = Some(&*TEST_KEYS);
     #[cfg(not(test))]
     let store = device_store();
+    key_in(store)
+}
+
+/// The public half of the key kept in `store`; none when this build has no store, so its
+/// subscription carries no `key` and its notifications keep the role-only line.
+fn key_in(store: Option<&dyn crate::push_key::Store>) -> Option<String> {
     store.and_then(crate::push_key::public)
 }
 
@@ -299,14 +305,21 @@ mod tests {
     use super::*;
 
     /// The Mac keeps the key in the Keychain as the iPhone does, so it sends `key`; a build for
-    /// neither has no store. `key` itself runs on memory under test, so this is the check that the
-    /// Mac's production branch picks a store at all.
+    /// neither has no store and sends none. `key` runs on memory under test, because an unsigned
+    /// test binary cannot reach the Keychain's shared group: this checks the selection
+    /// (`device_store`) and what `key_in` does with each answer. That the signed Mac app writes the
+    /// key is the install's check on the device (README, First install, step 11).
     #[test]
     fn the_mac_and_the_iphone_keep_their_key_in_the_keychain() {
         assert_eq!(
             device_store().is_some(),
             cfg!(any(target_os = "macos", target_os = "ios"))
         );
+        let memory = crate::push_key::memory::Memory::default();
+        let key = key_in(Some(&memory)).expect("a build with a store sends a key");
+        assert_eq!(key_in(Some(&memory)), Some(key), "the one key, made once");
+        assert_eq!(*memory.puts.lock().unwrap(), 1);
+        assert_eq!(key_in(None), None, "a build with no store sends no key");
     }
 
     #[test]
