@@ -672,6 +672,28 @@ fn restore_subject(
     })
 }
 
+/// The one line the restart of a `timeout` or `failed` activation resumes
+/// its session with (roles.md section 3, How an activation ends): why the
+/// last run stopped and what settles `subject`, `ticket` being the
+/// activation's.
+pub fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) -> String {
+    let id = subject.id.unwrap_or_default();
+    let settles = match subject.kind {
+        SubjectKind::Park => {
+            let ticket = ticket.map_or_else(|| "the ticket".to_string(), |t| t.to_string());
+            format!("{ticket}'s park was unparked or answered")
+        }
+        SubjectKind::Post => format!("P-{id} was answered"),
+        SubjectKind::Topic => format!("the thread P-{id} was settled"),
+        SubjectKind::Due if subject.wake.is_some() => {
+            format!("what woke you ({subject}) was handled")
+        }
+        SubjectKind::Due => format!("C-{id} was done or dropped"),
+        SubjectKind::Improve => "your improve report was written".to_string(),
+    };
+    format!("Your last session stopped ({reason}) before {settles}; carry on.")
+}
+
 /// The session a resumed activation goes on from (roles.md section 10,
 /// "Boundaries").
 pub struct Resuming {

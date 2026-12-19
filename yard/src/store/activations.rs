@@ -1260,8 +1260,9 @@ impl Store {
 
     /// End a running activation, or a queued one whose start failed: record its end reason, read from the
     /// store, and what its job reported, in one transaction. An
-    /// `unsettled`, `timeout` or `failed` end queues one fresh restart; a
-    /// second in a row alerts `owner` instead. A `stopped` end starts
+    /// `unsettled`, `timeout` or `failed` end queues one restart (a
+    /// `timeout` or `failed` one's resumes its session when it may,
+    /// `crate::activations`); a second in a row alerts `owner` instead. A `stopped` end starts
     /// nothing. Another end with a new event on the subject while it ran
     /// queues a new activation.
     pub fn end_activation(
