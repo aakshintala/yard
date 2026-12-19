@@ -115,7 +115,7 @@ fn starting_a_push_does_not_wait_for_the_file_sync() {
     let live = dispatcher.store.files_dir().unwrap();
     std::fs::create_dir_all(&live).unwrap();
     let pipe = live.join("d".repeat(64));
-    let made = std::process::Command::new("mkfifo")
+    let made = crate::testing::command("mkfifo")
         .arg(&pipe)
         .status()
         .unwrap();
