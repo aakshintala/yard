@@ -55,9 +55,6 @@ pub struct FakeGit {
     renumber: RefCell<Vec<Renumber>>,
     /// How many times `renumber_migrations` was called.
     renumber_calls: Cell<u32>,
-    /// Whether the next `clamp_ceilings` on the head merge of main amends
-    /// it, once; see [`FakeGit::set_clamp`].
-    clamp: Cell<bool>,
     /// The commits [`Git::renumber_migrations`] put on top of a job's.
     renumber_commits: RefCell<Vec<CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
@@ -287,7 +284,6 @@ impl FakeGit {
             main_merges: RefCell::new(HashMap::new()),
             renumber: RefCell::new(Vec::new()),
             renumber_calls: Cell::new(0),
-            clamp: Cell::new(false),
             renumber_commits: RefCell::new(Vec::new()),
             removed: RefCell::new(Vec::new()),
             cleared: RefCell::new(Vec::new()),
@@ -750,13 +746,6 @@ impl FakeGit {
     /// amends it as a new commit with `renumbers`, once.
     pub fn set_renumber(&self, renumbers: Vec<Renumber>) {
         *self.renumber.borrow_mut() = renumbers;
-    }
-
-    /// The next `clamp_ceilings` on a merge amends it as a new commit, once,
-    /// as a clamp of an over-size ceiling would: a commit on top when the
-    /// head is above the merge.
-    pub fn set_clamp(&self) {
-        self.clamp.set(true);
     }
 
     /// Make `commit` the head in place of `merge`, the head merge it
@@ -1644,32 +1633,6 @@ impl Git for FakeGit {
         }
         self.amend_merge(&head, &commit);
         Ok(Some(Renumbered { commit, renumbers }))
-    }
-
-    fn clamp_ceilings(
-        &self,
-        _worktree: &Worktree,
-        merge: &CommitSha,
-    ) -> Result<Option<CommitSha>, PortError> {
-        let is_merge = self.main_merges.borrow().contains_key(merge)
-            || self.merges.borrow().contains_key(merge);
-        if !self.clamp.get() || !is_merge {
-            return Ok(None);
-        }
-        let head = self.branch_head();
-        self.clamp.set(false);
-        let commit = self.new_commit();
-        if &head != merge {
-            // A commit on top of the job's commits: a plain one.
-            self.parents.borrow_mut().insert(commit.clone(), head);
-            *self.head.borrow_mut() = Some(commit.clone());
-            return Ok(Some(commit));
-        }
-        self.parents
-            .borrow_mut()
-            .insert(commit.clone(), merge.clone());
-        self.amend_merge(merge, &commit);
-        Ok(Some(commit))
     }
 
     fn undo_renumber(

@@ -18,18 +18,10 @@
 # reason on it (a `# reason` line above the entry). A lane never lowers or
 # deletes another file's entry; splits are their own tickets.
 #
-# Yard writes the raise (t-702, D-702-1; yard/docs/design/pipeline.md,
-# section 5, "A check failed only on file size"). When the local check's
-# only named failure is this script's growth failure, yard runs
-# file-size-raise.sh, which raises each file's entry to its size under a new
-# reason line, `# <ticket>: grew <old> -> <new> lines`. Yard commits the
-# raise on the branch, with no model job, and runs the check again in full. The
-# 3,000-line stop: a file whose new size is over 3,000 lines is never raised
-# by yard. Its failure says to split it or ask, and goes to a fix job.
-#
-# Yard clamps after a merge of main (t-896; pipeline.md section 5, "A merge
-# of main changed the ceilings file"): file-size-clamp.sh lowers each entry the
-# union merge kept above its file's size, and yard amends the merge with it, or commits it on top of a repair job's later commits; main's own line is lowered only for a file the branch changed.
+# Yard neither raises nor clamps ceilings (t-1051, t-1052; yard/docs/design/
+# pipeline.md, section 5, "File size never gates"): a failure here is an
+# ordinary failed check, and its author edits the ceilings file. The 3,000-line
+# stop: a file over 3,000 lines is told to split or ask.
 #
 # Changes to the ceilings file (D-663-1), checked on a pull request against
 # the ceilings file at the merge-base:
@@ -251,7 +243,7 @@ printf '%s' "$base_ceilings" > "$lists/base_ceilings"
       if (mode == "pr" && (judge_all || path in touched) && n > held) {
         if (held > limit)
           what = sprintf("%d lines, grew past max(its limit of %d, its %d lines at the merge-base); raise the ceiling with a reason in %s in this PR", n, limit, held, ceilings_name)
-        # Past the stop yard raises nothing (t-702): the author splits it or asks.
+        # Past the stop the author splits it or asks (t-702).
         if (n > stop_at)
           what = sprintf("%s; it is over %d lines, so yard does not raise it: split it, or ask", what, stop_at)
         printf "FAIL %s: %s\n", path, what
