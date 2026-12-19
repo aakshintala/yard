@@ -182,7 +182,10 @@ fn a_merge_before_a_rerun_keeps_the_lane_s_job_with_a_repair_of_its_own() {
     };
     let mut events = vec![claimed(), built, repaired];
     assert!(Facts::fold(&events).repaired);
-    events.push(Event::MainMergedBeforeRerun { commit: sha("m1") });
+    events.push(Event::MainMergedBeforeRerun {
+        commit: sha("m1"),
+        failed: Vec::new(),
+    });
     let facts = Facts::fold(&events);
     assert_eq!(facts.head, Some(sha("m1")));
     assert_eq!(facts.head_job, Some(JobKind::Build));
@@ -345,6 +348,7 @@ fn repaired_merge(commit: &str) -> Vec<Event> {
             main: sha("main1"),
             files: files.clone(),
             after_job: None,
+            failed: Vec::new(),
         },
         Event::MergeRepaired {
             job: JobId(8),
@@ -457,7 +461,10 @@ fn a_clean_merge_of_main_starts_no_review_and_its_commit_is_the_head() {
 fn a_merge_of_main_edited_by_hand_gets_a_resolution_review_whose_findings_are_fixed() {
     for event in [
         Event::MainMerged { commit: sha("h1") },
-        Event::MainMergedBeforeRerun { commit: sha("h1") },
+        Event::MainMergedBeforeRerun {
+            commit: sha("h1"),
+            failed: Vec::new(),
+        },
     ] {
         let mut events = up_to_review(&[]);
         events.push(event);
@@ -479,6 +486,7 @@ fn a_park_after_a_repair_ends_it_and_the_next_conflict_is_repaired_again() {
         main: sha("main1"),
         files: vec!["src/lib.rs".to_string()],
         after_job: None,
+        failed: Vec::new(),
     });
     events.push(Event::Parked(ParkReport {
         step: Step::WaitCi,
@@ -634,6 +642,7 @@ fn a_ruling_on_a_merge_conflict_park_merges_current_main_onto_the_repaired_merge
         main: sha("main2"),
         files: vec!["a".to_string()],
         after_job: None,
+        failed: Vec::new(),
     });
     let facts = Facts::fold(&events);
     assert!(!facts.merge_owed);
@@ -745,7 +754,10 @@ fn a_check_repair_after_the_verify_is_reviewed_before_merge() {
         failed: Vec::new(),
         refused: Vec::new(),
     });
-    events.push(Event::MainMergedBeforeRerun { commit: sha("m1") });
+    events.push(Event::MainMergedBeforeRerun {
+        commit: sha("m1"),
+        failed: Vec::new(),
+    });
     events.push(Event::CheckFailed {
         job: JobId(7),
         commit: sha("m1"),
@@ -938,4 +950,89 @@ fn a_close_requested_before_a_park_is_still_pending_after_the_unpark() {
     ];
     let open = pr_read("c1", PrState::Open, &[CheckState::Passed]);
     assert_eq!(at(&events, Some(&open)), Position::Run(Step::AfterMerge));
+}
+
+/// A ticket at its CI wait whose head failed `tests`, merged main and was
+/// pushed again as `m1` (t-1104).
+fn merged_after_a_failure(tests: &[&str]) -> Vec<Event> {
+    let mut events = waiting_for_ci();
+    events.push(Event::MainMergedBeforeRerun {
+        commit: sha("m1"),
+        failed: tests.iter().map(|test| test.to_string()).collect(),
+    });
+    events
+}
+
+fn ci_merged_failure(events: &[Event]) -> Option<(CommitSha, Vec<String>)> {
+    Facts::fold(events).ci_merged_failure
+}
+
+#[test]
+fn a_merge_for_a_ci_failure_records_it_and_a_green_head_a_fix_or_a_build_clears_it() {
+    let events = merged_after_a_failure(&["a::t"]);
+    let pushed = Facts::fold(&events).pushed.expect("a pushed head");
+    assert_eq!(
+        ci_merged_failure(&events),
+        Some((pushed, vec!["a::t".to_string()]))
+    );
+
+    let mut green = events.clone();
+    green.push(Event::CiPassed { commit: sha("m1") });
+    assert_eq!(ci_merged_failure(&green), None);
+
+    let fix = |node: Option<&str>| Event::Fixed {
+        job: JobId(9),
+        commit: sha("f1"),
+        round: 1,
+        report: None,
+        findings: Vec::new(),
+        unclaimed: Vec::new(),
+        claims: Vec::new(),
+        evidence_notes: Vec::new(),
+        node: node.map(str::to_string),
+    };
+    let mut fix_ci = events.clone();
+    fix_ci.push(fix(Some("fix_ci")));
+    assert_eq!(ci_merged_failure(&fix_ci), None);
+    let mut legacy = events.clone();
+    legacy.push(fix(None));
+    assert_eq!(ci_merged_failure(&legacy), None);
+
+    let mut built = events;
+    built.push(Event::Built {
+        job: JobId(10),
+        commit: sha("b1"),
+        node: None,
+    });
+    assert_eq!(ci_merged_failure(&built), None);
+}
+
+#[test]
+fn a_merge_repaired_for_a_ci_failure_keeps_the_failure_and_one_for_no_failure_has_none() {
+    let started = |failed: &[&str]| {
+        let mut events = waiting_for_ci();
+        events.push(Event::MergeRepairStarted {
+            main: sha("main1"),
+            files: vec!["src/lib.rs".to_string()],
+            after_job: None,
+            failed: failed.iter().map(|test| test.to_string()).collect(),
+        });
+        events.push(Event::MergeRepaired {
+            job: JobId(8),
+            commit: sha("r1"),
+            main: sha("main1"),
+            files: vec!["src/lib.rs".to_string()],
+        });
+        events
+    };
+    let events = started(&["a::t"]);
+    let pushed = Facts::fold(&events).pushed.expect("a pushed head");
+    assert_eq!(
+        ci_merged_failure(&events),
+        Some((pushed, vec!["a::t".to_string()]))
+    );
+    assert_eq!(ci_merged_failure(&started(&[])), None);
+    let mut green = events;
+    green.push(Event::CiPassed { commit: sha("r1") });
+    assert_eq!(ci_merged_failure(&green), None);
 }

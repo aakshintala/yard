@@ -60,6 +60,7 @@ use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod amend;
 mod checks;
 mod ci_fix;
+mod ci_repeat;
 mod ci_verdict;
 pub(crate) use ci_verdict::{Decider, Posted};
 mod close;
