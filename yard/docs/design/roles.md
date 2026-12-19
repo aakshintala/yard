@@ -2,6 +2,10 @@
 
 Status: proposal, 2026-12-02. Changes spec 4.7 ("three persistent role agents") for any role moved to this model. Items marked UNVERIFIED are claims nobody has checked.
 
+## Where roles run today
+
+Today every role runs as a session outside yard: a harness session that reads the board (`yard read`, `yard wait`) and acts through `yard` commands under its role token. Activations inside yard (section 3), with commitments, lessons, the stand-up and the self-improvement run, are built and on trial; no role runs on them alone yet. They become the normal mode, and this paragraph changes, once two things hold: the resume tickets have landed (t-1074, t-1076, t-1082 to t-1086: a role or lane session resumed instead of started fresh, section 3 "Resume" and harness.md), and one role has run on activations for a week with no long session. The chief of staff stays a session outside yard by design (section 8), whatever mode the repo roles run in. Every other doc that names the mode a role runs in points here and does not restate it (2026-12-19, t-1100).
+
 ## The problem
 
 A role today is one model session that runs for days.
@@ -669,7 +673,8 @@ The reviews are separate and the discussion is shared. Each role reviews its own
 - An action may be a ticket in the repo whose text lanes read, such as a tool's own documents, where a lesson would not reach them. Any role files it from the stand-up, and it is in the ledger.
 - The summary is one `post` to `owner`, at most 600 bytes, in no thread: what changed, what was objected to, what the ledger showed. It asks nothing, so it is unread on the console and never waiting. A keep-list matter is a question of its own.
 - A `standup` activation's token, once identities enforcement is on, permits a reply in the stand-up's topic and nothing else; the chair's also permits `yard ledger`, the summary and `yard resolve`.
-- With fewer than two moved roles there is no stand-up, and a run's lesson changes apply when it ends. With two or more, the chair is one of them: config load fails when `standup_chair`, named or the default, is not a moved role.
+- With fewer than two moved roles there is no stand-up, and a run's lesson changes apply when it ends. With two or more, the chair is one of them: config load fails when `standup_chair` is not a moved role.
+- `standup_chair` follows one rule at every config load, `yardd`'s start and `yard role add` alike (t-1066, D-1066-1). Named, it must be a role with a `[roles.<name>]` table, or the load fails naming the key. Unset, the one role with a table chairs, so a fresh one-role install just works; with two or more the load fails naming the key and the roles; with none there is no chair and no error. There is no default name: a role a fresh install lacks is never the chair.
 
 The ledger is how the roles learn whether a change helped. `yardd` adds a row to `ledger` when a stand-up opens, for each proposed change, each charter edit applied since the last one (an apply by `yard role charter apply`, its `charter.changed` record, and not a ratification: a ratified diff nobody applied is not listed, and one applied after a stand-up opened is listed by the next) and each ticket an `improve` run or a stand-up filed: `id`, `standup`, `change` (what, with its id), `by`, `evidence`, `state` (`proposed`, `applied`, `dropped`), `measure`, `value_then`, `check_after` (default 7 days), `outcome` (`helped`, `no_change`, `worse`, `too_few` or NULL), `outcome_at`, `note`. The row exists before the close, so the chair can set its measure in the same stand-up; the close sets `state`, and a dropped row is never due.
 

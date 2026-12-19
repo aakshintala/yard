@@ -1218,7 +1218,7 @@ mod tests {
     /// and `[alerts]` set by `alerts`.
     fn routed(alerts: &str) -> crate::store::ParkRouting {
         let text = format!(
-            "{}\n[roles.ops]\n\n[roles.pace]\n\n[roles.design]\n\n[alerts]\n{alerts}\n",
+            "{}\n[roles]\nstandup_chair = \"ops\"\n\n[roles.ops]\n\n[roles.pace]\n\n[roles.design]\n\n[alerts]\n{alerts}\n",
             crate::config::testing::text("yard.db")
         );
         crate::config::Config::parse(&text, std::path::Path::new(""))
