@@ -343,7 +343,7 @@ impl State {
         } else {
             Credentials::system()
         };
-        image::forget();
+        image::forget(handle.as_ref());
         State {
             passkey: platform::passkey(handle.as_ref()),
             keychain,

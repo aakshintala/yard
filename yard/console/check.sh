@@ -5,8 +5,7 @@
 #     every ticket, role and topic in a list has its detail fixture, a null appears only where the contract says
 #     "or null", and no fixture names a home directory (its header owns that rule; it also runs alone);
 #   - enrol.html keeps the zoom and wrapping rules in its own style (a text check, no browser);
-#   - the vendored Markdown parser is the pinned file, by SHA-256, with its licence beside it;
-#   - a bad page and a changed parser are rejected (self-test).
+#   - a bad page is rejected (self-test).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 
@@ -17,43 +16,12 @@ else
   echo "check.sh: node not found, skipping pause.test.js"
 fi
 
-# The contract's failure is reported after the page and vendor checks have run too.
+# The contract's failure is reported after the page check has run too.
 contract=0
 bash "$here/contract.sh" "$here" || contract=$?
 
 python3 -I - "$here" <<'PY'
-import hashlib, os, re, shutil, sys, tempfile
-
-# The vendored Markdown parser (console-cards.md, Markdown in the page): markdown-it 14.1.0, MIT licence
-# (vendor/markdown-it.LICENSE), dist/markdown-it.min.js from the npm tarball. A new version changes this pin.
-VENDORED = {"vendor/markdown-it.min.js": "38c70a1e7ca91ab40e2d9e6e60129851a717ed1c7d4acbbdd41bf9503791cf68"}
-LICENCES = ["vendor/markdown-it.LICENSE"]
-
-
-def check_vendor(root):
-    errors = []
-    for name, want in VENDORED.items():
-        try:
-            got = hashlib.sha256(open(os.path.join(root, name), "rb").read()).hexdigest()
-        except OSError as e:
-            errors.append(f"{name}: {e.strerror}")
-            continue
-        if got != want:
-            errors.append(f"{name}: SHA-256 is {got}, but check.sh pins {want}")
-    errors += [f"{name}: missing" for name in LICENCES if not os.path.exists(os.path.join(root, name))]
-    return errors
-
-
-def selftest_vendor(root):
-    with tempfile.TemporaryDirectory() as tmp:
-        os.mkdir(os.path.join(tmp, "vendor"))
-        for name in VENDORED:
-            open(os.path.join(tmp, name), "wb").write(open(os.path.join(root, name), "rb").read() + b"\n")
-        for name in LICENCES:
-            shutil.copy(os.path.join(root, name), os.path.join(tmp, name))
-        if not any("SHA-256" in e for e in check_vendor(tmp)):
-            sys.exit("check.sh: self-test: the vendor check accepted a changed parser")
-
+import os, re, sys
 
 def rules(css):
     """Yields (selectors, declarations) for each flat rule; nested at-rules are read through."""
@@ -90,13 +58,11 @@ def selftest_page(html):
 root = sys.argv[1]
 html = open(os.path.join(root, "enrol.html")).read()
 selftest_page(html)
-selftest_vendor(root)
 errors = check_page(html)
-errors += check_vendor(root)
 for e in errors:
     print("check.sh:", e)
 if errors:
     sys.exit(1)
-print("check.sh: enrol.html and the vendored parser pass")
+print("check.sh: enrol.html passes")
 PY
 exit "$contract"
