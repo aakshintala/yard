@@ -205,14 +205,17 @@ impl Dispatcher {
                             && let Err(error @ StoreError::BadEvent { .. }) =
                                 self.stop_target(&ticket)
                         {
-                            super::passes::unread_failed(
-                                &*self.lanes,
-                                &self.shared,
-                                &self.clock,
-                                &self.config,
-                                id,
-                                &error,
-                            );
+                            // Inside its retry delay it is not counted again.
+                            if !backing_off {
+                                super::passes::unread_failed(
+                                    &*self.lanes,
+                                    &self.shared,
+                                    &self.clock,
+                                    &self.config,
+                                    id,
+                                    &error,
+                                );
+                            }
                             continue;
                         }
                         let mut unfit = |host: &str| match judged {

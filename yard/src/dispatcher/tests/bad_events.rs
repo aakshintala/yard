@@ -130,6 +130,7 @@ fn an_unplaced_ticket_with_a_bad_row_parks_after_the_pass_error_limit() {
     store
         .append_event(bad, "build.done", &json!({"bogus": 1}))
         .unwrap();
+    let good = ticket(&store, "good", &[]).id;
     let lanes = Arc::new(Noting(Mutex::new(Vec::new())));
     let shared = Arc::new(Shared::new(4));
     let mut dispatcher = Dispatcher::new(config.clone(), dyn_clock, lanes, shared).unwrap();
@@ -140,9 +141,14 @@ fn an_unplaced_ticket_with_a_bad_row_parks_after_the_pass_error_limit() {
             .iter()
             .any(|event| event.name == "parked")
     };
-    assert!(dispatcher.tick().unwrap().is_empty());
+    assert_eq!(dispatcher.tick().unwrap(), [good]);
+    assert!(!parked(&store));
+    // Ticks inside the retry delay do not count again, so never park it.
+    for _ in 0..3 {
+        dispatcher.tick().unwrap();
+    }
     assert!(!parked(&store));
     clock.advance(Duration::from_secs(config.service.wait_secs + 1));
-    assert!(dispatcher.tick().unwrap().is_empty());
+    dispatcher.tick().unwrap();
     assert!(parked(&store));
 }
