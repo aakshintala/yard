@@ -497,6 +497,29 @@ fn a_post_names_its_sender_so_warn_logs_a_mismatch() {
     assert_eq!(claimed_name(&cli.command), Some("surveyor"));
 }
 
+#[test]
+fn a_shelf_write_names_its_actor_with_by_and_a_read_names_none() {
+    let claim = |args: &[&str]| {
+        let args = ["yard", "--config", "c", "shelf"].iter().chain(args);
+        crate::cli::Cli::try_parse_from(args).unwrap().command
+    };
+    assert_eq!(
+        claimed_name(&claim(&[
+            "put", "kiln", "--ticket", "t-1", "--by", "surveyor"
+        ])),
+        Some("surveyor")
+    );
+    assert_eq!(
+        claimed_name(&claim(&["pin", "3", "--by", "flywheel"])),
+        Some("flywheel")
+    );
+    assert_eq!(
+        claimed_name(&claim(&["rm", "3", "--by", "flywheel"])),
+        Some("flywheel")
+    );
+    assert_eq!(claimed_name(&claim(&["ls", "kiln"])), None);
+}
+
 /// A server on the test config that runs no pass and has no store to read.
 fn quiet_server() -> Server {
     use crate::conductor::ConductorError;
