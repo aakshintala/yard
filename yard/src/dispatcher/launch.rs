@@ -41,6 +41,10 @@ impl Dispatcher {
         let ready = self.store.ready_ordered()?;
         waiting.extend(ready.iter().map(|(ticket, _)| (ticket.id, None)));
         let ordered = self.lane_order(waiting, &ready)?;
+        // A repo's held lanes go to it only while it has a ticket here that
+        // could take one (repos.md section 5, "Lanes held for a repo").
+        let wanted = self.lane_wanted(&ordered)?;
+        self.shared.lock().lane_wanted = wanted;
         let keys: BTreeMap<TicketId, LaneKey> =
             ordered.iter().map(|(id, _, key)| (*id, *key)).collect();
         candidates.extend(ordered.into_iter().map(|(id, host, _)| (id, host)));
