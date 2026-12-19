@@ -1302,16 +1302,17 @@ fn a_worker_toml_readable_by_others_names_the_file_and_the_mode_wanted() {
 }
 
 /// A `worker.toml` this user may not open is neither loaded nor failed: doctor
-/// names it unreadable and leaves out the worker token's lines. The refusal is
-/// injected, so the test holds whoever runs it. The same malformed file, opened
-/// for real, is loaded and fails, which shows the skip is the refusal's doing.
+/// names it unreadable and leaves out the worker token's lines (the worker and
+/// runner users, the token directory). The refusal is injected, so the test
+/// holds whoever runs it. The same valid file, opened for real, is loaded and
+/// prints those lines, which shows the skip is the refusal's doing.
 #[test]
 fn an_unreadable_worker_toml_is_noted_and_not_loaded() {
     use std::io::{Error, ErrorKind};
     let dir = temp_dir("worker-toml-denied");
     let path = install(&dir);
     let worker = dir.join("worker.toml");
-    fs::write(&worker, "not [ toml").unwrap();
+    fs::write(&worker, include_str!("../../../worker.example.toml")).unwrap();
     let args = || -> Vec<std::ffi::OsString> {
         vec![
             "doctor".into(),
@@ -1327,9 +1328,13 @@ fn an_unreadable_worker_toml_is_noted_and_not_loaded() {
     let denied = String::from_utf8(denied).unwrap();
     assert!(denied.contains("not readable by this user"), "{denied}");
     assert!(!denied.contains("FAIL worker config:"), "{denied}");
+    assert!(!denied.contains("worker and runner users"), "{denied}");
+    assert!(!denied.contains("worker token directory"), "{denied}");
     let mut opened = Vec::new();
-    assert_eq!(cli_to(args(), &mut opened, &open_file), 1);
+    cli_to(args(), &mut opened, &open_file);
     let opened = String::from_utf8(opened).unwrap();
-    assert!(opened.contains("FAIL worker config:"), "{opened}");
+    assert!(!opened.contains("not readable by this user"), "{opened}");
+    assert!(opened.contains("worker and runner users"), "{opened}");
+    assert!(opened.contains("worker token directory"), "{opened}");
     let _ = fs::remove_dir_all(&dir);
 }
