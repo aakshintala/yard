@@ -377,9 +377,9 @@ def choose_identity(settings: dict[str, str], profile: dict, platform: str) -> s
     raise Refused([f"The keychain holds more than one certificate the profile allows ({names}): name one as identity"])
 
 
-def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict, bytes, str, bytes | None]:
+def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict, bytes, str, tuple[dict, bytes] | None]:
     """Every problem found before the build, all at once. The last is the notification
-    extension's checked profile, or None when the iPhone's settings name none."""
+    extension's checked profile and its bytes, or None when the iPhone's settings name none."""
     problems: list[str] = []
     settings, profile, data, identity, notify = None, None, b"", "", None
     try:
@@ -420,7 +420,7 @@ def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict,
                 )
     if problems:
         raise Refused(problems)
-    return settings, profile, data, identity, notify[1] if notify else None
+    return settings, profile, data, identity, notify
 
 
 def git(*args: str) -> str:
@@ -676,8 +676,9 @@ def install_mac(app: Path, settings: dict[str, str]) -> None:
         print("Opened the new copy.")
 
 
-def choose_device(settings: dict[str, str], profile: dict) -> str:
-    """The iPhone named by `device`, or the only one paired with this Mac."""
+def choose_device(settings: dict[str, str], profile: dict, notify: dict | None = None) -> str:
+    """The iPhone named by `device`, or the only one paired with this Mac, which the iPhone
+    profile and the notification extension's profile (`notify`, when there is one) both list."""
     if settings.get("device"):
         return settings["device"]
     with tempfile.TemporaryDirectory() as d:
@@ -700,14 +701,17 @@ def choose_device(settings: dict[str, str], profile: dict) -> str:
         ])
     phone = phones[0]
     udid = phone.get("hardwareProperties", {}).get("udid")
-    if udid and udid not in profile.get("ProvisionedDevices", [udid]):
-        name = phone.get("deviceProperties", {}).get("name", udid)
-        raise Refused([f"{name} is not in the iPhone profile: register it, then make the profile again"])
+    name = phone.get("deviceProperties", {}).get("name", udid)
+    # The extension's profile too: a phone it does not list will not run the embedded extension,
+    # and its notifications keep the role-only line.
+    for which, held in (("iPhone", profile), ("notification extension", notify)):
+        if udid and held is not None and udid not in held.get("ProvisionedDevices", [udid]):
+            raise Refused([f"{name} is not in the {which} profile: register it, then make the profile again"])
     return phone["identifier"]
 
 
-def install_iphone(app: Path, settings: dict[str, str], profile: dict) -> None:
-    device = choose_device(settings, profile)
+def install_iphone(app: Path, settings: dict[str, str], profile: dict, notify: dict | None = None) -> None:
+    device = choose_device(settings, profile, notify)
     subprocess.run(["xcrun", "devicectl", "device", "install", "app", "--device", device, str(app)], check=True)
     print(
         "Installed on the iPhone. The first time, trust the developer under Settings, General, "
@@ -737,7 +741,8 @@ def main(argv: list[str]) -> int:
         commit = git("rev-parse", "--short=12", "HEAD") or "unknown"
         if git("status", "--porcelain", "--", "."):
             commit += " with changes"
-        app = bundle(args.platform, settings, build(args.platform), identity, commit, data, notify)
+        app = bundle(args.platform, settings, build(args.platform), identity, commit, data,
+                     notify[1] if notify else None)
         if args.platform == "iphone" and notify is None:
             print(
                 "No [iphone] notify_profile in the settings: the app is built without its "
@@ -746,7 +751,7 @@ def main(argv: list[str]) -> int:
         if args.platform == "mac":
             install_mac(app, settings)
         else:
-            install_iphone(app, settings, profile)
+            install_iphone(app, settings, profile, notify[0] if notify else None)
     except Refused as e:
         print(f"install.py {args.platform}: refused:", file=sys.stderr)
         for line in e.problems:

@@ -375,6 +375,42 @@ mod tests {
         assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 7)]);
     }
 
+    /// Each subscription the console was sent while this device had its notification key sends
+    /// the same key, the public half of the one pair made the first time.
+    #[test]
+    fn every_subscription_sends_the_one_key_made_the_first_time() {
+        set_permission(Allowed::NotAsked);
+        answer(Allowed::Yes);
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        fake.answer_writes(200, r#"{"ok":true,"id":7,"text":"on"}"#);
+        let mut rt = sheet(&fake);
+        click(&mut rt, "notifications-turn-on");
+        until(&mut rt, |st| st.notify.allowed == Some(Allowed::Yes));
+        rt.update(|st, _| token(st, Ok(vec![0x0a])));
+        until(&mut rt, |_| fake.written().len() == 1);
+        // The address changes: the subscription is sent again.
+        rt.update(|st, _| token(st, Ok(vec![0x0b])));
+        until(&mut rt, |_| fake.written().len() == 2);
+        let keys: Vec<serde_json::Value> = fake
+            .written()
+            .iter()
+            .map(|w| serde_json::from_slice::<serde_json::Value>(&w.2).unwrap()["key"].clone())
+            .collect();
+        let raw = base64_decode(
+            keys[0]
+                .as_str()
+                .expect("the first subscription sends a key"),
+        );
+        assert_eq!((raw.len(), raw[0]), (65, 4), "a raw P-256 point: {keys:?}");
+        assert_eq!(keys[0], keys[1], "the same key both times");
+    }
+
+    fn base64_decode(s: &str) -> Vec<u8> {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.decode(s).unwrap()
+    }
+
     #[test]
     fn off_in_system_settings_says_so_and_opens_them() {
         set_permission(Allowed::NotAsked);

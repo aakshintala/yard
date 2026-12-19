@@ -92,13 +92,20 @@ pub fn label_of(name: &str) -> String {
 /// The public half of this device's notification key, to send with its subscription as `key`
 /// (app.md, Encrypted notifications): made once and kept in the Keychain group the app shares
 /// with its notification extension. The iPhone only: the Mac sends none until its own extension
-/// is built (D-1123-1), and a test none. Call it off the UI thread.
+/// is built (D-1123-1). Under test the key is kept in memory for the whole run, as the Keychain
+/// keeps it across launches. Call it off the UI thread.
 pub fn key() -> Option<String> {
     #[cfg(all(target_os = "ios", not(test)))]
     return crate::push_key::public(&super::keychain::Keychain);
-    #[cfg(not(all(target_os = "ios", not(test))))]
+    #[cfg(test)]
+    return crate::push_key::public(&*TEST_KEYS);
+    #[cfg(not(any(test, target_os = "ios")))]
     None
 }
+
+#[cfg(test)]
+static TEST_KEYS: std::sync::LazyLock<crate::push_key::memory::Memory> =
+    std::sync::LazyLock::new(Default::default);
 
 /// This device's label: its name as the system gives it, through [`label_of`].
 pub fn label() -> String {

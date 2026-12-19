@@ -7,6 +7,8 @@
 //! The extension (`src/bin/notify.rs`) includes this file by path rather than linking the app's
 //! library, so it links none of Rune.
 
+use std::sync::{Mutex, PoisonError};
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hpke::{Deserializable as _, Kem as _, Serializable as _};
@@ -36,8 +38,13 @@ pub trait Store {
 /// first time and kept, so each later call gives the same key. `None` when the store cannot be
 /// read, or the new pair cannot be kept: a key whose private half is lost could never be opened,
 /// so none is sent and the device gets the role-only line. A kept key that does not parse is
-/// replaced.
+/// replaced. One at a time: the subscription is sent from more than one place (the permission
+/// answer and the push address each send it, on a worker apiece), and two that both found the
+/// store empty would each make a pair, the later replacing the first's private half after the
+/// first's public half was sent.
 pub fn public(store: &dyn Store) -> Option<String> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
     let kept = store.get().ok()?;
     if let Some(sk) = kept.as_deref().and_then(|b| PrivateKey::from_bytes(b).ok()) {
         return Some(STANDARD.encode(Kem::sk_to_pk(&sk).to_bytes()));
@@ -68,17 +75,46 @@ pub fn open(ct: Option<&str>, enc: Option<&str>, store: &dyn Store) -> Option<Se
     serde_json::from_slice(&plain).ok()
 }
 
+/// The notification as the extension edits it: the user info `yardd` sent, and the body and card
+/// id shown. The extension gives the system's content (`src/bin/notify.rs`); a test gives its own.
+pub trait Content {
+    /// The string in the user info under `key`; `None` when there is none or it is not a string.
+    fn info(&self, key: &str) -> Option<String>;
+    /// Replaces the body.
+    fn set_body(&mut self, body: &str);
+    /// Adds `card_id` to the user info, keeping what else is there.
+    fn set_card_id(&mut self, card: &str);
+}
+
+/// What the extension does to a notification: when its `ct` opens under the key in `store`, the
+/// body becomes the title and the card id, if it names one, joins the user info, and this gives
+/// `true`. Otherwise the content is not touched and the role-only line shows as it came.
+pub fn present(content: &mut dyn Content, store: &dyn Store) -> bool {
+    let (ct, enc) = (content.info("ct"), content.info("enc"));
+    let Some(sealed) = open(ct.as_deref(), enc.as_deref(), store) else {
+        return false;
+    };
+    content.set_body(&sealed.title);
+    if let Some(card) = &sealed.card_id {
+        content.set_card_id(card);
+    }
+    true
+}
+
+/// A store in memory, for the tests of this file and of the subscription that uses the key.
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::{Cell, RefCell};
+pub mod memory {
+    use super::{Store, Unavailable};
+    use std::sync::Mutex;
 
     #[derive(Default)]
-    struct Memory {
-        key: RefCell<Option<Vec<u8>>>,
-        unreadable: bool,
-        full: bool,
-        puts: Cell<u32>,
+    pub struct Memory {
+        pub key: Mutex<Option<Vec<u8>>>,
+        pub unreadable: bool,
+        pub full: bool,
+        /// Sleeps in `get` while empty, so that callers overlap.
+        pub slow: bool,
+        pub puts: Mutex<u32>,
     }
 
     impl Store for Memory {
@@ -86,16 +122,30 @@ mod tests {
             if self.unreadable {
                 return Err(Unavailable);
             }
-            Ok(self.key.borrow().clone())
+            let kept = self.key.lock().unwrap().clone();
+            if self.slow && kept.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            Ok(kept)
         }
         fn put(&self, key: &[u8]) -> Result<(), Unavailable> {
             if self.full {
                 return Err(Unavailable);
             }
-            self.puts.set(self.puts.get() + 1);
-            *self.key.borrow_mut() = Some(key.to_vec());
+            *self.puts.lock().unwrap() += 1;
+            *self.key.lock().unwrap() = Some(key.to_vec());
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::memory::Memory;
+    use super::*;
+
+    fn puts(store: &Memory) -> u32 {
+        *store.puts.lock().unwrap()
     }
 
     /// Seals as `yardd` does (`yard/src/push/apns.rs`, `seal`).
@@ -119,7 +169,7 @@ mod tests {
         let raw = STANDARD.decode(&first).unwrap();
         assert_eq!((raw.len(), raw[0]), (65, 4), "raw uncompressed X9.63 point");
         assert_eq!(public(&store).as_deref(), Some(first.as_str()));
-        assert_eq!(store.puts.get(), 1);
+        assert_eq!(puts(&store), 1);
     }
 
     #[test]
@@ -129,11 +179,7 @@ mod tests {
             ..Memory::default()
         };
         assert_eq!(public(&unreadable), None);
-        assert_eq!(
-            unreadable.puts.get(),
-            0,
-            "an unreadable key is never replaced"
-        );
+        assert_eq!(puts(&unreadable), 0, "an unreadable key is never replaced");
         let full = Memory {
             full: true,
             ..Memory::default()
@@ -144,10 +190,10 @@ mod tests {
     #[test]
     fn a_kept_key_that_does_not_parse_is_replaced() {
         let store = Memory::default();
-        *store.key.borrow_mut() = Some(vec![0; 32]);
+        *store.key.lock().unwrap() = Some(vec![0; 32]);
         assert!(public(&store).is_some());
-        assert_eq!(store.puts.get(), 1);
-        assert_ne!(store.key.borrow().as_deref(), Some(&[0u8; 32][..]));
+        assert_eq!(puts(&store), 1);
+        assert_ne!(store.key.lock().unwrap().as_deref(), Some(&[0u8; 32][..]));
     }
 
     #[test]
@@ -192,5 +238,96 @@ mod tests {
         assert_eq!(open(Some("not base64!"), Some(&enc), &store), None);
         let (ct, enc) = seal(&key, "plain text");
         assert_eq!(open(Some(&ct), Some(&enc), &store), None);
+    }
+
+    #[test]
+    fn subscriptions_that_overlap_on_the_first_time_send_the_one_key_that_is_kept() {
+        let store = Memory {
+            slow: true,
+            ..Memory::default()
+        };
+        let sent: Vec<Option<String>> = std::thread::scope(|s| {
+            let each: Vec<_> = (0..6).map(|_| s.spawn(|| public(&store))).collect();
+            each.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert!(sent[0].is_some());
+        assert!(sent.iter().all(|k| *k == sent[0]), "{sent:?}");
+        assert_eq!(puts(&store), 1, "the pair is made once");
+        let kept = store.key.lock().unwrap().clone().unwrap();
+        let sk = PrivateKey::from_bytes(&kept).unwrap();
+        assert_eq!(
+            sent[0].as_deref(),
+            Some(STANDARD.encode(Kem::sk_to_pk(&sk).to_bytes()).as_str()),
+            "the key sent is the kept private half's"
+        );
+    }
+
+    /// A notification's content with its user info and body.
+    #[derive(Default)]
+    struct Fake {
+        info: std::collections::HashMap<String, String>,
+        body: Option<String>,
+    }
+
+    impl Content for Fake {
+        fn info(&self, key: &str) -> Option<String> {
+            self.info.get(key).cloned()
+        }
+        fn set_body(&mut self, body: &str) {
+            self.body = Some(body.into());
+        }
+        fn set_card_id(&mut self, card: &str) {
+            self.info.insert("card_id".into(), card.into());
+        }
+    }
+
+    fn arrived(key: &str, plain: &str) -> Fake {
+        let (ct, enc) = seal(key, plain);
+        Fake {
+            info: [("ct", ct), ("enc", enc), ("thread", "9".into())]
+                .map(|(k, v)| (k.to_owned(), v))
+                .into(),
+            body: None,
+        }
+    }
+
+    #[test]
+    fn a_notification_that_opens_shows_the_title_and_carries_the_card_id() {
+        let store = Memory::default();
+        let key = public(&store).unwrap();
+        let mut content = arrived(&key, r#"{"title":"Fix the flaky test","card_id":"42"}"#);
+        assert!(present(&mut content, &store));
+        assert_eq!(content.body.as_deref(), Some("Fix the flaky test"));
+        assert_eq!(content.info("card_id").as_deref(), Some("42"));
+        assert_eq!(
+            content.info("thread").as_deref(),
+            Some("9"),
+            "the rest stays"
+        );
+        // A title with no card.
+        let mut content = arrived(&key, r#"{"title":"T","card_id":null}"#);
+        assert!(present(&mut content, &store));
+        assert_eq!(content.body.as_deref(), Some("T"));
+        assert_eq!(content.info("card_id"), None);
+    }
+
+    #[test]
+    fn a_notification_that_does_not_open_is_left_as_it_came() {
+        let store = Memory::default();
+        let key = public(&store).unwrap();
+        let mut sealed = arrived(&key, r#"{"title":"T","card_id":"1"}"#);
+        // Sealed to a key this device does not hold.
+        let other = Memory::default();
+        public(&other).unwrap();
+        assert!(!present(&mut sealed, &other));
+        // Garbled.
+        sealed.info.get_mut("ct").unwrap().insert(0, '!');
+        assert!(!present(&mut sealed, &store));
+        assert_eq!(sealed.body, None);
+        assert_eq!(sealed.info.get("card_id"), None);
+        // An old subscription: nothing sealed at all.
+        let mut old = Fake::default();
+        assert!(!present(&mut old, &store));
+        assert_eq!((old.body, old.info.len()), (None, 0));
     }
 }

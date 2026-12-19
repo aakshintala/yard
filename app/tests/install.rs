@@ -848,6 +848,46 @@ fn a_failing_devicectl_is_reported_not_taken_for_no_iphone() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// The paired iPhone must be in the extension's profile as well as the app's: a phone the
+/// extension's profile leaves out will not run the embedded extension. `xcrun` is a stand-in that
+/// lists one paired iPhone, UDID-1.
+#[test]
+fn an_iphone_the_extension_profile_does_not_list_is_refused() {
+    let dir = scratch("device-notify");
+    let bin = dir.join("bin");
+    fake_program(
+        &bin,
+        "xcrun",
+        r#"out=; while [ $# -gt 0 ]; do [ "$1" = --json-output ] && out=$2; shift; done
+printf '%s' '{"result":{"devices":[{"identifier":"ID-1","hardwareProperties":{"platform":"iOS","udid":"UDID-1"},"connectionProperties":{"pairingState":"paired"},"deviceProperties":{"name":"Test phone"}}]}}' > "$out""#,
+    );
+    let out = python_with(
+        &bin,
+        r#"def pick(app, notify):
+    try:
+        print(install.choose_device({}, {'ProvisionedDevices': app}, notify))
+    except install.Refused as e:
+        print('; '.join(e.problems))
+pick(['UDID-1'], {'ProvisionedDevices': ['UDID-2']})
+pick(['UDID-1'], {'ProvisionedDevices': ['UDID-1']})
+pick(['UDID-1'], None)
+pick(['UDID-2'], {'ProvisionedDevices': ['UDID-1']})
+"#,
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "Test phone is not in the notification extension profile: register it, then make the profile again",
+            "ID-1",
+            "ID-1",
+            "Test phone is not in the iPhone profile: register it, then make the profile again",
+        ],
+        "{out}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// The toolchain check is the same for both platforms: a Mac install reports a missing iOS
 /// target too. `rustup` is a stand-in that has the toolchain and no target.
 #[test]
