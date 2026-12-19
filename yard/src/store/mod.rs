@@ -82,6 +82,7 @@ mod pause;
 mod permissions;
 pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
 mod fuel;
+mod passes;
 mod pickups;
 mod pictures;
 pub mod pipeline_stats;
@@ -103,6 +104,7 @@ mod roles;
 mod rounds;
 mod runs;
 mod search;
+pub mod second_review;
 mod sends;
 mod service;
 mod session_log;
@@ -230,6 +232,7 @@ pub use parks::{
     ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record,
     open_stop,
 };
+pub use passes::Pass;
 pub use pause::Pause;
 pub use pickups::Pickup;
 #[cfg(test)]

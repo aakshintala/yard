@@ -16,7 +16,7 @@ This page is the first client of the API, and the API is written so a second cli
 
 ## The page's end
 
-The page in `yard/console/` is deleted (t-1128): its script, stylesheet, markup and tests are gone. The sections on screens stay as the layout the app follows.
+The page in `yard/console/` is deleted (t-1128): its script, stylesheet, markup and tests are gone. Its service worker, manifest, icon, typeface, vendored Markdown parser and the `/marks.json` route went next (t-1129), with the Web Push form of `POST /api/push/subscriptions`. The sections on screens stay as the layout the app follows.
 
 The page is deleted, with its tests and its notifications (`sw.js`, the manifest), once both hold:
 
@@ -33,7 +33,7 @@ Three break-glass pages stay, served by `yardd` from plain HTML with no framewor
 | `/pause` | Passkey sign-in (the page itself, without a session), then launching's state in one line ("Running", or "Paused by <who> since <time>: <reason>"), Pause with an optional reason (`POST /api/actions/pause`) and Resume (`POST /api/actions/resume`, with its confirm step) |
 | `/files/{id}` | The file viewer (Files on a post), which the app opens in the browser |
 
-`/` serves one small static page with no script (D-1128-1): one line says the page moved to the Yard app, then links to `/enrol` and `/pause` and a line naming the viewer's address, `/files/<id>`. The viewer has no index page, so the address is printed and not linked (D-1128-3). It needs no session, as the pages it names sign in for themselves. A 404 at `/` would read as a broken `yardd` to an owner who opens the old address in a crisis. Each break-glass page carries its own style inline; none loads a shared stylesheet, so `sw.js`, the manifest, the icon, the typeface and the vendored parser are still served but used by no page.
+`/` serves one small static page with no script (D-1128-1): one line says the page moved to the Yard app, then links to `/enrol` and `/pause` and a line naming the viewer's address, `/files/<id>`. The viewer has no index page, so the address is printed and not linked (D-1128-3). It needs no session, as the pages it names sign in for themselves. A 404 at `/` would read as a broken `yardd` to an owner who opens the old address in a crisis. Each break-glass page carries its own style inline; none loads a shared stylesheet, a font, an icon or a script from another page, so nothing the old page served is kept for them.
 
 The API, the fixtures and `contract.sh` stay: the app's tests read the fixtures.
 
@@ -1219,10 +1219,10 @@ One page; the hash routes, with `#inbox` (and `#needs`, which opens it), `#w/<sl
 
 - The app's name on screen is Yard: the page title, the header, the home-screen name and the passkey prompt (console-cards.md, The name).
 - Posts are drawn as Markdown, with raw HTML shown as text and nothing a post names loaded (console-cards.md, Markdown in the page). A post's body and headline are set as text, never as HTML. The page loads no image, frame or script a post names. A URL in a body is a link that opens in a new tab with no referrer; `#<post id>` is the only other thing made a link. A ticket's page links its pull request's files view as "Changes".
-- The typeface's files are served by `yardd` from `yard/console/fonts/`. The page loads nothing from another origin.
+- The typeface was served by `yardd` from `yard/console/fonts/`; the files went with the page (t-1129). The page loaded nothing from another origin.
 - The console follows the device's light or dark setting.
 - Colour: yellow marks what needs the owner and nothing else. An unread count is drawn in the text colour. The role marks are the only other colour. An event line is small and grey.
-- Role marks are drawn from `console/marks.json`, which `yardd` serves at `/marks.json`.
+- Role marks are drawn from `console/marks.json`. The file stays, compiled into `yardd` and the app; its `/marks.json` route went with the page (t-1129).
 - `GET /api/tickets`, `/api/roles` and `/api/activity` stay served; the role sheet is reached from the head of a Direct conversation.
 - The page draws no line that describes its own working: nothing such as "Older threads load as you scroll up" or "<n> done tickets continue below".
 - Text size: a role's post and the owner's post use the same text size. Under 900px both are 17px: it is the phone's reading size, and the two sides of a conversation read as one text. Code inside a post keeps the size it has.
@@ -1338,7 +1338,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 | Item | Rule |
 |---|---|
 | From 900px | One row, pinned, level with the channel's header: "Thread" and the place, the subscribers, the rail's control, ⋯, Expand and Close. The place is "#<slug>" with no space, or the role's name, and is a link to it. No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
-| The place | A thread with work shows its piece of work. A thread with no work that is a Direct thread (the owner and one role) shows the role's name and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows General and links to General |
+| The place | A thread with work shows its piece of work. A thread inside a Direct conversation (`direct_in` set) shows that conversation's role (`direct_role`) and links to it, whoever its replies were addressed to or subscribed (t-1146); its first post is still the thread's root, with no Reply. A server that sends no `direct_role` gives the app no role to name, so it shows General rather than guess one from the subscribers. Any other thread with no work that is a Direct thread (the owner and one role) shows the role's name and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows General and links to General |
 | The subscribers | Up to three subscribers' pictures, overlapped, the owner's first, and the subscriber count. Hovering or focusing them names every subscriber, and pressing them opens that list |
 | Below 900px | Back, "Thread" with its place, and ⋯. The subscribers are the first lines of the ⋯ sheet |
 | ⋯ | The one control for the thread's actions, at every width, with the accessible name "Thread actions": Rename, Move, Summarise (Hide summary while the summary is shown) and Unsubscribe. Summarise sends `POST /api/topics/{id}/summary` when the shown summary does not cover the newest post |
@@ -1670,6 +1670,8 @@ A picture is never fetched by URL: the console would fetch from wherever a role 
 
 ## Notifications
 
+The installed page's notifications are gone (t-1129): `sw.js` and the manifest are deleted, and `POST /api/push/subscriptions` takes only the app's `apns` form (app.md, Notifications); the Web Push form is refused 400 `kind`. What is sent, and to which device, stands for the app. The key pair and `yard push rotate` stay: an app device is stored under the key's fingerprint and the console's origin, so a new pair or origin ends app devices too, and the sender still serves a Web Push row stored before. The Web Push lines below record what was built.
+
 The console is installed on the owner's phone from the browser, and an installed web page can receive push notifications. What decides what is sent, and to which device, is in `yardd` and serves a later app unchanged.
 
 ### What is sent
@@ -1725,7 +1727,7 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 | `public_key` | string | The public half of the key pair, uncompressed and base64url: the console's `applicationServerKey` | the key file |
 | `key_fingerprint` | string | The SHA-256 of the raw public key: its first 16 hex digits in four groups of 4, separated by spaces (`3f9a 0c41 d27e 88b5`), as `yardd` and `yard push rotate` print it. System shows it, so a new pair is seen | the key file |
 | `key_made_at` | string | When the pair was made, RFC 3339 in UTC (`2026-12-11T14:20:05Z`) | the key file's time |
-| `contact` | boolean | Whether `[console] push_contact` is set; while it is not, "Turn on" is refused 409 `contact` | config |
+| `contact` | boolean | Whether `[console] push_contact` is set: the contact a Web Push send carries. No write is refused for it since the Web Push form went (t-1129) | config |
 | `settings.permission`, `settings.needs_you`, `settings.alerts`, `settings.replies` | boolean | The four switches | `push_switches` |
 | `app_off` | string or null | Why nothing goes to the Yard app (app.md, Notifications): "Push to the app is off: set <names> in [console]", naming each unset `apns_key_file`, `apns_key_id`, `apns_team_id` and `apns_topic`, or why the key file was refused. Null while push to the app is set up. Never the key's path or contents | config, the key file's mode |
 | `app_key_refused` | boolean | `app_off` is the key file refused, which System shows too | as above |
@@ -1740,8 +1742,8 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 
 | Where | Rule |
 |---|---|
-| Writes | `POST /api/push/subscriptions`, `{"endpoint", "keys": {"p256dh", "auth"}, "label"}`: 400 `host` when the endpoint's host is not listed, 409 `contact` when `push_contact` is unset. The Yard app sends `{"kind": "apns", "token", "environment", "label", "key"}` (app.md, Server): `key` is optional, the device's P-256 public key as a raw X9.63 point in standard base64, to which `yardd` encrypts the thread's title and card id (app.md, Encrypted notifications); a malformed one is 400 `key`. `DELETE /api/push/subscriptions/{id}`. `POST /api/push/test`. `POST /api/push/settings`, `{"permission", "needs_you", "alerts", "replies"}` |
-| Requests | A console with a subscription sends `X-Yard-Visible: <subscription id>` on a poll while its page is in view |
+| Writes | `POST /api/push/subscriptions`, `{"kind": "apns", "token", "environment", "label", "key"}` (app.md, Server): any other form or kind is 400 `kind`; the Web Push form, `{"endpoint", "keys", "label"}`, is no longer taken (t-1129). `key` is optional, the device's P-256 public key as a raw X9.63 point in standard base64, to which `yardd` encrypts the thread's title and card id (app.md, Encrypted notifications); a malformed one is 400 `key`. `DELETE /api/push/subscriptions/{id}`. `POST /api/push/test`. `POST /api/push/settings`, `{"permission", "needs_you", "alerts", "replies"}` |
+| Requests | A client may send `X-Yard-Visible: <subscription id>` on a poll while it is in view; the deleted page did, and no client sends it now |
 | Config | `[console] push_hosts`, `[console] push_contact`: kept settings |
 | Store | `push_subscriptions` and the four switches. The key pair is a file, not a row |
 | `yard push` | `rotate` |

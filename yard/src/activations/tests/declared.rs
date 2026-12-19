@@ -212,10 +212,8 @@ fn a_declaration_needs_one_line_a_running_activation_and_a_name_it_can_wait_on()
     ] {
         assert!(h.declare(id, Declare::Settled, why).is_err(), "{why:?}");
     }
-    for name in ["nobody"] {
-        let declare = Declare::WaitingOn(name.to_string());
-        assert!(h.declare(id, declare, "why").is_err(), "{name}");
-    }
+    let declare = Declare::WaitingOn("nobody".to_string());
+    assert!(h.declare(id, declare, "why").is_err());
     h.declare(
         id,
         Declare::WaitingOn("owner".to_string()),

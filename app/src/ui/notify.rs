@@ -28,6 +28,9 @@ use crate::platform::notify::{self as system, Allowed};
 /// Where the devices the console keeps for this one are remembered: a list of `{origin, id}`.
 const KEPT: &str = "push-devices";
 
+/// Where the label the owner gave this device is kept.
+const LABEL: &str = "push-label";
+
 /// The line once the console keeps this device, as `yardd` words it.
 pub const ON: &str = "Notifications are on for this device";
 
@@ -68,6 +71,26 @@ impl FromPrefsValue for Kept {
         let (origin, id) = <(String, u64)>::from_prefs_value(value)?;
         Some(Kept { origin, id })
     }
+}
+
+/// This device's label: the one the owner saved, else its name as the system gives it.
+pub(super) fn label(st: &State) -> String {
+    match st.prefs.get::<String>(LABEL) {
+        Some(l) if !l.trim().is_empty() => system::label_of(&l),
+        _ => system::label(),
+    }
+}
+
+/// Keeps `text` as this device's label (one line, cut to 40 characters; empty goes back to the
+/// system's name) and, when the console keeps the device, sends it again so it is relabelled
+/// there. Gives the label kept.
+pub(super) fn set_label(st: &mut State, text: &str) -> String {
+    let _ = match text.trim() {
+        "" => st.prefs.remove(LABEL),
+        t => st.prefs.set(LABEL, &system::label_of(t)),
+    };
+    send(st);
+    label(st)
 }
 
 /// Reads the permission. Called once the saved session is back, so what it sends is signed in.
@@ -147,12 +170,12 @@ fn send(st: &mut State) {
     let (Some(token), Some(origin)) = (st.notify.token.clone(), st.kept()) else {
         return;
     };
-    let label = system::label();
+    let label = label(st);
     let to = origin.clone();
     let token_sent = token.clone();
     super::run(
         st,
-        move |fetch| push::subscribe(fetch, &to, &token, &label),
+        move |fetch| push::subscribe(fetch, &to, &token, &label, system::key().as_deref()),
         move |st, got, _| sent(st, origin, &token_sent, got),
     );
 }
@@ -209,6 +232,8 @@ fn sent(st: &mut State, origin: String, token: &str, got: Result<Option<u64>, Wr
     };
     st.notify.line = Some(line);
     sync(st);
+    // The list the sheet shows has this device now.
+    super::settings::load(st);
 }
 
 /// The devices the console keeps for this one.
@@ -241,6 +266,7 @@ fn take_back(st: &mut State, devices: Vec<Kept>) {
                 if got.is_ok() {
                     let rest: Vec<Kept> = kept(st).into_iter().filter(|k| *k != gone).collect();
                     let _ = save(st, &rest);
+                    super::settings::load(st);
                 }
             },
         );
@@ -373,6 +399,118 @@ mod tests {
         assert!(texts(&rt).contains(&ON.to_owned()), "{:?}", texts(&rt));
         assert!(!texts(&rt).contains(&"Turn on notifications".to_owned()));
         assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 7)]);
+    }
+
+    /// Each subscription the console was sent while this device had its notification key sends
+    /// the same key, the public half of the one pair made the first time.
+    #[test]
+    fn every_subscription_sends_the_one_key_made_the_first_time() {
+        set_permission(Allowed::NotAsked);
+        answer(Allowed::Yes);
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        fake.answer_writes(200, r#"{"ok":true,"id":7,"text":"on"}"#);
+        let mut rt = sheet(&fake);
+        click(&mut rt, "notifications-turn-on");
+        until(&mut rt, |st| st.notify.allowed == Some(Allowed::Yes));
+        rt.update(|st, _| token(st, Ok(vec![0x0a])));
+        until(&mut rt, |_| fake.written().len() == 1);
+        // The address changes: the subscription is sent again.
+        rt.update(|st, _| token(st, Ok(vec![0x0b])));
+        until(&mut rt, |_| fake.written().len() == 2);
+        let keys: Vec<serde_json::Value> = fake
+            .written()
+            .iter()
+            .map(|w| serde_json::from_slice::<serde_json::Value>(&w.2).unwrap()["key"].clone())
+            .collect();
+        let raw = base64_decode(
+            keys[0]
+                .as_str()
+                .expect("the first subscription sends a key"),
+        );
+        assert_eq!((raw.len(), raw[0]), (65, 4), "a raw P-256 point: {keys:?}");
+        assert_eq!(keys[0], keys[1], "the same key both times");
+    }
+
+    fn base64_decode(s: &str) -> Vec<u8> {
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.decode(s).unwrap()
+    }
+
+    #[test]
+    fn turning_on_lists_this_device_and_lets_the_owner_send_a_test() {
+        set_permission(Allowed::NotAsked);
+        answer(Allowed::Yes);
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        fake.answer_writes(
+            200,
+            r#"{"ok":true,"id":7,"text":"Notifications are on for this device"}"#,
+        );
+        let after = r#"{"app_off":null,"app_key_refused":false,"devices":[{"id":7,"kind":"apns","label":"The owner's iPhone","added_at":1796200000000,"last_sent_at":null,"failing":false}]}"#;
+        fake.after_write("POST /api/push/subscriptions", "/api/push", after);
+        let mut rt = sheet(&fake);
+        assert!(!has(&rt, "notifications-device-7"));
+        click(&mut rt, "notifications-turn-on");
+        until(&mut rt, |st| st.notify.allowed == Some(Allowed::Yes));
+        rt.update(|st, _| token(st, Ok(vec![0x0a, 0xff])));
+        until(&mut rt, |st| st.notify.line.is_some());
+        crate::ui::settings::tests::settled(&mut rt);
+        assert!(has(&rt, "notifications-device-7"), "{:?}", texts(&rt));
+        click(&mut rt, "notifications-test");
+        crate::ui::settings::tests::settled(&mut rt);
+        let written = fake.written();
+        assert_eq!(
+            written.last().unwrap().1,
+            format!("{ORIGIN}/api/push/test"),
+            "{written:?}"
+        );
+        // Settings holds it too, so the sheet opened again shows it.
+        let listed = read(&mut rt, |st| {
+            st.screens.iter().find_map(|(_, s)| match s {
+                Screen::Settings(p) => p.push.as_ref().map(|p| p.devices.len()),
+                _ => None,
+            })
+        });
+        assert_eq!(listed, Some(1));
+    }
+
+    #[test]
+    fn the_owners_name_for_this_device_is_sent_and_sent_again_when_it_changes() {
+        set_permission(Allowed::NotAsked);
+        answer(Allowed::Yes);
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        fake.answer_writes(
+            200,
+            r#"{"ok":true,"id":7,"text":"Notifications are on for this device"}"#,
+        );
+        let mut rt = sheet(&fake);
+        crate::ui::settings::tests::fill(&mut rt, "notifications-label", "Kitchen iPad");
+        click(&mut rt, "notifications-label-save");
+        assert!(
+            fake.written().is_empty(),
+            "nothing is sent before notifications are on"
+        );
+        click(&mut rt, "notifications-turn-on");
+        until(&mut rt, |st| st.notify.allowed == Some(Allowed::Yes));
+        rt.update(|st, _| token(st, Ok(vec![0x0a, 0xff])));
+        until(&mut rt, |st| st.notify.line.is_some());
+        crate::ui::settings::tests::fill(&mut rt, "notifications-label", "Desk");
+        click(&mut rt, "notifications-label-save");
+        assert!(fake.wait_for_writes(2, std::time::Duration::from_secs(10)));
+        crate::ui::settings::tests::settled(&mut rt);
+        let labels: Vec<String> = fake
+            .written()
+            .iter()
+            .map(|w| {
+                serde_json::from_slice::<serde_json::Value>(&w.2).unwrap()["label"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(labels, ["Kitchen iPad", "Desk"]);
     }
 
     #[test]

@@ -236,6 +236,10 @@ pub struct Activation {
     /// it declared more than once (section 3; D-1156-1).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub declared: Option<Declared>,
+    /// `yard topic pass`: the post it read and had nothing to add to, and
+    /// why. It ends the activation `settled` with no post (section 3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pass: Option<super::Pass>,
 }
 
 /// An end an activation declared of itself (section 3, "How an activation
@@ -291,7 +295,8 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
      (SELECT SUM(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
-       WHERE jobs.parent = activations.id AND jobs.kind = 'helper')";
+       WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
+     pass_post, pass_why";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -374,6 +379,13 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
                 at: Timestamp(row.get::<_, Option<i64>>(42)?.unwrap_or_default()),
             }),
             None => None,
+        },
+        pass: match (
+            row.get::<_, Option<i64>>(46)?,
+            row.get::<_, Option<String>>(47)?,
+        ) {
+            (Some(post), Some(why)) => Some(super::Pass { post, why }),
+            _ => None,
         },
     })
 }
@@ -525,7 +537,8 @@ impl Store {
 
     /// Queue the activations `post` starts (section 3): a `post` subject
     /// for a `post` from `owner`, or an `alert` or `decision` outside a
-    /// topic, addressed to the role; a `topic` subject for each role
+    /// topic, addressed to the role, and for an `answer` or `decision` from
+    /// `owner` to the role in a topic too; a `topic` subject for each role
     /// subscribed to its topic but its writer, unless a live session is
     /// attached to it; the park subject for a post in a parked ticket's
     /// park topic (D-169-1, 4); and a `due` subject for a `wake_on` match.
@@ -556,14 +569,36 @@ impl Store {
         // A post addressed to a role that starts it as a `post` subject is
         // one activation of it: its `wake_on` match adds none.
         let owner_note = post.kind == PostKind::Post && post.sender == OWNER;
-        let starts_addressee = post.topic.is_none()
-            && addressed
-            && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision));
+        // The owner's answer or decision to a role starts it in a topic too:
+        // an answer is in the question's topic, which it settles, so the
+        // topic would start nothing for it (t-1153).
+        let owner_reply =
+            post.sender == OWNER && matches!(post.kind, PostKind::Answer | PostKind::Decision);
+        let starts_addressee = addressed
+            && (owner_reply
+                || post.topic.is_none()
+                    && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision)));
         self.wake_on_post(post, starts_addressee.then_some(post.addressee.as_str()))?;
         // The role an owner's note started as a `post` subject: its topic
         // starts nothing more for it, but still starts each role the note
         // tags, who owe a reply too.
         let mut started: Option<&str> = None;
+        // While a live session is attached to the thread, nothing starts
+        // for it, an owner's answer included (section 8).
+        let attached = match post.topic {
+            Some(root) => self.attached_live(root)?.is_some(),
+            None => false,
+        };
+        if post.topic.is_some() && starts_addressee && !attached {
+            self.queue_activation(
+                &post.addressee,
+                subject(SubjectKind::Post),
+                post.ticket,
+                true,
+                YARDD,
+            )?;
+            started = Some(&post.addressee);
+        }
         if post.topic.is_none() {
             // A press of a button, and `yardd`'s item for a reaction, are
             // `post`s that start no thread.
@@ -585,7 +620,14 @@ impl Store {
             }
         }
         let topic = self.topic(post.id)?;
-        if !topic.open || post.kind == PostKind::Event {
+        if post.kind == PostKind::Event {
+            return Ok(());
+        }
+        // A settled thread still wakes its subscribers for a later post: a
+        // reply that tags or follows a role is a new ask of it, busy or
+        // idle (a busy role's running activation is marked to go again).
+        // A settled park starts nothing (t-1153).
+        if !topic.open && topic.root.kind == PostKind::Park {
             return Ok(());
         }
         // While a live session is attached, nothing starts for the topic,
@@ -1419,8 +1461,9 @@ impl Store {
 
     /// End a running activation, or a queued one whose start failed: record its end reason, read from the
     /// store, and what its job reported, in one transaction. An
-    /// `unsettled`, `timeout` or `failed` end queues one fresh restart; a
-    /// second in a row alerts `owner` instead. A `stopped` end starts
+    /// `unsettled`, `timeout` or `failed` end queues one restart (a
+    /// `timeout` or `failed` one's resumes its session when it may,
+    /// `crate::activations`); a second in a row alerts `owner` instead. A `stopped` end starts
     /// nothing. Another end with a new event on the subject while it ran
     /// queues a new activation.
     pub fn end_activation(
@@ -1766,6 +1809,11 @@ impl Store {
         if !succeeded {
             return Ok(EndReason::Failed);
         }
+        // `yard topic pass`: it read the post and had nothing to add, so a
+        // clean exit settles it with no post (D-1142-1).
+        if row.pass.is_some() && matches!(subject.kind, SubjectKind::Topic | SubjectKind::Post) {
+            return Ok(EndReason::Settled);
+        }
         let id = subject.id.unwrap_or_default();
         // A repeating commitment stays open through its fires: a clean exit
         // settles the fire (section 3).
@@ -1781,7 +1829,17 @@ impl Store {
                 !topic.open
             }
             // A post nobody can reply to (no topic, not a root: a notice)
-            // settles on the clean exit; any other, on the role's reply.
+            // settles on the clean exit; any other, on the role's reply, or
+            // once its thread is resolved: an alert whose cause ended, as a
+            // second review's on the head's approval (t-1158).
+            SubjectKind::Post
+                if matches!(
+                    self.refuse_settled(self.post(id)?.topic.unwrap_or(id)),
+                    Err(StoreError::Settled(_))
+                ) =>
+            {
+                true
+            }
             SubjectKind::Post => self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
                                 AND (reply_to = ?2 OR topic = ?2))

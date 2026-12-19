@@ -192,6 +192,12 @@ pub struct CapsArgs {
     /// before, else `[hosts.<name>] jobs`, else the lane cap.
     #[arg(long)]
     pub jobs: Option<u32>,
+    /// `<owner/repo>=<n>`: hold n of the host's lanes for that repo, in
+    /// place of `[hosts.<name>] reserve`'s; 0 holds none. A held lane its
+    /// repo has no ticket waiting for goes to another repo's ticket.
+    #[arg(long)]
+    #[serde(default)]
+    pub reserve: Option<String>,
 }
 
 /// The flags of `yard status`.

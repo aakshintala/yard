@@ -547,16 +547,25 @@ impl Store {
     /// The open cards from `yardd` to the owner whose key starts with
     /// `prefix`, each as its key and root id.
     pub fn open_cards(&self, prefix: &str) -> Result<Vec<(String, i64)>, StoreError> {
+        self.open_cards_to(Some(OWNER), prefix)
+    }
+
+    /// [`Store::open_cards`] to `to`, or to anyone when `to` is none.
+    pub fn open_cards_to(
+        &self,
+        to: Option<&str>,
+        prefix: &str,
+    ) -> Result<Vec<(String, i64)>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT r.id, r.detail FROM posts r
-             WHERE r.topic IS NULL AND r.sender = 'yardd' AND r.addressee = ?1
+             WHERE r.topic IS NULL AND r.sender = 'yardd' AND (?1 IS NULL OR r.addressee = ?1)
                AND r.detail IS NOT NULL
                AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                AND NOT EXISTS (SELECT 1 FROM posts e WHERE {RESOLVES})
              ORDER BY r.id"
         ))?;
         let rows: Vec<(i64, String)> = statement
-            .query_map([OWNER], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map([to], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let wanted = key_line(prefix);
         Ok(rows

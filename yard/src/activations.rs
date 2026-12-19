@@ -526,8 +526,9 @@ fn start(
     // The session this one belongs to and the activation of it this one
     // follows, and whether its harness conversation is resumed: only when
     // the session has one (none after `yard session reset`), after
-    // `waiting` or `settled`, on the same model, with a job the runner can
-    // resume (section 10, "Sessions"; D-172-1, 2). Any other follows it
+    // `waiting`, `settled` or `interrupted`, or as the one restart of a
+    // `timeout` or `failed` end, on the same model, with a job the runner
+    // can resume (section 10, "Sessions"; D-172-1, 2). Any other follows it
     // with a fresh start from a full brief, which carries the earlier final
     // text.
     let session = row
@@ -543,7 +544,20 @@ fn start(
         .map(|id| store.activation(id))
         .transpose()
         .map_err(|error| error.to_string())?
-        .filter(|earlier| earlier.end_reason == Some(EndReason::Unsettled));
+        .filter(|earlier| match earlier.end_reason {
+            Some(EndReason::Unsettled) => true,
+            // A timeout or first failed end whose session this restart does
+            // not share (an `improve` run, a ticketless due or wake firing:
+            // each is its own session) is found by `retry_of` too, and
+            // resumed the same way; the rest go by their shared session.
+            Some(EndReason::Timeout) => earlier.session_id != row.session_id,
+            Some(EndReason::Failed) => {
+                earlier.retry_of.is_none()
+                    && !earlier.resumed
+                    && earlier.session_id != row.session_id
+            }
+            _ => false,
+        });
     let before = match unsettled.clone() {
         Some(earlier) => Some(earlier),
         None => store
@@ -607,6 +621,25 @@ fn start(
     // The session-age rule decides: inside the TTL, or under the limit, a
     // session is resumed, whatever the window (D-tokens-1).
     let past_half = past_half && age != Some(Verdict::Resume);
+    // The one restart of a `timeout` or `failed` end resumes its session,
+    // with one line, under the same rules (section 3, How an activation
+    // ends; D-tokens-1). Only a first failed end resumes: a later one, or a resume that failed, restarts
+    // fresh: the resume may be what failed, and that fresh start keeps its
+    // own restart (section 3, Resume). `compacted` lost its state and
+    // always starts fresh.
+    let stopped = before
+        .as_ref()
+        .filter(|before| row.retry_of == Some(before.id))
+        .and_then(|before| match before.end_reason {
+            Some(EndReason::Timeout) => Some(format!(
+                "timeout after {} minutes",
+                role.activation_max_minutes
+            )),
+            Some(EndReason::Failed) if before.retry_of.is_none() && !before.resumed => {
+                Some("the job failed".to_string())
+            }
+            _ => None,
+        });
     let resume = before.as_ref().filter(|_| !past_half).and_then(|before| {
         let session = match (&unsettled, &session) {
             (Some(_), _) if earlier_reset => return None,
@@ -615,6 +648,7 @@ fn start(
             (None, _) => return None,
         };
         let ended_well = unsettled.is_some()
+            || stopped.is_some()
             || matches!(
                 before.end_reason,
                 Some(EndReason::Waiting | EndReason::Settled | EndReason::Interrupted)
@@ -749,10 +783,13 @@ fn start(
     let attempt = match resume {
         Some((before, session, from)) => {
             // Set when the session gets only the one line: it saw nothing new.
-            let one_line = session.is_none().then(|| before.clone());
+            let mut one_line = session.is_none().then(|| before.clone());
             let (prompt, listed) = match session {
                 None => (
-                    crate::brief::unsettled_prompt(subject, row.ticket),
+                    match stopped.as_deref() {
+                        Some(reason) => crate::brief::stopped_prompt(subject, row.ticket, reason),
+                        None => crate::brief::unsettled_prompt(subject, row.ticket),
+                    },
                     held_event,
                 ),
                 Some(session) => {
@@ -773,10 +810,44 @@ fn start(
                         shown_event: session.shown_event,
                         fixed_hash: session.fixed_hash.clone().or(before.stable_hash.clone()),
                     };
-                    crate::brief::resume_prompt_shown(
-                        store, &row.role, &role, &brief, subject, &last,
-                    )
-                    .map_err(|error| error.to_string())?
+                    // The restart of a stopped run is sent one line when it
+                    // missed nothing: no event on the subject while it ran
+                    // or queued, no write to the store after its cursor (a
+                    // decision another session recorded included). Else the
+                    // usual resume prompt follows the line.
+                    let line = stopped
+                        .as_deref()
+                        .map(|reason| crate::brief::stopped_prompt(subject, row.ticket, reason));
+                    let unseen = line.is_some()
+                        && (before.again
+                            || match (row.ticket, session.shown_event) {
+                                (Some(ticket), Some(shown)) => store
+                                    .events(ticket)
+                                    .map_err(|error| error.to_string())?
+                                    .iter()
+                                    .any(|event| event.seq > shown),
+                                _ => false,
+                            }
+                            || !store
+                                .written_after(last.shown_seq)
+                                .map_err(|error| error.to_string())?
+                                .is_empty());
+                    match line {
+                        Some(line) if !unseen => {
+                            one_line = Some(before.clone());
+                            (line, held_event)
+                        }
+                        line => {
+                            let (prompt, listed) = crate::brief::resume_prompt_shown(
+                                store, &row.role, &role, &brief, subject, &last,
+                            )
+                            .map_err(|error| error.to_string())?;
+                            match line {
+                                Some(line) => (format!("{line}\n\n{prompt}"), listed),
+                                None => (prompt, listed),
+                            }
+                        }
+                    }
                 }
             };
             // The cursor moves only to an event the prompt lists.
@@ -1054,6 +1125,7 @@ pub fn activation_dir(charter: &Path, role: &str, state: &Path) -> std::path::Pa
 #[cfg(test)]
 mod tests {
     mod declared;
+    mod pass;
     mod standing;
     mod standup;
 
@@ -3225,13 +3297,15 @@ mod tests {
     }
 
     #[test]
-    fn the_next_activation_resumes_the_session_only_after_waiting_settled_unsettled_or_interrupted()
-    {
+    fn the_next_activation_resumes_the_session_after_waiting_settled_unsettled_interrupted_timeout_or_failed()
+     {
         for end in [
             EndReason::Waiting,
             EndReason::Settled,
             EndReason::Unsettled,
             EndReason::Interrupted,
+            EndReason::Timeout,
+            EndReason::Failed,
         ] {
             let (h, first, next) = next_after(end);
             let [(from, _)] = h.jobs.resumed().try_into().unwrap();
@@ -3243,23 +3317,172 @@ mod tests {
 
     #[test]
     fn the_next_activation_starts_fresh_after_any_other_end() {
-        for end in [
-            EndReason::Timeout,
-            EndReason::Failed,
-            EndReason::Stopped,
-            EndReason::Compacted,
-        ] {
+        for end in [EndReason::Stopped, EndReason::Compacted] {
             let (h, first, next) = next_after(end);
             assert!(h.jobs.resumed().is_empty(), "{end:?}");
             let row = h.row(next);
             assert_eq!((row.resumes, row.resumed), (Some(first), false), "{end:?}");
-            // A timeout's and a cut job's are not scripted with a text.
-            if !matches!(end, EndReason::Timeout) {
-                let brief = h.jobs.started().last().unwrap().brief.clone();
-                let text = format!("A-{first}'s final text:\nearlier words");
-                assert!(brief.contains(&text), "{end:?}\n{brief}");
-            }
+            let brief = h.jobs.started().last().unwrap().brief.clone();
+            let text = format!("A-{first}'s final text:\nearlier words");
+            assert!(brief.contains(&text), "{end:?}\n{brief}");
         }
+    }
+
+    /// The one restart of a `timeout` or `failed` end resumes the same
+    /// session with one line saying why it stopped and what settles the
+    /// subject; a `compacted` end's restart starts fresh (roles.md section
+    /// 3, How an activation ends).
+    #[test]
+    fn a_timeout_or_failed_end_restarts_by_resuming_its_session_with_one_line() {
+        for (end, why) in [
+            (EndReason::Timeout, "timeout after 10 minutes"),
+            (EndReason::Failed, "the job failed"),
+        ] {
+            let (h, first, next) = next_after(end);
+            let row = h.row(next);
+            assert_eq!(row.retry_of, Some(first), "{end:?}");
+            assert_eq!((row.resumes, row.resumed), (Some(first), true), "{end:?}");
+            let [(from, prompt)] = h.jobs.resumed().try_into().unwrap();
+            assert_eq!(Some(from.0), h.row(first).handle, "{end:?}");
+            let ticket = h.row(first).ticket.unwrap();
+            assert_eq!(
+                prompt,
+                format!(
+                    "Your last session stopped ({why}) before {ticket}'s park was unparked or \
+                     answered; carry on."
+                ),
+                "{end:?}"
+            );
+        }
+        let (h, first, next) = next_after(EndReason::Compacted);
+        assert!(h.jobs.resumed().is_empty());
+        let row = h.row(next);
+        assert_eq!((row.resumes, row.resumed), (Some(first), false));
+    }
+
+    /// Something written while the stopped run's restart waited is shown to
+    /// the resumed session after the line, not lost.
+    #[test]
+    fn a_stopped_runs_restart_shows_what_was_written_after_its_cursor() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        h.park(t1);
+        let [_] = h.tick().try_into().unwrap();
+        let new = NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Decision,
+            ticket: Some(t1),
+            reply_to: None,
+            body: "marker-write-while-stopped".to_string(),
+        };
+        h.store.new_post(&new).unwrap();
+        let [_] = h.tick().try_into().unwrap();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(
+            prompt.starts_with("Your last session stopped (the job failed)"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("marker-write-while-stopped"), "{prompt}");
+    }
+
+    /// A ticket event newer than the session's cursor is shown after the
+    /// line too, though nothing was written to the store.
+    #[test]
+    fn a_stopped_runs_restart_shows_a_ticket_event_newer_than_its_cursor() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        h.park(t1);
+        let [_] = h.tick().try_into().unwrap();
+        h.store
+            .append_event(t1, "note", &json!({"text": "marker-event-while-stopped"}))
+            .unwrap();
+        let [_] = h.tick().try_into().unwrap();
+        let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+        assert!(
+            prompt.starts_with("Your last session stopped (the job failed)"),
+            "{prompt}"
+        );
+        assert!(prompt.contains("marker-event-while-stopped"), "{prompt}");
+    }
+
+    /// A ticketless commitment firing is its own session, so its retry is found by
+    /// `retry_of`: a timeout or failed end resumes the earlier job.
+    #[test]
+    fn a_timeout_or_failed_ticketless_firing_restarts_by_resuming_its_job() {
+        for end in [EndReason::Timeout, EndReason::Failed] {
+            let h = harness("activation_max_minutes = 10");
+            h.jobs.resumable();
+            match end {
+                EndReason::Timeout => h.jobs.hold(true),
+                _ => (0..2).for_each(|_| {
+                    h.jobs
+                        .script(JobKind::Activation, JobState::Failed, JobOutput::None)
+                }),
+            }
+            let commitment = h
+                .store
+                .add_commitment(ROLE, "in:5m", "water the plants", 30)
+                .unwrap();
+            h.clock.advance(Duration::from_secs(6 * 60));
+            h.store.fire_due().unwrap();
+            let [first] = h.tick().try_into().unwrap();
+            assert_eq!(h.row(first).ticket, None);
+            assert_eq!(h.row(first).subject, format!("due:{}", commitment.id));
+            if end == EndReason::Timeout {
+                h.clock.advance(Duration::from_secs(10 * 60));
+            }
+            let [next] = h.tick().try_into().unwrap();
+            assert_eq!(h.row(first).end_reason, Some(end), "{end:?}");
+            let row = h.row(next);
+            assert_eq!(
+                (row.retry_of, row.resumes, row.resumed),
+                (Some(first), Some(first), true),
+                "{end:?}"
+            );
+            let [(from, prompt)] = h.jobs.resumed().try_into().unwrap();
+            assert_eq!(Some(from.0), h.row(first).handle, "{end:?}");
+            assert!(
+                prompt.starts_with("Your last session stopped ("),
+                "{prompt}"
+            );
+            assert!(
+                prompt.ends_with("was done or dropped; carry on."),
+                "{prompt}"
+            );
+        }
+    }
+
+    /// A restart resumed after a failed end that fails too is a failed
+    /// resume: it gets one fresh restart, and that one failing alerts.
+    #[test]
+    fn a_resumed_restart_of_a_failed_end_that_fails_again_alerts() {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        h.jobs
+            .script(JobKind::Activation, JobState::Failed, JobOutput::None);
+        h.park(t1);
+        let [first] = h.tick().try_into().unwrap();
+        let [retry] = h.tick().try_into().unwrap();
+        assert!(h.row(retry).resumed);
+        let [fresh] = h.tick().try_into().unwrap();
+        assert!(!h.row(fresh).resumed);
+        assert!(h.alerts().is_empty());
+        assert!(h.tick().is_empty());
+        assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+        assert_eq!(h.row(retry).end_reason, Some(EndReason::Failed));
+        assert_eq!(h.alerts().len(), 1);
     }
 
     #[test]
@@ -3635,6 +3858,100 @@ mod tests {
         let manual = h.store.start_activation(ROLE, again, ROLE).unwrap();
         assert!(manual.uncapped);
         assert_eq!(h.tick(), vec![manual.id]);
+    }
+
+    #[test]
+    fn an_owner_answer_to_a_roles_question_starts_the_role_with_the_answer_as_subject() {
+        let h = harness("");
+        let question = h.post(ROLE, "owner", PostKind::Question, None);
+        let answer = h
+            .store
+            .new_post(&NewPost {
+                sender: "owner".to_string(),
+                addressee: Some(ROLE.to_string()),
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question),
+                body: "yes".to_string(),
+            })
+            .unwrap()
+            .id;
+        h.tick();
+        let subjects: Vec<_> = h.rows().iter().map(|r| r.subject.clone()).collect();
+        assert!(subjects.contains(&format!("post:{answer}")), "{subjects:?}");
+    }
+
+    /// `sender`'s `kind` post to `to`, a reply to `reply_to`.
+    fn reply_to_role(h: &Harness, sender: &str, to: &str, kind: PostKind, reply_to: i64) -> i64 {
+        h.store
+            .new_post(&NewPost {
+                sender: sender.to_string(),
+                addressee: Some(to.to_string()),
+                kind,
+                ticket: None,
+                reply_to: Some(reply_to),
+                body: "text".to_string(),
+            })
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn an_owner_decision_in_a_thread_starts_the_role_with_the_decision_as_subject() {
+        let h = harness("");
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
+        h.tick();
+        let reply = h.post("surveyor", ROLE, PostKind::Post, Some(root));
+        h.tick();
+        let decision = reply_to_role(&h, "owner", ROLE, PostKind::Decision, reply);
+        let subjects: Vec<_> = h.rows().iter().map(|r| r.subject.clone()).collect();
+        assert!(
+            subjects.contains(&format!("post:{decision}")),
+            "{subjects:?}"
+        );
+    }
+
+    #[test]
+    fn an_owner_answer_in_an_attached_topic_starts_nothing() {
+        let h = harness("attach_stale_secs = 60");
+        let question = h.post(ROLE, "owner", PostKind::Question, None);
+        h.store.attach_topic(question, ROLE).unwrap();
+        let before = h.rows().len();
+        reply_to_role(&h, "owner", ROLE, PostKind::Answer, question);
+        assert_eq!(h.rows().len(), before);
+    }
+
+    #[test]
+    fn a_reply_to_a_role_in_a_settled_thread_starts_it_when_idle() {
+        let h = harness("");
+        let question = h.post(ROLE, "owner", PostKind::Question, None);
+        reply_to_role(&h, "owner", ROLE, PostKind::Answer, question);
+        for row in h.rows() {
+            h.store.stop_activation(row.id).unwrap();
+        }
+        h.tick();
+        let reply = h.post("surveyor", ROLE, PostKind::Post, Some(question));
+        let queued = h
+            .rows()
+            .into_iter()
+            .filter(|r| r.state == ActivationState::Queued);
+        let subjects: Vec<_> = queued.map(|r| r.subject).collect();
+        assert_eq!(subjects, vec![format!("topic:{question}")], "reply {reply}");
+    }
+
+    #[test]
+    fn a_reply_to_a_role_in_a_settled_thread_queues_it_while_the_role_is_busy() {
+        let h = harness("");
+        h.jobs.hold(true);
+        let question = h.post(ROLE, "owner", PostKind::Question, None);
+        reply_to_role(&h, "owner", ROLE, PostKind::Answer, question);
+        h.tick();
+        h.post("surveyor", ROLE, PostKind::Post, Some(question));
+        let subjects: Vec<_> = h.rows().into_iter().map(|r| r.subject).collect();
+        assert!(
+            subjects.contains(&format!("topic:{question}")),
+            "{subjects:?}"
+        );
     }
 
     #[test]

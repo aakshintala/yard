@@ -1199,6 +1199,7 @@ fn pipeline_command(
             match node.when {
                 Some(When::Diagnoses) => value["when"] = json!("diagnoses"),
                 Some(When::Bug) => value["when"] = json!("bug"),
+                Some(When::Label(label)) => value["when"] = json!({ "label": label }),
                 Some(When::SecondReview) => value["when"] = json!("second_review"),
                 None => {}
             }
@@ -1957,6 +1958,13 @@ pub fn execute_store_on(
             )
         }
         Command::Topic {
+            command: TopicCommand::Pass { post, why },
+        } => {
+            let pass = store.pass_post(*post, why)?;
+            let text = format!("passed post {}: {}", pass.post, pass.why);
+            Output::new(pass, text)
+        }
+        Command::Topic {
             command: TopicCommand::Subscribe { topic, by },
         } => {
             let by = named(by)?;
@@ -2230,6 +2238,8 @@ fn approve(
         head: head.clone(),
     };
     let rows = store.append_events_if(ticket, check, &[event.to_row()?])?;
+    // The alert that woke the role is settled by the approval (t-1158).
+    store.resolve_second_review_of(ticket, &head.0, &format!("{by} approved {head}"))?;
     let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
     Output::new(rows, text)
 }
