@@ -45,6 +45,7 @@ main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "t-51" 368 52 31 21 bg=#e0e0e0 ink=#202020
 - "Blocked" 407 56 42 12 bg=#e0e0e0 ink=#808080
+ticket-put-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Put on shelf"
 - "Blocked" 324 89 504 21 bg=#e0e0e0 ink=#202020
 ticket-block "" 324 122 504 44 bg=#e0e0e0 ink=#202020
 - "⊖" 336 134 18 20 bg=#e0e0e0 ink=#606060 label="Blocked"

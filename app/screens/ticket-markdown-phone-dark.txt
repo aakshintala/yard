@@ -1,5 +1,6 @@
 back "" 16 2 44 44 bg=#202020 ink=#e0e0e0 label="Back"
-- "t-51" 68 18 306 12 bg=#202020 ink=#a0a0a0
+- "t-51" 68 18 254 12 bg=#202020 ink=#a0a0a0
+ticket-put-shelf "" 330 2 44 44 bg=#202020 ink=#e0e0e0 label="Put on shelf"
 - "Blocked" 16 48 358 21 bg=#202020 ink=#e0e0e0
 ticket-block "" 16 81 358 44 bg=#202020 ink=#e0e0e0
 - "⊖" 28 93 18 20 bg=#202020 ink=#a0a0a0 label="Blocked"
