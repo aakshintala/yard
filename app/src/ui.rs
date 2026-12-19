@@ -98,6 +98,7 @@ mod phone_box;
 mod places;
 mod post_actions;
 pub mod rich;
+mod rounds;
 pub mod signin;
 pub mod split;
 mod system_page;

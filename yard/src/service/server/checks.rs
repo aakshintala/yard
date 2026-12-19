@@ -187,6 +187,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Miss(_)
         | Command::Session { .. }
         | Command::Journal { .. }
+        | Command::Shelf { .. }
         | Command::Search(crate::cli::SearchArgs { .. })
         | Command::Query(_)
         | Command::Activation { .. }
@@ -401,6 +402,7 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
             command: TicketCommand::New(new),
         } => new.by.as_deref(),
         Command::Role { command } => command.claimed(),
+        Command::Shelf { command } => command.claimed(),
         Command::Resolve(ResolveArgs { by: name, .. })
         | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),
