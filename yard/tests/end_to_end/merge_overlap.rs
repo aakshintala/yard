@@ -140,6 +140,22 @@ fn a_conflict_in_a_file_the_ticket_ahead_changes_waits_for_it_then_repairs_once(
     assert_eq!(times(&world, b, "merge.repair_started"), 1);
 }
 
+/// t-1103: A merged main, where main changed `src/f.rs`; A's pushed paths
+/// are its own (the live git's `pushed_paths` leaves a merge of main's
+/// changes out, tested in `ports::git::live::tests::files`). B conflicts in
+/// `src/f.rs`, which A never touched: B does not wait for A and repairs.
+#[test]
+fn a_conflict_in_a_file_only_a_merge_of_main_brought_to_the_ticket_ahead_takes_no_wait() {
+    let world = World::new();
+    let a = ahead(&world, &["src/a.rs"]);
+    let b = behind(&world, &["src/f.rs"]);
+
+    let report = world.run(b);
+    assert!(overlap_detail(&report).is_none(), "{report:?}");
+    assert_eq!(times(&world, b, "merge.overlap_wait"), 0, "waited for {a}");
+    assert_eq!(times(&world, b, "merge.repair_started"), 1);
+}
+
 #[test]
 fn a_conflict_only_in_generated_files_takes_no_overlap_wait() {
     let world = World::new();
