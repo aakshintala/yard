@@ -693,6 +693,35 @@ pub struct Resuming {
     pub fixed_hash: Option<String>,
 }
 
+/// The whole prompt an `unsettled` activation's session is resumed with
+/// once (roles.md section 3): one line naming its subject, `ticket` being
+/// the activation's, and what would settle it.
+pub fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
+    let id = subject.id.unwrap_or_default();
+    match subject.kind {
+        SubjectKind::Park => {
+            let ticket = ticket.map_or_else(|| "The ticket".to_string(), |t| t.to_string());
+            format!("{ticket}'s park is still open: unpark it, answer it, or post why you can't.")
+        }
+        SubjectKind::Post => {
+            format!("P-{id} is not answered yet: reply to it, or post why you can't.")
+        }
+        SubjectKind::Topic => {
+            format!("P-{id} is still open and not handled yet: act on it, or post why you can't.")
+        }
+        SubjectKind::Due if subject.wake.is_some() => format!(
+            "What woke you ({subject}) is not handled yet: act on it, or post why you can't."
+        ),
+        SubjectKind::Due => format!(
+            "C-{id} is still open: do it and run `yard commitment done C-{id}`, drop it, or post \
+             why you can't."
+        ),
+        SubjectKind::Improve => "Your improve report is not written yet: write it with the \
+                                 command your brief names, or post why you can't."
+            .to_string(),
+    }
+}
+
 /// The boundary prompt a resumed session gets in place of `brief` (roles.md
 /// section 10, "Boundaries"). It opens with how long ago the session last
 /// ran and the line to read again what it read before. Then: the pieces of

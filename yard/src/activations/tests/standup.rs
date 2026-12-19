@@ -929,8 +929,9 @@ fn opened_after(h: &mut Harness, after: Duration) -> (i64, Post) {
 /// As `opened_after`, but surveyor's run was last run by its harness `lag`
 /// before `yardd` read its end, as after a restart.
 fn opened_late(h: &mut Harness, lag: Duration, after: Duration) -> (i64, Post) {
-    h.jobs.resumable();
     first_runs(h);
+    // The first runs end unsettled; they are not resumed here.
+    h.jobs.resumable();
     let (fly, sur) = improve_runs(h);
     propose(h, fly, ROLE, "beta: the chair's lesson");
     propose(h, sur, OTHER, "alpha: surveyor's lesson");
@@ -1131,8 +1132,8 @@ fn a_standup_turn_after_a_late_collected_improve_run_starts_fresh() {
 #[test]
 fn a_standup_turn_after_an_improve_run_with_no_finish_time_starts_fresh() {
     let mut h = two("");
-    h.jobs.resumable();
     first_runs(&h);
+    h.jobs.resumable();
     let (fly, sur) = improve_runs(&h);
     propose(&mut h, fly, ROLE, "beta: the chair's lesson");
     propose(&mut h, sur, OTHER, "alpha: surveyor's lesson");

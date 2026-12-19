@@ -199,6 +199,57 @@ impl Store {
         Ok(())
     }
 
+    /// Activation `id`'s `seen_at`, for tests.
+    #[cfg(test)]
+    pub(crate) fn seen_at_of(&self, id: i64) -> Option<i64> {
+        self.conn
+            .query_row(
+                "SELECT seen_at FROM activations WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Give activation `id` the decision horizon of activation `from`, the
+    /// one whose session it resumes with a one-line prompt: that prompt
+    /// shows no decision, so the session has read only what `from` had
+    /// (t-1074). Decisions recorded since stay guarded until read. Returns
+    /// the horizon `id` had, for [`Store::restore_seen`] when the resume
+    /// does not launch. Call it before the resumed job can run a command.
+    pub fn carry_seen(&self, id: i64, from: i64) -> Result<Option<i64>, StoreError> {
+        let tx = self.join()?;
+        let prior = self.conn.query_row(
+            "SELECT seen_at FROM activations WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        self.conn.execute(
+            "UPDATE activations
+                SET seen_at = COALESCE((SELECT seen_at FROM activations WHERE id = ?2), seen_at)
+              WHERE id = ?1",
+            params![id, from],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(prior)
+    }
+
+    /// Put activation `id`'s `seen_at` back to `at`, the value
+    /// [`Store::carry_seen`] returned, when the resume it was for failed.
+    pub fn restore_seen(&self, id: i64, at: Option<i64>) -> Result<(), StoreError> {
+        let tx = self.join()?;
+        self.conn.execute(
+            "UPDATE activations SET seen_at = ?2 WHERE id = ?1",
+            params![id, at],
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
     /// What `yard read --decisions` does for an activation, in any form:
     /// the `repo` decisions recorded in any repo after its `seen_at`, its
     /// own included, oldest first, which the read prints marked new, and

@@ -237,14 +237,9 @@ pub fn pick(st: &mut State, to: Target, from: From, tx: &mut Tx) {
     if room == 0 {
         return notice(st, format!("At most {MOST} files go on a post."), tx);
     }
-    let handle = st.handle.clone();
-    platform::pick_files(
-        tx,
-        handle.as_ref(),
-        from,
-        room,
-        move |st: &mut State, answer, tx| picked(st, to, answer, tx),
-    );
+    platform::pick_files(tx, from, room, move |st: &mut State, answer, tx| {
+        picked(st, to, answer, tx)
+    });
 }
 
 /// Drops the file kept as `kept` from `to`, and its copy.
