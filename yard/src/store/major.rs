@@ -366,6 +366,15 @@ impl Store {
         if !post.decision.as_ref().is_some_and(|reach| reach.major) {
             return Ok(post.at);
         }
+        // A minor decision a ratification made major stood from its posting.
+        let promoted: bool = self.conn.query_row(
+            "SELECT promoted FROM posts WHERE id = ?1",
+            [post.id],
+            |row| row.get(0),
+        )?;
+        if promoted {
+            return Ok(post.at);
+        }
         let at: Option<i64> = self.conn.query_row(
             "SELECT MIN(at) FROM posts WHERE topic = ?1 AND verdict = 'ratified'",
             [post.id],
@@ -489,8 +498,8 @@ impl Store {
             // A ratification of a decision stored minor makes it a major
             // one, ratified (D-1081-1).
             self.conn.execute(
-                "UPDATE posts SET major = 1 WHERE id = ?1 AND kind = 'decision'
-                   AND COALESCE(major, 0) = 0",
+                "UPDATE posts SET major = 1, promoted = 1 WHERE id = ?1
+                   AND kind = 'decision' AND COALESCE(major, 0) = 0",
                 [root],
             )?;
         }
@@ -1153,6 +1162,8 @@ mod tests {
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Stands
         );
+        // It stood from its posting: ratifying it is not a new instruction.
+        assert_eq!(store.decision_in_force_at(&post).unwrap(), post.at);
         let error = refusal(reply(
             &store,
             "flywheel",
