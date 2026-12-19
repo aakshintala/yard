@@ -152,7 +152,7 @@ fn send(st: &mut State) {
     let token_sent = token.clone();
     super::run(
         st,
-        move |fetch| push::subscribe(fetch, &to, &token, &label),
+        move |fetch| push::subscribe(fetch, &to, &token, &label, system::key().as_deref()),
         move |st, got, _| sent(st, origin, &token_sent, got),
     );
 }
