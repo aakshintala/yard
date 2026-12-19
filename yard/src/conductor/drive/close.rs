@@ -65,7 +65,8 @@ impl Conductor<'_> {
             && seen.as_ref().map(|seen| seen.state) == Some(PrState::Open)
         {
             let marker = format!("<!-- yard:pr-closed {} -->", ticket.id);
-            github.close_pr(&ticket.repo, pr, &marker, CLOSED_WITHOUT_MERGE)?;
+            let note = closed_note(facts.close_reason.as_deref());
+            github.close_pr(&ticket.repo, pr, &marker, &note)?;
             // A merge may have landed between the read and the close, and then
             // the close changed nothing. What GitHub says now is the state.
             seen = Some(github.fetch_pr(&ticket.repo, pr)?);
@@ -322,7 +323,7 @@ impl Conductor<'_> {
     /// yard's store: the issue is public.
     pub(super) fn resolution(facts: &Facts, merged: bool) -> String {
         match (merged, facts.pr, &facts.merge_commit) {
-            (false, _, _) => CLOSED_WITHOUT_MERGE.to_string(),
+            (false, _, _) => closed_note(facts.close_reason.as_deref()),
             (_, Some(pr), Some(commit)) => format!("Resolved by #{pr}, merged as {commit}."),
             (_, Some(pr), None) => format!("Resolved by #{pr}."),
             (_, None, _) => "Resolved.".to_string(),
