@@ -4,6 +4,11 @@
 # no list does. Appended to the example config by the test
 # `every_park_reason_routes_where_it_did_before_the_repos_role`.
 
+# The live config names the stand-up chair, which a config with more than one
+# role must (config load).
+[roles]
+standup_chair = "flywheel"
+
 [roles.surveyor]
 parks = ["questions", "spec_gap", "surveyor", "no_ci_job", "cause_not_found", "pr_closed", "nothing_built", "too_big"]
 
