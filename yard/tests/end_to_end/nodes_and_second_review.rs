@@ -752,13 +752,15 @@ fn a_named_path_merges_after_a_third_family_reviews_it() {
 }
 
 /// The second review's findings go through the usual fix round, and its
-/// own verify judges the fix.
+/// own verify judges the fix. That verify never resumes the second reviewer,
+/// though the model, the harness and the fix would allow it (t-1086).
 #[test]
 fn a_second_review_s_finding_is_fixed_and_verified_before_the_merge() {
     let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world.jobs.resumable();
     world
         .jobs
-        .use_list(JobKind::Verify, Tier::Normal, vec![entry("c-2", "c")]);
+        .use_list(JobKind::Verify, Tier::Normal, vec![entry("c-1", "c")]);
     world
         .git
         .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
@@ -797,6 +799,20 @@ fn a_second_review_s_finding_is_fixed_and_verified_before_the_merge() {
     let events = world.store.events(ticket).unwrap();
     let verify = events.iter().find(|e| e.name == "verify.done").unwrap();
     assert_eq!(verify.payload["node"], "second_review");
+    let verify_job = verify.payload["job"].as_i64().unwrap();
+    let picked = events
+        .iter()
+        .find(|e| e.name == "job.model_picked" && e.payload["job"] == verify_job)
+        .unwrap();
+    assert_eq!(picked.payload["session"], "fresh");
+    assert_eq!(picked.payload["why"], "second_review");
+    assert!(
+        world
+            .jobs
+            .resumed_specs()
+            .iter()
+            .all(|spec| spec.kind != JobKind::Verify)
+    );
     assert!(world.record(ticket).contains(&"merge.done".to_string()));
 }
 
