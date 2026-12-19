@@ -922,3 +922,45 @@ fn a_paused_repo_holds_its_ticket_while_another_repo_launches() {
     let rows = rig.rows(held);
     assert!(rows.iter().all(|row| row.ended_at.is_some()), "{rows:?}");
 }
+
+/// DECISION-1102-1: on a host that takes unmarked work, its lanes full of
+/// unmarked tickets, a ticket marked for it that became ready after an
+/// unmarked one of its level takes the next free lane, the unmarked one
+/// `outranked` on `marked`. With no marked ticket waiting, the unmarked
+/// one takes the lane that frees next.
+#[test]
+fn a_ticket_marked_for_the_host_takes_its_next_free_lane_first() {
+    let mut rig = rig("waits-marked-first", 2);
+    let host = rig.config.service.host.clone();
+    let (one, two) = (rig.filler("one"), rig.filler("two"));
+    let general = ticket(&rig.store, "general", &[]).id;
+    let marked = ticket(&rig.store, "marked", &[]).id;
+    rig.store
+        .set_host_mark(marked, Some(&host), "surveyor")
+        .unwrap();
+    rig.script(marked, vec![job_cap(); 100]);
+    // The passes of the two waiting tickets, in order; the fillers' own
+    // passes are not counted.
+    let passes = |rig: &Rig| -> Vec<TicketId> {
+        let found = rig.lanes.found.lock().unwrap();
+        let waiting = |id: &TicketId| *id == general || *id == marked;
+        found.iter().map(|(id, _)| *id).filter(waiting).collect()
+    };
+
+    rig.tick();
+    assert_eq!(passes(&rig), Vec::<TicketId>::new(), "both lanes are taken");
+
+    rig.advance(60);
+    rig.free(one);
+    rig.tick();
+    assert_eq!(passes(&rig), [marked]);
+    let rows = rig.rows(general);
+    let last = rows.last().expect("general waits");
+    assert_eq!(last.reason, "outranked", "{rows:?}");
+    assert_eq!(last.cause, Some(format!("{marked} marked")));
+
+    rig.advance(60);
+    rig.free(two);
+    rig.tick();
+    assert!(passes(&rig).contains(&general), "{:?}", passes(&rig));
+}

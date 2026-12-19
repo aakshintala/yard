@@ -11,6 +11,10 @@ pub struct BuildSlots {
     ledger: std::sync::OnceLock<(String, Arc<dyn HoldLedger>)>,
 }
 
+/// A waiting build's host mark and effective level as read again, or `None`
+/// to keep what was seen.
+pub type Mark = Option<(bool, crate::types::Priority)>;
+
 /// How long a take's first wait is kept for its retry.
 const WAIT_KEPT: Duration = Duration::from_secs(24 * 3600);
 
@@ -212,7 +216,8 @@ impl Taken {
     /// Read, tested and, by the caller, promised under one lock, so two
     /// builds cannot both pass on one reading.
     /// What holds a build asking `need` now: [`Taken::fits`], and for a
-    /// build that is not a red main's fix, a waiting fix that would fit.
+    /// build that is not a red main's fix, a waiting fix that would fit;
+    /// then, for an unmarked build, a waiting marked one that would fit.
     fn held(&self, cap: u32, need: &Need) -> Option<HeldBack> {
         if let Some(why) = self.fits(cap, need) {
             return Some(why);
@@ -220,10 +225,26 @@ impl Taken {
         if need.fix {
             return None;
         }
-        self.fixes
+        if let Some(fix) = self
+            .fixes
             .values()
             .find(|fix| self.fits(cap, fix).is_none())
-            .map(|fix| HeldBack::MainFix { ticket: fix.ticket })
+        {
+            return Some(HeldBack::MainFix { ticket: fix.ticket });
+        }
+        // A waiting build marked for this host goes before unmarked ones of
+        // its level or below, a host check included; an urgent build is not
+        // held by it (DECISION-1102-1).
+        if need.marked || need.level == crate::types::Priority::Urgent {
+            return None;
+        }
+        self.waiting
+            .values()
+            .filter(|waits| waits.marked && waits.level <= need.level)
+            .find(|waits| self.fits(cap, waits).is_none())
+            .map(|waits| HeldBack::Marked {
+                ticket: waits.ticket,
+            })
     }
 
     /// What holds a build asking `need` on the host alone, waiters aside.
@@ -232,6 +253,13 @@ impl Taken {
         // checks and a red main's fix, which goes ahead of them too.
         let kept = if need.first || need.fix {
             0
+        } else if need.marked {
+            // An unmarked check does not keep a slot from a marked build:
+            // it is itself held until the marked one has gone.
+            self.waiting
+                .values()
+                .filter(|waits| waits.first && waits.marked)
+                .count()
         } else {
             self.first_queued
         };
@@ -840,6 +868,25 @@ impl BuildSlots {
         gone: &mut dyn FnMut() -> bool,
         fix_now: &mut dyn FnMut(&Need) -> bool,
     ) -> Result<u32, HeldBack> {
+        self.take_refreshing_marked(key, bound, need, noted, gone, fix_now, &mut |_| None)
+    }
+
+    /// [`BuildSlots::take_refreshing`], and `marks` reads again, with the
+    /// fix status, whether each waiting build's ticket is marked for this
+    /// host and its effective level (`None` keeps what was seen), so a mark
+    /// or a priority changed while the slot is full orders the next
+    /// admission (DECISION-1102-1).
+    #[allow(clippy::too_many_arguments)]
+    pub fn take_refreshing_marked(
+        &self,
+        key: &str,
+        bound: Duration,
+        need: &Need,
+        noted: &dyn Fn(&HeldBack),
+        gone: &mut dyn FnMut() -> bool,
+        fix_now: &mut dyn FnMut(&Need) -> bool,
+        marks: &mut dyn FnMut(&Need) -> Mark,
+    ) -> Result<u32, HeldBack> {
         let deadline = Instant::now() + bound;
         let mut need = need.clone();
         let mut asked = Instant::now();
@@ -880,14 +927,18 @@ impl BuildSlots {
                 taken.reads_begun += 1;
                 let read = taken.reads_begun;
                 drop(taken);
-                let mut now = Vec::new();
+                let mut now: Vec<(String, bool, Mark)> = Vec::new();
                 for (other, waits) in others {
                     let fix = if other == key {
                         fix_now(&need)
                     } else {
                         fix_now(&waits)
                     };
-                    now.push((other, fix));
+                    let mark = match other == key {
+                        true => marks(&need),
+                        false => marks(&waits),
+                    };
+                    now.push((other, fix, mark));
                 }
                 taken = self.lock();
                 asked = Instant::now();
@@ -898,7 +949,7 @@ impl BuildSlots {
                 // A read that began before one already applied is stale.
                 let stale = read < taken.reads_applied;
                 taken.reads_applied = taken.reads_applied.max(read);
-                for (other, fix) in now {
+                for (other, fix, mark) in now {
                     if stale {
                         break;
                     }
@@ -908,7 +959,20 @@ impl BuildSlots {
                     if other == key {
                         need.fix = fix;
                     }
+                    let mut moved = false;
+                    if let Some((marked, level)) = mark {
+                        if (waits.marked, waits.level) != (marked, level) {
+                            waits.marked = marked;
+                            waits.level = level;
+                            moved = true;
+                        }
+                        if other == key {
+                            need.marked = marked;
+                            need.level = level;
+                        }
+                    }
                     if waits.fix == fix {
+                        changed |= moved;
                         continue;
                     }
                     waits.fix = fix;
@@ -931,9 +995,12 @@ impl BuildSlots {
             for reaped in taken.reap() {
                 self.forget(&reaped);
             }
-            // Another build's read may have changed whether this one is a fix.
+            // Another build's read may have changed whether this one is a fix,
+            // marked for this host, or at what level.
             if let Some(waits) = taken.waiting.get(key) {
                 need.fix = waits.fix;
+                need.marked = waits.marked;
+                need.level = waits.level;
             }
             let why = match taken.held(self.cap(), &need) {
                 Some(_) if self.reap_ended(&mut taken) => continue,

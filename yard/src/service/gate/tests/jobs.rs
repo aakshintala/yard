@@ -946,7 +946,8 @@ fn every_hold_of_a_build_names_its_cause() {
         | HeldBack::Restoring
         | HeldBack::TestsFull { .. }
         | HeldBack::Test { .. }
-        | HeldBack::MainFix { .. } => held.cause(),
+        | HeldBack::MainFix { .. }
+        | HeldBack::Marked { .. } => held.cause(),
     };
     let held = |slots: &BuildSlots, need: &Need| slots.take("b", Duration::ZERO, need).unwrap_err();
     let mut words = Vec::new();
@@ -1080,6 +1081,191 @@ fn a_red_mains_fix_takes_the_next_free_slot_first() {
     assert!(fixing.join().unwrap().is_err());
 }
 
+/// DECISION-1102-1: a build marked for this host takes the next free
+/// slot ahead of an unmarked build of its level that waited longer; the
+/// other waits and takes the slot after it. A marked build the host does
+/// not fit holds nobody back.
+#[test]
+fn a_build_marked_for_the_host_takes_the_next_free_slot_first() {
+    {
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("x", None);
+        let (tell, told) = std::sync::mpsc::channel();
+        let plain = need("small", 0, 0);
+        let waiting = {
+            let (slots, tell) = (slots.clone(), tell.clone());
+            std::thread::spawn(move || {
+                let noted = |why: &HeldBack| tell.send(("plain", why.cause())).unwrap();
+                let got = slots.take_noting("plain", FOREVER, &plain, &noted);
+                tell.send(("plain", "took")).unwrap();
+                got
+            })
+        };
+        assert_eq!(told.recv().unwrap(), ("plain", "full"));
+        let marked = Need {
+            marked: true,
+            ticket: Some(TicketId(2)),
+            ..need("small", 0, 0)
+        };
+        let marking = {
+            let (slots, tell) = (slots.clone(), tell.clone());
+            std::thread::spawn(move || {
+                let noted = |why: &HeldBack| tell.send(("marked", why.cause())).unwrap();
+                let got = slots.take_noting("marked", FOREVER, &marked, &noted);
+                tell.send(("marked", "took")).unwrap();
+                got
+            })
+        };
+        assert_eq!(told.recv().unwrap(), ("marked", "full"));
+        slots.free_key("x");
+        let took = loop {
+            match told.recv().unwrap() {
+                (who, "took") => break who,
+                _ => continue,
+            }
+        };
+        assert_eq!(took, "marked");
+        slots.free_key(took);
+        assert_eq!(waiting.join().unwrap(), Ok(1));
+        assert_eq!(marking.join().unwrap(), Ok(1));
+    }
+
+    // A marked build held by its repo's ceiling does not hold back another
+    // repo.
+    let slots = BuildSlots::new(2);
+    let ceiling = Need {
+        builds: Some(1),
+        marked: true,
+        ..need("large", 0, 0)
+    };
+    slots.reserve_with("l1", None, ceiling.clone());
+    let waiting = Arc::new(slots);
+    let marking = {
+        let slots = waiting.clone();
+        std::thread::spawn(move || slots.take("marked", Duration::from_millis(300), &ceiling))
+    };
+    waiting.until(|taken| taken.waiting.contains_key("marked"));
+    assert_eq!(
+        waiting.take("small", Duration::ZERO, &need("small", 0, 0)),
+        Ok(2)
+    );
+    assert!(marking.join().unwrap().is_err());
+}
+
+/// DECISION-1102-1: host checks are ordered by the mark like any build. With
+/// one slot taken and two waiting, the marked one gets the slot freed
+/// whether the unmarked one is a host check or an ordinary build and the
+/// marked one the other, and an unmarked check's kept slot does not hold a
+/// marked build back.
+#[test]
+fn a_marked_build_or_check_goes_before_an_unmarked_check_for_a_slot() {
+    // (unmarked is a check, marked is a check)
+    for (plain_first, marked_first) in [(true, true), (true, false), (false, true)] {
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("x", None);
+        let spawn = |key: &'static str, need: Need| {
+            let slots = slots.clone();
+            std::thread::spawn(move || {
+                let got = slots.take(key, FOREVER, &need);
+                (key, got)
+            })
+        };
+        let plain = spawn(
+            "plain",
+            Need {
+                first: plain_first,
+                ..need("small", 0, 0)
+            },
+        );
+        slots.until(|taken| taken.queued == 1);
+        let marked = spawn(
+            "marked",
+            Need {
+                first: marked_first,
+                marked: true,
+                ticket: Some(TicketId(2)),
+                ..need("small", 0, 0)
+            },
+        );
+        slots.until(|taken| taken.queued == 2);
+        slots.free_key("x");
+        slots.until(|taken| taken.keys.len() == 1);
+        let held = slots.lock().keys.keys().next().cloned().unwrap();
+        assert_eq!(held, "marked", "check {plain_first}/{marked_first}");
+        slots.free_key(&held);
+        marked.join().unwrap().1.unwrap();
+        plain.join().unwrap().1.unwrap();
+    }
+}
+
+/// A build that waits is marked and ranked as of when a slot frees, whichever
+/// waiter's read sees the change: a mark set while it waits takes the slot, a
+/// mark cleared stops holding the others back. The level is read and kept
+/// with the mark, so a level that changes follows the same path.
+#[test]
+fn a_mark_or_level_changed_while_a_build_waits_orders_the_next_slot() {
+    use crate::types::Priority::Normal;
+    type State = (bool, crate::types::Priority);
+    // (state of ticket 1 and 2 at first, and as the slot frees, the winner)
+    let cases: [([State; 2], [State; 2], i64); 2] = [
+        (
+            [(false, Normal), (false, Normal)],
+            [(false, Normal), (true, Normal)],
+            2,
+        ),
+        (
+            [(true, Normal), (false, Normal)],
+            [(false, Normal), (true, Normal)],
+            2,
+        ),
+    ];
+    for (first, last, winner) in cases {
+        let slots = Arc::new(BuildSlots::new(1));
+        slots.reserve("x", None);
+        let truth = Arc::new(Mutex::new(first));
+        let spawn = |ticket: i64| {
+            let (slots, truth) = (slots.clone(), truth.clone());
+            std::thread::spawn(move || {
+                let (marked, level) = truth.lock().unwrap()[ticket as usize - 1];
+                let first = Need {
+                    marked,
+                    level,
+                    ticket: Some(TicketId(ticket)),
+                    ..need("small", 0, 0)
+                };
+                slots
+                    .take_refreshing_marked(
+                        &format!("t{ticket}"),
+                        Duration::from_secs(20),
+                        &first,
+                        &|_| {},
+                        &mut || false,
+                        &mut |_| false,
+                        &mut |asked| {
+                            // Each reads the others' state, never its own: its
+                            // own comes only through the shared entry.
+                            let at = asked.ticket.unwrap().0;
+                            (at != ticket).then(|| truth.lock().unwrap()[at as usize - 1])
+                        },
+                    )
+                    .map(|_| ticket)
+            })
+        };
+        let one = spawn(1);
+        slots.until(|taken| taken.queued == 1);
+        let two = spawn(2);
+        slots.until(|taken| taken.queued == 2);
+        *truth.lock().unwrap() = last;
+        slots.free_key("x");
+        slots.until(|taken| taken.keys.len() == 1);
+        let held = slots.lock().keys.keys().next().cloned().unwrap();
+        assert_eq!(held, format!("t{winner}"), "{first:?} then {last:?}");
+        slots.free_key(&held);
+        one.join().unwrap().unwrap();
+        two.join().unwrap().unwrap();
+    }
+}
+
 /// A check held for a build slot waits as `build_slot` on the pass's
 /// host, holding a lane, with the cause; a new cause splits the row, and
 /// the job's start ends it. Build and fix jobs take no build slot.
@@ -1204,6 +1390,7 @@ fn a_job_rank_is_ahead_on_its_first_difference() {
         not_fix: true,
         fixes_main_at: None,
         urgent_at: None,
+        unmarked: true,
         unclaimed: false,
         claimed_at: Some(crate::types::Timestamp(1)),
         ticket: TicketId(1),
@@ -1235,6 +1422,14 @@ fn a_job_rank_is_ahead_on_its_first_difference() {
                 ..base
             },
             "urgent_time",
+        ),
+        (
+            Rank {
+                unmarked: false,
+                claimed_at: Some(crate::types::Timestamp(9)),
+                ..base
+            },
+            "marked",
         ),
         (
             Rank {
@@ -1298,6 +1493,38 @@ fn a_slot_taken_in_this_tick_by_a_ticket_ahead_names_it_to_the_one_refused_after
         held_by(&gate, &key(first), JobKind::Build, first),
         full(None)
     );
+}
+
+/// DECISION-1102-1: a ticket marked for the asking host takes the next free
+/// job slot ahead of an older unmarked waiter; a mark for another host gives
+/// it no such place.
+#[test]
+fn a_ticket_marked_for_this_host_takes_the_next_free_job_slot() {
+    let host = HOLDER.strip_prefix("run@").unwrap_or(HOLDER);
+    for (mark, wins) in [(host, true), ("elsewhere", false)] {
+        let jobs = Held::default();
+        let slots = BuildSlots::new(9);
+        slots.set_job_caps(Some(1), Some(1));
+        let (store, ids) = claimed(3);
+        let [running, older, newer] = [ids[0], ids[1], ids[2]];
+        store.set_host_mark(newer, Some(mark), "test").unwrap();
+        let gate = gate(&jobs, &slots, &store, FOREVER);
+        let key = |ticket: TicketId| format!("b{}", ticket.0);
+        assert!(try_job(&gate, running));
+        // Both wait, the unmarked one the longer.
+        assert!(!try_job(&gate, older));
+        assert!(!try_job(&gate, newer));
+        slots.begin_tick();
+        slots.free_key(&key(running));
+        // The unmarked one asks first and finds the slot kept for the
+        // marked one, or takes it when that one is marked elsewhere.
+        assert_eq!(try_job(&gate, older), !wins);
+        assert_eq!(try_job(&gate, newer), wins);
+        // General work proceeds once the marked one is done.
+        slots.begin_tick();
+        slots.free_key(&key(if wins { newer } else { older }));
+        assert!(try_job(&gate, if wins { older } else { newer }));
+    }
 }
 
 /// A job that wraps the one started under a gate, noting what the
