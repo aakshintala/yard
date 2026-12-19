@@ -472,7 +472,44 @@ fn a_model_jobs_path_puts_the_running_yard_first() {
 #[test]
 fn an_activations_plain_yard_is_the_running_build() {
     let setup = Setup::new("path-yard-activation");
-    let runner = setup.runner();
+    // A local server stands for yardd: it takes one request and answers it
+    // as yardd answers an accepted post.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut config = setup.config();
+    config.url = Some(format!("http://{}", listener.local_addr().unwrap()));
+    let runner = LiveJobRunner::new(config);
+    let server = thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut got = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let body = loop {
+            let n = stream.read(&mut chunk).unwrap();
+            got.extend_from_slice(&chunk[..n]);
+            let text = String::from_utf8_lossy(&got).into_owned();
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length = head
+                    .lines()
+                    .find_map(|l| {
+                        l.to_ascii_lowercase()
+                            .strip_prefix("content-length:")
+                            .map(|v| v.trim().parse::<usize>().unwrap())
+                    })
+                    .unwrap_or(0);
+                if body.len() >= length || n == 0 {
+                    break (head.to_string(), body.to_string());
+                }
+            }
+        };
+        let answer = r#"{"ok":{"value":{},"text":"posted 1","code":0}}"#;
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+            answer.len()
+        )
+        .unwrap();
+        body
+    });
     // A stale build, first on the configured `PATH` after the fake harness.
     let stale = setup.bin("yard");
     fs::write(&stale, "#!/bin/sh\necho stale-yard\nexit 3\n").unwrap();
@@ -481,7 +518,8 @@ fn an_activations_plain_yard_is_the_running_build() {
         setup.bin("claude.pre"),
         "command -v yard > \"$dir/yard.which\"\n\
          yard --version > \"$dir/yard.version\" 2>&1\n\
-         yard post --kind post --from coordinator --text hi > \"$dir/yard.post\" 2>&1\n",
+         yard post --kind post --from coordinator --text hi > \"$dir/yard.post\" 2>&1\n\
+         echo $? > \"$dir/yard.post.status\"\n",
     )
     .unwrap();
     setup.record("DONE", "Posted.");
@@ -515,14 +553,15 @@ fn an_activations_plain_yard_is_the_running_build() {
         .unwrap();
     assert!(own.status.success());
     assert_eq!(read("yard.version"), String::from_utf8(own.stdout).unwrap());
-    // The CLI takes the kind: it is refused for no other reason than that
-    // this test names no yardd to send it to.
+    // The post was accepted: the CLI exited 0 on the server's answer, and
+    // the server saw a `post` command of kind `post` with the activation's token.
     let post = read("yard.post");
-    assert!(!post.contains("stale-yard"), "{post}");
-    assert!(
-        !post.contains("invalid value") && !post.contains("unknown variant"),
-        "{post}"
-    );
+    assert_eq!(read("yard.post.status").trim(), "0", "{post}");
+    assert!(post.contains("posted 1"), "{post}");
+    let (head, body) = server.join().unwrap();
+    assert!(head.contains("Bearer role-token-for-9"), "{head}");
+    let sent: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(sent["command"]["post"]["kind"], "post", "{body}");
 }
 
 /// t-1105: a job with a tools link keeps the running yard's directory ahead
