@@ -2330,6 +2330,55 @@ fn answer_works_after_the_park_moved() {
     assert_eq!(store.events(id).unwrap().last().unwrap().name, "unparked");
 }
 
+/// t-1073: a questions park the conductor made, moved by admin to
+/// another role, is answered by that role, and the ticket runs on.
+#[test]
+fn a_moved_questions_park_is_answered_by_its_new_taker_and_runs() {
+    use crate::ports::job_runner::JobKind;
+
+    let world = World::new("answer-moved-run");
+    world.new_ticket("Work", &[]);
+    world.jobs.script(
+        JobKind::Questions,
+        JobState::Succeeded,
+        JobOutput::Questions {
+            questions: vec!["Fade or cut?".to_string()],
+            description: Default::default(),
+            warning: None,
+            estimate: None,
+            split: Vec::new(),
+        },
+    );
+    let parked = drive(&world);
+    assert_eq!(parked.code, EXIT_PARK, "{}", parked.text);
+    // A record that is neither an annotation nor a release, after the
+    // park, leaves it open: `yard unpark` reads it as parked on questions,
+    // so `yard answer` must take it too.
+    world
+        .store
+        .append_event(TicketId(1), "tier.set", &json!({"tier": "high"}))
+        .unwrap();
+    world
+        .yard_as(
+            "admin",
+            &["park", "move", "t-1", "--to", "flywheel", "--by", "admin"],
+        )
+        .unwrap();
+    let names = |world: &World| -> Vec<String> {
+        let events = world.store.events(TicketId(1)).unwrap();
+        events.into_iter().map(|event| event.name).collect()
+    };
+    assert_eq!(names(&world).last().unwrap(), "park.moved");
+    world
+        .yard_as(
+            "flywheel",
+            &["answer", "t-1", "--by", "flywheel", "--text", "A fade."],
+        )
+        .unwrap_or_else(|error| panic!("{error}: {:?}", names(&world)));
+    let done = drive(&world);
+    assert_eq!(done.code, EXIT_DONE, "{}: {:?}", done.text, names(&world));
+}
+
 /// A block, unblock, edit, hold, mark or priority change between a
 /// questions park and its answer leaves the park answerable: `yard answer`
 /// records the answer and the unpark after each, run as the real command.
