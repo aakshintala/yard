@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
-use super::{Device, Screen, State, home, mac_box, mark, rich};
+use super::{Device, Screen, State, card, home, mac_box, mark, rich};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::Post;
@@ -860,7 +860,7 @@ fn left(
     }
 }
 
-fn list(c: &Channel, k: &Kit) -> El {
+fn list(c: &Channel, k: &Kit, device: &Device) -> El {
     let nav = c.nav.as_ref();
     // Chat is at most 860 points wide, centred in the column (console-api.md, "The Mac's shell, from 900px").
     let mut rows = col().w_full().max_w(CHAT).grow(1.0).justify_end().pb(8.0).child(
@@ -944,6 +944,7 @@ fn list(c: &Channel, k: &Kit) -> El {
         }
     }
     let reach = Rc::clone(&c.reach);
+    card::follow(
     col()
         .key("channel-list")
         .w_full()
@@ -960,7 +961,9 @@ fn list(c: &Channel, k: &Kit) -> El {
             }
             direct::check(st);
         })
-        .child(rows)
+        .child(rows),
+        device,
+    )
 }
 
 /// The foot: why a send failed, the open panel, the files attached, and the box. A drop on it
@@ -1033,15 +1036,15 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
         .key("channel")
         .w_full()
         .h_full()
-        .child(super::hide::head(c, back, k))
-        .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+        .child(super::hide::head(c, back, k, device))
+        .child(card::rule(device, k))
         .child(
             // The pill floats over the top of the list.
             col()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .child(list(c, k))
+                .child(list(c, k, device))
                 .children(unread::pill(c, k)),
         )
         .child(
@@ -1216,6 +1219,60 @@ pub(crate) mod tests {
         let rt = opened(&fake, PHONE, "channel-identities");
         assert!(!has(&rt, "done-80"));
         assert!(has(&rt, "needs-you-80") && has(&rt, "new-80"));
+    }
+
+    #[test]
+    fn in_a_narrow_window_the_title_stays_put_when_the_counts_line_arrives() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, (800.0, 720.0));
+        fake.hold_reads("/api/topics?work=identities&state=any&order=started");
+        rt.click("channel-identities");
+        rt.frame(1.0 / 60.0);
+        let title = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.text.as_deref() == Some("Identities"))
+                .map(|e| e.rect)
+                .next_back()
+                .expect("the title")
+        };
+        let before = title(&rt);
+        // The counts line's height is held with nothing drawn in it (D-1056-1).
+        let blank = blank_line(&rt);
+        assert!(!has(&rt, "channel-counts"));
+        fake.release_reads();
+        until(&mut rt, ready);
+        assert!(has(&rt, "channel-counts"));
+        assert_eq!(title(&rt), before, "the title moved when the counts line arrived");
+        assert_eq!(rect(&rt, "channel-counts")[3], blank[3], "the held line is not the counts' height");
+    }
+
+    #[test]
+    fn in_a_narrow_window_a_failed_read_keeps_the_counts_line_blank_and_shows_the_error() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, (800.0, 720.0));
+        fake.serve("/api/topics?work=identities&state=any&order=started", "not json");
+        rt.click("channel-identities");
+        rt.frame(1.0 / 60.0);
+        until(&mut rt, ready);
+        assert!(channel(&mut rt, |c| matches!(c.read, Read::Failed)));
+        assert!(!has(&rt, "channel-counts"));
+        blank_line(&rt);
+        let words = texts(&rt);
+        assert!(words.contains(&"Could not read the threads".to_owned()), "{words:?}");
+        for placeholder in ["-", "--", "—", "0", "0 threads"] {
+            assert!(!words.contains(&placeholder.to_owned()), "{placeholder}");
+        }
+    }
+
+    /// The blank line the header holds for the counts: one space, nothing else drawn in it.
+    fn blank_line(rt: &Runtime<State>) -> [f32; 4] {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.text.as_deref() == Some(" "))
+            .map(|e| e.rect)
+            .next_back()
+            .expect("a blank line held for the counts")
     }
 
     #[test]

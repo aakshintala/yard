@@ -8,7 +8,7 @@
 use rusqlite::{OptionalExtension, params};
 
 use super::posts::{CLOSES, COLUMNS, OWNER, Topic, row_post};
-use super::works::{CURRENT_MS, Work, WorkKind};
+use super::works::{CURRENT_MS, Work};
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -168,9 +168,9 @@ impl Store {
         };
         let mut finished = Vec::new();
         for work in self.works()? {
-            match (work.kind, work.current) {
-                (WorkKind::Stream, _) => facts.streams.push(work),
-                (WorkKind::Work, true) => {
+            match (work.keeper.is_some(), work.current) {
+                (true, _) => facts.streams.push(work),
+                (false, true) => {
                     let headlines = self
                         .conn
                         .prepare(&format!(
@@ -199,7 +199,7 @@ impl Store {
                         tickets,
                     });
                 }
-                (WorkKind::Work, false) => {
+                (false, false) => {
                     let at = self.finished_at(&work)?;
                     if now - at.0 <= FINISHED_LISTED_MS {
                         finished.push((at, work));

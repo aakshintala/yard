@@ -42,89 +42,174 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-system "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-- "System" 316 42 50 21 bg=#e0e0e0 ink=#202020
-- "running" 374 42 47 20 bg=#e0e0e0 ink=#606060
-system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
-- "Yard is running, with 6 things to watch." 358 -85 806 21 empty
-- "✓" 338 -47 10 12 empty
-- "yardd up 6 h 20 min" 355 -47 104 12 empty
-- "✓" 473 -47 10 12 empty
-- "main green" 490 -47 58 12 empty
-- "✓" 562 -47 10 12 empty
-- "backup 0 min ago" 579 -47 93 12 empty
-- "✓" 687 -47 10 12 empty
-- "2 machines connected" 703 -47 118 12 empty
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 -18 828 12 empty
-- "!" 353 19 3 12 cut by the top
-- "mac is past its disk guard" 372 18 780 20 cut by the top
-- "No new lane starts there until it is back under." 372 40 780 12 cut by the top
-- "t-49 is running longer than it should" 372 68 780 20 bg=#e0e0e0 ink=#202020
-- "It holds its lane until it ends." 372 90 780 12 bg=#e0e0e0 ink=#606060
-- "github" 372 118 780 20 bg=#e0e0e0 ink=#202020
-- "Switchyard has it; t-41, t-49 wait on it." 372 140 780 12 bg=#e0e0e0 ink=#606060
-- "Failed: test (run 7 on ubuntu-latest)." 372 168 780 20 bg=#e0e0e0 ink=#202020
-- "Flywheel has it; t-39 wait on it." 372 190 780 12 bg=#e0e0e0 ink=#606060
-- "Design has no daily budget" 372 218 780 20 bg=#e0e0e0 ink=#202020
-- "3 posts to it since 2 Dec 09:50 started nothing." 372 240 780 12 bg=#e0e0e0 ink=#606060
-- "A topic waits for Surveyor to triage it" 372 268 780 20 bg=#e0e0e0 ink=#202020
-- "Since 2 Dec 10:06." 372 290 780 12 bg=#e0e0e0 ink=#606060
-- "Machines" 336 326 65 21 bg=#e0e0e0 ink=#202020
-- "2 connected" 409 331 755 12 bg=#e0e0e0 ink=#606060
-- "box" 348 367 384 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 348 393 64 12 bg=#e0e0e0 ink=#808080
-- "+2 waiting" 652 393 54 12 bg=#e0e0e0 ink=#806000
-- "Builds" 348 411 64 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 348 429 64 12 bg=#e0e0e0 ink=#808080
-- "Disk" 348 447 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 420 447 224 12 bg=#e0e0e0 ink=#808080
-- "Memory" 348 465 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 420 465 224 12 bg=#e0e0e0 ink=#808080
-- "Worker" 348 483 64 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 4 threads" 420 483 224 12 bg=#e0e0e0 ink=#606060
-- "mac" 768 367 384 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 768 393 64 12 bg=#e0e0e0 ink=#808080
-- "Builds" 768 411 64 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 768 429 64 12 bg=#e0e0e0 ink=#808080
-- "Disk" 768 447 64 14 bg=#e0e0e0 ink=#808080
-- "!" 845 448 3 12 bg=#a04040 ink=#e0e0e0
-- "12 GB free" 859 448 54 12 bg=#e0e0e0 ink=#202020
-- "Memory" 768 467 64 14 bg=#e0e0e0 ink=#808080
-- "✓" 842 468 10 12 bg=#008020 ink=#e0e0e0
-- "6 GB free" 859 468 49 12 bg=#e0e0e0 ink=#202020
-- "Worker" 768 487 64 28 bg=#e0e0e0 ink=#808080
-- "0.1.0, 2 threads" 840 487 224 12 bg=#e0e0e0 ink=#606060
-- "token expires in 3 days" 859 502 120 12 bg=#e0e0e0 ink=#202020
-- "Work" 336 545 35 21 bg=#e0e0e0 ink=#202020
-- "4 running, 2 parked, 3 waiting" 379 549 524 12 bg=#e0e0e0 ink=#606060
-- "Running 4" 924 545 63 20 bg=#e0e0e0 ink=#202020
-- "Parked 2" 1013 545 55 20 bg=#e0e0e0 ink=#202020
-- "Waiting 3" 1094 545 58 20 bg=#e0e0e0 ink=#202020
-- "t-57" 336 583 44 12 bg=#e0e0e0 ink=#606060
-- "Retry budget per repo" 390 579 624 20 bg=#e0e0e0 ink=#202020
-- "box has 4 of 4 lanes in use" 1024 583 140 12 bg=#e0e0e0 ink=#606060
-- "t-58" 336 613 44 12 bg=#e0e0e0 ink=#606060
-- "Shorter review prompts" 390 609 624 20 bg=#e0e0e0 ink=#202020
-- "box has 4 of 4 lanes in use" 1024 613 140 12 bg=#e0e0e0 ink=#606060
-- "t-59" 336 643 44 12 bg=#e0e0e0 ink=#606060
-- "Name the backup host" 390 639 676 20 bg=#e0e0e0 ink=#202020
-- "Not looked at yet" 1076 643 88 12 bg=#e0e0e0 ink=#606060
-- "Fuel" 336 679 28 21 bg=#e0e0e0 ink=#202020
-- "0 of 4 run out before their reset" 372 684 792 12 bg=#e0e0e0 ink=#606060
-- "Claude" 336 709 90 20 bg=#e0e0e0 ink=#202020
-- "58% left" 436 713 64 12 bg=#e0e0e0 ink=#202020
-- "now" 510 718 134 12 bg=#e0e0e0 ink=#808080
-- "reset" 644 718 26 12 bg=#e0e0e0 ink=#808080
-- "lasts, 17% to spare" 680 713 97 12 bg=#e0e0e0 ink=#606060
-- "resets Mon 09:00" 787 713 92 12 bg=#e0e0e0 ink=#606060
-- "Codex" 336 738 90 20 bg=#e0e0e0 ink=#202020
-- "31% left" 436 742 64 12 bg=#e0e0e0 ink=#202020
-- "lasts, 19% to spare" 680 742 98 12 bg=#e0e0e0 ink=#606060
-- "resets Fri 00:00" 788 742 82 12 bg=#e0e0e0 ink=#606060
-- "OpenCode" 336 766 90 20 bg=#e0e0e0 ink=#202020
-- "74% left" 436 770 64 12 bg=#e0e0e0 ink=#202020
-- "lasts, 70% to spare" 680 770 99 12 bg=#e0e0e0 ink=#606060
-- "resets in 3 h" 789 770 64 12 bg=#e0e0e0 ink=#606060
-- "Muse" 336 794 90 20 cut by the foot ink=#1a1c1fff
-- "88% left" 436 798 64 12 cut by the foot ink=#1a1c1fff
-- "resets Dec 14" 510 798 70 12 cut by the foot ink=#606369ff
+system "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+- "System" 316 52 61 21 bg=#e0e0e0 ink=#202020
+- "running" 385 52 47 20 bg=#e0e0e0 ink=#606060
+system-list "" 300 89 892 703 bg=#e0e0e0 ink=#202020
+- "Yard is running, with 6 things to watch." 354 -137 806 21 empty
+- "✓" 334 -99 10 12 empty
+- "yardd up 6 h 20 min" 351 -99 104 12 empty
+- "✓" 469 -99 10 12 empty
+- "main green" 486 -99 58 12 empty
+- "✓" 558 -99 10 12 empty
+- "backup 0 min ago" 575 -99 93 12 empty
+- "✓" 683 -99 10 12 empty
+- "2 machines connected" 699 -99 118 12 empty
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 -70 828 12 empty
+- "!" 349 -33 3 12 empty
+- "mac is past its disk guard" 368 -34 780 20 empty
+- "No new lane starts there until it is back under." 368 -12 780 12 empty
+- "t-49 is running longer than it should" 368 16 780 20 cut by the top
+- "It holds its lane until it ends." 368 38 780 12 cut by the top
+- "github" 368 66 780 20 cut by the top
+- "Switchyard has it; t-41, t-49 wait on it." 368 88 780 12 bg=#e0e0e0 ink=#606060
+- "Failed: test (run 7 on ubuntu-latest)." 368 116 780 20 bg=#e0e0e0 ink=#202020
+- "Flywheel has it; t-39 wait on it." 368 138 780 12 bg=#e0e0e0 ink=#606060
+- "Design has no daily budget" 368 166 780 20 bg=#e0e0e0 ink=#202020
+- "3 posts to it since 2 Dec 09:50 started nothing." 368 188 780 12 bg=#e0e0e0 ink=#606060
+- "A topic waits for Surveyor to triage it" 368 216 780 20 bg=#e0e0e0 ink=#202020
+- "Since 2 Dec 10:06." 368 238 780 12 bg=#e0e0e0 ink=#606060
+- "Machines" 332 274 65 21 bg=#e0e0e0 ink=#202020
+- "2 connected" 405 279 755 12 bg=#e0e0e0 ink=#606060
+- "box" 344 315 384 20 bg=#e0e0e0 ink=#202020
+- "Lanes" 344 341 64 12 bg=#e0e0e0 ink=#808080
+- "+2 waiting" 648 341 54 12 bg=#e0e0e0 ink=#806000
+- "Builds" 344 359 64 12 bg=#e0e0e0 ink=#808080
+- "Jobs" 344 377 64 12 bg=#e0e0e0 ink=#808080
+- "Disk" 344 395 64 12 bg=#e0e0e0 ink=#808080
+- "not known" 416 395 224 12 bg=#e0e0e0 ink=#808080
+- "Memory" 344 413 64 12 bg=#e0e0e0 ink=#808080
+- "not known" 416 413 224 12 bg=#e0e0e0 ink=#808080
+- "Worker" 344 431 64 12 bg=#e0e0e0 ink=#808080
+- "0.1.0, 4 threads" 416 431 224 12 bg=#e0e0e0 ink=#606060
+- "mac" 764 315 384 20 bg=#e0e0e0 ink=#202020
+- "Lanes" 764 341 64 12 bg=#e0e0e0 ink=#808080
+- "Builds" 764 359 64 12 bg=#e0e0e0 ink=#808080
+- "Jobs" 764 377 64 12 bg=#e0e0e0 ink=#808080
+- "Disk" 764 395 64 14 bg=#e0e0e0 ink=#808080
+- "!" 841 396 3 12 bg=#a04040 ink=#e0e0e0
+- "12 GB free" 855 396 54 12 bg=#e0e0e0 ink=#202020
+- "Memory" 764 415 64 14 bg=#e0e0e0 ink=#808080
+- "✓" 838 416 10 12 bg=#008020 ink=#e0e0e0
+- "6 GB free" 855 416 49 12 bg=#e0e0e0 ink=#202020
+- "Worker" 764 435 64 28 bg=#e0e0e0 ink=#808080
+- "0.1.0, 2 threads" 836 435 224 12 bg=#e0e0e0 ink=#606060
+- "token expires in 3 days" 855 450 120 12 bg=#e0e0e0 ink=#202020
+- "Work" 332 493 35 21 bg=#e0e0e0 ink=#202020
+- "4 running, 2 parked, 3 waiting" 375 497 524 12 bg=#e0e0e0 ink=#606060
+- "Running 4" 920 493 63 20 bg=#e0e0e0 ink=#202020
+- "Parked 2" 1009 493 55 20 bg=#e0e0e0 ink=#202020
+- "Waiting 3" 1090 493 58 20 bg=#e0e0e0 ink=#202020
+- "t-57" 332 531 44 12 bg=#e0e0e0 ink=#606060
+- "Retry budget per repo" 386 527 624 20 bg=#e0e0e0 ink=#202020
+- "box has 4 of 4 lanes in use" 1020 531 140 12 bg=#e0e0e0 ink=#606060
+- "t-58" 332 561 44 12 bg=#e0e0e0 ink=#606060
+- "Shorter review prompts" 386 557 624 20 bg=#e0e0e0 ink=#202020
+- "box has 4 of 4 lanes in use" 1020 561 140 12 bg=#e0e0e0 ink=#606060
+- "t-59" 332 591 44 12 bg=#e0e0e0 ink=#606060
+- "Name the backup host" 386 587 676 20 bg=#e0e0e0 ink=#202020
+- "Not looked at yet" 1072 591 88 12 bg=#e0e0e0 ink=#606060
+- "Fuel" 332 627 28 21 bg=#e0e0e0 ink=#202020
+- "0 of 4 run out before their reset" 368 632 792 12 bg=#e0e0e0 ink=#606060
+- "Claude" 332 657 90 20 bg=#e0e0e0 ink=#202020
+- "58% left" 432 661 64 12 bg=#e0e0e0 ink=#202020
+- "now" 506 666 134 12 bg=#e0e0e0 ink=#808080
+- "reset" 640 666 26 12 bg=#e0e0e0 ink=#808080
+- "lasts, 17% to spare" 676 661 97 12 bg=#e0e0e0 ink=#606060
+- "resets Mon 09:00" 783 661 92 12 bg=#e0e0e0 ink=#606060
+- "Codex" 332 686 90 20 bg=#e0e0e0 ink=#202020
+- "31% left" 432 690 64 12 bg=#e0e0e0 ink=#202020
+- "lasts, 19% to spare" 676 690 98 12 bg=#e0e0e0 ink=#606060
+- "resets Fri 00:00" 784 690 82 12 bg=#e0e0e0 ink=#606060
+- "OpenCode" 332 714 90 20 bg=#e0e0e0 ink=#202020
+- "74% left" 432 718 64 12 bg=#e0e0e0 ink=#202020
+- "lasts, 70% to spare" 676 718 99 12 bg=#e0e0e0 ink=#606060
+- "resets in 3 h" 785 718 64 12 bg=#e0e0e0 ink=#606060
+- "Muse" 332 742 90 20 bg=#e0e0e0 ink=#202020
+- "88% left" 432 746 64 12 bg=#e0e0e0 ink=#202020
+- "resets Dec 14" 506 746 70 12 bg=#e0e0e0 ink=#606060
+- "Fix rounds by cause, last 7 days" 332 778 213 21 bg=#e0e0e0 ink=#202020
+- "Cause" 332 807 644 12 empty
+- "Rounds" 984 807 84 12 empty
+- "Share" 1076 807 84 12 empty
+- "spec gap" 332 827 57 20 empty
+- "2.0" 984 827 84 20 empty
+- "50%" 1076 827 84 20 empty
+- "regression" 332 857 65 20 empty
+- "1.0" 984 857 84 20 empty
+- "25%" 1076 857 84 20 empty
+- "implementation" 332 887 94 20 empty
+- "0.7" 984 887 84 20 empty
+- "17%" 1076 887 84 20 empty
+- "test gap" 332 917 50 20 empty
+- "0.3" 984 917 84 20 empty
+- "8%" 1076 917 84 20 empty
+- "Over 3 tickets merged." 332 947 828 12 empty
+- "Where waiting went, last 7 days" 332 975 212 21 empty
+- "Reason" 332 1004 276 12 empty
+- "Tickets" 616 1004 84 12 empty
+- "Total" 708 1004 84 12 empty
+- "Median" 800 1004 84 12 empty
+- "90th percentile" 892 1004 84 12 empty
+- "Most at once" 984 1004 84 12 empty
+- "Holding a lane" 1076 1004 84 12 empty
+- "lane cap on box" 332 1024 98 20 empty
+- "1" 616 1024 84 20 empty
+- "167.3 h" 708 1024 84 20 empty
+- "167.3 h" 800 1024 84 20 empty
+- "167.3 h" 892 1024 84 20 empty
+- "1" 984 1024 84 20 empty
+- "0 min" 1076 1024 84 20 empty
+- "job cap on box" 332 1054 91 20 empty
+- "1" 616 1054 84 20 empty
+- "15 min" 708 1054 84 20 empty
+- "15 min" 800 1054 84 20 empty
+- "15 min" 892 1054 84 20 empty
+- "1" 984 1054 84 20 empty
+- "15 min" 1076 1054 84 20 empty
+- "Not recorded" 332 1084 81 20 empty
+- "0 min" 708 1084 84 20 empty
+- "Parked, held and blocked tickets are in the parks report." 332 1114 828 12 empty label="Parked, held and blocked tickets are in the parks report."
+- "Blocked on a ticket, last 7 days" 332 1142 206 21 empty
+- "Blocking ticket" 332 1171 460 24 empty
+- "State" 800 1171 84 24 empty
+- "Tickets" 892 1171 84 24 empty
+- "Total" 984 1171 84 24 empty
+- "Only blocker (upper bound)" 1076 1171 84 24 empty
+- "t-5" 332 1203 15 20 empty
+- "Stuck" 355 1203 35 20 empty
+- "open" 800 1203 84 20 empty
+- "1" 892 1203 84 20 empty
+- "30 min" 984 1203 84 20 empty
+- "30 min" 1076 1203 84 20 empty
+- "Merged with no help, last 7 days: 2 of 3" 332 1241 263 21 empty
+- "No park and no hand between claim and merge." 332 1270 828 12 empty
+- "Parks, last 7 days" 332 1298 117 21 empty
+- "Reason" 332 1327 460 12 empty
+- "Parks" 800 1327 84 12 empty
+- "Median" 892 1327 84 12 empty
+- "90th percentile" 984 1327 84 12 empty
+- "Repeated" 1076 1327 84 12 empty
+- "ci failed" 332 1347 48 20 empty
+- "1" 800 1347 84 20 empty
+- "20 min" 892 1347 84 20 empty
+- "20 min" 984 1347 84 20 empty
+- "0%" 1076 1347 84 20 empty
+- "questions" 332 1377 60 20 empty
+- "1" 800 1377 84 20 empty
+- "30 min" 892 1377 84 20 empty
+- "30 min" 984 1377 84 20 empty
+- "0%" 1076 1377 84 20 empty
+- "Wait conditions, last 7 days" 332 1415 182 21 empty
+- "Condition" 332 1444 552 12 empty
+- "Opened" 892 1444 84 12 empty
+- "Time open" 984 1444 84 12 empty
+- "Most tickets" 1076 1444 84 12 empty
+- "github" 332 1464 39 20 empty
+- "1" 892 1464 84 20 empty
+- "15 min" 984 1464 84 20 empty
+- "1" 1076 1464 84 20 empty
+- "host:box" 332 1494 53 20 empty
+- "1" 892 1494 84 20 empty
+- "15 min" 984 1494 84 20 empty
+- "2" 1076 1494 84 20 empty

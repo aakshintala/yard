@@ -1513,7 +1513,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .on_scroll_tail_gap(AWAY, move |st: &mut State, far| away(st, id, far))
         .child(content);
     let newest_id = ready.and_then(|th| th.posts.last()).map_or(0, |p| p.id);
-    let mut middle = el().w_full().grow(1.0).min_h(0.0).child(list);
+    let mut middle = el().w_full().grow(1.0).min_h(0.0).child(super::card::follow(list, device));
     if t.away && newest_id > t.seen {
         middle = middle.child(
             row()
@@ -1532,7 +1532,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .key("thread")
         .w_full()
         .h_full()
-        .child(bar::bar(t, ready, back, device.pane[0] >= crate::ui::WIDE, k))
+        .child(bar::bar(t, ready, back, device.pane[0] >= crate::ui::WIDE, k, device))
         .child(middle)
         .children(finder::bar(t, k))
         .child(reply(t, k, device))

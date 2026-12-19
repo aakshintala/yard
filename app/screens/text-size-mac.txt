@@ -42,20 +42,20 @@ home-reports "" 0 760 300 39 empty label="Reports"
 side-settings "" 0 681 300 39 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 689 58 23 bg=#e0e0e0 ink=#202020
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
-text-size "" 300 28 800 692 bg=#e0e0e0 ink=#202020
-back "" 316 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "Text size" 368 40 716 24 bg=#e0e0e0 ink=#202020
-- "Sample at 115%" 300 76 800 34 bg=#e0e0e0 ink=#808080
-text-size-sample "Yard keeps the threads, tickets and roles of the factory." 300 110 800 48 bg=#e0e0e0 ink=#202020
-- "Steps" 300 158 800 34 bg=#e0e0e0 ink=#808080
-text-size-steps "" 300 192 800 301 bg=#e0e0e0 ink=#202020
-- "85%" 316 202 760 23 bg=#e0e0e0 ink=#202020
-- "100%" 316 245 760 23 bg=#e0e0e0 ink=#202020
-- "115%" 316 288 747 23 bg=#e0e0e0 ink=#202020
-- "✓" 1071 288 13 23 bg=#e0e0e0 ink=#202020
-- "130%" 316 331 760 23 bg=#e0e0e0 ink=#202020
-- "150%" 316 374 760 23 bg=#e0e0e0 ink=#202020
-- "175%" 316 417 760 23 bg=#e0e0e0 ink=#202020
-- "200%" 316 460 760 23 bg=#e0e0e0 ink=#202020
-text-size-actual "" 316 501 102 28 bg=#e0e0e0 ink=#202020 label="Actual size"
-- "Actual size" 328 503 78 23 bg=#e0e0e0 ink=#202020
+text-size "" 300 36 792 676 bg=#e0e0e0 ink=#202020
+back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Text size" 368 48 708 24 bg=#e0e0e0 ink=#202020
+- "Sample at 115%" 300 84 792 34 bg=#e0e0e0 ink=#808080
+text-size-sample "Yard keeps the threads, tickets and roles of the factory." 300 118 792 48 bg=#e0e0e0 ink=#202020
+- "Steps" 300 166 792 34 bg=#e0e0e0 ink=#808080
+text-size-steps "" 300 200 792 301 bg=#e0e0e0 ink=#202020
+- "85%" 316 210 752 23 bg=#e0e0e0 ink=#202020
+- "100%" 316 253 752 23 bg=#e0e0e0 ink=#202020
+- "115%" 316 296 739 23 bg=#e0e0e0 ink=#202020
+- "✓" 1063 296 13 23 bg=#e0e0e0 ink=#202020
+- "130%" 316 339 752 23 bg=#e0e0e0 ink=#202020
+- "150%" 316 382 752 23 bg=#e0e0e0 ink=#202020
+- "175%" 316 425 752 23 bg=#e0e0e0 ink=#202020
+- "200%" 316 468 752 23 bg=#e0e0e0 ink=#202020
+text-size-actual "" 316 509 102 28 bg=#e0e0e0 ink=#202020 label="Actual size"
+- "Actual size" 328 511 78 23 bg=#e0e0e0 ink=#202020

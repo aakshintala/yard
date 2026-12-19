@@ -1,6 +1,7 @@
 //! The widths of the Mac's columns and the boundaries that drag them (console-api.md, Resizing;
 //! Amendment D-735-1): the left column, 180 to 340 points, and the boundary between the channel
-//! and the thread, the channel at least 320 and the thread at least 460. Each width is kept on
+//! and the thread, the channel at least 320 and the thread at least 460, each the width of its
+//! card, with the room around the cards (`CARD_GAP`, twice) on top. Each width is kept on
 //! the device. A kept width that no longer fits the window is clamped where it is drawn and kept
 //! as it was, so a wider window brings it back.
 //!
@@ -18,11 +19,14 @@ const LEFT_MIN: f32 = 180.0;
 const LEFT_MAX: f32 = 340.0;
 /// The least the channel narrows to beside a thread.
 const CHANNEL_MIN: f32 = 320.0;
-/// The thread's width at first, and its least.
-pub const THREAD: f32 = 440.0;
+/// The thread card's width at first, and its least (console-api.md, "Two cards").
+pub const THREAD: f32 = 560.0;
 const THREAD_MIN: f32 = 460.0;
 /// The handle is the boundary itself, this wide, centred on it; the panes draw its line.
 const HANDLE: f32 = 8.0;
+/// The room round the two cards that the widths do not count: right of the channel's card and
+/// right of the thread's.
+const GAPS: f32 = 2.0 * super::CARD_GAP;
 /// The line a handle shows in the accent colour while hovered, dragged or focused.
 const LINE: f32 = 2.0;
 /// What an arrow key moves a boundary by.
@@ -64,24 +68,18 @@ impl Widths {
     /// Whether a thread sits beside the channel in a window `width` points wide; when not, it
     /// covers the channel and the left column stays.
     pub fn beside(&self, width: f32) -> bool {
-        self.left() + CHANNEL_MIN + THREAD_MIN <= width
+        self.left() + CHANNEL_MIN + THREAD_MIN + GAPS <= width
     }
 
     /// The greatest the thread may be in a window `width` points wide: the channel keeps 320.
     fn thread_max(&self, width: f32) -> f32 {
-        (width - self.left() - CHANNEL_MIN).max(THREAD_MIN)
+        (width - self.left() - CHANNEL_MIN - GAPS).max(THREAD_MIN)
     }
 
-    /// The thread's width as drawn beside the channel in a window `width` points wide. The
-    /// width at first (440) draws as it is while it fits (D-735-1); a width the user has set
-    /// is never under the thread's least, 460.
+    /// The thread card's width as drawn beside the channel in a window `width` points wide: the
+    /// width kept, 560 at first, within the thread's least, 460, and the window's room.
     pub fn thread(&self, width: f32) -> f32 {
-        let least = if self.thread == THREAD {
-            THREAD
-        } else {
-            THREAD_MIN
-        };
-        self.thread.clamp(least, self.thread_max(width))
+        self.thread.clamp(THREAD_MIN, self.thread_max(width))
     }
 }
 
@@ -261,6 +259,8 @@ mod tests {
         KEPT, WIDE, has, home_ready, home_settled, kept, read, rect, runtime, until,
     };
 
+    const GAP: f32 = crate::ui::CARD_GAP;
+
     /// Drags the handle `key` by `dx` points, from its middle.
     fn drag_by(rt: &mut rune::Runtime<State>, key: &str, dx: f32) {
         let [x, y, w, h] = rect(rt, key);
@@ -304,10 +304,12 @@ mod tests {
     fn both_boundaries_drag_within_their_limits_and_are_kept() {
         let mut rt = home_ready(WIDE);
         open_thread(&mut rt);
-        // The thread starts at 440 when it fits, though a width set by hand is never under 460.
+        // The thread card starts at 560 when it fits, and a width set by hand is never under 460.
+        // Each card has 8 points of room beside it, which the pane holding it counts.
         settle(&mut rt);
-        assert_eq!(rect(&rt, "rail")[2], THREAD);
-        assert_eq!(rect(&rt, "main")[2], 1200.0 - LEFT - THREAD);
+        assert_eq!(rect(&rt, "side-card")[2], THREAD);
+        assert_eq!(rect(&rt, "rail")[2], THREAD + GAP);
+        assert_eq!(rect(&rt, "main-card")[2], 1200.0 - LEFT - THREAD - GAPS);
         assert_eq!(rect(&rt, "home")[2], LEFT);
 
         drag_by(&mut rt, "left-handle", -50.0);
@@ -321,17 +323,18 @@ mod tests {
         assert_eq!(rect(&rt, "home")[2], LEFT_MIN);
 
         drag_by(&mut rt, "thread-handle", -100.0);
-        assert_eq!(rect(&rt, "rail")[2], THREAD + 100.0);
-        assert_eq!(rect(&rt, "rail")[0], 1200.0 - 540.0);
-        // Never so wide that the channel is under 320, nor narrower than 460.
+        assert_eq!(rect(&rt, "side-card")[2], THREAD + 100.0);
+        assert_eq!(rect(&rt, "rail")[0], 1200.0 - (THREAD + 100.0 + GAP));
+        // Never so wide that the channel card is under 320, nor the thread card under 460.
+        let most = 1200.0 - LEFT_MIN - CHANNEL_MIN - GAPS;
         drag_by(&mut rt, "thread-handle", -1000.0);
-        assert_eq!(rect(&rt, "main")[2], CHANNEL_MIN);
-        assert_eq!(rect(&rt, "rail")[2], 1200.0 - LEFT_MIN - CHANNEL_MIN);
-        assert_eq!(stored(&mut rt), (Some(LEFT_MIN), Some(700.0)));
+        assert_eq!(rect(&rt, "main-card")[2], CHANNEL_MIN);
+        assert_eq!(rect(&rt, "side-card")[2], most);
+        assert_eq!(stored(&mut rt), (Some(LEFT_MIN), Some(most)));
         drag_by(&mut rt, "thread-handle", 1000.0);
-        assert_eq!(rect(&rt, "rail")[2], THREAD_MIN);
+        assert_eq!(rect(&rt, "side-card")[2], THREAD_MIN);
         drag_by(&mut rt, "thread-handle", -240.0);
-        assert_eq!(stored(&mut rt), (Some(LEFT_MIN), Some(700.0)));
+        assert_eq!(stored(&mut rt), (Some(LEFT_MIN), Some(most)));
     }
 
     #[test]
@@ -345,19 +348,24 @@ mod tests {
         until(&mut rt, home_settled);
         open_thread(&mut rt);
         settle(&mut rt);
-        // 180 + 320 + 460 fits 1000: beside, the thread clamped so the channel keeps 320.
+        // 180 + 320 + 460 and the room round the cards fit 1000: beside, the thread card
+        // clamped so the channel card keeps 320.
         assert_eq!(rect(&rt, "home")[2], 180.0);
-        assert_eq!(rect(&rt, "main")[2], CHANNEL_MIN);
-        assert_eq!(rect(&rt, "rail")[2], 500.0);
+        assert_eq!(rect(&rt, "main-card")[2], CHANNEL_MIN);
+        assert_eq!(
+            rect(&rt, "side-card")[2],
+            1000.0 - 180.0 - CHANNEL_MIN - GAPS
+        );
         assert!(has(&rt, "thread-handle"));
         // Wider, the kept width comes back.
         rt.set_viewport((1400.0, 800.0), 2.0);
         settle(&mut rt);
-        assert_eq!(rect(&rt, "rail")[2], 700.0);
-        // Narrower than left + 320 + 460, the thread covers the channel; the left column stays.
+        assert_eq!(rect(&rt, "side-card")[2], 700.0);
+        // Narrower than left + 320 + 460 and the room round the cards, the thread covers the
+        // channel; the left column stays.
         rt.set_viewport((950.0, 800.0), 2.0);
         settle(&mut rt);
-        assert_eq!(rect(&rt, "rail"), rect(&rt, "main"));
+        assert_eq!(rect(&rt, "side-card"), rect(&rt, "main-card"));
         assert_eq!(rect(&rt, "home")[2], 180.0);
         assert!(!has(&rt, "thread-handle"));
         assert_eq!(stored(&mut rt), (Some(180.0), Some(700.0)));
@@ -390,28 +398,28 @@ mod tests {
         prefs.set("origin", KEPT).unwrap();
         let mut first = launch_with(prefs, WIDE);
         drag_by(&mut first, "left-handle", -60.0);
-        drag_by(&mut first, "thread-handle", -90.0);
+        drag_by(&mut first, "thread-handle", -50.0);
         assert_eq!(rect(&first, "home")[2], 240.0);
-        assert_eq!(rect(&first, "rail")[2], 530.0);
+        assert_eq!(rect(&first, "side-card")[2], 610.0);
         drop(first);
         // Another run, on the file the first one wrote.
         let mut second = launch_with(Prefs::at(file), WIDE);
         settle(&mut second);
         assert_eq!(rect(&second, "home")[2], 240.0);
-        assert_eq!(rect(&second, "rail")[2], 530.0);
+        assert_eq!(rect(&second, "side-card")[2], 610.0);
         std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn a_press_that_moves_nothing_keeps_the_width_as_stored() {
-        // 700 is kept; a 1000 point window draws the thread at 500.
+        // 700 is kept; a 1000 point window draws the thread card at 484.
         let mut rt = launch_with(with_widths(180.0, 700.0), (1000.0, 800.0));
-        assert_eq!(rect(&rt, "rail")[2], 500.0);
+        assert_eq!(rect(&rt, "side-card")[2], 484.0);
         drag_by(&mut rt, "thread-handle", 0.0);
         assert_eq!(stored(&mut rt), (Some(180.0), Some(700.0)));
         rt.set_viewport((1400.0, 800.0), 2.0);
         settle(&mut rt);
-        assert_eq!(rect(&rt, "rail")[2], 700.0);
+        assert_eq!(rect(&rt, "side-card")[2], 700.0);
     }
 
     #[test]
@@ -430,7 +438,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(stored(&mut rt), (Some(180.0), Some(700.0)));
         settle(&mut rt);
-        assert_eq!(rect(&rt, "rail")[2], 500.0);
+        assert_eq!(rect(&rt, "side-card")[2], 484.0);
     }
 
     fn line_fill(rt: &rune::Runtime<State>, key: &str) -> Option<rune::Color> {
@@ -519,10 +527,7 @@ mod tests {
             value_of(&rt, "Resize the left column"),
             (300.0, 180.0, 340.0)
         );
-        assert_eq!(
-            value_of(&rt, "Resize the thread"),
-            (440.0, 460.0, 1200.0 - 300.0 - 320.0)
-        );
+        assert_eq!(value_of(&rt, "Resize the thread"), (560.0, 460.0, 564.0));
         // A press focuses the handle; with no movement it changes nothing.
         drag_by(&mut rt, "left-handle", 0.0);
         assert_eq!(focused(&rt).as_deref(), Some("left-handle"));
@@ -543,19 +548,25 @@ mod tests {
         // The thread's boundary: Left moves it toward the leading edge, widening the thread.
         drag_by(&mut rt, "thread-handle", 0.0);
         assert_eq!(focused(&rt).as_deref(), Some("thread-handle"));
-        // From 440 a key press first takes it to the least, 460, and no further narrower.
+        // The left column at 340 leaves the thread card at most 524; Left from 560 takes it
+        // there, and no further.
         key(&mut rt, Key::Left);
-        assert_eq!(rect(&rt, "rail")[2], THREAD_MIN);
-        key(&mut rt, Key::Left);
-        assert_eq!(rect(&rt, "rail")[2], THREAD_MIN + STEP);
-        key(&mut rt, Key::Right);
-        assert_eq!(rect(&rt, "rail")[2], THREAD_MIN);
-        key(&mut rt, Key::Right);
-        assert_eq!(rect(&rt, "rail")[2], THREAD_MIN);
-        key(&mut rt, Key::End);
-        assert_eq!(rect(&rt, "main")[2], CHANNEL_MIN);
+        assert_eq!(
+            rect(&rt, "side-card")[2],
+            1200.0 - 340.0 - CHANNEL_MIN - GAPS
+        );
         key(&mut rt, Key::Home);
-        assert_eq!(rect(&rt, "rail")[2], THREAD_MIN);
+        assert_eq!(rect(&rt, "side-card")[2], THREAD_MIN);
+        key(&mut rt, Key::Left);
+        assert_eq!(rect(&rt, "side-card")[2], THREAD_MIN + STEP);
+        key(&mut rt, Key::Right);
+        assert_eq!(rect(&rt, "side-card")[2], THREAD_MIN);
+        key(&mut rt, Key::Right);
+        assert_eq!(rect(&rt, "side-card")[2], THREAD_MIN);
+        key(&mut rt, Key::End);
+        assert_eq!(rect(&rt, "main-card")[2], CHANNEL_MIN);
+        key(&mut rt, Key::Home);
+        assert_eq!(rect(&rt, "side-card")[2], THREAD_MIN);
         assert_eq!(stored(&mut rt), (Some(LEFT_MAX), Some(THREAD_MIN)));
     }
 
@@ -570,21 +581,22 @@ mod tests {
     #[test]
     fn the_thread_sits_beside_while_left_320_and_460_fit() {
         let w = widths(LEFT, THREAD);
-        assert!(w.beside(1080.0) && !w.beside(1079.0));
+        assert!(w.beside(1096.0) && !w.beside(1095.0));
         let w = widths(180.0, THREAD);
-        assert!(w.beside(960.0) && !w.beside(959.0));
+        assert!(w.beside(976.0) && !w.beside(975.0));
     }
 
     #[test]
     fn a_kept_width_that_no_longer_fits_is_clamped_where_drawn_and_kept() {
         let w = widths(LEFT, 700.0);
         assert_eq!(w.thread(1400.0), 700.0);
-        assert_eq!(w.thread(1200.0), 1200.0 - LEFT - CHANNEL_MIN);
+        assert_eq!(w.thread(1200.0), 1200.0 - LEFT - CHANNEL_MIN - GAPS);
         assert_eq!(w.thread, 700.0);
         assert_eq!(widths(LEFT, 100.0).thread(1400.0), THREAD_MIN);
         // The width at first draws as it is while it fits; a width set by hand is not under 460.
         assert_eq!(widths(LEFT, THREAD).thread(1200.0), THREAD);
-        assert_eq!(widths(LEFT, THREAD).thread(1080.0), THREAD);
+        // At the least that fits, the thread card is its least, 460.
+        assert_eq!(widths(LEFT, THREAD).thread(1096.0), THREAD_MIN);
         assert_eq!(widths(LEFT, 450.0).thread(1200.0), THREAD_MIN);
         assert_eq!(widths(900.0, THREAD).left(), LEFT_MAX);
         assert_eq!(widths(0.0, THREAD).left(), LEFT_MIN);

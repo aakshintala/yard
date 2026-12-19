@@ -102,6 +102,8 @@ mod sends;
 mod service;
 mod session_log;
 mod session_read;
+mod shelf;
+pub use shelf::{ShelfItem, ShelfKind, ShelfPut};
 mod severity;
 mod supersede;
 #[cfg(test)]
@@ -276,7 +278,7 @@ pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
 pub use waits::{HeldReport, HeldStat, OpenWait, Reason, WaitRow, Waiting, YarddRun};
 pub use workflow_edits::{BranchHeads, CLOSE_HELD, PUSH_HELD, ParkCommit};
-pub use works::{NewWork, Work, WorkKind};
+pub use works::{NewWork, Work};
 
 /// Every migration as `(name, sql)`, in name order: each file in
 /// `migrations/`, listed by `build.rs`. The `migrations` table records which
@@ -433,6 +435,10 @@ pub enum StoreError {
     /// A file was refused: `code` is `kind`, `size`, `files` or `missing`.
     #[error("{reason}")]
     File { code: &'static str, reason: String },
+    /// A shelf write was refused (console-api.md, The channel's shelf):
+    /// `code` is `ref`, `title`, `duplicate`, `work` or `missing`.
+    #[error("{reason}")]
+    Shelf { code: &'static str, reason: String },
     /// `files/` beside the database could not be read or written.
     #[error("files: {0}")]
     Files(String),
@@ -1144,6 +1150,11 @@ pub(crate) mod testing {
     /// Makes every later read of the stored settings fail.
     pub(crate) fn break_settings(store: &Store) {
         store.conn.execute_batch("DROP TABLE settings").unwrap();
+    }
+
+    /// Makes every later read of a piece of work fail with a database error.
+    pub(crate) fn break_works(store: &Store) {
+        store.conn.execute_batch("DROP TABLE works").unwrap();
     }
 
     /// Make post `post` name `replaces` as the post it replaces, past the

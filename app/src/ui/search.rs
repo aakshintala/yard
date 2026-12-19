@@ -65,6 +65,19 @@ pub enum Read {
     Failed,
     /// The console refused the words for their length: said so, with no Try again.
     TooLong,
+    /// Sessions alone wanted a reader: offers Sign in.
+    SignIn,
+}
+
+/// How the sessions' half of an All search went, beside the threads and tickets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sessions {
+    /// Read, or not asked.
+    Ok,
+    /// It wanted a reader.
+    SignIn,
+    /// It failed: a line says so and offers Retry.
+    Failed,
 }
 
 pub struct Search {
@@ -89,6 +102,10 @@ pub struct Search {
     seq: u64,
     pub read: Read,
     pub results: Vec<Found>,
+    /// How many of the last `results` are session hits: the next page goes before them.
+    tail: usize,
+    /// How the sessions' half of an All search went.
+    pub sessions: Sessions,
     next_before: Option<Value>,
     /// A read of the next page is out.
     pub more: bool,
@@ -118,6 +135,8 @@ impl Search {
             seq: 0,
             read: Read::Idle,
             results: Vec::new(),
+            tail: 0,
+            sessions: Sessions::Ok,
             next_before: None,
             more: false,
             more_failed: false,
@@ -128,11 +147,14 @@ impl Search {
 
     pub fn query(&self) -> Query {
         let value = |c: &Option<(String, String)>| c.as_ref().map(|(v, _)| v.clone());
+        let kind = value(&self.kind);
+        // In and From do not narrow sessions, and are not drawn with Sessions alone.
+        let posts = kind.as_deref() != Some("session");
         Query {
             words: self.edit.text.trim().to_owned(),
-            kind: value(&self.kind),
-            place: value(&self.place),
-            from: value(&self.from),
+            place: value(&self.place).filter(|_| posts),
+            from: value(&self.from).filter(|_| posts),
+            kind,
         }
     }
 
@@ -173,6 +195,7 @@ impl Search {
             Chip::Kind => {
                 out.push(("topic".into(), "Conversations".into()));
                 out.push(("ticket".into(), "Tickets".into()));
+                out.push(("session".into(), "Sessions".into()));
             }
             Chip::In => {
                 out.push(("general".into(), "General".into()));
@@ -363,6 +386,8 @@ fn ask(st: &mut State) {
     s.seq += 1;
     s.more = false;
     s.more_failed = false;
+    s.sessions = Sessions::Ok;
+    s.tail = 0;
     s.sel = None;
     s.next_before = None;
     if query.words.len() < SHORTEST {
@@ -372,7 +397,7 @@ fn ask(st: &mut State) {
     }
     s.read = Read::Loading;
     let (uid, seq, origin) = (s.uid, s.seq, s.origin.clone());
-    let work = move |fetch: &dyn crate::client::Fetch| search::get(fetch, &origin, &query, None);
+    let work = move |fetch: &dyn crate::client::Fetch| super::session::found(fetch, &origin, &query);
     let started = super::run(st, work, move |st, answer, _| {
         landed(st, (uid, seq), false, answer)
     });
@@ -395,7 +420,9 @@ fn more(st: &mut State) {
     s.more = true;
     let (uid, seq, origin, query) = (s.uid, s.seq, s.origin.clone(), s.asked.clone());
     let work =
-        move |fetch: &dyn crate::client::Fetch| search::get(fetch, &origin, &query, Some(&before));
+        move |fetch: &dyn crate::client::Fetch| {
+            search::get(fetch, &origin, &query, Some(&before)).map(|p| (p, Vec::new(), Sessions::Ok))
+        };
     let started = super::run(st, work, move |st, answer, _| {
         landed(st, (uid, seq), true, answer)
     });
@@ -407,7 +434,7 @@ fn more(st: &mut State) {
 
 /// An answer: dropped unless it answers the last ask of this Search screen. A next page is
 /// added to the list.
-fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<Page, Failed>) {
+fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<(Page, Vec<Found>, Sessions), Failed>) {
     #[cfg(test)]
     {
         st.landed += 1;
@@ -416,13 +443,17 @@ fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<Pag
         return;
     };
     match (answer, next) {
-        (Ok(page), false) => {
+        (Ok((page, held, sessions)), false) => {
+            s.sessions = sessions;
             s.results = page.results;
+            s.tail = held.len();
+            s.results.extend(held);
             s.next_before = page.next_before;
             s.read = Read::Ready;
         }
-        (Ok(page), true) => {
-            s.results.extend(page.results);
+        (Ok((page, ..)), true) => {
+            let at = s.results.len() - s.tail;
+            s.results.splice(at..at, page.results);
             s.next_before = page.next_before;
             s.more = false;
         }
@@ -432,8 +463,34 @@ fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<Pag
             s.more_failed = true;
         }
         (Err(Failed::TooLong), false) => s.read = Read::TooLong,
+        (Err(Failed::SignIn), false) => s.read = Read::SignIn,
         (Err(_), false) => s.read = Read::Failed,
     }
+}
+
+/// Reads the sessions' half of the search again, for the words asked, and nothing else.
+fn retry_sessions(st: &mut State) {
+    let Some(s) = find(st) else {
+        return;
+    };
+    if s.sessions == Sessions::Ok {
+        return;
+    }
+    let (uid, seq, origin, words) = (s.uid, s.seq, s.origin.clone(), s.asked.words.clone());
+    let work = move |fetch: &dyn crate::client::Fetch| super::session::hits(fetch, &origin, &words);
+    super::run(st, work, move |st, answer, _| {
+        let Some(s) = find(st).filter(|s| s.uid == uid && s.seq == seq) else {
+            return;
+        };
+        match answer {
+            Ok(hits) => {
+                s.tail += hits.len();
+                s.results.extend(hits);
+                s.sessions = Sessions::Ok;
+            }
+            Err(e) => s.sessions = super::session::unread(&e),
+        }
+    });
 }
 
 fn retry(st: &mut State) {
@@ -489,6 +546,7 @@ fn row_key(f: &Found) -> String {
     match f {
         Found::Topic(t) => format!("result-{}", t.id),
         Found::Ticket(t) => format!("result-{}", t.id),
+        Found::Session(h) => super::session::hit_key(h),
     }
 }
 
@@ -630,10 +688,12 @@ fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El
                 line,
             )
         }
+        Found::Session(h) => return super::session::hit(h, words, selected, k),
     };
     let at = match f {
         Found::Topic(t) => t.last_at,
         Found::Ticket(t) => t.last_at,
+        Found::Session(h) => h.at,
     };
     let open = {
         let f = f.clone();
@@ -679,6 +739,7 @@ fn open_result(st: &mut State, f: &Found, typed: &str) {
             thread::open_found(st, origin, t.id, t.title.clone(), typed);
         }),
         Found::Ticket(t) => super::ticket::open(st, t.id.clone()),
+        Found::Session(h) => super::session::open(st, h.run, Some(h.n)),
     }
 }
 
@@ -713,7 +774,8 @@ fn field(s: &Search, k: &Kit) -> El {
 /// press (Amendment (11)).
 fn chips(s: &Search, k: &Kit) -> El {
     let mut out = row().w_full().px(16.0).pb(8.0).gap(8.0);
-    for chip in [Chip::Kind, Chip::In, Chip::From] {
+    let posts = s.kind.as_ref().is_none_or(|(v, _)| v != "session");
+    for chip in [Chip::Kind, Chip::In, Chip::From].into_iter().filter(|c| posts || *c == Chip::Kind) {
         let set = s.label(chip);
         let shown = match set {
             Some(l) => format!("{}: {l}", chip.title()),
@@ -753,8 +815,10 @@ fn chips(s: &Search, k: &Kit) -> El {
 
 /// The chips set, as the empty list names them.
 fn chips_line(s: &Search) -> Option<String> {
+    let posts = s.kind.as_ref().is_none_or(|(v, _)| v != "session");
     let set: Vec<String> = [Chip::Kind, Chip::In, Chip::From]
         .into_iter()
+        .filter(|c| posts || *c == Chip::Kind)
         .filter_map(|c| s.label(c).map(|l| format!("{}: {l}", c.title())))
         .collect();
     (!set.is_empty()).then(|| set.join(" · "))
@@ -783,6 +847,7 @@ fn list(s: &Search, k: &Kit) -> El {
             ))
         }
         Read::Loading => rows = rows.child(note("Loading", "search-loading", k)),
+        Read::SignIn => rows = rows.child(super::session::search_sign_in(k, retry)),
         Read::Failed => {
             rows = rows.child(
                 col()
@@ -859,6 +924,13 @@ fn list(s: &Search, k: &Kit) -> El {
                         ),
                 );
             }
+        }
+    }
+    if matches!(s.read, Read::Ready) {
+        match s.sessions {
+            Sessions::Ok => {}
+            Sessions::SignIn => rows = rows.child(super::session::search_sign_in(k, retry_sessions)),
+            Sessions::Failed => rows = rows.child(super::session::search_failed(k, retry_sessions)),
         }
     }
     col()
@@ -1037,6 +1109,7 @@ mod tests {
                 .map(|f| match f {
                     Found::Topic(t) => t.id.to_string(),
                     Found::Ticket(t) => t.id.clone(),
+                    Found::Session(h) => super::super::session::hit_key(h),
                 })
                 .collect()
         })

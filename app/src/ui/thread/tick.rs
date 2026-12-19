@@ -197,7 +197,7 @@ mod tests {
         let long = if size == PHONE {
             "The rollout waits for the queue to drain, then the front door switches over and the old path stays up for a day."
         } else {
-            "The rollout waits for the queue to drain, then the front door switches over and the old path stays up for a day while design reads the logs twice."
+            "The rollout waits for the queue to drain, then the front door switches over and the old path stays up for a day while design reads the logs twice and then reads them a third time before anyone signs off on the move."
         };
         let posts = vec![
             owner_post(801, 0, "Is the rollout ready?", first),

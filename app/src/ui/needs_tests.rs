@@ -695,3 +695,119 @@ fn a_dismissed_thread_shows_in_unread_after_a_failed_needs_you_refresh() {
     assert!(has(&rt, "unread-215"), "{:?}", texts(&rt));
     assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
 }
+
+#[test]
+fn inbox_header_on_a_mac_card_is_52_points_tall() {
+    let fake = Arc::new(Fake::console());
+    let rt = needs(&fake, WIDE);
+    let top = rect(&rt, "needs")[1];
+    let (title, counts) = (rect(&rt, "inbox-title"), rect(&rt, "inbox-counts"));
+    // The two lines are one column centred in the header: its middle is half the header down.
+    let middle = (title[1] + counts[1] + counts[3]) / 2.0;
+    let header = 2.0 * (middle - top);
+    assert_eq!(header, 52.0, "the header is {header} points tall, not the card's 52");
+}
+
+/// The header's hairline: drawn in the main card, its opacity following the list's scroll.
+fn line(rt: &Runtime<State>) -> f32 {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("main-rule") && !e.exiting)
+        .expect("the main card's line")
+        .opacity
+}
+
+/// With no place open on the Mac, the main card draws Home's Inbox (`view_home`) with the card's
+/// header, and its line follows the list's scroll as Inbox's own screen does.
+#[test]
+fn home_inbox_in_the_main_card_has_the_card_header_and_its_scrolled_line() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, (1200.0, 420.0));
+    while read(&mut rt, |st| st.depth()) > 1 {
+        rt.update(|st, _| super::super::back(st));
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Home(_))));
+    let top = rect(&rt, "needs")[1];
+    let (title, counts) = (rect(&rt, "inbox-title"), rect(&rt, "inbox-counts"));
+    assert_eq!(title[3].max(counts[3]) + 2.0 * (title[1] - top), 52.0, "{title:?} {counts:?}");
+    assert!(counts[0] >= title[0] + title[2], "the count follows the title: {counts:?}");
+    let size = rt
+        .elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some("inbox-title"))
+        .and_then(|e| e.text_style)
+        .map(|s| s.size);
+    assert_eq!(size, Some(17.0));
+    assert_eq!(line(&rt), 0.0, "no line at the top");
+    let list = rect(&rt, "needs-list");
+    rt.wheel(list[0] + list[2] / 2.0, list[1] + 40.0, -60.0);
+    for _ in 0..20 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(line(&rt), 1.0, "the line while scrolled");
+}
+
+/// Under 900 points and on the iPhone Inbox keeps its header: 48 tall, its title at the body's
+/// size over the count, and no line under it.
+#[test]
+fn under_900_points_and_on_the_phone_inbox_keeps_its_header() {
+    for size in [(899.0, 800.0), PHONE] {
+        let mut rt = crate::ui_tests::home_ready(size);
+        crate::ui_tests::inbox(&mut rt);
+        let (title, counts) = (rect(&rt, "inbox-title"), rect(&rt, "inbox-counts"));
+        assert!(counts[1] >= title[1] + title[3], "{size:?}: the count under the title");
+        let style = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("inbox-title"))
+            .and_then(|e| e.text_style);
+        assert_ne!(style.map(|s| s.size), Some(17.0), "{size:?}");
+        assert!(!has(&rt, "main-rule") && !has(&rt, "main-card"), "{size:?}");
+    }
+}
+
+/// With no place open, while Home's read is out or failed the main card still has Inbox's
+/// header: the title at 17 and one quiet line, with its line under it kept off.
+#[test]
+fn home_inbox_keeps_its_card_header_while_home_loads_or_fails() {
+    use crate::ui::home::Read;
+    for failed in [false, true] {
+        let mut rt = crate::ui_tests::home_ready((1200.0, 800.0));
+        while read(&mut rt, |st| st.depth()) > 1 {
+            rt.update(|st, _| super::super::back(st));
+            for _ in 0..30 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        rt.update(|st, _| {
+            for (_, s) in st.screens.iter_mut() {
+                if let Screen::Home(h) = s {
+                    h.read = if failed { Read::Failed } else { Read::Loading };
+                }
+            }
+        });
+        for _ in 0..5 {
+            rt.frame(1.0 / 60.0);
+        }
+        let wait = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("header-wait") && !e.exiting)
+            .unwrap_or_else(|| panic!("no quiet line (failed {failed})"));
+        assert_eq!(wait.text.as_deref(), Some(if failed { "Could not read it" } else { "Loading" }));
+        let title = rect(&rt, "inbox-title");
+        assert!(wait.rect[0] >= title[0] + title[2] - 0.5, "the line follows the title");
+        let size = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("inbox-title"))
+            .and_then(|e| e.text_style)
+            .map(|s| s.size);
+        assert_eq!(size, Some(17.0));
+        assert_eq!(rect(&rt, "main-rule")[1] - rect(&rt, "main-card")[1], 52.0);
+        assert_eq!(line(&rt), 0.0);
+    }
+}

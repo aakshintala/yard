@@ -713,6 +713,8 @@ fn an_ordinary_threads_root_has_no_reply_in_its_swipe_bar_or_menu() {
 #[test]
 fn a_direct_threads_first_message_keeps_reply_and_answers_it() {
     let fake = Arc::new(Fake::console());
+    // At the Mac's 800 points, inside the card's 52-point header, the first message's actions
+    // still show and its Reply answers it.
     let mut rt = opened(&fake, WIDE, 90);
     hover(&mut rt, "acts-90");
     assert!(has(&rt, "acts-90-reply"), "{:?}", keys(&rt));

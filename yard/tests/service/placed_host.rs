@@ -139,8 +139,8 @@ fn a_lane_token_is_refused_placing_a_thread_and_a_non_keeper_role_places_it() {
     ok(
         "surveyor",
         &[
-            "work", "open", "--name", "Flakes", "--slug", "flakes", "--scope", "S", "--stream",
-            "--keeper", "flywheel", "--by", "surveyor",
+            "work", "open", "--name", "Flakes", "--slug", "flakes", "--scope", "S", "--keeper",
+            "flywheel", "--by", "surveyor",
         ],
     );
     let root = ok(

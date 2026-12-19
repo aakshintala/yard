@@ -554,11 +554,7 @@ impl Runner {
         if let Some(parent) = dir.parent() {
             fs::create_dir_all(parent).map_err(|error| io(parent, error))?;
         }
-        for part in parts
-            .iter()
-            .copied()
-            .chain([order.ticket.to_string().as_str()])
-        {
+        for part in parts.iter().copied().chain([order.key_ticket().as_str()]) {
             private_dir(&dir).map_err(|error| io(&dir, error))?;
             dir.push(part);
         }
@@ -694,7 +690,7 @@ impl Runner {
         arrived: Instant,
         open: impl FnOnce() -> bool,
     ) -> Result<Answer, PortError> {
-        let ticket = order.ticket.to_string();
+        let ticket = order.key_ticket();
         if key_ticket(key) != Some(ticket.as_str()) {
             return Err(failed(format!("key {key} is not of {ticket}")));
         }
@@ -1567,9 +1563,6 @@ impl Runner {
                 }
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
-                }
-                GitCall::ClampCeilings { worktree, merge } => {
-                    json(serde_json::to_value(git.clamp_ceilings(&worktree, &merge)?))
                 }
                 GitCall::AbortMerge { worktree } => {
                     json(serde_json::to_value(git.abort_merge(&worktree)?))

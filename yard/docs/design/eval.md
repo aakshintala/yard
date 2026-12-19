@@ -248,4 +248,4 @@ Ten tickets show a large difference and hide a small one. The report says so, an
 | Charter drafts | move.md section 9 |
 | The old tools read their repo from one setting | Section 3 |
 
-Identities enforcement, the box install, and parks.md's wait conditions, stale-park alert, rounds-report counts and moves are not needed: the eval runs on the host yard runs on today, on its own `yardd` (section 8.2).
+Identities enforcement, the install on yardd's host, and parks.md's wait conditions, stale-park alert, rounds-report counts and moves are not needed: the eval runs on the host yard runs on today, on its own `yardd` (section 8.2).

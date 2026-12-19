@@ -190,8 +190,8 @@ fn general_is_refused_by_the_write_even_when_a_store_holds_a_work_with_that_slug
     rusqlite::Connection::open(&world.config.database)
         .unwrap()
         .execute(
-            "INSERT INTO works (slug, name, kind, scope, opened_by, keeper, at, last_at)
-             VALUES ('general', 'The general', 'work', 'Scope', 'flywheel', NULL, 0, 0)",
+            "INSERT INTO works (slug, name, scope, opened_by, keeper, at, last_at)
+             VALUES ('general', 'The general', 'Scope', 'flywheel', NULL, 0, 0)",
             [],
         )
         .unwrap();

@@ -544,12 +544,12 @@ fn every_row_of_the_table_for_every_column() {
     assert!(!always_applied(&command(&["export", "--topic", "1"])));
     row(&["wait", "--for", "x", "--after", "0"], &facts, "yyyyyy---");
     row(&["resolve", "1", "--by", "x"], &facts, "yyyyy----");
-    // Pieces of work and streams: a role or the owner, never a lane.
+    // Channels: a role or the owner, never a lane.
     row(&["work", "list"], &facts, "yyyyyyyy-");
     let open = ["work", "open", "--name", "N", "--slug", "n", "--scope", "S"];
     row(&open, &facts, "yyyyy----");
-    let stream = [&open[..], &["--stream", "--keeper", "flywheel"]].concat();
-    row(&stream, &facts, "yyyyy----");
+    let kept = [&open[..], &["--keeper", "flywheel"]].concat();
+    row(&kept, &facts, "yyyyy----");
     row(&["topic", "place", "1", "--work", "n"], &facts, "yyyyy----");
     row(&["topic", "place", "1", "--general"], &facts, "yyyyy----");
     row(
@@ -1348,4 +1348,32 @@ fn a_verify_brief_offers_slot_run_only_when_the_token_permits_it() {
         !offered || permitted,
         "the brief offers `yard slot run` but the reviewer token refuses it"
     );
+}
+
+/// Anyone reads a shelf; only a role, the owner or admin changes one. Its
+/// rows hold under every `enforce` value.
+#[test]
+fn only_a_role_the_owner_or_admin_changes_a_shelf_and_anyone_reads_it() {
+    let facts = holding();
+    //                         oasfslwru
+    row(&["shelf", "ls", "kiln"], &facts, "yyyyyyyy-");
+    for args in [
+        &["shelf", "put", "kiln", "--ticket", "t-1"][..],
+        &[
+            "shelf",
+            "put",
+            "--general",
+            "--url",
+            "https://x.io",
+            "--title",
+            "X",
+        ][..],
+        &["shelf", "pin", "3"][..],
+        &["shelf", "unpin", "3"][..],
+        &["shelf", "rm", "3"][..],
+    ] {
+        row(args, &facts, "yyyyy----");
+        assert!(always_applied(&command(args)), "{args:?}");
+    }
+    assert!(always_applied(&command(&["shelf", "ls", "kiln"])));
 }

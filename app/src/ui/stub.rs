@@ -2,7 +2,7 @@
 //! (D-344-1). A screen that opens one whose ticket has not merged pushes a stub in its place.
 
 use crate::ui::Fit as _;
-use rune::{El, col, row, text};
+use rune::{El, col, text};
 use rune_kit::{Kit};
 
 use super::Device;
@@ -19,17 +19,15 @@ impl Stub {
 }
 
 /// `back` is false at the bottom of the stack, where there is nothing to go back to.
-pub fn view(stub: &Stub, k: &Kit, back: bool, _device: &Device) -> El {
-    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
+pub fn view(stub: &Stub, k: &Kit, back: bool, device: &Device) -> El {
+    let mut bar = super::card::bar(device);
     if back {
         bar = bar.child(
             super::icons::back(k),
         );
     }
     bar = bar.child(
-        text(stub.name.clone())
-            .font(k.ty.body_medium)
-            .color(k.c.text_base)
+        super::card::title(stub.name.clone(), device, k)
             .grow(1.0)
             .min_w(0.0)
             .fit(k)

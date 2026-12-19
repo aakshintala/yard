@@ -56,6 +56,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         // Drawn at the device's own size: the Mac's 115% is drawn by `text_size`'s tests and by
         // the access check (`access_tests::check`).
         text_size: 100,
+        card: None,
     }
 }
 
@@ -163,6 +164,22 @@ pub(crate) fn field_settled(st: &State) -> bool {
 
 pub(crate) fn home_settled(st: &State) -> bool {
     !matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Loading))
+}
+
+/// Home is read and, in a window `width` points wide from 900, the place the Mac opens beside it
+/// is open with its own read landed. The beside channel reads on a task of its own: a drawing
+/// taken before it lands has the channel's title alone, centred 6 points lower, and no line of
+/// counts (t-1040).
+pub(crate) fn home_and_beside_settled(width: f32) -> impl Fn(&State) -> bool {
+    move |st| {
+        home_settled(st)
+            && (width < ui::WIDE
+                || st.depth() > 1
+                    && !matches!(
+                        st.top(),
+                        Screen::Channel(c) if matches!(c.read, ui::channel::Read::Loading)
+                    ))
+    }
 }
 
 pub(crate) fn press(rt: &mut Runtime<State>, key: Key) {
@@ -503,6 +520,14 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "ticket-block",
         "ticket-rail",
         "ticket-facts",
+        "session",
+        "session-facts",
+        "session-ticket",
+        "session-events",
+        "session-notice",
+        "session-pruned",
+        "session-sign-in",
+        "search-sign-in",
         "reports",
         "reports-list",
         "reports-example-yard",
@@ -595,6 +620,12 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         .position(|e| e.key.as_deref() == Some("system-list"))
         .map(|at| (at, all[at].rect[1]));
     let keep: Vec<bool> = (0..all.len()).map(|i| shown(&all, i)).collect();
+    // On the Mac, Settings' card clips its list's rows at the list's foot, above the window's.
+    // The phone's drawings stay as kept (D-1016-3).
+    let held = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some("settings-list") && screen[2] != PHONE.0)
+        .map(|at| (at, all[at].rect[1] + all[at].rect[3]));
     for (i, e) in all.into_iter().enumerate().filter(|(i, _)| keep[*i]) {
         let key = e.key.as_deref().filter(|k| KEYS.contains(k) || is_tick(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
@@ -628,8 +659,11 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         // rasteriser (macOS and Linux sample different ones there): it is marked, with the colour the
         // text is set in, not sampled.
         let foot = screen[1] + screen[3];
+        let clip = held
+            .filter(|&(at, _)| i > at)
+            .map_or(foot, |(_, end)| end.min(foot));
         let sliver = text.is_some()
-            && seen.is_some_and(|[_, y, _, h]| y < foot && (foot - y) < h * 0.5 - 0.5);
+            && seen.is_some_and(|[_, y, _, h]| y < clip && (clip - y) < h * 0.5 - 0.5);
         let seen = seen.map(|[x, y, w, h]| {
             if text.is_some() && y + h > foot + 0.5 {
                 [x, y, w, (foot - y).max(0.0)]
@@ -1088,7 +1122,7 @@ fn home_with(profile: Profile, size: (f32, f32)) -> Runtime<State> {
     let fake = Arc::new(Fake::console());
     let mut rt = runtime_with(&fake, kept(KEPT), device(size, profile), size);
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
+    until(&mut rt, home_and_beside_settled(size.0));
     rt
 }
 
@@ -1096,7 +1130,7 @@ fn home_with(profile: Profile, size: (f32, f32)) -> Runtime<State> {
 pub(crate) fn home_ready(size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), size);
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
+    until(&mut rt, home_and_beside_settled(size.0));
     rt
 }
 
@@ -1515,7 +1549,7 @@ fn the_mac_keeps_the_list_beside_the_thread() {
         rt.frame(1.0 / 60.0);
     }
     assert!(has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
-    assert_eq!(rect(&rt, "rail")[2], 440.0);
+    assert_eq!(rect(&rt, "side-card")[2], 560.0);
     compare(&mut rt, "home-1200-rail");
 
     // Another place picked on the left closes the thread (app.md, On the Mac).
@@ -1749,11 +1783,8 @@ fn home_over(fetch: &Arc<Console>, size: (f32, f32)) -> Runtime<State> {
     );
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
-    if size.0 >= ui::WIDE {
-        // The Mac opens General once Home's read lands.
-        until(&mut rt, |st| st.depth() > 1);
-    }
+    // The Mac opens General once Home's read lands; wait for General's own read too.
+    until(&mut rt, home_and_beside_settled(size.0));
     rt
 }
 
@@ -2238,4 +2269,69 @@ fn mac_left_column_has_yard_rows_and_phone_home_has_direct() {
         );
         assert!(!t.iter().any(|s| s == "Roles"), "Roles at {size:?}: {t:?}");
     }
+}
+
+/// A console that answers from the fixtures, except the channel's page of threads, which waits
+/// at a gate until it is let through.
+struct HeldChannel {
+    asked: AtomicUsize,
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl Fetch for HeldChannel {
+    fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+        if url.contains("/api/topics?") {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            let open = self.open.lock().unwrap();
+            let (_open, timeout) = self
+                .opened
+                .wait_timeout_while(open, Duration::from_secs(10), |open| !*open)
+                .unwrap();
+            assert!(!timeout.timed_out(), "the gate was never opened");
+        }
+        Fake::console().get(url)
+    }
+}
+
+#[test]
+fn t1040_home_ready_waits_for_the_beside_channel() {
+    let held = Arc::new(HeldChannel {
+        asked: AtomicUsize::new(0),
+        open: Mutex::new(false),
+        opened: Condvar::new(),
+    });
+    let mut rt = headless(
+        ui::app(
+            Arc::clone(&held) as _,
+            kept(KEPT),
+            device(WIDE, Profile::None),
+        ),
+        WIDE,
+    );
+    rt.frame(0.0);
+    rt.update(|st, _| ui::home::refresh(st));
+    // Home is read and General is open beside it, its read held at the gate.
+    let start = Instant::now();
+    while !(held.asked.load(Ordering::SeqCst) > 0 && read(&mut rt, home_settled)) {
+        rt.frame(1.0 / 60.0);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "General never asked"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !read(&mut rt, home_and_beside_settled(WIDE.0)),
+        "settled while General's read is held"
+    );
+    assert!(!has(&rt, "channel-counts"));
+    *held.open.lock().unwrap() = true;
+    held.opened.notify_all();
+    until(&mut rt, home_and_beside_settled(WIDE.0));
+    assert!(
+        has(&rt, "channel-counts"),
+        "General's counts line is drawn once it is read"
+    );
 }

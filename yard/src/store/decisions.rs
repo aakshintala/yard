@@ -482,7 +482,10 @@ impl Store {
     /// cause `disputed`, before `unparked`, which does not name them. No fix
     /// round runs for them and no miss is written for them, so the next pass
     /// does not park on them again (t-263). A `spec_gap` park closes none,
-    /// and `not_a_gap` is refused on a `surveyor` park. On a `surveyor` park `unparked` names, as `findings`, the held
+    /// and `not_a_gap` is refused on a `surveyor` park. On a
+    /// `finding_stuck` park the stuck findings whose cause is `spec_gap` are
+    /// closed the same way, so the next verify does not keep them open and
+    /// park the ticket again (t-1059). On a `surveyor` park `unparked` names, as `findings`, the held
     /// findings left open: they leave the hold and one fix round runs with
     /// the ruling in its brief (D-239-4).
     ///
@@ -592,12 +595,13 @@ impl Store {
         }
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         // Only the triage role rules a `too_big` ticket whole, and only at
-        // that park (pipeline.md, "Splitting a big ticket", D-955-4).
+        // that park (pipeline.md, "Splitting a big ticket", D-955-4). Admin
+        // passes every role check (identities.md, section 1).
         let too_big = open_park(&rows) == Some(ParkReason::TooBig);
         if too_big {
             let repo = self.ticket(ticket)?.repo;
             let taker = self.routing.taker_in("too_big", None, Some(&repo));
-            if by != taker {
+            if by != taker && by != super::ADMIN {
                 return Err(StoreError::Refused {
                     ticket,
                     reason: format!(
@@ -634,6 +638,21 @@ impl Store {
                         && finding.body.starts_with(UNDECIDED)
                 })
                 .map(|finding| finding.id)
+                .collect(),
+            // A ruling on a `finding_stuck` park closes the stuck findings
+            // whose cause is `spec_gap`, as `yard settle` closes them: a
+            // gap already ruled was fixed and verified open twice, and a
+            // verify reads the finding's own text, so it would keep it open
+            // and park the ticket again (t-1059).
+            Some(ParkReason::FindingStuck) => facts
+                .stuck()
+                .into_iter()
+                .filter(|id| {
+                    facts
+                        .causes
+                        .iter()
+                        .any(|(known, cause)| known == id && *cause == super::Cause::SpecGap)
+                })
                 .collect(),
             _ => Vec::new(),
         };
