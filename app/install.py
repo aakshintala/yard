@@ -330,6 +330,26 @@ def check_notify_profile(settings: dict[str, str], platform: str) -> tuple[dict,
     return profile, data
 
 
+def this_mac_udid() -> str | None:
+    """This Mac's provisioning UDID, as `system_profiler SPHardwareDataType` prints it (the one a
+    Mac is registered by), else its hardware UUID; None when neither can be read."""
+    shown = run("system_profiler", "SPHardwareDataType").stdout
+    for label in ("Provisioning UDID", "Hardware UUID"):
+        found = re.search(rf"^\s*{label}:\s*(\S+)", shown, re.M)
+        if found:
+            return found.group(1)
+    return None
+
+
+def mac_notify_problem(udid: str | None, notify: dict) -> str | None:
+    """Why the Mac's notification extension profile will not run on this Mac: it does not list
+    it. macOS refuses to run the embedded extension then, and notifications keep the role-only
+    line. None when it lists this Mac, or when the Mac's UDID is unknown."""
+    if udid and udid not in notify.get("ProvisionedDevices", [udid]):
+        return "This Mac is not in the Mac notification extension profile: register it, then make the profile again"
+    return None
+
+
 def run(*cmd: str, **kw) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, check=False, text=True, capture_output=True, **kw)
 
@@ -413,6 +433,10 @@ def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict,
                 identity = choose_identity(settings, profile, platform)
             except Refused as e:
                 problems += e.problems
+        if platform == "mac" and notify is not None:
+            why = mac_notify_problem(this_mac_udid(), notify[0])
+            if why:
+                problems.append(why)
         if identity and notify is not None:
             allowed = {hashlib.sha1(c).hexdigest().upper() for c in notify[0].get("DeveloperCertificates", [])}
             if identity not in allowed:

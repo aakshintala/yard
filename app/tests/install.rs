@@ -1408,6 +1408,48 @@ fn a_mac_notification_extension_profile_for_the_iphone_or_another_identifier_is_
     std::fs::remove_dir_all(file.parent().unwrap()).ok();
 }
 
+/// The Mac's extension profile must list this Mac, as the iPhone's lists the phone: macOS will not
+/// run the embedded extension on a Mac the profile leaves out. `system_profiler` is a stand-in that
+/// prints one Mac, UDID-1.
+#[test]
+fn a_mac_the_notification_extension_profile_does_not_list_is_refused() {
+    let dir = scratch("mac-notify-device");
+    let bin = dir.join("bin");
+    fake_program(
+        &bin,
+        "system_profiler",
+        "printf '    Hardware UUID: HW-1\n    Provisioning UDID: UDID-1\n'",
+    );
+    let out = python_with(
+        &bin,
+        r#"print(install.this_mac_udid())
+def check(held):
+    print(install.mac_notify_problem(install.this_mac_udid(), {'ProvisionedDevices': held}))
+check(['UDID-2'])
+check(['UDID-1', 'UDID-2'])
+check(['HW-1'])
+print(install.mac_notify_problem(None, {'ProvisionedDevices': ['UDID-2']}))
+print(install.mac_notify_problem('UDID-1', {}))
+"#,
+    );
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "UDID-1",
+            "This Mac is not in the Mac notification extension profile: register it, then make the profile again",
+            "None",
+            // The hardware UUID is not the provisioning UDID when the Mac prints both.
+            "This Mac is not in the Mac notification extension profile: register it, then make the profile again",
+            // A Mac whose UDID cannot be read, or a profile with no device list, is let through.
+            "None",
+            "None",
+        ],
+        "{out}"
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// A matching Mac extension profile adds no problem of its own.
 #[test]
 fn a_matching_mac_notification_extension_profile_passes_the_settings_check() {

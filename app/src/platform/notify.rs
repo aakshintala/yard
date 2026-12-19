@@ -94,11 +94,19 @@ pub fn label_of(name: &str) -> String {
 /// with its notification extension, on the Mac and the iPhone alike. Under test the key is kept in
 /// memory for the whole run, as the Keychain keeps it across launches. Call it off the UI thread.
 pub fn key() -> Option<String> {
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
-    return crate::push_key::public(&super::keychain::Keychain);
     #[cfg(test)]
-    return crate::push_key::public(&*TEST_KEYS);
-    #[cfg(not(any(test, target_os = "macos", target_os = "ios")))]
+    let store: Option<&dyn crate::push_key::Store> = Some(&*TEST_KEYS);
+    #[cfg(not(test))]
+    let store = device_store();
+    store.and_then(crate::push_key::public)
+}
+
+/// Where this build keeps the key: the Keychain, on the Mac and the iPhone alike; none elsewhere.
+/// A test of `key` swaps in memory, so this selection is what a test of its own checks.
+fn device_store() -> Option<&'static dyn crate::push_key::Store> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    return Some(&super::keychain::Keychain);
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     None
 }
 
@@ -289,6 +297,17 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Mac keeps the key in the Keychain as the iPhone does, so it sends `key`; a build for
+    /// neither has no store. `key` itself runs on memory under test, so this is the check that the
+    /// Mac's production branch picks a store at all.
+    #[test]
+    fn the_mac_and_the_iphone_keep_their_key_in_the_keychain() {
+        assert_eq!(
+            device_store().is_some(),
+            cfg!(any(target_os = "macos", target_os = "ios"))
+        );
+    }
 
     #[test]
     fn the_mac_waits_only_until_rune_carries_the_hook() {

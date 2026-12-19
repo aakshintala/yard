@@ -19,7 +19,7 @@ use rune::PhotoPickerOptions;
 use rune::{AppHandle, FileDialogOptions, Tx};
 use serde_json::Value;
 
-#[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 mod keychain;
 #[cfg(all(target_os = "macos", not(test)))]
 mod mac;
