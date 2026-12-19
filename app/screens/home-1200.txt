@@ -43,11 +43,11 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-channel "" 300 36 892 756 bg=#e0e0e0 ink=#202020
-- "General" 316 52 63 21 bg=#e0e0e0 ink=#202020
-channel-counts "2 threads, 1 needs you" 387 56 117 12 bg=#e0e0e0 ink=#808080
-channel-shelf "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
-channel-list "" 300 89 892 550 bg=#e0e0e0 ink=#202020
+channel "" 301 36 890 756 bg=#e0e0e0 ink=#202020
+- "General" 317 52 63 21 bg=#e0e0e0 ink=#202020
+channel-counts "2 threads, 1 needs you" 388 56 117 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 1131 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
+channel-list "" 301 89 890 550 bg=#e0e0e0 ink=#202020
 - "2 Dec" 731 455 30 12 bg=#e0e0e0 ink=#808080
 - "Reply" 339 505 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 342 487 8 12 bg=#e0e0e0 ink=#202020

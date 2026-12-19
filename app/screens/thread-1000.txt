@@ -43,15 +43,15 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
-channel "" 300 36 692 756 bg=#e0e0e0 ink=#202020
-channel-counts "2 threads, 1 needs you" 387 56 117 12 bg=#e0e0e0 ink=#202020
-channel-shelf "" 932 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
-channel-list "" 300 89 692 550 bg=#e0e0e0 ink=#202020
-mark-owner "" 316 559 28 28 bg=#e0e0e0 ink=#e0e0e0
+channel "" 301 36 690 756 bg=#e0e0e0 ink=#202020
+channel-counts "2 threads, 1 needs you" 388 56 117 12 bg=#e0e0e0 ink=#202020
+channel-shelf "" 931 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
+channel-list "" 301 89 690 550 bg=#e0e0e0 ink=#202020
+mark-owner "" 317 559 28 28 bg=#e0e0e0 ink=#e0e0e0
 new-replies "" 522 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
-compose "" 312 643 668 138 bg=#e0e0e0 ink=#202020
-compose-text "" 314 689 664 34 bg=#e0e0e0 ink=#808080
-compose-send "" 922 722 44 44 bg=#e0e0e0 ink=#a0a0a0 label="Send"
+compose "" 313 643 666 138 bg=#e0e0e0 ink=#202020
+compose-text "" 315 689 662 34 bg=#e0e0e0 ink=#808080
+compose-send "" 921 722 44 44 bg=#e0e0e0 ink=#a0a0a0 label="Send"
 rail "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread "" 300 36 692 756 bg=#e0e0e0 ink=#202020
 thread-bar "" 300 36 692 52 bg=#e0e0e0 ink=#202020
