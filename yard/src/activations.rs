@@ -1124,6 +1124,7 @@ pub fn activation_dir(charter: &Path, role: &str, state: &Path) -> std::path::Pa
 
 #[cfg(test)]
 mod tests {
+    mod pass;
     mod standing;
     mod standup;
 
