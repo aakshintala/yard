@@ -98,7 +98,7 @@ pub fn take(
         || config.check_timeout(),
         |settings| config.repo_check_timeout(settings),
     );
-    let mut need = Need::of_ticket(config, store, &repo, lane);
+    let mut need = Need::of_ticket(config, store, &repo, lane).on_host(store, &host);
     need.hold_secs = Some(timeout.as_secs()).filter(|secs| *secs > 0);
     need.claim_within = Some(CLAIM_WITHIN);
     // After a restart a worker host's holds come back only once its worker
@@ -117,7 +117,13 @@ pub fn take(
             .ticket
             .is_some_and(|ticket| super::gate::fixes_red_main(store, ticket))
     };
-    match host_slots.take_refreshing(&key, bound, &need, &|_| {}, gone, fix_now) {
+    let marks = &mut |asked: &super::gate::Need| {
+        asked.ticket.map(|_| {
+            let now = asked.clone().on_host(store, &host);
+            (now.marked, now.level)
+        })
+    };
+    match host_slots.take_refreshing_marked(&key, bound, &need, &|_| {}, gone, fix_now, marks) {
         Ok(slot) if gone() => {
             host_slots.free_key(&key);
             Ok(output(

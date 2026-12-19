@@ -36,6 +36,10 @@ pub struct PushDevice {
     pub kind: String,
     /// `sandbox` or `production` for an app device; `None` for a browser.
     pub environment: Option<String>,
+    /// An app device's P-256 public key, raw X9.63 in base64, to which a
+    /// notification's title and card id are encrypted (app.md, Encrypted
+    /// notifications); `None` for a browser and an app that sent none.
+    pub device_key: Option<String>,
 }
 
 /// The Yard app, through Apple's push service.
@@ -70,7 +74,7 @@ impl Default for PushSwitches {
 }
 
 const COLUMNS: &str = "id, endpoint, p256dh, auth, label, bound_to, added_at, last_sent_at, \
-                       failing_since, kind, environment";
+                       failing_since, kind, environment, device_key";
 
 fn device(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushDevice> {
     Ok(PushDevice {
@@ -85,6 +89,7 @@ fn device(row: &rusqlite::Row<'_>) -> rusqlite::Result<PushDevice> {
         failing_since: row.get::<_, Option<i64>>(8)?.map(Timestamp),
         kind: row.get(9)?,
         environment: row.get(10)?,
+        device_key: row.get(11)?,
     })
 }
 
@@ -115,25 +120,29 @@ impl Store {
     }
 
     /// Store the Yard app on a device, by its push `token` and the
-    /// `environment` it registered under, or relabel the one with this
-    /// token. Returns its id. The token is in no event.
+    /// `environment` it registered under, with its `key` when it sent one,
+    /// or relabel the one with this token: its key is replaced, and cleared
+    /// when none is sent. Returns its id. The token and key are in no event.
     pub fn add_apns_device(
         &self,
         token: &str,
         environment: &str,
+        key: Option<&str>,
         label: &str,
         bound_to: &str,
         by: &str,
     ) -> Result<i64, StoreError> {
         let id: i64 = self.conn.query_row(
             "INSERT INTO push_subscriptions
-                 (endpoint, p256dh, auth, label, bound_to, added_at, kind, environment)
-             VALUES (?1, '', '', ?2, ?3, ?4, 'apns', ?5)
+                 (endpoint, p256dh, auth, label, bound_to, added_at, kind, environment,
+                  device_key)
+             VALUES (?1, '', '', ?2, ?3, ?4, 'apns', ?5, ?6)
              ON CONFLICT (endpoint) DO UPDATE SET
                  label = excluded.label, bound_to = excluded.bound_to,
-                 environment = excluded.environment, failing_since = NULL
+                 environment = excluded.environment, device_key = excluded.device_key,
+                 failing_since = NULL
              RETURNING id",
-            params![token, label, bound_to, self.now().0, environment],
+            params![token, label, bound_to, self.now().0, environment, key],
             |row| row.get(0),
         )?;
         self.audit_push(by, PUSH_SUBSCRIBED, json!({ "device": id, "label": label }))?;

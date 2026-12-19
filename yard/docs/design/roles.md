@@ -781,7 +781,7 @@ A post is tied to its activation by the column `posts.activation`, stamped from 
 | A role with no `[roles.<name>]` table or `activations = false` | Not moved yet |
 | The chief of staff (section 1, Areas) | By design, not because it has not moved yet: it holds the machines and the tools from outside yard, so it can repair a broken yard |
 | Lane agents | Already started per park by the conductor; unchanged |
-| Work that needs a watcher across hours with no event to wake on | Not covered. Express it as a commitment with a trigger or a time |
+| Work that needs a watcher across hours with no event to wake on | Not covered. Express it as a commitment with a trigger or a time. The run's own stalls, churn and idle lanes are the exception: `yardd`'s watch reads them and raises an alert (section 9, "The coordinator's watch duties") |
 
 Amended: owner 2026-12-19, one role per repo (the chief of staff's row).
 
@@ -800,6 +800,18 @@ A topic is one thing whether it takes two replies or a design session of hours. 
 ## 9. Experiment
 
 The first role moved is the build coordinator: the session that today files yard's tickets, answers parked questions, reads diffs and rebuilds `yardd`. Its role name is `coordinator`, a role of its own in config with its own token, so its record is not mixed with another role's in the comparison.
+
+### The coordinator's watch duties
+
+The long session also watched, every 30 minutes, for what no event reports. With no long session, `yardd` reads those conditions itself, with no model session, and raises each as an alert addressed to the coordinator only while it holds (D-1148-1). Each alert starts one `post` activation (section 3); a quiet half hour starts none and costs nothing. pipeline.md section 8 names each condition and its threshold.
+
+| Duty | The alert | What the coordinator does |
+|---|---|---|
+| A dead job | `stall:<ticket>`: a claimed ticket or open PR with no event for 45 minutes | Finds where the job died: the host, the worker, the pass. Restarts or unparks the ticket, or files the yard bug |
+| Churn | `churn:<ticket>`: the same park reason twice in a row, or 3 main merges or repairs with no green head | Reads why the loop repeats and breaks it: a ruling, a split, a blocker, or a yard bug filed |
+| Idle capacity | `idle:<host>`: a host with free lanes while tickets it may take have waited on a lane 10 minutes | Finds why placement passes the host over: its caps, its marks, a lane count gone wrong |
+
+Each alert's key in `[alerts]` (`stall`, `churn`, `idle`) must name the coordinator in the deployed config; the defaults name the pacing role, since a key may name only a configured role. Quota pacing is not a watch duty: the spend brake already holds a ticket at a cap.
 
 Steps:
 1. Commitments with ticket triggers, lessons, misses and recorded session usage (sections 2a, 2c and 6) are built. The long session uses commitments and lessons for 1 day. Each day's usage is measured from its transcript and recorded with `yard session record` (section 6). Misses are marked with `yard miss`.
@@ -967,6 +979,7 @@ Evidence: twelve compactions of one long session on Claude Code. Each of the ele
 Each role has one standing topic with the owner, of kind `dm`, opened by `yardd` when the role is configured. A second is refused. It has one session, which compacts as any other does.
 
 - A post from `owner` to the role with no ticket, no `reply_to`, no work and no tagged role lands in it as a reply. One with a ticket goes to the ticket's session.
+- Every post in it is stored as addressed to the role, whatever the client sent, and the role's own posts in it as addressed to the owner, so no other role's `post:<kind>` wake matches it (t-1147). A role tagged into it is still subscribed and sent the post. Posts stored before t-1147 keep the addressee `all` they were written with.
 - The console's Direct view of a role (console-api.md, `GET /api/direct/{role}`) shows every topic between the owner and the role that has no piece of work as one stream. It stays that: the standing topic and any topic split from it appear there together. Its composer always replies in the standing topic. When the role tags another role into the standing topic, the topic keeps its place in the stream (it is the standing topic, whatever its subscribers), though it also shows in General. The console calls a topic a thread; the store and these documents keep `topic` until the commands are renamed.
 - How the session posts in it (D-998-1): an answer to a message is `yard post --reply-to <post>` on that message or any post in its thread, and lands in that message's thread, as in a channel. A post on something new is top-level: `--reply-to` the standing topic's root, as the Direct composer does. Moving a message's thread to a channel is `yard topic place <post>`, which splits it out of the standing topic first (contracts.md).
 - A matter that needs more than a few exchanges gets its own topic: the role opens it (issue #66), with the ticket when there is one, and names it in the standing topic. The console's triage places it like any other topic.

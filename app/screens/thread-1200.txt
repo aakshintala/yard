@@ -167,7 +167,7 @@ question-18 "" 686 157 490 447 bg=#e0e0e0 ink=#202020
 - "One touch per approval, which is what you objected to." 726 452 438 22 bg=#e0e0e0 ink=#202020
 - "A, Keep it off, and use the console in a browser no agent drives" 710 490 442 20 bg=#e0e0e0 ink=#202020
 - "B, Keep the touch for approvals and buttons only" 710 532 442 20 bg=#e0e0e0 ink=#202020
-- "Add a note" 897 570 67 20 bg=#e0e0e0 ink=#202020
+- "Add a note" 710 570 67 20 bg=#e0e0e0 ink=#202020
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 - "https://example.invalid/x.png" 932 -1464 192 23 empty label="https://example.invalid/x.png"

@@ -593,6 +593,7 @@ fn need(repo: &str, mem_mb: u64, disk_gb: u64) -> Need {
         first: false,
         test_mem_mb: 0,
         test_disk_gb: 0,
+        ..Need::default()
     }
 }
 

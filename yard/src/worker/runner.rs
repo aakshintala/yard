@@ -1717,7 +1717,13 @@ impl Runner {
                     &descendant,
                 )?)),
                 GitCall::RemoveWorktree { repo } => {
-                    json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
+                    // A sweep sends one call a worktree: its removals share
+                    // one listing of Fiber's hub (t-1121).
+                    let removed = harness::fiber::forget::reuse_listing_within(
+                        std::time::Duration::from_secs(5),
+                        || git.remove_worktree(&repo, ticket),
+                    );
+                    json(serde_json::to_value(removed?))
                 }
                 GitCall::RemoveScratchCheckout { repo } => json(serde_json::to_value(
                     git.remove_scratch_checkout(&repo, ticket)?,

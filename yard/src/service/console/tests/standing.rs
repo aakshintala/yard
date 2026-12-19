@@ -142,7 +142,29 @@ fn a_reply_to_a_direct_message_starts_its_thread_and_reads_apart() {
     assert_eq!(ids.len(), 3, "{thread}");
     assert_eq!(ids[..2], [message, answer]);
     assert_eq!(thread["direct_in"], standing);
-    assert_eq!(thread["direct_role"], "flywheel", "{thread}");
+    // The thread names its role, and a reply sent to it is stored to it
+    // (t-1147), as the message and the reply with no `to` above are.
+    assert_eq!(thread["direct_role"], "flywheel");
+    assert_eq!(
+        json_of(&world, &format!("/api/topics/{standing}"))["direct_role"],
+        "flywheel"
+    );
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{message}/reply"),
+        json!({"text": "And another.", "to": "flywheel"}),
+    );
+    let owners: Vec<String> = world
+        .store
+        .topic(standing)
+        .unwrap()
+        .replies
+        .iter()
+        .filter(|p| p.sender == "owner")
+        .map(|p| p.addressee.clone())
+        .collect();
+    assert_eq!(owners, ["flywheel"; 3], "{owners:?}");
     // Seeing the conversation's newest message leaves the thread unread;
     // seeing the thread reads it.
     ok(
