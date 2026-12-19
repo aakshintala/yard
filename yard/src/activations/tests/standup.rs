@@ -1036,6 +1036,33 @@ fn a_reset_standup_session_does_not_adopt_the_improve_run_again() {
     assert!(!last.resumed, "{last:?}");
 }
 
+/// An unrestored compaction in the adopted conversation ends the turn
+/// `compacted` and asks for a fresh start (roles.md section 10): the retry,
+/// still inside the improve run's cache TTL, does not adopt it again.
+#[test]
+fn a_compacted_adopted_standup_turn_restarts_fresh_not_from_the_improve_run() {
+    let mut h = two("");
+    let (_, root) = opened_after(&mut h, Duration::from_secs(10 * 60));
+    let row = turn(&h, OTHER, root.id);
+    assert!(row.resumed, "{row:?}");
+    // The adopted conversation compacts, and no restore ran for it.
+    h.jobs.use_compactions_confirmed(Some(1));
+    h.tick();
+    assert_eq!(h.row(row.id).end_reason, Some(EndReason::Compacted));
+    let session = h.store.role_session(row.session_id.unwrap()).unwrap();
+    assert!(session.reset_at.is_some(), "{session:?}");
+    // The retry started in the same tick; its job is not the adopted one.
+    assert_ne!(session.job, row.handle);
+    let retry = h
+        .rows()
+        .into_iter()
+        .find(|next| next.retry_of == Some(row.id))
+        .unwrap();
+    // Only the first turn went on from a conversation.
+    assert_eq!(h.jobs.resumed().len(), 1);
+    assert!(!retry.resumed, "{retry:?}");
+}
+
 /// Past the harness's cache TTL (the test models are served by claude,
 /// an hour) the stand-up turn starts fresh from the full brief, as before.
 #[test]
