@@ -1371,9 +1371,20 @@ impl Store {
                         earlier = earlier_row.retry_of;
                         continue;
                     }
+                    // A failed resume is the free one unless it resumed an
+                    // unsettled end: its predecessor, past any interrupted
+                    // one, is then a restart, not the first try.
+                    let mut before = earlier_row.retry_of;
+                    while let Some(id) = before {
+                        let row = self.activation(id)?;
+                        if row.end_reason != Some(EndReason::Interrupted) {
+                            break;
+                        }
+                        before = row.retry_of;
+                    }
                     break !(earlier_row.resumed
                         && earlier_row.end_reason == Some(EndReason::Failed)
-                        && earlier_row.retry_of.is_none());
+                        && before.is_none());
                 }
             };
             match second_try {
