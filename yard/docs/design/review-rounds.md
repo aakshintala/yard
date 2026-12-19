@@ -369,7 +369,7 @@ The predictors from Evidence, and where each is answered:
 | New behaviour the area's document does not cover | The question pass, below |
 | A fix mixed with the check that proves it | The question pass, below |
 
-A new file `briefs/questions-task.md`, appended by `prepare` to the question brief of a `task` ticket only, as `check-repair.md` is appended:
+A new file `briefs/questions-task.md`, added by `prepare` to the question brief of a `task` ticket only, just before its `## How to end`, so it stays in the static text ahead of the ticket (t-1079):
 
 > ## Two more checks for a task
 >

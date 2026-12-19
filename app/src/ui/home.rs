@@ -3,8 +3,8 @@
 //! Settings gear at its top right and the floating "+" for a new thread (console-api.md, "The
 //! phone, under 900px"); from 900 the same parts, with the search capsule and Inbox, are the left
 //! column, and the Mac opens on the place last open, or General (console-api.md, "The Mac's
-//! shell, from 900px"). A new thread
-//! opens as a stub until its ticket merges; System, a channel and a thread open as themselves.
+//! shell, from 900px"). The "+"
+//! opens the menu of places (`new_thread.rs`); System, a channel and a thread open as themselves.
 
 use crate::ui::Fit as _;
 use std::cell::Cell;
@@ -1040,29 +1040,9 @@ fn new_thread_side(k: &Kit) -> f32 {
 }
 
 /// New thread under 900 points: a round 52 point "+" floating above the bar at the right, on
-/// home only (console-api.md, "A new thread"). It opens a stub until its screen is built.
-fn new_thread(k: &Kit) -> El {
-    let side = new_thread_side(k);
-    col()
-        .key("home-new")
-        .w(side)
-        .h(side)
-        .radius(side / 2.0)
-        .items_center()
-        .justify_center()
-        .fill(k.c.bg_base)
-        .border(1.0, k.c.border_muted)
-        .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
-        .role("button")
-        .label("New thread")
-        .on_press(open_stub("New thread".into()))
-        .child(
-            text("+")
-                .font(k.ty.body_medium)
-                .color(k.c.text_base)
-                .a11y_hidden(),
-        )
-        .pin(None, None, Some(16.0), Some(8.0))
+/// home only (console-api.md, "A new thread"). It opens the menu of places (`new_thread.rs`).
+fn new_thread(open: bool, k: &Kit) -> El {
+    super::new_thread::plus(new_thread_side(k), open, k).pin(None, None, Some(16.0), Some(8.0))
 }
 
 pub(super) fn go_home(st: &mut State) {
@@ -1116,7 +1096,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         .children(warning(device, k))
         .child(list(home, body, 0.0))
         .children(home.pill.then(|| yard_pill(k)))
-        .child(new_thread(k))
+        .child(new_thread(device.new_thread, k))
 }
 
 /// How far the list scrolls before the large "Yard" is under the top, in points.

@@ -30,8 +30,10 @@ fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_ch
     assert!(prompt.contains("line 51\n") && prompt.contains("line 250"));
     assert!(!prompt.contains("line 50\n"));
     assert!(prompt.contains(&format!("`{}`", log.display())));
-    // The section follows the ticket, inside the build brief.
+    // The failure follows the ticket; the rules for repairing it are static
+    // text before the ticket (t-1079).
     assert!(prompt.find("## The local check failed") > prompt.find("## Ticket"));
+    assert!(prompt.find("## Repairing the local check") < prompt.find("## Ticket"));
     assert!(!prompt.contains("{{"));
 }
 
@@ -110,11 +112,12 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
 
     let prompt = fs::read_to_string(setup.root.join("state/t-3-fix-1-1/prompt.md")).unwrap();
     assert!(
-        prompt.contains("# Finish the merge of main into t-3"),
+        prompt.contains("# Finish the merge of main into a ticket's branch\n"),
         "{prompt}"
     );
-    assert!(prompt.contains("(abc123)"));
+    assert!(prompt.contains("Main is at abc123."));
     assert!(prompt.contains("- `src/lib.rs`\n- `README.md`\n"));
+    assert!(prompt.contains("## Ticket t-3\n"), "{prompt}");
     assert!(!prompt.contains("Fix review findings"));
     assert!(!prompt.contains("{{"));
 }
@@ -136,7 +139,7 @@ fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section
 
     let prompt = fs::read_to_string(setup.root.join("state/t-3-review-1-1/prompt.md")).unwrap();
     assert!(
-        prompt.contains("# Review the merge of main into t-3"),
+        prompt.contains("# Review the merge of main into a ticket's branch\n"),
         "{prompt}"
     );
     assert!(prompt.contains("this is how a conflict with the base branch was resolved"));

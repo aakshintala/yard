@@ -1,4 +1,4 @@
-# Verify fixes on {{ticket}}
+# Verify fixes on a ticket
 
 You are judging whether the findings below are closed by the last fix. This is a scoped verify, not a review: do not review the rest of the change. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job with `yard job end`, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
@@ -23,15 +23,6 @@ You may add a new finding only when it is a P1 (wrong results, a crash, lost dat
 
 Each pre-existing finding and each `elsewhere` string becomes a ticket, and you name it: give `titles`, one for every finding in `preexisting` by its id, and one for every `elsewhere` string as `elsewhere:<index>`, counted from 0 in the order you list them. A title is one line, no longer than the limit the ticket section below gives in characters, and says the outcome as a user of the code would: "An empty widget list no longer crashes", not "Pre-existing: src/widget.rs:40-52 panics when…". The finding's text goes first in the ticket's body, so the title need not repeat its file and line. A title missing, empty or too long is replaced by one cut from the finding's text.
 
-## Findings
-
-{{findings}}
-
-{{docs}}
-## Ticket
-
-{{brief}}
-
 ## How to end
 
 End the job with `yard job end <outcome> --form -`, with the form, a JSON object, on stdin: `yard job end <outcome> --form - <<'EOF'`, the object, then `EOF`. This is the one action you take, and it writes no file. yard checks the form and says which field is wrong; correct it and run the command again until it says `recorded`. Then stop: your last message is not read. Your token runs this one command and nothing else.
@@ -41,3 +32,12 @@ The form's `findings` names every finding above, by its id, as `open` or `closed
 ```json
 {"findings": {"12": "open", "14": "closed"}, "quotes": {"12": {"file": "src/widget.rs", "line": "let fields = text.split(',');", "why": "widget_splits_fields passes one field, so it never reaches the second comma"}}, "new": ["src/widget.rs:51: the fix leaks the file handle"], "surveyor": [], "preexisting": [14], "causes": {"12": "test_gap"}, "elsewhere": ["src/list.rs:9: the list drops its last item"], "titles": {"14": "A widget refuses a fifth item", "elsewhere:0": "A list keeps its last item"}}
 ```
+
+{{docs}}
+## Findings
+
+{{findings}}
+
+## Ticket {{ticket}}
+
+{{brief}}
