@@ -684,13 +684,13 @@ fn review_models(world: &World, ticket: TicketId) -> Vec<String> {
 }
 
 /// The ticket's pushed head, as its newest `push.done` names it.
-fn pushed_head(world: &World, ticket: TicketId) -> String {
+pub(super) fn pushed_head(world: &World, ticket: TicketId) -> String {
     let events = world.store.events(ticket).unwrap();
     let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
     pushed.payload["commit"].as_str().unwrap().to_string()
 }
 
-fn approve(world: &World, ticket: TicketId, role: &str, head: &str) {
+pub(super) fn approve(world: &World, ticket: TicketId, role: &str, head: &str) {
     append(
         world,
         ticket,

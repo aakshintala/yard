@@ -1003,10 +1003,22 @@ pub enum Event {
     /// `role` approved the head `head` for merge (`yard approve` by the repo's
     /// `second_review.role`). It counts only while `head` is the head being
     /// merged and `role` is the repo's current `second_review.role`: a new head
-    /// needs a new approval. It is an annotation: it leaves a park the ticket's
-    /// last record. Not a conductor event.
+    /// needs a new approval, unless it carries (`second_review.carried`). It
+    /// is an annotation: it leaves a park the ticket's last record. Not a
+    /// conductor event.
     #[serde(rename = "second_review.approved")]
     SecondReviewApproved { role: String, head: CommitSha },
+    /// The merge step carried `role`'s approval of `from` to the head being
+    /// merged, `to` (move.md, "A second review for named paths"): every
+    /// commit after `from` up to `to`, first parent, is a merge of main, and
+    /// the diff of `to` against where it left main is byte-identical to that
+    /// of `from`. It then counts as `role`'s approval of `to`.
+    #[serde(rename = "second_review.carried")]
+    SecondReviewCarried {
+        role: String,
+        from: CommitSha,
+        to: CommitSha,
+    },
     /// The model job `job` of `kind` failed without reaching a model, as `rule`
     /// shows, or is a build (not a check repair or a merge) that the runner
     /// read as succeeded, whatever its text says, with no `yard job end`
