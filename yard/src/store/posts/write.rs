@@ -127,8 +127,8 @@ impl Store {
     }
 
     /// [`Store::new_post_tagged`], opening the topic already placed in the
-    /// piece of work or stream `work` names, with `key` when it is a
-    /// stream's (console-api.md, "Pieces of work and streams"). Fails,
+    /// channel `work` names, with `key` when it has one (console-api.md,
+    /// "Channels"). Fails,
     /// writing nothing, when `work` names no row or the post is no topic
     /// root, on a `key` without a stream, and on a `key` the stream holds
     /// an open thread with already.
@@ -171,8 +171,7 @@ impl Store {
     }
 
     /// Write a post that tags the names in `tags`, opens the topic placed
-    /// in the piece of work or stream `work` names (with `key` for a
-    /// stream's), and, on a decision, has the reach `asked`, and return it
+    /// in the channel `work` names (with `key` when it has one), and, on a decision, has the reach `asked`, and return it
     /// with its id. Fails, writing nothing, on a bad name, a blank body, a
     /// first line over 140 bytes ([`check_headline`]), an unknown ticket or
     /// post, a reply, answer or question that the topic rules refuse (a
