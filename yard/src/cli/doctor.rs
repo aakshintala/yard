@@ -694,6 +694,59 @@ fn worker_config_path<'a>(named: Option<&'a Path>, installed: &'a Path) -> Optio
     named.or_else(|| installed.exists().then_some(installed))
 }
 
+/// The mode INSTALL.md gives a lane host's `worker.toml`: the worker's
+/// group reads it, and no other user can, since it may hold the worker's
+/// token.
+const WORKER_CONFIG_MODE: u32 = 0o640;
+
+/// The worker config's mode and owner, by stat alone, so a user that cannot
+/// read the file still checks it. It fails when the group can write it or
+/// another user can read or write it; the note names its owner and group.
+/// When this user cannot read it, the note says the worker token's lines,
+/// which need its contents, are left out.
+fn worker_config_check(path: &Path) -> Check {
+    use std::os::unix::fs::MetadataExt;
+    let name = format!("worker config {}", path.display());
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(error) => return Check::new(name, Err(format!("{}: {error}", path.display()))),
+    };
+    let mode = meta.mode() & 0o7777;
+    let owner = crate::accounts::user_name(meta.uid()).unwrap_or_else(|| meta.uid().to_string());
+    let group = crate::accounts::group_name(meta.gid()).unwrap_or_else(|| meta.gid().to_string());
+    let problem = match worker_config_mode(mode) {
+        Ok(()) => Ok(()),
+        Err(problem) => Err(format!("{}: {problem}", path.display())),
+    };
+    let unreadable = matches!(
+        fs::File::open(path),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+    );
+    let note = match unreadable {
+        false => format!("{owner}:{group} {mode:04o}"),
+        true => format!(
+            "{owner}:{group} {mode:04o}; not readable by this user, so the worker token's \
+             lines are left out"
+        ),
+    };
+    Check {
+        note: Some(note),
+        ..Check::new(name, problem)
+    }
+}
+
+/// Whether a worker config's permission bits keep it from other users:
+/// no group write and nothing for others.
+fn worker_config_mode(mode: u32) -> Result<(), String> {
+    match mode & 0o027 {
+        0 => Ok(()),
+        _ => Err(format!(
+            "mode {mode:04o} lets other users read or write it, wants {WORKER_CONFIG_MODE:04o} \
+             (owner root, group yard-worker)"
+        )),
+    }
+}
+
 /// Whether the user `uid` can create, rename and remove files in `dir`: write
 /// and search permission through the directory's owner, group or others.
 pub fn can_write_dir(dir: &Path, uid: u32) -> bool {
@@ -920,15 +973,25 @@ pub fn cli(args: impl IntoIterator<Item = OsString>) -> u8 {
         args.worker_config.as_deref(),
         Path::new(INSTALLED_WORKER_CONFIG),
     );
-    let worker = match worker_path.map(crate::worker::WorkerConfig::load) {
+    // Its mode and owner come from a stat, which needs no read: the install's
+    // 0640 root:yard-worker file is one the user `yard` cannot read.
+    let mode_check = worker_path.map(worker_config_check);
+    let readable = |path: &Path| match fs::File::open(path) {
+        Err(error) => error.kind() != std::io::ErrorKind::PermissionDenied,
+        Ok(_) => true,
+    };
+    let worker = match worker_path.filter(|path| readable(path)) {
         None => None,
-        Some(Ok(worker)) => Some(worker),
-        Some(Err(error)) => {
-            let _ = writeln!(out, "FAIL worker config: {error}");
-            return 1;
-        }
+        Some(path) => match crate::worker::WorkerConfig::load(path) {
+            Ok(worker) => Some(worker),
+            Err(error) => {
+                let _ = writeln!(out, "FAIL worker config: {error}");
+                return 1;
+            }
+        },
     };
     let mut checks = all_checks(&config);
+    checks.extend(mode_check);
     checks.extend(token_checks(&config, worker.as_ref()));
     for file in &args.worker {
         match crate::worker::WorkerConfig::load(file) {

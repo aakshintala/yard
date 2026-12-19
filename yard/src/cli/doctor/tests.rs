@@ -1213,3 +1213,66 @@ fn the_start_checks_leave_a_store_connections_locks_alone() {
     drop(store);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A `worker.toml` another user can read fails doctor, which wants 0640.
+#[test]
+fn doctor_fails_a_worker_toml_readable_by_others() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("worker-toml-mode");
+    let path = install(&dir);
+    let worker = dir.join("worker.toml");
+    fs::write(&worker, include_str!("../../../worker.example.toml")).unwrap();
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o644)).unwrap();
+    let code = cli([
+        "doctor".into(),
+        "--config".into(),
+        path.into(),
+        "--worker-config".into(),
+        worker.into(),
+    ]);
+    assert_eq!(code, 1, "0644 worker.toml should fail doctor");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The install's `worker.toml`, 0640 root:yard-worker, passes doctor run as
+/// `yard`, a user that cannot read it: mode 0040 keeps this test's own user,
+/// the file's owner, from reading it the same way.
+#[test]
+fn doctor_passes_a_worker_toml_it_cannot_read_at_the_installs_mode() {
+    for mode in [0o640, 0o040] {
+        let dir = temp_dir(&format!("worker-toml-{mode:o}"));
+        let path = install(&dir);
+        let worker = dir.join("worker.toml");
+        fs::write(&worker, include_str!("../../../worker.example.toml")).unwrap();
+        fs::set_permissions(&worker, fs::Permissions::from_mode(mode)).unwrap();
+        let check = worker_config_check(&worker);
+        assert_eq!(check.problem, None, "mode {mode:o}");
+        let code = cli([
+            "doctor".into(),
+            "--config".into(),
+            path.into(),
+            "--worker-config".into(),
+            worker.into(),
+        ]);
+        assert_eq!(code, 0, "mode {mode:o} worker.toml should pass doctor");
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
+/// A `worker.toml` at 0644 fails, and the failure names the file, the mode it
+/// has and the mode it wants.
+#[test]
+fn a_worker_toml_readable_by_others_names_the_file_and_the_mode_wanted() {
+    let dir = temp_dir("worker-toml-names");
+    let worker = dir.join("worker.toml");
+    fs::write(&worker, include_str!("../../../worker.example.toml")).unwrap();
+    fs::set_permissions(&worker, fs::Permissions::from_mode(0o644)).unwrap();
+    let check = worker_config_check(&worker);
+    let problem = check.problem.expect("0644 should fail");
+    assert!(problem.contains(&worker.display().to_string()), "{problem}");
+    assert!(problem.contains("mode 0644"), "{problem}");
+    assert!(problem.contains("wants 0640"), "{problem}");
+    assert!(worker_config_mode(0o664).is_err());
+    assert!(worker_config_mode(0o600).is_ok());
+    let _ = fs::remove_dir_all(&dir);
+}
