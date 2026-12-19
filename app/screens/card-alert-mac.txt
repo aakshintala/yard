@@ -70,27 +70,27 @@ compose "" 313 599 298 182 bg=#e0e0e0 ink=#202020
 compose-text "" 315 689 294 34 bg=#e0e0e0 ink=#808080
 compose-send "" 553 722 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
-thread "" 633 36 558 756 bg=#e0e0e0 ink=#202020
-thread-bar "" 633 36 558 52 bg=#e0e0e0 ink=#202020
-back "" 649 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-thread-heading "Thread" 701 52 58 21 bg=#e0e0e0 ink=#202020
-thread-place "General" 767 52 48 20 bg=#e0e0e0 ink=#606060 label="General"
-thread-more "" 1142 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
-- "⋯" 1154 52 9 20 bg=#e0e0e0 ink=#202020
-thread-posts "" 633 89 558 527 bg=#e0e0e0 ink=#202020
-thread-top "" 649 375 526 16 bg=#e0e0e0 ink=#e0e0e0
+thread "" 632 36 560 756 bg=#e0e0e0 ink=#202020
+thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
+back "" 648 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 700 52 58 21 bg=#e0e0e0 ink=#202020
+thread-place "General" 766 52 48 20 bg=#e0e0e0 ink=#606060 label="General"
+thread-more "" 1143 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 1155 52 9 20 bg=#e0e0e0 ink=#202020
+thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020
+thread-top "" 648 375 528 16 bg=#e0e0e0 ink=#e0e0e0
 - "Wed 2 Dec 2026" 868 403 88 12 bg=#e0e0e0 ink=#606060
-- "Reply" 634 467 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Y" 659 439 8 12 bg=#e0e0e0 ink=#202020
-- "Yard" 687 431 28 20 bg=#e0e0e0 ink=#202020
-- "12:58" 721 435 28 12 bg=#e0e0e0 ink=#808080
-dismiss-60 "Dismiss" 1134 435 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
-- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 687 453 488 45 bg=#e0e0e0 ink=#202020
-- "Show the detail" 699 504 96 20 bg=#e0e0e0 ink=#202020
-- "Surveyor added flywheel." 649 532 526 12 bg=#e0e0e0 ink=#808080
-- "Reply" 672 571 29 12 bg=#e0e0e0 ink=#202020
-- "Flywheel" 687 560 56 20 bg=#e0e0e0 ink=#202020
-- "13:00" 749 564 28 12 bg=#e0e0e0 ink=#808080
-- "Undoing the merge." 687 582 488 22 bg=#e0e0e0 ink=#202020
-reply "" 651 675 522 51 bg=#e0e0e0 ink=#808080
-send "" 1117 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+- "Reply" 633 467 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Y" 658 439 8 12 bg=#e0e0e0 ink=#202020
+- "Yard" 686 431 28 20 bg=#e0e0e0 ink=#202020
+- "12:58" 720 435 28 12 bg=#e0e0e0 ink=#808080
+dismiss-60 "Dismiss" 1135 435 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
+- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 686 453 490 45 bg=#e0e0e0 ink=#202020
+- "Show the detail" 698 504 96 20 bg=#e0e0e0 ink=#202020
+- "Surveyor added flywheel." 648 532 528 12 bg=#e0e0e0 ink=#808080
+- "Reply" 671 571 29 12 bg=#e0e0e0 ink=#202020
+- "Flywheel" 686 560 56 20 bg=#e0e0e0 ink=#202020
+- "13:00" 748 564 28 12 bg=#e0e0e0 ink=#808080
+- "Undoing the merge." 686 582 490 22 bg=#e0e0e0 ink=#202020
+reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
+send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

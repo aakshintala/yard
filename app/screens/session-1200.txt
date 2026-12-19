@@ -42,9 +42,9 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-session "" 301 36 890 756 bg=#e0e0e0 ink=#202020
-back "" 317 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "Session 12" 369 50 806 21 bg=#e0e0e0 ink=#202020
+session "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Session 12" 368 50 808 21 bg=#e0e0e0 ink=#202020
 session-events "" 386 84 720 708 bg=#e0e0e0 ink=#202020
 session-facts "" 402 84 688 24 bg=#e0e0e0 ink=#202020
 session-ticket "t-49" 402 88 27 20 bg=#e0e0e0 ink=#202020 label="Ticket t-49"

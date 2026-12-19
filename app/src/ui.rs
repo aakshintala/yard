@@ -1000,13 +1000,13 @@ fn wide(
             0.0
         }
     });
-    // What a pane is drawn in: its card's width inside the card's two side hairlines.
+    // What a pane is drawn in: its card's width.
     let drawn_width = if side_card > 0.0 {
         width - left - side_card - 2.0 * CARD_GAP
     } else {
         width - left - CARD_GAP
-    } - 2.0 * CARD_BORDER;
-    let side_inner = side_card - 2.0 * CARD_BORDER;
+    };
+    let side_inner = side_card;
     // Each pane draws its own header and the line under it from its card (`card`).
     let main_device = Device {
         card: Some(st.cards[0].clone()),
@@ -1046,7 +1046,17 @@ fn wide(
         .h_full()
         .min_h(0.0)
         .min_w(0.0)
-        .child(framed(k, "main-card", main));
+        .child(framed(
+            k,
+            "main-card",
+            main,
+            // Only the channel's post rows fill over the card's sides (t-1050).
+            if matches!(place, Some(Screen::Channel(_))) {
+                CARD_BORDER
+            } else {
+                0.0
+            },
+        ));
     let mut out = row()
         .w_full()
         .h_full()
@@ -1085,7 +1095,7 @@ fn wide(
             .h_full()
             .min_h(0.0)
             .fill(k.c.bg_base)
-            .child(framed(k, "side-card", inner));
+            .child(framed(k, "side-card", inner, 0.0));
         if side_card > 0.0 {
             let w = side_card + CARD_GAP;
             beside = Some((drawn.w(w), width - w - CARD_GAP / 2.0));
@@ -1117,7 +1127,7 @@ const CARD_RADIUS: f32 = 14.0;
 /// A content pane from 900 points, as a card on the window's base (console-api.md, The Mac's
 /// shell, "A card"): a hairline border and corners of 14, the pane clipped to them. The holder
 /// keeps the pane's own rect, so the widths that drag are the pane's, gap included.
-fn framed(k: &Kit, key: &str, pane: El) -> El {
+fn framed(k: &Kit, key: &str, pane: El, inset: f32) -> El {
     col()
         .w_full()
         .h_full()
@@ -1137,10 +1147,10 @@ fn framed(k: &Kit, key: &str, pane: El) -> El {
                 .radius(CARD_RADIUS)
                 .border(CARD_BORDER, k.c.border_muted)
                 .clip_rounded(CARD_RADIUS)
-                // The border takes no layout room, and a pane's rows fill their own surface (a
-                // post's swipe row does), so the pane sits inside its sides rather than over them
-                // (t-1050). The header and composer leave the top and foot clear.
-                .px(CARD_BORDER)
+                // The border takes no layout room, and a channel's post rows fill their own
+                // surface (a swipe row does), so that pane sits inside its sides rather than over
+                // them (t-1050). The header and composer leave the top and foot clear.
+                .px(inset)
                 .child(pane),
         )
 }

@@ -288,9 +288,8 @@ fn the_folds_follow_the_width_the_list_is_drawn_in() {
     // at its right, 792 wide: the menus fold.
     let mut rt = listed(MAC);
     assert!(has(&rt, "tickets-filters") && !has(&rt, "tickets-labels"));
-    // At 1110 and the left column narrowed to 180 the list is 920 wide inside its card's two
-    // hairlines: the four menus show.
-    rt.set_viewport((1110.0, 800.0), 2.0);
+    // At 1108 and the left column narrowed to 180 the list is 920 wide: the four menus show.
+    rt.set_viewport((1108.0, 800.0), 2.0);
     rt.update(|st, _| st.widths.left = 180.0);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
