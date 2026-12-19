@@ -378,7 +378,7 @@ fn an_activating_role_with_no_daily_budget_is_warned_about_and_a_long_session_is
     let config = Config::parse(&full, Path::new("")).unwrap();
     assert!(config.warnings().is_empty());
     assert!(config.park_routing().unbudgeted.is_empty());
-    let tables = "\n[roles.reviewer]\n\n[roles.builder]\nmax_tokens_per_day = 500000\n\
+    let tables = "\n[roles]\nstandup_chair = \"reviewer\"\n\n[roles.reviewer]\n\n[roles.builder]\nmax_tokens_per_day = 500000\n\
                       \n[roles.session]\nactivations = false\n";
     let config = Config::parse(&(full + tables), Path::new("")).unwrap();
     assert!(config.role("reviewer").activations);
@@ -517,7 +517,7 @@ fn workflows_is_the_one_grant_switchyards_by_default() {
     assert_eq!(grants(&config, "flywheel"), Some(vec![]));
     assert_eq!(grants(&config, "switchyard"), Some(vec![Workflows]));
     assert_eq!(grants(&config, "coordinator"), None);
-    let tables = "\n[roles.coordinator]\nmay = [\"workflows\"]\n\n\
+    let tables = "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\nmay = [\"workflows\"]\n\n\
                       [roles.switchyard]\nmay_not = [\"workflows\"]\n";
     let config = Config::parse(&(full.clone() + tables), Path::new("")).unwrap();
     assert_eq!(grants(&config, "coordinator"), Some(vec![Workflows]));
@@ -574,15 +574,19 @@ fn the_built_ins_are_roles_whether_or_not_the_table_names_them() {
     assert_eq!(names(""), "surveyor flywheel switchyard");
     assert_eq!(names("\n[roles]\n"), "surveyor flywheel switchyard");
     assert_eq!(
-        names("\n[roles.design]\n\n[roles.coordinator]\n"),
+        names("\n[roles]\nstandup_chair = \"design\"\n\n[roles.design]\n\n[roles.coordinator]\n"),
         "design coordinator surveyor flywheel switchyard"
     );
     assert_eq!(
-        names("\n[roles.flywheel]\n\n[roles.coordinator]\n"),
+        names(
+            "\n[roles]\nstandup_chair = \"flywheel\"\n\n[roles.flywheel]\n\n[roles.coordinator]\n"
+        ),
         "flywheel coordinator surveyor switchyard"
     );
     assert_eq!(
-        names("\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n"),
+        names(
+            "\n[roles]\nstandup_chair = \"coordinator\"\n\n[roles.coordinator]\nmay = [\"workflows\"]\n\n[roles.switchyard]\n"
+        ),
         "coordinator switchyard surveyor flywheel"
     );
 }
