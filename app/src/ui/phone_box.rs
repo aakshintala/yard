@@ -60,10 +60,18 @@ pub struct Parts {
 
 /// The text field as the box's state wants it: one line while not focused; while focused,
 /// growing with its text up to 40% of the screen's height. The box draws its own border.
+///
+/// The keyboard's Return makes a new line and Send sends (app.md, Lists and quotes), so the
+/// field asks for a plain Return: Rune then shows the keyboard's default return key, not "send"
+/// (t-1141).
 pub fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
-    let field = field.plain().width(None).on_key_preview(
-        move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| super::mac_box::key(st, to, ev, tx),
-    );
+    let field = field
+        .plain()
+        .width(None)
+        .return_inserts_newline(true)
+        .on_key_preview(move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            super::mac_box::key(st, to, ev, tx)
+        });
     if device.boxed.on == Some(to) {
         field
             .auto_grow(1, 64)
@@ -452,6 +460,26 @@ pub(crate) mod tests {
             _ => String::new(),
         });
         assert!(draft.contains("second"), "the draft stays: {draft:?}");
+    }
+
+    /// Return makes a new line in the iPhone box and sends nothing (t-1141): the field asks for a
+    /// plain Return, which is also what gives the keyboard its default return key, not "send".
+    #[test]
+    fn return_inserts_newline_in_the_reply_box_and_sends_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        focus(&mut rt);
+        for c in "Hi".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        press(&mut rt, Key::Enter);
+        frame(&mut rt);
+        let draft = crate::ui_tests::read(&mut rt, |st| match st.top() {
+            Screen::Thread(t) => t.draft.text.clone(),
+            _ => String::new(),
+        });
+        assert_eq!(draft, "Hi\n", "Return made a new line and sent nothing");
+        assert!(has(&rt, "phone-controls"), "the box keeps its focus");
     }
 
     #[test]
