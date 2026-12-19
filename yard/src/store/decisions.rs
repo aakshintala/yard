@@ -742,7 +742,7 @@ impl Store {
             waive_proof: proof == Some(Proof::Waived),
             recheck,
             why: None,
-            pushed: None,
+            pushed: super::workflow_edits::pushed_commit(&pushed),
         };
         let (name, payload) = unparked.to_row()?;
         self.append_event(ticket, &name, &payload)?;
