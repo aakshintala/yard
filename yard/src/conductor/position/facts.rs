@@ -276,7 +276,8 @@ pub struct Facts {
     /// `second_review` paths its diff touches, and the files that change
     /// what a required check does.
     pub second_review: Option<SecondReviewDue>,
-    /// Each `second_review.approved`: the role and the head it approved.
+    /// Each `second_review.approved`, and each `second_review.carried` as an
+    /// approval of the head it carried to: the role and the head.
     pub approvals: Vec<(String, CommitSha)>,
     /// The newest event that counts toward `limits.no_progress`, and how many
     /// times in a row the record shows it. Every event counts, known to the
