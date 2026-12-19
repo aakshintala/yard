@@ -25,7 +25,7 @@ fn subscribed() -> (Harness, i64) {
 }
 
 /// The owner's note to `to`, with no ticket: it lands in `to`'s standing
-/// topic, addressed to `all`.
+/// topic, addressed to that role.
 fn note_to(h: &Harness, to: &str, ticket: Option<TicketId>) -> crate::store::Post {
     let new = NewPost {
         sender: "owner".to_string(),
@@ -67,7 +67,7 @@ fn two_passes_in_a_row_on_an_owner_note_settle_and_alert_nothing() {
     let mut ended = Vec::new();
     for _ in 0..2 {
         let post = note_to(&h, OTHER, None);
-        assert_eq!((post.topic, post.addressee.as_str()), (Some(root), "all"));
+        assert_eq!((post.topic, post.addressee.as_str()), (Some(root), OTHER));
         h.jobs.hold(true);
         h.tick();
         let id = running(&h);
