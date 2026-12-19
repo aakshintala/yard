@@ -5,6 +5,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 
+use base64::engine::general_purpose::STANDARD;
 use ring::signature::{ECDSA_P256_SHA256_FIXED, EcdsaKeyPair, KeyPair as _, UnparsedPublicKey};
 
 use super::*;
@@ -64,9 +65,161 @@ fn app_bench(name: &str, mode: u32) -> (Bench, String, Vec<u8>) {
 
 impl Bench {
     fn app(&self, token: &str, environment: &str) -> i64 {
+        self.keyed_app(token, environment, None)
+    }
+
+    fn keyed_app(&self, token: &str, environment: &str, key: Option<&str>) -> i64 {
         self.store
-            .add_apns_device(token, environment, "Phone app", &self.bound(), OWNER)
+            .add_apns_device(token, environment, key, "Phone app", &self.bound(), OWNER)
             .unwrap()
+    }
+}
+
+/// A device key pair, as the app would make it: the private half and the
+/// public half as the app sends it, raw X9.63 in base64.
+fn device_key() -> (<apns::Kem as hpke::Kem>::PrivateKey, String) {
+    use hpke::{Kem as _, Serializable as _};
+    let (private, public) = apns::Kem::gen_keypair();
+    (private, STANDARD.encode(public.to_bytes()))
+}
+
+/// `ct` and `enc` of `sent` opened with `private`, as the app's extension
+/// will.
+fn open(sent: &Value, private: &<apns::Kem as hpke::Kem>::PrivateKey) -> Value {
+    use hpke::Deserializable as _;
+    let enc = STANDARD.decode(sent["enc"].as_str().unwrap()).unwrap();
+    let ct = STANDARD.decode(sent["ct"].as_str().unwrap()).unwrap();
+    let enc = <apns::Kem as hpke::Kem>::EncappedKey::from_bytes(&enc).unwrap();
+    let plain = hpke::single_shot_open::<apns::Aead, apns::Kdf, apns::Kem>(
+        &hpke::OpModeR::Base,
+        private,
+        &enc,
+        apns::HPKE_INFO,
+        &ct,
+        b"",
+    )
+    .expect("the payload opens with the device's private key");
+    serde_json::from_slice(&plain).unwrap()
+}
+
+/// Whether `sent` is the role-only payload: no ciphertext, no
+/// `mutable-content` and no category.
+fn role_only(sent: &Value) -> bool {
+    sent.get("ct").is_none()
+        && sent.get("enc").is_none()
+        && sent["aps"].get("mutable-content").is_none()
+        && sent["aps"].get("category").is_none()
+}
+
+/// The words `sent` carries in the clear: its alert's title and body,
+/// never searching the opaque `ct` and `enc`.
+fn clear_text(sent: &Value) -> String {
+    let alert = &sent["aps"]["alert"];
+    format!(
+        "{} {}",
+        alert["title"].as_str().unwrap(),
+        alert["body"].as_str().unwrap()
+    )
+}
+
+/// A device that registered a key is sent the thread's title and id
+/// encrypted to it, which its private key opens, with `mutable-content`;
+/// the visible alert stays the role-only line and the title is nowhere in
+/// the clear. A permission card's names the permission category, a Needs
+/// you notification's does not (D-311-1).
+#[test]
+fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
+    let (mut bench, _, _) = app_bench("apns-keyed", 0o600);
+    let (private, key) = device_key();
+    bench.keyed_app(TOKEN, "production", Some(&key));
+    let root = bench.post(
+        "surveyor",
+        OWNER,
+        PostKind::Question,
+        None,
+        "Ship the docs today?",
+    );
+    let got = bench.tick();
+    let sent = payload(&got[0]);
+    assert_eq!(
+        sent["aps"]["alert"],
+        json!({ "title": "surveyor", "body": "needs you" })
+    );
+    assert_eq!(sent["aps"]["mutable-content"], 1);
+    assert!(sent["aps"].get("category").is_none(), "{sent}");
+    assert_eq!(sent["thread"], json!(root.to_string()));
+    assert_eq!(clear_text(&sent), "surveyor needs you");
+    assert_eq!(
+        open(&sent, &private),
+        json!({ "title": "Ship the docs today?", "card_id": root.to_string() })
+    );
+
+    // A permission card in that thread: the category, and inside, the
+    // thread's title and the card's id.
+    let card = bench.post(
+        "flywheel",
+        OWNER,
+        PostKind::Post,
+        Some(root),
+        "rm -rf target",
+    );
+    bench.tick();
+    let expires = Timestamp(bench.clock.now().0 + 300_000);
+    bench
+        .pusher
+        .notify(&bench.store, &Notice::permission("flywheel", card, expires))
+        .unwrap();
+    let got = bench.fake.take();
+    let sent = payload(&got[0]);
+    assert_eq!(sent["aps"]["category"], apns::PERMISSION_CATEGORY);
+    assert_eq!(sent["aps"]["mutable-content"], 1);
+    assert_eq!(
+        sent["aps"]["alert"],
+        json!({ "title": "flywheel", "body": "wants to run a command" })
+    );
+    assert_eq!(
+        open(&sent, &private),
+        json!({ "title": "Ship the docs today?", "card_id": card.to_string() })
+    );
+    assert_eq!(clear_text(&sent), "flywheel wants to run a command");
+
+    // The test has no thread: a null card id, no category.
+    bench.hub.ask_test();
+    let got = bench.tick();
+    let sent = payload(&got[0]);
+    assert!(sent["aps"].get("category").is_none(), "{sent}");
+    assert_eq!(
+        open(&sent, &private),
+        json!({ "title": "Test notification", "card_id": null })
+    );
+}
+
+/// A device with no key, and one whose stored key cannot be sealed to, get
+/// today's role-only payload, a permission card's with no category.
+#[test]
+fn an_unkeyed_device_or_a_failed_encryption_gets_the_role_only_payload() {
+    let (mut bench, _, _) = app_bench("apns-unkeyed", 0o600);
+    bench.app(TOKEN, "production");
+    // A stored key that is not a P-256 point, as an older or damaged row
+    // could hold: sealing fails.
+    bench.keyed_app(SANDBOX_TOKEN, "sandbox", Some("AAAA"));
+    let card = bench.post("flywheel", OWNER, PostKind::Post, None, "rm -rf target");
+    bench.tick();
+    let expires = Timestamp(bench.clock.now().0 + 300_000);
+    bench
+        .pusher
+        .notify(&bench.store, &Notice::permission("flywheel", card, expires))
+        .unwrap();
+    let got = bench.fake.take();
+    assert_eq!(got.len(), 2);
+    for got in &got {
+        let sent = payload(got);
+        assert!(role_only(&sent), "{sent}");
+        assert_eq!(
+            sent["aps"]["alert"],
+            json!({ "title": "flywheel", "body": "wants to run a command" })
+        );
+        assert_eq!(sent["thread"], json!(card.to_string()));
     }
 }
 

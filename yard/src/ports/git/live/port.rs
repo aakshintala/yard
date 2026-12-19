@@ -1082,6 +1082,28 @@ impl Git for LiveGit {
         Ok(numstat_lines(&output.stdout))
     }
 
+    fn lines_between(
+        &self,
+        worktree: &Worktree,
+        from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<Vec<FileLines>, PortError> {
+        let args = [
+            "diff",
+            "--numstat",
+            "-z",
+            "-M",
+            "--no-ext-diff",
+            from.0.as_str(),
+            to.0.as_str(),
+        ];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        Ok(numstat_lines(&output.stdout))
+    }
+
     fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError> {
         // Intent-to-add puts each untracked file in an index with no
         // content, so the diff shows it as a new file; ignored files stay

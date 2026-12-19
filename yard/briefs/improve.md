@@ -9,7 +9,7 @@ After this text and your charter, for the period since your last run's start (at
 - The owner's words: each `post` and `answer` from `owner` in the last 7 days, newest first, the period's marked new. A thing said twice shows twice: said twice means it did not stick.
 - Misses on your posts, `spec_gap` misses against you, then your `--not-a-gap` rulings.
 - Parks routed to you, and how each ended.
-- Retries: activations that ended `unsettled`, `timeout`, `failed` or `compacted`, with their restarts and final text. One that ended `STATUS: BLOCKED` or `NEEDS_CONTEXT` after posting to another role or adding a commitment ended `waiting`, not here.
+- Retries: activations that ended `unsettled`, `timeout`, `failed` or `compacted`, with their retries and final text. An `unsettled` one was resumed once into its own session; the others were restarted fresh. No activation's end reason comes from its text.
 - Refused commands, grouped by error, largest count first.
 - Cost: tokens by subject kind and end reason, median and p90 against the previous period, the 10 costliest.
 - Every other activation, one line each.
@@ -63,6 +63,6 @@ End with exactly one report to your own role:
 
 Its first line is the headline.
 
-The report lists every write of this run, each with its id and why, and what you looked at and left alone. It is the next run's input, so say what to check next time. Without it the run ends `unsettled` and is restarted once.
+The report lists every write of this run, each with its id and why, and what you looked at and left alone. It is the next run's input, so say what to check next time. Without it the run ends `unsettled` and is resumed once to write it.
 
 Keep the run short. Most periods need one to five writes. A period with nothing to change gets a report saying so.

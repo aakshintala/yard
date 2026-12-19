@@ -32,6 +32,10 @@ unicode-segmentation = "1.13"
 webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation"] }
 # Web Push (RFC 8291 encryption, RFC 8292 signing): console notifications.
 web-push-native = { version = "0.6", default-features = false, features = ["vapid"] }
+# HPKE (RFC 9180) of a notification's title to the app's device key (app.md,
+# Encrypted notifications; D-311-1): P-256 and AES-GCM, the RustCrypto
+# versions web-push-native already brings.
+hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "nistp", "aes"] }
 yaml-rust2 = "0.11"
 # Apple's push service speaks HTTP/2 only (app.md, Notifications): one
 # request per send over rustls with ring, as ureq already uses.

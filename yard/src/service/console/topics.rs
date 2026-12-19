@@ -1103,6 +1103,8 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         "continued_in": continued_in,
         // The standing topic a thread inside a Direct conversation is in.
         "direct_in": direct_in,
+        // The role of the standing topic it is, or is in: whom a reply in it is to (t-1147).
+        "direct_role": store.standing_role(direct_in.unwrap_or(topic.root.id))?,
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],
         "refs": super::refs::of(store, &topic)?,

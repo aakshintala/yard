@@ -13,6 +13,14 @@ pub struct Host {
     /// 6a). Absent, the lane cap is the job cap.
     #[serde(default)]
     pub jobs: Option<u32>,
+    /// `reserve = { "<owner/repo>" = <n> }`: n of the host's lanes held for
+    /// that repo (repos.md section 5, "Lanes held for a repo"). A held lane
+    /// the repo has no ticket waiting for goes to another repo's ticket;
+    /// once the repo has one waiting, it takes the next lane that frees on
+    /// the host ahead of every other repo. The holds sum to at most `lanes`,
+    /// and each names a configured repo. Default none.
+    #[serde(default)]
+    pub reserve: BTreeMap<String, u32>,
     /// Optional: the file holding the token this host's worker registers
     /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
     #[serde(default)]

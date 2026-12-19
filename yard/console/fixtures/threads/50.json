@@ -131,5 +131,6 @@
   "unread": false,
   "reactions": [],
   "activity": [],
-  "direct_in": null
+  "direct_in": null,
+  "direct_role": null
 }

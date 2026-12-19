@@ -176,5 +176,6 @@
   "to": "owner",
   "unread": false,
   "work": null,
-  "direct_in": null
+  "direct_in": null,
+  "direct_role": null
 }
