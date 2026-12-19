@@ -619,6 +619,7 @@ fn dm_thread(replies: &[(u64, i64, &str, &str)]) -> String {
     t["title"] = THREE[0].3.into();
     t["replies"] = replies.len().into();
     t["direct_in"] = 90.into();
+    t["direct_role"] = "coordinator".into();
     t.to_string()
 }
 
@@ -693,6 +694,14 @@ fn a_reply_to_a_direct_message_starts_its_thread_at_the_messages_place() {
         until(&mut rt, |_| {
             fake.written().iter().any(|(_, url, _)| url == &format!("{KEPT}/api/topics/91/reply"))
         });
+        // A reply in a Direct thread is to its role (t-1147).
+        let sent: Vec<Value> = fake
+            .written()
+            .into_iter()
+            .filter(|(_, url, _)| url == &format!("{KEPT}/api/topics/91/reply"))
+            .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+            .collect();
+        assert_eq!(sent[0]["to"], json!("coordinator"), "{size:?}: a Direct reply names its role");
         threaded(&fake, &replies);
         rt.update(|st, _| crate::ui::back(st));
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));

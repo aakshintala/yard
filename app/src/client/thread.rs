@@ -39,6 +39,8 @@ pub fn find(fetch: &dyn Fetch, origin: &str, id: u64, words: &str) -> Result<Thr
 
 /// `POST <origin>/api/topics/<id>/reply` with `text`, quoting the post `reply_to` names, or
 /// nothing, and tagging the roles `tags` names (the pills the owner picked; console-api.md).
+/// Inside a Direct conversation `to` is its role (the thread's `direct_role`, t-1147).
+#[allow(clippy::too_many_arguments)]
 pub fn reply(
     fetch: &dyn Fetch,
     origin: &str,
@@ -47,10 +49,14 @@ pub fn reply(
     files: &[u64],
     reply_to: Option<u64>,
     tags: &[String],
+    to: Option<&str>,
 ) -> Result<(), WriteError> {
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "text": text, "reply_to": reply_to, "tags": tags, "files": files,
     });
+    if let Some(to) = to {
+        body["to"] = to.into();
+    }
     let url = format!("{origin}/api/topics/{id}/reply");
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
 }
@@ -177,6 +183,9 @@ pub struct Thread {
     /// On a thread inside a Direct conversation, the standing topic it is in (D-998-1).
     #[serde(default)]
     pub direct_in: Option<u64>,
+    /// On a standing topic or a thread inside one, its role: the `to` of a reply in it (t-1147).
+    #[serde(default)]
+    pub direct_role: Option<String>,
     /// The ticket it is about.
     #[serde(default)]
     pub ticket: Option<String>,
@@ -616,7 +625,7 @@ mod tests {
     fn a_reply_is_json_with_nothing_quoted() {
         let fake = Fake::console();
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
-        reply(&fake, ORIGIN, 10, "Yes \"A\"", &[3], None, &[]).unwrap();
+        reply(&fake, ORIGIN, 10, "Yes \"A\"", &[3], None, &[], None).unwrap();
         let written = fake.written();
         assert_eq!(written.len(), 1);
         let (method, url, body) = &written[0];
@@ -634,7 +643,17 @@ mod tests {
         let fake = Fake::console();
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
         let tags = ["surveyor".to_owned(), "design".to_owned()];
-        reply(&fake, ORIGIN, 10, "@surveyor @design", &[], None, &tags).unwrap();
+        reply(
+            &fake,
+            ORIGIN,
+            10,
+            "@surveyor @design",
+            &[],
+            None,
+            &tags,
+            None,
+        )
+        .unwrap();
         let body: serde_json::Value = serde_json::from_slice(&fake.written()[0].2).unwrap();
         assert_eq!(body["tags"], serde_json::json!(["surveyor", "design"]));
     }
@@ -643,7 +662,7 @@ mod tests {
     fn a_reply_carries_the_post_it_quotes() {
         let fake = Fake::console();
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
-        reply(&fake, ORIGIN, 10, "Yes", &[], Some(18), &[]).unwrap();
+        reply(&fake, ORIGIN, 10, "Yes", &[], Some(18), &[], None).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&fake.written()[0].2).unwrap();
         assert_eq!(body["reply_to"], 18);
     }
@@ -665,12 +684,12 @@ mod tests {
         let fake = Fake::console();
         fake.answer_writes(409, r#"{"ok":false,"error":"closed"}"#);
         assert_eq!(
-            reply(&fake, ORIGIN, 10, "x", &[], None, &[]),
+            reply(&fake, ORIGIN, 10, "x", &[], None, &[], None),
             Err(WriteError::Refused("closed".into()))
         );
         fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
         assert_eq!(
-            reply(&fake, ORIGIN, 10, "x", &[], None, &[]),
+            reply(&fake, ORIGIN, 10, "x", &[], None, &[], None),
             Err(WriteError::SignIn)
         );
     }

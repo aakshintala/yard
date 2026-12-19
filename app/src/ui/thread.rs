@@ -796,6 +796,11 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     let (uid, origin) = (t.uid, t.origin.clone());
     let files = t.files.clone();
     let quoting = t.quoting;
+    // Inside a Direct conversation a reply is to its role (t-1147).
+    let addressee = match &t.read {
+        Read::Ready(thread) => thread.direct_role.clone(),
+        _ => None,
+    };
     let kept = origin.clone();
     let key = unsure_key(&origin, id);
     let thread = (origin.clone(), id);
@@ -840,7 +845,16 @@ fn send_as(st: &mut State, id: u64, again: bool) {
                 &sent,
                 &up.all(),
             )),
-            (None, None) => Some(client::reply(fetch, &origin, id, &sent, &up.all(), quoting, &tags)),
+            (None, None) => Some(client::reply(
+                fetch,
+                &origin,
+                id,
+                &sent,
+                &up.all(),
+                quoting,
+                &tags,
+                addressee.as_deref(),
+            )),
         };
         (up, wrote)
     };
