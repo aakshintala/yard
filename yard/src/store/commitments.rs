@@ -788,15 +788,6 @@ impl Store {
                 state: text_of(commitment.state)?,
             });
         }
-        // It stays open until the role drops it (section 2a).
-        if commitment.repeat && state == CommitmentState::Done {
-            return Err(StoreError::Repeat(format!(
-                "{} repeats, so it is never done: end it with \
-                 `yard commitment drop {} --why <reason>`",
-                commitment.name(),
-                commitment.name()
-            )));
-        }
         // A time trigger's time is the point: finishing it early is not
         // keeping it, so `done` waits for the fire; `drop` does not (t-1070).
         if state == CommitmentState::Done
@@ -808,6 +799,15 @@ impl Store {
                  with --why",
                 commitment.name(),
                 format_at(due)
+            )));
+        }
+        // It stays open until the role drops it (section 2a).
+        if commitment.repeat && state == CommitmentState::Done {
+            return Err(StoreError::Repeat(format!(
+                "{} repeats, so it is never done: end it with \
+                 `yard commitment drop {} --why <reason>`",
+                commitment.name(),
+                commitment.name()
             )));
         }
         tx.execute(
@@ -1498,6 +1498,21 @@ mod tests {
         assert_eq!(
             store.commitment(at.id).unwrap().state,
             CommitmentState::Open
+        );
+
+        let every = store
+            .add_repeating_commitment("surveyor", "every:1h", "sweep", CAP, BUDGET)
+            .unwrap();
+        let refused = store
+            .close_commitment(every.id, CommitmentState::Done, None)
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains(&format!(
+                "C-{} is due at 1970-01-01T01:00Z and has not fired; finish it after it \
+                 fires, or drop it with --why",
+                every.id
+            )),
+            "{refused}"
         );
 
         clock.advance(Duration::from_secs(600));
