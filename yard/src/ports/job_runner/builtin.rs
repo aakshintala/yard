@@ -1070,7 +1070,7 @@ mod tests {
         let program = dir.path().join("fake-claude");
         fs::write(
             &program,
-            format!("#!/bin/sh\nhead -n 1 > {}/stdin\nexit 0\n", job.display()),
+            format!("#!/bin/sh\ncat > {}/stdin\nexit 0\n", job.display()),
         )
         .unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
