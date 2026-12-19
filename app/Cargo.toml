@@ -34,12 +34,16 @@ base64 = "0.23"
 # Add reaction offers every emoji, by name (src/ui/emoji.rs).
 emojis = "0.9.1"
 
-# The Mac's open panel, the iPhone's photo library and the passkey (`src/platform/`), through the Objective-C
-# runtime. Rune's own open panel (`native-file-dialog`) does not build at this pin.
+# The passkey (`src/platform/passkey.rs`) and the Mac's character palette, through the
+# Objective-C runtime. The pickers are Rune's (`Tx::open_file`, `Tx::pick_photos`, `Tx::pick_files`).
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSURL", "NSError", "NSArray", "NSItemProvider", "NSData", "block2"] }
-block2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSError", "NSArray", "NSData"] }
+
+# Rune's open panel on the Mac: `Tx::open_file` and `Tx::open_files` show AppKit's `NSOpenPanel`
+# as a sheet, never modally (t-827). Off the Mac it would add D-Bus, which nothing here uses.
+[target.'cfg(target_os = "macos")'.dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "72bba9d4468f7faf082686834ffb3fa4ef859294", features = ["native-file-dialog"] }
 
 [dev-dependencies]
 # The icon test renders each of the Icon Composer file's layers (tests/install.rs). Rune already
