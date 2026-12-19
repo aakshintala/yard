@@ -737,6 +737,12 @@ pub trait Git {
     /// does not exist, or is already gone, is removed with success.
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError>;
 
+    /// Delete the ticket's scratch checkout ([`Git::scratch_checkout`]) and
+    /// its Git registration, and nothing else: the ticket's own worktree and
+    /// branch stay, as a returned ticket's do. One that does not exist is
+    /// removed with success.
+    fn remove_scratch_checkout(&self, repo: &str, ticket: TicketId) -> Result<(), PortError>;
+
     /// Delete the build output in the ticket's worktree, found by repo and
     /// ticket: each of `paths` (the repo's `park_clean`, relative to the
     /// worktree) that is a real directory, not a symlink, resolves inside

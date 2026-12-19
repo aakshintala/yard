@@ -899,12 +899,21 @@ impl Listener {
         let mut beats_store = None;
         for ticket in tickets {
             let repo = store.ticket(ticket).map_err(|e| e.to_string())?.repo;
+            // A returned ticket keeps its worktree here: its scratch
+            // checkout alone goes.
+            let call = match checked.contains(&ticket)
+                && super::hosts::keeps_worktree_on(&store, ticket, host)
+                    .map_err(|e| e.to_string())?
+            {
+                true => GitCall::RemoveScratchCheckout { repo },
+                false => GitCall::RemoveWorktree { repo },
+            };
             let id = connection.next_id();
             let call = Message::Git {
                 id,
                 ticket,
                 base_branch: "main".to_string(),
-                call: GitCall::RemoveWorktree { repo },
+                call,
                 token: None,
             };
             connection

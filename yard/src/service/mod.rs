@@ -629,6 +629,18 @@ pub trait Lanes: Send + Sync {
         Ok(())
     }
 
+    /// Remove `ticket`'s scratch checkout of `repo` on `host`, and nothing of
+    /// its own worktree: for a returned ticket, which keeps that where it is
+    /// placed (repos.md section 2).
+    fn remove_scratch_checkout(
+        &self,
+        _host: &str,
+        _repo: &str,
+        _ticket: TicketId,
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+
     /// Stop the ticket's job started under `key` on this host, through the
     /// runner its passes use, and return once it no longer runs:
     /// [`crate::cli::JobStop::Gone`] when the host had no such job.

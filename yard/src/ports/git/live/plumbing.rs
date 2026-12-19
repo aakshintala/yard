@@ -270,6 +270,37 @@ impl LiveGit {
         }
     }
 
+    /// Remove the ticket's scratch checkout and its registration, with the
+    /// clone's lock held by the caller.
+    pub(super) fn drop_scratch(
+        &self,
+        clone: &Path,
+        relative: &Path,
+        ticket: TicketId,
+    ) -> Result<(), PortError> {
+        let scratch = self.scratch_located(relative, ticket).path;
+        if scratch.exists() {
+            let args = [
+                "worktree".as_ref(),
+                "remove".as_ref(),
+                "--force".as_ref(),
+                "--force".as_ref(),
+                scratch.as_os_str(),
+            ];
+            let removed = self.run(clone, &args)?;
+            if !removed.success && scratch.exists() {
+                if self.registered(clone, &scratch)? || !self.inside_root(&scratch)? {
+                    return Err(removed.failure(&args));
+                }
+                fs::remove_dir_all(&scratch).map_err(|error| {
+                    failed(format!("cannot remove {}: {error}", scratch.display()))
+                })?;
+            }
+            self.git(clone, &["worktree", "prune"])?;
+        }
+        Ok(())
+    }
+
     /// The files among `paths` (literal, not patterns) that have a line
     /// matching the extended regex `pattern` in `tree`.
     pub(super) fn grep_files(

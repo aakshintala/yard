@@ -4,9 +4,13 @@
 use super::*;
 use crate::store::ReceiptKey;
 
-/// Notes each worktree removal; no pass runs.
+/// Notes each worktree removal, and each removal of a scratch checkout
+/// alone; no pass runs.
 #[derive(Default)]
-struct Removals(Mutex<Vec<(String, TicketId)>>);
+struct Removals(
+    Mutex<Vec<(String, TicketId)>>,
+    Mutex<Vec<(String, TicketId)>>,
+);
 
 impl Lanes for Removals {
     fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
@@ -19,6 +23,16 @@ impl Lanes for Removals {
 
     fn remove_worktree(&self, host: &str, _: &str, ticket: TicketId) -> Result<(), PortError> {
         self.0.lock().unwrap().push((host.to_string(), ticket));
+        Ok(())
+    }
+
+    fn remove_scratch_checkout(
+        &self,
+        host: &str,
+        _: &str,
+        ticket: TicketId,
+    ) -> Result<(), PortError> {
+        self.1.lock().unwrap().push((host.to_string(), ticket));
         Ok(())
     }
 
@@ -196,8 +210,10 @@ fn a_tick_removes_a_returned_tickets_check_worktree_and_keeps_its_placed_worktre
         id
     };
     let elsewhere = returned("Built elsewhere", "box");
-    returned("Built here", &host);
+    let here = returned("Built here", &host);
     dispatcher.tick().unwrap();
     dispatcher.settle();
-    assert_eq!(*lanes.0.lock().unwrap(), [(host, elsewhere)]);
+    assert_eq!(*lanes.0.lock().unwrap(), [(host.clone(), elsewhere)]);
+    // The one placed here keeps its worktree: only its scratch checkout goes.
+    assert_eq!(*lanes.1.lock().unwrap(), [(host, here)]);
 }

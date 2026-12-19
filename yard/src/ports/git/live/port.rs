@@ -1449,27 +1449,15 @@ impl Git for LiveGit {
         self.git(&clone, &["worktree", "prune"])?;
         forget_sessions(path, &|name| std::env::var(name).ok())?;
         // The ticket's scratch checkout goes with its worktree.
-        let scratch = self.scratch_located(&relative, ticket).path;
-        if scratch.exists() {
-            let args = [
-                "worktree".as_ref(),
-                "remove".as_ref(),
-                "--force".as_ref(),
-                "--force".as_ref(),
-                scratch.as_os_str(),
-            ];
-            let removed = self.run(&clone, &args)?;
-            if !removed.success && scratch.exists() {
-                if self.registered(&clone, &scratch)? || !self.inside_root(&scratch)? {
-                    return Err(removed.failure(&args));
-                }
-                fs::remove_dir_all(&scratch).map_err(|error| {
-                    failed(format!("cannot remove {}: {error}", scratch.display()))
-                })?;
-            }
-            self.git(&clone, &["worktree", "prune"])?;
-        }
+        self.drop_scratch(&clone, &relative, ticket)?;
         Ok(worktree)
+    }
+
+    fn remove_scratch_checkout(&self, repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let _clone = self.lock_clone(&relative)?;
+        self.drop_scratch(&clone, &relative, ticket)
     }
 
     fn clear_build(

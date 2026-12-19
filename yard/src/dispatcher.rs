@@ -286,9 +286,14 @@ impl Dispatcher {
                     .ticket(ticket)
                     .map_err(|error| error.to_string())
                     .and_then(|row| {
-                        self.lanes
-                            .remove_worktree(host, &row.repo, ticket)
-                            .map_err(|error| error.to_string())
+                        let scratch_only =
+                            crate::service::hosts::keeps_worktree_on(&self.store, ticket, host)
+                                .map_err(|error| error.to_string())?;
+                        match scratch_only {
+                            true => self.lanes.remove_scratch_checkout(host, &row.repo, ticket),
+                            false => self.lanes.remove_worktree(host, &row.repo, ticket),
+                        }
+                        .map_err(|error| error.to_string())
                     })
                     .and_then(|()| {
                         crate::service::hosts::check_worktree_removed(&self.store, ticket, host)

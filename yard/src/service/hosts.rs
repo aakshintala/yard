@@ -107,8 +107,8 @@ pub fn note_removed(
 /// interrupted check left no receipt (repos.md section 2, t-1065). The close
 /// removes them when the host answers; these are what a close could not
 /// reach, what a return left, or what was closed before closes removed them.
-/// A returned ticket keeps its own worktree where it is placed, so it is not
-/// taken from that host.
+/// A returned ticket keeps its own worktree where it is placed
+/// ([`keeps_worktree_on`]), so only its scratch checkout is taken there.
 pub fn check_worktrees_left_on(
     store: &Store,
     config: &Config,
@@ -134,17 +134,17 @@ pub fn check_worktrees_left_on(
             }
         }
     }
-    let mut kept = Vec::new();
-    for ticket in found {
-        let events = store.events(ticket)?;
-        let returned = events
-            .iter()
-            .any(|event| event.name == crate::store::TICKET_RETURNED);
-        if !(returned && dispatcher::placed(&events) == Some(host)) {
-            kept.push(ticket);
-        }
-    }
-    Ok(kept)
+    Ok(found)
+}
+
+/// Whether `ticket` was returned and is placed on `host`: it keeps its own
+/// worktree there, so only its scratch checkout is removed from that host.
+pub fn keeps_worktree_on(store: &Store, ticket: TicketId, host: &str) -> Result<bool, StoreError> {
+    let events = store.events(ticket)?;
+    let returned = events
+        .iter()
+        .any(|event| event.name == crate::store::TICKET_RETURNED);
+    Ok(returned && dispatcher::placed(&events) == Some(host))
 }
 
 /// The event that records a ticket's worktrees on a host check's host gone.

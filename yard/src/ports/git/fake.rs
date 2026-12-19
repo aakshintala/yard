@@ -158,6 +158,8 @@ pub struct FakeGit {
     /// The tickets whose scratch checkout stands: made by `scratch_checkout`,
     /// gone with `remove_worktree`, as the live port's is.
     scratch_standing: RefCell<Vec<TicketId>>,
+    /// The tickets `remove_scratch_checkout` was called for, in order.
+    scratch_removed: RefCell<Vec<TicketId>>,
     /// Whether `scratch_checkout` finds no commit on the remote.
     scratch_gone: Cell<bool>,
     /// Run at each `scratch_checkout`, before it answers.
@@ -338,6 +340,7 @@ impl FakeGit {
             missing: RefCell::new(Vec::new()),
             scratched: RefCell::new(Vec::new()),
             scratch_standing: RefCell::new(Vec::new()),
+            scratch_removed: RefCell::new(Vec::new()),
             scratch_gone: Cell::new(false),
             on_scratch: RefCell::new(None),
             vanishing: RefCell::new(Vec::new()),
@@ -526,6 +529,11 @@ impl FakeGit {
     /// Whether `ticket`'s scratch checkout stands: made and not removed since.
     pub fn scratch_stands(&self, ticket: TicketId) -> bool {
         self.scratch_standing.borrow().contains(&ticket)
+    }
+
+    /// The tickets whose scratch checkout alone was removed, in order.
+    pub fn scratch_removals(&self) -> Vec<TicketId> {
+        self.scratch_removed.borrow().clone()
     }
 
     /// Run `hook` at each `scratch_checkout`, so a test can see what came before it.
@@ -1879,6 +1887,12 @@ impl Git for FakeGit {
         self.scratch_standing.borrow_mut().retain(|t| *t != ticket);
         self.removed.borrow_mut().push(worktree.clone());
         Ok(worktree)
+    }
+
+    fn remove_scratch_checkout(&self, _repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        self.scratch_standing.borrow_mut().retain(|t| *t != ticket);
+        self.scratch_removed.borrow_mut().push(ticket);
+        Ok(())
     }
 
     fn clear_build(

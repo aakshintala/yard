@@ -5,6 +5,7 @@
 use super::check_failures::local_failure;
 use super::receipts::jobs_of;
 use super::*;
+use crate::hermetic;
 use yard::conductor::OtherHosts;
 use yard::config::HostCheck;
 
@@ -755,4 +756,116 @@ fn a_ticket_with_an_old_receipt_on_the_mac_still_records_its_new_check_worktree(
     assert_eq!(outcome, Outcome::Done);
     assert_eq!(mac.git.scratched().len(), 1);
     assert_eq!(world.store.made_hosts(ticket).unwrap(), ["mac"]);
+}
+
+/// The mac with real git: a clone, a worktree root and the check job runner
+/// of a fake, so a close reaches a real check worktree.
+struct RealMac {
+    git: yard::ports::git::live::LiveGit,
+    jobs: FakeJobRunner,
+}
+
+impl OtherHosts for RealMac {
+    fn on_host(
+        &self,
+        _host: &str,
+        _check: &str,
+        run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+    ) -> Result<(), PortError> {
+        run(&self.git, &self.jobs);
+        Ok(())
+    }
+}
+
+/// A closed ticket that ran a host check has its real check worktree gone
+/// from the disk and from `git worktree list` of the clone (t-1065): the
+/// close reaches live git on the mac, not a fake's record of a call.
+#[test]
+fn a_close_removes_a_real_check_worktree_from_the_disk_and_the_clones_worktree_list() {
+    use std::path::Path;
+    let root = hermetic::temp_path("host-check-close-real");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let run = |dir: &Path, args: &[&str]| -> String {
+        let output = hermetic::command("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    run(
+        &root,
+        &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+    );
+    let seed = root.join("seed");
+    let remote = root.join("remote.git");
+    run(
+        &root,
+        &["clone", "--quiet", remote.to_str().unwrap(), "seed"],
+    );
+    for (key, value) in [
+        ("user.name", "yard test"),
+        ("user.email", "yard-test@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        run(&seed, &["config", key, value]);
+    }
+    std::fs::write(seed.join("README"), "widgets\n").unwrap();
+    run(&seed, &["add", "README"]);
+    run(&seed, &["commit", "--quiet", "-m", "first"]);
+    run(&seed, &["push", "--quiet", "origin", "main"]);
+    let clone = root.join("clones").join(REPO);
+    std::fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    run(
+        &root,
+        &[
+            "clone",
+            "--quiet",
+            remote.to_str().unwrap(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let head = CommitSha(run(&seed, &["rev-parse", "HEAD"]));
+    let mac = RealMac {
+        git: yard::ports::git::live::LiveGit::new(root.join("clones"), root.join("worktrees")),
+        jobs: FakeJobRunner::new(),
+    };
+
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // The host check's checkout on the mac, made the way the check makes it.
+    let scratch = mac
+        .git
+        .scratch_checkout(REPO, ticket, &head)
+        .unwrap()
+        .expect("the remote holds the commit");
+    world
+        .store
+        .append_event(
+            ticket,
+            "host_check.worktree_made",
+            &serde_json::json!({"host": "mac"}),
+        )
+        .unwrap();
+    let listed = run(&clone, &["worktree", "list", "--porcelain"]);
+    assert!(scratch.path.exists());
+    assert!(
+        listed.contains(&*scratch.path.to_string_lossy()),
+        "{listed}"
+    );
+
+    let mut conductor = world.conductor("lane-a");
+    conductor.host = "test-host".to_string();
+    conductor.others = Some(&mac);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+
+    assert!(!scratch.path.exists(), "{} stands", scratch.path.display());
+    let listed = run(&clone, &["worktree", "list", "--porcelain"]);
+    assert!(
+        !listed.contains(&*scratch.path.to_string_lossy()),
+        "{listed}"
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }
