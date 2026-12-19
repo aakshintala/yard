@@ -45,6 +45,7 @@ main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 channel "" 300 36 792 676 bg=#e0e0e0 ink=#202020
 - "General" 316 52 63 21 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 387 56 117 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 1032 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 channel-list "" 300 89 792 482 bg=#e0e0e0 ink=#202020
 - "2 Dec" 681 387 30 12 bg=#e0e0e0 ink=#808080
 - "Reply" 323 437 29 12 bg=#e0e0e0 ink=#e0e0e0

@@ -760,24 +760,39 @@ fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
                 .on_select_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
         );
     }
-    m.item(
-        MenuItem::new("Copy text")
-            .key("menu-copy")
-            .shortcut("⌘C")
-            .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_text(st, at, tx)),
-    )
-    .item(
-        MenuItem::new("Copy link")
-            .key("menu-link")
-            .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_link(st, at, tx)),
-    )
-    .separator()
-    .item(
-        MenuItem::new("Share…")
-            .key("menu-share")
-            .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
-    )
-    .build_overlay(k, layer);
+    m = m
+        .item(
+            MenuItem::new("Copy text")
+                .key("menu-copy")
+                .shortcut("⌘C")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_text(st, at, tx)),
+        )
+        .item(
+            MenuItem::new("Copy link")
+                .key("menu-link")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_link(st, at, tx)),
+        );
+    if let Some(put) = shelf_link(st, at) {
+        m = m.item(MenuItem::new("Put on shelf").key("menu-shelf").on_select(
+            move |st: &mut State| {
+                close(st);
+                super::shelf::ask(st, put.clone(), None);
+            },
+        ));
+    }
+    m.separator()
+        .item(
+            MenuItem::new("Share…")
+                .key("menu-share")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
+        )
+        .build_overlay(k, layer);
+}
+
+/// "Put on shelf" for the post's first web link, when it has one.
+fn shelf_link(st: &State, at: At) -> Option<crate::client::shelf::Put> {
+    let (url, title) = super::shelf::first_link(&said(st, at)?.words)?;
+    Some(crate::client::shelf::Put::Link { url, title })
 }
 
 /// A line of a sheet: pressing it runs `press`.
@@ -844,13 +859,18 @@ fn sheet(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
             st.acts.selecting = Some(at);
         }));
     }
-    rows = rows
-        .child(sheet_row("menu-link", "Copy link", k, move |st, tx| {
-            copy_link(st, at, tx)
-        }))
-        .child(sheet_row("menu-share", "Share…", k, move |st, tx| {
-            share(st, at, tx)
+    rows = rows.child(sheet_row("menu-link", "Copy link", k, move |st, tx| {
+        copy_link(st, at, tx)
+    }));
+    if let Some(put) = shelf_link(st, at) {
+        rows = rows.child(sheet_row("menu-shelf", "Put on shelf", k, move |st, _| {
+            close(st);
+            super::shelf::ask(st, put.clone(), None);
         }));
+    }
+    rows = rows.child(sheet_row("menu-share", "Share…", k, move |st, tx| {
+        share(st, at, tx)
+    }));
     Sheet::new("post-sheet", &st.acts.sheet)
         .label("Post actions")
         .bind(|st: &mut State| &mut st.acts.sheet)

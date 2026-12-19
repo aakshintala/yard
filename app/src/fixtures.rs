@@ -44,6 +44,7 @@ reads! {
     rounds,
     search,
     settings,
+    shelf,
     system,
     thread,
     tickets,

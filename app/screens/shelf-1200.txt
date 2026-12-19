@@ -1,0 +1,121 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 79 25 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "5" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+main "" 300 28 332 772 bg=#e0e0e0 ink=#202020
+channel "" 300 36 324 756 bg=#e0e0e0 ink=#202020
+- "Identities" 316 52 65 21 bg=#e0e0e0 ink=#202020
+channel-counts "4 threads, 1 needs you" 389 56 103 12 bg=#e0e0e0 ink=#808080
+channel-shelf "" 500 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
+- "More" 564 52 32 20 bg=#e0e0e0 ink=#202020
+channel-list "" 300 89 324 518 bg=#e0e0e0 ink=#202020
+- "2 Dec" 447 -230 30 12 empty
+- "Reply" 323 -160 29 12 empty
+mark-owner "" 316 -206 28 28 empty
+- "Y" 326 -198 8 12 empty
+- "You" 354 -206 24 20 empty
+- "needs you" 392 -202 55 12 empty
+- "11:10" 460 -202 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 354 -182 254 60 empty
+- "8 replies" 366 -116 45 12 empty
+- "Last reply 12:06" 483 -116 83 12 empty
+- "Reply" 323 -60 29 12 empty
+mark-owner "" 316 -86 28 28 empty
+- "Y" 326 -78 8 12 empty
+- "You" 354 -86 24 20 empty
+- "11:50" 386 -82 26 12 empty
+- "If I answer in two places, which counts?" 354 -62 254 20 empty
+- "2 replies" 354 -36 44 12 empty
+- "Last reply 12:01" 426 -36 80 12 empty
+- "29 Nov" 443 -2 38 12 cut by the top
+- "Reply" 323 59 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 316 23 28 28 bg=#e0e0e0 ink=#e0e0e0
+- "Y" 326 31 8 12 bg=#e0e0e0 ink=#e0e0e0
+- "You" 354 23 24 20 bg=#e0e0e0 ink=#e0e0e0
+- "18:20" 386 27 28 12 bg=#e0e0e0 ink=#e0e0e0
+- "The sign-in page reads like a legal notice." 354 47 254 40 bg=#e0e0e0 ink=#202020
+- "2 replies" 354 93 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 18:40" 426 93 82 12 bg=#e0e0e0 ink=#808080
+- "2 Dec" 447 127 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 365 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 316 151 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 326 159 8 12 bg=#e0e0e0 ink=#202020
+- "You" 354 151 24 20 bg=#e0e0e0 ink=#202020
+- "12:40" 386 155 28 12 bg=#e0e0e0 ink=#808080
+- "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 354 175 254 400 bg=#e0e0e0 ink=#202020
+- "Show more" 354 579 254 12 bg=#e0e0e0 ink=#606060
+new-replies "" 338 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 350 103 111 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 493 103 81 20 bg=#e0e0e0 ink=#202020
+compose "" 312 611 300 170 bg=#e0e0e0 ink=#202020
+compose-text "" 316 701 292 34 bg=#e0e0e0 ink=#808080
+compose-send "" 564 734 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
+shelf "" 632 36 560 756 bg=#e0e0e0 ink=#202020
+- "Shelf" 648 52 42 21 bg=#e0e0e0 ink=#202020
+- "Identities" 698 56 47 12 bg=#e0e0e0 ink=#808080
+shelf-close "" 1132 40 44 44 bg=#e0e0e0 ink=#202020 label="Close"
+shelf-body "" 632 89 560 703 bg=#e0e0e0 ink=#202020
+- "Pinned" 632 89 560 26 bg=#e0e0e0 ink=#606060
+- "Passkey rollout checklist" 676 123 437 20 bg=#e0e0e0 ink=#202020
+- "Link" 1119 123 21 20 bg=#e0e0e0 ink=#808080
+- "You · 2 Dec 08:26 · Pinned by You" 676 143 464 12 bg=#e0e0e0 ink=#606060
+- "Tickets" 632 163 560 26 bg=#e0e0e0 ink=#606060
+- "Replay a Mac lane's events after a network break" 676 197 426 20 bg=#e0e0e0 ink=#202020
+- "Ticket" 1108 197 32 20 bg=#e0e0e0 ink=#808080
+- "t-44 · running · mac" 676 217 464 12 bg=#e0e0e0 ink=#606060
+- "Lane hosts connect out to yardd for launch orders" 676 245 426 20 bg=#e0e0e0 ink=#202020
+- "Ticket" 1108 245 32 20 bg=#e0e0e0 ink=#808080
+- "t-42 · done · 2 Dec 09:50" 676 265 464 12 bg=#e0e0e0 ink=#606060
+- "From threads, newest first" 632 285 560 26 bg=#e0e0e0 ink=#606060
+- "timeline.html" 676 319 440 20 bg=#e0e0e0 ink=#202020
+- "File" 1122 319 18 20 bg=#e0e0e0 ink=#808080
+- "You · 2 Dec 11:21" 676 339 464 12 bg=#e0e0e0 ink=#606060
+- "rollout-plan.pdf" 676 367 440 20 bg=#e0e0e0 ink=#202020
+- "File" 1122 367 18 20 bg=#e0e0e0 ink=#808080
+- "Design · 2 Dec 11:14" 676 387 464 12 bg=#e0e0e0 ink=#606060
+- "front-door.png" 676 415 440 20 bg=#e0e0e0 ink=#202020
+- "File" 1122 415 18 20 bg=#e0e0e0 ink=#808080
+- "Design · 2 Dec 11:14" 676 435 464 12 bg=#e0e0e0 ink=#606060
+- "queue-depth.png" 676 463 440 20 bg=#e0e0e0 ink=#202020
+- "File" 1122 463 18 20 bg=#e0e0e0 ink=#808080
+- "Design · 2 Dec 11:14" 676 483 464 12 bg=#e0e0e0 ink=#606060

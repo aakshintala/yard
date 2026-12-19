@@ -2,7 +2,8 @@
 //! the status block, the facts and the sections, read from `GET /api/tickets/{id}` and its
 //! sessions. From 900 points the facts are a 240-point rail beside a main column of at most 680
 //! that scrolls; narrower, one column with the facts as a tinted panel. A parked ticket's block
-//! holds Unpark and Answer, the page's only buttons, and Move to a role in ⋯.
+//! holds Unpark and Answer, the page's only buttons, and Move to a role in ⋯. The header's
+//! shelf glyph is "Put on shelf" (`shelf.rs`); the shelves it is on are the fact "On the shelf".
 //!
 //! Its Markdown (the problem, each section, Done-when items, decisions and a park's reason) draws
 //! as a post's does (`links::drawn`, app.md, Tickets in the app); titles stay plain.
@@ -20,6 +21,7 @@ use super::stub::Stub;
 use super::ticket_sheet::{self, Which};
 use super::{Device, Screen, State, home, links, thread, tickets};
 use crate::client::nav::Nav;
+use crate::client::shelf::Put;
 use crate::client::ticket::{self as client, Detail, Edge, Entry, Phase, Run, Stand};
 
 pub struct Ticket {
@@ -384,6 +386,15 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
     } else {
         bar = bar.child(id.grow(1.0));
     }
+    if matches!(t.read, Read::Ready(_)) {
+        let (at, id) = (t.at, t.id.clone());
+        bar = bar.child(
+            super::icons::glyph(&super::icons::SHELF, "Put on shelf")
+                .on_press(move |st: &mut State| super::shelf::ask(st, Put::Ticket(id.clone()), Some(at)))
+                .build(k)
+                .key("ticket-put-shelf"),
+        );
+    }
     if t.card && !back {
         let at = t.at;
         bar = bar
@@ -659,6 +670,10 @@ fn facts(t: &Ticket, d: &Detail, panel: bool, k: &Kit) -> Vec<El> {
             );
         }
         list.push(("Threads", threads));
+    }
+    if !d.shelves.is_empty() {
+        let shelves = d.shelves.iter().map(|s| quiet(s.title.clone()).key(format!("ticket-shelf-{}", s.work.as_deref().unwrap_or("general"))));
+        list.push(("On the shelf", col().gap(4.0).children(shelves)));
     }
     if let Some(at) = d.filed_at() {
         list.push(("Filed", quiet(super::when(at))));

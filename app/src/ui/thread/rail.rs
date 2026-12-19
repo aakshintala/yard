@@ -1,7 +1,8 @@
 //! The thread's rail (console-api.md, Screens, "The thread's rail" and "The thread's bar";
-//! D-795-1): Waiting on you, Decisions, Tickets this thread made, Also mentioned, and Continues
-//! and Continued in. Summary and On the shelf are not drawn. The questions come from the
-//! thread's posts and the tickets from `refs[]`.
+//! D-795-1): Waiting on you, Decisions, On the shelf, Tickets this thread made, Also mentioned,
+//! and Continues and Continued in. Summary is not drawn. The questions come from the thread's
+//! posts, the tickets from `refs[]`, and On the shelf from `shelf[]`: the items of the channel's
+//! shelf that came from this thread, each opening its file, link or ticket.
 //!
 //! From 900 points the rail is a 360 point panel that drops under the thread's bar from its own
 //! glyph there, and closes on the glyph, Escape or a press outside it (app.md, On the Mac). Under
@@ -14,7 +15,7 @@ use rune_kit::{
 
 use super::{Read, Thread};
 use crate::client::thread::{self as client, Ref};
-use crate::ui::{Screen, State, WIDE, cards};
+use crate::ui::{Screen, State, WIDE, cards, icons};
 
 /// The rail's glyph in the bar: a panel with its right column.
 static PANEL: Icon = Icon::svg(
@@ -59,6 +60,10 @@ enum Mark {
     Open,
     Done,
     Thread,
+    /// A shelf item, by its kind.
+    File,
+    Link,
+    Ticket,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -69,6 +74,10 @@ enum Go {
     Thread(u64, String),
     /// "<n> done": opens the done tickets in place.
     Fold,
+    /// A file on the shelf, by its id: opens in the console's viewer.
+    File(String),
+    /// A link on the shelf: opens at its address.
+    Link(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -109,6 +118,27 @@ fn of_ref(r: &Ref) -> Line {
         () => Mark::Open,
     };
     ticket(r, mark)
+}
+
+/// A shelf item from this thread: "Pinned" at the right when pinned, else a ticket's id.
+fn shelved(item: &crate::client::shelf::Item) -> Line {
+    let (mark, go) = match item.kind.as_str() {
+        "file" => (Mark::File, Go::File(item.reference.clone())),
+        "ticket" => (Mark::Ticket, Go::Ticket(item.reference.clone())),
+        _ => (Mark::Link, Go::Link(item.reference.clone())),
+    };
+    let shown = match () {
+        () if item.pinned_by.is_some() => Some("Pinned".to_owned()),
+        () if item.kind == "ticket" => Some(item.reference.clone()),
+        () => None,
+    };
+    Line {
+        mark,
+        title: item.title.clone(),
+        chosen: None,
+        shown,
+        go,
+    }
 }
 
 fn linked(l: &client::Linked) -> Line {
@@ -170,6 +200,7 @@ impl Rail {
         let sections = [
             ("Waiting on you", waiting),
             ("Decisions", decisions),
+            ("On the shelf", thread.shelf.iter().map(shelved).collect()),
             ("Tickets this thread made", made_lines),
             ("Also mentioned", mentioned),
             ("Continues, Continued in", continues),
@@ -323,6 +354,13 @@ fn press(st: &mut State, id: u64, go: &Go, tx: &mut Tx) {
                 super::open(st, origin, *to, title.clone());
             }
         }
+        Go::File(file) => {
+            if let (Some(t), Ok(file)) = (super::find(st, id), file.parse()) {
+                let url = crate::client::files::viewer(&t.origin, file);
+                crate::platform::open_url(tx, &url);
+            }
+        }
+        Go::Link(url) => crate::platform::open_url(tx, url),
         Go::Fold => {}
     }
 }
@@ -338,6 +376,9 @@ fn line(id: u64, at: usize, l: &Line, k: &Kit) -> El {
             .border(1.0, k.c.text_muted),
         Mark::Done => icon(&TICK, GLYPH + 3.0).color(k.c.success.fg),
         Mark::Thread => icon(&CHEVRON, GLYPH + 3.0).color(k.c.text_muted),
+        Mark::File => icon(&icons::FILE, GLYPH + 3.0).color(k.c.text_muted),
+        Mark::Link => icon(&icons::LINK, GLYPH + 3.0).color(k.c.text_muted),
+        Mark::Ticket => icon(&icons::TICKETS, GLYPH + 3.0).color(k.c.text_muted),
     };
     let mut words = col()
         .grow(1.0)
@@ -515,6 +556,13 @@ mod tests {
             r("t-13", "Hold fiber merges", "done", true, false, "t-13"),
             r("t-14", "The socket test", "done", false, false, "#40"),
         ]);
+        thread["shelf"] = serde_json::json!([
+            {"id": 7, "kind": "link", "ref": "https://example.com/disks", "title": "Disk prices",
+                "by": "owner", "at": 1796200000000_i64, "topic": 500,
+                "pinned_by": "owner", "pinned_at": 1796200060000_i64},
+            {"id": 4, "kind": "file", "ref": "2", "title": "queue.log", "by": "coder",
+                "at": 1796210460000_i64, "topic": 500},
+        ]);
         fake.serve("/api/topics/500", thread.to_string());
     }
 
@@ -531,9 +579,10 @@ mod tests {
         out
     }
 
-    const HEADS: [&str; 5] = [
+    const HEADS: [&str; 6] = [
         "Waiting on you",
         "Decisions",
+        "On the shelf",
         "Tickets this thread made",
         "Also mentioned",
         "Continues, Continued in",
@@ -544,9 +593,8 @@ mod tests {
         for head in HEADS {
             assert!(shown.contains(&head.to_owned()), "{head}: {shown:?}");
         }
-        for left_out in ["Summary", "On the shelf"] {
-            assert!(!shown.contains(&left_out.to_owned()), "{left_out} is not drawn");
-        }
+        assert!(!shown.contains(&"Summary".to_owned()), "Summary is not drawn");
+        assert!(shown.contains(&"Pinned".to_owned()), "a pinned item says so: {shown:?}");
         assert!(shown.contains(&"#40".to_owned()), "a ref shows as sent: {shown:?}");
         assert_eq!(
             rows(rt),
@@ -554,6 +602,8 @@ mod tests {
                 "Keep the Mac's queue as a spare?",
                 "Pick the box's disk",
                 "Move the queue now, or after the third box worker?, Move now with 2 workers",
+                "Disk prices",
+                "queue.log",
                 // A parked ticket shows in Waiting on you and in its own section too.
                 "Pick the box's disk",
                 "Add a box worker",
@@ -587,10 +637,10 @@ mod tests {
         crate::ui_tests::compare(&mut rt, "thread-rail-mac");
 
         // "3 done" opens the done tickets in place.
-        rt.click("rail-row-5");
+        rt.click("rail-row-7");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rail-panel"), "the fold opens in place");
-        let made: Vec<String> = rows(&rt)[3..8].to_vec();
+        let made: Vec<String> = rows(&rt)[5..10].to_vec();
         assert_eq!(made, ["Pick the box's disk", "Add a box worker", "Move the socket", "Shorten the run path", "Hold fiber merges"]);
 
         press(&mut rt, Key::Escape);
@@ -640,7 +690,7 @@ mod tests {
         crate::ui_tests::compare(&mut rt, "thread-rail-iphone");
 
         // A thread row opens that thread, and the sheet closes.
-        rt.click("rail-row-8");
+        rt.click("rail-row-10");
         crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 85));
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "rail-body"), "the sheet closed");
