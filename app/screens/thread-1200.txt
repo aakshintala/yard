@@ -9,7 +9,8 @@ home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
 needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "5" 277 121 7 12 bg=#e0e0e0 ink=#806000
-- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "Channels" 0 145 259 32 bg=#e0e0e0 ink=#808080
+- "+" 271 151 9 20 bg=#e0e0e0 ink=#202020
 - "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
 - "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
@@ -76,8 +77,9 @@ thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020
 back "" 648 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 700 52 58 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 766 52 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
-thread-rail "" 1085 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
-- "1" 1131 56 5 12 bg=#e0e0e0 ink=#806000
+thread-rail "" 1006 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 1052 56 5 12 bg=#e0e0e0 ink=#806000
+- "Expand" 1077 52 46 20 bg=#e0e0e0 ink=#202020
 thread-more "" 1143 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "⋯" 1155 52 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020

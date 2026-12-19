@@ -4,14 +4,14 @@
 //! The place opens what the thread is in.
 
 use rune::{El, col, el, text};
-use rune_kit::{Kit};
+use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::Thread;
 use crate::client::thread as client;
 use crate::client::topics::Channel;
 use crate::ui::Fit as _;
 use crate::ui::channel::{self, Place};
-use crate::ui::{Device, State, card, compose, home};
+use crate::ui::{Device, State, card, compose, home, split};
 
 pub(in crate::ui) mod moving;
 
@@ -102,6 +102,7 @@ pub(super) fn bar(
     let bar = bar
         .children(thread.and_then(|th| moving::control(t, th, k)))
         .children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
+        .children((wide && thread.is_some() && (split::solo() || split::fits())).then(|| expand(t.id, k)))
         .child(super::menu::trigger(t.id, t.title.clone(), k));
     // A card's line is the header's own, so it sits right under the bar; the summary, while
     // "Summarise" has it shown, goes under both.
@@ -114,6 +115,18 @@ pub(super) fn bar(
         .child(bar)
         .children(card::on(device).then(|| card::rule(device, k)))
         .children(summary)
+}
+
+/// Expand, while the thread fits beside its channel: the thread covers the channel, and the
+/// button reads "Collapse thread" and puts the channel back (console-api.md, Expand). It lasts
+/// until the thread is closed; the app keeps no address, so nothing else keeps it.
+fn expand(id: u64, k: &Kit) -> El {
+    let solo = split::solo();
+    Button::new(if solo { "Collapse thread" } else { "Expand" })
+        .variant(ButtonVariant::Ghost)
+        .on_press(move |st: &mut State| crate::ui::expand(st, id, !solo))
+        .build(k)
+        .key("thread-expand")
 }
 
 #[cfg(test)]
@@ -203,4 +216,22 @@ mod tests {
             assert!(opened, "{shown} opens {to:?}");
         }
     }
+
+    #[test]
+    fn expand_covers_the_channel_and_collapse_thread_puts_it_back() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, WIDE, 10);
+        let beside = rect(&rt, "rail");
+        assert!(beside[0] > rect(&rt, "main")[0] + 300.0, "beside the channel: {beside:?}");
+        assert!(bar_texts(&rt).contains(&"Expand".to_owned()));
+        rt.click("thread-expand");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rect(&rt, "rail")[0], rect(&rt, "main")[0], "it covers the channel");
+        assert!(bar_texts(&rt).contains(&"Collapse thread".to_owned()));
+        rt.click("thread-expand");
+        rt.frame(1.0 / 60.0);
+        assert_eq!(rect(&rt, "rail"), beside, "the channel is back at its width");
+        assert!(!has(&opened(&fake, PHONE, 10), "thread-expand"), "under 900 a thread is alone");
+    }
+
 }

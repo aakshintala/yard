@@ -4,7 +4,8 @@ home-title "Yard" 16 7 61 34 bg=#e0e0e0 ink=#202020
 home-health "" 85 17 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
 - "✓" 88 18 10 12 bg=#008020 ink=#e0e0e0
 home-settings "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Channels" 0 54 390 32 bg=#e0e0e0 ink=#808080
+- "Channels" 0 54 349 32 bg=#e0e0e0 ink=#808080
+- "+" 361 60 9 20 bg=#e0e0e0 ink=#202020
 - "#" 16 94 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 94 311 20 bg=#e0e0e0 ink=#202020
 - "1" 369 98 5 12 bg=#e0e0e0 ink=#202020
@@ -14,12 +15,12 @@ home-settings "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "◇" 16 166 22 20 bg=#e0e0e0 ink=#808080
 - "Eval" 48 166 311 20 bg=#e0e0e0 ink=#202020
 - "1" 369 170 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 202 22 20 bg=#e0e0e0 ink=#808080
-- "Fiber cutover" 48 202 326 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 202 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 202 326 20 bg=#e0e0e0 ink=#202020
 - "◇" 16 238 22 20 bg=#e0e0e0 ink=#808080
-- "Release notes" 48 238 326 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 274 22 20 bg=#e0e0e0 ink=#808080
-- "Flaky tests" 48 274 326 20 bg=#e0e0e0 ink=#202020
+- "Fiber cutover" 48 238 326 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 274 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 274 326 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 302 390 32 bg=#e0e0e0 ink=#808080
 - "Coordinator" 48 343 326 20 bg=#e0e0e0 ink=#202020
 - "Surveyor" 48 381 326 20 bg=#e0e0e0 ink=#202020
