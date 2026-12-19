@@ -577,7 +577,10 @@ fn a_fix_with_no_result_is_retried_by_resuming_the_lane_session() {
         .filter(|spec| spec.kind == JobKind::Fix)
         .collect();
     assert_eq!(fixes.len(), 2);
-    assert!(fixes.iter().all(|fix| fix.lane.resume.is_some()), "{fixes:?}");
+    assert!(
+        fixes.iter().all(|fix| fix.lane.resume.is_some()),
+        "{fixes:?}"
+    );
     let news = fixes[1].lane.news.as_deref().unwrap_or_default();
     // What is new carries the note the fresh retry's brief would.
     assert!(news.contains("The last turn recorded no result"), "{news}");
