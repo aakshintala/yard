@@ -50,6 +50,10 @@ struct AppSubscription {
     token: String,
     environment: String,
     label: String,
+    /// The device's P-256 public key, raw X9.63 in base64 (app.md,
+    /// Encrypted notifications): the title is encrypted to it.
+    #[serde(default)]
+    key: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -233,6 +237,11 @@ impl Console {
         if apns::host_for(&subscription.environment).is_none() {
             return writes::Refusal::new(400, "environment is sandbox or production").answer();
         }
+        if let Some(key) = &subscription.key
+            && let Err(why) = apns::check_key(key)
+        {
+            return writes::Refusal::coded(400, "key", &why).answer();
+        }
         let label = match label_of(&subscription.label) {
             Ok(label) => label,
             Err(refusal) => return refusal.answer(),
@@ -246,6 +255,7 @@ impl Console {
             let id = store.add_apns_device(
                 &subscription.token.to_ascii_lowercase(),
                 &subscription.environment,
+                subscription.key.as_deref().map(str::trim),
                 label,
                 &bound_to,
                 OWNER,

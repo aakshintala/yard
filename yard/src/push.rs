@@ -957,6 +957,7 @@ impl Pusher {
         let to = apns::To {
             device: &device.endpoint,
             environment: device.environment.as_deref().unwrap_or(""),
+            key: device.device_key.as_deref(),
             hosts: &console.push_hosts,
             topic: &settings.topic,
             token: &token,

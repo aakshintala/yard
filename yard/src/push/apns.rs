@@ -14,6 +14,12 @@
 //!   role's name, one of three fixed lines, the thread's id and the Needs
 //!   you count as the badge, and nothing else: never a title, a post's text
 //!   or a command.
+//! - [`check_key`], [`seal`]: a device that registered a key (app.md,
+//!   Encrypted notifications; D-311-1) is also sent `{title, card_id}`
+//!   encrypted to it by HPKE (RFC 9180, the `hpke` crate), with
+//!   `mutable-content` so its extension shows the title, and a permission
+//!   card's category. With no key, or when sealing fails, the payload is
+//!   the role-only one alone.
 
 use std::path::Path;
 use std::time::Duration;
@@ -41,6 +47,60 @@ pub const TOKEN_RENEW: Duration = Duration::from_secs(40 * 60);
 pub const SETTINGS: [&str; 4] = ["apns_key_file", "apns_key_id", "apns_team_id", "apns_topic"];
 /// The longest device token taken, in hex digits.
 const TOKEN_MAX_HEX: usize = 200;
+/// The category a permission card's notification names, so the app shows
+/// Allow once and Deny on it; no other notification has one (D-311-1).
+pub const PERMISSION_CATEGORY: &str = "permission";
+/// HPKE's info string for a notification's plaintext (D-311-1).
+pub const HPKE_INFO: &[u8] = b"yard notification v1";
+
+/// HPKE base mode, DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-128-GCM.
+pub type Kem = hpke::kem::DhP256HkdfSha256;
+pub type Kdf = hpke::kdf::HkdfSha256;
+pub type Aead = hpke::aead::AesGcm128;
+/// A device's public key, as HPKE takes it.
+pub type DeviceKey = <Kem as hpke::Kem>::PublicKey;
+
+/// Check a device key as the app hands it over: a P-256 public key, the
+/// raw uncompressed X9.63 point (65 bytes), in standard base64.
+pub fn check_key(key: &str) -> Result<DeviceKey, String> {
+    use hpke::Deserializable as _;
+    let refused = || "key is the device's P-256 public key, raw X9.63 in base64".to_string();
+    let bytes = STANDARD.decode(key.trim()).map_err(|_| refused())?;
+    DeviceKey::from_bytes(&bytes).map_err(|_| refused())
+}
+
+/// What a keyed device is sent beside the role-only alert: the encapsulated
+/// key and the ciphertext, each in standard base64.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sealed {
+    pub enc: String,
+    pub ct: String,
+}
+
+/// `{title, card_id}` of `notice` encrypted to `key` (D-311-1). The title
+/// is the one the console's notification shows; the card id is the
+/// thread's id as a string, or null with no thread.
+pub fn seal(key: &str, notice: &Notice) -> Result<Sealed, String> {
+    use hpke::Serializable as _;
+    let key = check_key(key)?;
+    let plain = json!({
+        "title": notice.title,
+        "card_id": notice.thread.map(|thread| thread.to_string()),
+    })
+    .to_string();
+    let (enc, ct) = hpke::single_shot_seal::<Aead, Kdf, Kem>(
+        &hpke::OpModeS::Base,
+        &key,
+        HPKE_INFO,
+        plain.as_bytes(),
+        b"",
+    )
+    .map_err(|error| format!("encrypting to the device's key: {error:?}"))?;
+    Ok(Sealed {
+        enc: STANDARD.encode(enc.to_bytes()),
+        ct: STANDARD.encode(ct),
+    })
+}
 
 /// The push host a device registered under `environment` is reached at.
 pub fn host_for(environment: &str) -> Option<&'static str> {
@@ -234,15 +294,25 @@ pub fn line(notice: &Notice) -> &'static str {
 
 /// The bytes Apple carries to the device: the role's name, the fixed line,
 /// the Needs you count as the badge and the thread's id when there is one,
-/// and nothing else. With no thread a press opens the app at home. The id
-/// is a string: the app reads a press through `rune-notify`, which keeps
-/// only the string values of a notification's user info.
-pub fn payload(notice: &Notice, badge: usize) -> Vec<u8> {
+/// and nothing else in the clear. With no thread a press opens the app at
+/// home. The id is a string: the app reads a press through `rune-notify`,
+/// which keeps only the string values of a notification's user info.
+/// With `sealed`, the encrypted title and card id ride along as `ct` and
+/// `enc` with `mutable-content`, and a permission card names its category.
+pub fn payload(notice: &Notice, badge: usize, sealed: Option<&Sealed>) -> Vec<u8> {
     let mut payload = json!({
         "aps": { "alert": { "title": notice.role, "body": line(notice) }, "badge": badge },
     });
     if let Some(thread) = notice.thread {
         payload["thread"] = json!(thread.to_string());
+    }
+    if let Some(sealed) = sealed {
+        payload["aps"]["mutable-content"] = json!(1);
+        if notice.why == Why::Permission {
+            payload["aps"]["category"] = json!(PERMISSION_CATEGORY);
+        }
+        payload["ct"] = json!(sealed.ct);
+        payload["enc"] = json!(sealed.enc);
     }
     payload.to_string().into_bytes()
 }
@@ -253,6 +323,8 @@ pub struct To<'a> {
     pub device: &'a str,
     /// `sandbox` or `production`, as the device registered.
     pub environment: &'a str,
+    /// The device's key, when it registered one: the title is sealed to it.
+    pub key: Option<&'a str>,
     /// `[console] push_hosts`: the host must be one of them.
     pub hosts: &'a [String],
     pub topic: &'a str,
@@ -264,7 +336,9 @@ pub struct To<'a> {
 }
 
 /// The HTTP/2 request that carries `notice` to one device. A newer
-/// notification for a thread replaces the older on the device.
+/// notification for a thread replaces the older on the device. A key that
+/// cannot be sealed to sends the role-only payload, and says so in the log
+/// without the key.
 pub fn request(to: &To<'_>, notice: &Notice) -> Result<ureq::http::Request<Vec<u8>>, String> {
     check_token(to.device)?;
     let host = host_for(to.environment).ok_or_else(|| {
@@ -292,7 +366,12 @@ pub fn request(to: &To<'_>, notice: &Notice) -> Result<ureq::http::Request<Vec<u
     if let Some(thread) = notice.thread {
         builder = builder.header("apns-collapse-id", format!("thread-{thread}"));
     }
+    let sealed = to.key.and_then(|key| {
+        seal(key, notice)
+            .inspect_err(|why| eprintln!("yardd: notifications: {why}; sent the role-only line"))
+            .ok()
+    });
     builder
-        .body(payload(notice, to.badge))
+        .body(payload(notice, to.badge, sealed.as_ref()))
         .map_err(|error| format!("building the push: {error}"))
 }
