@@ -1,0 +1,26 @@
+new-channel "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "New channel" 68 14 306 21 bg=#e0e0e0 ink=#202020
+- "Something that ends, such as a design being built. It holds threads." 0 56 390 56 bg=#e0e0e0 ink=#606060
+new-channel-name "" 16 120 358 28 bg=#e0e0e0 ink=#e0e0e0
+new-channel-scope "" 16 156 358 28 bg=#e0e0e0 ink=#e0e0e0
+- "Keeper" 0 184 390 32 bg=#e0e0e0 ink=#808080
+- "The role that looks after its threads, and moves one out when it stops being routine. A channel with a keeper keeps its threads out of your lists unless one needs you." 0 216 390 76 bg=#e0e0e0 ink=#606060
+- "✓ No keeper" 16 302 330 20 bg=#e0e0e0 ink=#202020
+- "Surveyor" 16 342 330 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 16 382 330 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 16 422 330 20 bg=#e0e0e0 ink=#202020
+- "Coordinator" 16 462 330 20 bg=#e0e0e0 ink=#202020
+- "Design" 16 502 330 20 bg=#e0e0e0 ink=#202020
+new-channel-open "" 16 544 57 24 bg=#e0e0e0 ink=#202020 label="Open"
+- "Open" 28 546 33 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
