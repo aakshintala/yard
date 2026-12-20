@@ -364,3 +364,109 @@ fn the_check_runs_the_listed_guard_for_a_workspace_it_touches() {
         "local-check never runs quarantine-skips.sh --check-listed (t-1252)\n{text}"
     );
 }
+
+/// A scratch repo holding the lane check's own scripts, stub scans, a fake
+/// `cargo` whose `--list` prints `tests` (libtest's terse form) and every other
+/// call succeeds, and the quarantine entries `yard_entries` and `app_entries`.
+/// Runs local-check.sh (not a dry run) for `paths`: its output and success.
+fn lane_check(
+    name: &str,
+    paths: &[&str],
+    tests: &[&str],
+    yard_entries: &[&str],
+    app_entries: &[&str],
+) -> (String, bool) {
+    let root = hermetic::temp_path(name);
+    let _ = std::fs::remove_dir_all(&root);
+    let scripts = root.join("yard/scripts");
+    std::fs::create_dir_all(root.join("yard/console")).unwrap();
+    std::fs::create_dir_all(root.join("app")).unwrap();
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    for (ws, entries) in [("yard", yard_entries), ("app", app_entries)] {
+        let dir = scripts.join("quarantine").join(ws);
+        std::fs::create_dir_all(&dir).unwrap();
+        for entry in entries {
+            std::fs::write(dir.join(entry), "t-1\n").unwrap();
+        }
+    }
+    for script in ["local-check.sh", "check-select.sh", "quarantine-skips.sh"] {
+        std::fs::copy(
+            Path::new(CRATE).join("scripts").join(script),
+            scripts.join(script),
+        )
+        .unwrap();
+    }
+    for stub in ["repo-checks.sh", "quarantine-check.sh"] {
+        std::fs::write(scripts.join(stub), "exit 0\n").unwrap();
+    }
+    std::fs::write(root.join("yard/console/contract.sh"), "exit 0\n").unwrap();
+    let list: String = tests.iter().map(|t| format!("{t}: test\n")).collect();
+    let cargo =
+        format!("#!/bin/sh\ncase \"$*\" in *--list*) printf '%s' '{list}' ;; esac\nexit 0\n");
+    let cargo_path = root.join("bin/cargo");
+    std::fs::write(&cargo_path, cargo).unwrap();
+    std::process::Command::new("chmod")
+        .arg("+x")
+        .arg(&cargo_path)
+        .status()
+        .unwrap();
+    let path = format!("{}:{}", root.join("bin").display(), hermetic::SYSTEM_PATH);
+    let output = hermetic::command("bash")
+        .arg(scripts.join("local-check.sh"))
+        .args(paths)
+        .env("PATH", path)
+        .env("CHECK_BASE", "none")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (text, output.status.success())
+}
+
+/// A branch that deletes or renames a quarantined test leaves its entry
+/// naming no test; the lane check runs the guard and fails on it (t-1252).
+#[test]
+fn a_lane_check_fails_on_a_stale_entry_of_each_workspace_it_runs() {
+    let paths = ["yard/src/conductor/mod.rs", "app/src/ui/cards.rs"];
+    let (text, ok) = lane_check(
+        "lane-check-fresh",
+        &paths,
+        &["a::tests::one"],
+        &["a::tests::one"],
+        &["a::tests::one"],
+    );
+    assert!(ok, "entries naming tests pass\n{text}");
+    assert!(text.contains("yard-check-listed ok"), "{text}");
+    assert!(text.contains("app-check-listed ok"), "{text}");
+    let (text, ok) = lane_check(
+        "lane-check-stale-yard",
+        &paths,
+        &["a::tests::one"],
+        &["a::tests::one", "gone::yard_test"],
+        &[],
+    );
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("scripts/quarantine/yard/gone::yard_test names no test")
+            && text.contains("rename it to the test's new full name or delete it"),
+        "{text}"
+    );
+    assert!(text.contains("yard-check-listed failed"), "{text}");
+    assert!(text.contains("local-check: total failed"), "{text}");
+    let (text, ok) = lane_check(
+        "lane-check-stale-app",
+        &paths,
+        &["a::tests::one"],
+        &[],
+        &["gone::app_test"],
+    );
+    assert!(!ok, "{text}");
+    assert!(
+        text.contains("scripts/quarantine/app/gone::app_test names no test"),
+        "{text}"
+    );
+    assert!(text.contains("app-check-listed failed"), "{text}");
+}

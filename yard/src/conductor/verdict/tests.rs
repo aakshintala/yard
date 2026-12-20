@@ -243,6 +243,31 @@ fn a_stale_quarantine_entry_in_the_log_is_named_and_not_a_test() {
     );
 }
 
+/// A stale entry fails the verdict even when a failed test in the same job is
+/// known on main and forgiven: the entry is read apart from the report.
+#[test]
+fn a_stale_quarantine_entry_fails_beside_a_failed_test_forgiven_by_main() {
+    let mut head = failing_head();
+    let entry = "ui::cards::tests::gone";
+    head.logs.insert(
+        JOB.to_string(),
+        format!(
+            "quarantine-skips: error: scripts/quarantine/app/{entry} names no test in the app workspace\n"
+        ),
+    );
+    let main = [id("yard", "store::tests::slow")];
+    let Verdict::Failure { new, forgiven } = verdict(&[head], &main, &[]) else {
+        panic!("expected a failure");
+    };
+    assert_eq!(forgiven, [id("yard", "store::tests::slow")]);
+    assert_eq!(
+        new,
+        [format!(
+            "stale quarantine entry scripts/quarantine/app/{entry}"
+        )]
+    );
+}
+
 #[test]
 fn a_test_job_with_no_artifact_fails_and_a_skipped_one_passes() {
     let got = verdict(&[run("failure", "failure", None)], &[], &[]);

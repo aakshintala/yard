@@ -201,6 +201,19 @@ pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures
                 }
             }
             let named = format!("{}/{}", run.workflow, job.name);
+            // A quarantine entry that names no compiled test fails the job's
+            // `--check-listed` step even when tests failed too, and a failed
+            // test known on main may be forgiven: the entry is a failure of
+            // its own, read before the report (t-1252).
+            let stale = match (conclusion, run.logs.get(&job.name)) {
+                (Some("failure"), Some(log)) => stale_quarantine_entries(log),
+                _ => Vec::new(),
+            };
+            for entry in &stale {
+                if !failures.other.contains(entry) {
+                    failures.other.push(entry.clone());
+                }
+            }
             let Some(files) = run.artifacts.get(&test_job.artifact) else {
                 failures
                     .other
@@ -244,25 +257,10 @@ pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures
                     Outcome::Passed | Outcome::Skipped => {}
                 }
             }
-            if conclusion == Some("failure") && !failed_any {
-                // A quarantine entry that names no compiled test fails the
-                // job's `--check-listed` step with every test passed: the
-                // entry is the failure, not a test (t-1252).
-                let stale = run
-                    .logs
-                    .get(&job.name)
-                    .map(|log| stale_quarantine_entries(log))
-                    .unwrap_or_default();
-                if stale.is_empty() {
-                    failures
-                        .other
-                        .push(format!("{named} failed with no failed test in its report"));
-                }
-                for entry in stale {
-                    if !failures.other.contains(&entry) {
-                        failures.other.push(entry);
-                    }
-                }
+            if conclusion == Some("failure") && !failed_any && stale.is_empty() {
+                failures
+                    .other
+                    .push(format!("{named} failed with no failed test in its report"));
             }
         }
     }
