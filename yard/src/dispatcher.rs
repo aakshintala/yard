@@ -202,6 +202,9 @@ pub struct Dispatcher {
     last_span_delete: Option<Duration>,
     /// When the watch last read, on the same clock (`watch`).
     last_watch: Option<Duration>,
+    /// When each connected host's free-lane count last rose from 0, as the
+    /// watch saw it; no entry while the host is full (t-1235).
+    lanes_free_since: HashMap<String, Timestamp>,
     /// When each repo's issues were last polled, on the same clock.
     last_poll: HashMap<String, Duration>,
     /// The release hold's reads (order.md, Amendment 2026-12-09).
@@ -263,6 +266,7 @@ impl Dispatcher {
             next_backup: None,
             last_span_delete: None,
             last_watch: None,
+            lanes_free_since: HashMap::new(),
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
             hand_reads: hand_ci::HandReads::default(),

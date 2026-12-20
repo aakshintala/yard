@@ -6,7 +6,7 @@
 //! |---|---|
 //! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition and with no hold, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events, or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
-//! | `idle:<host>` | the connected host has a lane free while a ticket it may take has waited on a lane [`IDLE_MINUTES`] |
+//! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
 //!
 //! Each holds no ticket: the watch opens one, alerts it at once, and closes
 //! it with its clearing note the first pass it no longer holds. One alert per
@@ -20,8 +20,8 @@ use crate::store::{EventRow, OpenWait, Ticket, mark_bar};
 
 /// Minutes with no activity before a running job or open PR is stalled.
 pub const STALL_MINUTES: i64 = 45;
-/// Minutes a ticket waits on a lane, with one free on a host it may take,
-/// before the host's capacity counts as idle.
+/// Minutes a ticket waits on a lane, and a lane stays free on a host it may
+/// take, before the host's capacity counts as idle.
 pub const IDLE_MINUTES: i64 = 10;
 /// Main merges or repairs since the last green head that make churn.
 pub const CHURN_MERGES: usize = 3;
@@ -170,10 +170,20 @@ pub(super) fn churn(events: &[EventRow]) -> Option<String> {
     (!lines.is_empty()).then(|| lines.join(" "))
 }
 
-/// The idle detail for a host with `free` lanes, when a ticket of `waits`,
-/// each a ticket the host may take with when it began waiting on a lane,
-/// has waited [`IDLE_MINUTES`] at `now`.
-pub(super) fn idle(free: usize, waits: &[(TicketId, Timestamp)], now: Timestamp) -> Option<String> {
+/// The idle detail for a host with `free` lanes, free since `free_since`
+/// (when its free count last rose from 0), when that is [`IDLE_MINUTES`] old
+/// at `now` and a ticket of `waits`, each a ticket the host may take with
+/// when it began waiting on a lane, has waited as long (t-1235: a lane a
+/// merge freed seconds ago is refilled by the next placement, not idle).
+pub(super) fn idle(
+    free: usize,
+    free_since: Timestamp,
+    waits: &[(TicketId, Timestamp)],
+    now: Timestamp,
+) -> Option<String> {
+    if (now.0 - free_since.0) / 60_000 < IDLE_MINUTES {
+        return None;
+    }
     let long: Vec<String> = waits
         .iter()
         .filter(|(_, since)| (now.0 - since.0) / 60_000 >= IDLE_MINUTES)
@@ -200,7 +210,7 @@ impl Dispatcher {
         }
     }
 
-    pub(super) fn watch_now(&self) -> Result<(), StoreError> {
+    pub(super) fn watch_now(&mut self) -> Result<(), StoreError> {
         let now = self.clock.now();
         let holds = self.watch_holds(now)?;
         let open = self.store.open_conditions()?;
@@ -220,7 +230,7 @@ impl Dispatcher {
     }
 
     /// Each watch condition that holds now, with its detail.
-    fn watch_holds(&self, now: Timestamp) -> Result<BTreeMap<String, String>, StoreError> {
+    fn watch_holds(&mut self, now: Timestamp) -> Result<BTreeMap<String, String>, StoreError> {
         let mut holds = BTreeMap::new();
         // A ticket another condition holds waits on what that one's alert
         // names: no stall of its own while that condition is young. Past
@@ -270,6 +280,7 @@ impl Dispatcher {
         }
         for host in self.config.hosts.keys() {
             if !connected(&self.config, &self.shared, host) {
+                self.lanes_free_since.remove(host);
                 continue;
             }
             let lanes = caps(&self.store, &self.config, &self.shared, host)?.lanes as usize;
@@ -297,7 +308,13 @@ impl Dispatcher {
                     placeable.push((wait.ticket, wait.since));
                 }
             }
-            if let Some(detail) = idle(lanes.saturating_sub(taking), &placeable, now) {
+            let free = lanes.saturating_sub(taking);
+            if free == 0 {
+                self.lanes_free_since.remove(host);
+                continue;
+            }
+            let free_since = *self.lanes_free_since.entry(host.clone()).or_insert(now);
+            if let Some(detail) = idle(free, free_since, &placeable, now) {
                 holds.insert(format!("idle:{host}"), detail);
             }
         }
@@ -395,9 +412,12 @@ mod tests {
     #[test]
     fn free_lanes_while_a_ticket_waits_10_minutes_are_idle() {
         let waits = [(TicketId(7), Timestamp(0))];
-        assert_eq!(idle(1, &waits, Timestamp(9 * MIN)), None);
-        assert_eq!(idle(0, &waits, Timestamp(10 * MIN)), None);
-        let detail = idle(2, &waits, Timestamp(10 * MIN)).unwrap();
+        assert_eq!(idle(1, Timestamp(0), &waits, Timestamp(9 * MIN)), None);
+        assert_eq!(idle(0, Timestamp(0), &waits, Timestamp(10 * MIN)), None);
+        // A lane freed 20 s ago is not idle, however old the queue.
+        let fresh = Timestamp(30 * MIN - 20_000);
+        assert_eq!(idle(1, fresh, &waits, Timestamp(30 * MIN)), None);
+        let detail = idle(2, Timestamp(0), &waits, Timestamp(10 * MIN)).unwrap();
         assert!(
             detail.contains("2 lanes free") && detail.contains("t-7"),
             "{detail}"

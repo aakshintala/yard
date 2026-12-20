@@ -437,6 +437,51 @@ fn idle_counts_only_a_ticket_the_host_could_take() {
     assert_eq!(alerts.len(), 1, "{alerts:?}");
 }
 
+/// t-1235: a lane freed by a merge seconds ago, with a queue 30 minutes old,
+/// raises no idle alert; the same lane still free 10 minutes on does.
+#[test]
+fn idle_waits_for_the_lane_to_stay_free_not_just_the_queue_to_be_old() {
+    let dir = TempDir::new("disp", "watch-idle-fresh");
+    let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let host = config.hosts.keys().next().unwrap().clone();
+    let mut watched = Watched::with(config, "watch-idle-fresh");
+    // Two lanes, both taken by claimed tickets; the waiter holds none.
+    let filler = ticket(&watched.store, "filler", &[]).id;
+    let other = ticket(&watched.store, "other", &[]).id;
+    let waiter = ticket(&watched.store, "waiter", &[]).id;
+    watched.tick_after(0);
+    watched.store.release_claim(waiter, &holder(&host)).unwrap();
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(host.clone());
+    watched.store.wait_set(waiter, &wait).unwrap();
+    assert_eq!(
+        host_lanes(
+            &watched.store,
+            &watched.dispatcher.config,
+            &watched.dispatcher.shared,
+            &host
+        )
+        .unwrap()
+        .taking,
+        vec![filler, other]
+    );
+    // The host is full for 30 minutes: nothing is free, so nothing is idle.
+    watched.fake.advance(Duration::from_secs(30 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    assert_eq!(watched.open(), Vec::<String>::new());
+    // The filler merges and its lane frees; the scheduler has not placed yet.
+    watched.store.release_claim(filler, &holder(&host)).unwrap();
+    watched.dispatcher.shared.lock().running.remove(&filler);
+    watched.dispatcher.watch_now().unwrap();
+    watched.fake.advance(Duration::from_secs(20));
+    watched.dispatcher.watch_now().unwrap();
+    assert_eq!(watched.open(), Vec::<String>::new(), "freed 20 s ago");
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+    // Still free 10 minutes on: now the host is idle.
+    watched.fake.advance(Duration::from_secs(10 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(watched.open().contains(&format!("idle:{host}")));
+}
+
 /// Three merges of main or repairs with no green head, in the store, reach
 /// the route through a tick; a green head clears them.
 #[test]
