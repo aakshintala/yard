@@ -23,11 +23,13 @@ mod cards;
 mod charter;
 mod commands;
 mod decisions;
+mod entry;
 mod environment_evidence;
 mod export;
 mod finding_cause;
 mod model_move;
 mod parks;
+mod plan;
 mod recipients;
 mod red_main_verify;
 mod ruling_reason;
@@ -216,6 +218,8 @@ impl World {
             "new",
             "--repo",
             "example/widgets",
+            "--summary",
+            "S",
             "--title",
             title,
         ];
@@ -434,6 +438,8 @@ fn capture(world: &World, body: &str) -> Result<Output, CliError> {
         "t-1",
         "--title",
         "Log the widget state",
+        "--summary",
+        "Logs the widget's state so the next drop can be diagnosed",
         "--body-file",
         "-",
         "--by",
@@ -748,6 +754,8 @@ fn run_wires_the_live_adapters_from_the_config() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "Add the widget",
     ];

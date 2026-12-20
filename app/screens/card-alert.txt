@@ -12,7 +12,7 @@ thread-top "" 16 873 358 16 bg=#e0e0e0 ink=#e0e0e0
 - "Yard" 54 929 28 20 bg=#e0e0e0 ink=#202020
 - "12:58" 88 933 28 12 bg=#e0e0e0 ink=#808080
 dismiss-60 "Dismiss" 333 933 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
-- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 54 951 320 45 bg=#e0e0e0 ink=#202020
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 54 951 320 45 bg=#e0e0e0 ink=#202020
 - "Show the detail" 66 1002 96 20 bg=#e0e0e0 ink=#202020
 - "Surveyor added flywheel." 16 1030 358 12 bg=#e0e0e0 ink=#808080
 - "Reply" 39 1069 29 12 bg=#e0e0e0 ink=#202020
@@ -24,8 +24,8 @@ send "" 316 1268 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 home-bar "" 0 1334 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 1342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 1369 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 106 1342 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
-- "5" 166 1343 7 12 bg=#e0e0e0 ink=#806000
+bar-inbox "" 106 1342 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 1343 7 12 bg=#e0e0e0 ink=#806000
 - "Inbox" 136 1369 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 195 1342 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 1369 38 12 bg=#e0e0e0 ink=#606060

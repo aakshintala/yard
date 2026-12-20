@@ -272,7 +272,7 @@ fn a_write_needs_json_under_the_size_limit_and_a_post() {
         let value: Value = serde_json::from_str(self::body(&answer)).unwrap();
         assert_eq!(value["ok"], false);
 
-        let get = get(world.addr, path);
+        let get = owner_get(&world, path);
         assert_eq!(status(&get), "405", "{path}");
         assert_eq!(header(&get, "allow"), Some("POST"));
     }
@@ -922,7 +922,7 @@ fn with_signed_writes_off_a_session_and_a_challenge_answer_a_keep_list_question_
     );
     assert_eq!(code, "200", "{value}");
     assert!(world.shared.lock().paused);
-    let system: Value = serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap();
+    let system: Value = serde_json::from_str(body(&owner_get(&world, "/api/system"))).unwrap();
     assert_eq!(system["launching"]["on"], false, "{system}");
     assert_eq!(system["launching"]["reason"], "box upgrade", "{system}");
     // The press is stored, so a restarted yardd is still paused.
@@ -1151,7 +1151,7 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
     let body = r#"{"reason": "box upgrade"}"#;
     let (code, value) = press(&world, &phone, "/api/actions/pause", body);
     assert_eq!(code, "200", "{value}");
-    let system = json_of(&get(world.addr, "/api/system"));
+    let system = json_of(&owner_get(&world, "/api/system"));
     assert_eq!(system["launching"]["paused_by"], "owner", "{system}");
     assert_eq!(
         system["launching"]["since"],
@@ -1169,7 +1169,7 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
         r#"{"confirm": true}"#,
     );
     assert_eq!(code, "200", "{value}");
-    let system = json_of(&get(world.addr, "/api/system"));
+    let system = json_of(&owner_get(&world, "/api/system"));
     assert_eq!(system["launching"]["paused_by"], Value::Null, "{system}");
     assert_eq!(system["launching"]["since"], Value::Null, "{system}");
 
@@ -1186,7 +1186,7 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
         );
         assert_eq!((post.ticket, post.topic, post.reply_to), (None, None, None));
     }
-    let activity = json_of(&get(world.addr, "/api/activity"));
+    let activity = json_of(&owner_get(&world, "/api/activity"));
     let texts: Vec<&Value> = activity["items"]
         .as_array()
         .unwrap()
@@ -1729,7 +1729,7 @@ fn a_cli_pause_by_an_actor_is_an_action_post_and_an_activity_line_naming_them() 
         .store
         .action_post("flywheel", None, "Paused launching: maintenance")
         .unwrap();
-    let activity = json_of(&get(world.addr, "/api/activity"));
+    let activity = json_of(&owner_get(&world, "/api/activity"));
     let texts: Vec<&Value> = activity["items"]
         .as_array()
         .unwrap()
@@ -2314,143 +2314,4 @@ fn a_second_press_on_an_answered_question_inside_an_open_thread_is_409() {
     assert_eq!(code, "409", "{value}");
     assert_eq!(value["error"], "answered", "{value}");
     assert_eq!(topic(&world, thread).replies.len(), before);
-}
-
-/// A permission request of a running activation, waiting on the owner.
-fn permission_request(world: &World) -> i64 {
-    let activation = crate::store::testing::running_activation(&world.store, "flywheel");
-    let ask = crate::store::PermissionAsk {
-        activation,
-        tool: "Bash".to_string(),
-        input: r#"{"command":"git push"}"#.to_string(),
-        removed: 0,
-        reason: String::new(),
-        session: None,
-        input_hash: "h".to_string(),
-    };
-    match world.store.ask_permission(&ask, 600_000, 5).unwrap() {
-        crate::store::Asked::Waiting(request) => request.id,
-        crate::store::Asked::OverLimit => panic!("over the limit"),
-    }
-}
-
-/// The owner answers a waiting request once, in a console session; a
-/// second answer, and an answer to an expired request, are 409 `answered`
-/// (D-283-1, 3).
-#[test]
-fn a_permission_request_is_answered_once_in_a_session() {
-    let (world, phone) = enrolled("w-permission");
-    let id = permission_request(&world);
-    let path = format!("/api/permissions/{id}");
-    let (status, value) = post_json(
-        world.addr,
-        &phone,
-        &path,
-        r#"{"answer": "deny", "note": "not now"}"#,
-    );
-    assert_eq!(status, "200", "{value}");
-    assert_eq!(value["state"], "denied");
-    let request = world.store.permission_request(id).unwrap();
-    assert_eq!(request.note.as_deref(), Some("not now"));
-    assert!(!topic(&world, request.post.unwrap()).open);
-
-    let (status, value) = post_json(world.addr, &phone, &path, r#"{"answer": "allow"}"#);
-    assert_eq!(
-        (status.as_str(), &value["error"]),
-        ("409", &json!("answered")),
-        "{value}"
-    );
-    assert_eq!(world.store.permission_request(id).unwrap().state, "denied");
-
-    let expired = permission_request(&world);
-    world
-        .store
-        .expire_permission(expired, crate::store::ExpiredWhy::Timeout)
-        .unwrap();
-    let path = format!("/api/permissions/{expired}");
-    let (status, value) = post_json(world.addr, &phone, &path, r#"{"answer": "allow"}"#);
-    assert_eq!(
-        (status.as_str(), &value["error"]),
-        ("409", &json!("answered")),
-        "{value}"
-    );
-
-    assert_eq!(
-        refused(
-            world.addr,
-            &phone,
-            "/api/permissions/99999",
-            r#"{"answer": "allow"}"#
-        ),
-        "404"
-    );
-    let path = format!("/api/permissions/{}", permission_request(&world));
-    assert_eq!(
-        refused(world.addr, &phone, &path, r#"{"answer": "maybe"}"#),
-        "400"
-    );
-}
-
-/// An owner's answer past a still-waiting request's deadline, with nothing
-/// polling, is 409 `answered` and the expiry survives the write's own
-/// transaction: the request is `expired` with `timeout`, its topic closed,
-/// `permission.expired` written, and the call is not allowed (D-283-5).
-#[test]
-fn a_late_answer_over_http_keeps_the_expiry() {
-    let (world, phone) = enrolled("w-permission-late");
-    let id = permission_request(&world);
-    world
-        .clock
-        .advance(std::time::Duration::from_millis(600_000));
-    let path = format!("/api/permissions/{id}");
-    let (status, value) = post_json(world.addr, &phone, &path, r#"{"answer": "allow"}"#);
-    assert_eq!(
-        (status.as_str(), &value["error"]),
-        ("409", &json!("answered")),
-        "{value}"
-    );
-    let request = world.store.permission_request(id).unwrap();
-    assert_eq!(
-        (request.state.as_str(), request.why.as_deref()),
-        ("expired", Some("timeout"))
-    );
-    assert!(!topic(&world, request.post.unwrap()).open);
-    let events = world.store.permission_events().unwrap();
-    assert_eq!(events.last().unwrap().0, "permission.expired");
-}
-
-/// Only a console session answers: a role's token or the admin token as a
-/// bearer, and no session at all, are 401 `sign_in`, and the request
-/// still waits.
-#[test]
-fn a_permission_answer_without_a_session_is_refused() {
-    let (world, _phone) = enrolled("w-permission-bearer");
-    let id = permission_request(&world);
-    let path = format!("/api/permissions/{id}");
-    let body = r#"{"answer": "allow"}"#;
-    let role = "yard_role_permissionanswertoken";
-    let activation = world.store.permission_request(id).unwrap().activation;
-    world
-        .store
-        .issue_activation_token(
-            activation,
-            "flywheel",
-            &crate::service::actor::hash(role),
-            Timestamp(i64::MAX),
-        )
-        .unwrap();
-    // Admin is yardd's own socket user, which has no bearer token and no
-    // command that answers; a token in its place is no session either.
-    let admin = "yard_admin_permissionanswer";
-    for head in [
-        format!("Authorization: Bearer {role}\r\n"),
-        format!("Authorization: Bearer {admin}\r\n"),
-        String::new(),
-    ] {
-        let answer = send_with(world.addr, None, "POST", &path, body, &head);
-        assert_eq!(status(&answer), "401", "{head}: {answer}");
-        let value: Value = serde_json::from_str(self::body(&answer)).unwrap();
-        assert_eq!(value["error"], "sign_in", "{value}");
-    }
-    assert_eq!(world.store.permission_request(id).unwrap().state, "waiting");
 }

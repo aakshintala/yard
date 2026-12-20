@@ -5,7 +5,10 @@
 //!
 //! One thread per connection, at most [`MAX_CONNECTIONS`]; a connection over
 //! the cap is closed unanswered. One request per connection, answered with
-//! `Connection: close`. `GET` and `HEAD` read. Every other method under
+//! `Connection: close`. `GET` and `HEAD` read; under `/api/` a read runs
+//! only past [`Console::reader`]: the owner's session or a role's token, a
+//! job's token on the session log's reads alone (401 `sign_in` with no
+//! credential, 403 `forbidden` past its scope). Every other method under
 //! `/api/` is a write and runs only past [`Console::admit`], which wants the
 //! owner's session and, for a signed write, a passkey assertion over that
 //! request ([`passkey`]); `POST` to a topic write then writes, through
@@ -455,6 +458,7 @@ impl Console {
         // which guards a browser's cookie: a page on another site cannot
         // add this header without a preflight, which yardd never grants.
         let bearer = bearer(authorization.as_deref());
+        let api_read = path.starts_with("/api/") && (method == "GET" || method == "HEAD");
         // The app association file is public and read-only, and a device
         // fetches it from the `rp_id` host on port 443, where the owner may
         // forward it from (app.md, Server): that host is also taken for it.
@@ -474,13 +478,21 @@ impl Console {
             writes::Refusal::new(404, "not_found").answer()
         } else if let Some(Err(refusal)) = bearer
             // The session log's routes take a job's token too, and resolve
-            // the bearer themselves (harness.md section 3).
-            .filter(|_| sessions::Route::of(path).is_none())
+            // the bearer themselves (harness.md section 3); every other read
+            // under `/api/` is judged just below.
+            .filter(|_| sessions::Route::of(path).is_none() && !api_read)
             .map(|token| {
                 let live = self.live(token);
                 timing::mark("session");
                 live
             })
+        {
+            dropped(&format!("{}: {}", refusal.status, refusal.error));
+            refusal.answer()
+        } else if let Some(Err(refusal)) = (api_read && sessions::Route::of(path).is_none())
+            // Every read under `/api/` wants a reader, before its route is
+            // looked at, so no read route is open (t-1187).
+            .then(|| self.reader(bearer, session.as_deref()))
         {
             dropped(&format!("{}: {}", refusal.status, refusal.error));
             refusal.answer()
@@ -610,17 +622,13 @@ impl Console {
                 _ => {}
             }
         }
-        // `GET /api/topics` reads; `POST` to the same path starts a thread. `GET
-        // /api/permissions/{id}` reads the request `POST` to it answers, and
-        // `GET /api/settings` what `POST` to it sets.
+        // `GET /api/topics` reads; `POST` to the same path starts a thread, and
+        // `GET /api/settings` reads what `POST` to it sets.
         if let Some(write) = writes::Target::of(path)
             && !(read
                 && matches!(
                     write,
-                    writes::Target::Open
-                        | writes::Target::Permission(_)
-                        | writes::Target::Settings
-                        | writes::Target::Shelve(_)
+                    writes::Target::Open | writes::Target::Settings | writes::Target::Shelve(_)
                 ))
         {
             // `by` is there only for a write past the tiers. A reaction is
@@ -682,7 +690,7 @@ impl Console {
                     Answer::error(500, true)
                 }
             },
-            "/api/status" => self.status(request),
+            "/api/status" => self.status(),
             "/api/settings" => {
                 let config = self.config.get();
                 self.read("/api/settings", |store| {
@@ -815,13 +823,6 @@ impl Console {
                     self.picture(request, name)
                 } else if let Some(id) = path.strip_prefix(VIEWER) {
                     self.viewer(request, id)
-                } else if let Some(id) = path.strip_prefix("/api/permissions/") {
-                    match id.parse::<i64>() {
-                        Ok(id) => self.read("/api/permissions/{id}", |store| {
-                            topics::permission_input(store, id)
-                        }),
-                        Err(_) => Answer::error(404, true),
-                    }
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let config = self.config.get();
                     let roles = config.role_names();
@@ -1049,21 +1050,13 @@ impl Console {
     }
 
     /// `GET /api/pictures/{name}?v=<hash>`: the picture's bytes as stored,
-    /// to a signed-in session only; 404 without one. Cached a year when
-    /// `v` is its hash, so a new picture is a new address.
+    /// to any reader [`Console::reader`] lets past. Cached a year when `v`
+    /// is its hash, so a new picture is a new address.
     fn picture(&self, request: &Request<'_>, name: &str) -> Answer {
-        let found =
-            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|store| {
-                let hash = request
-                    .session
-                    .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
-                match hash {
-                    Some(hash) if store.session(&hash)?.is_some() => store.picture(name).map(Ok),
-                    _ => Ok(Err(())),
-                }
-            });
+        let found = Store::open_configured(&self.config.get(), self.clock.clone())
+            .and_then(|store| store.picture(name));
         match found {
-            Ok(Ok(Some(picture))) => {
+            Ok(Some(picture)) => {
                 let current = query_of(request.target)
                     .split('&')
                     .any(|pair| pair.strip_prefix("v=") == Some(picture.hash.as_str()));
@@ -1075,8 +1068,7 @@ impl Console {
                 });
                 answer
             }
-            Ok(Ok(None)) => Answer::error(404, true),
-            Ok(Err(())) => passkey::sign_in("sign in with your passkey").answer(),
+            Ok(None) => Answer::error(404, true),
             Err(error) => {
                 eprintln!("yardd: console /api/pictures/{{name}}: {error}");
                 Answer::error(500, true)
@@ -1106,25 +1098,11 @@ impl Console {
         }
     }
 
-    /// `GET /api/status`: the whole `yard status` payload, to a signed-in
-    /// session only.
-    fn status(&self, request: &Request<'_>) -> Answer {
-        let value =
-            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|store| {
-                let hash = request
-                    .session
-                    .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
-                match hash {
-                    Some(hash) if store.session(&hash)?.is_some() => {
-                        super::server::status(&self.config.get(), &self.clock, &self.shared)
-                            .map(Some)
-                    }
-                    _ => Ok(None),
-                }
-            });
-        match value {
-            Ok(Some((value, _))) => Answer::json(200, &value),
-            Ok(None) => passkey::sign_in("sign in with your passkey").answer(),
+    /// `GET /api/status`: the whole `yard status` payload, to any reader
+    /// [`Console::reader`] lets past: the owner's session or a role's token.
+    fn status(&self) -> Answer {
+        match super::server::status(&self.config.get(), &self.clock, &self.shared) {
+            Ok((value, _)) => Answer::json(200, &value),
             Err(error) => {
                 eprintln!("yardd: console /api/status: {error}");
                 Answer::error(500, true)
@@ -1511,23 +1489,26 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
         .then_some(token.trim())
 }
 
+/// The fixed paths [`Console::route`] reads at, beside its pattern routes;
+/// every read under `/api/` wants a reader first (t-1187).
+const READS: [&str; 12] = [
+    "/api/system",
+    "/api/settings",
+    "/api/status",
+    "/api/activity",
+    "/api/tickets",
+    "/api/roles",
+    "/api/rounds",
+    "/api/needs-you",
+    "/api/inbox",
+    "/api/topics",
+    "/api/nav",
+    "/api/search",
+];
+
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
 /// its shape alone: a write, or a read a write to which is 405.
 fn routed(path: &str) -> bool {
-    const READS: [&str; 12] = [
-        "/api/system",
-        "/api/settings",
-        "/api/status",
-        "/api/activity",
-        "/api/tickets",
-        "/api/roles",
-        "/api/rounds",
-        "/api/needs-you",
-        "/api/inbox",
-        "/api/topics",
-        "/api/nav",
-        "/api/search",
-    ];
     #[cfg(test)]
     if path == TEST_WRITE {
         return true;

@@ -6,9 +6,9 @@ side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
 home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
-needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
-- "5" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
 - "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
@@ -87,17 +87,17 @@ thread-top "" 648 -310 528 16 empty
 - "Coordinator recommends this." 726 -87 438 20 empty
 - "The run tonight is the point, and empty repos cost nothing." 726 -63 438 22 empty
 - "Coordinator creates all 22 private repos tonight, each empty, and the first eval run starts as soon as they exist." 726 -37 438 45 cut by the top
-- "The run tonight is the point: it is the first full pass over every task, and \u{2066}tomorrow's\u{2069} work reads its results." 726 12 438 45 bg=#e0e0e0 ink=#202020
+- "The run tonight is the point: it is the first full pass over every task, and tomorrow's work reads its results." 726 12 438 45 bg=#e0e0e0 ink=#202020
 - "The cost is 22 empty repos in the account for about a day. They hold nothing and are deleted with the eval if it is dropped." 726 61 438 45 bg=#e0e0e0 ink=#202020
 - "B" 704 118 7 12 bg=#202020 ink=#e0e0e0
 - "Create each repo when its task first runs" 726 114 438 20 bg=#e0e0e0 ink=#202020
-- "The eval creates a \u{2066}task's\u{2069} repo the first time that task runs, so no repo exists before it is used." 726 138 438 45 bg=#e0e0e0 ink=#202020
+- "The eval creates a task's repo the first time that task runs, so no repo exists before it is used." 726 138 438 45 bg=#e0e0e0 ink=#202020
 - "No empty repos sit in the account, and a task that never runs never gets one." 726 186 438 45 bg=#e0e0e0 ink=#202020
-- "The first run waits on 22 creations, one after another, and a failed creation stops that \u{2066}task's\u{2069} run partway." 726 235 438 45 bg=#e0e0e0 ink=#202020
+- "The first run waits on 22 creations, one after another, and a failed creation stops that task's run partway." 726 235 438 45 bg=#e0e0e0 ink=#202020
 - "C" 704 292 8 12 bg=#202020 ink=#e0e0e0
 - "Create the first 5 now and the rest later" 726 288 438 20 bg=#e0e0e0 ink=#202020
 - "Coordinator creates the repos for the five tasks the first run uses, and the other 17 when their tasks are scheduled." 726 312 438 45 bg=#e0e0e0 ink=#202020
-- "\u{2066}Tonight's\u{2069} run starts on time, and fewer empty repos wait." 726 361 438 22 bg=#e0e0e0 ink=#202020
+- "Tonight's run starts on time, and fewer empty repos wait." 726 361 438 22 bg=#e0e0e0 ink=#202020
 - "It needs a list of which tasks run first, which the eval does not keep yet, and two creation steps to watch instead of one." 726 387 438 45 bg=#e0e0e0 ink=#202020
 - "A, Create them now" 710 448 442 20 bg=#e0e0e0 ink=#202020
 - "B, Create each repo when its task first runs" 710 490 442 20 bg=#e0e0e0 ink=#202020

@@ -56,6 +56,8 @@
     ]
   },
   "title": "Back up the store with VACUUM INTO every hour",
+  "summary": null,
+  "visible": false,
   "tone": "normal",
   "rounds": 0,
   "findings": [],

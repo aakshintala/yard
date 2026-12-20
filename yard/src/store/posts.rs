@@ -388,12 +388,14 @@ impl Topic {
 
     /// What in the open thread waits on `name` (console-api.md, The board,
     /// Needs you): the oldest of a question to it with no answer, and a
-    /// root to it that is a permission request or an alert `yardd` has not
-    /// resolved. `None` on a closed thread. A park is in Needs you by
+    /// root to it that is an alert `yardd` has not resolved. A permission
+    /// request's thread is never in it, whatever it holds: its card is gone
+    /// and the thread is shown nowhere (t-1184, D-1184-1). `None` on a
+    /// closed thread. A park is in Needs you by
     /// [`Store::parks`], not by a thread: a park thread of old is not
     /// counted twice.
     pub fn needs(&self, name: &str) -> Option<&Post> {
-        if !self.open {
+        if !self.open || self.root.kind == PostKind::Permission {
             return None;
         }
         let resolved = self.resolved;
@@ -402,7 +404,6 @@ impl Topic {
             post.addressee == name
                 && match post.kind {
                     PostKind::Question => !self.is_answered(post),
-                    PostKind::Permission => post.id == self.root.id,
                     PostKind::Alert => post.id == self.root.id && !resolved && !dismissed,
                     _ => false,
                 }
@@ -477,7 +478,7 @@ pub fn check_title(title: &str) -> Result<String, String> {
 
 /// The question an answer answers: the question inside the topic its
 /// `reply_to` names, else the root.
-fn answered_by(answer: &Post, root: &Post, replies: &[Post]) -> i64 {
+pub(super) fn answered_by(answer: &Post, root: &Post, replies: &[Post]) -> i64 {
     replies
         .iter()
         .find(|post| Some(post.id) == answer.reply_to && post.kind == PostKind::Question)

@@ -45,17 +45,13 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
    - Expected: a swipe right replies, commits past 64 points, and opens the message's thread with its reply box (app.md:63, app.md:312); no visible Reply control on iPhone (app.md:63). The thread is rooted at that message, not another (app.md:312, t-1017).
 5. `type reply-box Got it\n`, `back` (shot). Drawing: `direct-sent-phone.txt`.
 
-## 5. Question and permission cards, Show all
+## 5. Question cards
 
-1. `store ask Which day?`, `store card Pick a window`, `store permission`, `frames 620`.
-2. A command of six lines: `store permission line 1\nline 2\nline 3\nline 4\nline 5\nline 6`, `frames 620`.
-3. `size iphone`, `tap bar-inbox`; open each card's thread from its Needs you row, `tap owed-<thread>` (shot each).
-   - Expected: the question card (api.md:1404-1487) and its form card (app.md:328); the permission card (api.md:1425), "<Role> wants to run a command", its reason, the command in a code block, "Allow once" and "Deny". Drawing: `card-question-picked.txt`, `card-form.txt`, `card-permission.txt`.
-4. On the six-line permission: the command shows four lines and "Show all" (api.md:1425, D-788-1); `tap show-all-<post>` (shot).
-   - Expected: the whole command shows; Allow once and Deny stay under it.
-5. Answer the question with its `pick-<id>-A` or `option-<id>-A` (shot).
+1. `store ask Which day?`, `store card Pick a window`, `frames 620`.
+2. `size iphone`, `tap bar-inbox`; open each card's thread from its Needs you row, `tap owed-<thread>` (shot each).
+   - Expected: the question card (api.md:1404-1487) and its form card (app.md:328). Drawing: `card-question-picked.txt`, `card-form.txt`.
+3. Answer the question with its `pick-<id>-A` or `option-<id>-A` (shot).
    - Expected: it folds to one row: a tick, the question, the option and Show (app.md:329). Drawing: `card-question-folded.txt`.
-6. `tap deny-<post>` on the short permission: a one-line note opens, which may be empty (api.md:1425).
 
 ## 6. Settings and its children
 
@@ -90,5 +86,5 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 1. `size narrow` (320 by 568, the narrowest iPhone the app lays out for; `app/src/ui/cards.rs`, D-788-10) (shot).
    - Expected: the bar, Home and its rows fit the width; nothing runs past a side; labels truncate or wrap as at 390 (app.md:153-159, Accessibility).
 2. Walk flows 3 to 6 at this size: in each, send `size narrow` where the flow says `size iphone` (it starts the app again on Home, so flow 3 first opens a channel and a thread as flow 2's steps 1 and 2 do), and take a shot at each screen.
-   - Expected: the permission card shows four command lines with Allow once and Deny on the first screen (`app/src/ui/cards.rs`, D-788-1); the box takes the whole width (app.md:347-360); the thread's top keeps Back and ⋯ reachable (api.md:1292).
+   - Expected: the box takes the whole width (app.md:347-360); the thread's top keeps Back and ⋯ reachable (api.md:1292).
 3. `type reply-box` with a long line of text: the focused box grows up to 40% of the screen's height (app.md:354).

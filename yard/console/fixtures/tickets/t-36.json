@@ -61,6 +61,8 @@
     ]
   },
   "title": "Fix flaky resize test on narrow terminals",
+  "summary": null,
+  "visible": false,
   "tone": "good",
   "rounds": 0,
   "findings": [

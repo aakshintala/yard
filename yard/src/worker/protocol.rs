@@ -1343,6 +1343,7 @@ mod tests {
             ending: None,
             every_job: None,
             system: None,
+            auto_mode_settings: None,
             token_limit: None,
             measure_build: false,
         };

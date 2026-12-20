@@ -6,9 +6,9 @@ side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
 home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
-needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
-- "5" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
 - "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
 - "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
@@ -81,7 +81,7 @@ confirm-state-D-118-2 "Holds" 328 350 46 16 bg=#e0e0e0 ink=#008020
 - "Flywheel, said 28 Nov 21:06" 436 719 728 20 bg=#e0e0e0 ink=#202020
 - "Holds" 328 779 46 16 bg=#e0e0e0 ink=#008020
 - "Do docs-only tickets need your look before merging?" 328 803 836 20 empty
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 328 831 836 22 empty
+- "From now on, docs-only tickets merge on green without asking me." 328 831 836 22 empty
 - "Covers" 328 862 96 20 empty
 - "merging docs-only tickets once their checks are green." 436 862 728 20 empty
 - "Lasts" 328 890 96 20 empty

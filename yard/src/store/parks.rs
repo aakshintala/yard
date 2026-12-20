@@ -155,6 +155,7 @@ pub fn is_annotation(name: &str) -> bool {
         crate::dispatcher::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
         super::TICKET_RUN_MARKED,
+        super::TICKET_SUMMARY,
         WIP_SAVED,
         WIP_FAILED,
         PARKED_SAVE_FAILED,
@@ -500,12 +501,30 @@ impl Store {
     /// The store with the `[forms.<name>]` and each repo's `split_lines` of `config`.
     pub fn with_forms(mut self, config: &crate::config::Config) -> Store {
         self.forms = config.pipelines.forms.clone();
+        self.pipelines = Some((
+            config.pipelines.clone(),
+            config
+                .repos
+                .iter()
+                .map(|(name, repo)| (name.clone(), repo.pipeline.clone()))
+                .collect(),
+        ));
         self.split_lines = config
             .repos
             .iter()
             .map(|(name, repo)| (name.clone(), repo.split_lines))
             .collect();
         self
+    }
+
+    /// The `max_round` the pipeline `ticket` runs gives now: `Some(None)`
+    /// when it has none, `None` when this store holds no config to say.
+    pub fn current_max_round(&self, ticket: TicketId) -> Option<Option<u32>> {
+        let (loaded, settings) = self.pipelines.as_ref()?;
+        let row = self.ticket(ticket).ok()?;
+        let setting = settings.get(&row.repo).cloned().flatten();
+        let pipeline = loaded.for_kind(setting.as_ref(), row.kind);
+        Some(pipeline.rounds_limit().max_round)
     }
 
     /// `report` with the `environment_hints` of `repo` added. The one place a

@@ -41,8 +41,10 @@ use crate::types::{
 };
 
 mod archive;
+mod backup;
 pub mod check_perms;
 pub mod doctor;
+mod entry;
 pub(crate) mod file;
 mod form_path;
 mod journal;
@@ -53,6 +55,7 @@ mod search;
 mod shelf;
 pub mod slot_run;
 pub use archive::ArchiveCommand;
+pub use entry::{EntryCommand, repo_role as entry_repo_role};
 pub use journal::JournalCommand;
 pub use ledger::LedgerCommand;
 pub use lessons::{LessonCommand, SessionCommand};
@@ -92,6 +95,8 @@ pub use variant_args::*;
 /// The refusal for `read --by` with a selector it does not take; the socket
 /// skips clap's conflicts.
 const BY_USAGE: &str = "--by takes no --for, --ticket, --repo or --topic";
+const OWNER_USAGE: &str =
+    "--owner goes with --decisions and takes no --for, --ticket, --repo, --topic or --by";
 
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
@@ -118,6 +123,13 @@ pub struct Cli {
     /// recovery only: yardd is the one writer while it runs.
     #[arg(long, global = true)]
     pub direct: bool,
+    /// Run a read (`read`, `ticket show`, `ticket list`, `journal list`,
+    /// `journal show`, `entry show`, `entry list`, `entry history`) against a backup copy of the store, opened read-only,
+    /// with yardd up or down: a `.db` or `.db.gz` copy, or a backup
+    /// directory, whose newest copy is read. Any other command is refused
+    /// (`docs/contracts.md`, Migrations, "Reading a copy").
+    #[arg(long, global = true, value_name = "PATH")]
+    pub backup: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -399,6 +411,12 @@ pub enum Command {
     Journal {
         #[command(subcommand)]
         command: JournalCommand,
+    },
+    /// Set, show, list, trace and end a long-lived entry: text a role
+    /// keeps current in place, every version kept (roles.md, section 2d).
+    Entry {
+        #[command(subcommand)]
+        command: EntryCommand,
     },
     /// Read a channel's shelf, and put, pin, unpin or remove its items
     /// (console-api.md, The channel's shelf).
@@ -765,6 +783,7 @@ fn reads_only(command: &Command) -> bool {
         ),
         Command::Ledger { command } => matches!(command, LedgerCommand::List { .. }),
         Command::Shelf { command } => matches!(command, ShelfCommand::Ls { .. }),
+        Command::Entry { command } => command.reads(),
         Command::Owner { command } => matches!(command, OwnerCommand::List),
         Command::Token { command } => matches!(command, TokenCommand::List),
         _ => false,
@@ -799,6 +818,17 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
 pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
     delegated_refuses_writes(&cli.command, std::env::var_os("YARD_DELEGATED").as_deref())?;
+    // A read over a backup copy never reaches yardd or the live store; a
+    // write is refused before anything is opened.
+    if let Some(path) = &cli.backup {
+        backup::refuse_writes(&cli.command)?;
+        if cli.direct {
+            return Err(CliError::Usage(
+                "--backup reads a copy, --direct the live store: give one".to_string(),
+            ));
+        }
+        return backup::run(cli, path, env, &std::env::temp_dir());
+    }
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential(CredentialArgs { action, socket }) = &cli.command {
         let config = cli.config.as_deref().map(Config::load).transpose()?;
@@ -840,7 +870,9 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
             let config = cli.config.as_deref().map(Config::load).transpose()?;
             return pipeline_command(command, None, config.as_ref());
         }
-        Command::Card(CardArgs { command }) => return card_command(command),
+        Command::Card(CardArgs {
+            command: command @ CardCommand::Check { .. },
+        }) => return card_command(command),
         // Reads the file `--config` names and nothing else: the check runs
         // before a deploy, with no yardd, token or store, on a candidate
         // config (parks.md section 2, D-1064-3).
@@ -856,6 +888,7 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
                 config: cli.config.clone(),
                 json: cli.json,
                 direct: cli.direct,
+                backup: cli.backup.clone(),
                 command,
             };
             &sent
@@ -1080,7 +1113,9 @@ fn pipeline_file(text: &str) -> Result<conductor::pipeline_load::Loaded, CliErro
 /// `yard card check`: the verdict `yard post --card` gives the file, and
 /// its text form.
 fn card_command(command: &CardCommand) -> Result<Output, CliError> {
-    let CardCommand::Check { file } = command;
+    let CardCommand::Check { file } = command else {
+        return Err(CliError::NeedsService("card withdraw"));
+    };
     let text = std::fs::read_to_string(file)
         .map_err(|error| CliError::Usage(format!("{}: {error}", file.display())))?;
     let card = crate::store::QuestionCard::parse_file(&text)
@@ -1343,6 +1378,9 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         } => Some(body_file),
         Command::Answer(AnswerArgs { text_file, .. })
         | Command::Post(PostArgs { text_file, .. }) => Some(text_file),
+        Command::Entry {
+            command: EntryCommand::Set { file, .. },
+        } => Some(file),
         Command::Job {
             command: JobCommand::End { form, .. },
         } => form_path::checked(form)?,
@@ -1655,6 +1693,7 @@ pub fn execute_store_on(
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
         Command::Shelf { command } => shelf::shelf_command(command, store),
+        Command::Entry { command } => entry::entry_command(command, store, config, stdin),
         Command::Ledger { command } => ledger::ledger_command(command, store),
         Command::Search(SearchArgs {
             words,
@@ -1759,6 +1798,13 @@ pub fn execute_store_on(
             "credential is git's helper and runs in the client".to_string(),
         )),
         Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
+        Command::Card(CardArgs {
+            command: CardCommand::Withdraw { id, by, why },
+        }) => {
+            let post = store.withdraw_question(*id, named(by)?, why)?;
+            let text = post.id.to_string();
+            Output::new(post, text)
+        }
         Command::Card(CardArgs { command }) => card_command(command),
         Command::Waits(WaitsArgs { days }) => waits(store, *days),
         Command::Stats { command } => stats::stats_command(command, store, config),
@@ -2094,9 +2140,12 @@ pub fn execute_store_on(
         }
         Command::Ack(AckArgs { ticket, by }) => {
             let by = named(by)?.to_string();
-            let event = Event::RoundsAcknowledged { by };
-            let (name, payload) = event.to_row()?;
-            let row = store.append_event(*ticket, &name, &payload)?;
+            let event = Event::RoundsAcknowledged { by }.to_row()?;
+            let current = Some(store.ticket(*ticket)?)
+                .map(|row| config.shape(&row).pipeline.rounds_limit().max_round);
+            let check =
+                |rows: &[EventRow]| crate::store::past_max_round_refusal(*ticket, rows, current);
+            let row = store.append_events_if(*ticket, check, &[event])?.remove(0);
             let text = event_line(&row);
             Output::new(row, text)
         }

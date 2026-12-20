@@ -49,8 +49,10 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
         error.contains("standup_chair \"nobody\" is not a configured role"),
         "{error}"
     );
-    // Two moved roles and a chair that is not one of them: a stand-up
-    // would close with no chair's turn, so the load fails.
+    // Two moved roles and a chair that is not one of them, with
+    // activations on but no charter or model: a stand-up would close with
+    // no chair's turn, so the load fails. A chair with activations off is
+    // a session and takes its turn through the CLI (t-1201).
     let charters = crate::testing::TempDir::new("config-chair", "charter");
     let charter = charters.join("c.md");
     std::fs::write(&charter, format!("# C\n{}", testing::MAY_DECIDE)).unwrap();
@@ -62,10 +64,13 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
         )
     };
     let two = testing::authority(charters.path()) + &moved("surveyor") + &moved("switchyard");
-    let wrong = two.replacen("[roles]\n", "[roles]\nstandup_chair = \"flywheel\"\n", 1)
-        + "[roles.flywheel]\nactivations = false\n";
+    let named = two.replacen("[roles]\n", "[roles]\nstandup_chair = \"flywheel\"\n", 1);
+    let wrong = named.clone() + "[roles.flywheel]\nmax_tokens_per_day = 1000\n";
     let error = Config::parse(&with(&wrong), dir).unwrap_err().to_string();
     assert!(error.contains("standup_chair \"flywheel\""), "{error}");
+    let session = named + "[roles.flywheel]\nactivations = false\n";
+    let config = Config::parse(&with(&session), dir).unwrap();
+    assert_eq!(config.standup.chair, "flywheel");
     let chaired = two.replacen("[roles]\n", "[roles]\nstandup_chair = \"surveyor\"\n", 1);
     Config::parse(&with(&chaired), dir).unwrap();
     let error = Config::parse(&with("[roles]\nstandup_wait_minutes = 0\n"), dir)
@@ -549,6 +554,10 @@ fn flake_keys_load_and_default_to_pass_on_rerun_and_filing() {
     let repo = &config.repos["example/widgets"];
     assert_eq!(repo.flake, FlakePolicy::PassOnRerun);
     assert!(!repo.file_flake_tickets);
+    assert_eq!(repo.failure_group_hours, 24);
+
+    let config = Config::parse(&set("failure_group_hours = 6\n"), Path::new("")).unwrap();
+    assert_eq!(config.repos["example/widgets"].failure_group_hours, 6);
 
     let unknown = set("flake = \"retry\"\n");
     assert!(Config::parse(&unknown, Path::new("")).is_err());
@@ -1222,6 +1231,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
         file_flake_tickets: true,
+        failure_group_hours: 24,
         ci_verdict: None,
         ci_test_jobs: Vec::new(),
         close_issue: Default::default(),
@@ -1357,4 +1367,72 @@ fn standup_chair_unset_or_naming_no_role_follows_one_rule() {
         error.contains("[roles] standup_chair \"flywheel\" is not a configured role"),
         "{error}"
     );
+}
+
+/// t-1223: a `~` in a `backup_push` entry is never expanded, so a local push
+/// makes a directory named `~` and an SSH push's `mkdir` and rsync disagree.
+/// The load refuses the entry, or the destination it parses to has no `~`.
+#[test]
+fn a_tilde_in_a_backup_push_entry_is_refused_or_expanded() {
+    let text = testing::text("yard.db");
+    for entry in ["~/yard-backups", "host:~/yard-backups"] {
+        let with = text.replacen(
+            "backup_keep = 6\n",
+            &format!("backup_keep = 6\nbackup_push = [\"{entry}\"]\n"),
+            1,
+        );
+        assert_ne!(with, text);
+        let Ok(config) = Config::parse(&with, Path::new("")) else {
+            continue;
+        };
+        let kept = &config.service.backup_push[0];
+        let dir = match crate::service::backup_push::Destination::parse(kept) {
+            crate::service::backup_push::Destination::Ssh { dir, .. } => dir,
+            crate::service::backup_push::Destination::Local(dir) => {
+                dir.to_string_lossy().into_owned()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(!dir.starts_with('~'), "{entry} kept its ~: {dir}");
+    }
+}
+
+/// t-1223: the load refuses a `backup_push` entry whose path starts with
+/// `~`, local or after `host:`, naming the entry; an `rclone:` entry and a
+/// relative SSH path load.
+#[test]
+fn a_backup_push_entry_starting_with_a_tilde_is_refused_by_name() {
+    let text = testing::text("yard.db");
+    let with = |entry: &str| {
+        text.replacen(
+            "backup_keep = 6\n",
+            &format!("backup_keep = 6\nbackup_push = [\"{entry}\"]\n"),
+            1,
+        )
+    };
+    for entry in ["~/yard-backups", "host:~/yard-backups"] {
+        let Err(error) = Config::parse(&with(entry), Path::new("")) else {
+            panic!("{entry} loaded");
+        };
+        let error = error.to_string();
+        assert!(error.contains(entry), "{error}");
+        assert!(
+            error.contains("relative") && error.contains("absolute"),
+            "{error}"
+        );
+    }
+    for entry in ["host:yard-backups", "/srv/yard-backups", "rclone:remote:~x"] {
+        Config::parse(&with(entry), Path::new("")).unwrap_or_else(|e| panic!("{entry}: {e}"));
+    }
+}
+
+/// t-1256: macOS tar adds AppleDouble `._name.toml` files; `role_files`
+/// reads them as roles, so the config load fails. Only `chief` is a role.
+#[test]
+fn role_files_skips_dotfiles() {
+    let dir = crate::testing::TempDir::new("config-dotfiles", "roles.d");
+    std::fs::write(dir.path().join("chief.toml"), "max_parallel = 1\n").unwrap();
+    std::fs::write(dir.path().join("._chief.toml"), [0u8, 5, 0x16, 7]).unwrap();
+    let files = role_files(dir.path()).unwrap();
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["chief"]);
 }

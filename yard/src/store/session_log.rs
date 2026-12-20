@@ -79,8 +79,12 @@ pub(super) fn row_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRun> {
 /// Which side of a ticket a job's kind is on.
 pub(super) fn side(kind: Option<JobKind>) -> Option<&'static str> {
     match kind? {
-        JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions => Some("author"),
-        JobKind::Review | JobKind::Behaviour | JobKind::Verify => Some("review"),
+        JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions | JobKind::Plan => {
+            Some("author")
+        }
+        JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::PlanVerify => {
+            Some("review")
+        }
         JobKind::Check | JobKind::Activation | JobKind::Summarise | JobKind::Helper => None,
     }
 }
@@ -270,6 +274,20 @@ impl Store {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// Whether `job` is the key of a helper job's row. Its row has no run,
+    /// so [`Store::job_host`] knows no host for it (t-1220).
+    pub fn job_is_helper(&self, job: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM jobs WHERE key = ?1 AND kind = ?2",
+                params![job, text(&JobKind::Helper)?],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
     }
 
     /// Whether the job keyed `job` is of a closed ticket, merged or not. A

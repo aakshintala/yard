@@ -279,6 +279,9 @@ fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
             .skip(1)
             .step_by(2)
             .filter(|span| span.starts_with("git diff "))
+            // The code-review method's `origin/<base>...HEAD` is a pattern
+            // with a placeholder, not a command to run (t-1210).
+            .filter(|span| !span.contains('<'))
             .collect();
         assert_eq!(named.len(), 1, "{kind}: the diff the brief names: {prompt}");
         let args: Vec<&str> = named[0].split_whitespace().skip(1).collect();

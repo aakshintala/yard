@@ -150,6 +150,10 @@ pub(crate) fn models(
         (JobKind::Review, &models.review),
         (JobKind::Behaviour, &models.behaviour),
         (JobKind::Verify, &models.verify),
+        // A plan job runs on the build list and a plan-verify on the
+        // verify list, unless its node names another (models.md, section 1).
+        (JobKind::Plan, &models.build),
+        (JobKind::PlanVerify, &models.verify),
         (JobKind::Summarise, models.summarise()),
     ];
     let mut map = HashMap::new();

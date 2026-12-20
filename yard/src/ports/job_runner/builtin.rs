@@ -80,12 +80,31 @@ pub const TOKEN_FILE: &str = "token";
 /// An activation's fixed part, which Claude Code appends to its system
 /// prompt (`Order::system`).
 pub const SYSTEM_PROMPT: &str = "system.md";
+/// An activation's Claude Code settings, passed with `--settings`
+/// (`Order::auto_mode_settings`).
+pub const SETTINGS: &str = "settings.json";
 /// Between the stop signal and the kill.
 /// The heading where `ending.md`'s job text starts: the text before it is
 /// the same for every job and goes before the brief (t-1079).
 const ENDING_JOB: &str = "## Ending this job";
 
 const GRACE: Duration = Duration::from_secs(10);
+
+/// An activation's settings file: `settings`, its auto-mode rules, with
+/// `cleanupPeriodDays` at `keep_days` when the order keeps its session.
+/// Claude Code takes the last `--settings` it is given and drops the
+/// others (checked against 2.1.347), so the two go in one file.
+fn settings_text(settings: &str, keep_days: Option<u64>) -> io::Result<String> {
+    let mut value: serde_json::Value = serde_json::from_str(settings)
+        .map_err(|e| invalid(format!("the order's auto-mode settings: {e}")))?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| invalid("the order's auto-mode settings are not an object".into()))?;
+    if let Some(days) = keep_days {
+        object.insert("cleanupPeriodDays".into(), days.into());
+    }
+    Ok(value.to_string())
+}
 
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -180,7 +199,20 @@ pub fn run(
             }
             None => None,
         };
-        spec.startup = Some(harness::Startup { system_file });
+        let settings_file = match &order.auto_mode_settings {
+            Some(text) => {
+                let path = dir.join(SETTINGS);
+                fs::write(&path, settings_text(text, order.session_keep_days)?)?;
+                // The file holds the retention setting: one `--settings`.
+                spec.keep_days = None;
+                Some(path)
+            }
+            None => None,
+        };
+        spec.startup = Some(harness::Startup {
+            system_file,
+            settings_file,
+        });
     } else if let Some(text) = &order.system {
         spec.prompt = format!("{text}{}", spec.prompt);
     }
@@ -373,9 +405,12 @@ pub fn run(
     if let Some(note) = &note {
         errors.push_str(note);
     }
-    // A session that ran to its end has its change formatted before yard
-    // commits it; a failed run leaves one line in the job's log.
-    if let (Some(command), Ended::Exited) = (&order.format, finished.last.ended)
+    // A session that ran to its end, or was stopped idle after it (an idle
+    // end writes exit 0 and its handoff decides the job, so yard commits its
+    // change as an exited one's), has its change formatted before yard
+    // commits it; a failed run leaves one line in the job's log (t-1226).
+    if let (Some(command), Ended::Exited | Ended::Idle | Ended::ToolIdle) =
+        (&order.format, finished.last.ended)
         && let Some(line) = super::format::run(
             command,
             &order.worktree,

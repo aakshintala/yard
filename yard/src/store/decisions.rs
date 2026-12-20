@@ -129,6 +129,61 @@ fn refuse_questions_park(ticket: TicketId, rows: &[EventRow]) -> Result<(), Stor
     }
 }
 
+/// The round and limit a park past `max_round` records in its `seen`
+/// (`round <n> is past max_round <m>`).
+fn recorded_past_max(seen: &str) -> Option<(u32, u32)> {
+    let (round, max) = seen
+        .lines()
+        .next()?
+        .strip_prefix("round ")?
+        .split_once(&format!(" {} ", crate::conductor::rounds::PAST_MAX_ROUND))?;
+    let max = max.split(':').next()?.trim();
+    Some((round.trim().parse().ok()?, max.parse().ok()?))
+}
+
+/// Refuse an unpark, a ruling or `yard ack` of a park past its limit's
+/// `max_round`: no acknowledgement admits another round there, so the
+/// ticket is closed, split, or its pipeline's `max_round` raised (parks.md,
+/// "Lift a brake", D-1199-1). `current` is the `max_round` the ticket's
+/// pipeline gives now (`Some(None)`: none), so raising it releases a park
+/// recorded under the old one; `None` when the caller cannot tell, and the
+/// park's own record stands.
+pub fn past_max_round_refusal(
+    ticket: TicketId,
+    rows: &[EventRow],
+    current: Option<Option<u32>>,
+) -> Result<(), String> {
+    let Some(report) = open_park_report(rows) else {
+        return Ok(());
+    };
+    if !report
+        .seen
+        .contains(crate::conductor::rounds::PAST_MAX_ROUND)
+    {
+        return Ok(());
+    }
+    if let (Some(current), Some((round, _))) = (current, recorded_past_max(&report.seen))
+        && current.is_none_or(|max| round <= max)
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{ticket} is parked at its last round ({}): no unpark or ack admits another; \
+         close the ticket, split it, or raise max_round in its pipeline's fix limit",
+        report.seen.lines().next().unwrap_or_default()
+    ))
+}
+
+fn refuse_past_max_round(
+    store: &Store,
+    ticket: TicketId,
+    rows: &[EventRow],
+) -> Result<(), StoreError> {
+    let current = store.current_max_round(ticket);
+    past_max_round_refusal(ticket, rows, current)
+        .map_err(|reason| StoreError::Refused { ticket, reason })
+}
+
 /// Refuse a role's unpark of a `denied` park whose one retry is spent: only
 /// `--override --ran` releases it (parks.md, `denied`), or the owner. A park
 /// of the owner's, moved there, is released by the owner.
@@ -243,6 +298,68 @@ impl Store {
             self.insert_decision(ticket, kind, sentence, doc, decided_by, ratified_by)?;
         tx.commit()?;
         Ok(decision)
+    }
+
+    /// Mint the `D-<ticket>-<n>` id of a decision post on a ticket
+    /// (t-1231, pipeline.md): a row numbered with the ticket's other
+    /// decisions, settled as recorded, linked to the post. It records only:
+    /// no event, no unpark. The post carries the decision to briefs and
+    /// running jobs, so the row is neither sent nor listed in the
+    /// Amendments. For the caller's transaction, after the post is written.
+    pub fn mint_post_decision(&self, post: &super::Post) -> Result<Decision, StoreError> {
+        let Some(ticket) = post.ticket else {
+            return Err(StoreError::Board(format!(
+                "P-{} names no ticket, so it has no D- id",
+                post.id
+            )));
+        };
+        let kind = if post.sender == super::OWNER {
+            DecisionKind::Owner
+        } else {
+            DecisionKind::Role
+        };
+        let decided_by = (kind == DecisionKind::Role).then_some(post.sender.as_str());
+        let activation = self
+            .activation
+            .as_ref()
+            .filter(|(_, role)| Some(role.as_str()) == decided_by)
+            .map(|(id, _)| *id);
+        let tx = self.join()?;
+        let n: i64 = self.conn.query_row(
+            "INSERT INTO decisions
+                 (ticket_id, n, kind, text, decided_by, at, after_seq, activation, post)
+             SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5,
+                    (SELECT MAX(seq) FROM events WHERE ticket_id = ?1), ?6, ?7
+             FROM decisions WHERE ticket_id = ?1
+             RETURNING n",
+            params![
+                ticket.0,
+                text(&kind)?,
+                post.body.trim(),
+                decided_by,
+                post.at.0,
+                activation,
+                post.id
+            ],
+            |row| row.get(0),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        self.decision_named(&format!("D-{}-{n}", ticket.0))
+    }
+
+    /// The numbers of `ticket`'s decisions minted for a decision post,
+    /// which the post itself carries.
+    pub fn posted_decisions(
+        &self,
+        ticket: TicketId,
+    ) -> Result<std::collections::BTreeSet<i64>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT n FROM decisions WHERE ticket_id = ?1 AND post IS NOT NULL")?;
+        let rows = statement.query_map([ticket.0], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Record `by`'s decision on `ticket` and append events, in one
@@ -380,6 +497,7 @@ impl Store {
         let rows = self.events(ticket)?;
         refuse_spent_retry(ticket, by, &rows)?;
         refuse_questions_park(ticket, &rows)?;
+        refuse_past_max_round(self, ticket, &rows)?;
         if recheck {
             recheck_refusal(ticket, &rows)?;
         }
@@ -541,6 +659,7 @@ impl Store {
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
         refuse_questions_park(ticket, &rows)?;
+        refuse_past_max_round(self, ticket, &rows)?;
         if recheck {
             recheck_refusal(ticket, &rows)?;
         }
@@ -593,6 +712,7 @@ impl Store {
             }
             _ => {}
         }
+        refuse_past_max_round(self, ticket, &rows)?;
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         // Only the park's taker rules a `too_big` ticket whole, and only at
         // that park (pipeline.md, "Splitting a big ticket", D-955-4). Admin
@@ -899,7 +1019,8 @@ impl Store {
         })?;
         let mut listed = posts.collect::<Result<Vec<_>, _>>()?;
         let rows = self.select_decisions(
-            "WHERE decided_by = ?1 AND kind IN ('role', 'team') AND at >= ?2 ORDER BY id",
+            "WHERE decided_by = ?1 AND kind IN ('role', 'team') AND at >= ?2 AND post IS NULL
+             ORDER BY id",
             params![role, since.0],
         )?;
         // The rows come in the order written across every ticket, so the
@@ -1108,6 +1229,70 @@ mod tests {
         team(Some("flywheel"));
         let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
         assert_eq!(row.payload["ruling"], "D-1-2");
+    }
+
+    /// A park past the fix limit's `max_round` is released by no bare
+    /// unpark and no ack (D-1199-1): nothing is written, and the refusal
+    /// names close, split and max_round.
+    #[test]
+    fn a_park_past_max_round_refuses_an_unpark_and_an_ack() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let seen = format!(
+            "round 5 {} 4: no unpark admits another round",
+            crate::conductor::rounds::PAST_MAX_ROUND
+        );
+        let park =
+            serde_json::json!({"step": "fix", "reason": "round_limit", "seen": seen, "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let before = store.events(id).unwrap().len();
+        let refused = store.unpark(id, "flywheel", || Ok(())).unwrap_err();
+        let said = refused.to_string();
+        assert!(
+            said.contains("close the ticket, split it, or raise max_round"),
+            "{said}"
+        );
+        let ack = past_max_round_refusal(id, &store.events(id).unwrap(), None).unwrap_err();
+        assert!(ack.contains("no unpark or ack admits another"), "{ack}");
+        assert_eq!(store.events(id).unwrap().len(), before);
+
+        // A round_limit park inside max_round unparks as before.
+        let park = serde_json::json!({"step": "fix", "reason": "round_limit", "seen": "round 4 would start", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        store.unpark(id, "flywheel", || Ok(())).unwrap();
+    }
+
+    /// Raising `max_round` releases a park recorded under the old one
+    /// (parks.md, "Lift a brake"): the refusal reads the limit now in force.
+    #[test]
+    fn raising_max_round_releases_a_park_past_the_old_one() {
+        use crate::conductor::pipeline_load::{PipelineSetting, load, tests::DEFAULT};
+        let (mut store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let repo = store.ticket(id).unwrap().repo;
+        let today = "limit = { alert = 4, park = 6, reason = \"round_limit\" }";
+        let with = |max: u32| {
+            let limit = format!(
+                "limit = {{ park = 3, per_unpark = 1, max_round = {max}, reason = \"round_limit\" }}"
+            );
+            let loaded = load(&DEFAULT.replace(today, &limit)).unwrap();
+            let setting = PipelineSetting::One("p".to_string());
+            Some((loaded, [(repo.clone(), Some(setting))].into()))
+        };
+        let seen = format!(
+            "round 5 {} 4: no unpark admits another round",
+            crate::conductor::rounds::PAST_MAX_ROUND
+        );
+        let park =
+            serde_json::json!({"step": "fix", "reason": "round_limit", "seen": seen, "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+
+        store.pipelines = with(4);
+        let refused = store.unpark(id, "flywheel", || Ok(())).unwrap_err();
+        assert!(refused.to_string().contains("raise max_round"), "{refused}");
+
+        store.pipelines = with(5);
+        store.unpark(id, "flywheel", || Ok(())).unwrap();
     }
 
     /// A ticket filed by `filer` whose review found two `spec_gap`

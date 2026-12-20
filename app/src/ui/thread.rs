@@ -17,7 +17,7 @@ use std::rc::Rc;
 use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::{Case, Dialect, Highlight};
 use rune_kit::search::Fold;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use rune_kit::{Button, ButtonVariant, Kit, TextArea};
 
 pub(super) mod bar;
@@ -28,12 +28,14 @@ pub(super) mod menu;
 pub(crate) mod tick;
 pub(crate) mod rail;
 mod post_link;
+mod unsure;
 
 pub(super) use post_link::fade;
 pub use post_link::open_at;
 
 pub use finder::Find;
 pub(super) use finder::open as find_in;
+use unsure::{Check, Unsure, draft_key, notes_key, unsure_key};
 
 use super::attach::{self, Attached, Target};
 use super::{Device, Screen, State, cards, home, image, links, mac_box, mark, post_actions, rich};
@@ -120,7 +122,7 @@ pub struct Thread {
     /// marked, with the time its mark goes (app.md, Links in a post).
     goto: Option<u64>,
     lit: Option<(u64, f64)>,
-    /// What the owner has done to the thread's question, form and permission cards.
+    /// What the owner has done to the thread's question and form cards.
     pub(super) cards: super::cards::Cards,
     /// The controls on `yardd`'s cards to the owner: a write out, and what the last came to.
     pub(super) owner: super::owner_cards::Owner,
@@ -130,47 +132,6 @@ pub enum Read {
     Loading,
     Ready(Box<client::Thread>),
     Failed,
-}
-
-/// A reply sent and not yet known to have arrived: on its way, or with no answer
-/// (console-api.md, Amendment 2026-12-07 (17), "A send that got no answer").
-///
-/// It belongs to the thread, not to one screen of it (D-475-1): it is kept with the app's
-/// settings, beside the draft, before the request goes out, so a screen of the thread opened
-/// again, or after a restart, holds Send and reads back before a retry is offered.
-#[derive(Serialize, Deserialize)]
-struct Unsure {
-    /// The draft as it stood, and what was sent of it.
-    draft: String,
-    words: String,
-    /// The ids of the files it carried (D-319-1).
-    #[serde(default)]
-    files: Vec<u64>,
-    /// How many files it carried. Their ids are known only once the answer is lost, so until
-    /// then a restarted app matches the post by this count.
-    #[serde(default)]
-    attached: usize,
-    /// When the send started, on the device's clock.
-    at: i64,
-    /// The number of the send, so its answer settles this one and not a later one.
-    #[serde(default)]
-    send: u64,
-    #[serde(skip)]
-    check: Check,
-    /// The read that checks it.
-    #[serde(skip)]
-    read: Option<u64>,
-}
-
-#[derive(PartialEq, Default)]
-enum Check {
-    /// Waiting for a read of the thread.
-    #[default]
-    Reading,
-    /// The read failed: the next one checks again.
-    Failed,
-    /// The thread was read and holds no such post.
-    Missing,
 }
 
 impl Thread {
@@ -223,17 +184,6 @@ impl State {
     }
 }
 
-/// Where the draft of thread `id` of the console at `origin` is kept between visits and launches.
-fn draft_key(origin: &str, id: u64) -> String {
-    format!("draft:thread:{origin}:{id}")
-}
-
-/// Where the reply of thread `id` that got no answer is kept until a read says whether it went
-/// through.
-fn unsure_key(origin: &str, id: u64) -> String {
-    format!("unsure:thread:{origin}:{id}")
-}
-
 /// Where the option answers of thread `id` that got no reply are kept until a read says whether
 /// they were taken.
 pub(super) fn unsure_answers_key(origin: &str, id: u64) -> String {
@@ -250,12 +200,6 @@ pub(super) fn keep_unsure_answers(st: &mut State, id: u64) {
     } else {
         st.put(&key, &kept);
     }
-}
-
-/// Where the open notes of thread `id`'s question cards are kept until a read shows each card
-/// answered (t-1166).
-fn notes_key(origin: &str, id: u64) -> String {
-    format!("card-notes:thread:{origin}:{id}")
 }
 
 /// Keeps the open notes of thread `id`'s question cards with the app's settings, or drops the
@@ -593,19 +537,6 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
         st.unset(&unsure_key(&origin, id));
     }
     mark_seen(st, id);
-}
-
-impl Unsure {
-    /// Whether `p` is the owner's post that the send made.
-    fn sent(&self, p: &Post) -> bool {
-        let mut files: Vec<u64> = p.files.iter().map(|f| f.id).collect();
-        let mut mine = self.files.clone();
-        files.sort_unstable();
-        mine.sort_unstable();
-        // The ids are not kept yet (the app went away before the answer): the count stands in.
-        let same = if mine.is_empty() && self.attached > 0 { files.len() == self.attached } else { files == mine };
-        p.sender == "owner" && p.at >= self.at && p.text.trim() == self.words && same
-    }
 }
 
 /// A read that landed: the posts are replaced, and the window and the place kept (D-299-1).
@@ -1365,9 +1296,8 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
         }
         main = main.child(head);
     }
-    let (mut said, ticked) = match (&t.read, &p.question, &p.permission) {
-        (Read::Ready(thread), Some(q), _) => (cards::question(t, thread, p, q, k), false),
-        (_, None, Some(perm)) => (cards::permission(t, p, perm, k), false),
+    let (mut said, ticked) = match (&t.read, &p.question) {
+        (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k), false),
         _ => body(t, p, k),
     };
     if let Some(c) = super::owner_cards::controls(t, p, k) {

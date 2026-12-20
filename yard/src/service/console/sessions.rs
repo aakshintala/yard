@@ -3,9 +3,10 @@
 //! `GET /api/sessions/{run}/events?after=<n>` and
 //! `GET /api/sessions/search?q=`.
 //!
-//! Unlike the console's other reads these want a reader: the owner's
-//! console session (cookie or bearer), or a bearer that is a live lane's
-//! token or a running activation's, as the network API takes them. The
+//! Like every console read these want a reader, and they are the only
+//! reads a job's token reaches: the owner's console session (cookie or
+//! bearer), or a bearer that is a live lane's token or a running
+//! activation's, as the network API takes them. The
 //! readers of section 3 apply by that token, as they do to
 //! `yard session list`, `show` and `search`: 401 with neither, 403 for a
 //! reader the store refuses.

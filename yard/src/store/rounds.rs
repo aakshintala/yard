@@ -602,7 +602,9 @@ mod tests {
             lease,
         };
         store
-            .finish_ticket(held, |_| Ok(("after_merge.done".to_string(), json!({}))))
+            .finish_ticket(held, None, |_| {
+                Ok(("after_merge.done".to_string(), json!({})))
+            })
             .unwrap();
         // Time after the close does not lengthen the park.
         clock.advance(60 * minute);

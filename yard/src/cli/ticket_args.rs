@@ -370,7 +370,7 @@ pub struct UnparkArgs {
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct ReadArgs {
     /// The name reading.
-    #[arg(long = "for", required_unless_present_any = ["id", "topic", "work", "ticket", "repo", "by"])]
+    #[arg(long = "for", required_unless_present_any = ["id", "topic", "work", "ticket", "repo", "by", "owner"])]
     pub for_name: Option<String>,
     /// Only posts with an id above this.
     #[arg(long)]
@@ -419,6 +419,21 @@ pub struct ReadArgs {
     /// newest first, one line each. Takes no `--for`.
     #[arg(long, requires = "decisions", conflicts_with = "for_name")]
     pub repo: Option<String>,
+    /// With `--decisions`: the owner's rulings as one list, newest said
+    /// first, one line each: every owner answer recorded in session and
+    /// every console answer that holds, each with its id, when the owner
+    /// said it, its subject (`ticket <id>`, `topic <post>` or `-`), where
+    /// it came from and the owner's words whole. Takes no `--for`,
+    /// `--ticket`, `--repo`, `--topic` or `--by`.
+    #[arg(long, requires = "decisions", conflicts_with_all = ["for_name", "ticket", "repo", "topic", "by"])]
+    #[serde(default)]
+    pub owner: bool,
+    /// With `--owner`: also the answers that do not hold (pending, used,
+    /// expired, ended, replaced or retracted), each marked with its state
+    /// and naming what replaced or ended it.
+    #[arg(long, requires = "owner")]
+    #[serde(default)]
+    pub all: bool,
     /// Without `--decisions`: every write of this role's activations a
     /// headline reports, newest first, one line each (roles.md, section
     /// 10): its decisions, journal lines (a role reads only its own),
@@ -505,7 +520,7 @@ pub struct SearchArgs {
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
-#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work", "labels"])))]
+#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work", "labels", "summary", "visible"])))]
 pub struct EditArgs {
     #[arg(value_parser = parse_ticket)]
     pub ticket: TicketId,
@@ -520,6 +535,17 @@ pub struct EditArgs {
     /// A file holding the new body, or `-` for stdin.
     #[arg(long)]
     pub body_file: Option<PathBuf>,
+    /// The new summary: one plain line of at most 140 bytes saying what
+    /// the change does for the owner or the team. Alone, it changes no
+    /// text and needs no --at.
+    #[arg(long)]
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// Whether the owner will notice the change, `yes` or `no`; the flag
+    /// alone is `yes`. Alone, it changes no text and needs no --at.
+    #[arg(long, num_args = 0..=1, default_missing_value = "yes", value_parser = parse_yes_no)]
+    #[serde(default)]
+    pub visible: Option<bool>,
     /// Edit while a job of the ticket runs. That job keeps the brief it
     /// started with; the next job reads the new text.
     #[arg(long)]
@@ -621,6 +647,17 @@ pub struct NewArgs {
     pub repo: String,
     #[arg(long)]
     pub title: String,
+    /// What the change does for the owner or the team, in one plain line
+    /// of at most 140 bytes with no code names (descriptions.md, section
+    /// 3). Required.
+    #[arg(long)]
+    pub summary: String,
+    /// The owner will notice the change: app behaviour, cost, alerts they
+    /// get, what they must do. `yes` or `no`; the flag alone is `yes`.
+    /// Default no.
+    #[arg(long, num_args = 0..=1, default_value = "no", default_missing_value = "yes", value_parser = parse_yes_no)]
+    #[serde(default)]
+    pub visible: bool,
     /// A file holding the body, or `-` for stdin. No file means no body.
     #[arg(long)]
     pub body_file: Option<PathBuf>,
@@ -676,6 +713,15 @@ pub struct NewArgs {
     /// caller's token: it must be the caller's own name. Default: the caller.
     #[arg(long)]
     pub by: Option<String>,
+}
+
+/// `yes` or `no`, for `--visible`.
+pub(super) fn parse_yes_no(value: &str) -> Result<bool, String> {
+    match value {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        other => Err(format!("yes or no, not {other}")),
+    }
 }
 
 /// `yard settle`'s arguments, in a struct of their own so the root
