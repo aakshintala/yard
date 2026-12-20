@@ -1771,7 +1771,9 @@ impl Store {
     /// ticket closed. `claim` must still be the ticket's live claim, matched
     /// on holder and generation, or this fails with [`StoreError::ClaimLost`]
     /// and writes nothing; another holder's claim is never deleted. None of the conductor's close steps run: the issue,
-    /// the PR and the branch stay. Returns the tickets this unblocks.
+    /// the PR and the branch stay. Each question to the owner still waiting
+    /// on the ticket is withdrawn in the same transaction. Returns the
+    /// tickets this unblocks.
     pub fn close_returned(
         &self,
         id: TicketId,
@@ -1805,6 +1807,18 @@ impl Store {
             params![id.0, claim.holder, claim.generation],
         )?;
         let unblocked = self.close(id)?;
+        // A return is a close with no merge: the questions to the owner still
+        // waiting on the ticket are withdrawn with it (console-api.md, Kinds,
+        // `question`). A ticket that merged but was left open by an unfinished
+        // after-merge step keeps them, as a merged close does.
+        let merged = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name = 'merge.done')",
+            params![id.0],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !merged {
+            self.withdraw_questions(id, &super::withdrawn_line(id, Some(why)))?;
+        }
         self.fire_on_close(id, false)?;
         tx.commit()?;
         Ok(unblocked)
@@ -1925,14 +1939,22 @@ impl Store {
 
     /// Finish a merged ticket: close it, append the event `event` builds from
     /// the tickets this unblocks, and release the claim. One transaction under
-    /// the claim, so a closed ticket always has its event.
+    /// the claim, so a closed ticket always has its event. A close with no
+    /// merge gives `withdrawn`, the line each question to the owner on the
+    /// ticket still waiting is withdrawn with in the same transaction
+    /// ([`Store::withdraw_questions`]); a merged ticket gives none, so its
+    /// post-merge checks stay (console-api.md, Kinds, `question`).
     pub fn finish_ticket(
         &self,
         held: Held<'_>,
+        withdrawn: Option<&str>,
         event: impl FnOnce(&[TicketId]) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<Vec<TicketId>, StoreError> {
         self.while_held(held, || {
             let unblocked = self.close(held.ticket)?;
+            if let Some(text) = withdrawn {
+                self.withdraw_questions(held.ticket, text)?;
+            }
             // The close rule fires all but the `closed` commitments, which
             // `after_merge.done` fires; any it leaves open fire after it.
             self.fire_on_close(held.ticket, true)?;
@@ -2035,6 +2057,50 @@ mod tests {
         assert_eq!(store.list_tickets().unwrap(), Vec::new());
     }
 
+    /// t-1188: a merged ticket's waiting questions to the owner stay, so its
+    /// post-merge checks survive; a close with no merge withdraws them.
+    #[test]
+    fn finishing_withdraws_the_owners_waiting_questions_only_when_told() {
+        use crate::store::{NewPost, PostKind};
+
+        let (store, _) = store();
+        let lease = Duration::from_secs(60);
+        let ask = |ticket: TicketId| {
+            let body = serde_json::json!({"topic": "yard", "title": "Check it", "context": [],
+                "options": [{"key": "A", "label": "Fine", "recommended": false,
+                "for": [], "against": []}], "recommendation": "R"});
+            store
+                .new_post(&NewPost {
+                    sender: "yardd".to_string(),
+                    addressee: Some("owner".to_string()),
+                    kind: PostKind::Question,
+                    ticket: Some(ticket),
+                    reply_to: None,
+                    body: body.to_string(),
+                })
+                .unwrap()
+                .id
+        };
+        let event = |_: &[TicketId]| Ok(("after_merge.done".to_string(), serde_json::json!({})));
+        let merged = ticket(&store, "merged", &[]).id;
+        let closed = ticket(&store, "closed", &[]).id;
+        let (kept, withdrawn) = (ask(merged), ask(closed));
+        for (id, line) in [(merged, None), (closed, Some("Withdrawn: t-2 closed"))] {
+            store.claim(id, "lane-a", lease).unwrap();
+            let held = Held {
+                ticket: id,
+                holder: "lane-a",
+                lease,
+            };
+            store.finish_ticket(held, line, event).unwrap();
+        }
+
+        assert!(store.topic(kept).unwrap().open);
+        let topic = store.topic(withdrawn).unwrap();
+        assert!(!topic.open);
+        assert_eq!(topic.replies.last().unwrap().body, "Withdrawn: t-2 closed");
+    }
+
     #[test]
     fn finishing_closes_the_ticket_records_it_and_frees_the_claim_or_does_none_of_them() {
         use std::time::Duration;
@@ -2057,7 +2123,7 @@ mod tests {
         store.claim(base, "lane-a", lease).unwrap();
         clock.advance(lease);
         assert!(matches!(
-            store.finish_ticket(held, event),
+            store.finish_ticket(held, None, event),
             Err(StoreError::ClaimLost { .. })
         ));
         assert_eq!(store.ticket(base).unwrap().state, TicketState::Open);
@@ -2066,10 +2132,13 @@ mod tests {
         // Nor when the event cannot be built.
         store.claim(base, "lane-a", lease).unwrap();
         let broken = |_: &[TicketId]| Err(serde::de::Error::custom("no event"));
-        assert!(store.finish_ticket(held, broken).is_err());
+        assert!(store.finish_ticket(held, None, broken).is_err());
         assert_eq!(store.ticket(base).unwrap().state, TicketState::Open);
 
-        assert_eq!(store.finish_ticket(held, event).unwrap(), vec![blocked]);
+        assert_eq!(
+            store.finish_ticket(held, None, event).unwrap(),
+            vec![blocked]
+        );
         assert_eq!(store.ticket(base).unwrap().state, TicketState::Closed);
         let events = store.events(base).unwrap();
         assert_eq!(events.len(), 1);

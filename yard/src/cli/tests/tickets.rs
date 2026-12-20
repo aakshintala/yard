@@ -1346,6 +1346,126 @@ fn close_closes_a_ticket_nothing_of_which_is_on_a_host_in_the_command() {
     assert_eq!(again.unwrap_err().to_string(), "ticket t-1 is closed");
 }
 
+/// t-1188: a close with no merge withdraws each question to the owner still
+/// waiting on the ticket, keep_list ones included, with the close reason;
+/// another ticket's question stays.
+#[test]
+fn a_close_withdraws_the_owners_waiting_questions_on_the_ticket() {
+    use crate::store::{NewPost, PostKind};
+
+    let world = World::new("close-withdraws");
+    world.new_ticket("A", &[]);
+    world.new_ticket("B", &[]);
+    let ask = |ticket: i64, keep_list: bool| {
+        let body = json!({"topic": "yard", "keep_list": keep_list, "title": "Test the buttons",
+            "context": [], "options": [{"key": "A", "label": "Works", "recommended": false,
+            "for": [], "against": []}], "recommendation": "R"});
+        world
+            .store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Question,
+                ticket: Some(TicketId(ticket)),
+                reply_to: None,
+                body: body.to_string(),
+            })
+            .unwrap()
+    };
+    let checklist = ask(1, false);
+    let keep = ask(1, true);
+    let other = ask(2, false);
+
+    world
+        .yard(&[
+            "ticket",
+            "close",
+            "t-1",
+            "--note",
+            "Buttons removed\nby t-3",
+            "--by",
+            "surveyor",
+        ])
+        .unwrap();
+
+    for question in [&checklist, &keep] {
+        let topic = world.store.topic(question.id).unwrap();
+        assert!(!topic.open, "question {} is still waiting", question.id);
+        let last = topic.replies.last().unwrap();
+        assert_eq!(last.sender, "yardd");
+        assert_eq!(last.kind, PostKind::Event);
+        assert_eq!(last.body, "Withdrawn: t-1 closed: Buttons removed");
+        assert!(
+            topic
+                .replies
+                .iter()
+                .all(|post| post.kind != PostKind::Answer)
+        );
+    }
+    assert!(world.store.topic(other.id).unwrap().open);
+}
+
+/// t-1188, D-1188-1: the conductor's close of a placed ticket withdraws its
+/// waiting questions to the owner; a merged ticket's stay, so a post-merge
+/// check survives the merge.
+#[test]
+fn the_close_steps_withdraw_waiting_questions_and_a_merge_keeps_them() {
+    use crate::store::{NewPost, PostKind};
+
+    let world = World::new("close-steps-withdraw");
+    world.new_ticket("Merged", &[]);
+    world.new_ticket("Abandoned", &[]);
+    let ask = |ticket: i64| {
+        let body = json!({"topic": "yard", "title": "Check it", "context": [],
+            "options": [{"key": "A", "label": "Fine", "recommended": false,
+            "for": [], "against": []}], "recommendation": "R"});
+        world
+            .store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Question,
+                ticket: Some(TicketId(ticket)),
+                reply_to: None,
+                body: body.to_string(),
+            })
+            .unwrap()
+            .id
+    };
+    let (kept, withdrawn) = (ask(1), ask(2));
+
+    world.yard(&["run", "t-1", "--host", "lane-host"]).unwrap();
+    assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "closed");
+    assert!(world.store.topic(kept).unwrap().open);
+
+    world
+        .store
+        .append_event(TicketId(2), "placed", &json!({"host": "lane-host"}))
+        .unwrap();
+    let close = [
+        "ticket",
+        "close",
+        "t-2",
+        "--note",
+        "Not needed",
+        "--by",
+        "surveyor",
+    ];
+    world.yard(&close).unwrap();
+    assert!(
+        world.store.topic(withdrawn).unwrap().open,
+        "the request alone withdrew it"
+    );
+    world.yard(&["run", "t-2", "--host", "lane-host"]).unwrap();
+    assert_eq!(world.value(&["ticket", "show", "t-2"])["state"], "closed");
+    let topic = world.store.topic(withdrawn).unwrap();
+    assert!(!topic.open);
+    assert_eq!(
+        topic.replies.last().unwrap().body,
+        "Withdrawn: t-2 closed: Not needed"
+    );
+}
+
 #[test]
 fn status_with_a_role_sets_its_status_and_without_one_needs_yardd() {
     let world = World::new("role-status");

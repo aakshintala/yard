@@ -169,7 +169,13 @@ impl Conductor<'_> {
             let unblocked = unblocked.to_vec();
             Event::AfterMerge { unblocked }.to_row()
         };
-        self.store.finish_ticket(self.held(ticket.id), event)?;
+        // A close with no merge withdraws the questions to the owner still
+        // waiting on the ticket; a merged ticket's stay, so its post-merge
+        // checks survive (console-api.md, Kinds, `question`).
+        let withdrawn = (!merged)
+            .then(|| crate::store::withdrawn_line(ticket.id, facts.close_reason.as_deref()));
+        self.store
+            .finish_ticket(self.held(ticket.id), withdrawn.as_deref(), event)?;
         Ok(())
     }
 
