@@ -89,12 +89,19 @@ impl Store {
         // the next card, so none is cut away.
         let mut chunks: Vec<Vec<(i64, String)>> = Vec::new();
         let mut size = 0;
+        let mut links = 0;
         for (id, line) in self.batch_lines(due)? {
             size += line.len() + 4;
+            links += link_of(&line).len() + 1;
+            // The links are the card's one line of text, so they must fit
+            // it whole: the detail is plain text and opens nothing.
             match chunks.last_mut() {
-                Some(chunk) if size <= BODY_MAX_BYTES / 2 => chunk.push((id, line)),
+                Some(chunk) if size <= BODY_MAX_BYTES / 2 && links <= LINKS_MAX => {
+                    chunk.push((id, line))
+                }
                 _ => {
                     size = line.len() + 4;
+                    links = link_of(&line).len() + 1;
                     chunks.push(vec![(id, line)]);
                 }
             }
@@ -140,13 +147,16 @@ impl Store {
         let due = lines;
         let lines: Vec<String> = lines.iter().map(|(_, line)| line.clone()).collect();
         let ids: Vec<String> = due.iter().map(|(id, _)| id.to_string()).collect();
+        // The body holds every alert's link on one line, where it opens;
+        // the line of each alert is in the detail.
+        let links: Vec<&str> = due.iter().map(|(_, line)| link_of(line)).collect();
         let card = Card {
             first: format!("{} things wait on you", due.len()),
-            means: "Each is an alert its role did not take; open its thread.".to_string(),
+            means: format!("Open {}", links.join(" ")),
             act: Vec::new(),
             controls: Vec::new(),
-            evidence: lines,
-            detail: Some(format!("alerts {}", ids.join(", "))),
+            evidence: Vec::new(),
+            detail: Some(format!("{}\n\nalerts {}", lines.join("\n"), ids.join(", "))),
             key: None,
         }
         .keyed(&format!("owner alerts {}", ids.join(",")));
@@ -173,6 +183,17 @@ impl Store {
             |row| row.get(0),
         )?;
         Ok((!open).then_some(card))
+    }
+}
+
+/// The most bytes the links of one batch card hold: its one line of text.
+const LINKS_MAX: usize = 90;
+
+/// The `#post` link a batch line starts with, or nothing.
+fn link_of(line: &str) -> &str {
+    match line.split(' ').next() {
+        Some(link) if link.starts_with('#') => link,
+        _ => "",
     }
 }
 
@@ -282,6 +303,7 @@ mod tests {
             card.body
         );
         for (root, key) in roots.iter().zip(["a", "b", "c", "d"]) {
+            assert!(card.body.contains(&format!("#{root}")), "{}", card.body);
             assert!(
                 whole(&card).contains(&format!(
                     "GitHub has not answered for github:{key}: Switchyard has had this for"
@@ -450,6 +472,10 @@ mod tests {
         let cards = store.alert_owner_quiet(60).unwrap();
         assert!(cards.len() > 1);
         let all: String = cards.iter().map(whole).collect();
+        let bodies: String = cards.iter().map(|card| card.body.as_str()).collect();
+        for root in &roots {
+            assert!(bodies.contains(&format!("#{root}")), "#{root}: {bodies}");
+        }
         for root in roots {
             assert!(all.contains(&format!("#{root} ")), "#{root}: {all}");
         }

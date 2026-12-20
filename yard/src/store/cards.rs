@@ -693,10 +693,15 @@ pub fn stop_headline(stop: &Stop) -> String {
 /// `next` without its trailing command: `Next: unpark it (yard unpark t-5).`
 /// becomes `Next: unpark it.`.
 fn without_command(next: &str) -> String {
-    match next.rfind(" (yard ") {
-        Some(at) if next.trim_end().ends_with(").") => format!("{}.", &next[..at]),
-        _ => next.to_string(),
+    // Every parenthesis that opens with a command goes, `finding_stuck`'s two.
+    let mut text = next.trim_end().to_string();
+    while let Some(at) = text.find(" (yard ") {
+        let Some(close) = text[at..].find(')').map(|close| at + close) else {
+            break;
+        };
+        text.replace_range(at..=close, "");
     }
+    text
 }
 
 /// A stop's notice to its taker. The headline; what happened, with who

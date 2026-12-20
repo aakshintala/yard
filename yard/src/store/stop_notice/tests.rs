@@ -628,3 +628,18 @@ fn stop_row(store: &Store, id: TicketId) -> EventRow {
         .rfind(|event| crate::store::parks::is_stop_event(&event.name))
         .expect("a stop event")
 }
+
+#[test]
+fn every_command_goes_from_the_owners_next_line_not_only_the_last() {
+    let stop = Stop {
+        next: next_line("finding_stuck", TicketId(5)),
+        ..stop()
+    };
+    let card = park_card(&stop, OWNER, None, None, Timestamp(0), String::new());
+    assert_eq!(
+        card.act,
+        vec!["Next: settle the finding or unpark with a ruling.".to_string()]
+    );
+    assert!(!card.body().contains("(yard "), "{}", card.body());
+    assert!(card.detail.unwrap().contains("yard settle t-5"));
+}

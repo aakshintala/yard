@@ -200,8 +200,15 @@ mod tests {
             .unwrap();
         assert_eq!(first.kind, PostKind::Alert);
         assert_eq!(first.addressee, "surveyor");
-        assert!(first.body.contains("PR: #7"), "{}", first.body);
-        assert!(first.body.contains("yard approve"), "{}", first.body);
+        // The PR evidence may be past the template's lines, in the detail.
+        let whole = format!(
+            "{}\n{}",
+            first.body,
+            first.detail.clone().unwrap_or_default()
+        );
+        assert!(whole.contains("PR: #7"), "{whole}");
+        assert!(whole.contains("yard approve"), "{whole}");
+        crate::store::cards::tests::assert_budget("second review", &first.body);
         assert_eq!(
             store
                 .second_review_alert(&ask(ticket, "abc", &check))
