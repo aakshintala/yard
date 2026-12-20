@@ -1603,3 +1603,67 @@ fn a_later_console_answer_is_carried_in_the_brief_in_place_of_the_session_answer
     );
     assert!(!build.brief.contains(said), "{}", build.brief);
 }
+
+/// t-1231: a running ticket at its CI wait, placed at the fix under the
+/// `D-` id a decision post minted, runs a fix job whose brief carries the
+/// post once.
+#[test]
+fn a_running_ticket_placed_at_fix_under_a_posted_decision_runs_a_fix_with_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+
+    use yard::store::NewPost;
+    let text = "Run the fix job before the merge.";
+    let post = world
+        .store
+        .new_post(&NewPost {
+            sender: "flywheel".into(),
+            addressee: Some("owner".into()),
+            kind: PostKind::Decision,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: text.into(),
+        })
+        .unwrap();
+    let minted = world.store.mint_post_decision(&post).unwrap().name();
+    assert_eq!(minted, format!("D-{}-1", ticket.0));
+    append(
+        &world,
+        ticket,
+        &Event::TicketPlaced {
+            node: "fix".to_string(),
+            by: "flywheel".to_string(),
+            decision: minted,
+        },
+    );
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot(&sha("c1"), CheckState::Passed),
+        )
+        .unwrap();
+    world.run(ticket);
+
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1, "{:?}", world.record(ticket));
+    let brief = &fixes[0].brief;
+    // The Amendments carry the post once, as its `P-` line; the placement's
+    // section names the `D-` id and its text, and the minted row is not
+    // carried a second time as an amendment.
+    assert_eq!(
+        brief
+            .matches(&format!("- P-{} by flywheel: {text}", post.id))
+            .count(),
+        1,
+        "{brief}"
+    );
+    assert!(!brief.contains("- D-1-1"), "{brief}");
+    assert!(
+        brief.contains(&format!("under decision D-1-1: {text}")),
+        "{brief}"
+    );
+}

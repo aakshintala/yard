@@ -351,7 +351,7 @@ impl Store {
 
     /// The numbers of `ticket`'s decisions minted for a decision post,
     /// which the post itself carries.
-    pub(super) fn posted_decisions(
+    pub fn posted_decisions(
         &self,
         ticket: TicketId,
     ) -> Result<std::collections::BTreeSet<i64>, StoreError> {

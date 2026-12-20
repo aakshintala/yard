@@ -1819,6 +1819,44 @@ fn a_decision_post_on_a_ticket_can_be_placed() {
     assert_eq!(placed.value["decision"], "D-1-1");
 }
 
+/// t-1231: `yard read --decisions --ticket` lists a decision post once, as
+/// its post, not again as the `D-` id minted for it.
+#[test]
+fn a_decision_post_is_listed_once_by_the_ticket_s_decision_read() {
+    let world = World::new("posted-decision-read");
+    world.new_ticket("Work", &[]);
+    let posted = world
+        .yard_as(
+            "flywheel",
+            &[
+                "post",
+                "--from",
+                "flywheel",
+                "--to",
+                "owner",
+                "--kind",
+                "decision",
+                "--ticket",
+                "t-1",
+                "--text",
+                "Run fix before merge.",
+            ],
+        )
+        .unwrap();
+    let post = posted.value["id"].as_i64().unwrap();
+    let read = world
+        .yard_as("flywheel", &["read", "--decisions", "--ticket", "t-1"])
+        .unwrap();
+    assert_eq!(
+        read.text.matches("Run fix before merge.").count(),
+        1,
+        "{}",
+        read.text
+    );
+    assert!(read.text.contains(&format!("P-{post}")), "{}", read.text);
+    assert!(!read.text.contains("D-1-1"), "{}", read.text);
+}
+
 /// t-1231: `yard note` records a post and mints no `D-` id.
 #[test]
 fn a_note_mints_no_decision() {
