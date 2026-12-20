@@ -813,13 +813,23 @@ impl Config {
             }
         }
         // With two moved roles a stand-up runs, and its chair must be one of
-        // them: else each stand-up would close with no chair's turn, measure
-        // or summary, whether the chair was named or left to its default.
+        // them or a session, a role with a table and `activations = false`
+        // that does step 5 through the CLI (t-1201): else each stand-up
+        // would close with no chair's turn, measure or summary, whether the
+        // chair was named or left to its default.
         let moved = config.activating_roles();
-        if moved.len() >= 2 && !moved.iter().any(|(name, _)| *name == config.standup.chair) {
+        let session = config
+            .roles
+            .iter()
+            .flatten()
+            .any(|(name, role)| *name == config.standup.chair && !role.activations);
+        if moved.len() >= 2
+            && !session
+            && !moved.iter().any(|(name, _)| *name == config.standup.chair)
+        {
             return Err(serde::de::Error::custom(format!(
-                "[roles] standup_chair {:?} is not one of the {} roles that start activations: \
-                 name one of them with standup_chair",
+                "[roles] standup_chair {:?} is not one of the {} roles that start activations, \
+                 nor a role with activations = false: name one with standup_chair",
                 config.standup.chair,
                 moved.len()
             )));

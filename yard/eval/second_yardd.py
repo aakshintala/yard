@@ -136,7 +136,23 @@ def alive(pid, kill=os.kill):
         kill(pid, 0)
     except ProcessLookupError:
         return False
-    return True
+    return not zombie(pid)
+
+
+def zombie(pid, read=None):
+    """Whether the process has ended and only waits for its parent to reap it (Linux, from
+    `/proc/<pid>/stat`): `kill(pid, 0)` still finds it, though it no longer runs. Who reaps it
+    is not this run's to say: a check's supervisor adopts orphans (t-1196). Elsewhere, False."""
+    if read is None:
+        def read(path):
+            with open(path) as f:
+                return f.read()
+    try:
+        text = read(f"/proc/{pid}/stat")
+    except OSError:
+        return False
+    fields = text.rpartition(")")[2].split()
+    return bool(fields) and fields[0] == "Z"
 
 
 def leftovers(d, run=subprocess.run):
