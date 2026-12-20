@@ -41,6 +41,7 @@ use crate::types::{
 };
 
 mod archive;
+mod backup;
 pub mod check_perms;
 pub mod doctor;
 pub(crate) mod file;
@@ -118,6 +119,13 @@ pub struct Cli {
     /// recovery only: yardd is the one writer while it runs.
     #[arg(long, global = true)]
     pub direct: bool,
+    /// Run a read (`read`, `ticket show`, `ticket list`, `journal list`,
+    /// `journal show`) against a backup copy of the store, opened read-only,
+    /// with yardd up or down: a `.db` or `.db.gz` copy, or a backup
+    /// directory, whose newest copy is read. Any other command is refused
+    /// (`docs/contracts.md`, Migrations, "Reading a copy").
+    #[arg(long, global = true, value_name = "PATH")]
+    pub backup: Option<PathBuf>,
     #[command(subcommand)]
     pub command: Command,
 }
@@ -799,6 +807,17 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
 pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
     delegated_refuses_writes(&cli.command, std::env::var_os("YARD_DELEGATED").as_deref())?;
+    // A read over a backup copy never reaches yardd or the live store; a
+    // write is refused before anything is opened.
+    if let Some(path) = &cli.backup {
+        backup::refuse_writes(&cli.command)?;
+        if cli.direct {
+            return Err(CliError::Usage(
+                "--backup reads a copy, --direct the live store: give one".to_string(),
+            ));
+        }
+        return backup::run(cli, path, env, &std::env::temp_dir());
+    }
     // git runs the helper; it reads git's request and asks yardd itself.
     if let Command::Credential(CredentialArgs { action, socket }) = &cli.command {
         let config = cli.config.as_deref().map(Config::load).transpose()?;
@@ -856,6 +875,7 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
                 config: cli.config.clone(),
                 json: cli.json,
                 direct: cli.direct,
+                backup: cli.backup.clone(),
                 command,
             };
             &sent
