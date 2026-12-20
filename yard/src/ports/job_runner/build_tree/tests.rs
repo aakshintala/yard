@@ -3,7 +3,6 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use super::*;
@@ -35,7 +34,7 @@ fn tree(dir: &Path, says: &str, dep: Option<&Path>) {
         format!("fn main() {{ println!(\"{says}\"); }}\n"),
     )
     .unwrap();
-    let init = Command::new("git")
+    let init = crate::testing::command(crate::testing::git())
         .args(["init", "-q"])
         .current_dir(dir)
         .status()
@@ -43,7 +42,7 @@ fn tree(dir: &Path, says: &str, dep: Option<&Path>) {
     assert!(init.success());
     // The lock file a repo commits: a build that writes a new one is a new
     // tree to the next build.
-    let lock = Command::new("cargo")
+    let lock = crate::testing::toolchain_command("cargo")
         .args(["generate-lockfile", "--offline"])
         .current_dir(dir)
         .envs(env())
@@ -88,7 +87,7 @@ fn env() -> Vec<(String, String)> {
 /// `cargo run` in `dir` into `target`, as a slot's build runs it; what the
 /// binary printed.
 fn run(dir: &Path, target: &Path) -> String {
-    let output = Command::new("cargo")
+    let output = crate::testing::toolchain_command("cargo")
         .args(["run", "-q", "--offline"])
         .current_dir(dir)
         .envs(env())
