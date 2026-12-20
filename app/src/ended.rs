@@ -473,7 +473,8 @@ mod tests {
                 let _ = std::thread::spawn(|| panic!("boom in a worker")).join();
                 std::process::exit(0)
             }
-            "front" => std::process::exit(0),
+            // Neither the panic hook nor atexit runs: the quiet end of D-1177-1.
+            "vanish" => std::process::abort(),
             _ => {}
         }
     }
@@ -491,8 +492,9 @@ mod tests {
             .env("YARD_ENDED_HOW", how)
             .output()
             .unwrap();
+        // A child that aborts ends by a signal, as a kill from outside does.
         assert!(
-            out.status.success(),
+            out.status.success() || how == "vanish",
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
@@ -506,6 +508,16 @@ mod tests {
         collect(&dir);
         let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
         assert!(report.contains("called exit() without a quit"));
+    }
+
+    #[test]
+    fn a_process_that_vanishes_in_front_is_reported_as_an_end_from_outside() {
+        let dir = child("proc-vanish", "vanish");
+        assert!(dir.join(RUNNING).exists());
+        assert!(!dir.join(EXIT).exists() && !dir.join(PANIC).exists());
+        collect(&dir);
+        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        assert!(report.contains("ended from outside while in front"));
     }
 
     #[test]
