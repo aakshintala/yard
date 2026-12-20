@@ -104,6 +104,12 @@ pub fn read_refused(st: &mut State, since: u64) {
     );
 }
 
+/// Reads refused from now on open no sheet, as after a Cancel (the screens' tests).
+#[cfg(test)]
+pub(crate) fn decline(st: &mut State) {
+    st.signin.declined = true;
+}
+
 /// The app came back to the front: a read refused from now on may open the sheet again.
 pub fn forward(st: &mut State) {
     st.signin.declined = false;
@@ -444,7 +450,10 @@ mod tests {
     fn app(fake: &Arc<Fake>, passkey: &Arc<Passkeys>) -> Runtime<State> {
         let mut rt = runtime(fake, kept(KEPT), PHONE);
         let passkey = Arc::clone(passkey);
-        rt.update(move |st, _| st.passkey = passkey);
+        rt.update(move |st, _| {
+            st.passkey = passkey;
+            forward(st);
+        });
         rt
     }
 
@@ -598,6 +607,7 @@ mod tests {
             r#"{"ok":false,"error":"forbidden","detail":"no"}"#,
         ));
         let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| forward(st));
         rt.update(|st, _| super::super::home::refresh(st));
         until(&mut rt, |st| st.landed > 0);
         assert!(!read(&mut rt, open));
