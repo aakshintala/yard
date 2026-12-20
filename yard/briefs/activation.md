@@ -5,15 +5,15 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 ## Commands
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
-- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: write a post, its first line the headline; a reply takes `--reply-to <id>` and no `--to`, and reaches everyone subscribed to the thread. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
-- `yard topic subscribe <id> --by <role>`, `unsubscribe <id> --by <role>`: follow or unfollow a thread. Posting in a thread or a tag subscribes you.
-- `yard resolve <id> --by <role> [--text <s>]`: resolve an alert `yardd` raised to you whose cause you ended. Threads never close: one you have finished needs no command.
+- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: write a post, its first line the headline; a reply takes `--reply-to <id>` and no `--to`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
+- `yard topic subscribe <id> --by <role>`, `unsubscribe <id> --by <role>`: follow or unfollow a thread. Posting or a tag subscribes you.
+- `yard resolve <id> --by <role> [--text <s>]`: resolve an alert `yardd` raised to you whose cause you ended. Threads never close.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: act on a parked ticket.
-- `yard ticket new ...`: file a defect or follow-up.
+- `yard ticket new ... --summary <s> [--visible]`: file a follow-up; `--summary`: one plain owner line, no code names; `--visible` if they'd notice.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: come back later.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: declare how this ends.
-- `yard job run --model <m> --prompt-file <f>`: a helper for wide reads and tests. `yard job wait <id>`: its answer, or exit 1 if it failed.
+- `yard job run --model <m> --prompt-file <f>`: a helper for reads. `yard job wait <id>`: its answer, or exit 1 if it failed.
 
 ## What you post
 
@@ -31,7 +31,7 @@ A reply stays in its thread. A new one goes in the channel whose subject fits, e
 
 ## Headlines
 
-A post's first line is its headline: 140 bytes at most, saying plainly what the post changes for its reader; a question's is its `title`. Put the rest below it. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
+A post's first line is its headline: 140 bytes at most, saying what it changes for its reader; a question's is its `title`. Put the rest below it. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
 
 Start with a verb. In a thread the owner is in, write no ticket or post ids and no names of yard's parts.
 
