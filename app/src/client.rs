@@ -194,15 +194,19 @@ impl Http {
 
     /// A client whose reads give up after `limit`, and the slow ones after `slow`.
     fn with_limits(limit: Duration, slow: Duration) -> Http {
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(limit))
-            // The origin asked is the origin read: a redirect is an answer that is not Yard.
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .http_status_as_error(false)
-            .build();
-        Http(config.into(), RwLock::default(), slow)
+        Http(agent_config(limit).into(), RwLock::default(), slow)
     }
+}
+
+/// The agent's settings: every read gives up after `limit`.
+fn agent_config(limit: Duration) -> ureq::config::Config {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(limit))
+        // The origin asked is the origin read: a redirect is an answer that is not Yard.
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .build()
 }
 
 impl Default for Http {
@@ -484,6 +488,19 @@ mod tests {
     }
 
     #[test]
+    fn the_requests_of_the_app_s_client_carry_ten_seconds_and_a_slow_read_thirty() {
+        let (http, limits) = in_process::limits();
+        let _ = http.get("http://yard.test/api/home");
+        let _ = http.get_slow("http://yard.test/api/system");
+        let _ = http.get_session("http://yard.test/api/files");
+        assert_eq!(
+            *limits.lock().unwrap(),
+            [Some(LIMIT), Some(SLOW_LIMIT), Some(LIMIT)],
+            "ordinary, slow, ordinary"
+        );
+    }
+
+    #[test]
     fn a_log_line_names_the_path_of_a_read_and_no_host() {
         assert_eq!(path_of("http://box.example:7070/api/nav?x=1"), "/api/nav");
         assert_eq!(path_of("https://h/api/topics/8918"), "/api/topics/8918");
@@ -671,6 +688,46 @@ mod tests {
             fn is_open(&mut self) -> bool {
                 !self.answered
             }
+        }
+
+        /// The limit each request was sent with, one per connection tried.
+        pub type Limits = Arc<Mutex<Vec<Option<std::time::Duration>>>>;
+
+        /// Notes the limit the request's own settings give, the agent's or the request's, and
+        /// refuses the connection: nothing is sent and no clock runs.
+        #[derive(Debug)]
+        struct Probe(Limits);
+
+        impl Connector for Probe {
+            type Out = Wire;
+
+            fn connect(
+                &self,
+                d: &ConnectionDetails,
+                _: Option<()>,
+            ) -> Result<Option<Wire>, ureq::Error> {
+                self.0.lock().unwrap().push(d.config.timeouts().global);
+                Err(ureq::Error::ConnectionFailed)
+            }
+        }
+
+        /// The app's own client, as `Http::unsigned` builds it, over a connector that records the
+        /// limit of each request.
+        pub fn limits() -> (super::Http, Limits) {
+            let seen = Limits::default();
+            let agent = ureq::Agent::with_parts(
+                super::super::agent_config(super::super::LIMIT),
+                Probe(seen.clone()),
+                Lookup,
+            );
+            (
+                super::Http(
+                    agent,
+                    std::sync::RwLock::default(),
+                    super::super::SLOW_LIMIT,
+                ),
+                seen,
+            )
         }
 
         /// A client, and the bytes its requests wrote.
