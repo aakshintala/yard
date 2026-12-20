@@ -194,6 +194,94 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
     assert_eq!(run.ticket, Some(ticket.id));
 }
 
+/// t-1220: a helper job's key has no run, so no host: yardd refuses a worker's
+/// `log.append` for it and answers nothing, and the worker asks again every
+/// log look, for ever. A worker whose batch is refused must get an answer.
+#[test]
+fn yardd_answers_a_log_append_for_a_helper_job_it_will_not_store() {
+    let dir = temp_dir("log-append-helper");
+    let (_config, addr) = listen(&dir, Arc::new(Shared::new(1)));
+    let (mut stream, registered) = register(&dir, &addr);
+    assert!(
+        matches!(registered, Message::Registered { .. }),
+        "{registered:?}"
+    );
+    stream
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let helper = "t-0-helper-1000-51";
+    for _ in 0..2 {
+        let ask = Message::LogAppend {
+            job: helper.to_string(),
+            from: 0,
+            events: Vec::new(),
+        };
+        stream.write_all(ask.line().as_bytes()).unwrap();
+        let answered = loop {
+            match read(&mut reader) {
+                Ok(Some(Message::LogNext { job, .. })) if job == helper => break true,
+                Ok(Some(_)) => continue,
+                _ => break false,
+            }
+        };
+        assert!(answered, "yardd gave the worker no answer for {helper}");
+    }
+}
+
+/// t-1220: a batch for a job yardd knows no host for is answered past
+/// itself, so the worker reads on to the log's end and stops, and is recorded
+/// once as a `no-log` event; a restarted yardd adds no second record.
+#[test]
+fn yardd_records_once_that_a_job_with_no_host_has_no_log() {
+    let dir = temp_dir("log-append-no-host");
+    let helper = "t-0-helper-1000-51";
+    let event = |n: u64| serde_json::from_str::<serde_json::Value>(&said(n)).unwrap();
+    let mut answers = Vec::new();
+    let mut config = None;
+    for _restart in 0..2 {
+        let (started, addr) = listen(&dir, Arc::new(Shared::new(1)));
+        let (mut stream, registered) = register(&dir, &addr);
+        assert!(
+            matches!(registered, Message::Registered { .. }),
+            "{registered:?}"
+        );
+        stream.set_read_timeout(Some(wait::bound())).unwrap();
+        let mut reader = BufReader::new(stream.try_clone().unwrap());
+        for (from, events) in [
+            (0, Vec::new()),
+            (0, vec![event(0), event(1)]),
+            (2, vec![event(2)]),
+        ] {
+            let ask = Message::LogAppend {
+                job: helper.to_string(),
+                from,
+                events,
+            };
+            stream.write_all(ask.line().as_bytes()).unwrap();
+            loop {
+                match read(&mut reader).unwrap().unwrap() {
+                    Message::LogNext { job, next, closed } if job == helper => {
+                        answers.push((next, closed));
+                        break;
+                    }
+                    _ => continue,
+                }
+            }
+        }
+        config = Some(started);
+    }
+    assert_eq!(answers, [(0, false), (2, false), (3, false)].repeat(2));
+    let store = Store::open_configured(&config.unwrap(), Arc::new(SystemClock)).unwrap();
+    let run = store.session_run(helper).unwrap().unwrap();
+    assert_eq!(run.events, 1);
+    let stored = store.session_events(run.id).unwrap();
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].kind, "no-log");
+    assert!(stored[0].text.contains(helper), "{}", stored[0].text);
+    assert!(!store.log_refused(helper, "again").unwrap());
+}
+
 /// A stand-in supervisor on `socket`: it reads each connection's line, in the
 /// order they were accepted, records it and answers `held`.
 fn listening_for_sends(socket: &Path) -> Arc<Mutex<Vec<String>>> {

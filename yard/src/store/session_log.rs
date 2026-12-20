@@ -165,6 +165,34 @@ impl Store {
         Ok(next)
     }
 
+    /// Record once that the job keyed `job` has no session log here, for
+    /// `why`: a run row holding one `no-log` event. Returns whether this
+    /// call recorded it; `false` when the job already has a run row, so a
+    /// worker that asks again, before or after a restart of `yardd`, adds
+    /// nothing (t-1220).
+    pub fn log_refused(&self, job: &str, why: &str) -> Result<bool, StoreError> {
+        let tx = self.transaction()?;
+        if self.session_run(job)?.is_some() {
+            return Ok(false);
+        }
+        let at = self.now();
+        let run = self.new_session_run(job, at)?;
+        self.conn.execute(
+            "INSERT INTO session_events (run, n, at, kind, text, meta)
+             VALUES (?1, 0, ?2, 'no-log', ?3, '{}')",
+            params![run.id, at.0, why],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.conn.execute(
+            "INSERT INTO session_events_fts (rowid, text, result) VALUES (?1, ?2, '')",
+            params![id, why],
+        )?;
+        self.conn
+            .execute("UPDATE session_runs SET events = 1 WHERE id = ?1", [run.id])?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// The run row for `job`, from what the store knows of the job: its
     /// `jobs` row and ticket, or its activation.
     fn new_session_run(&self, job: &str, started_at: Timestamp) -> Result<SessionRun, StoreError> {

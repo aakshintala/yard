@@ -798,7 +798,9 @@ impl Listener {
     /// at. A batch with no events only asks for that number. A job the store
     /// records on another host is refused: one worker never writes another
     /// host's log. The review worker's jobs are recorded on the lane's host,
-    /// so it may write the log of a review side job only.
+    /// so it may write the log of a review side job only. A job the store
+    /// knows no host for is answered past its batch and recorded once as
+    /// having no log.
     fn log_append(
         &self,
         store: &mut Option<Store>,
@@ -818,7 +820,7 @@ impl Listener {
         let kind = key_kind(job).ok_or_else(|| format!("{job} is not a job's key"))?;
         let review_side = matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
         let ran_on = store.job_host(job).map_err(|e| e.to_string())?;
-        let theirs = match (host == REVIEW_WORKER, ran_on) {
+        let theirs = match (host == REVIEW_WORKER, &ran_on) {
             (true, _) => review_side,
             (false, Some(ran_on)) => ran_on == host,
             // An activation runs on `[service] host`; any other job the
@@ -826,7 +828,24 @@ impl Listener {
             (false, None) => kind == JobKind::Activation && host == self.config.get().service.host,
         };
         if !theirs {
-            return Err(format!("{job} did not run on {host}"));
+            let why = match ran_on {
+                Some(_) => format!("{job} did not run on {host}"),
+                None => format!("yardd records no host for {job}, so it keeps no log of it"),
+            };
+            // A job the store knows no host for, such as a helper job,
+            // whose row has no run (t-1220): its log is not stored, and it
+            // is recorded once that it has none. The worker is answered
+            // past its batch, so it reads on to the log's end and stops
+            // rather than sending the same batch every look. An
+            // activation is left out: its log is the service host's.
+            if host != REVIEW_WORKER && ran_on.is_none() && kind != JobKind::Activation {
+                if store.log_refused(job, &why).map_err(|e| e.to_string())? {
+                    eprintln!("yardd: storing {host}'s session log of {job}: {why}");
+                }
+                let closed = store.job_ticket_closed(job).map_err(|e| e.to_string())?;
+                return Ok((from + events.len() as u64, closed));
+            }
+            return Err(why);
         }
         let stored = match events.is_empty() {
             true => store.log_next(job),
