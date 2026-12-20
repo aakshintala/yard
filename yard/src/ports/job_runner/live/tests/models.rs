@@ -424,7 +424,7 @@ fn a_refused_entry_after_the_one_chosen_is_not_passed_over() {
 #[test]
 fn a_pinned_plan_verify_entry_of_the_planner_s_family_is_no_fallback() {
     let setup = Setup::new("pinned-plan-verify");
-    let configured = vec![entry("example/a-1", "a"), entry("example/b-1", "b")];
+    let configured = [entry("example/a-1", "a"), entry("example/b-1", "b")];
     let mut spec = setup.spec(JobKind::PlanVerify);
     spec.authors = vec!["a".to_string()];
     let fallback = configured.last().map(Model::name);
@@ -436,7 +436,7 @@ fn a_pinned_plan_verify_entry_of_the_planner_s_family_is_no_fallback() {
     let pick = pick_refused_with(&configured[1..], &spec, fallback, |_| None);
     assert_eq!(pick.chosen.unwrap().model, "example/b-1");
     // A fallback of the planner's family runs when it is the last entry.
-    let list = vec![entry("example/b-1", "b"), entry("example/a-1", "a")];
+    let list = [entry("example/b-1", "b"), entry("example/a-1", "a")];
     let fallback = list.last().map(Model::name);
     let pick = pick_refused_with(&list[1..], &spec, fallback, |_| None);
     assert_eq!(pick.chosen.unwrap().model, "example/a-1");

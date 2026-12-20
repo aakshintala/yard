@@ -499,11 +499,11 @@ mod tests {
         let mut nav: Nav = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
         assert_eq!(
             count(&nav),
-            6,
-            "nav.json: 5 need the owner, 1 answer on its way"
+            5,
+            "nav.json: 4 need the owner, 1 answer on its way"
         );
         nav.pending_answers = 0;
-        assert_eq!(count(&nav), 5);
+        assert_eq!(count(&nav), 4);
     }
 
     fn home(fake: &Arc<Fake>) -> Runtime<State> {
@@ -521,8 +521,8 @@ mod tests {
     fn home_sets_the_dock_count_and_reads_on_while_the_window_is_closed() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake);
-        // nav.json: 5 need the owner, 1 answer on its way.
-        assert_eq!(read(&mut rt, |st| st.badge), Some(6));
+        // nav.json: 4 need the owner, 1 answer on its way.
+        assert_eq!(read(&mut rt, |st| st.badge), Some(5));
         let started = read(&mut rt, |st| (st.closed, enabled(st)));
         let text = Enabled {
             larger: true,
@@ -548,11 +548,11 @@ mod tests {
     fn the_scheduled_read_while_closed_shows_a_changed_count_from_the_nav_alone() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake);
-        assert_eq!(platform::badges().last(), Some(&6), "Home set the count");
+        assert_eq!(platform::badges().last(), Some(&5), "Home set the count");
         rt.update(closed);
         // The nav now says 2 need the owner and none are on their way.
         let nav = crate::fixtures::nav::NAV
-            .replacen("\"needs_you\": 5", "\"needs_you\": 2", 1)
+            .replacen("\"needs_you\": 4", "\"needs_you\": 2", 1)
             .replacen("\"pending_answers\": 1", "\"pending_answers\": 0", 1);
         assert_ne!(nav, crate::fixtures::nav::NAV);
         fake.serve("/api/nav", nav);

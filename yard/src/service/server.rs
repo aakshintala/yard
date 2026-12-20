@@ -560,6 +560,13 @@ impl Server {
                         && authz::notes_the_lane(command)
                         && self.config.get().grants(claimed).is_some())
                 })
+                // So does its entry write (roles.md, section 2d): the store
+                // holds the named role to the write rule.
+                .filter(|claimed| {
+                    !(name == "admin"
+                        && matches!(command, Command::Entry { .. })
+                        && self.config.get().grants(claimed).is_some())
+                })
                 .map(|claimed| {
                     authz::Refusal(format!(
                         "{word} names {claimed} but the caller is {name}: leave the name out"

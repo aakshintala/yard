@@ -1292,7 +1292,9 @@ pub enum Event {
     /// A role (`by`) has seen the round alert (`yard ack`, to acknowledge
     /// before round 6 is reached); the stop at round 6 no longer applies. `yard
     /// unpark` of a `round_limit` park appends it first, `by` the unparking
-    /// actor, owner included.
+    /// actor, owner included. Under a fix limit's `per_unpark` it admits
+    /// that many rounds from the next one, and never one past `max_round`,
+    /// where an ack or unpark is refused (pipeline.md section 1).
     #[serde(rename = "rounds.acknowledged")]
     RoundsAcknowledged { by: String },
     /// A role (`by`) let a parked ticket go on: `yard unpark` (with or without

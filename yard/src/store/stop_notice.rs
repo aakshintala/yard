@@ -262,6 +262,14 @@ fn other_cause(
             ),
         ));
     }
+    if seen.contains(crate::conductor::rounds::PAST_MAX_ROUND) {
+        // Past the limit's max_round no unpark admits another round
+        // (parks.md, "Lift a brake").
+        return Some((
+            "the last round is spent: close the ticket, split it, or raise max_round".to_string(),
+            seen.to_string(),
+        ));
+    }
     if reason == "round_limit" || reason == "no_progress" {
         // A no_progress park says how many equal events it stopped at
         // ("the last <n> events are the same: ..."); the round limit, and a

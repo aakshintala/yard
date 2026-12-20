@@ -111,7 +111,7 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 | `alerts[].text` | string | One line | posts.body |
 | `alerts[].ticket` | string or null | Ticket the alert names; the row opens it | posts.ticket |
 
-`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it, an alert until its cause ends or the owner dismisses it (Needs you, Dismiss), and a park until it is released. An expired permission request's thread stays until the owner's read mark reaches its last post: its row has `state` `closed` and `owes` `owner`, `GET /api/topics?state=open` lists it with `owes` `["owner"]`, and `nav.needs_you` counts it. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
+`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it, an alert until its cause ends or the owner dismisses it (Needs you, Dismiss), and a park until it is released. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
 
 The question body. A question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question`. Every other post is plain text. Parsing headings out of free text breaks on the first role that writes them differently.
 
@@ -149,8 +149,8 @@ The left column. Fixture: `fixtures/nav.json`.
 | `works[].unread` | integer | Its threads with unread posts; 0 for a hidden channel | topics, reads |
 | `works[].last_at` | ms or null | The newest post in any of its threads; `null` with none | posts |
 | `works[].hidden` | bool | The channel is hidden; not built (t-313) | works.hidden |
-| `general.open`, `general.needs_you` | integer | The same for threads with no channel that are not Direct | topics |
-| `general.unread`, `general.last_at` | integer, ms or null | As for a channel | topics, reads |
+| `general.open`, `general.needs_you` | integer | The same for the threads General lists (The board, Channels): no channel, not Direct, and not a `yardd` notice that needs nothing | topics |
+| `general.unread`, `general.last_at` | integer, ms or null | As for a channel, over the same threads as `general.open` | topics, reads |
 | `direct[].role`, `direct[].needs_you` | | One row per role | config, topics |
 | `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads. Always `false` until the tickets that build `reading[]` land | as `reading[]` below |
 | `direct[].unread` | integer | The owner's Direct threads with the role that hold unread posts | topics, reads |
@@ -165,7 +165,7 @@ The left column. Fixture: `fixtures/nav.json`.
 
 The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mode the app applies the query itself).
 
-Query: `role=<name>` (threads between the owner and that role), `ticket=t-<n>` (threads about that ticket), `work=<slug>`, `general=1`, `needs=1`, `all=1` (every thread, the owner subscribed or not), `between=roles`, `order=started`, `before=<id>`. Filters combine; `all=1` never drops the `work` filter. An unknown role or ticket gives an empty list, not 404.
+Query: `role=<name>` (threads between the owner and that role), `ticket=t-<n>` (threads about that ticket), `work=<slug>`, `general=1` (the threads General lists, by The board, Channels; its `unread` counts the same threads), `needs=1`, `all=1` (every thread, the owner subscribed or not), `between=roles`, `order=started`, `before=<id>`. Filters combine; `all=1` never drops the `work` filter. An unknown role or ticket gives an empty list, not 404.
 
 By default a list holds only the threads the owner is subscribed to. Under `work=<slug>` a channel lists every thread placed in it, the owner subscribed or not. Lists sort by last post: newest last post first, 20 to a page; `before=<id>` returns those whose last post has a smaller id, and `next_before` is the page's last `last_id`.
 
@@ -738,7 +738,9 @@ A browser offers WebAuthn only in a secure context: an `https` page, or `http://
 tailscale serve --bg --https=443 http://127.0.0.1:7878
 ```
 
-The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only from the owner's tailnet. `[console] rp_id` is that host name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. `GET /auth/origin` answers `{"origin": "<[console] origin or null>"}` with no session, behind the same `Host` check as everything else (421 otherwise). When a page is opened on `localhost` or a loopback address and the origin names another host, the enrol page and the console say that passkeys work only at the console's own address, and link to it, at the view open when the link is shown; a draft is kept per origin, so the sign-in sheet tells the owner to copy unsent text first; there is no notice when the origin is itself localhost or unset. For tests and work on yardd's host itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
+The console's origin is then `https://<name>.<tailnet>.ts.net`, reachable only from the owner's tailnet.
+
+The console is served under a tailnet service name, not the machine's own name: the host that runs yardd advertises the service, and `tailscale serve --service=svc:<service name>` serves it there (UNVERIFIED: the flag as Tailscale documents it, not yet run on yardd's host), so `origin = "https://<service name>"` and `rp_id = "<service name>"`, the service's full `ts.net` name. Passkeys are bound to `rp_id` and the apps' associated domain names the same host (`app.md`, Install), so moving yardd to another host changes only which host advertises the service. The apps, the passkeys and `[console]` in the config stay as they are. Creating the service and its access rules is the owner's step in the tailnet's admin. Rejected: the machine's own name, which tied every host move to a rebuild of both apps and a passkey enrolment on every device. `[console] rp_id` is that name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. `GET /auth/origin` answers `{"origin": "<[console] origin or null>"}` with no session, behind the same `Host` check as everything else (421 otherwise). When a page is opened on `localhost` or a loopback address and the origin names another host, the enrol page and the console say that passkeys work only at the console's own address, and link to it, at the view open when the link is shown; a draft is kept per origin, so the sign-in sheet tells the owner to copy unsent text first; there is no notice when the origin is itself localhost or unset. For tests and work on yardd's host itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
 
 ### Enrol
 
@@ -865,7 +867,7 @@ The owner can take an alert out of Needs you without its cause ending: the owner
 
 | Item | Rule |
 |---|---|
-| What can be dismissed | An alert in Needs you: a topic whose root is an `alert` addressed to `owner`, `yardd`'s or a role's. A question, a park the owner takes and a permission card cannot be dismissed: each ends only by the owner's answer or the park's end |
+| What can be dismissed | An alert in Needs you: a topic whose root is an `alert` addressed to `owner`, `yardd`'s or a role's. A question and a park the owner takes cannot be dismissed: each ends only by the owner's answer or the park's end |
 | What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, subscribers and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
 | What the thread shows | An `event` from `owner`: "You dismissed this alert". It is not unread and adds to no count |
 | Read | Dismissing marks the thread read up to its event, whether or not the owner opened it, so a dismissed alert is in no unread list or count on the page, the iPhone or the Mac. A reply after it is unread as any reply is (t-1143) |
@@ -880,7 +882,7 @@ The owner's last look at a thread is its `reads` row (topic, newest post seen, w
 
 ### Channels
 
-A channel is a place to talk: something such as one design being built, or a flow of like threads that never ends. It is a row in `works` (`id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `scope`, `opened_by`, `keeper` (a role, or null), `hidden`, `at`). A root post carries `work` (a `works.id` or NULL). General is the threads with no channel that are not Direct. A channel holds threads, and nothing nests: no channel holds another, and no channel follows a repo or a ticket ("Tickets", Channels are not tied to tickets).
+A channel is a place to talk: something such as one design being built, or a flow of like threads that never ends. It is a row in `works` (`id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `scope`, `opened_by`, `keeper` (a role, or null), `hidden`, `at`). A root post carries `work` (a `works.id` or NULL). General is the threads with no channel that are not Direct, leaving out a `yardd` notice that needs nothing: a thread rooted by `yardd` that holds no post by the owner or a role (an `event`, such as a dismissal, does not count) and is not an open alert, an unanswered question, or anything else in Needs you (t-1194, D-1194-1). So a resolved or dismissed alert, and a notice to the owner such as "The queued CI job ... cleared", leave General's list, `general.*` and its unread count; no text is matched. The thread itself is unchanged: search, its ticket, `GET /api/topics/{id}` and its link still find it, and the first post in it by the owner or a role brings it back. A channel holds threads, and nothing nests: no channel holds another, and no channel follows a repo or a ticket ("Tickets", Channels are not tied to tickets).
 
 | Command | Effect | Who |
 |---|---|---|
@@ -1067,7 +1069,7 @@ One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. p
 
 An alert from `yardd` to a role is the root of a thread, with `yardd` and the role subscribed, so the role can reply on it: its reply is its mark that it has the fault, and its notes on the fault stay with the alert. It starts one activation, not two: roles.md section 3 starts a `post` activation for an alert addressed to a role and a `topic` one for a topic opened to it, and this alert is both. The `post` trigger owns it, and the topic trigger does not fire for a root that `yardd` wrote as an alert. This holds for every alert `yardd` sends a role, the condition alerts of parks.md section 1 included.
 
-An alert is resolved when its cause ends, shown on the thread with the clearing line; resolving does not close the thread. Where `yardd` sees the cause end (a wait condition, a host that is down, a token cap, which ends when the day turns), only `yardd` resolves it. An alert with no end `yardd` can see (a failed activation, worker.md's `tools_failed`) is resolved by its role, and that ends the owner's time limit. `yardd` also resolves a failed-activation alert when an activation next starts on that subject. However a role's alert is resolved, an owner's card made from it is resolved with it, with the same line.
+An alert is resolved when its cause ends, shown on the thread with the clearing line; resolving does not close the thread. Where `yardd` sees the cause end (a wait condition, a host that is down, a token cap, which ends when the day turns), only `yardd` resolves it, and the clearing line ("The GitHub outage ... cleared", "no longer waiting") is the resolving post in the alert's own thread, as `yard resolve` writes it, never a new root (t-1194). An alert with no end `yardd` can see (a failed activation, worker.md's `tools_failed`) is resolved by its role, and that ends the owner's time limit. `yardd` also resolves a failed-activation alert when an activation next starts on that subject. However a role's alert is resolved, an owner's card made from it is resolved with it, with the same line.
 
 The owner gets one of these as an `alert`, built by the card table above, whose "what it means" opens with why it came. Three ways:
 
@@ -1469,9 +1471,6 @@ Sheets are for move, pause, resume when it warns, unpark and park-move.
 | Card | Rule |
 |---|---|
 | Confirm what you said | The card for a `pending` record of identities.md section 4a, from `recorded_answers[]`, with five facts and no separate title: what was asked (`asked`), which leads the card; the owner's words as recorded (`text`); what it covers (`covers`); how long it lasts (`life`, with `until` or `ends_when`); and the role that recorded it (`role`). When the record has `keep_list`, the covers line ends with it: "<covers>. Keep list: <item>."; with none, nothing is drawn for it. "Confirm" and "Not what I said", which retracts the record |
-| Permission | The card for a `permission` post (harness.md, permission requests): "<Role> wants to run a command", the role's `reason` as plain text under "<Role> says", the harness tool and its input, cut at 2,000 bytes with "Show all", and how long it has waited. The input is text a model wrote: it is drawn as plain text in a code block, escaped, and never passes through the Markdown renderer, so nothing in it can show as bold, a link or a control. When secret removal took values out, the card says "<n> values hidden: Allow runs the full command". "Allow once" and "Deny"; Deny opens a one-line note, which may be empty. When the same tool and input was asked before in the last 7 days the card says "Asked <n> times this week. A standing rule is yours to add in the harness's settings", and offers no control for it |
-| A permission answered or expired | The card stays in the thread without its buttons, reading "Allowed <time>", "Denied <time>" with the note, or "Not answered <time>", which is not shown as a deny. A thread with an expired card stays in Needs you until the owner opens it |
-| Where they show | In the thread, and the thread is in Needs you while the card waits. A permission card sorts first in Needs you |
 
 ### A post's actions
 
@@ -1715,18 +1714,18 @@ The console is installed on the owner's phone from the browser, and an installed
 
 | Sent | Not sent |
 |---|---|
-| A permission card starts waiting | A post that adds nothing to Needs you |
-| A thread enters Needs you (a question to the owner, a record to confirm), or a post tags the owner | Anything in a thread the owner has unsubscribed from, except a permission card |
+| A thread enters Needs you (a question to the owner, a record to confirm), or a post tags the owner | A post that adds nothing to Needs you |
+| | Anything in a thread the owner has unsubscribed from |
 | A post of kind `alert` to the owner or to all | An `event` line |
 | | A post the owner wrote |
 
-Each of the three kinds has a switch in the console, under Settings, "Notifications". All three start on. A fourth, "Every reply in my threads", starts off.
+Each of the two kinds has a switch in the console, under Settings, "Notifications". Both start on. A third, "Every reply in my threads", starts off.
 
 | Item | Rule |
 |---|---|
-| Words | The title is the role's name. The body is the thread's title, cut at 120 bytes; for a permission card it is "wants to run a command". The post's text, the command and a card's fields are never in a notification: a lock screen is read by whoever holds the phone |
-| Opening | A press opens the thread. A notification has no buttons: Allow and Deny are pressed on the card |
-| One per thread | A newer notification for a thread replaces the older one on the device. At most one is sent per thread in 60 seconds, a permission card excepted |
+| Words | The title is the role's name. The body is the thread's title, cut at 120 bytes. The post's text and a card's fields are never in a notification: a lock screen is read by whoever holds the phone |
+| Opening | A press opens the thread. A notification has no buttons |
+| One per thread | A newer notification for a thread replaces the older one on the device. At most one is sent per thread in 60 seconds |
 | Console in view | A device whose installed console has been in view in the last 15 seconds is sent nothing: the page already shows it. Only that device is skipped; a tab open on a laptop does not silence the phone |
 | Count on the icon | The installed console sets its icon's badge to the Needs you count (`nav.needs_you`), and clears it at zero |
 | After the fact | A notification is not taken back when the owner answers on another device |
@@ -1742,7 +1741,7 @@ Each of the three kinds has a switch in the console, under Settings, "Notificati
 - `yard push rotate` (admin) makes a new pair and removes every subscription; each device turns notifications on again. It is the answer to a leaked key.
 - Sends run on a task of their own with a 10-second limit on each request. A push service that is slow or never answers delays no pass, no post and no read.
 - An endpoint is accepted only when it is `https` on port 443 and its host equals, exactly and not by suffix, one in `[console] push_hosts`, default `web.push.apple.com`, `fcm.googleapis.com` and `updates.push.services.mozilla.com`. A send follows no redirect. `yardd` therefore calls no address a page hands it.
-- Each send sets `Urgency` and `TTL`: `high` and the time left before it expires for a permission card, so a phone that comes online late is not shown a dead card; `normal` and four hours otherwise. A 429 is retried after the time its `Retry-After` gives. A 404 or 410 is "gone".
+- Each send sets `Urgency` `normal` and `TTL` four hours. A 429 is retried after the time its `Retry-After` gives. A 404 or 410 is "gone".
 - The encryption and the request signing use an existing implementation of the two standards (RFC 8291 and RFC 8292), not one written here.
 - Every push that reaches a device shows a notification. A browser withdraws a subscription whose pushes are handled silently, so everything that holds a notification back happens in `yardd` and the service worker never drops one.
 - A subscription belongs to the console's origin and to the key pair it was made with. A change to the console's host name or port, or a new key pair, ends every subscription, and each device turns notifications on again. System shows the public key's fingerprint and when the pair was made, so a change is seen.
@@ -1751,7 +1750,7 @@ Each of the three kinds has a switch in the console, under Settings, "Notificati
 
 ### The sheet
 
-"Notifications", in Settings. In the console added to the Home Screen: a label field and "Turn on", or "Turn off" for the device this browser turned on; in a browser tab, how to add Yard to the Home Screen in its place. Then where the contact goes (to Apple, Google and Mozilla, whose services carry the notifications), the four switches, each device with Remove, and "Send a test".
+"Notifications", in Settings. In the console added to the Home Screen: a label field and "Turn on", or "Turn off" for the device this browser turned on; in a browser tab, how to add Yard to the Home Screen in its place. Then where the contact goes (to Apple, Google and Mozilla, whose services carry the notifications), the three switches, each device with Remove, and "Send a test".
 
 The service worker (`/sw.js`) shows a notification for every push: the role's name as its title, the thread's title as its body, the thread's id as its tag, and a press opens `#needs/topic/<id>`; a push it cannot read shows "Something new in Yard" and opens Inbox.
 
@@ -1765,7 +1764,7 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 | `key_fingerprint` | string | The SHA-256 of the raw public key: its first 16 hex digits in four groups of 4, separated by spaces (`3f9a 0c41 d27e 88b5`), as `yardd` and `yard push rotate` print it. System shows it, so a new pair is seen | the key file |
 | `key_made_at` | string | When the pair was made, RFC 3339 in UTC (`2026-12-11T14:20:05Z`) | the key file's time |
 | `contact` | boolean | Whether `[console] push_contact` is set: the contact a Web Push send carries. No write is refused for it since the Web Push form went (t-1129) | config |
-| `settings.permission`, `settings.needs_you`, `settings.alerts`, `settings.replies` | boolean | The four switches | `push_switches` |
+| `settings.needs_you`, `settings.alerts`, `settings.replies` | boolean | The three switches | `push_switches` |
 | `app_off` | string or null | Why nothing goes to the Yard app (app.md, Notifications): "Push to the app is off: set <names> in [console]", naming each unset `apns_key_file`, `apns_key_id`, `apns_team_id` and `apns_topic`, or why the key file was refused. Null while push to the app is set up. Never the key's path or contents | config, the key file's mode |
 | `app_key_refused` | boolean | `app_off` is the key file refused, which System shows too | as above |
 | `devices[].id` | integer | The device; `DELETE /api/push/subscriptions/{id}` removes it, and a console it belongs to sends it in `X-Yard-Visible` | `push_subscriptions` |
@@ -1779,10 +1778,10 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 
 | Where | Rule |
 |---|---|
-| Writes | `POST /api/push/subscriptions`, `{"kind": "apns", "token", "environment", "label", "key"}` (app.md, Server): any other form or kind is 400 `kind`; the Web Push form, `{"endpoint", "keys", "label"}`, is no longer taken (t-1129). `key` is optional, the device's P-256 public key as a raw X9.63 point in standard base64, to which `yardd` encrypts the thread's title, card id and the console's origin (app.md, Encrypted notifications); a malformed one is 400 `key`. `DELETE /api/push/subscriptions/{id}`. `POST /api/push/test`. `POST /api/push/settings`, `{"permission", "needs_you", "alerts", "replies"}` |
+| Writes | `POST /api/push/subscriptions`, `{"kind": "apns", "token", "environment", "label", "key"}` (app.md, Server): any other form or kind is 400 `kind`; the Web Push form, `{"endpoint", "keys", "label"}`, is no longer taken (t-1129). `key` is optional, the device's P-256 public key as a raw X9.63 point in standard base64, to which `yardd` encrypts the thread's title, card id and the console's origin (app.md, Encrypted notifications); a malformed one is 400 `key`. `DELETE /api/push/subscriptions/{id}`. `POST /api/push/test`. `POST /api/push/settings`, `{"needs_you", "alerts", "replies"}`; a `permission` field from an older client is ignored (D-1184-1) |
 | Requests | A client may send `X-Yard-Visible: <subscription id>` on a poll while it is in view; the deleted page did, and no client sends it now |
 | Config | `[console] push_hosts`, `[console] push_contact`: kept settings |
-| Store | `push_subscriptions` and the four switches. The key pair is a file, not a row |
+| Store | `push_subscriptions` and the three switches (the old `permission` column is unread until t-1185 drops it). The key pair is a file, not a row |
 | `yard push` | `rotate` |
 | Events | `push.subscribed`, `push.removed`, `push.failed` (device, status) |
 | `system` | `trouble[].kind` includes `push` |
