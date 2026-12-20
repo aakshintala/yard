@@ -453,7 +453,11 @@ fn idle_does_not_count_a_lane_when_the_job_cap_is_full() {
         repo: "other".to_string(),
         fix: false,
     };
-    watched.dispatcher.shared.slots(&a).reserve_job("held", None, ask);
+    watched
+        .dispatcher
+        .shared
+        .slots(&a)
+        .reserve_job("held", None, ask);
     let wait = Waiting::new(crate::store::Reason::LaneCap).on(a.clone());
     watched.store.wait_set(id, &wait).unwrap();
     watched.fake.advance(Duration::from_secs(11 * 60));
@@ -477,7 +481,11 @@ fn idle_counts_a_lane_while_a_job_slot_is_free() {
         repo: "other".to_string(),
         fix: false,
     };
-    watched.dispatcher.shared.slots(&a).reserve_job("held", None, ask);
+    watched
+        .dispatcher
+        .shared
+        .slots(&a)
+        .reserve_job("held", None, ask);
     let wait = Waiting::new(crate::store::Reason::LaneCap).on(a.clone());
     watched.store.wait_set(id, &wait).unwrap();
     watched.fake.advance(Duration::from_secs(11 * 60));

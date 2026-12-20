@@ -279,8 +279,7 @@ impl Dispatcher {
             // A free lane counts only up to the free job slots (t-1251):
             // admission skips a host whose job cap is full.
             let mut free = (lanes as usize).saturating_sub(taking);
-            if let Some(cap) = job_caps(&self.store, &self.config, &self.shared, host, lanes)?.cap
-            {
+            if let Some(cap) = job_caps(&self.store, &self.config, &self.shared, host, lanes)?.cap {
                 let used = self.shared.slots(host).jobs_in_use();
                 free = free.min((cap as usize).saturating_sub(used));
             }
