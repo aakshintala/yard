@@ -44,6 +44,7 @@ mod archive;
 mod backup;
 pub mod check_perms;
 pub mod doctor;
+mod entry;
 pub(crate) mod file;
 mod form_path;
 mod journal;
@@ -54,6 +55,7 @@ mod search;
 mod shelf;
 pub mod slot_run;
 pub use archive::ArchiveCommand;
+pub use entry::{EntryCommand, repo_role as entry_repo_role};
 pub use journal::JournalCommand;
 pub use ledger::LedgerCommand;
 pub use lessons::{LessonCommand, SessionCommand};
@@ -93,6 +95,8 @@ pub use variant_args::*;
 /// The refusal for `read --by` with a selector it does not take; the socket
 /// skips clap's conflicts.
 const BY_USAGE: &str = "--by takes no --for, --ticket, --repo or --topic";
+const OWNER_USAGE: &str =
+    "--owner goes with --decisions and takes no --for, --ticket, --repo, --topic or --by";
 
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
@@ -407,6 +411,12 @@ pub enum Command {
     Journal {
         #[command(subcommand)]
         command: JournalCommand,
+    },
+    /// Set, show, list, trace and end a long-lived entry: text a role
+    /// keeps current in place, every version kept (roles.md, section 2d).
+    Entry {
+        #[command(subcommand)]
+        command: EntryCommand,
     },
     /// Read a channel's shelf, and put, pin, unpin or remove its items
     /// (console-api.md, The channel's shelf).
@@ -773,6 +783,7 @@ fn reads_only(command: &Command) -> bool {
         ),
         Command::Ledger { command } => matches!(command, LedgerCommand::List { .. }),
         Command::Shelf { command } => matches!(command, ShelfCommand::Ls { .. }),
+        Command::Entry { command } => command.reads(),
         Command::Owner { command } => matches!(command, OwnerCommand::List),
         Command::Token { command } => matches!(command, TokenCommand::List),
         _ => false,
@@ -859,7 +870,9 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
             let config = cli.config.as_deref().map(Config::load).transpose()?;
             return pipeline_command(command, None, config.as_ref());
         }
-        Command::Card(CardArgs { command }) => return card_command(command),
+        Command::Card(CardArgs {
+            command: command @ CardCommand::Check { .. },
+        }) => return card_command(command),
         // Reads the file `--config` names and nothing else: the check runs
         // before a deploy, with no yardd, token or store, on a candidate
         // config (parks.md section 2, D-1064-3).
@@ -1100,7 +1113,9 @@ fn pipeline_file(text: &str) -> Result<conductor::pipeline_load::Loaded, CliErro
 /// `yard card check`: the verdict `yard post --card` gives the file, and
 /// its text form.
 fn card_command(command: &CardCommand) -> Result<Output, CliError> {
-    let CardCommand::Check { file } = command;
+    let CardCommand::Check { file } = command else {
+        return Err(CliError::NeedsService("card withdraw"));
+    };
     let text = std::fs::read_to_string(file)
         .map_err(|error| CliError::Usage(format!("{}: {error}", file.display())))?;
     let card = crate::store::QuestionCard::parse_file(&text)
@@ -1363,6 +1378,9 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         } => Some(body_file),
         Command::Answer(AnswerArgs { text_file, .. })
         | Command::Post(PostArgs { text_file, .. }) => Some(text_file),
+        Command::Entry {
+            command: EntryCommand::Set { file, .. },
+        } => Some(file),
         Command::Job {
             command: JobCommand::End { form, .. },
         } => form_path::checked(form)?,
@@ -1675,6 +1693,7 @@ pub fn execute_store_on(
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
         Command::Shelf { command } => shelf::shelf_command(command, store),
+        Command::Entry { command } => entry::entry_command(command, store, config, stdin),
         Command::Ledger { command } => ledger::ledger_command(command, store),
         Command::Search(SearchArgs {
             words,
@@ -1779,6 +1798,13 @@ pub fn execute_store_on(
             "credential is git's helper and runs in the client".to_string(),
         )),
         Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
+        Command::Card(CardArgs {
+            command: CardCommand::Withdraw { id, by, why },
+        }) => {
+            let post = store.withdraw_question(*id, named(by)?, why)?;
+            let text = post.id.to_string();
+            Output::new(post, text)
+        }
         Command::Card(CardArgs { command }) => card_command(command),
         Command::Waits(WaitsArgs { days }) => waits(store, *days),
         Command::Stats { command } => stats::stats_command(command, store, config),

@@ -30,7 +30,16 @@ fn a_stopped_lanes_token_is_refused_before_its_lease_ends_and_the_next_lane_gets
         .iter()
         .rfind(|spec| spec.kind == yard::ports::job_runner::JobKind::Build);
     let old = build.unwrap().token.clone().unwrap().0;
-    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--summary",
+        "S",
+        "--title",
+        "T",
+    ];
     let write = |world: &World, token: &str| ask_as(world, &new, own() + 3, Some(token));
     let as_role = |world: &World, args: &[&str]| ask_as(world, args, role_uid(), Some(&role));
     assert!(matches!(write(&world, &old), Response::Ok(_)));
@@ -140,7 +149,16 @@ fn a_stopped_lanes_token_is_refused_under_off_and_warn() {
             .claim(a, holder, Duration::from_secs(3600))
             .unwrap();
         let lane = claimed_lane_token(&world, a, holder, "yard_lane_stopmode");
-        let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+        let new = [
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--summary",
+            "S",
+            "--title",
+            "T",
+        ];
         let write = || ask_as(&world, &new, own() + 3, Some(&lane));
         assert!(matches!(write(), Response::Ok(_)), "{mode}");
 
@@ -169,7 +187,16 @@ fn a_lane_token_is_listed_with_its_ticket_and_dies_at_ticket_close() {
         .claim(a, holder, Duration::from_secs(3600))
         .unwrap();
     let lane = claimed_lane_token(&world, a, holder, "yard_lane_close");
-    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--summary",
+        "S",
+        "--title",
+        "T",
+    ];
     assert!(matches!(
         ask_as(&world, &new, own() + 3, Some(&lane)),
         Response::Ok(_)

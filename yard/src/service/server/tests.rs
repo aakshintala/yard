@@ -964,3 +964,82 @@ fn a_command_that_changes_a_ticks_work_wakes_the_dispatcher() {
         assert!(!wakes_dispatcher(&parse(args)), "{args:?}");
     }
 }
+
+/// t-1204: a role that shares yardd's uid reaches the socket as admin and
+/// names itself with `--by`; the server accepts a configured role there,
+/// the store holds it to the write rule, and a role's own token cannot
+/// claim another role. The entry rules apply under every `enforce` value.
+#[test]
+fn an_entry_write_as_admin_naming_a_role_is_held_to_that_roles_scope() {
+    let command = |args: &[&str]| {
+        let args = ["yard", "--config", "c", "entry"].iter().chain(args);
+        crate::cli::Cli::try_parse_from(args).unwrap().command
+    };
+    let who = |actor| actor::Caller {
+        actor,
+        token: actor::Presented::None,
+    };
+    let role = |name: &str| who(actor::Actor::Identity(format!("role:{name}")));
+    for enforce in ["off", "warn"] {
+        let dir = crate::testing::temp_path(&format!("entry-admit-{enforce}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = crate::config::testing::text("yard.db").replacen(
+            "enforce = \"off\"",
+            &format!("enforce = \"{enforce}\""),
+            1,
+        );
+        let mut server = quiet_server();
+        server.config = Config::parse(&text, &dir).unwrap().into();
+        let run = |args: &[&str], caller: actor::Caller| {
+            let request = Request {
+                command: command(args),
+                stdin: String::new(),
+                token: None,
+            };
+            server.respond_as(&request, Ok(caller), None, &mut || false)
+        };
+        let own = ["set", "surveyor", "x", "--by", "surveyor", "--text", "t"];
+        let other = ["set", "flywheel", "x", "--by", "surveyor", "--text", "t"];
+        // Admin naming a configured role passes admission and writes in
+        // that role's own scope.
+        assert!(
+            matches!(run(&own, who(actor::Actor::Admin)), Response::Ok(_)),
+            "{enforce}: admin as its role, own scope"
+        );
+        // The store refuses that role another role's scope.
+        let refused = run(&other, who(actor::Actor::Admin));
+        assert!(
+            matches!(&refused, Response::Error(e) if e.contains("not its scope's role") || e.contains("may not")),
+            "{enforce}: {refused:?}"
+        );
+        // Admin naming a name that is no role is refused.
+        let stranger = ["set", "all", "x", "--by", "nobody", "--text", "t"];
+        let refused = run(&stranger, who(actor::Actor::Admin));
+        assert!(
+            matches!(&refused, Response::Error(e) if e.contains("names nobody")),
+            "{enforce}: {refused:?}"
+        );
+        // A role's own token cannot claim another role.
+        let claim = ["set", "all", "x", "--by", "flywheel", "--text", "t"];
+        let refused = run(&claim, role("surveyor"));
+        assert!(
+            matches!(&refused, Response::Error(e) if e.contains("names flywheel")),
+            "{enforce}: {refused:?}"
+        );
+        assert!(
+            matches!(
+                run(
+                    &claim[..4]
+                        .iter()
+                        .chain(&["surveyor", "--text", "t"])
+                        .copied()
+                        .collect::<Vec<_>>(),
+                    role("surveyor")
+                ),
+                Response::Ok(_)
+            ),
+            "{enforce}: a role as itself"
+        );
+    }
+}

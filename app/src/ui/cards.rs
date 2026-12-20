@@ -950,10 +950,17 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         return out;
     }
     let ans = a.as_ref().map(|a| a.post);
+    // A withdrawal or dismissal settled the thread with no answer: its clearing line is on the
+    // thread, so the card shows it though the event is outside the loaded posts.
+    let withdrawn = thread
+        .resolution
+        .as_deref()
+        .filter(|_| !answered && thread.state != "open");
     let label = match ans {
         Some(x) if x.sender == "owner" => format!("You answered {}", super::when(x.at)),
         Some(x) => format!("{} answered {}", home::name(&x.sender), super::when(x.at)),
         None if answered => "Answered".into(),
+        None if to_owner && withdrawn.is_some() => "Asked you".into(),
         None if to_owner => "Asks you".into(),
         None => format!(
             "Asked {}",
@@ -1102,9 +1109,14 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         }
     }
     if !answered && to_owner && thread.state != "open" {
-        out = out.child(small("Not answered", k).key(format!("not-answered-{}", p.id)));
+        out = match withdrawn {
+            Some(line) => out.child(small(line, k).key(format!("withdrawn-{}", p.id))),
+            None => out.child(small("Not answered", k).key(format!("not-answered-{}", p.id))),
+        };
     }
-    if let Some(card) = form {
+    // A withdrawn or dismissed card shows its resolution line in place of its form and buttons
+    // (console-cards.md, a card's ending); an answered card keeps its read-only form.
+    if let Some(card) = form.filter(|_| withdrawn.is_none()) {
         out = out.child(form_card(t, thread, p, card, k));
     }
     if let Some(e) = error_line(t, p.id, k) {
@@ -1854,6 +1866,45 @@ mod tests {
         let rt = opened(&fake, TALL, 10);
         assert!(has(&rt, "question-18") && has(&rt, "not-answered-18"));
         assert!(!has(&rt, "pick-18-A"));
+    }
+
+    #[test]
+    fn a_withdrawn_question_shows_its_resolution_with_no_answer_controls() {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, |t| {
+            t["state"] = json!("closed");
+            t["owes"] = json!([]);
+            t["resolution"] = json!("Withdrawn: t-9 closed: buttons removed");
+        });
+        let rt = opened(&fake, TALL, 10);
+        assert!(
+            has(&rt, "question-18") && has(&rt, "withdrawn-18"),
+            "the card says so"
+        );
+        assert!(!has(&rt, "not-answered-18") && !has(&rt, "pick-18-A"));
+        assert!(shows(&rt, "Withdrawn: t-9 closed: buttons removed"));
+        assert!(!shows(&rt, "Asks you"));
+    }
+
+    #[test]
+    fn a_withdrawn_form_card_shows_its_resolution_and_neither_fields_nor_buttons() {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, |t| {
+            with_card(every_field())(t);
+            t["state"] = json!("closed");
+            t["owes"] = json!([]);
+            t["resolution"] = json!("Withdrawn: t-9 closed: buttons removed");
+        });
+        let rt = opened(&fake, TALL, 10);
+        assert!(has(&rt, "question-18") && has(&rt, "withdrawn-18"));
+        assert!(shows(&rt, "Withdrawn: t-9 closed: buttons removed"));
+        assert!(
+            !has(&rt, "form-18")
+                && !has(&rt, "button-18-go")
+                && !has(&rt, "button-18-skip")
+                && !has(&rt, "field-18-why"),
+            "no form and no buttons under the resolution line"
+        );
     }
 
     /// One field of each kind, as console-cards.md version 1 draws them.

@@ -1089,6 +1089,10 @@ fn events_between_equal_fixes_neither_join_nor_break_the_run() {
                 finding: FindingId(1),
                 text: "evidence".to_string(),
             },
+            Event::FixEvidence {
+                job: JobId(500 + n),
+                text: "free evidence".to_string(),
+            },
             Event::PipelineSmell {
                 job: JobId(600 + n),
                 finding: FindingId(1),
@@ -1111,6 +1115,11 @@ fn events_between_equal_fixes_neither_join_nor_break_the_run() {
         events.push(claims_only_fix(n + 1, &[(1, "fine")]));
         assert_eq!(count(&events), Some(n + 1));
     }
+    assert_eq!(
+        Facts::fold(&events).free_evidence,
+        Some((JobId(502), "free evidence".to_string())),
+        "the latest free evidence is kept (t-1237)"
+    );
     match at(&events, None) {
         Position::Park(report) => assert_eq!(report.reason, ParkReason::NoProgress),
         other => panic!("expected a no_progress park, got {other:?}"),

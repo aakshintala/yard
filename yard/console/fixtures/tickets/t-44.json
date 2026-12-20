@@ -22,6 +22,7 @@
       "replaced_by": null
     }
   ],
+  "summary": "A Mac lane picks up where it left off after the network drops, losing no work",
   "threads": [],
   "done_when": [
     "A Mac conductor buffers events while yardd is unreachable",
@@ -139,6 +140,7 @@
   "fixes_main": false,
   "fixes_main_by": null,
   "fixes_main_why": null,
+  "visible": false,
   "waiting": null,
   "phases": [
     {

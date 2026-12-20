@@ -393,6 +393,73 @@ fn decision_reads_run_over_a_read_only_copy() {
     assert_eq!(std::fs::read(&copy).unwrap(), before);
 }
 
+/// `read --decisions --owner [--all]` runs over a copy: the rulings in the
+/// copy are listed, the copy is not written, and the caller's token is
+/// still resolved against the copy's own tokens (D-1205-2).
+#[test]
+fn owner_rulings_are_read_over_a_read_only_copy() {
+    let live = live("owner-rulings");
+    let store = Store::open(&live.dir.join("live.db"), Arc::new(SystemClock)).unwrap();
+    let said = |text: &str, said_at: i64| {
+        store
+            .record_owner_said(&crate::store::OwnerSaid {
+                ticket: Some(live.ticket),
+                topic: None,
+                text,
+                recorded_by: "surveyor",
+                said_at: Timestamp(said_at),
+            })
+            .unwrap()
+            .name()
+    };
+    let old = said("Ship it.", 1);
+    let current = said("Hold off.\nWait for CI.", 2);
+    drop(store);
+    let copy = live.copy("yard-1000.db");
+    let before = std::fs::read(&copy).unwrap();
+    let scratch = live.scratch();
+
+    let read = over(
+        &copy,
+        Some(&live.flywheel),
+        &scratch,
+        &["read", "--decisions", "--owner"],
+    )
+    .unwrap();
+    assert!(read.text.starts_with("backup: "), "{}", read.text);
+    assert!(read.text.contains(&current), "{}", read.text);
+    assert!(
+        read.text.contains("Hold off.\\nWait for CI."),
+        "{}",
+        read.text
+    );
+    assert!(!read.text.contains(&old), "{}", read.text);
+
+    let all = over(
+        &copy,
+        Some(&live.flywheel),
+        &scratch,
+        &["read", "--decisions", "--owner", "--all", "--json"],
+    )
+    .unwrap();
+    let rulings = all.value["value"].as_array().unwrap();
+    assert_eq!(rulings.len(), 2, "{rulings:?}");
+    assert_eq!(rulings[0]["id"], json!(current));
+    assert_eq!(rulings[1]["id"], json!(old));
+    assert_eq!(rulings[1]["state"], json!("replaced"));
+    assert_eq!(rulings[1]["replaced_by"], json!(current));
+
+    // A token the copy does not hold reads nothing, and the copy is unchanged.
+    let refused = over(
+        &copy,
+        Some("not-a-token"),
+        &scratch,
+        &["read", "--decisions", "--owner"],
+    );
+    assert!(refused.is_err());
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
+}
+
 #[test]
 fn board_reads_with_posts_run_over_a_read_only_copy_without_recording_pickups() {
     let live = live("posts");

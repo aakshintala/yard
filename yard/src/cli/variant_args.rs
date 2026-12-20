@@ -364,6 +364,15 @@ pub struct TicketCaptureArgs {
     /// The capture ticket's title.
     #[arg(long)]
     pub title: String,
+    /// What the capture change does for the owner or the team, in one
+    /// plain line of at most 140 bytes with no code names. Required.
+    #[arg(long)]
+    pub summary: String,
+    /// The owner will notice the change. `yes` or `no`; the flag alone
+    /// is `yes`. Default no.
+    #[arg(long, num_args = 0..=1, default_value = "no", default_missing_value = "yes", value_parser = parse_yes_no)]
+    #[serde(default)]
+    pub visible: bool,
     /// A file holding the capture ticket's body, or `-` for stdin: what
     /// to capture and why. yardd adds the ticket's id, `Refs #<issue>`
     /// and what the diagnoses ruled out.

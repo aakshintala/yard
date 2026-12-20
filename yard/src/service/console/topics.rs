@@ -12,7 +12,7 @@ use super::tickets::repo_name;
 use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
 use crate::store::{
     DmMarks, OWNER, Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError,
-    TicketState, Topic, Work,
+    TicketState, Topic, Work, resolves,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -68,6 +68,15 @@ fn without_events(mut topic: Topic) -> Topic {
 /// `yardd`'s event resolving it, which a reader without events still has.
 fn closing(topic: &Topic) -> Option<&Post> {
     topic.settled_by.as_ref()
+}
+
+/// The clearing line of a thread yardd or a role resolved without an answer
+/// ("Withdrawn: t-9 closed", "Dismissed by the owner"); null when an answer
+/// settled it or it is open. The card shows it, so it needs no later post.
+fn resolution(topic: &Topic) -> Option<&str> {
+    closing(topic)
+        .filter(|post| resolves(post))
+        .map(|post| post.body.as_str())
 }
 
 fn last_at(topic: &Topic) -> Timestamp {
@@ -570,6 +579,31 @@ impl Thread {
         roles.iter().any(|role| self.direct_with(role))
     }
 
+    /// In General: no piece of work, not Direct, and not a yardd notice
+    /// that needs nothing (console-api.md, The board, "General").
+    fn general(&self, roles: &[&str]) -> bool {
+        self.work.is_none() && !self.direct(roles) && !self.ended_notice()
+    }
+
+    /// A thread General leaves out (t-1194, D-1194-1): rooted by `yardd`,
+    /// holding no post by anyone else (its `event` posts are not in
+    /// `topic.replies`, so a dismissal does not count), and neither an
+    /// open alert nor an unanswered question, nor anything else in Needs
+    /// you. A later post by the owner or a role brings it back.
+    fn ended_notice(&self) -> bool {
+        let topic = &self.topic;
+        let only_yardd = std::iter::once(&topic.root)
+            .chain(&topic.replies)
+            .all(|post| post.sender == "yardd");
+        let open_alert = topic.root.kind == PostKind::Alert && !topic.resolved && !topic.dismissed;
+        let waiting = topic.open
+            && matches!(
+                topic.root.kind,
+                PostKind::Question | PostKind::Park | PostKind::Permission
+            );
+        only_yardd && !open_alert && !waiting && !self.owed()
+    }
+
     fn last(&self) -> &Post {
         self.topic.replies.last().unwrap_or(&self.topic.root)
     }
@@ -786,6 +820,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "last": last.headline(),
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
+        "resolution": resolution(topic),
         "work": thread.work.as_ref().map(|work| work.slug.clone()),
         "headline": last.headline(),
         "subscribers": topic.subscribers,
@@ -827,7 +862,7 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
         };
         listed
             && state
-            && (!query.general || (thread.work.is_none() && !thread.direct(roles)))
+            && (!query.general || thread.general(roles))
             && (!query.needs || thread.owed())
             && query
                 .role
@@ -1256,8 +1291,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
             })
         })
         .collect();
-    let is_general =
-        |thread: &Thread| thread.mine() && thread.work.is_none() && !thread.direct(roles);
+    let is_general = |thread: &Thread| thread.mine() && thread.general(roles);
     let general: Vec<&&Thread> = open.iter().filter(|thread| is_general(thread)).collect();
     let general_last = all
         .iter()

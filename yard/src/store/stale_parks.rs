@@ -7,11 +7,16 @@
 //! on the park: an event on the ticket the taker wrote (`by`) since the
 //! notice, or a post in a park thread of old. A park opens no thread
 //! (t-697), so measuring actions, not posts, is what keeps the rule.
+//!
+//! While a question or post to the owner on the park's ticket is open, the
+//! owner holds the next move: no alert, and an alert already open is
+//! resolved. When it is answered or withdrawn the clock restarts from that
+//! moment (t-1229, D-1229-1).
 
 use rusqlite::params;
 
 use super::cards::{Card, cap, duration_words, key_line};
-use super::posts::{OWNER, PostKind};
+use super::posts::{OWNER, PostKind, answered_by};
 use super::{Park, Post, Store, StoreError, TicketState};
 
 /// The key of the owner's alert for the park whose topic is `topic`: one
@@ -20,7 +25,24 @@ pub fn stale_park_key(topic: i64) -> String {
     format!("{STALE_PARK_PREFIX}{topic}")
 }
 
+/// The key of the alert for the park at `topic` whose clock restarted at
+/// `ended` when a wait on the owner ended: a fresh key, so the once-per-key
+/// rule allows one alert for the restarted clock (D-1229-1).
+fn stale_park_round_key(topic: i64, ended: Option<i64>) -> String {
+    match ended {
+        None => stale_park_key(topic),
+        Some(at) => format!("{} after {at}", stale_park_key(topic)),
+    }
+}
+
 const STALE_PARK_PREFIX: &str = "park stale ";
+
+/// What the questions and posts to the owner on a park's ticket hold:
+/// whether one is open, and when the latest closed one ended.
+struct OwnerWait {
+    open: bool,
+    ended: Option<i64>,
+}
 
 impl Store {
     /// Alert the owner of each park whose taker has not acted on it for
@@ -45,6 +67,7 @@ impl Store {
         for (key, root) in self.open_cards(STALE_PARK_PREFIX)? {
             let Some(topic) = key
                 .strip_prefix(STALE_PARK_PREFIX)
+                .and_then(|n| n.split(' ').next())
                 .and_then(|n| n.parse::<i64>().ok())
             else {
                 continue;
@@ -60,7 +83,10 @@ impl Store {
         let sent = self.stale_alerts_sent()?;
         let mut written = Vec::new();
         for park in &parks {
-            let key = stale_park_key(park.topic);
+            let Some((_, _, ended)) = self.stale(park, stale_hours, absent_minutes)? else {
+                continue;
+            };
+            let key = stale_park_round_key(park.topic, ended);
             let alerted = sent.iter().any(|(detail, body)| {
                 let line = key_line(&key);
                 detail
@@ -68,7 +94,7 @@ impl Store {
                     .is_some_and(|detail| detail == line || detail.ends_with(&format!("\n{line}")))
                     || body.contains(&key)
             });
-            if alerted || self.stale(park, stale_hours, absent_minutes)?.is_none() {
+            if alerted {
                 continue;
             }
             // A park stale by the scan is decided again and written in one
@@ -115,7 +141,14 @@ impl Store {
         // least a minute, so any action at the alert's own millisecond came
         // after it, and timestamps do not order two writes inside one
         // millisecond.
-        Ok((self.last_taker_action(park)? >= alerted)
+        let wait = self.owner_wait(park)?;
+        if wait.open {
+            return Ok(Some(format!(
+                "{} waits on the owner's answer on the ticket.",
+                cap(&park.taker)
+            )));
+        }
+        Ok((self.clock_start(park, &wait)? >= alerted)
             .then(|| format!("{} acted on the park.", cap(&park.taker))))
     }
 
@@ -131,21 +164,26 @@ impl Store {
             return Ok(None);
         };
         match self.stale(&park, stale_hours, absent_minutes)? {
-            Some((there, quiet_ms)) => self.stale_park_alert(&park, there, quiet_ms),
+            Some((there, quiet_ms, ended)) => self.stale_park_alert(&park, there, quiet_ms, ended),
             None => Ok(None),
         }
     }
 
-    /// Whether `park` is stale: not the owner's, its ticket open, and its
-    /// taker quiet past the limit. Gives whether the taker is there and how
+    /// Whether `park` is stale: not the owner's, its ticket open, no
+    /// question or post to the owner open on its ticket, and its taker quiet
+    /// past the limit. Gives whether the taker is there and how
     /// long it has been quiet.
     fn stale(
         &self,
         park: &Park,
         stale_hours: u32,
         absent_minutes: u32,
-    ) -> Result<Option<(bool, i64)>, StoreError> {
+    ) -> Result<Option<(bool, i64, Option<i64>)>, StoreError> {
         if park.taker == OWNER || self.ticket(park.ticket)?.state == TicketState::Closed {
+            return Ok(None);
+        }
+        let wait = self.owner_wait(park)?;
+        if wait.open {
             return Ok(None);
         }
         let running = self
@@ -158,8 +196,8 @@ impl Store {
             true => i64::from(stale_hours) * 3_600_000,
             false => i64::from(absent_minutes) * 60_000,
         };
-        let quiet_ms = now - self.last_taker_action(park)?;
-        Ok((quiet_ms >= limit_ms).then_some((there, quiet_ms)))
+        let quiet_ms = now - self.clock_start(park, &wait)?;
+        Ok((quiet_ms >= limit_ms).then_some((there, quiet_ms, wait.ended)))
     }
 
     /// The detail and body of every stale-park alert ever written, read once
@@ -197,11 +235,94 @@ impl Store {
         Ok(posted.into_iter().chain(acted).fold(opened, i64::max))
     }
 
+    /// When the park's clock last started: the taker's last action, or the
+    /// latest end of a wait on the owner on its ticket (D-1229-1).
+    fn clock_start(&self, park: &Park, wait: &OwnerWait) -> Result<i64, StoreError> {
+        let acted = self.last_taker_action(park)?;
+        Ok(wait.ended.map_or(acted, |ended| acted.max(ended)))
+    }
+
+    /// The questions and posts a role sent the owner on the park's ticket:
+    /// whether one is still open, and when the latest closed one ended. A
+    /// question ends when it is answered, a post when the owner writes after
+    /// it in its topic, and either when its topic is settled (answered or
+    /// withdrawn by `yardd`'s resolution). Each is read once a pass.
+    fn owner_wait(&self, park: &Park) -> Result<OwnerWait, StoreError> {
+        let sent: Vec<i64> = self
+            .conn
+            .prepare(
+                "SELECT id FROM posts
+                 WHERE (ticket = ?1 OR topic = ?4 OR topic = ?5 OR id = ?5) AND addressee = ?2
+                   AND sender NOT IN (?2, ?3) AND kind IN ('question', 'post')
+                 ORDER BY id",
+            )?
+            .query_map(
+                params![
+                    park.ticket.0,
+                    OWNER,
+                    super::commitments::YARDD,
+                    park.topic,
+                    self.filing_topic(park.ticket)?
+                ],
+                |row| row.get(0),
+            )?
+            .collect::<Result<_, _>>()?;
+        let mut wait = OwnerWait {
+            open: false,
+            ended: None,
+        };
+        for id in sent {
+            let topic = self.topic(id)?;
+            let Some(post) = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .find(|post| post.id == id)
+            else {
+                continue;
+            };
+            let ended = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .filter(|later| later.id > id)
+                .find(|later| match post.kind {
+                    PostKind::Question => {
+                        later.kind == PostKind::Answer
+                            && answered_by(later, &topic.root, &topic.replies) == id
+                    }
+                    _ => later.sender == OWNER && later.kind != PostKind::Event,
+                })
+                .or(topic.settled_by.as_ref())
+                .map(|end| end.at.0);
+            match ended {
+                Some(at) => wait.ended = Some(wait.ended.map_or(at, |was: i64| was.max(at))),
+                None => wait.open = true,
+            }
+        }
+        Ok(wait)
+    }
+
+    /// The topic the park's ticket was filed from: the topic, or the topic
+    /// of the post, that the filing activation had as its subject
+    /// (console-api.md, `refs[]`). `None` when it was filed from none.
+    fn filing_topic(&self, ticket: crate::types::TicketId) -> Result<Option<i64>, StoreError> {
+        use rusqlite::OptionalExtension;
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT COALESCE(p.topic, p.id) FROM tickets t
+                 JOIN activations a ON a.id = t.activation
+                 JOIN posts p ON p.id = CAST(a.subject_id AS INTEGER)
+                 WHERE t.id = ?1 AND a.subject_kind IN ('topic', 'post')",
+                [ticket.0],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
     fn stale_park_alert(
         &self,
         park: &Park,
         there: bool,
         quiet_ms: i64,
+        ended: Option<i64>,
     ) -> Result<Option<Post>, StoreError> {
         let ticket = self.ticket(park.ticket)?;
         let age = duration_words(self.now().0 - park.since.0);
@@ -235,7 +356,7 @@ impl Store {
             PostKind::Alert,
             OWNER,
             Some(park.ticket),
-            &stale_park_key(park.topic),
+            &stale_park_round_key(park.topic, ended),
             card,
         )
     }
@@ -791,7 +912,10 @@ mod tests {
         clock.advance(MINUTE * 30);
         // Written as the old pass did: the alert alone, no resolving.
         let park = store.parks().unwrap().into_iter().next().unwrap();
-        store.stale_park_alert(&park, false, 0).unwrap().unwrap();
+        store
+            .stale_park_alert(&park, false, 0, None)
+            .unwrap()
+            .unwrap();
         store
             .append_event(id, "unparked", &json!({"by": "owner"}))
             .unwrap();
@@ -805,5 +929,210 @@ mod tests {
             assert!(store.open_card(&key).unwrap().is_none(), "{topic} resolved");
             assert!(!clearing_line(&store, topic).is_empty());
         }
+    }
+
+    /// t-1229: a role waiting on the owner's answer is not blamed.
+    #[test]
+    fn a_park_whose_role_asked_the_owner_a_question_is_not_alerted() {
+        let (store, clock) = store();
+        let (id, _) = parked(&store);
+        store
+            .new_post(&NewPost {
+                sender: "flywheel".into(),
+                addressee: Some(OWNER.into()),
+                kind: PostKind::Question,
+                ticket: Some(id),
+                reply_to: None,
+                body: "Should the table exist at all?".into(),
+            })
+            .unwrap();
+        clock.advance(HOUR * 5);
+        assert!(alerts(&store).is_empty(), "the owner holds the next move");
+    }
+
+    /// flywheel's question to the owner on the park's ticket.
+    fn ask_owner(store: &Store, id: TicketId) -> i64 {
+        store
+            .new_post(&NewPost {
+                sender: "flywheel".into(),
+                addressee: Some(OWNER.into()),
+                kind: PostKind::Question,
+                ticket: Some(id),
+                reply_to: None,
+                body: "Should the table exist at all?".into(),
+            })
+            .unwrap()
+            .id
+    }
+
+    /// D-1229-1: the owner's answer restarts the clock, which then runs its
+    /// full limit before the alert names the role and its next step.
+    #[test]
+    fn an_answered_owner_question_restarts_the_clock() {
+        let (store, clock) = store();
+        let (id, _) = parked(&store);
+        store.waiter_opened("flywheel", None).unwrap();
+        let question = ask_owner(&store, id);
+        clock.advance(HOUR * 5);
+        assert!(alerts(&store).is_empty(), "open: the owner holds the move");
+        store
+            .new_post(&NewPost {
+                sender: OWNER.into(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question),
+                body: "Build it with a fallback.".into(),
+            })
+            .unwrap();
+        assert!(alerts(&store).is_empty(), "answered: no alert at once");
+        clock.advance(HOUR * 3 + MINUTE * 59);
+        assert!(
+            alerts(&store).is_empty(),
+            "not before 4 hours from the answer"
+        );
+        clock.advance(MINUTE);
+        let written = store.alert_stale_parks(4, 30).unwrap();
+        assert_eq!(written.len(), 1);
+        let alert = &written[0];
+        assert!(
+            alert.body.contains("flywheel has not acted"),
+            "{}",
+            alert.body
+        );
+        assert!(alert.body.contains("4 hours"), "{}", alert.body);
+        let detail = alert.detail.clone().unwrap_or_default();
+        assert!(detail.contains("yard unpark t-1"), "{detail}");
+    }
+
+    /// D-1229-1: a withdrawn question restarts the clock as an answer does.
+    #[test]
+    fn a_withdrawn_owner_question_restarts_the_clock() {
+        let (store, clock) = store();
+        let (id, _) = parked(&store);
+        let question = ask_owner(&store, id);
+        clock.advance(HOUR);
+        assert!(alerts(&store).is_empty(), "open: the owner holds the move");
+        store
+            .resolve_topic(question, "yardd", Some("Withdrawn"))
+            .unwrap();
+        assert!(alerts(&store).is_empty(), "withdrawn: no alert at once");
+        clock.advance(MINUTE * 29);
+        assert!(alerts(&store).is_empty(), "not before 30 minutes from it");
+        clock.advance(MINUTE);
+        let written = alerts(&store);
+        assert_eq!(written.len(), 1);
+        assert!(
+            written[0].contains("flywheel has not acted"),
+            "{}",
+            written[0]
+        );
+    }
+
+    /// A plain post to the owner on the ticket holds the clock until the
+    /// owner writes after it.
+    #[test]
+    fn a_post_to_the_owner_holds_the_clock_until_the_owner_replies() {
+        let (store, clock) = store();
+        let (id, _) = parked(&store);
+        let post = store
+            .new_post(&NewPost {
+                sender: "flywheel".into(),
+                addressee: Some(OWNER.into()),
+                kind: PostKind::Post,
+                ticket: Some(id),
+                reply_to: None,
+                body: "The table needs your call.".into(),
+            })
+            .unwrap();
+        clock.advance(HOUR);
+        assert!(alerts(&store).is_empty(), "the owner holds the move");
+        store
+            .new_post(&NewPost {
+                sender: OWNER.into(),
+                addressee: None,
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: Some(post.id),
+                body: "Drop it.".into(),
+            })
+            .unwrap();
+        clock.advance(MINUTE * 29);
+        assert!(
+            alerts(&store).is_empty(),
+            "the clock restarted at the reply"
+        );
+        clock.advance(MINUTE);
+        assert_eq!(alerts(&store).len(), 1);
+    }
+
+    /// A question to the owner asked after the alert resolves it.
+    #[test]
+    fn an_owner_question_after_the_alert_resolves_it() {
+        let (store, clock) = store();
+        let (id, topic) = parked(&store);
+        clock.advance(MINUTE * 30);
+        assert_eq!(alerts(&store).len(), 1);
+        assert!(open_alert(&store, topic).is_some());
+        clock.advance(MINUTE);
+        let question = ask_owner(&store, id);
+        assert!(alerts(&store).is_empty());
+        assert!(
+            open_alert(&store, topic).is_none(),
+            "the question resolves it"
+        );
+        store
+            .new_post(&NewPost {
+                sender: OWNER.into(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question),
+                body: "Build it.".into(),
+            })
+            .unwrap();
+        clock.advance(MINUTE * 29);
+        assert!(alerts(&store).is_empty(), "the clock restarted");
+        clock.advance(MINUTE);
+        let again = alerts(&store);
+        assert_eq!(again.len(), 1, "a new alert after the restarted clock");
+        assert!(again[0].contains("flywheel has not acted"), "{}", again[0]);
+    }
+
+    /// F-5470: a post to the owner the role writes in the topic the ticket
+    /// was filed from, with no ticket of its own, holds the clock too.
+    #[test]
+    fn a_post_in_the_filing_topic_without_a_ticket_is_not_alerted() {
+        let (store, clock) = store();
+        let (id, _) = parked(&store);
+        let root = store
+            .new_post(&NewPost {
+                sender: "flywheel".into(),
+                addressee: Some(OWNER.into()),
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: "Should the table exist at all?".into(),
+            })
+            .unwrap()
+            .id;
+        store
+            .conn
+            .execute(
+                "INSERT INTO activations (role, subject_kind, subject_id, state, queued_at)
+                 VALUES ('flywheel', 'topic', ?1, 'queued', 0)",
+                [root.to_string()],
+            )
+            .unwrap();
+        let activation = store.conn.last_insert_rowid();
+        store
+            .conn
+            .execute(
+                "UPDATE tickets SET activation = ?2 WHERE id = ?1",
+                rusqlite::params![id.0, activation],
+            )
+            .unwrap();
+        clock.advance(HOUR * 5);
+        assert!(alerts(&store).is_empty(), "the owner holds the next move");
     }
 }

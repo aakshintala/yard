@@ -91,6 +91,7 @@ impl Conductor<'_> {
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
         let brief = with_diagnosis(brief, facts, self.diagnosis_report(ticket.id)?);
+        let brief = with_plan(brief, facts);
         // A build job that succeeded after every job the record names
         // is this build's job, its `build.done` lost: a record from
         // before a job ended with its event. Its work is taken, not
@@ -419,7 +420,7 @@ impl Conductor<'_> {
         // again on one of the same tests: the merge and rerun were tried once
         // for this failure, so it goes to the fix, with no second merge of
         // main and no rerun (t-1104).
-        let failures = self.ci_failures(ticket, facts, pr)?;
+        let failures = self.ci_failures(ticket, facts, pr, None)?;
         if let Some((before, both)) = ci_repeat::repeated(facts, &failures) {
             let short = |commit: &CommitSha| commit.0.chars().take(7).collect::<String>();
             let seen = format!(
@@ -500,10 +501,11 @@ impl Conductor<'_> {
     /// job, record `wait_ci.failed` with the failed checks main's own red
     /// does not name, and say so; the next pass starts the job
     /// (ci-throughput.md, section 3). `false`: the caller parks as before.
+    /// On a pipeline with no such edge the failed tests are still recorded
+    /// (`ci.tests_failed`) for the failure groups, and a closed flake ticket
+    /// of one reopens.
     fn ci_failed(&self, ticket: &Ticket, facts: &Facts, pr: Option<&PrRead>) -> Result<bool, Halt> {
-        if !self.shape(ticket).pipeline.fixes_ci() {
-            return Ok(false);
-        }
+        let fixes_ci = self.shape(ticket).pipeline.fixes_ci();
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
         let failed = failed_names(pr);
         // A repo with `ci_verdict` has had each test judged against main's
@@ -536,6 +538,23 @@ impl Conductor<'_> {
             return Ok(false);
         }
         let rerun_failed = facts.flake_rerun.as_ref() == Some(&commit);
+        // The failure groups need each failed test (t-1213); a repo with
+        // `ci_verdict` has them in `new`.
+        let tests = match verdict {
+            true => Vec::new(),
+            false => self.ci_failures(ticket, facts, pr, Some(&checks))?,
+        };
+        // A test whose flake ticket is closed has failed again, its rerun
+        // included: that ticket opens again, not a new one.
+        let failed: Vec<String> = new.iter().chain(&tests).cloned().collect();
+        self.store.reopen_failed_flakes(ticket.id, &failed)?;
+        // No `fix_ci` job to start: the failure is recorded for the failure
+        // groups only, and the caller parks or fixes as before.
+        if !fixes_ci {
+            self.store
+                .note_failed_tests(ticket.id, &commit.0, &failed)?;
+            return Ok(false);
+        }
         self.append(
             ticket.id,
             &Event::CiFailed {
@@ -543,6 +562,7 @@ impl Conductor<'_> {
                 checks,
                 rerun_failed,
                 new,
+                tests,
             },
         )?;
         Ok(true)
@@ -1171,6 +1191,9 @@ impl Conductor<'_> {
                 }),
             }
         }
+        if let Some(text) = form_free_evidence(&form) {
+            events.push(Event::FixEvidence { job, text });
+        }
         events.push(Event::Fixed {
             job,
             commit,
@@ -1246,7 +1269,9 @@ impl Conductor<'_> {
             ),
             false => format!(
                 "`git diff {base}..{commit}`: judge the findings against it, and add \
-                 only a new P1 on a line this diff added or changed."
+                 only a new P1 on a line this diff added or changed. When no finding \
+                 was sent, the section \"No finding was sent\" below says what else \
+                 `new` takes."
             ),
         };
         // The fix's claims, from its form.
@@ -1260,11 +1285,30 @@ impl Conductor<'_> {
         };
         let findings = self.store.open_findings(ticket.id)?;
         let claims = self.author_claims(ticket)?;
+        // A fix a placement sent no finding: the verify judges it against
+        // the placing decision, and names no id (t-1237).
+        let decision = match (&facts.placed_decision, findings.is_empty()) {
+            (Some(name), true) => self
+                .store
+                .decisions(ticket.id)?
+                .into_iter()
+                .find(|ruled| ruled.name() == *name)
+                .map(|ruled| (name.clone(), ruled.text))
+                .or_else(|| Some((name.clone(), String::new()))),
+            _ => None,
+        };
+        let placed = no_findings_note(
+            !findings.is_empty(),
+            decision
+                .as_ref()
+                .map(|(name, text)| (name.as_str(), text.as_str())),
+        );
         let brief = format!(
             "{brief}\n\n{claims}\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's \
              claims, one per finding it named (`fixed`, `not_a_defect` or `cannot`, \
-             with its line), to check, not facts:\n\n{report}{}{}\n\n## Title limit\n\n\
-             Each title in `titles` is at most {} characters.",
+             with its line), to check, not facts:\n\n{report}{}{}{}{placed}\n\n\
+             ## Title limit\n\nEach title in `titles` is at most {} characters.",
+            free_evidence_note(facts.free_evidence.as_ref()),
             unmatched_notes(&findings, facts),
             unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
             self.settings().title_max(),

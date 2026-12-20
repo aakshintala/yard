@@ -1,7 +1,8 @@
 //! `[roles] authority` and `authority_max_bytes`: the one file every brief
 //! carries whole before the charter, which only the owner changes, and the
 //! `## May decide` section every charter holds (`docs/design/roles.md`,
-//! section 1).
+//! section 1). Also `[roles] auto_mode_rules`, the owner's other file, read
+//! out here beside it; what it must hold is `auto_mode.rs`'s.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use super::Role;
 
 /// The keys of `[roles]` this module reads out of it.
-pub const AUTHORITY_KEYS: [&str; 2] = ["authority", "authority_max_bytes"];
+pub const AUTHORITY_KEYS: [&str; 3] = ["authority", "authority_max_bytes", "auto_mode_rules"];
 
 /// The default `[roles] authority_max_bytes`.
 pub const DEFAULT_AUTHORITY_MAX_BYTES: usize = 6000;
@@ -47,6 +48,10 @@ pub struct Authority {
     pub path: Option<PathBuf>,
     /// Config load fails when the file with its heading is larger.
     pub max_bytes: usize,
+    /// `[roles] auto_mode_rules`: the owner's Claude Code `autoMode` rules
+    /// every activation's reviewer gets (`auto_mode.rs`), resolved against
+    /// the config file's directory. Required once a role can activate.
+    pub auto_mode_rules: Option<PathBuf>,
 }
 
 impl Default for Authority {
@@ -54,6 +59,7 @@ impl Default for Authority {
         Authority {
             path: None,
             max_bytes: DEFAULT_AUTHORITY_MAX_BYTES,
+            auto_mode_rules: None,
         }
     }
 }
@@ -81,6 +87,15 @@ pub(super) fn take(table: &mut toml::Table) -> Result<(Authority, bool), toml::d
         Some(_) => {
             return Err(serde::de::Error::custom(
                 "[roles] authority_max_bytes is a whole number of bytes, at least 1",
+            ));
+        }
+        None => {}
+    }
+    match roles.remove("auto_mode_rules") {
+        Some(toml::Value::String(path)) => authority.auto_mode_rules = Some(PathBuf::from(path)),
+        Some(_) => {
+            return Err(serde::de::Error::custom(
+                "[roles] auto_mode_rules is the auto-mode rules file's path, a string",
             ));
         }
         None => {}
@@ -136,7 +151,12 @@ impl Authority {
         let charters: Vec<_> = (roles.iter().flatten())
             .filter_map(|(name, role)| Some((name, role.charter.as_deref()?)))
             .collect();
-        self.check(charters.first().map(|(name, _)| name.as_str()))?;
+        // A role that cannot activate does not need the file set (D-1207-1):
+        // only a chartered role that activates does.
+        let activating = (roles.iter().flatten())
+            .find(|(_, role)| role.activations && role.charter.is_some())
+            .map(|(name, _)| name.as_str());
+        self.check(activating)?;
         match charters
             .iter()
             .find_map(|(name, path)| self.clash(name, path))
@@ -201,13 +221,26 @@ pub(crate) mod files {
     /// The `## May decide` section every charter holds, for a test's charter.
     pub(crate) const MAY_DECIDE: &str = "\n## May decide\n\n- Its own lane.\n";
 
-    /// Write an authority file in `dir` and return the `[roles]` table that
-    /// names it, for a config whose roles have charters.
+    /// Write an authority file and an auto-mode rules file in `dir` and
+    /// return the `[roles]` table that names them, for a config whose roles
+    /// have charters.
     pub(crate) fn authority(dir: &Path) -> String {
         format!(
-            "\n[roles]\nauthority = {:?}\n",
-            authority_file(dir).display().to_string()
+            "\n[roles]\nauthority = {:?}\nauto_mode_rules = {:?}\n",
+            authority_file(dir).display().to_string(),
+            rules_file(dir).display().to_string()
         )
+    }
+
+    /// The auto-mode rules a test's rules file holds.
+    pub(crate) const RULES: &str = "{\"autoMode\":{\"environment\":[\"RULES-ENV-1207\"],\
+                                     \"allow\":[\"RULES-ALLOW-1207\"]}}";
+
+    /// Write an auto-mode rules file in `dir` and return its path.
+    pub(crate) fn rules_file(dir: &Path) -> PathBuf {
+        let path = dir.join("auto-mode.json");
+        std::fs::write(&path, RULES).unwrap();
+        path
     }
 
     /// Write an authority file in `dir` and return its path.

@@ -4,6 +4,7 @@
 //! Yard first". "Enrol with a code" opens that sheet (`enrol.rs`) over this one.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use rune::credentials::Credentials;
 use rune::{El, LiveRegion, Tx, col, row, text};
@@ -11,6 +12,7 @@ use rune_kit::{Button, ButtonVariant, Dialog, Kit};
 
 use super::State;
 use crate::client::auth::{self, Failed};
+use crate::client::{Answer, Bytes, Fetch, Method, NoAnswer};
 
 /// Where a session's token is kept in the Keychain: a service of its own for each console's
 /// origin, since the Keychain holds one credential per service. Its account is the origin.
@@ -39,9 +41,20 @@ pub struct SignIn {
     /// Counts the sheets' sign-ins: Cancel ends the one in flight, and its answer, when it
     /// comes, belongs to a sheet that is gone.
     epoch: u64,
+    /// How many sign-ins have given a session: a read refused with a session older than this went
+    /// without the one the owner has since signed in with, and opens no sheet.
+    signed: u64,
     /// How many sign-ins have come back, whether their sheet was still there or not.
     #[cfg(test)]
     landed: u32,
+    /// The kept session is being read back (`restore`): a read refused meanwhile went without
+    /// it, so it opens no sheet.
+    restoring: bool,
+    /// A read was refused while `restoring`: Home reads again once the session is back.
+    reread: bool,
+    /// The owner cancelled a sheet a read opened: reads open none again until the app comes back
+    /// to the front, so a read on Home's schedule does not ask every 10 s.
+    declined: bool,
 }
 
 /// A write answered 401 `sign_in`: the sheet opens, and `again` runs when it closes. With no
@@ -57,6 +70,157 @@ pub fn refused(st: &mut State, again: Again) {
         st.signin.failed = None;
         st.signin.added = false;
     }
+}
+
+/// How many sign-ins have given a session: taken when a read starts, and given to `read_refused`.
+pub fn signed(st: &State) -> u64 {
+    st.signin.signed
+}
+
+/// A read answered 401 `sign_in` (console-api.md, "Every read wants a reader"): the sheet opens
+/// as it does for a write, and Home reads again once the owner has signed in. Reads on a
+/// schedule retry by themselves, so nothing else waits. A read refused while the kept session is
+/// still being read back opens none: it went without the token.
+pub fn read_refused(st: &mut State, since: u64) {
+    if since != st.signin.signed {
+        return;
+    }
+    if st.signin.restoring {
+        st.signin.reread = true;
+        return;
+    }
+    if st.signin.declined || st.signin.open {
+        return;
+    }
+    refused(
+        st,
+        Box::new(|st, signed| {
+            if signed {
+                super::home::refresh(st);
+            } else {
+                st.signin.declined = true;
+            }
+        }),
+    );
+}
+
+/// Reads refused from now on open no sheet, as after a Cancel (the screens' tests).
+#[cfg(test)]
+pub(crate) fn decline(st: &mut State) {
+    st.signin.declined = true;
+}
+
+/// The app came back to the front: a read refused from now on may open the sheet again.
+pub fn forward(st: &mut State) {
+    st.signin.declined = false;
+}
+
+/// The reads one piece of work makes, watched for a 401 `sign_in`. Everything else goes to the
+/// client it wraps unchanged.
+pub(super) struct Watch<'a> {
+    fetch: &'a dyn Fetch,
+    refused: AtomicBool,
+}
+
+impl<'a> Watch<'a> {
+    pub(super) fn new(fetch: &'a dyn Fetch) -> Watch<'a> {
+        Watch {
+            fetch,
+            refused: AtomicBool::new(false),
+        }
+    }
+
+    /// Whether a plain read was answered 401 `sign_in`.
+    pub(super) fn refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
+}
+
+/// Whether `answer` is a 401 `sign_in`: no credential, or an expired session. A 403 `forbidden`
+/// is not, and asks for no sign-in.
+fn signs_in(answer: &Result<Answer, NoAnswer>) -> bool {
+    let Ok(answer) = answer else {
+        return false;
+    };
+    answer.status == 401
+        && serde_json::from_str::<serde_json::Value>(&answer.body)
+            .is_ok_and(|v| v["error"] == "sign_in")
+}
+
+impl Fetch for Watch<'_> {
+    fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+        let answer = self.fetch.get(url);
+        if signs_in(&answer) {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+        answer
+    }
+
+    /// A slow read keeps its longer limit, and is watched as a plain read is.
+    fn get_slow(&self, url: &str) -> Result<Answer, NoAnswer> {
+        let answer = self.fetch.get_slow(url);
+        if signs_in(&answer) {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+        answer
+    }
+
+    /// The session reads are watched as every read is: their 401 opens the sheet.
+    fn get_session(&self, url: &str) -> Result<Answer, NoAnswer> {
+        let answer = self.fetch.get_session(url);
+        if signs_in(&answer) {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+        answer
+    }
+
+    fn get_bytes(&self, url: &str) -> Result<Bytes, NoAnswer> {
+        self.fetch.get_bytes(url)
+    }
+
+    fn send(&self, method: Method, url: &str, body: &[u8]) -> Result<Answer, NoAnswer> {
+        self.fetch.send(method, url, body)
+    }
+
+    fn send_with(
+        &self,
+        method: Method,
+        url: &str,
+        body: &[u8],
+        headers: &[(&str, &str)],
+    ) -> Result<Answer, NoAnswer> {
+        self.fetch.send_with(method, url, body, headers)
+    }
+
+    fn set_token(&self, origin: &str, token: Option<String>) {
+        self.fetch.set_token(origin, token)
+    }
+
+    fn upload(
+        &self,
+        url: &str,
+        name: &str,
+        body: &[u8],
+        sent: &(dyn Fn(u64) + Sync),
+    ) -> Result<Answer, NoAnswer> {
+        self.fetch.upload(url, name, body, sent)
+    }
+
+    fn send_signed(&self, url: &str, body: &[u8], challenge: &str) -> Result<Answer, NoAnswer> {
+        self.fetch.send_signed(url, body, challenge)
+    }
+}
+
+/// Opens the sheet with no write waiting on it: the moved-console notice's "Use new address"
+/// goes to sign-in (`moved`). With no window to show it on, nothing opens.
+pub fn open(st: &mut State) {
+    if st.handle.is_none() || st.signin.open {
+        return;
+    }
+    st.signin.open = true;
+    st.signin.busy = false;
+    st.signin.failed = None;
+    st.signin.added = false;
 }
 
 /// A passkey was enrolled from this sheet: it says so and offers "Sign in" again. Enrolling did
@@ -75,7 +239,10 @@ pub fn restore(st: &mut State) {
         return;
     };
     let keychain = st.keychain.clone();
-    super::run(
+    // Another address, or the same one at launch: a sheet cancelled before asks nothing of it.
+    st.signin.declined = false;
+    st.signin.restoring = true;
+    let started = super::run(
         st,
         move |fetch| {
             let kept = keychain.read(&service(&origin)).ok().flatten();
@@ -87,10 +254,17 @@ pub fn restore(st: &mut State) {
         // Notifications send to the console only once the session is back: before it, the push
         // address would go without it and be refused. So does how the last launch ended.
         |st, (), _| {
+            st.signin.restoring = false;
+            if std::mem::take(&mut st.signin.reread) {
+                super::home::refresh(st);
+            }
             super::notify::start(st);
             send_ended(st);
         },
     );
+    if !started {
+        st.signin.restoring = false;
+    }
 }
 
 /// Sends how the last launch ended, if it left a report, as a new thread (app.md, "How the app
@@ -164,6 +338,9 @@ fn landed(st: &mut State, epoch: u64, answer: Result<(), Failed>, tx: &mut Tx) {
     #[cfg(test)]
     {
         st.signin.landed += 1;
+    }
+    if answer.is_ok() {
+        st.signin.signed += 1;
     }
     if epoch != st.signin.epoch {
         return;
@@ -294,7 +471,10 @@ mod tests {
     fn app(fake: &Arc<Fake>, passkey: &Arc<Passkeys>) -> Runtime<State> {
         let mut rt = runtime(fake, kept(KEPT), PHONE);
         let passkey = Arc::clone(passkey);
-        rt.update(move |st, _| st.passkey = passkey);
+        rt.update(move |st, _| {
+            st.passkey = passkey;
+            forward(st);
+        });
         rt
     }
 
@@ -402,6 +582,101 @@ mod tests {
         let kept = read(&mut rt, |st| st.keychain.read(&service(KEPT)).unwrap());
         assert!(kept.is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Home settled on its lists.
+    fn home_ready(st: &State) -> bool {
+        matches!(st.top(), Screen::Home(h) if matches!(h.read, crate::ui::home::Read::Ready(_)))
+    }
+
+    #[test]
+    fn a_read_refused_for_want_of_a_reader_opens_the_sheet_and_home_reads_after_sign_in() {
+        let fake = console();
+        fake.require_reader();
+        let passkey = Arc::new(Passkeys::signing());
+        let mut rt = app(&fake, &passkey);
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, open);
+        assert!(texts(&rt).contains(&"Sign in to Yard".to_owned()));
+        crate::ui_tests::tap(&mut rt, "signin-go");
+        until(&mut rt, |st| !open(st) && home_ready(st));
+        assert_eq!(fake.token(KEPT).as_deref(), Some("tok-1"));
+    }
+
+    #[test]
+    fn a_read_cancelled_asks_again_only_once_the_app_is_back_in_front() {
+        let fake = console();
+        fake.require_reader();
+        let mut rt = app(&fake, &Arc::new(Passkeys::signing()));
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, open);
+        crate::ui_tests::tap(&mut rt, "signin-cancel");
+        until(&mut rt, |st| !open(st));
+        let landed = read(&mut rt, |st| st.landed);
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, |st| st.landed > landed);
+        assert!(!read(&mut rt, open));
+        rt.update(|st, _| forward(st));
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, open);
+    }
+
+    #[test]
+    fn a_read_refused_for_its_scope_opens_no_sheet() {
+        let fake = Arc::new(Fake::answering(
+            403,
+            r#"{"ok":false,"error":"forbidden","detail":"no"}"#,
+        ));
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| forward(st));
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, |st| st.landed > 0);
+        assert!(!read(&mut rt, open));
+    }
+
+    #[test]
+    fn a_session_read_refused_for_want_of_a_reader_is_watched_like_any_read() {
+        let fake = console();
+        fake.require_reader();
+        let watch = Watch::new(&*fake);
+        let _ = watch.get_session(&format!("{KEPT}/api/tickets/38/sessions"));
+        assert!(watch.refused());
+    }
+
+    #[test]
+    fn a_slow_read_goes_to_the_clients_slow_read_and_is_watched() {
+        struct Slow;
+        impl Fetch for Slow {
+            fn get(&self, _: &str) -> Result<Answer, NoAnswer> {
+                Err(NoAnswer)
+            }
+            fn get_slow(&self, _: &str) -> Result<Answer, NoAnswer> {
+                Ok(Answer {
+                    status: 401,
+                    body: r#"{"ok":false,"error":"sign_in"}"#.into(),
+                })
+            }
+        }
+        let watch = Watch::new(&Slow);
+        let answer = watch.get_slow("http://yard.test/api/system").unwrap();
+        assert_eq!(answer.status, 401);
+        assert!(watch.refused());
+    }
+
+    #[test]
+    fn a_read_refused_before_the_owner_signed_in_opens_no_second_sheet() {
+        let fake = console();
+        let mut rt = app(&fake, &Arc::new(Passkeys::signing()));
+        // The read started with no session; a sign-in has since given one.
+        let since = read(&mut rt, |st| st.signin.signed);
+        rt.update(|st, _| st.signin.signed += 1);
+        rt.update(move |st, _| read_refused(st, since));
+        assert!(!read(&mut rt, open));
+        rt.update(|st, _| {
+            let now = st.signin.signed;
+            read_refused(st, now)
+        });
+        assert!(read(&mut rt, open));
     }
 
     fn draft_empty(st: &State) -> bool {

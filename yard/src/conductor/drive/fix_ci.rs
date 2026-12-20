@@ -158,6 +158,8 @@ impl Conductor<'_> {
                 checks,
                 rerun_failed: true,
                 new,
+                // The first failure on this head recorded its tests.
+                tests: Vec::new(),
             };
             return self.append_all(ticket.id, &[suspected, again]);
         }
