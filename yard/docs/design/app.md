@@ -482,6 +482,18 @@ System and Tickets keep their last read that landed, by origin, for as long as t
 
 The System and Tickets reads wait up to 30 seconds for an answer, where every other read waits 10 (D-1178-2): the server's heavy reads were measured at 9.4 s, and the cache does not help a first open.
 
+## When Home shows Down
+
+Home reads the nav, Needs you and the inbox every 10 s (t-1258). The health dot shows Down, and the System row its word, in two cases: the first read since launch fails, so yard is not known to run; or, after a read that landed, three reads in a row fail (the first and two retries). One failed or slow read keeps the board as it was, with no Down.
+
+How the app recovers, with no relaunch:
+
+- A failed read (an error status, no answer, or the client's 10 s timeout) is read again after 1 s, then 2, 4 and 8 s, then every 10 s, the page's own schedule. The first read that lands clears Down and returns to the 10 s schedule.
+- A read whose answer never lands (a connection a `yardd` restart or a network change dropped mid-read) is given up 35 s after it started, the three requests at the client's limit each and some. It counts as a failed read and a new read starts; the lost answer, if it ever lands, is dropped.
+- Coming back to the screen or the front reads at once when Home is down, retrying, or has a read out, giving up the read that is out. A Home that is running waits for its schedule.
+
+The app holds no stream or socket open: each read is its own request on a pooled client, so nothing held from before a restart is reused past its timeout.
+
 ## Reports in the app
 
 Reports draws console-api.md's Reports: the "Standing" list and "The week" (t-796, D-796-1).

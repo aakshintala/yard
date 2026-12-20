@@ -675,6 +675,7 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
     crate::ended::front(visible);
     if visible {
         notify::refresh(st);
+        home::foreground(st);
     }
     channel::direct::check(st);
 }
@@ -684,6 +685,7 @@ fn front(st: &mut State, focused: bool, _: &mut Tx) {
     st.behind = !focused;
     if focused {
         notify::refresh(st);
+        home::foreground(st);
     }
     channel::direct::check(st);
 }

@@ -28,20 +28,36 @@ pub const EVERY: f64 = 10.0;
 const PULL: f32 = 64.0;
 /// How soon the timed read looks again when the last one has not landed.
 const RECHECK: f64 = 1.0;
+/// How long a read may be out before it is given up and read again (t-1258): its three requests
+/// at the client's limit each, and some. A given-up read counts as a failed one; its answer, if it
+/// ever lands, is dropped.
+const OUT_LIMIT: f64 = 3.0 * crate::client::LIMIT.as_secs_f64() + 5.0;
+/// Failed reads in a row, after one that landed, before Down shows: the first and two retries.
+const TRIES: u32 = 3;
+/// The wait before the retry after `fails` failed reads in a row: 1, 2, 4, 8 seconds, then the
+/// page's own schedule, [`EVERY`].
+fn backoff(fails: u32) -> f64 {
+    f64::from(1u32 << fails.saturating_sub(1).min(4)).min(EVERY)
+}
 
 pub struct Home {
     pub origin: String,
     pub read: Read,
     /// The attempt of the read started last, until its answer lands.
     reading: Option<u64>,
+    /// The frame clock when that read started, to give it up after [`OUT_LIMIT`].
+    since: f64,
+    /// Failed or given-up reads since the last one that landed.
+    fails: u32,
     /// The list's scroll offset, set as it scrolls: below zero is a pull past the top.
     pull: Rc<Cell<f32>>,
     /// The large "Yard" is under the top, so the pill shows; set from `pull` each frame.
     pill: bool,
     /// A pull reads once, and again only after the list is back at the top.
     armed: bool,
-    /// The last read got no answer from `yardd`: set by a failed read, cleared by one that lands.
-    /// It outlives a read that kept the last lists, and the Loading of a retry.
+    /// The last reads got no answer from `yardd`: set by a failed first read, or by [`TRIES`]
+    /// failed reads in a row after one that landed; cleared by one that lands. It outlives a read
+    /// that kept the last lists, and the Loading of a retry.
     down: bool,
     /// Inbox was asked for before Needs you was read: it opens when that read lands.
     want_inbox: bool,
@@ -83,6 +99,8 @@ impl Home {
             origin,
             read,
             reading: None,
+            since: 0.0,
+            fails: 0,
             pull: Rc::default(),
             pill: false,
             armed: true,
@@ -219,13 +237,10 @@ pub fn refresh(st: &mut State) {
 
 /// The read on the page's schedule. It waits while the last read has not landed: three reads in
 /// a row can take longer than [`EVERY`], and an answer superseded before it lands is never
-/// drawn. Returns whether a read started.
+/// drawn. A read out longer than [`OUT_LIMIT`] is given up as failed and read again, so one
+/// answer that never lands does not stop Home's reads (t-1258). Returns whether a read started.
 pub(super) fn tick(st: &mut State) -> bool {
-    let attempt = st.attempt;
-    let Some(home) = find(st) else {
-        return false;
-    };
-    if home.reading == Some(attempt) {
+    if waiting(st) {
         st.due = Some(st.clock + RECHECK);
         return false;
     }
@@ -233,19 +248,61 @@ pub(super) fn tick(st: &mut State) -> bool {
     true
 }
 
+/// Whether Home's last read is out and still within [`OUT_LIMIT`]. One past it is given up here:
+/// counted as failed, and no longer waited on.
+fn waiting(st: &mut State) -> bool {
+    let (attempt, clock) = (st.attempt, st.clock);
+    let Some(home) = find(st) else {
+        return false;
+    };
+    if home.reading != Some(attempt) {
+        return false;
+    }
+    if clock - home.since < OUT_LIMIT {
+        return true;
+    }
+    eprintln!("yard-app: the nav read got no answer in {OUT_LIMIT} s, read again");
+    home.reading = None;
+    failed(home);
+    false
+}
+
+/// Counts a failed or given-up read: Down shows at once with nothing landed yet, else after
+/// [`TRIES`] in a row. Returns how soon to read again.
+fn failed(home: &mut Home) -> f64 {
+    home.fails += 1;
+    if !matches!(home.read, Read::Ready(_)) || home.fails >= TRIES {
+        home.down = true;
+    }
+    backoff(home.fails)
+}
+
+/// The app came back to the screen or the front: a Home that is down, retrying, or waiting on a
+/// read reads again at once, giving up the read that is out (it may hang on a connection from
+/// before a network change). A Home that is running waits for its schedule.
+pub(super) fn foreground(st: &mut State) {
+    let Some(home) = find(st) else {
+        return;
+    };
+    if home.down || home.fails > 0 || home.reading.is_some() {
+        refresh(st);
+    }
+}
+
 /// The read while the window is closed (D-307-1, point 6): the nav alone, for the Dock count.
 /// Needs you and the inbox are not asked; the tickets count comes with the nav. Like [`tick`], it waits while a read has not landed.
 /// Returns whether a read started.
 pub(super) fn tick_nav(st: &mut State) -> bool {
-    let attempt = st.attempt;
+    if waiting(st) {
+        return false;
+    }
+    let (attempt, clock) = (st.attempt, st.clock);
     let Some(home) = find(st) else {
         return false;
     };
-    if home.reading == Some(attempt) {
-        return false;
-    }
     let origin = home.origin.clone();
     home.reading = Some(attempt + 1);
+    home.since = clock;
     super::read(st, origin, nav::get, |st, origin, answer| {
         let Some(home) = find(st) else {
             return;
@@ -273,11 +330,12 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
 /// that must answer, and gives the tickets count; Needs you keeps what it showed when its read
 /// fails.
 fn reread(st: &mut State) {
-    let next = st.attempt + 1;
+    let (next, clock) = (st.attempt + 1, st.clock);
     let Some(home) = find(st) else {
         return;
     };
     home.reading = Some(next);
+    home.since = clock;
     let origin = home.origin.clone();
     st.due = Some(st.clock + EVERY);
     let get = |fetch: &dyn crate::client::Fetch, origin: &str| {
@@ -294,7 +352,16 @@ fn reread(st: &mut State) {
             return;
         };
         home.reading = None;
-        home.down = answer.is_err();
+        if answer.is_ok() {
+            home.down = false;
+            home.fails = 0;
+        } else {
+            let wait = failed(home);
+            st.due = Some(st.clock + wait);
+        }
+        let Some(home) = find(st) else {
+            return;
+        };
         match answer {
             Ok(mut lists) => {
                 let origin = home.origin.clone();
@@ -327,9 +394,9 @@ fn reread(st: &mut State) {
                 super::mac::badge(st, count);
             }
             // A read that fails after one that landed keeps what is drawn; either way it is said,
-            // and read again at the next tick (`due` is already set).
+            // and read again after the backoff (`due` is already set).
             Err(e) => {
-                eprintln!("yard-app: the nav failed to read, read again in {EVERY} s: {e:?}");
+                eprintln!("yard-app: the nav failed to read, read again: {e:?}");
                 if !matches!(home.read, Read::Ready(_)) {
                     home.read = Read::Failed;
                 }
@@ -1542,5 +1609,157 @@ mod tests {
         let [_, reports_y, _, reports_h] = crate::ui_tests::rect(&rt, "home-reports");
         let end = reports_y + reports_h;
         assert!(end <= new_y && end <= bar_y, "last row ends at {end}, + at {new_y}, bar at {bar_y}");
+    }
+
+    /// t-1258: Down stays while one read has not landed. Home starts no other read while the last
+    /// one is out, and gives that read no deadline, so a read whose answer never lands (a task
+    /// that died, an answer the UI thread never took) keeps Down on screen until a relaunch.
+    #[test]
+    fn a_read_that_never_lands_is_given_up_and_read_again() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, home_settled);
+        fake.fail_reads("/api/nav", Some(500));
+        rt.frame(10.5);
+        until(&mut rt, |st| health(st) == Some(Health::Down));
+        // yardd is back, but the next read's answer is held: it never lands.
+        fake.fail_reads("/api/nav", None);
+        fake.hold_reads("/api/nav");
+        let navs = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+        let before = navs(&fake);
+        rt.frame(10.5);
+        while navs(&fake) == before {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.frame(1.0 / 60.0);
+        }
+        let out = navs(&fake);
+        // A minute of frames: far past one retry interval and the client's own limit.
+        for _ in 0..6 {
+            rt.frame(10.0);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let later = navs(&fake);
+        fake.release_reads();
+        assert!(later > out, "no second read in 60 s: Home waits on the lost one for ever");
+    }
+
+    /// Home on the phone, its lists landed and running.
+    fn running(fake: &Arc<Fake>) -> Runtime<State> {
+        let mut rt = runtime(fake, kept(KEPT), PHONE);
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, home_settled);
+        assert_eq!(read(&mut rt, health), None);
+        rt
+    }
+
+    /// Home's failed reads in a row.
+    fn fails(st: &State) -> u32 {
+        st.screens.iter().find_map(|(_, s)| match s {
+            Screen::Home(h) => Some(h.fails),
+            _ => None,
+        })
+        .unwrap_or_default()
+    }
+
+    /// Frames of 1/60 s until `done`, failing if Home shows Down on the way.
+    fn until_never_down(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+        until(rt, |st| {
+            assert_ne!(health(st), Some(Health::Down), "one failed read showed Down");
+            done(st)
+        });
+    }
+
+    /// t-1258, a single failed read: it is retried within a second, and Down does not show.
+    #[test]
+    fn one_failed_read_is_retried_at_once_without_down() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = running(&fake);
+        fake.fail_reads("/api/nav", Some(500));
+        rt.update(|st, _| refresh(st));
+        until_never_down(&mut rt, |st| fails(st) == 1);
+        fake.fail_reads("/api/nav", None);
+        let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
+        assert!(wait <= 1.0, "the retry waits {wait} s");
+        until_never_down(&mut rt, |st| fails(st) == 0 && !reading(st));
+        assert_eq!(read(&mut rt, health), None);
+    }
+
+    /// t-1258, failed reads and timeouts: Down shows only after the retries fail, the retries back
+    /// off to a cap of 30 s or less, and the first read that lands clears Down.
+    #[test]
+    fn reads_that_keep_failing_show_down_then_clear_within_one_retry() {
+        for status in [500, 0] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = running(&fake);
+            fake.fail_reads("/api/nav", Some(status));
+            rt.update(|st, _| refresh(st));
+            until_never_down(&mut rt, |st| fails(st) == TRIES - 1);
+            until(&mut rt, |st| health(st) == Some(Health::Down));
+            assert_eq!(read(&mut rt, fails), TRIES, "status {status}: Down before the retries ran out");
+            // The retries back off, and never wait longer than 30 s.
+            let waits: Vec<f64> = (1..=10).map(backoff).collect();
+            assert!(waits.windows(2).all(|w| w[0] <= w[1]), "{waits:?}");
+            assert!(waits.iter().all(|w| *w <= 30.0), "{waits:?}");
+            // yardd answers again: the next retry, at most one interval away, clears Down.
+            fake.fail_reads("/api/nav", None);
+            let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
+            assert!(wait <= backoff(TRIES), "status {status}: the retry waits {wait} s");
+            rt.frame(wait + 0.01);
+            until(&mut rt, |st| health(st).is_none());
+        }
+    }
+
+    /// t-1258, a yardd restart that drops the read that is out: its answer never lands, so after
+    /// [`OUT_LIMIT`] it is given up and read again, and that read clears Down.
+    #[test]
+    fn a_read_dropped_by_a_restart_is_given_up_and_the_next_clears_down() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = running(&fake);
+        fake.fail_reads("/api/nav", Some(0));
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, |st| health(st) == Some(Health::Down));
+        // The restart: the next read is taken and never answered.
+        fake.fail_reads("/api/nav", None);
+        fake.hold_reads("/api/nav");
+        rt.update(|st, _| refresh(st));
+        let navs = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+        let before = navs(&fake);
+        while navs(&fake) == before {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            rt.frame(1.0 / 60.0);
+        }
+        // yardd is back, and the lost read stays lost: no later read is held.
+        fake.hold_reads("/nowhere");
+        let out = navs(&fake);
+        rt.frame(EVERY + 0.01);
+        assert_eq!(read(&mut rt, health), Some(Health::Down), "within its limit, it is waited on");
+        assert_eq!(navs(&fake), out);
+        rt.frame(OUT_LIMIT);
+        until(&mut rt, |st| health(st).is_none());
+        assert!(navs(&fake) > out, "no read after the lost one");
+        fake.release_reads();
+    }
+
+    /// t-1258, back to the foreground after a network change: a Home that is down reads at once,
+    /// giving up the read that is out, with no frame time passing.
+    #[test]
+    fn coming_back_to_the_foreground_reads_at_once_and_clears_down() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = running(&fake);
+        fake.fail_reads("/api/nav", Some(0));
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, |st| health(st) == Some(Health::Down));
+        // The next read hangs on a connection from before the network change.
+        fake.fail_reads("/api/nav", None);
+        fake.hold_reads("/api/nav");
+        rt.update(|st, _| refresh(st));
+        fake.hold_reads("/nowhere");
+        let due = read(&mut rt, |st| st.due.unwrap());
+        rt.update(|st, tx| super::super::shown(st, true, tx));
+        until(&mut rt, |st| health(st).is_none());
+        // Landed on frames of 1/60 s, well before the schedule or the lost read's limit.
+        assert!(read(&mut rt, |st| st.clock) < due, "the read waited for the schedule");
+        fake.release_reads();
     }
 }
