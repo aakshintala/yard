@@ -445,6 +445,28 @@ A lesson cut every time is never applied, so it stays at the bottom of the order
 | `yard lesson retire <id> --why <s> [--evidence <id>]` | Retires one with no replacement |
 | `yard lesson list [--role <r>] [--subject <kind>:<id>] [--history]` | Live lessons by id, with scope, evidence and last applied. `--subject` shows the lessons the role's brief for that subject carries in part 5, matched against the subject as the brief renders it, and where the same cut falls; `--history` adds retired ones |
 
+### 2d. Entries
+
+An entry is long-lived text a role keeps current in place: a convention, a piece of running state. Posts, decisions, the journal and lessons are append-only, so before entries such a thing was posted again or lost in history (t-1204, gap 1 of the wiki move). Each write is a new version and every version is kept.
+
+An entry is named by its scope and a name. The scope is `all`, a repo (`owner/name`) or a role; the config must name the repo or role. The name is 1 to 64 bytes of lowercase letters, digits and `-`. A version's text is at most 16 KB, not blank, and redacted as a post is.
+
+Who may write (set or end): a repo's role in its repo's scope, a role in its own scope, any role in `all`. The owner and admin may write any. A lane, a worker and the review worker write none; anyone with a token reads any.
+
+An entry is never put in a brief by itself: briefs keep lessons and decisions. A role reads an entry when a brief, a charter or a lesson names it, with `yard entry show`.
+
+Ending retires an entry; its history stays. `yard entry set` on an ended entry revives it (D-1204-1): it writes the next version and the entry is live again, and the history keeps the end (who, when, `--why`) as its own row between the versions.
+
+| Command | Effect |
+|---|---|
+| `yard entry set <scope> <name> --by <role> (--text <s> \| --file <path>) [--why <s>]` | Writes the next version, reviving an ended entry. `--file -` reads stdin |
+| `yard entry show <scope> <name> [--version <n>]` | The newest version, or version `n`: number, author, time and text, marked `ended <date> by <role>` when ended |
+| `yard entry list [<scope>] [--all]` | Live entries, by scope then name, at their newest version; `--all` adds ended ones, each marked `ended <date> by <role>` |
+| `yard entry history <scope> <name>` | Every row, oldest first: each version's number, author, time and `--why`, and each end's author, time and `--why` |
+| `yard entry end <scope> <name> --by <role> --why <s>` | Retires it. Refused for an entry never set or already ended |
+
+Entries are not in `yard search` or `yard query` yet.
+
 ### What the owner sees
 
 `GET /api/roles/{name}` gains four lists. The console's role sheet shows them; the owner changes them only by a note to the role.
@@ -625,6 +647,7 @@ Commands:
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
 | `yard read --decisions --ticket <id>` | Every live decision on the ticket, with every owner answer on it (a console answer, or one recorded in session, shown as "owner, in session, recorded by <role>" at the time the owner said it) marked `holds` or `replaced`, newest first, then every live decision on the tickets joined to it by a blocker edge, newest first, one line each: the list a brief's "decisions left out" line names, so the count that line gives can be read back whole |
 | `yard read --decisions --repo <owner/name>` | Every live `repo` decision of the repo, newest first, one line each: the list a brief's "repo decisions left out" line names |
+| `yard read --decisions --owner [--all]` | The owner's rulings as one list (t-1205): every owner answer recorded in session (`owner_session`) and every console answer that holds, newest said first, one line each: its id (`D-...` or `P-<post>`), when the owner said it, its subject (`ticket <id>`, `topic <post>` or `-`), where it came from (on the console, or in session and the role that recorded it) and the owner's words whole, never cut. Pending, used, expired, ended, replaced and retracted ones drop out; `--all` adds them, each marked with its state, a replaced one with the later answer that holds over it and an ended one with the role that ended it and why. `--json` gives the same as records. Takes no `--for`, `--ticket`, `--repo`, `--topic` or `--by` |
 
 ## 4. The self-improvement run
 

@@ -131,6 +131,13 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
             .into_iter()
             .find(|(path, _)| path.as_ref().is_some_and(|path| path.as_os_str() != "-"))
             .map(|(_, field)| field),
+        Command::Entry {
+            command: crate::cli::EntryCommand::Set { file, .. },
+        } => file
+            .as_ref()
+            .filter(|path| path.as_os_str() != "-")
+            .map(|_| "file"),
+        Command::Entry { .. } => None,
         Command::Import {
             command: ImportCommand::Github { parks, .. },
         } => parks
@@ -413,6 +420,7 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
         Command::Card(crate::cli::CardArgs {
             command: crate::cli::CardCommand::Withdraw { by, .. },
         }) => by.as_deref(),
+        Command::Entry { command } => command.claimed(),
         Command::Resolve(ResolveArgs { by: name, .. })
         | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),

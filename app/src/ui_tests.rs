@@ -48,6 +48,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         info: Info {
             version: "7.8.9".into(),
             commit: Some("abc123def456".into()),
+            console_host: None,
         },
         now: || NOW,
         zone: utc,
@@ -323,6 +324,9 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "about-version",
         "about-commit",
         "about-profile",
+        "moved-line",
+        "moved-accept",
+        "moved-decline",
         "stub",
         "back",
         "stub-name",

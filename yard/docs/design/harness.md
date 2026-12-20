@@ -328,6 +328,10 @@ Before, on the coordinator (12-19): 120 activations cost $48.39, about $0.40 eac
 
 The cache lifetime stays 1 hour (D-1164-1, 2c). The 5-minute and 1-hour entries are kept apart: switching one session's lifetime rewrote all 29,860 tokens. With the fixed part in the system prompt, it is one 1-hour entry the role's activations share, read at $0.20 a million. A 5-minute activation would write that prefix again, about 25k tokens or $0.12 more, whenever no activation of the role ran in the last 5 minutes. All it saves is on the subject, about 8k tokens at $3 a million less: $0.024 an activation, under the $0.03 D-1164-1 set. Only ticketless commitment and wake firings are never resumed (roles.md section 10), and they cost $3.59 of the coordinator's day.
 
+## A daily canary
+
+The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12.
+
 ## Cost
 
 - A resume costs what the harness charges for it; the layer adds no model call.

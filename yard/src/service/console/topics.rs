@@ -579,6 +579,31 @@ impl Thread {
         roles.iter().any(|role| self.direct_with(role))
     }
 
+    /// In General: no piece of work, not Direct, and not a yardd notice
+    /// that needs nothing (console-api.md, The board, "General").
+    fn general(&self, roles: &[&str]) -> bool {
+        self.work.is_none() && !self.direct(roles) && !self.ended_notice()
+    }
+
+    /// A thread General leaves out (t-1194, D-1194-1): rooted by `yardd`,
+    /// holding no post by anyone else (its `event` posts are not in
+    /// `topic.replies`, so a dismissal does not count), and neither an
+    /// open alert nor an unanswered question, nor anything else in Needs
+    /// you. A later post by the owner or a role brings it back.
+    fn ended_notice(&self) -> bool {
+        let topic = &self.topic;
+        let only_yardd = std::iter::once(&topic.root)
+            .chain(&topic.replies)
+            .all(|post| post.sender == "yardd");
+        let open_alert = topic.root.kind == PostKind::Alert && !topic.resolved && !topic.dismissed;
+        let waiting = topic.open
+            && matches!(
+                topic.root.kind,
+                PostKind::Question | PostKind::Park | PostKind::Permission
+            );
+        only_yardd && !open_alert && !waiting && !self.owed()
+    }
+
     fn last(&self) -> &Post {
         self.topic.replies.last().unwrap_or(&self.topic.root)
     }
@@ -837,7 +862,7 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
         };
         listed
             && state
-            && (!query.general || (thread.work.is_none() && !thread.direct(roles)))
+            && (!query.general || thread.general(roles))
             && (!query.needs || thread.owed())
             && query
                 .role
@@ -1266,8 +1291,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
             })
         })
         .collect();
-    let is_general =
-        |thread: &Thread| thread.mine() && thread.work.is_none() && !thread.direct(roles);
+    let is_general = |thread: &Thread| thread.mine() && thread.general(roles);
     let general: Vec<&&Thread> = open.iter().filter(|thread| is_general(thread)).collect();
     let general_last = all
         .iter()
