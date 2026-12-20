@@ -579,6 +579,13 @@ worker_token_days = 30
 # brief_max_bytes.
 # authority = "authority.md"
 # authority_max_bytes = 6000
+# The owner's auto-mode rules, also the owner's alone: a JSON file with an
+# autoMode object (environment and allow lists). Every activation on Claude
+# is launched with --settings holding its autoMode and the authority file
+# whole as one more environment entry. Required, with authority, once a role
+# starts activations; config load fails when it is missing, not JSON or has
+# no autoMode object.
+# auto_mode_rules = "auto-mode.json"
 #
 # roles.d/coordinator.toml, every key optional:
 # Open commitments the role may have at most. Default 30.
