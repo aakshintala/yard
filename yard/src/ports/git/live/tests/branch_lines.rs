@@ -67,6 +67,46 @@ fn lines_moved_between_files_are_read_as_moved() {
     assert_eq!((size.lines, size.moved), (1_030, 1_000));
 }
 
+/// t-1195: a block moved out of an inline `mod tests { ... }` into its own
+/// file loses an indent level; git still reads it as moved, and it counts
+/// once.
+#[test]
+fn a_block_moved_out_of_a_nested_module_is_read_as_moved() {
+    let sandbox = Sandbox::new();
+    let block = |indent: &str| -> String {
+        (1..=200)
+            .map(|n| {
+                format!(
+                    "{indent}fn widget_number_{n}() -> usize {{\n{indent}    {n}\n{indent}}}\n\n"
+                )
+            })
+            .collect()
+    };
+    sandbox.push_to_main(
+        "base",
+        "src/a.rs",
+        &format!("fn keep() {{}}\n\nmod tests {{\n{}}}\n", block("    ")),
+    );
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "src/a.rs", "fn keep() {}\n\nmod tests;\n");
+    sandbox.write(&worktree.path, "src/a/tests.rs", &block(""));
+    sandbox.git.commit(&worktree, "t-7: move").unwrap();
+
+    let moved = sandbox.git.moved_lines(&worktree).unwrap();
+    let size =
+        crate::conductor::split::size(&sandbox.git.branch_lines(&worktree).unwrap(), &moved, &[]);
+    let total: u32 = sandbox
+        .git
+        .branch_lines(&worktree)
+        .unwrap()
+        .iter()
+        .map(|file| file.added + file.deleted)
+        .sum();
+    // 800 lines a side; blank lines and the `mod tests` lines are not moves.
+    assert!(size.moved >= 590, "{size:?}");
+    assert!(size.lines <= total - 590, "{size:?}");
+}
+
 #[test]
 fn numstat_reads_renames_under_their_new_path_and_binaries_as_none() {
     let stdout = "3\t1\ta.rs\0-\t-\timage.png\0\
