@@ -1,14 +1,14 @@
 //! A role's pass on a post it was woken on (roles.md section 3, "How an
 //! activation ends"; D-1142-1): `yard topic pass <post> --why <line>`
 //! records on the caller's activation that it read the post and has
-//! nothing to add, so a clean exit ends it `settled` with no post. The
-//! pass is a column of the activation, never a row on the topic.
+//! nothing to add: an alias of `yard activation end --settled`, the same
+//! declaration with the post it was made on. The pass is a column of the
+//! activation, never a row on the topic.
 //!
 //! Holds: the pass and its refusals.
 //!
 //! Edit it for: what a pass may settle, or what it records.
 
-use rusqlite::params;
 use serde::Serialize;
 
 use super::lessons::SubjectKind;
@@ -92,10 +92,8 @@ impl Store {
                 owed.id, row.role
             ));
         }
-        self.conn.execute(
-            "UPDATE activations SET pass_post = ?2, pass_why = ?3 WHERE id = ?1",
-            params![id, post, why],
-        )?;
+        // An alias of `yard activation end --settled --why`: one store path.
+        self.write_declaration(id, super::EndReason::Settled, None, why, Some(post))?;
         if let Some(tx) = tx {
             tx.commit()?;
         }

@@ -174,7 +174,11 @@ fn declared_line(declared: &crate::store::Declared) -> String {
         Some(name) => format!("waiting on {name}"),
         None => word(&declared.end).unwrap_or_default(),
     };
-    format!("declared: {end}: {}", declared.why)
+    let on_post = match declared.post {
+        Some(post) => format!(" (passed post {post})"),
+        None => String::new(),
+    };
+    format!("declared: {end}{on_post}: {}", declared.why)
 }
 
 pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
@@ -197,13 +201,14 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         0 => String::new(),
         _ => format!(" delegated {}", row.delegated.words()),
     };
-    // `yard topic pass`: the post it had nothing to add to, and why.
-    let pass = match &row.pass {
-        Some(pass) => format!(" passed post {}: {}", pass.post, pass.why),
+    // Its declared end (`yard activation end`, or its alias `yard topic
+    // pass`), and why.
+    let declared = match &row.declared {
+        Some(declared) => format!(" {}", declared_line(declared)),
         None => String::new(),
     };
     format!(
-        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}{pass}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}{declared}",
         row.id,
         row.role,
         row.subject,

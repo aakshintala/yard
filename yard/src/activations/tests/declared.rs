@@ -325,7 +325,8 @@ fn the_owner_gets_it_when_the_ratifier_is_down_too() {
     );
 }
 
-/// A fire of a repeating commitment that declares `--waiting-on` ends
+/// A fire of a repeating commitment is refused `--settled` while the
+/// commitment is open, and one that declares `--waiting-on` ends
 /// `waiting`: the declaration is read before the fire's clean-exit rule.
 #[test]
 fn a_repeating_fire_declaring_waiting_ends_waiting() {
@@ -342,6 +343,10 @@ fn a_repeating_fire_declaring_waiting_ends_waiting() {
         .find(|row| row.subject.starts_with("due:F-"))
         .expect("the fire's activation")
         .id;
+    // The fire's commitment stays open: `--settled` is refused, naming it.
+    let refused = h.declare(id, Declare::Settled, "done").unwrap_err();
+    assert!(refused.to_string().contains("commitment C-"), "{refused}");
+    assert_eq!(h.row(id).declared, None);
     h.declare(id, Declare::WaitingOn("surveyor".to_string()), "asked")
         .unwrap();
     h.jobs.hold(false);
@@ -384,22 +389,40 @@ fn settled_is_refused_on_a_repeating_commitment() {
     assert!(refused.to_string().contains("still open"), "{refused}");
 }
 
-/// `--settled` is refused while an alert (or a thread of one) is open.
+/// `--settled` is refused while an alert (or a thread of one) is open,
+/// storing nothing, and accepted once the alert's thread is closed.
 #[test]
-fn settled_is_refused_while_an_alert_is_open() {
+fn settled_is_refused_while_an_alert_is_open_and_allowed_once_it_is_closed() {
     let h = harness("");
     h.jobs.hold(true);
     let alert = h.post("yardd", ROLE, PostKind::Alert, None);
     let reply = h.post("surveyor", ROLE, PostKind::Post, Some(alert));
     h.tick();
-    let running: Vec<Activation> = h.rows();
-    assert!(!running.is_empty());
-    for row in running {
+    // One activation is on the alert's post, another on a reply in its
+    // thread, whose root the lookup follows.
+    let thread = crate::store::Subject::parse(&format!("post:{reply}")).unwrap();
+    h.store.start_activation(ROLE, thread, "owner").unwrap();
+    h.tick();
+    let rows = h.rows();
+    let subjects: Vec<&str> = rows.iter().map(|row| row.subject.as_str()).collect();
+    for want in [alert, reply] {
+        assert!(
+            subjects.contains(&format!("post:{want}").as_str()),
+            "{subjects:?}"
+        );
+    }
+    for row in &rows {
         let refused = h.declare(row.id, Declare::Settled, "dealt").unwrap_err();
         assert!(refused.to_string().contains("alert"), "{row:?} {refused}");
         assert!(h.row(row.id).declared.is_none());
     }
-    let _ = reply;
+    h.store
+        .resolve_topic(alert, ROLE, Some("dealt with"))
+        .unwrap();
+    for row in &rows {
+        let declared = h.declare(row.id, Declare::Settled, "dealt").unwrap();
+        assert_eq!(declared.declared.unwrap().end, EndReason::Settled);
+    }
 }
 
 /// Runs `yard <args>` against the harness store, as the activation `id`'s
@@ -468,4 +491,33 @@ fn the_end_command_declares_and_show_prints_it() {
         assert!(shown.text.contains(word), "{word}: {}", shown.text);
     }
     assert_eq!(h.row(id).declared.unwrap().end, EndReason::Waiting);
+}
+
+/// A stand-up activation that declares `--waiting-on` ends `waiting`: the
+/// declaration is read before the stand-up's clean-exit rule.
+#[test]
+fn a_standup_activation_declaring_waiting_ends_waiting() {
+    use super::standup::{first_runs, improve_runs, propose, two};
+    let mut h = two("");
+    first_runs(&h);
+    let (fly, sur) = improve_runs(&h);
+    propose(&mut h, fly, ROLE, "beta: the chair's lesson");
+    propose(&mut h, sur, "surveyor", "alpha: surveyor's lesson");
+    h.jobs.hold(false);
+    h.tick();
+    h.jobs.hold(true);
+    h.tick();
+    let id = h
+        .rows()
+        .into_iter()
+        .find(|row| {
+            row.role == "surveyor" && row.standup.is_some() && row.subject.starts_with("topic:")
+        })
+        .expect("surveyor's stand-up activation")
+        .id;
+    h.declare(id, Declare::WaitingOn("surveyor".to_string()), "asked")
+        .unwrap();
+    h.jobs.hold(false);
+    h.tick();
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
 }

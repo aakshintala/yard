@@ -362,6 +362,25 @@ mod tests {
         assert_eq!(ratifiers["switchyard"], "surveyor");
     }
 
+    /// D-1156-1: the example names both ratifiers, each in its role's
+    /// file, and they resolve as written.
+    #[test]
+    fn the_example_makes_coordinator_and_design_ratify_each_other() {
+        let example = include_str!("../../yard.example.toml");
+        let mut text = String::from("[roles]\nstandup_chair = \"coordinator\"\n");
+        for line in example.lines() {
+            let Some(rest) = line.strip_prefix("# roles.d/") else {
+                continue;
+            };
+            if let Some((name, setting)) = rest.split_once(".toml: ratifier = ") {
+                text.push_str(&format!("\n[roles.{name}]\nratifier = {setting}\n"));
+            }
+        }
+        let ratifiers = parse(&text).unwrap().ratifiers();
+        assert_eq!(ratifiers["coordinator"], "design");
+        assert_eq!(ratifiers["design"], "coordinator");
+    }
+
     #[test]
     fn roles_named_otherwise_take_each_alert_question_and_ratification() {
         let config = parse(

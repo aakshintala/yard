@@ -236,10 +236,6 @@ pub struct Activation {
     /// it declared more than once (section 3; D-1156-1).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub declared: Option<Declared>,
-    /// `yard topic pass`: the post it read and had nothing to add to, and
-    /// why. It ends the activation `settled` with no post (section 3).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pass: Option<super::Pass>,
 }
 
 /// An end an activation declared of itself (section 3, "How an activation
@@ -254,6 +250,10 @@ pub struct Declared {
     /// Its `--why` line.
     pub why: String,
     pub at: Timestamp,
+    /// The post `yard topic pass` was made on, when the declaration is a
+    /// pass (D-1142-1; an alias of `--settled`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub post: Option<i64>,
 }
 
 /// What `yard activation end` declares.
@@ -296,7 +296,7 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
-     pass_post, pass_why";
+     pass_post";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -377,15 +377,9 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
                 on: row.get(40)?,
                 why: row.get::<_, Option<String>>(41)?.unwrap_or_default(),
                 at: Timestamp(row.get::<_, Option<i64>>(42)?.unwrap_or_default()),
+                post: row.get(46)?,
             }),
             None => None,
-        },
-        pass: match (
-            row.get::<_, Option<i64>>(46)?,
-            row.get::<_, Option<String>>(47)?,
-        ) {
-            (Some(post), Some(why)) => Some(super::Pass { post, why }),
-            _ => None,
         },
     })
 }
@@ -1403,15 +1397,30 @@ impl Store {
                 (EndReason::Waiting, Some(name.clone()))
             }
         };
-        self.conn.execute(
-            "UPDATE activations SET declared = ?2, declared_on = ?3, declared_why = ?4,
-                 declared_at = ?5
-             WHERE id = ?1",
-            params![id, text(&end)?, on, why, self.now().0],
-        )?;
+        self.write_declaration(id, end, on.as_deref(), why, None)?;
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// The one write of a declared end, for `yard activation end` and its
+    /// alias `yard topic pass` (`pass` is the post it was made on). The
+    /// last declaration replaces the one before it, pass included.
+    pub(super) fn write_declaration(
+        &self,
+        id: i64,
+        end: EndReason,
+        on: Option<&str>,
+        why: &str,
+        pass: Option<i64>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE activations SET declared = ?2, declared_on = ?3, declared_why = ?4,
+                 declared_at = ?5, pass_post = ?6
+             WHERE id = ?1",
+            params![id, text(&end)?, on, why, self.now().0, pass],
+        )?;
+        Ok(())
     }
 
     /// What the store still holds open on `row`'s subject, which settles by
@@ -1442,21 +1451,50 @@ impl Store {
                 )),
                 _ => None,
             },
-            SubjectKind::Due if subject.wake.is_none() => {
-                let commitment = self.commitment(id)?;
-                matches!(
-                    commitment.state,
-                    CommitmentState::Open | CommitmentState::Fired
-                )
-                .then(|| {
-                    format!(
-                        "commitment C-{id} is still open: mark it done or drop it with yard \
-                         commitment"
+            SubjectKind::Due => {
+                // A plain due subject is the commitment itself; a repeating
+                // trigger's fire is its due post, which opens with the
+                // commitment's name.
+                let commitment = match subject.wake {
+                    None => Some(self.commitment(id)?),
+                    Some(Wake::Fire) => self.fire_commitment(id)?,
+                    Some(_) => None,
+                };
+                commitment.and_then(|commitment| {
+                    matches!(
+                        commitment.state,
+                        CommitmentState::Open | CommitmentState::Fired
                     )
+                    .then(|| {
+                        format!(
+                            "commitment {} is still open: mark it done or drop it with yard \
+                             commitment",
+                            commitment.name()
+                        )
+                    })
                 })
             }
             _ => None,
         })
+    }
+
+    /// The commitment a fire's due post `post` is about: its body names it
+    /// after the headline, `C-<id>: <text>`.
+    fn fire_commitment(&self, post: i64) -> Result<Option<super::Commitment>, StoreError> {
+        let body = self.post(post)?.body;
+        let id = body
+            .split("\n\nC-")
+            .nth(1)
+            .map(|rest| {
+                rest.chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>()
+            })
+            .and_then(|digits| digits.parse::<i64>().ok());
+        match id {
+            Some(id) => Ok(Some(self.commitment(id)?)),
+            None => Ok(None),
+        }
     }
 
     /// End a running activation, or a queued one whose start failed: record its end reason, read from the
@@ -1808,11 +1846,6 @@ impl Store {
         }
         if !succeeded {
             return Ok(EndReason::Failed);
-        }
-        // `yard topic pass`: it read the post and had nothing to add, so a
-        // clean exit settles it with no post (D-1142-1).
-        if row.pass.is_some() && matches!(subject.kind, SubjectKind::Topic | SubjectKind::Post) {
-            return Ok(EndReason::Settled);
         }
         let id = subject.id.unwrap_or_default();
         // A repeating commitment stays open through its fires: a clean exit
