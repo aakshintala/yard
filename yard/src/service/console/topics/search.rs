@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{Thread, cut};
 use crate::service::console::files::percent_decode;
-use crate::store::{OWNER, Store, StoreError, TicketHit, TopicHit, board_words};
+use crate::store::{OWNER, PostKind, Store, StoreError, TicketHit, TopicHit, board_words};
 
 /// Results to a page.
 const PAGE: usize = 20;
@@ -206,6 +206,10 @@ pub fn answer(
     if search.topics {
         for hit in store.search_topics(&search.words, search.from.as_deref())? {
             let thread = Thread::read(store, super::dm::thread_of(store, hit.root)?)?;
+            // A permission request's thread is shown nowhere (D-1184-1).
+            if thread.topic.root.kind == PostKind::Permission {
+                continue;
+            }
             if search
                 .place
                 .as_ref()

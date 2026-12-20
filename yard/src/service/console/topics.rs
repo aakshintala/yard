@@ -1897,5 +1897,8 @@ mod tests {
         assert_eq!(listed["topics"], json!([]));
         assert_eq!(needs_you(&store).unwrap()["topics"], json!([]));
         assert_eq!(needs_you_count(&store).unwrap(), 0);
+        // Its words, in the title or a post, find nothing.
+        let found = search::answer(&store, &ROLES, "q=push").unwrap().unwrap();
+        assert_eq!(found["results"], json!([]));
     }
 }
