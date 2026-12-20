@@ -212,9 +212,10 @@ pub fn view(s: &TicketSheet, k: &Kit, back: bool, _device: &Device) -> El {
                 .label(label)
                 .width(None)
                 .read_only(s.busy)
-                .on_edit(|st: &mut State| match st.top_mut() {
-                    Screen::TicketSheet(s) => &mut s.words,
-                    _ => unreachable!("the field is drawn only on its screen"),
+                .on_edit_opt(|st: &mut State| match st.top_mut() {
+                    Screen::TicketSheet(s) => Some(&mut s.words),
+                    // Rune may ask after the screen has gone (t-1177): the event is dropped.
+                    _ => None,
                 })
                 .build(k)
                 .key("ticket-sheet-words"),

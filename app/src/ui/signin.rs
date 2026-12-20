@@ -85,8 +85,24 @@ pub fn restore(st: &mut State) {
             }
         },
         // Notifications send to the console only once the session is back: before it, the push
-        // address would go without it and be refused.
-        |st, (), _| super::notify::start(st),
+        // address would go without it and be refused. So does how the last launch ended.
+        |st, (), _| {
+            super::notify::start(st);
+            send_ended(st);
+        },
+    );
+}
+
+/// Sends how the last launch ended, if it left a report, as a new thread (app.md, "How the app
+/// last ended").
+pub(super) fn send_ended(st: &mut State) {
+    let (Some(origin), Some(dir)) = (st.kept(), st.ended.clone()) else {
+        return;
+    };
+    super::run(
+        st,
+        move |fetch| crate::ended::send(fetch, &origin, &dir),
+        |_, _, _| {},
     );
 }
 
@@ -405,6 +421,33 @@ mod tests {
         assert_eq!(fake.token(KEPT).as_deref(), Some("tok-1"));
         // The token kept for another console is not given for this one.
         assert_eq!(fake.token(OTHER), None);
+    }
+
+    /// How the last launch ended goes to `yardd` once the session is back, with that session,
+    /// and is deleted once taken (app.md, "How the app last ended").
+    #[test]
+    fn how_the_last_launch_ended_is_sent_once_the_session_is_back() {
+        let fake = console();
+        let passkey = Arc::new(Passkeys::signing());
+        let mut rt = app(&fake, &passkey);
+        let dir = std::env::temp_dir().join(format!("yard-ended-signin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("report"), "The app panicked.").unwrap();
+        let kept_dir = dir.clone();
+        rt.update(move |st, _| st.ended = Some(kept_dir));
+        let keychain = read(&mut rt, |st| st.keychain.clone());
+        keep(&keychain, KEPT, "tok-1").unwrap();
+        rt.update(|st, _| restore(st));
+        until(&mut rt, |_| !dir.join("report").exists());
+        let sent: Vec<_> = fake
+            .written()
+            .into_iter()
+            .filter(|(_, url, _)| url == &format!("{KEPT}/api/topics"))
+            .collect();
+        assert_eq!(sent.len(), 1);
+        let body: serde_json::Value = serde_json::from_slice(&sent[0].2).unwrap();
+        assert_eq!(body["text"], "The app panicked.");
     }
 
     #[test]

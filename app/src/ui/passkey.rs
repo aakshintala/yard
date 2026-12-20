@@ -68,9 +68,10 @@ pub fn view(p: &Passkey, k: &Kit, back: bool, _device: &Device) -> El {
         .label("Name")
         .width(None)
         .read_only(p.busy)
-        .on_edit(|st: &mut State| match st.top_mut() {
-            Screen::Passkey(p) => &mut p.label,
-            _ => unreachable!("the field is drawn only on its screen"),
+        .on_edit_opt(|st: &mut State| match st.top_mut() {
+            Screen::Passkey(p) => Some(&mut p.label),
+            // Rune may ask after the screen has gone (t-1177): the event is dropped.
+            _ => None,
         })
         .build(k)
         .key("passkey-label");
