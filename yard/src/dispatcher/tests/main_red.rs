@@ -431,9 +431,24 @@ fn main_reading(
     repo: &str,
     between: impl Fn(&MainFailing, usize),
 ) -> (Vec<bool>, Vec<String>) {
+    main_reading_with(config, fake, lanes, shared, repo, None, between)
+}
+
+/// [`main_reading`] with `backup` standing in for the copy the first tick
+/// starts, when given.
+fn main_reading_with(
+    config: &Config,
+    fake: &Arc<crate::ports::clock::fake::FakeClock>,
+    lanes: Arc<MainFailing>,
+    shared: Arc<Shared>,
+    repo: &str,
+    backup: Option<backup::TestWrite>,
+    between: impl Fn(&MainFailing, usize),
+) -> (Vec<bool>, Vec<String>) {
     let clock: Arc<dyn Clock> = fake.clone();
     let mut dispatcher =
         Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone()).unwrap();
+    dispatcher.backup_write = backup;
     let mut red = Vec::new();
     for (index, wait) in [0, 60, 24 * 60 * 60].into_iter().enumerate() {
         fake.advance(Duration::from_secs(wait));
@@ -1184,21 +1199,61 @@ fn an_answered_read_of_main_closes_a_holderless_github_condition() {
     assert_eq!(github_alerts(&store), Vec::<String>::new());
 }
 
-/// t-1209: `main_reading` ends with no backup thread running. It ticks a
-/// dispatcher that starts the hourly backup on its own thread and never
-/// settles it, so the test's directory can go while the copy still writes
-/// its `.partial`.
+/// t-1209: `main_reading` returns only once the backup its first tick
+/// started has ended. The backup here is held in flight until the test lets
+/// it go: a helper that returned first would leave it writing in a
+/// directory the test is about to delete.
 #[test]
-fn main_reading_leaves_no_backup_running() {
-    let (config, _dir) = config("main-no-backup-left");
-    let dir = config.service.backup_dir.clone();
-    let _ = main_failing(&config, vec!["nightly"]);
-    let names: Vec<String> = std::fs::read_dir(&dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
+fn main_reading_waits_for_the_backup_it_started() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (config, _dir) = config("main-waits-for-backup");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let (started_tx, started) = std::sync::mpsc::channel::<()>();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let (started_tx, wait) = (Mutex::new(started_tx), Mutex::new(wait));
+    let ended = Arc::new(AtomicBool::new(false));
+    let end = ended.clone();
+    let path = config.service.backup_dir.join("yard-1.db.gz");
+    let write: backup::TestWrite = Arc::new(move |_: &backup::Copier, _: Timestamp| {
+        started_tx.lock().unwrap().send(()).unwrap();
+        // Bounded, so a test that never releases fails and does not hang.
+        let released = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        end.store(true, Ordering::SeqCst);
+        released
+            .map(|()| path.clone())
+            .map_err(|_| DispatchError::Backup {
+                path: path.clone(),
+                source: std::io::Error::other("never released"),
+            })
+    });
+    let reading = {
+        let config = config.clone();
+        std::thread::spawn(move || {
+            let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+            let lanes = Arc::new(MainFailing::red(vec!["nightly"]));
+            main_reading_with(
+                &config,
+                &fake,
+                lanes,
+                Arc::new(Shared::new(1)),
+                &repo,
+                Some(write),
+                |_, _| {},
+            )
+        })
+    };
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+    // Three fake-clock ticks take milliseconds; this is long past them.
+    std::thread::sleep(Duration::from_millis(500));
+    let returned_early = reading.is_finished();
+    release.send(()).unwrap();
+    reading.join().unwrap();
     assert!(
-        !names.iter().any(|name| name.ends_with(".partial")),
-        "a backup is still being written: {names:?}"
+        !returned_early,
+        "main_reading returned with a backup running"
+    );
+    assert!(
+        ended.load(Ordering::SeqCst),
+        "main_reading returned before the backup ended"
     );
 }
