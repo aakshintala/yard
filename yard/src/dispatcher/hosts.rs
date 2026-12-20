@@ -630,9 +630,11 @@ pub fn placement(
 }
 
 /// The model steps a ticket's pipeline can reach, in pipeline order.
-pub(super) const PIPELINE: [JobKind; 7] = [
+pub(super) const PIPELINE: [JobKind; 9] = [
     JobKind::Questions,
     JobKind::Diagnose,
+    JobKind::Plan,
+    JobKind::PlanVerify,
     JobKind::Build,
     JobKind::Review,
     JobKind::Behaviour,

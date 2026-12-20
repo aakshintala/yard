@@ -116,6 +116,8 @@ pub(crate) fn parked_job(
         Step::Build => JobKind::Build,
         Step::Fix => JobKind::Fix,
         Step::Verify => JobKind::Verify,
+        Step::Plan => JobKind::Plan,
+        Step::PlanVerify => JobKind::PlanVerify,
         Step::Review => {
             let reviews = [JobKind::Review, JobKind::Behaviour];
             let jobs = store.jobs(ticket).map_err(|error| error.to_string())?;

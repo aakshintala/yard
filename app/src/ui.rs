@@ -674,6 +674,7 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
     st.hidden = !visible;
     crate::ended::front(visible);
     if visible {
+        signin::forward(st);
         notify::refresh(st);
     }
     channel::direct::check(st);
@@ -683,6 +684,7 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
 fn front(st: &mut State, focused: bool, _: &mut Tx) {
     st.behind = !focused;
     if focused {
+        signin::forward(st);
         notify::refresh(st);
     }
     channel::direct::check(st);
@@ -833,7 +835,8 @@ pub(crate) fn check(c: Checkbox, label: String, k: &Kit) -> El {
 }
 
 /// Runs `work` off the UI thread and lands what it gives with `done`. Returns false when it
-/// could not start (a `--snap` run, or no thread to run on), and then nothing lands.
+/// could not start (a `--snap` run, or no thread to run on), and then nothing lands. A read in it
+/// answered 401 `sign_in` opens the sign-in sheet (`signin::read_refused`).
 fn run<T: Send + 'static>(
     st: &mut State,
     work: impl FnOnce(&dyn Fetch) -> T + Send + 'static,
@@ -843,10 +846,16 @@ fn run<T: Send + 'static>(
         return false;
     };
     let fetch = Arc::clone(&st.fetch);
+    let signed = signin::signed(st);
     rune::task::spawn("read", move || {
-        let answer = work(&*fetch);
+        let watch = signin::Watch::new(&*fetch);
+        let answer = work(&watch);
+        let refused = watch.refused();
         handle.update(move |st, tx| {
             done(st, answer, tx);
+            if refused {
+                signin::read_refused(st, signed);
+            }
             #[cfg(test)]
             {
                 st.ran += 1;
@@ -865,7 +874,8 @@ pub fn open_about(st: &mut State) {
 }
 
 /// Makes a read off the UI thread with `get`, given the origin, and lands the answer with
-/// `done`, unless another read has started since.
+/// `done`, unless another read has started since. A 401 `sign_in` opens the sign-in sheet, as
+/// it does for a write (`signin::read_refused`).
 fn read<T: Send + 'static>(
     st: &mut State,
     origin: String,
@@ -879,15 +889,22 @@ fn read<T: Send + 'static>(
     };
     let fetch = Arc::clone(&st.fetch);
     let work_origin = origin.clone();
+    let signed = signin::signed(st);
     let spawned = rune::task::spawn("read", move || {
-        let answer = get(&*fetch, &work_origin);
+        let watch = signin::Watch::new(&*fetch);
+        let answer = get(&watch, &work_origin);
+        let refused = watch.refused();
         handle.update(move |st, _| {
             #[cfg(test)]
             {
                 st.landed += 1;
             }
+            // A read another has superseded lands nothing and asks nothing.
             if st.attempt == attempt {
                 done(st, work_origin, answer);
+                if refused {
+                    signin::read_refused(st, signed);
+                }
             }
         });
         #[cfg(test)]

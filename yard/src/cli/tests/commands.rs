@@ -337,6 +337,7 @@ fn by_is_optional_and_still_parses() {
         &["ticket", "close", "t-1", "--note", "x"],
         &["ticket", "close", "t-1", "--note", "x", "--into", "t-2"],
         &["ticket", "tier", "t-1", "deep"],
+        &["card", "withdraw", "1", "--why", "Moot"],
     ] {
         let base = ["yard", "--config", "unused.toml"];
         let mut bare = Cli::try_parse_from(base.iter().chain(args)).unwrap();

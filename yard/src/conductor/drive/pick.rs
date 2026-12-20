@@ -114,7 +114,7 @@ impl Conductor<'_> {
                 // provider left, and its alert names the families.
                 let reviews = matches!(
                     spec.kind,
-                    JobKind::Review | JobKind::Behaviour | JobKind::Verify
+                    JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::PlanVerify
                 );
                 let mut out: Vec<String> = Vec::new();
                 for (_, why) in &skipped {
@@ -691,6 +691,8 @@ impl Conductor<'_> {
             Step::Diagnose => JobKind::Diagnose,
             Step::Review => JobKind::Review,
             Step::Verify => JobKind::Verify,
+            Step::Plan => JobKind::Plan,
+            Step::PlanVerify => JobKind::PlanVerify,
             _ => return Ok(()),
         };
         match self.jobs.reads_result(kind) {

@@ -106,7 +106,7 @@ const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
 ];
 
 /// The migration that drops the permission prompt's store (t-1185).
-const NO_PERMISSIONS: &str = "202612201202_no_permissions";
+const NO_PERMISSIONS: &str = "202612201203_no_permissions";
 
 /// Why the permission store goes: nothing asks the owner for a tool call
 /// any more, and every request had expired (t-1183).

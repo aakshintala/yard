@@ -955,6 +955,10 @@ impl Config {
             .models
             .check_families()
             .map_err(serde::de::Error::custom)?;
+        let planned = config.pipelines.plan_family_refusals(&config.models);
+        if !planned.is_empty() {
+            return Err(serde::de::Error::custom(planned.join("\n")));
+        }
         let mut pooled = BTreeSet::new();
         if let Some(twice) = config
             .models

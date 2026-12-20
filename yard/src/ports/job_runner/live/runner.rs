@@ -213,7 +213,12 @@ impl LiveJobRunner {
         let key = spec.models.unwrap_or(spec.kind);
         let lists = |tier| self.config.models.get(&(key, tier)).map(Vec::as_slice);
         let (list, spec) = super::super::pin::walked(spec, lists)?;
-        let mut pick = pick_refused(&list, &spec, |entry| {
+        // The fallback is the configured list's last entry, whatever a pin
+        // reduced the walked list to.
+        let fallback = lists(spec.tier)
+            .and_then(|full| full.last())
+            .map(Model::name);
+        let mut pick = pick_refused_with(&list, &spec, fallback, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)
         });

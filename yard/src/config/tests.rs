@@ -1402,3 +1402,14 @@ fn a_backup_push_entry_starting_with_a_tilde_is_refused_by_name() {
         Config::parse(&with(entry), Path::new("")).unwrap_or_else(|e| panic!("{entry}: {e}"));
     }
 }
+
+/// t-1256: macOS tar adds AppleDouble `._name.toml` files; `role_files`
+/// reads them as roles, so the config load fails. Only `chief` is a role.
+#[test]
+fn role_files_skips_dotfiles() {
+    let dir = crate::testing::TempDir::new("config-dotfiles", "roles.d");
+    std::fs::write(dir.path().join("chief.toml"), "max_parallel = 1\n").unwrap();
+    std::fs::write(dir.path().join("._chief.toml"), [0u8, 5, 0x16, 7]).unwrap();
+    let files = role_files(dir.path()).unwrap();
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["chief"]);
+}

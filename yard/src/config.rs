@@ -197,7 +197,9 @@ pub struct Config {
 pub const ROLES_DIR: &str = "roles.d";
 
 /// The `.toml` files of `dir`, by role name in name order: none when `dir`
-/// does not exist. Subdirectories (`removed/`) are not read.
+/// does not exist. Subdirectories (`removed/`) are not read, nor are
+/// dotfiles such as the `._name.toml` AppleDouble files macOS tar adds
+/// (t-1256).
 fn role_files(dir: &Path) -> std::io::Result<BTreeMap<String, PathBuf>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -210,6 +212,7 @@ fn role_files(dir: &Path) -> std::io::Result<BTreeMap<String, PathBuf>> {
         if path.extension().is_some_and(|ext| ext == "toml")
             && path.is_file()
             && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
+            && !name.starts_with('.')
         {
             files.insert(name.to_string(), path.clone());
         }
