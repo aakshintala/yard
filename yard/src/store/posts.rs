@@ -728,7 +728,19 @@ pub fn fit_text(text: &str) -> (String, String) {
 /// whose first line already is the fitted headline is written as it is, and
 /// an empty body leaves the headline alone.
 pub fn headed(headline: &str, body: &str) -> String {
-    let headline = fit_template(headline);
+    headed_fitted(fit_template(headline), body)
+}
+
+/// [`headed`] for a post `sender` writes: `yardd`'s headline is held to the
+/// 70-character template, a role's or the owner's to 140 bytes (D-1157-1).
+pub fn headed_by(sender: &str, headline: &str, body: &str) -> String {
+    match sender == super::commitments::YARDD {
+        true => headed(headline, body),
+        false => headed_fitted(fit_headline(headline), body),
+    }
+}
+
+fn headed_fitted(headline: String, body: &str) -> String {
     let body = body.trim();
     if body.is_empty() {
         return headline;
