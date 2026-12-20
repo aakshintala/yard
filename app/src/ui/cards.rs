@@ -2003,9 +2003,39 @@ mod tests {
             .find(|e| e.focused)
             .map(|e| e.path);
         assert!(
-            focused.as_ref().is_some_and(|p| p.contains("question-18")),
-            "focus is not on the card: {focused:?}"
+            focused.as_ref().is_some_and(|p| p.contains("note-18")),
+            "focus is not on the note field: {focused:?}"
         );
+    }
+
+    #[test]
+    fn a_note_not_sent_is_there_when_the_app_opens_again_on_the_same_file() {
+        let fake = Arc::new(Fake::console());
+        let dir = std::env::temp_dir().join(format!("yard-app-note-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(file.clone());
+        prefs.set("origin", KEPT).unwrap();
+        let mut first = runtime(&fake, prefs, TALL);
+        first.update(|st, _| home::refresh(st));
+        until(&mut first, home_settled);
+        first.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut first, settled);
+        click(&mut first, "add-note-18");
+        typed(&mut first, "note-18", "Only for approvals");
+        drop(first);
+        // Another run, on the file the first one wrote.
+        let mut second = runtime(&fake, rune::prefs::Prefs::at(file), TALL);
+        second.update(|st, _| home::refresh(st));
+        until(&mut second, home_settled);
+        second.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut second, settled);
+        assert!(has(&second, "note-18") && !has(&second, "add-note-18"));
+        assert_eq!(
+            read(&mut second, |st| shown(st).unwrap().cards.note(18)),
+            "Only for approvals"
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
