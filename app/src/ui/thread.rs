@@ -3252,12 +3252,16 @@ pub(crate) mod tests {
             fake.file(20 + i, &big);
         }
         let mut rt = opened(&fake, PHONE, 501);
-        // Every tile has landed or been let go: the last asked for is the newest, so it stays.
+        // The last asked for is the newest, so it stays.
         until(&mut rt, |_| image::loaded(KEPT, 20 + n - 1));
-        for _ in 0..60 {
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        // Each landing queues a trim run on a later frame, and the others may land after the
+        // newest: wait on the trim itself, not a fixed count of frames, with a limit generous
+        // enough for sixteen 2048-pixel decodes on a host busy with the whole suite (t-1173).
+        let trimmed = || {
+            let (held, bytes) = image::held();
+            held < n as usize && bytes <= image::TILE_BYTES
+        };
+        crate::ui_tests::until_within(&mut rt, std::time::Duration::from_secs(60), |_| trimmed());
         let (held, bytes) = image::held();
         assert!(held < n as usize, "the oldest are let go as the rest land: {held} held");
         assert!(bytes <= image::TILE_BYTES, "{bytes} bytes held");
