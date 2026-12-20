@@ -82,6 +82,7 @@ mod pause;
 mod permissions;
 pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
 mod fuel;
+mod park_waits;
 mod passes;
 mod pickups;
 mod pictures;
@@ -164,8 +165,8 @@ use crate::ports::clock::Clock;
 use crate::types::{TicketId, Timestamp};
 
 pub use activations::{
-    ATTACH_STALE_SECS, Activating, Activation, ActivationState, EndReason, Ended, Exit, Started,
-    WAKE_ON_FORMS, WakeOn,
+    ATTACH_STALE_SECS, Activating, Activation, ActivationState, DECLARED_WHY_MAX, Declare,
+    Declared, EndReason, Ended, Exit, Started, WAKE_ON_FORMS, WakeOn,
 };
 pub use archive::{ARCHIVE_HITS, ArchiveHit, ArchiveRow};
 pub(crate) use backup_copy::pre_migration_copy_time;
@@ -227,6 +228,7 @@ pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredentia
 pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
+pub use park_waits::TicketWait;
 pub use parks::{
     BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED, Park, ParkMoves,
     ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record,
@@ -244,8 +246,9 @@ pub use pictures::{
 pub use posts::{
     BETWEEN_PAGE, BetweenPage, DmMarks, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE,
     NewPost, OWNER, Post, PostActivation, PostFilter, PostKind, QuestionBody, QuestionDiff,
-    QuestionOption, Silent, Topic, Unstarted, check_headline, check_title, first_line,
-    fit_headline, headed, outside_comments_headline, post_activations, red_main_title,
+    QuestionOption, Silent, TEMPLATE_HEADLINE_CHARS, TEMPLATE_LINE_CHARS, TEMPLATE_LINES,
+    TEMPLATE_TEXT_BYTES, Topic, Unstarted, check_headline, check_title, first_line, fit_headline,
+    fit_template, fit_text, headed, outside_comments_headline, post_activations, red_main_title,
     replaced_text_headline, resolves,
 };
 pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};

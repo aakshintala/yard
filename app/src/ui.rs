@@ -239,6 +239,8 @@ pub struct State {
     due: Option<f64>,
     /// Where pictures are kept between launches, by their hash.
     pictures: Option<PathBuf>,
+    /// Where how the last launch ended is kept, to send once the session is back (`ended`).
+    ended: Option<PathBuf>,
     /// The hashes of the pictures asked for and not failed: each is asked for once.
     asked: HashSet<String>,
     /// Pictures whose load has ended, drawn or not; lets a test wait for one.
@@ -366,6 +368,7 @@ impl State {
             signin: signin::SignIn::default(),
             enrol: enrol::Enrol::default(),
             pictures: crate::pictures::dir(prefs.path()),
+            ended: crate::ended::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
             notify: notify::Status::default(),
@@ -657,6 +660,7 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
         mac::shown(st, visible, tx);
     }
     st.hidden = !visible;
+    crate::ended::front(visible);
     if visible {
         notify::refresh(st);
     }
@@ -695,7 +699,6 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
     mac::sync(st);
-    changed |= post_actions::sync(st);
     changed |= shelf::sync(st);
     if home::pulled(st) {
         home::refresh(st);

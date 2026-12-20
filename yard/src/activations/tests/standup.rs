@@ -8,7 +8,7 @@ const OTHER: &str = "surveyor";
 
 /// A harness where `flywheel` and `surveyor` both activate, with `extra`
 /// added to surveyor's table.
-fn two(extra: &str) -> Harness {
+pub(super) fn two(extra: &str) -> Harness {
     build(&format!(
         "max_tokens_per_day = 100000000\n\n[roles.{OTHER}]\ncharter = {{CHARTER}}\n\
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
@@ -28,7 +28,7 @@ fn acting(h: &mut Harness, id: Option<(i64, &str)>) {
 }
 
 /// Each role has run once, so its `improve` run comes due.
-fn first_runs(h: &Harness) {
+pub(super) fn first_runs(h: &Harness) {
     for role in [ROLE, OTHER] {
         h.post("owner", role, PostKind::Post, None);
     }
@@ -38,7 +38,7 @@ fn first_runs(h: &Harness) {
 
 /// The day turns: both `improve` runs start, held running. Returns them,
 /// flywheel's first.
-fn improve_runs(h: &Harness) -> (i64, i64) {
+pub(super) fn improve_runs(h: &Harness) -> (i64, i64) {
     h.jobs.hold(true);
     h.clock.advance(DAY);
     h.tick();
@@ -53,7 +53,7 @@ fn improve_runs(h: &Harness) -> (i64, i64) {
 
 /// `role`'s `improve` run `run` proposes an `always` lesson with `text`
 /// through `yard lesson add`, and posts its report. Returns the change.
-fn propose(h: &mut Harness, run: i64, role: &str, text: &str) -> i64 {
+pub(super) fn propose(h: &mut Harness, run: i64, role: &str, text: &str) -> i64 {
     acting(h, Some((run, role)));
     let output = yard(
         h,

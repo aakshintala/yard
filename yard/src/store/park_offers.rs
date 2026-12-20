@@ -230,8 +230,11 @@ mod tests {
             .move_park(id, OWNER, "flywheel", Some("no grant holder"), || Ok(()))
             .unwrap();
         let root = store.open_park(id).unwrap().unwrap();
-        assert!(root.body.contains(&lines[0]), "{}", root.body);
-        assert!(!root.body.contains("Let it continue"), "{}", root.body);
+        // The controls are in the detail fold, not the text.
+        let detail = root.detail.as_deref().unwrap_or_default();
+        assert!(detail.contains(&lines[0]), "{detail}");
+        assert!(!detail.contains("Let it continue"), "{detail}");
+        assert!(!root.body.contains("Hand to a role"), "{}", root.body);
     }
 
     #[test]

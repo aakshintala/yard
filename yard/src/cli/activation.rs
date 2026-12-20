@@ -168,6 +168,19 @@ pub(super) fn quality_lines(day: &crate::store::QualityDay) -> String {
 }
 
 /// One line of `yard activation list`.
+/// `declared: settled: <why>` or `declared: waiting on <name>: <why>`.
+fn declared_line(declared: &crate::store::Declared) -> String {
+    let end = match &declared.on {
+        Some(name) => format!("waiting on {name}"),
+        None => word(&declared.end).unwrap_or_default(),
+    };
+    let on_post = match declared.post {
+        Some(post) => format!(" (passed post {post})"),
+        None => String::new(),
+    };
+    format!("declared: {end}{on_post}: {}", declared.why)
+}
+
 pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
     let state = match row.end_reason {
         Some(reason) => format!("ended {}", word(&reason).unwrap_or_default()),
@@ -188,13 +201,19 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         0 => String::new(),
         _ => format!(" delegated {}", row.delegated.words()),
     };
-    // `yard topic pass`: the post it had nothing to add to, and why.
-    let pass = match &row.pass {
-        Some(pass) => format!(" passed post {}: {}", pass.post, pass.why),
+    // Its declared end (`yard activation end`, or its alias `yard topic
+    // pass`), and why.
+    let declared = match &row.declared {
+        Some(declared) => format!(" {}", declared_line(declared)),
+        None => String::new(),
+    };
+    // `yard activation end --waiting-on`: the ticket its park waits on.
+    let wait = match &row.wait {
+        Some(wait) => format!(" waiting on {}: {}", wait.ticket, wait.why),
         None => String::new(),
     };
     format!(
-        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}{pass}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}{declared}{wait}",
         row.id,
         row.role,
         row.subject,
@@ -334,11 +353,48 @@ pub(super) fn activation_command(
         }
         ActivationCommand::Show { id } => {
             let row = store.activation(*id)?;
-            let text = format!(
-                "{}\nlog: {}",
-                activation_line(&row),
-                row.log.as_deref().unwrap_or("-")
-            );
+            let mut text = activation_line(&row);
+            if let Some(declared) = &row.declared {
+                text.push_str(&format!("\n{}", declared_line(declared)));
+            }
+            text.push_str(&format!("\nlog: {}", row.log.as_deref().unwrap_or("-")));
+            return Output::new(row, text);
+        }
+        ActivationCommand::End {
+            settled,
+            waiting_on,
+            why,
+        } => {
+            let id = store.caller_activation().ok_or_else(|| {
+                CliError::Usage("yard activation end runs from an activation's token".to_string())
+            })?;
+            // `--waiting-on t-<n>` (or a bare `<n>`) is a park's wait on that
+            // ticket (D-1174-1); any other name is a declared end.
+            if let Some(ticket) = waiting_on
+                .as_deref()
+                .and_then(|name| parse_ticket(name).ok())
+            {
+                let wait = store.wait_on_ticket(ticket, why)?;
+                let text = format!(
+                    "waiting on {}: {}; ends waiting on a clean exit",
+                    wait.ticket, wait.why
+                );
+                return Output::new(wait, text);
+            }
+            let declare = match (settled, waiting_on) {
+                (true, None) => crate::store::Declare::Settled,
+                (false, Some(name)) => crate::store::Declare::WaitingOn(name.clone()),
+                _ => {
+                    return Err(CliError::Usage(
+                        "give one of --settled and --waiting-on".to_string(),
+                    ));
+                }
+            };
+            let row = store.declare_activation_end(id, &declare, why)?;
+            let text = match &row.declared {
+                Some(declared) => format!("A-{id} {}", declared_line(declared)),
+                None => format!("A-{id}"),
+            };
             return Output::new(row, text);
         }
         ActivationCommand::Start { role, subject, by } => {

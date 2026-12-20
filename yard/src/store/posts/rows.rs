@@ -236,6 +236,7 @@ impl Store {
             detail: post.detail.as_deref().map(|detail| self.redacted(detail)),
             ..post
         };
+        let post = fitted(post);
         let decision = post.decision.as_ref();
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
@@ -681,5 +682,34 @@ impl Store {
             ),
             other => other,
         }
+    }
+}
+
+/// Whether `post` is one of `yardd`'s alerts, parks or dues that opens no
+/// thread: its text is held to the one template (console-api.md, "One
+/// template for every post `yardd` writes").
+fn templated(post: &Post) -> bool {
+    post.sender == super::super::commitments::YARDD
+        && matches!(post.kind, PostKind::Alert | PostKind::Park | PostKind::Due)
+        && post.topic.is_none()
+}
+
+/// `post` with its text fitted to the template when [`templated`]: what
+/// does not fit goes first in its detail, before what the detail held.
+fn fitted(post: Post) -> Post {
+    if !templated(&post) {
+        return post;
+    }
+    let (body, over) = super::fit_text(&post.body);
+    let detail = match (over.is_empty(), post.detail) {
+        (true, detail) => detail,
+        (false, None) => Some(over),
+        (false, Some(detail)) if detail.trim().is_empty() => Some(over),
+        (false, Some(detail)) => Some(format!("{over}\n\n{detail}")),
+    };
+    Post {
+        body,
+        detail,
+        ..post
     }
 }

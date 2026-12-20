@@ -14,8 +14,8 @@ default-run = "yard-app"
 name = "yard-app"
 path = "src/main.rs"
 
-# The iPhone's notification service extension, which shows the thread's title `yardd` sealed to
-# this device (app.md, Encrypted notifications). Its own binary, so it links none of Rune.
+# The notification service extension, the Mac's and the iPhone's, which shows the thread's title
+# `yardd` sealed to this device (app.md, Encrypted notifications). Its own binary, so it links none of Rune.
 [[bin]]
 name = "yard-notify"
 path = "src/bin/notify.rs"
@@ -39,7 +39,7 @@ ring = "0.17"
 base64 = "0.23"
 # Add reaction offers every emoji, by name (src/ui/emoji.rs).
 emojis = "0.9.1"
-# The iPhone's notification key and the extension that opens what `yardd` sealed to it: the same
+# The device's notification key and the extension that opens what `yardd` sealed to it: the same
 # HPKE suite as `yardd` (app.md, Encrypted notifications; `src/push_key.rs`).
 hpke = { version = "0.15", default-features = false, features = ["alloc", "getrandom", "nistp", "aes"] }
 
@@ -50,7 +50,8 @@ objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSError", "NSArray", "NSData"] }
 # The notification key's private half in the Keychain group the app and its extension share, and
 # the extension's content handler, a block (`src/platform/keychain.rs`, `src/bin/notify.rs`).
-security-framework = "3"
+# OSX_10_15: the Mac keeps the key in the data protection Keychain, the one access groups share.
+security-framework = { version = "3", features = ["OSX_10_15"] }
 block2 = "0.6"
 
 # Notifications: permission, the shown notification, a press on one and the iPhone's badge

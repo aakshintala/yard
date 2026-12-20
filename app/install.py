@@ -39,8 +39,8 @@ EXAMPLE = APP_DIR / "signing.example.toml"
 ICON = APP_DIR / "icon" / "AppIcon.icon"
 DEFAULT_SETTINGS = Path.home() / ".config" / "yard" / "app" / "signing.toml"
 EXECUTABLE = "yard-app"
-# The iPhone's notification service extension (src/bin/notify.rs): its executable, the class its
-# Info.plist names, and the suffix of its identifier after the app's.
+# The notification service extension (src/bin/notify.rs), the Mac's and the iPhone's: its
+# executable, the class its Info.plist names, and the suffix of its identifier after the app's.
 NOTIFY_EXECUTABLE = "yard-notify"
 PRINCIPAL = "YardNotificationService"
 NOTIFY_SUFFIX = ".notify"
@@ -58,7 +58,7 @@ SLEEP = time.sleep
 
 KEYS = {
     "": {"team", "bundle_id", "console_host", "identity"},
-    "mac": {"profile"},
+    "mac": {"profile", "notify_profile"},
     "iphone": {"profile", "device", "notify_profile"},
 }
 NAME = {"mac": "Mac", "iphone": "iPhone"}
@@ -289,13 +289,13 @@ def check_profile(settings: dict[str, str], platform: str) -> tuple[dict, bytes]
     return profile, data
 
 
-def check_notify_profile(settings: dict[str, str]) -> tuple[dict, bytes] | None:
-    """The notification extension's profile and its bytes, once it is for the iPhone, the team and
-    the extension's identifier (`<bundle_id>.notify`) and has not ended; None when the settings
-    name none, and the iPhone then shows the role-only line (app.md, Encrypted notifications)."""
+def check_notify_profile(settings: dict[str, str], platform: str) -> tuple[dict, bytes] | None:
+    """The notification extension's profile and its bytes, once it is for this platform, the team
+    and the extension's identifier (`<bundle_id>.notify`) and has not ended; None when the settings
+    name none, and the device then shows the role-only line (app.md, Encrypted notifications)."""
     if not settings.get("notify_profile"):
         return None
-    name = "notification extension"
+    name = f"{NAME[platform]} notification extension"
     path = Path(settings["notify_profile"])
     if not path.is_file():
         raise Refused([f"The {name} profile is not at {path}: download it from the developer site"])
@@ -306,8 +306,10 @@ def check_notify_profile(settings: dict[str, str]) -> tuple[dict, bytes] | None:
         raise Refused([f"The {name} profile at {path} could not be read: {e}"]) from e
     problems = []
     platforms = profile.get("Platform", [])
-    if "iOS" not in platforms:
-        problems.append(f"The {name} profile is for {', '.join(platforms) or 'no platform'}, not the iPhone")
+    if PROFILE_PLATFORM[platform] not in platforms:
+        problems.append(
+            f"The {name} profile is for {', '.join(platforms) or 'no platform'}, not the {NAME[platform]}"
+        )
     teams = profile.get("TeamIdentifier", [])
     if settings["team"] not in teams:
         problems.append(
@@ -326,6 +328,26 @@ def check_notify_profile(settings: dict[str, str]) -> tuple[dict, bytes] | None:
     if problems:
         raise Refused(problems)
     return profile, data
+
+
+def this_mac_udid() -> str | None:
+    """This Mac's provisioning UDID, as `system_profiler SPHardwareDataType` prints it (the one a
+    Mac is registered by), else its hardware UUID; None when neither can be read."""
+    shown = run("system_profiler", "SPHardwareDataType").stdout
+    for label in ("Provisioning UDID", "Hardware UUID"):
+        found = re.search(rf"^\s*{label}:\s*(\S+)", shown, re.M)
+        if found:
+            return found.group(1)
+    return None
+
+
+def mac_notify_problem(udid: str | None, notify: dict) -> str | None:
+    """Why the Mac's notification extension profile will not run on this Mac: it does not list
+    it. macOS refuses to run the embedded extension then, and notifications keep the role-only
+    line. None when it lists this Mac, or when the Mac's UDID is unknown."""
+    if udid and udid not in notify.get("ProvisionedDevices", [udid]):
+        return "This Mac is not in the Mac notification extension profile: register it, then make the profile again"
+    return None
 
 
 def run(*cmd: str, **kw) -> subprocess.CompletedProcess:
@@ -379,7 +401,7 @@ def choose_identity(settings: dict[str, str], profile: dict, platform: str) -> s
 
 def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict, bytes, str, tuple[dict, bytes] | None]:
     """Every problem found before the build, all at once. The last is the notification
-    extension's checked profile and its bytes, or None when the iPhone's settings name none."""
+    extension's checked profile and its bytes, or None when the platform's settings name none."""
     problems: list[str] = []
     settings, profile, data, identity, notify = None, None, b"", "", None
     try:
@@ -387,9 +409,9 @@ def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict,
         profile, data = check_profile(settings, platform)
     except Refused as e:
         problems += e.problems
-    if settings is not None and platform == "iphone":
+    if settings is not None:
         try:
-            notify = check_notify_profile(settings)
+            notify = check_notify_profile(settings, platform)
         except Refused as e:
             problems += e.problems
     if settings is not None:
@@ -411,12 +433,16 @@ def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict,
                 identity = choose_identity(settings, profile, platform)
             except Refused as e:
                 problems += e.problems
+        if platform == "mac" and notify is not None:
+            why = mac_notify_problem(this_mac_udid(), notify[0])
+            if why:
+                problems.append(why)
         if identity and notify is not None:
             allowed = {hashlib.sha1(c).hexdigest().upper() for c in notify[0].get("DeveloperCertificates", [])}
             if identity not in allowed:
                 problems.append(
-                    "The notification extension profile does not allow the certificate the app is "
-                    "signed with: add it to that profile and download it again"
+                    f"The {NAME[platform]} notification extension profile does not allow the "
+                    "certificate the app is signed with: add it to that profile and download it again"
                 )
     if problems:
         raise Refused(problems)
@@ -476,8 +502,8 @@ def info_plist(platform: str, settings: dict[str, str], commit: str) -> dict:
 
 def entitlements(platform: str, settings: dict[str, str]) -> dict:
     """Development signing, push through Apple's sandbox, and the console's host as an associated
-    domain the device fetches directly (`?mode=developer`, Sign-in). On the iPhone, the Keychain
-    group the app shares with its notification extension, where the notification key is kept."""
+    domain the device fetches directly (`?mode=developer`, Sign-in), and the Keychain group the app
+    shares with its notification extension, where the notification key is kept."""
     team, app_id = settings["team"], f"{settings['team']}.{settings['bundle_id']}"
     domains = [f"webcredentials:{settings['console_host']}?mode=developer"]
     if platform == "mac":
@@ -486,6 +512,7 @@ def entitlements(platform: str, settings: dict[str, str]) -> dict:
             "com.apple.developer.team-identifier": team,
             "com.apple.developer.aps-environment": "development",
             "com.apple.developer.associated-domains": domains,
+            "keychain-access-groups": [app_id],
             "com.apple.security.get-task-allow": True,
         }
     return {
@@ -498,11 +525,11 @@ def entitlements(platform: str, settings: dict[str, str]) -> dict:
     }
 
 
-def notify_info_plist(settings: dict[str, str], commit: str) -> dict:
+def notify_info_plist(platform: str, settings: dict[str, str], commit: str) -> dict:
     """The notification extension's Info.plist: its versions are the app's, as the system
     requires of an extension inside it."""
-    app = info_plist("iphone", settings, commit)
-    return {
+    app = info_plist(platform, settings, commit)
+    info = {
         "CFBundleDevelopmentRegion": "en",
         "CFBundleName": "YardNotify",
         "CFBundleDisplayName": "Yard",
@@ -512,23 +539,39 @@ def notify_info_plist(settings: dict[str, str], commit: str) -> dict:
         "CFBundlePackageType": "XPC!",
         "CFBundleShortVersionString": app["CFBundleShortVersionString"],
         "CFBundleVersion": app["CFBundleVersion"],
-        "MinimumOSVersion": MIN_IOS,
-        "UIDeviceFamily": [1],
-        "UIRequiredDeviceCapabilities": ["arm64"],
         "NSExtension": {
             "NSExtensionPointIdentifier": "com.apple.usernotifications.service",
             "NSExtensionPrincipalClass": PRINCIPAL,
         },
     }
+    if platform == "mac":
+        return info | {"LSMinimumSystemVersion": MIN_MAC}
+    return info | {
+        "MinimumOSVersion": MIN_IOS,
+        "UIDeviceFamily": [1],
+        "UIRequiredDeviceCapabilities": ["arm64"],
+    }
 
 
-def notify_entitlements(settings: dict[str, str]) -> dict:
-    """The extension's own identifier, and the app's Keychain group, where it reads the key."""
+def notify_entitlements(platform: str, settings: dict[str, str]) -> dict:
+    """The extension's own identifier, and the app's Keychain group, where it reads the key. On
+    the Mac an extension must run in the App Sandbox, or the system does not load it; the app
+    itself stays outside it."""
     team = settings["team"]
+    app_id = f"{team}.{settings['bundle_id']}{NOTIFY_SUFFIX}"
+    group = {"keychain-access-groups": [f"{team}.{settings['bundle_id']}"]}
+    if platform == "mac":
+        return {
+            "com.apple.application-identifier": app_id,
+            "com.apple.developer.team-identifier": team,
+            "com.apple.security.app-sandbox": True,
+            **group,
+            "com.apple.security.get-task-allow": True,
+        }
     return {
-        "application-identifier": f"{team}.{settings['bundle_id']}{NOTIFY_SUFFIX}",
+        "application-identifier": app_id,
         "com.apple.developer.team-identifier": team,
-        "keychain-access-groups": [f"{team}.{settings['bundle_id']}"],
+        **group,
         "get-task-allow": True,
     }
 
@@ -577,8 +620,9 @@ def add_icon(platform: str, app: Path) -> None:
 def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str, commit: str, profile: bytes,
            notify: bytes | None = None) -> Path:
     """Yard.app under target/install/<platform>, with the checked profile's bytes embedded and
-    signed. On the iPhone with the extension's checked profile `notify`, the extension goes in
-    PlugIns/YardNotify.appex, its executable from beside `binary`, signed before the app."""
+    signed. With the extension's checked profile `notify`, the extension goes in the app's PlugIns
+    as YardNotify.appex (Contents/PlugIns on the Mac), its executable from beside `binary`, signed
+    before the app."""
     app = APP_DIR / "target" / "install" / platform / "Yard.app"
     if app.exists():
         shutil.rmtree(app)
@@ -595,13 +639,18 @@ def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str,
     add_icon(platform, app)
     embedded.write_bytes(profile)
     print("Signing; the Keychain may ask for the certificate's key.")
-    if platform == "iphone" and notify is not None:
-        appex = app / "PlugIns" / "YardNotify.appex"
-        appex.mkdir(parents=True)
-        shutil.copy2(binary.with_name(NOTIFY_EXECUTABLE), appex / NOTIFY_EXECUTABLE)
-        (appex / "Info.plist").write_bytes(plistlib.dumps(notify_info_plist(settings, commit)))
-        (appex / "embedded.mobileprovision").write_bytes(notify)
-        sign(identity, notify_entitlements(settings), appex)
+    if notify is not None:
+        if platform == "mac":
+            appex = app / "Contents" / "PlugIns" / "YardNotify.appex"
+            inner, exe_dir, embedded = appex / "Contents", appex / "Contents" / "MacOS", "embedded.provisionprofile"
+        else:
+            appex = app / "PlugIns" / "YardNotify.appex"
+            inner, exe_dir, embedded = appex, appex, "embedded.mobileprovision"
+        exe_dir.mkdir(parents=True)
+        shutil.copy2(binary.with_name(NOTIFY_EXECUTABLE), exe_dir / NOTIFY_EXECUTABLE)
+        (inner / "Info.plist").write_bytes(plistlib.dumps(notify_info_plist(platform, settings, commit)))
+        (inner / embedded).write_bytes(notify)
+        sign(identity, notify_entitlements(platform, settings), appex)
     sign(identity, entitlements(platform, settings), app)
     return app
 
@@ -760,9 +809,9 @@ def main(argv: list[str]) -> int:
             commit += " with changes"
         app = bundle(args.platform, settings, build(args.platform), identity, commit, data,
                      notify[1] if notify else None)
-        if args.platform == "iphone" and notify is None:
+        if notify is None:
             print(
-                "No [iphone] notify_profile in the settings: the app is built without its "
+                f"No [{args.platform}] notify_profile in the settings: the app is built without its "
                 "notification extension, so notifications show the role-only line."
             )
         if args.platform == "mac":

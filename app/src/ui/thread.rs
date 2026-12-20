@@ -252,6 +252,24 @@ pub(super) fn keep_unsure_answers(st: &mut State, id: u64) {
     }
 }
 
+/// Where the open notes of thread `id`'s question cards are kept until a read shows each card
+/// answered (t-1166).
+fn notes_key(origin: &str, id: u64) -> String {
+    format!("card-notes:thread:{origin}:{id}")
+}
+
+/// Keeps the open notes of thread `id`'s question cards with the app's settings, or drops the
+/// copy when none is open. Writes only what changed.
+pub(super) fn keep_notes(st: &mut State, id: u64) {
+    let Some(t) = find(st, id) else { return };
+    let (key, kept) = (notes_key(&t.origin, id), t.cards.kept_notes());
+    if kept.is_empty() {
+        st.unset(&key);
+    } else if crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &key).as_ref() != Some(&kept) {
+        st.put(&key, &kept);
+    }
+}
+
 /// [`keep_unsure_answers`] for a thread that is not open: adds `sent` for `post` to the copy
 /// kept for the thread of console `origin`.
 fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: cards::Submitted) {
@@ -329,6 +347,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
     let cards = cards::Cards::restored(
         crate::prefs::get::<Vec<(u64, cards::Submitted)>>(&st.prefs, &unsure_answers_key(&origin, id))
             .unwrap_or_default(),
+        crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &notes_key(&origin, id)).unwrap_or_default(),
     );
     st.opened += 1;
     let thread = Thread {
@@ -568,6 +587,7 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
         taken(st, id, &sent.draft, &sent.files, tx);
     }
     keep_unsure_answers(st, id);
+    keep_notes(st, id);
     // A send still on its way stays kept even when a read did not find it: it may land yet.
     if find(st, id).is_some_and(|t| t.unsure.is_none() || (!t.checking() && !t.sending)) {
         st.unset(&unsure_key(&origin, id));
@@ -820,8 +840,8 @@ pub fn send(st: &mut State, id: u64) {
     send_as(st, id, false, false);
 }
 
-/// The question card's Send answer: the option picked on it, the draft as its note, and the
-/// files attached in the box. Nothing goes with no option picked.
+/// The question card's Send answer: the option picked on it, the card's own note, and the
+/// files attached in the box; the box's draft stays (t-1166). Nothing goes with no option picked.
 pub fn send_answer(st: &mut State, id: u64) {
     send_as(st, id, true, false);
 }
@@ -842,6 +862,12 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
     if answer && pick.is_none() {
         return;
     }
+    // An answer's note is its card's own field, not the reply box's draft (t-1166): the draft
+    // stays in the box. Files attached in the box still go with it.
+    let (draft, words) = match &pick {
+        Some((post, _)) => (String::new(), t.cards.note(*post)),
+        None => (draft, words),
+    };
     if (words.is_empty() && t.files.is_empty() && pick.is_none()) || t.sending || t.checking() {
         return;
     }
@@ -2933,7 +2959,12 @@ pub(crate) mod tests {
         paste_image(&mut rt);
         crate::ui_tests::tap(&mut rt, "pick-18-A");
         rt.frame(1.0 / 60.0);
-        type_reply(&mut rt, "See the picture");
+        // The note is the card's own (t-1166); the files still come from the reply box.
+        crate::ui_tests::tap(&mut rt, "add-note-18");
+        rt.frame(1.0 / 60.0);
+        for c in "See the picture".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
         crate::ui_tests::tap(&mut rt, "send-answer-18");
         until(&mut rt, sent_back);
         let answers: Vec<serde_json::Value> = fake
@@ -3427,12 +3458,16 @@ pub(crate) mod tests {
             fake.file(20 + i, &big);
         }
         let mut rt = opened(&fake, PHONE, 501);
-        // Every tile has landed or been let go: the last asked for is the newest, so it stays.
+        // The last asked for is the newest, so it stays.
         until(&mut rt, |_| image::loaded(KEPT, 20 + n - 1));
-        for _ in 0..60 {
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+        // Each landing queues a trim run on a later frame, and the others may land after the
+        // newest: wait on the trim itself, not a fixed count of frames, with a limit generous
+        // enough for sixteen 2048-pixel decodes on a host busy with the whole suite (t-1173).
+        let trimmed = || {
+            let (held, bytes) = image::held();
+            held < n as usize && bytes <= image::TILE_BYTES
+        };
+        crate::ui_tests::until_within(&mut rt, std::time::Duration::from_secs(60), |_| trimmed());
         let (held, bytes) = image::held();
         assert!(held < n as usize, "the oldest are let go as the rest land: {held} held");
         assert!(bytes <= image::TILE_BYTES, "{bytes} bytes held");

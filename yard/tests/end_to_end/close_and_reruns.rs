@@ -583,7 +583,7 @@ fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(
-        alerts[0].contains("CI has been queued for 1 hour on Add the widget"),
+        alerts[0].starts_with(&format!("{ticket}: CI has been queued for 1 hour")),
         "{alerts:?}"
     );
     assert_eq!(owner_notes(&world), Vec::<String>::new());
@@ -700,7 +700,7 @@ fn a_job_first_seen_queued_an_hour_after_the_push_alerts_once_it_has_stayed_queu
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(
-        alerts[0].contains("CI has been queued for 1 hour on Add the widget"),
+        alerts[0].starts_with(&format!("{ticket}: CI has been queued for 1 hour")),
         "{alerts:?}"
     );
 }
@@ -741,7 +741,7 @@ fn a_second_tickets_queue_clock_starts_at_its_own_first_sighting() {
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 2, "{alerts:?}");
     assert!(
-        alerts[1].contains("CI has been queued for 1 hour on Add the widget"),
+        alerts[1].starts_with(&format!("{b}: CI has been queued for 1 hour")),
         "{alerts:?}"
     );
 }
@@ -818,7 +818,7 @@ fn a_step_after_a_queue_sighting_starts_the_queue_clock_again() {
     let alerts = owner_alerts(&world);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(
-        alerts[0].contains("CI has been queued for 1 hour on Add the widget"),
+        alerts[0].starts_with(&format!("{ticket}: CI has been queued for 1 hour")),
         "{alerts:?}"
     );
 }
