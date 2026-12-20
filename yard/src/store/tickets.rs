@@ -1711,8 +1711,16 @@ impl Store {
         let unblocked = self.close(id)?;
         // A return is a close with no merge: the questions to the owner still
         // waiting on the ticket are withdrawn with it (console-api.md, Kinds,
-        // `question`).
-        self.withdraw_questions(id, &super::withdrawn_line(id, Some(why)))?;
+        // `question`). A ticket that merged but was left open by an unfinished
+        // after-merge step keeps them, as a merged close does.
+        let merged = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name = 'merge.done')",
+            params![id.0],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !merged {
+            self.withdraw_questions(id, &super::withdrawn_line(id, Some(why)))?;
+        }
         self.fire_on_close(id, false)?;
         tx.commit()?;
         Ok(unblocked)

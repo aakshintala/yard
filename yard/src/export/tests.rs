@@ -809,3 +809,39 @@ fn a_return_withdraws_the_owners_waiting_questions_on_the_ticket() {
     );
     assert!(w.store.topic(other).unwrap().open);
 }
+
+/// t-1188 (D-1188-1): a ticket that merged but stayed open, its after-merge
+/// step unfinished, keeps the owner's waiting questions when it is returned,
+/// so its post-merge checks survive.
+#[test]
+fn a_return_of_a_merged_ticket_keeps_the_owners_waiting_questions() {
+    use crate::store::{NewPost, PostKind};
+
+    let w = world();
+    let one = w.id(1);
+    let asked = w
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Question,
+            ticket: Some(one),
+            reply_to: None,
+            body: "Test the buttons".to_string(),
+        })
+        .unwrap()
+        .id;
+    w.store
+        .append_event(one, "merge.done", &json!({ "pr": 1, "commit": "c" }))
+        .unwrap();
+    let claim = w
+        .store
+        .claim_for_close(one, "export", Duration::from_secs(60))
+        .unwrap();
+    w.store
+        .close_returned(one, &claim, "flywheel", "Back", "ready-for-agent")
+        .unwrap();
+
+    assert_eq!(w.store.ticket(one).unwrap().state, TicketState::Closed);
+    assert!(w.store.topic(asked).unwrap().open);
+}
