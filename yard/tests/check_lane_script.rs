@@ -130,8 +130,14 @@ fn the_job_check_fails_unless_a_job_runs_as_yard_lane() {
     let owner = format!("{daemons}; echo 'owner /usr/local/bin/yard supervise --job 7'");
 
     let (code, text) = run_with_ps("jobs-none", &dscl, &none);
-    assert!(text.contains("ok    yard runner runs as yard-lane"), "{text}");
-    assert!(text.contains("FAIL  a job runs as yard-lane (no job is running"), "{text}");
+    assert!(
+        text.contains("ok    yard runner runs as yard-lane"),
+        "{text}"
+    );
+    assert!(
+        text.contains("FAIL  a job runs as yard-lane (no job is running"),
+        "{text}"
+    );
     assert!(!text.contains("skip  no job"), "{text}");
     assert_eq!(code, Some(1), "{text}");
 
