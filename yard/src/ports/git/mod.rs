@@ -210,12 +210,17 @@ pub struct WorkflowFile {
 }
 
 /// What [`Git::workflow_files`] read: the remote branch's head it compared
-/// against (`None` when the branch is not on the remote) and every workflow
-/// file on the three sides.
+/// against (`None` when the branch is not on the remote), every workflow
+/// file on the three sides, and `behind`: each workflow path whose file at
+/// the head is the merge-base's and not main's tip's, a change main made
+/// after the branch forked (t-1170). Empty when the head shares no history
+/// with main.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowFiles {
     pub remote: Option<CommitSha>,
     pub files: Vec<WorkflowFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub behind: Vec<String>,
 }
 
 /// What a close would save, read before it is pushed: the commit

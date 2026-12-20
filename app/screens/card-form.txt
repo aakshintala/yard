@@ -8,7 +8,6 @@ thread-more "" 341 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 76 390 2038 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -431 358 16 empty
 - "Wed 2 Dec 2026" 151 -403 88 12 empty
-- "Reply" 1 -352 29 12 empty
 mark-owner "" 16 -375 28 28 empty
 - "Y" 26 -367 8 12 empty
 - "You" 54 -375 24 20 empty
@@ -84,7 +83,11 @@ form-18 "" 66 1648 296 442 bg=#e0e0e0 ink=#202020
 - "Pick a window for the restart." 66 1648 296 20 bg=#e0e0e0 ink=#202020
 - "Hours" 66 1739 31 16 bg=#e0e0e0 ink=#202020
 - "3" 74 1799 280 16 bg=#e0e0e0 ink=#202020 label="Lanes to hold"
-- "2026-12-10" 74 1837 280 16 bg=#e0e0e0 ink=#202020 label="Day"
+- "2026" 77 1837 32 16 bg=#e0e0e0 ink=#202020
+- "-" 113 1837 6 16 bg=#e0e0e0 ink=#606060
+- "12" 125 1837 13 16 bg=#e0e0e0 ink=#202020
+- "-" 143 1837 6 16 bg=#e0e0e0 ink=#606060
+- "10" 154 1837 13 16 bg=#e0e0e0 ink=#202020
 - "Warn the roles first" 94 1869 117 24 bg=#e0e0e0 ink=#202020
 - "Machine" 66 1903 78 11 bg=#e0e0e0 ink=#808080
 - "The box" 90 1922 50 20 bg=#e0e0e0 ink=#202020

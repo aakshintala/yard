@@ -681,6 +681,20 @@ fn an_ordinary_threads_root_has_no_reply_in_its_swipe_bar_or_menu() {
     let fake = Arc::new(Fake::console());
     ordinary(&fake, 700, "Root", "Answer");
     let mut rt = opened(&fake, WIDE, 700);
+    // The root's row has no swipe tray, and a right click still opens its menu.
+    assert!(!has(&rt, "acts-701-leading-tray"), "{:?}", keys(&rt));
+    assert!(has(&rt, "acts-702-leading-tray"), "{:?}", keys(&rt));
+    let [x, y, w, h] = rect(&rt, "acts-701");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    assert!(
+        has(&rt, "menu-copy") && !has(&rt, "menu-reply"),
+        "{:?}",
+        keys(&rt)
+    );
+    press(&mut rt, Key::Escape);
+    frames(&mut rt, 2);
     hover(&mut rt, "acts-701");
     assert!(has(&rt, "acts-701-bar"), "{:?}", keys(&rt));
     assert!(!has(&rt, "acts-701-reply"), "{:?}", keys(&rt));

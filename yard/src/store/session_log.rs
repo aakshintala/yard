@@ -240,6 +240,24 @@ impl Store {
             .optional()?)
     }
 
+    /// When the last stored event of the job keyed `job`'s session log was
+    /// written, by the event's own time; none while none is stored. The
+    /// watch reads it as a remote job's activity (pipeline.md, "The watch").
+    pub fn session_last_at(&self, job: &str) -> Result<Option<Timestamp>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT session_events.at FROM session_events
+                 JOIN session_runs ON session_runs.id = session_events.run
+                 WHERE session_runs.job = ?1
+                 ORDER BY session_events.n DESC LIMIT 1",
+                [job],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()?
+            .map(Timestamp))
+    }
+
     /// The host the run that started the job keyed `job` ran on; none for
     /// a key with no `jobs` row, such as an activation's.
     pub fn job_host(&self, job: &str) -> Result<Option<String>, StoreError> {
