@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::*;
-use crate::store::{DecisionKind, NewToken, gzip_copy, testing::new_ticket};
+use crate::store::{DecisionKind, NewPost, NewToken, PostKind, gzip_copy, testing::new_ticket};
 use crate::testing::TempDir;
 
 /// A live store at `<dir>/live.db` holding ticket `t`, a token for each of
@@ -13,6 +13,7 @@ struct Live {
     flywheel: String,
     surveyor: String,
     ticket: crate::types::TicketId,
+    post: i64,
 }
 
 fn token(store: &Store, role: &str) -> String {
@@ -65,6 +66,17 @@ fn live(name: &str) -> Live {
             None,
         )
         .unwrap();
+    let post = store
+        .new_post(&NewPost {
+            sender: "owner".to_string(),
+            addressee: Some("flywheel".to_string()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "a note for flywheel".to_string(),
+        })
+        .unwrap()
+        .id;
     drop(store);
     journal_line(&database, "flywheel", "flywheel's own line");
     journal_line(&database, "surveyor", "surveyor's own line");
@@ -73,6 +85,7 @@ fn live(name: &str) -> Live {
         flywheel,
         surveyor,
         ticket,
+        post,
     }
 }
 
@@ -378,4 +391,80 @@ fn decision_reads_run_over_a_read_only_copy() {
     .unwrap();
     assert!(by.text.contains("keep it small"), "{}", by.text);
     assert_eq!(std::fs::read(&copy).unwrap(), before);
+}
+
+#[test]
+fn board_reads_with_posts_run_over_a_read_only_copy_without_recording_pickups() {
+    let live = live("posts");
+    let copy = live.copy("yard-1000.db");
+    let before = std::fs::read(&copy).unwrap();
+    let scratch = live.scratch();
+    let id = live.post.to_string();
+    for args in [
+        vec!["read", "--id", id.as_str()],
+        vec!["read", "--topic", id.as_str()],
+        vec!["read", "--for", "flywheel"],
+    ] {
+        let read = over(&copy, Some(&live.flywheel), &scratch, &args)
+            .unwrap_or_else(|error| panic!("{args:?}: {error}"));
+        assert!(
+            read.text.contains("a note for flywheel"),
+            "{args:?}: {}",
+            read.text
+        );
+    }
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
+}
+
+#[test]
+fn journal_show_over_a_copy_shows_an_own_line_and_refuses_anothers() {
+    let live = live("show");
+    let copy = live.copy("yard-1000.db");
+    let scratch = live.scratch();
+    let db = rusqlite::Connection::open(&copy).unwrap();
+    let id_of = |role: &str| -> String {
+        db.query_row("SELECT id FROM journal WHERE role = ?1", [role], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+        .to_string()
+    };
+    let (mine, theirs) = (id_of("flywheel"), id_of("surveyor"));
+    drop(db);
+    let shown = over(
+        &copy,
+        Some(&live.flywheel),
+        &scratch,
+        &["journal", "show", &mine],
+    )
+    .unwrap();
+    assert!(shown.text.contains("flywheel's own line"), "{}", shown.text);
+    let refused = over(
+        &copy,
+        Some(&live.flywheel),
+        &scratch,
+        &["journal", "show", &theirs],
+    );
+    assert!(refused.unwrap_err().to_string().contains("only its own"),);
+}
+
+#[test]
+fn run_in_routes_backup_reads_with_no_yardd() {
+    let live = live("routes");
+    let copy = live.copy("yard-1000.db");
+    let ticket = live.ticket.to_string();
+    let parsed = cli(&[
+        "--backup",
+        copy.to_str().unwrap(),
+        "ticket",
+        "show",
+        &ticket,
+    ]);
+    let token = live.flywheel.clone();
+    let shown = crate::cli::run_in(&parsed, &|name| {
+        (name == "YARD_TOKEN").then(|| token.clone())
+    })
+    .unwrap();
+    assert!(shown.text.starts_with("backup: "), "{}", shown.text);
+    assert!(shown.text.contains("read me"), "{}", shown.text);
 }
