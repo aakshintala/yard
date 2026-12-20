@@ -1,2 +1,2 @@
-t-1190
+t-1219
 Failed at the image block of the layout comparison (an image-pixels line where preview-controls is kept) in about 1 of 7 full cargo test --lib runs on t-1179; 25 full runs in a row passed on t-1190, cause not yet seen. A failure now prints the block around the difference and the screen's whole element tree.
