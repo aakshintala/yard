@@ -743,7 +743,9 @@ fn reads_only(command: &Command) -> bool {
         }
         Command::Activation { command } => !matches!(
             command,
-            ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
+            ActivationCommand::Start { .. }
+                | ActivationCommand::Stop { .. }
+                | ActivationCommand::End { .. }
         ),
         Command::Job { command } => {
             matches!(command, JobCommand::Show { .. } | JobCommand::Wait { .. })

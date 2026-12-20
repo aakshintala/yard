@@ -568,6 +568,14 @@ impl Post {
     /// title, fitted to 140 bytes as [`fit_headline`] does (console-api.md,
     /// Headlines). Only the owner's may be longer as written (D-996-1).
     pub fn headline(&self) -> String {
+        // A template `yardd` wrote holds the one 70-character rule, not
+        // the 140 bytes (D-1157-1): a long non-ASCII name is not cut twice.
+        if self.sender == super::commitments::YARDD
+            && matches!(self.kind, PostKind::Alert | PostKind::Park | PostKind::Due)
+            && self.topic.is_none()
+        {
+            return fit_template(first_line(&self.body));
+        }
         match self.kind {
             PostKind::Question => QuestionBody::parse(&self.body).map_or_else(
                 |_| fit_headline(first_line(&self.body)),
@@ -619,12 +627,120 @@ pub fn fit_headline(text: &str) -> String {
     format!("{}…", line[..end].trim_end())
 }
 
+/// The most characters a headline `yardd` writes from a template holds
+/// (console-api.md, "One template for every post `yardd` writes"). A role's
+/// post is still held to [`HEADLINE_MAX`] bytes.
+pub const TEMPLATE_HEADLINE_CHARS: usize = 70;
+
+/// The most lines below the headline a post `yardd` writes shows.
+pub const TEMPLATE_LINES: usize = 3;
+
+/// The most characters a line below the headline holds.
+pub const TEMPLATE_LINE_CHARS: usize = 100;
+
+/// The most bytes the shown text of a post `yardd` writes holds, headline
+/// included.
+pub const TEMPLATE_TEXT_BYTES: usize = 300;
+
+/// `text` cut to at most `max` characters, ending "…" when cut.
+fn cut_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
+/// A headline `yardd` writes from a template: newlines become spaces, and
+/// one over 70 characters is cut to 69 with "…" appended. A template is
+/// never refused.
+pub fn fit_template(text: &str) -> String {
+    cut_chars(
+        &text.trim().replace(['\r', '\n'], " "),
+        TEMPLATE_HEADLINE_CHARS,
+    )
+}
+
+/// The text of a post `yardd` writes, fitted to the one template
+/// (console-api.md, "One template for every post `yardd` writes"): the
+/// headline at most 70 characters, then at most three lines, each at most
+/// 100 characters, the whole at most 300 bytes. Returns the text shown and
+/// what did not fit, which goes to the post's detail: a headline or line
+/// shown cut is kept there whole, then every line after the last one shown.
+/// A code fence ends what is shown, so a fence is never split.
+pub fn fit_text(text: &str) -> (String, String) {
+    let text = text.trim();
+    let (first, rest) = text.split_once('\n').unwrap_or((text, ""));
+    let first = first.trim();
+    let headline = fit_template(first);
+    let mut over: Vec<String> = Vec::new();
+    if headline != first {
+        over.push(first.to_string());
+    }
+    let mut shown = headline;
+    let mut kept = 0;
+    let mut tail = rest;
+    let mut blank = true;
+    while kept < TEMPLATE_LINES && !tail.is_empty() {
+        let (line, after) = tail.split_once('\n').unwrap_or((tail, ""));
+        if line.trim().is_empty() {
+            blank = true;
+            tail = after;
+            continue;
+        }
+        let line = line.trim_end();
+        if line.trim_start().starts_with("```") {
+            break;
+        }
+        // The text's own break before the line is kept: a paragraph's, or
+        // a list's.
+        let sep = if kept == 0 || blank { "\n\n" } else { "\n" };
+        let room = TEMPLATE_TEXT_BYTES.saturating_sub(shown.len() + sep.len());
+        if line.chars().count() <= TEMPLATE_LINE_CHARS && line.len() <= room {
+            shown = format!("{shown}{sep}{line}");
+        } else {
+            // A line too long is shown cut, and kept whole in the detail.
+            let mut max = TEMPLATE_LINE_CHARS;
+            let mut cut = cut_chars(line, max);
+            while cut.len() > room && max > 2 {
+                max -= 1;
+                cut = cut_chars(line, max);
+            }
+            if cut.len() > room || max <= 2 {
+                break;
+            }
+            shown = format!("{shown}{sep}{cut}");
+            over.push(line.trim().to_string());
+        }
+        kept += 1;
+        blank = false;
+        tail = after;
+    }
+    let tail = tail.trim();
+    if !tail.is_empty() {
+        over.push(tail.to_string());
+    }
+    (shown, over.join("\n\n"))
+}
+
 /// A body `yardd` writes from a template whose headline is `headline`: the
 /// headline fitted as the first line, then a blank line and `body`. A body
 /// whose first line already is the fitted headline is written as it is, and
 /// an empty body leaves the headline alone.
 pub fn headed(headline: &str, body: &str) -> String {
-    let headline = fit_headline(headline);
+    headed_fitted(fit_template(headline), body)
+}
+
+/// [`headed`] for a post `sender` writes: `yardd`'s headline is held to the
+/// 70-character template, a role's or the owner's to 140 bytes (D-1157-1).
+pub fn headed_by(sender: &str, headline: &str, body: &str) -> String {
+    match sender == super::commitments::YARDD {
+        true => headed(headline, body),
+        false => headed_fitted(fit_headline(headline), body),
+    }
+}
+
+fn headed_fitted(headline: String, body: &str) -> String {
     let body = body.trim();
     if body.is_empty() {
         return headline;
@@ -807,6 +923,8 @@ impl Store {
     /// and resolve its alert. Does nothing when no such thread is open.
     pub fn close_red_main(&self, repo: &str, held: usize) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
+        // A title past the template's 70 characters is cut in the body and
+        // opens the detail whole.
         let title = red_main_title(repo);
         let root: Option<i64> = self
             .conn
@@ -814,7 +932,9 @@ impl Store {
                 "SELECT r.id FROM posts r
                  WHERE r.topic IS NULL AND r.kind = 'alert' AND r.sender = 'yardd'
                    AND r.addressee = ?2
-                   AND (r.body = ?1 OR substr(r.body, 1, length(?1) + 1) = ?1 || char(10))
+                   AND (r.body = ?1 OR substr(r.body, 1, length(?1) + 1) = ?1 || char(10)
+                        OR (length(?1) > {TEMPLATE_HEADLINE_CHARS}
+                            AND substr(COALESCE(r.detail, ''), 1, length(?1)) = ?1))
                    AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                  ORDER BY r.id LIMIT 1"
@@ -856,6 +976,10 @@ mod thread_tests;
 /// Headlines (console-api.md, Headlines).
 #[cfg(test)]
 mod headline_tests;
+
+/// The one template every post `yardd` writes keeps.
+#[cfg(test)]
+mod template_tests;
 
 /// Subscriptions, and who gets and is started by a post (console-api.md,
 /// The board, Subscriptions and "Who gets a post").

@@ -1176,6 +1176,24 @@ pub enum ActivationCommand {
         #[arg(value_parser = parse_activation)]
         id: i64,
     },
+    /// Declare how the caller's activation ends (roles.md section 3): run
+    /// from the activation's token. The last declaration stands; with none,
+    /// the end rules decide. `--settled` is refused while the subject is a
+    /// park still parked, an alert still open or a commitment still open.
+    #[command(group(clap::ArgGroup::new("end").required(true).args(["settled", "waiting_on"])))]
+    End {
+        /// Nothing more is owed on the subject.
+        #[arg(long)]
+        settled: bool,
+        /// The subject waits on this role or the owner; or, from a park
+        /// activation, `t-<n>`: the park stays parked until that ticket
+        /// merges or closes, which wakes you on it again.
+        #[arg(long)]
+        waiting_on: Option<String>,
+        /// One line: why.
+        #[arg(long)]
+        why: String,
+    },
     /// Print the instruction the harness's summary follows at a compaction
     /// (roles.md, section 10). Run by the `PreCompact` hook yardd writes.
     CompactNote,

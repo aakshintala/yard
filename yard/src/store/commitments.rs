@@ -847,6 +847,11 @@ impl Store {
                 self.fire(&commitment, &matched, Some(event.ticket))?;
             }
         }
+        // A park kept parked behind this ticket wakes on its merge
+        // (D-1174-1).
+        if event.name == "merge.done" {
+            self.wake_ticket_waits(event.ticket)?;
+        }
         self.activate_on_event(event)
     }
 
@@ -949,7 +954,9 @@ impl Store {
                 self.fire(&commitment, &line, None)?;
             }
         }
-        Ok(())
+        // A park kept parked behind this ticket wakes on its close too,
+        // when it closed unmerged (D-1174-1).
+        self.wake_ticket_waits(ticket)
     }
 
     fn open_on(&self, ticket: TicketId) -> Result<Vec<Commitment>, StoreError> {

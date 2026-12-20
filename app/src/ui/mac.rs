@@ -329,6 +329,7 @@ pub(super) fn closed(st: &mut State, _: &mut Tx) {
 }
 
 pub(super) fn quit(st: &mut State, _: &mut Tx) {
+    crate::ended::quitting();
     keep_place(st);
 }
 

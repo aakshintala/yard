@@ -178,9 +178,10 @@ pub fn view(a: &Act, k: &Kit, back: bool, _device: &Device) -> El {
                         .label("Why are you stopping it?")
                         .width(None)
                         .read_only(a.busy)
-                        .on_edit(|st: &mut State| match st.top_mut() {
-                            Screen::Act(a) => &mut a.why,
-                            _ => unreachable!("the field is drawn only on its screen"),
+                        .on_edit_opt(|st: &mut State| match st.top_mut() {
+                            Screen::Act(a) => Some(&mut a.why),
+                            // Rune may ask after the screen has gone (t-1177): the event is dropped.
+                            _ => None,
                         })
                         .build(k)
                         .key("act-why"),

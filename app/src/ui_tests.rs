@@ -140,11 +140,14 @@ pub(crate) fn read<T: 'static>(rt: &mut Runtime<State>, f: impl FnOnce(&State) -
 }
 
 /// Draws frames until `done` holds: a read runs off the UI thread and lands on a frame.
+#[track_caller]
 pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
     until_within(rt, Duration::from_secs(10), done);
 }
 
 /// `until` with its own limit, for a run of several reads on a host busy with the whole suite.
+/// A read that never lands fails at the caller's line, with how long it waited.
+#[track_caller]
 pub(crate) fn until_within(
     rt: &mut Runtime<State>,
     limit: Duration,
@@ -157,7 +160,12 @@ pub(crate) fn until_within(
             rt.frame(1.0 / 60.0);
             return;
         }
-        assert!(start.elapsed() < limit, "the read never landed");
+        let waited = start.elapsed();
+        assert!(
+            waited < limit,
+            "the read never landed in {waited:?} (waited at {})",
+            std::panic::Location::caller()
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -463,6 +471,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "confirm-state-D-118-2",
         "question-18",
         "question-34",
+        "note-18",
         "form-18",
         "permission-19",
         "owner-card-60",
@@ -784,6 +793,30 @@ fn first_difference(kept: &str, now: &str) -> Option<String> {
             }
         }
     }
+}
+
+#[test]
+fn a_wait_that_times_out_says_how_long_it_waited_and_where() {
+    let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);
+    let line = line!() + 2;
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        until_within(&mut rt, Duration::from_millis(20), |_| false);
+    }));
+    let message = *caught.unwrap_err().downcast::<String>().unwrap();
+    let rest = message
+        .strip_prefix("the read never landed in ")
+        .unwrap_or_else(|| panic!("unexpected message: {message}"));
+    let (waited, at) = rest.split_once(" (waited at ").unwrap();
+    let secs: f64 = waited
+        .strip_suffix("ms")
+        .map(|ms| ms.parse::<f64>().unwrap() / 1000.0)
+        .or_else(|| waited.strip_suffix('s').map(|s| s.parse().unwrap()))
+        .unwrap_or_else(|| panic!("no duration in: {message}"));
+    assert!(secs >= 0.02, "waited {secs}s, less than the limit");
+    assert!(
+        at.starts_with(&format!("{}:{line}:", file!())),
+        "caller location not named: {message}"
+    );
 }
 
 #[test]

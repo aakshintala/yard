@@ -846,7 +846,7 @@ fn unread_lists_each_unread_thread_with_its_root_and_latest_post() {
     let mut rt = needs(&fake, PHONE);
     assert!(fake.asked().iter().any(|u| u.ends_with("/api/inbox")));
     assert!(has(&rt, "inbox-unread") && !has(&rt, "all-read"));
-    for id in [50, 30, 10] {
+    for id in [50, 30, 10, 80] {
         assert!(has(&rt, &format!("unread-{id}")), "{id}: {:?}", texts(&rt));
     }
     let shown = texts(&rt);
@@ -855,9 +855,110 @@ fn unread_lists_each_unread_thread_with_its_root_and_latest_post() {
     assert!(shown.contains(&"You: Only for the signed writes.".to_owned()));
     assert!(shown.contains(&"#console".to_owned()));
     // Five owed threads and the answer recorded in the owner's name.
-    assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
-    assert!(shown.contains(&"6 need you, 3 unread".to_owned()));
+    assert_eq!(count_line(&mut rt), "6 need you, 4 unread");
+    assert!(shown.contains(&"6 need you, 4 unread".to_owned()));
     compare(&mut rt, "inbox-unread");
+}
+
+#[test]
+fn a_standing_topic_post_shows_direct_and_the_role_never_the_root_post() {
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/inbox",
+        r#"{"needs": [], "unread": [{"id": 77, "kind": "thread",
+          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
+          "place": "General", "work": null, "last_at": 1796219000000,
+          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design with no ticket land here, and a matter that grows gets a topic of its own.",
+          "last": {"by": "design", "line": "Filed t-1166: the Inbox row."}}]}"#,
+    );
+    let rt = needs(&fake, PHONE);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+}
+
+#[test]
+fn an_older_server_names_the_role_and_opens_the_conversation_for_a_reply_inside_a_direct_thread() {
+    // No direct_role, no direct_thread: the root note alone says it is a standing topic (D-1169-2).
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/inbox",
+        r#"{"needs": [], "unread": [{"id": 77, "kind": "note",
+          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
+          "place": "General", "work": null, "last_at": 1796219000000,
+          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design.",
+          "last": {"by": "design", "line": "Filed t-1166: a reply inside a thread."}}]}"#,
+    );
+    let mut rt = needs(&fake, PHONE);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    click(&mut rt, "unread-77");
+    until(&mut rt, |st| {
+        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
+    });
+}
+
+#[test]
+fn a_standing_topic_row_reads_direct_the_role_and_its_newest_post_and_opens_the_conversation() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design: Filed t-1166: the Inbox row.".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    click(&mut rt, "unread-80");
+    until(&mut rt, |st| {
+        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
+    });
+}
+
+#[test]
+fn a_thread_inside_a_direct_conversation_is_titled_by_its_headline_and_opens_it() {
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/inbox",
+        r#"{"needs": [], "unread": [{"id": 80, "kind": "note",
+          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
+          "place": "Design", "work": null, "last_at": 1796219000000, "last_id": 86,
+          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design.",
+          "direct_role": "design", "direct_thread": {"id": 82, "title": "The Inbox row for a Direct reply"},
+          "last": {"by": "design", "line": "Filed t-1166: the Inbox row."}}]}"#,
+    );
+    let mut rt = needs(&fake, PHONE);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"The Inbox row for a Direct reply".to_owned()), "{shown:?}");
+    assert!(!shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    click(&mut rt, "unread-80");
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 82));
+}
+
+#[test]
+fn a_standing_topic_in_needs_you_reads_direct_and_the_role_never_the_root_post() {
+    // Needs you's row for a standing topic, which the server keeps out of Unread (t-1169).
+    let fake = Arc::new(Fake::console());
+    let mut needs_you = three();
+    let root = "The standing topic between the owner and design (roles.md section 10): the owner's notes";
+    needs_you["topics"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": 77, "kind": "question", "title": root, "label": root, "asked_by": "design",
+        "last_at": 1796219000000i64, "work": null, "last_id": 86,
+        "direct_role": "design", "direct_thread": null}));
+    let mut rt = needs(&fake, PHONE);
+    fake.serve("/api/needs-you", needs_you.to_string());
+    reread_home(&mut rt);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design in Direct".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    click(&mut rt, "owed-77");
+    until(&mut rt, |st| {
+        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
+    });
 }
 
 #[test]
@@ -872,7 +973,7 @@ fn pressing_an_unread_thread_opens_that_thread() {
 fn an_opened_unread_thread_is_told_seen_and_leaves_unread_at_the_next_read() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
-    assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
+    assert_eq!(count_line(&mut rt), "6 need you, 4 unread");
     click(&mut rt, "unread-50");
     until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 50));
     until(&mut rt, |_| fake.written().iter().any(|(_, url, _)| url.ends_with("/topics/50/seen")));
@@ -884,7 +985,7 @@ fn an_opened_unread_thread_is_told_seen_and_leaves_unread_at_the_next_read() {
     rt.update(|st, _| super::super::back(st));
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "unread-50") && has(&rt, "unread-30"), "{:?}", texts(&rt));
-    assert_eq!(count_line(&mut rt), "6 need you, 2 unread");
+    assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
 }
 
 #[test]
@@ -899,7 +1000,7 @@ fn a_thread_in_both_reads_is_listed_once_in_needs_you_and_not_counted_unread() {
     });
     let mut rt = over_console(&console);
     assert!(has(&rt, "owed-215") && !has(&rt, "unread-215"), "{:?}", texts(&rt));
-    assert_eq!(count_line(&mut rt).split(", ").last(), Some("3 unread"));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
 }
 
 #[test]
@@ -981,7 +1082,7 @@ fn a_dismissed_thread_shows_in_unread_after_a_failed_needs_you_refresh() {
     fake.serve("/api/inbox", inbox.to_string());
     let mut rt = needs(&fake, PHONE);
     assert!(has(&rt, "owed-215") && !has(&rt, "unread-215"), "{:?}", texts(&rt));
-    assert_eq!(count_line(&mut rt).split(", ").last(), Some("3 unread"));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
     fake.answer_writes(200, OK);
     swipe_left(&mut rt, 215);
     landed(&mut rt, &fake, 1);
@@ -990,13 +1091,13 @@ fn a_dismissed_thread_shows_in_unread_after_a_failed_needs_you_refresh() {
     reread_home(&mut rt);
     // While the Dismissed notice shows, the thread is already back in Unread.
     assert!(has(&rt, "dismissed-215") && has(&rt, "unread-215"), "{:?}", texts(&rt));
-    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("5 unread"));
     rt.frame(1.1);
     until(&mut rt, |st| !sending(st));
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "owed-215") && !has(&rt, "dismissed-215"), "{:?}", texts(&rt));
     assert!(has(&rt, "unread-215"), "{:?}", texts(&rt));
-    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("5 unread"));
 }
 
 #[test]

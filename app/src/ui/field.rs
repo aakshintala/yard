@@ -89,9 +89,10 @@ pub fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
         .width(None)
         .invalid(field.error.is_some())
         .read_only(field.checking)
-        .on_edit(|st: &mut State| match st.top_mut() {
-            Screen::Field(field) => &mut field.edit,
-            _ => unreachable!("the field is drawn only on its screen"),
+        .on_edit_opt(|st: &mut State| match st.top_mut() {
+            Screen::Field(field) => Some(&mut field.edit),
+            // Rune may ask after the screen has gone (t-1177): the event is dropped.
+            _ => None,
         })
         .on_submit(submit)
         .build(k)

@@ -290,17 +290,15 @@ fn a_second_review_posts_once_per_head_and_approval_resolves_it() {
     assert_eq!(first.ticket, Some(ticket));
     assert_eq!(first.reply_to, None);
     assert!(first.body.contains(&format!("{ticket}")), "{}", first.body);
-    assert!(
-        first.body.contains(".github/workflows/ci.yml"),
-        "{}",
-        first.body
+    let shown = format!(
+        "{}\n{}",
+        first.body,
+        first.detail.clone().unwrap_or_default()
     );
+    assert!(shown.contains(".github/workflows/ci.yml"), "{shown}");
     assert!(
-        first
-            .body
-            .contains(&format!("yard approve {ticket} --head {head}")),
-        "{}",
-        first.body
+        shown.contains(&format!("yard approve {ticket} --head {head}")),
+        "{shown}"
     );
     assert!(world.store.topic(first.id).unwrap().open);
 
@@ -318,7 +316,12 @@ fn a_second_review_posts_once_per_head_and_approval_resolves_it() {
         .filter(|post| post.kind == yard::store::PostKind::Alert)
         .collect();
     assert_eq!(alerts.len(), 2, "{posts:?}");
-    assert!(alerts[1].body.contains("--head m1"), "{}", alerts[1].body);
+    let second = format!(
+        "{}\n{}",
+        alerts[1].body,
+        alerts[1].detail.clone().unwrap_or_default()
+    );
+    assert!(second.contains("--head m1"), "{second}");
     assert!(!world.store.topic(alerts[0].id).unwrap().open);
     assert!(world.store.topic(alerts[1].id).unwrap().open);
 

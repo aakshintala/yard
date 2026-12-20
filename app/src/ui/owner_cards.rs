@@ -48,12 +48,16 @@ pub enum Header {
     Failed(String),
 }
 
-/// The role an `Ask <role>: ` line in a card's text names (console-api.md, What you can do).
+/// The role an `Ask <role>: ` line in a card's text or detail names (console-api.md, What you
+/// can do).
 fn asked(p: &Post) -> Option<&str> {
     if p.sender != "yardd" {
         return None;
     }
-    p.text.lines().find_map(|l| {
+    // A card's controls are in its detail (console-api.md, "One template
+    // for every post `yardd` writes"); one written before is in its text.
+    let detail = p.detail.as_deref().unwrap_or_default();
+    p.text.lines().chain(detail.lines()).find_map(|l| {
         let rest = l.strip_prefix("Ask ")?;
         let end = rest.find(|c: char| {
             !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')

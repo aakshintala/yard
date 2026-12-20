@@ -1,7 +1,7 @@
 needs "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 inbox-title "Inbox" 68 8 241 21 bg=#e0e0e0 ink=#202020
-inbox-counts "6 need you, 3 unread" 68 29 241 12 bg=#e0e0e0 ink=#606060
+inbox-counts "6 need you, 4 unread" 68 29 241 12 bg=#e0e0e0 ink=#606060
 needs-done "" 317 12 57 24 bg=#e0e0e0 ink=#202020 label="Done"
 - "Done" 329 14 33 20 bg=#e0e0e0 ink=#202020
 - "Needs you" 0 48 390 28 bg=#e0e0e0 ink=#808080
@@ -37,6 +37,9 @@ unread-50 "" 0 530 390 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the
 - "Flywheel" 16 686 358 12 bg=#e0e0e0 ink=#808080
 - "Should every answer ask for Touch ID?" 16 700 358 20 bg=#e0e0e0 ink=#202020
 - "You: Only for the signed writes." 16 722 358 12 bg=#e0e0e0 ink=#606060
+- "Direct" 16 750 358 12 bg=#e0e0e0 ink=#808080
+- "Design" 16 764 358 20 bg=#e0e0e0 ink=#202020
+- "Design: Filed t-1166: the Inbox row." 16 786 358 12 bg=#e0e0e0 ink=#e0e0e0
 select-bar "" 0 794 390 50 bg=#e0e0e0 ink=#202020
 - "Select all" 36 806 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 282 804 84 24 bg=#e0e0e0 ink=#202020 label="Dismiss 2"

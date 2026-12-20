@@ -778,8 +778,13 @@ fn serves_none_opens_at_ten_minutes_with_one_alert() {
     let alerts = s.alerts();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert_eq!(alerts[0].kind, crate::store::PostKind::Alert);
+    let whole = format!(
+        "{}\n{}",
+        alerts[0].body,
+        alerts[0].detail.clone().unwrap_or_default()
+    );
     assert!(alerts[0].body.contains(&s.rig.to), "{}", alerts[0].body);
-    assert!(alerts[0].body.contains(&detail), "{}", alerts[0].body);
+    assert!(whole.contains(&detail), "{whole}");
     // `yard status` names it on the host's line, with what the host serves.
     let clock: Arc<dyn crate::ports::clock::Clock> = s.rig.clock.clone();
     let (value, text) =

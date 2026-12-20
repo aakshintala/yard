@@ -42,9 +42,23 @@ pub struct Owed {
     /// `question`, `alert` or `park`: an alert or a question may be dismissed, a park may not.
     #[serde(default)]
     pub kind: String,
+    /// The newest post's id; in a standing topic, its newest unread post's.
+    #[serde(default)]
+    pub last_id: Option<u64>,
+    /// The role, when the thread is that role's standing topic with the owner (t-1169).
+    #[serde(default)]
+    pub direct_role: Option<String>,
+    /// In a standing topic, the thread inside the conversation its newest unread post is in.
+    #[serde(default)]
+    pub direct_thread: Option<super::inbox::DirectThread>,
 }
 
 impl Owed {
+    /// The role whose Direct conversation this row is, from the read's `direct_role`.
+    pub fn direct(&self) -> Option<&str> {
+        self.direct_role.as_deref().filter(|r| !r.is_empty())
+    }
+
     pub fn alert(&self) -> bool {
         self.kind == "alert"
     }
