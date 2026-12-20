@@ -747,8 +747,26 @@ impl Conductor<'_> {
                                 .unwrap_or_default(),
                         }
                     }
+                    JobKind::Plan => {
+                        result.output = JobOutput::Plan {
+                            plan: handoff.text("plan").trim().to_string(),
+                        }
+                    }
+                    JobKind::PlanVerify => {
+                        result.output = JobOutput::PlanVerify {
+                            findings: Vec::new(),
+                        }
+                    }
                     _ => result.output = JobOutput::None,
                 }
+                Ok((JobState::Succeeded, result, None))
+            }
+            // A plan verify's findings send the plan back: the job did its
+            // work, as a review that ends `findings` did.
+            "findings" if kind == JobKind::PlanVerify => {
+                result.output = JobOutput::PlanVerify {
+                    findings: strings(&handoff.form["findings"]),
+                };
                 Ok((JobState::Succeeded, result, None))
             }
             "question" => {

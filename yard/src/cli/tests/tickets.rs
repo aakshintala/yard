@@ -348,12 +348,23 @@ fn the_config_names_a_model_for_every_model_job_kind() {
         JobKind::Fix,
         JobKind::Verify,
         JobKind::Summarise,
+        JobKind::Plan,
+        JobKind::PlanVerify,
     ] {
         for tier in Tier::ALL {
             assert!(models.contains_key(&(kind, tier)), "{kind} {tier}");
         }
     }
-    assert_eq!(models.len(), 8 * 3);
+    assert_eq!(models.len(), 10 * 3);
+    // A plan runs on the build list, its verify on the verify list.
+    assert_eq!(
+        models[&(JobKind::Plan, Tier::Normal)],
+        models[&(JobKind::Build, Tier::Normal)]
+    );
+    assert_eq!(
+        models[&(JobKind::PlanVerify, Tier::Normal)],
+        models[&(JobKind::Verify, Tier::Normal)]
+    );
     // With no `summarise` step, a summary runs on the `fix` list.
     assert_eq!(
         models[&(JobKind::Summarise, Tier::Small)],

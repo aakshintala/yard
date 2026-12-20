@@ -391,9 +391,20 @@ pub struct Facts {
     /// what tells a node that went with a pipeline change.
     pub last_done: Option<Event>,
     /// How many times each node's work ended, for a node's `limit`: a job
-    /// node by its brief's name (`build`, `diagnose`, `questions`), a
+    /// node by its brief's name (`build`, `diagnose`, `questions`, `plan`,
+    /// `plan-verify`), a
     /// `command` node by its own name, counted when its command passed or failed.
     pub node_runs: std::collections::BTreeMap<String, u32>,
+    /// Each plan verify's verdict, in order, `true` for `done`: the k-th
+    /// visit of a `plan_verify` node is the k-th (`docs/design/pipeline.md`,
+    /// section 1).
+    pub plan_verdicts: Vec<bool>,
+    /// The newest plan a `plan.done` gave, which the plan verify and the
+    /// build read.
+    pub plan: Option<String>,
+    /// The findings of the newest `plan_verify.done`: the next plan job
+    /// revises the plan with them. Empty once it passed.
+    pub plan_findings: Vec<String>,
     /// The checks that ended on the head since the last unpark or
     /// placement, in order, `true` for a pass: each visit of a `check` node
     /// in a cycle is the outcome of its own.

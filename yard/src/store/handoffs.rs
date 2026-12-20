@@ -175,6 +175,11 @@ const AUTHOR: &[&str] = &["done", "question", "blocked"];
 /// Who reads a diagnosis's fields: the builder, reviewers and roles.
 const DIAGNOSIS: &[Reader] = &[Author, Reviewer, Role];
 const REVIEWER: &[&str] = &["approved", "findings"];
+/// A plan verify's outcomes: `done` passes the plan, `findings` sends it
+/// back to the planner (`docs/design/pipeline.md`, section 1).
+const PLAN_VERIFY: &[&str] = &["done", "findings", "question", "blocked"];
+/// Who reads a plan: the builder, the plan's verifier, reviewers and roles.
+const PLAN: &[Reader] = &[Author, Reviewer, Role];
 
 /// The shipped form of `node` (section 3's table), or `None` for a node
 /// with none.
@@ -246,6 +251,26 @@ pub fn form(node: &str) -> Option<Form> {
                 STATE,
             ],
         ),
+        // The plan, posted on the ticket; a revision answers the findings
+        // the plan verify sent back.
+        "plan" => author(
+            "plan",
+            &[text("plan", Need::Filled, None, PLAN), TRAPS, STATE],
+        ),
+        // A `findings` end needs at least one finding, a `done` none
+        // (checked by `plan_verify_faults`).
+        "plan-verify" => Form {
+            name: "plan-verify",
+            outcomes: PLAN_VERIFY,
+            fields: std::iter::once(shaped(
+                "findings",
+                Shape::Strings,
+                Need::No,
+                &[Author, Role],
+            ))
+            .chain(ENDS)
+            .collect(),
+        },
         // The repair of a merge of main: what it resolved is the merge
         // commit; the form carries only what the next session needs.
         "merge" => author("merge", &[TRAPS, STATE]),
@@ -283,6 +308,8 @@ pub fn node_of(kind: JobKind) -> Option<&'static str> {
         JobKind::Questions => Some("questions"),
         JobKind::Review | JobKind::Behaviour => Some("review"),
         JobKind::Verify => Some("verify"),
+        JobKind::Plan => Some("plan"),
+        JobKind::PlanVerify => Some("plan-verify"),
         JobKind::Check | JobKind::Activation | JobKind::Helper | JobKind::Summarise => None,
     }
 }
@@ -437,9 +464,28 @@ pub fn validate_against(
     if node == "diagnose" && outcome == "done" {
         faults.extend(diagnosis_faults(&given));
     }
+    if node == "plan-verify" {
+        faults.extend(plan_verify_faults(outcome, &given));
+    }
     match faults.is_empty() {
         true => Ok(Value::Object(given)),
         false => Err(faults),
+    }
+}
+
+/// What is wrong with a plan verify's `findings` for `outcome`: a
+/// `findings` end names at least one, a `done` none.
+fn plan_verify_faults(outcome: &str, given: &Map<String, Value>) -> Vec<String> {
+    let count = given
+        .get("findings")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    match outcome {
+        "findings" if count == 0 => vec!["`findings`: a findings end names at least one".into()],
+        "done" if count > 0 => {
+            vec!["`findings`: a done end names none; end `findings` to send the plan back".into()]
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -1631,6 +1677,36 @@ mod tests {
             let found = faults("diagnose", "done", &form);
             assert!(found.iter().any(|line| line == fault), "{fault}: {found:?}");
         }
+    }
+
+    /// A plan ends done with its plan; a plan verify ends done with no
+    /// findings or `findings` with at least one, as a verify does.
+    #[test]
+    fn plan_and_plan_verify_forms_hold_the_plan_and_the_findings() {
+        assert!(validate("plan", "done", r#"{"plan": "Change a.rs; test it."}"#).is_ok());
+        assert!(!faults("plan", "done", &json!({})).is_empty());
+        assert!(validate("plan-verify", "done", "{}").is_ok());
+        let back = json!({"findings": ["the plan names no test"]});
+        assert!(validate("plan-verify", "findings", &back.to_string()).is_ok());
+        let found = faults("plan-verify", "findings", &json!({"findings": []}));
+        assert!(
+            found.contains(&"`findings`: a findings end names at least one".to_string()),
+            "{found:?}"
+        );
+        let found = faults("plan-verify", "done", &back);
+        assert!(
+            found
+                .iter()
+                .any(|line| line.contains("a done end names none")),
+            "{found:?}"
+        );
+        // Through `yard job end`, the job's kind names the node.
+        let (store, _) = store();
+        let (ticket, key) = running_of(&store, JobKind::PlanVerify);
+        let handoff = store
+            .end_job_with_form(ticket, Some(&key), &key, "findings", &back.to_string())
+            .unwrap();
+        assert_eq!(handoff.node, "plan-verify");
     }
 
     #[test]

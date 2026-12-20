@@ -499,6 +499,8 @@ pub(super) fn run_pass(
     // starting one, so it says which at its start (D-474-1).
     let unread: Vec<&str> = [
         (JobKind::Diagnose, "diagnose"),
+        (JobKind::Plan, "plan"),
+        (JobKind::PlanVerify, "plan verify"),
         (JobKind::Review, "review"),
         (JobKind::Behaviour, "behaviour review"),
         (JobKind::Verify, "verify"),

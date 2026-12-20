@@ -932,6 +932,16 @@ impl World {
                 host_refused: None,
                 node: None,
             },
+            Step::Plan => Event::Planned {
+                job: self.job(),
+                plan: "the plan".to_string(),
+                node: None,
+            },
+            Step::PlanVerify => Event::PlanVerified {
+                job: self.job(),
+                findings: Vec::new(),
+                node: None,
+            },
             Step::Build => {
                 let commit = self.commit("c");
                 self.git_head = Some(commit.clone());

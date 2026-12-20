@@ -46,6 +46,14 @@ pub enum JobKind {
     Fix,
     /// The scoped verify that judges a fix or a refutation.
     Verify,
+    /// The plan of a ticket's change, posted on the ticket before the
+    /// build (`docs/design/pipeline.md`, section 1).
+    Plan,
+    /// The read of a plan against the ticket and the docs, as a verify
+    /// reads a fix: on a family other than the plan's
+    /// (`docs/design/models.md`, section 3).
+    #[serde(rename = "plan-verify")]
+    PlanVerify,
     /// A role's activation (`docs/design/roles.md`, section 3): one session
     /// on one subject, its prompt the brief `yardd` built. Not a row in
     /// `jobs`.
@@ -780,6 +788,17 @@ pub enum JobOutput {
     /// A diagnosis: the cause confirmed, or what was ruled out
     /// (`docs/design/review-rounds.md`, section 2a).
     Diagnosis(Diagnosis),
+    /// A plan: its form's `plan`, posted on the ticket
+    /// (`docs/design/pipeline.md`, section 1).
+    Plan {
+        plan: String,
+    },
+    /// A plan verify: no findings passes the plan, any send it back to the
+    /// planner.
+    PlanVerify {
+        #[serde(default)]
+        findings: Vec<String>,
+    },
     /// A verify that ended well, as the host that ran it read its memory,
     /// swap and disk at the end. Its findings are in its `yard job end`
     /// form, which the conductor reads; the reading goes with them when the

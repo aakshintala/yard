@@ -441,6 +441,22 @@ impl Store {
         Ok(families)
     }
 
+    /// The families recorded on the ticket's plan jobs: a plan verify may
+    /// not run on one of them but at its list's last entry (models.md
+    /// section 3). Sorted, each once.
+    pub fn planner_families(&self, ticket: TicketId) -> Result<Vec<String>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT family FROM jobs JOIN runs ON runs.id = jobs.run_id
+             WHERE runs.ticket_id = ?1 AND kind = ?2 AND family IS NOT NULL
+             ORDER BY family",
+        )?;
+        let plan = text(&JobKind::Plan)?;
+        let families = statement
+            .query_map(params![ticket.0, plan], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        Ok(families)
+    }
+
     /// Record the commit a check is started on, before the runner is asked
     /// to start it.
     pub fn set_job_commit(&self, job: JobId, commit: &CommitSha) -> Result<(), StoreError> {

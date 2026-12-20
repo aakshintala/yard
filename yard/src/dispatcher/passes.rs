@@ -237,6 +237,8 @@ impl Dispatcher {
                 Step::Claim | Step::Questions => JobKind::Questions,
                 Step::Diagnose => JobKind::Diagnose,
                 Step::Build => JobKind::Build,
+                Step::Plan => JobKind::Plan,
+                Step::PlanVerify => JobKind::PlanVerify,
                 _ => return None,
             };
             let tier = facts.tier(ticket.tier);

@@ -1,0 +1,141 @@
+//! A ticket through `plan`, `plan_verify` and `build` on the fakes
+//! (pipeline.md section 1, models.md section 3, t-1198).
+
+use super::*;
+use crate::ports::job_runner::live;
+
+/// A runner entry of `model` and `family`.
+fn entry(model: &str, family: &str) -> live::Model {
+    live::Model {
+        harness: None,
+        model: model.to_string(),
+        effort: None,
+        family: family.to_string(),
+        provider: format!("model:{model}"),
+        quota_key: None,
+    }
+}
+
+/// A world on the planned pipeline, planning on family `a` and verifying
+/// from `verify`.
+fn planned(name: &str, verify: Vec<live::Model>) -> World {
+    let mut world = World::new(name);
+    let text =
+        crate::conductor::pipeline_load::plan::PLANNED.replace("pipeline.p", "pipeline.default");
+    world.config.pipelines = crate::conductor::pipeline_load::load(&text).unwrap();
+    for tier in Tier::ALL {
+        world
+            .jobs
+            .use_list(JobKind::Plan, tier, vec![entry("model-plan", "family-a")]);
+        world
+            .jobs
+            .use_list(JobKind::PlanVerify, tier, verify.clone());
+    }
+    world.new_ticket("Work", &[]);
+    world
+}
+
+/// Each `job.model_picked` on t-1: the job's kind, by its job row, and the
+/// model.
+fn picked(world: &World) -> Vec<(JobKind, String)> {
+    let jobs = world.store.jobs(TicketId(1)).unwrap();
+    world
+        .store
+        .events(TicketId(1))
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.name == "job.model_picked")
+        .map(|e| {
+            let id = e.payload["job"].as_i64().unwrap();
+            let job = jobs.iter().find(|job| job.id.0 == id).unwrap();
+            (job.kind, e.payload["model"].as_str().unwrap().to_string())
+        })
+        .collect()
+}
+
+/// The plan verify sends the plan back once; the planner revises it with
+/// the findings, verify passes it, and the build reads the plan.
+#[test]
+fn a_ticket_runs_plan_then_plan_verify_then_build() {
+    let world = planned("plan-runs", vec![entry("model-verify", "family-b")]);
+    let back = JobOutput::PlanVerify {
+        findings: vec!["the plan names no test".to_string()],
+    };
+    world
+        .jobs
+        .script(JobKind::PlanVerify, JobState::Succeeded, back);
+    drive(&world);
+    let kinds: Vec<JobKind> = world.jobs.started().iter().map(|spec| spec.kind).collect();
+    assert_eq!(
+        kinds[..5],
+        [
+            JobKind::Plan,
+            JobKind::PlanVerify,
+            JobKind::Plan,
+            JobKind::PlanVerify,
+            JobKind::Build
+        ],
+        "{kinds:?}"
+    );
+    let specs = world.jobs.started();
+    assert!(
+        specs[2].brief.contains("the plan names no test"),
+        "{}",
+        specs[2].brief
+    );
+    assert!(specs[3].brief.contains("## Plan"), "{}", specs[3].brief);
+    assert!(specs[4].brief.contains("## Plan"), "{}", specs[4].brief);
+    let names: Vec<String> = world
+        .store
+        .events(TicketId(1))
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .filter(|name| name.starts_with("plan"))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "plan.done",
+            "plan_verify.done",
+            "plan.done",
+            "plan_verify.done"
+        ]
+    );
+}
+
+/// The verify list's first entry is the planner's family: the plan verify
+/// passes it over for another family's, and takes the planner's family
+/// only at the list's last entry, its fallback.
+#[test]
+fn plan_verify_runs_on_another_family_than_the_plan() {
+    let world = planned(
+        "plan-family",
+        vec![
+            entry("model-verify-a", "family-a"),
+            entry("model-verify-b", "family-b"),
+        ],
+    );
+    drive(&world);
+    let picks = picked(&world);
+    assert_eq!(picks[0], (JobKind::Plan, "model-plan".to_string()));
+    assert_eq!(
+        picks[1],
+        (JobKind::PlanVerify, "model-verify-b".to_string()),
+        "{picks:?}"
+    );
+    assert_eq!(
+        world.store.planner_families(TicketId(1)).unwrap(),
+        ["family-a"]
+    );
+    // With only the planner's family on the list, its last entry is the
+    // fallback, and the plan verify runs there.
+    let world = planned("plan-fallback", vec![entry("model-verify-a", "family-a")]);
+    drive(&world);
+    let picks = picked(&world);
+    assert_eq!(
+        picks[1],
+        (JobKind::PlanVerify, "model-verify-a".to_string()),
+        "{picks:?}"
+    );
+}
