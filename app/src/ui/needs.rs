@@ -638,25 +638,14 @@ fn unread_entry(u: &Unread, k: &Kit) -> El {
     let first = u.last.line.lines().next().unwrap_or_default();
     let latest = format!("{}: {first}", home::name(&u.last.by));
     let (place, root, open): (String, String, Box<Open>) = match u.direct() {
-        Some(role) => match u.direct_thread.clone() {
-            Some(t) => {
-                let title = t.title.clone();
-                let open = move |st: &mut State| {
-                    let Some(origin) = home::origin(st) else {
-                        return;
-                    };
-                    super::thread::open(st, origin, t.id, t.title.clone())
-                };
-                ("Direct".to_owned(), title, Box::new(open))
-            }
-            None => {
-                let name = home::name(&role);
-                let open = move |st: &mut State| {
-                    super::channel::open(st, super::channel::Place::Role(role.clone()))
-                };
-                ("Direct".to_owned(), name, Box::new(open))
-            }
-        },
+        Some(role) => {
+            let title = match &u.direct_thread {
+                Some(t) => t.title.clone(),
+                None => home::name(&role),
+            };
+            let open = home::open_direct(role, u.direct_thread.clone(), u.last_id);
+            ("Direct".to_owned(), title, open)
+        }
         None => {
             let title = u.title.clone();
             let open = move |st: &mut State| {

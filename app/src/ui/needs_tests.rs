@@ -886,6 +886,29 @@ fn a_thread_inside_a_direct_conversation_is_titled_by_its_headline_and_opens_it(
 }
 
 #[test]
+fn a_standing_topic_in_needs_you_reads_direct_and_the_role_never_the_root_post() {
+    // Needs you's row for a standing topic, which the server keeps out of Unread (t-1169).
+    let fake = Arc::new(Fake::console());
+    let mut needs_you = three();
+    let root = "The standing topic between the owner and design (roles.md section 10): the owner's notes";
+    needs_you["topics"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": 77, "kind": "question", "title": root, "label": root, "asked_by": "design",
+        "last_at": 1796219000000i64, "work": null, "last_id": 86,
+        "direct_role": "design", "direct_thread": null}));
+    let mut rt = needs(&fake, PHONE);
+    fake.serve("/api/needs-you", needs_you.to_string());
+    reread_home(&mut rt);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design in Direct".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    click(&mut rt, "owed-77");
+    until(&mut rt, |st| {
+        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
+    });
+}
+
+#[test]
 fn pressing_an_unread_thread_opens_that_thread() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);

@@ -37,7 +37,7 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
         let mut value = thread_summary(store, roles, thread)?;
         value["place"] = json!(thread.place());
         value["asked_by"] = entry["asked_by"].clone();
-        direct(store, thread, &mut value)?;
+        direct(store, thread, false, &mut value)?;
         needs.push(value);
     }
     let mut unread: Vec<&Thread> = all
@@ -52,7 +52,7 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
             let mut value = thread_summary(store, roles, thread)?;
             value["place"] = json!(thread.place());
             value["last"] = json!({ "by": last.sender, "line": last.headline() });
-            direct(store, thread, &mut value)?;
+            direct(store, thread, true, &mut value)?;
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
@@ -63,9 +63,25 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
 /// `direct_thread: {id, title}`, the thread inside the conversation that holds its newest post,
 /// null when that post is a top-level message. Both are null for any other thread. The
 /// standing topic's root is `yardd`'s note, never a title (app.md, Inbox rows).
-fn direct(store: &Store, thread: &Thread, value: &mut Value) -> Result<(), StoreError> {
+pub(super) fn direct(
+    store: &Store,
+    thread: &Thread,
+    unread: bool,
+    value: &mut Value,
+) -> Result<(), StoreError> {
     let role = store.standing_role(thread.topic.root.id)?;
-    let last = thread.last();
+    // The row is about the newest unread post, not the newest post: another thread of the
+    // conversation may hold a newer one the owner has seen or wrote.
+    let last = match thread.newest_unread().filter(|_| role.is_some()) {
+        Some(post) => post,
+        None => thread.last(),
+    };
+    if role.is_some() {
+        value["last_id"] = json!(last.id);
+    }
+    if unread && role.is_some() {
+        value["last"] = json!({ "by": last.sender, "line": last.headline() });
+    }
     let top = thread
         .dm
         .as_ref()
@@ -221,6 +237,27 @@ mod tests {
             json!({"id": note, "title": "From owner."})
         );
         assert_eq!(entry["last_id"], json!(inside));
+    }
+
+    #[test]
+    fn a_standing_topic_entry_is_about_its_newest_unread_post_not_its_newest_post() {
+        let (store, clock) = crate::store::testing::store();
+        let tick = || clock.advance(Duration::from_secs(60));
+        let standing = store.open_standing_topic("flywheel").unwrap();
+        tick();
+        let a = post(&store, OWNER, "flywheel", PostKind::Post, None);
+        tick();
+        let b = post(&store, OWNER, "flywheel", PostKind::Post, None);
+        tick();
+        let unread_in_a = post(&store, "flywheel", "", PostKind::Post, Some(a));
+        tick();
+        let seen_in_b = post(&store, "flywheel", "", PostKind::Post, Some(b));
+        store.mark_read(b, seen_in_b).unwrap();
+        let found = inbox(&store, &ROLES).unwrap();
+        assert_eq!(ids(&found, "unread"), vec![standing]);
+        let entry = &found["unread"][0];
+        assert_eq!(entry["last_id"], json!(unread_in_a));
+        assert_eq!(entry["direct_thread"]["id"], json!(a));
     }
 
     #[test]

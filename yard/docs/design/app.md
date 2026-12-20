@@ -342,10 +342,10 @@ An Unread row in Inbox (`GET /api/inbox`) shows the thread's place, its root cut
 
 - Label: "Direct", never the channel the topic is stored under nor the read's `place`.
 - Title: the role's name ("Design"); for a thread inside the conversation, the headline of the thread's top-level message (`direct_thread.title`).
-- Line: the newest post, its sender and headline, as for any row.
-- A press opens the Direct conversation, which opens at its foot, where the newest post is; for a thread inside it, that thread's screen.
+- Line: the newest unread post, its sender and headline, as for any row.
+- A press opens the Direct conversation scrolled to that post (`last_id`) when it is a top-level message, even if newer messages have come since; for a thread inside it, that thread's screen.
 
-The read marks such an entry with `direct_role`, and `direct_thread` when the newest post is in a thread inside it. A server older than those fields is read by the root: `yardd`'s note opening a standing topic starts "The standing topic between the owner and <role>", and a row whose root starts so is drawn as that role's Direct row. The standing topic's root post is never shown as a title or a preview anywhere in the app. Inbox is the only screen that draws this row; a Home or notification row that comes to draw it follows the same rule.
+The read marks such an entry with `direct_role`, and `direct_thread` when the newest unread post is in a thread inside it; Needs you's rows (`GET /api/needs-you`) carry both too, so a standing topic's Needs you row, on Inbox and on Home, is drawn the same way: "Direct"'s title, the role's name or the thread's headline, never the root. A server older than those fields is read by the root: `yardd`'s note opening a standing topic starts "The standing topic between the owner and <role>", and a row whose root starts so is drawn as that role's Direct row; such a server says nothing of threads, so the row names the role and opens the conversation even when the post is inside a thread. The standing topic's root post is never shown as a title or a preview anywhere in the app. A notification row that comes to draw it follows the same rule.
 
 ## A reply that is sent
 
