@@ -42,8 +42,8 @@ settings-address "" 757 702 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 109 769 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
-- "5" 357 743 7 12 bg=#e0e0e0 ink=#806000
+bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 357 743 7 12 bg=#e0e0e0 ink=#806000
 - "Inbox" 327 769 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 450 742 217 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 539 769 38 12 bg=#e0e0e0 ink=#606060

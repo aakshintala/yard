@@ -98,9 +98,8 @@ elements lists only visible elements with a non-zero rect (D-943-2): an element 
 | `card <title>` | A question with a form card | `id` |
 | `note <thread id> <text>` | A reply in that thread | `id` |
 | `dm <text>` | A Direct message from flywheel to the owner, on flywheel's page | `id` |
-| `permission [command]` | A permission request from flywheel, waiting on the owner; `\n` in the command is a line break, and more than four lines or 2,000 bytes shows "Show all" | `thread`, `request` |
 
-Home reads every 10 s of frame time, so `frames 620` after a store step lets it show; the permission step answers the request it just made, so two in a row give two requests. A run takes at most 300 commands (`qa::BUDGET`); after that every command is refused. The render is the tests' headless one, Linux's rasteriser with the fonts of Check a screen, so a finding says it was seen headless; what needs the real device stays with the owner's install.
+Home reads every 10 s of frame time, so `frames 620` after a store step lets it show. A run takes at most 300 commands (`qa::BUDGET`); after that every command is refused. The render is the tests' headless one, Linux's rasteriser with the fonts of Check a screen, so a finding says it was seen headless; what needs the real device stays with the owner's install.
 
 ## Where code goes
 

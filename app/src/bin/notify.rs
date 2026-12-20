@@ -1,9 +1,9 @@
 //! `yard-notify`: the iPhone's notification service extension (app.md, Encrypted notifications).
 //! iOS runs it for each notification sent with `mutable-content`; it opens the `ct` and `enc`
 //! `yardd` sealed to this device's key (`push_key::open`), shows the thread's title as the body
-//! and adds the card's id and the console's origin to the user info as `card_id` and `origin`, for
-//! the buttons. When nothing opens (no key kept, an old subscription, a failed decryption) the
-//! notification is shown as it came, the role-only line, and without its category: no buttons.
+//! and adds the card's id and the console's origin to the user info as `card_id` and `origin`.
+//! When nothing opens (no key kept, an old subscription, a failed decryption) the notification is
+//! shown as it came, the role-only line.
 //!
 //! It is its own binary inside the app's bundle (`PlugIns/YardNotify.appex`, built by
 //! `install.py`), so it links none of Rune and stays far under the system's memory limit for an
@@ -138,14 +138,6 @@ mod extension {
             }
         }
 
-        fn clear_category(&mut self) {
-            let none = NSString::from_str("");
-            // SAFETY: `setCategoryIdentifier:` takes an NSString; the empty one is no category.
-            unsafe {
-                let _: () = msg_send![&*self.0, setCategoryIdentifier: &*none];
-            }
-        }
-
         fn set_info(&mut self, key: &str, value: &str) {
             let Some(class) = AnyClass::get(c"NSMutableDictionary") else {
                 return;
@@ -195,9 +187,6 @@ mod extension {
                 let content: Retained<AnyObject> = msg_send![content_class, new];
                 let role = NSString::from_str("Role: needs you");
                 let _: () = msg_send![&*content, setBody: &*role];
-                // What `yardd` names on a permission card, before anything is opened.
-                let category = NSString::from_str("permission");
-                let _: () = msg_send![&*content, setCategoryIdentifier: &*category];
                 let _: () = msg_send![&*content, setUserInfo: &*dict];
                 let id = NSString::from_str("thread-9");
                 let none: *const AnyObject = std::ptr::null();
@@ -205,8 +194,8 @@ mod extension {
             }
         }
 
-        /// What the content handler was given: the body, the user info's strings and the category.
-        fn delivered(request: &AnyObject) -> (String, Vec<(String, String)>, String) {
+        /// What the content handler was given: the body and the user info's strings.
+        fn delivered(request: &AnyObject) -> (String, Vec<(String, String)>) {
             register();
             let class = AnyClass::get(PRINCIPAL).expect("the principal class is registered");
             let got: Rc<RefCell<Option<Retained<AnyObject>>>> = Rc::default();
@@ -237,8 +226,7 @@ mod extension {
                 }
             }
             all.sort();
-            let category: Retained<NSString> = unsafe { msg_send![&*shown.0, categoryIdentifier] };
-            (body.to_string(), all, category.to_string())
+            (body.to_string(), all)
         }
 
         fn keep(store: Memory) {
@@ -268,9 +256,8 @@ mod extension {
             keep(store);
             let (ct, enc) = (STANDARD.encode(ct), STANDARD.encode(enc.to_bytes()));
             let req = request(&[("thread", "9"), ("ct", &ct), ("enc", &enc)]);
-            let (body, info, category) = delivered(&req);
+            let (body, info) = delivered(&req);
             assert_eq!(body, "Fix the flaky test");
-            assert_eq!(category, "permission", "the buttons stay");
             let info: Vec<(&str, &str)> = info.iter().map(|(k, v)| (&**k, &**v)).collect();
             assert!(info.contains(&("card_id", "42")), "{info:?}");
             assert!(
@@ -283,16 +270,14 @@ mod extension {
         #[test]
         fn a_notification_with_nothing_sealed_or_the_wrong_key_is_delivered_as_it_came() {
             keep(Memory::default());
-            let (body, info, category) = delivered(&request(&[("thread", "9")]));
+            let (body, info) = delivered(&request(&[("thread", "9")]));
             assert_eq!(body, "Role: needs you");
             assert_eq!(info, vec![("thread".to_owned(), "9".to_owned())]);
-            assert_eq!(category, "", "no key: no buttons");
             // Sealed text that does not open.
             let req = request(&[("thread", "9"), ("ct", "AAAA"), ("enc", "AAAA")]);
-            let (body, info, category) = delivered(&req);
+            let (body, info) = delivered(&req);
             assert_eq!(body, "Role: needs you");
             assert!(info.iter().all(|(k, _)| k != "card_id"), "{info:?}");
-            assert_eq!(category, "", "a failed decryption: no buttons");
         }
     }
 }

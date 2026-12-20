@@ -385,7 +385,7 @@ fn the_not_sent_cases_send_nothing() {
     assert!(bench.tick().is_empty(), "a thread the owner left");
 }
 
-/// Each switch holds back its kind, and the fourth sends every reply in a
+/// Each switch holds back its kind, and the third sends every reply in a
 /// thread the owner is in.
 #[test]
 fn the_switches_hold_back_their_kind() {
@@ -402,21 +402,11 @@ fn the_switches_hold_back_their_kind() {
     bench.switches(|s| s.replies = true);
     bench.post("surveyor", OWNER, PostKind::Post, Some(root), "Done");
     assert_eq!(bench.tick().len(), 1, "every reply, when on");
-    bench.switches(|s| s.permission = false);
-    bench
-        .pusher
-        .notify(
-            &bench.store,
-            &Notice::permission("surveyor", root, Timestamp(9_000_000)),
-        )
-        .unwrap();
-    assert!(bench.fake.take().is_empty(), "permission off");
 }
 
-/// One notification per thread in 60 seconds; a permission card is sent
-/// every time.
+/// One notification per thread in 60 seconds.
 #[test]
-fn a_thread_is_sent_at_most_once_a_minute_but_a_permission_card_always() {
+fn a_thread_is_sent_at_most_once_a_minute() {
     let mut bench = bench("minute");
     bench.device(1);
     // Each tag enters Needs you afresh: the owner writes in between.
@@ -432,14 +422,6 @@ fn a_thread_is_sent_at_most_once_a_minute_but_a_permission_card_always() {
     bench.pass(Duration::from_secs(1));
     bench.tag(Some(root), "Three?");
     assert_eq!(bench.tick().len(), 1, "a minute on");
-    let expires = Timestamp(bench.clock.now().0 + 600_000);
-    for _ in 0..2 {
-        bench
-            .pusher
-            .notify(&bench.store, &Notice::permission("surveyor", root, expires))
-            .unwrap();
-    }
-    assert_eq!(bench.fake.take().len(), 2);
 }
 
 /// A device whose console was in view in the last 15 seconds is skipped;
@@ -470,7 +452,6 @@ fn a_test_reaches_every_device_past_every_rule() {
     bench
         .store
         .set_push_switches(PushSwitches {
-            permission: false,
             needs_you: false,
             alerts: false,
             replies: false,
@@ -488,37 +469,6 @@ fn a_test_reaches_every_device_past_every_rule() {
         );
     }
     assert!(bench.tick().is_empty());
-}
-
-/// A permission card is sent `high` with the time left before it expires,
-/// its body is "wants to run a command" and the command is not in it; an
-/// expired card is not sent.
-#[test]
-fn a_permission_card_is_high_for_the_time_left_and_never_carries_its_command() {
-    let mut bench = bench("permission");
-    let phone = bench.device(1);
-    let root = bench.post("surveyor", OWNER, PostKind::Post, None, "rm -rf target");
-    bench.tick();
-    let expires = Timestamp(bench.clock.now().0 + 300_000);
-    bench
-        .pusher
-        .notify(&bench.store, &Notice::permission("surveyor", root, expires))
-        .unwrap();
-    let got = bench.fake.take();
-    assert_eq!(got[0].headers["urgency"], "high");
-    assert_eq!(got[0].headers["ttl"], "300");
-    let payload = phone.open(&got[0]);
-    assert_eq!(
-        payload,
-        json!({ "role": "surveyor", "title": "wants to run a command", "thread": root })
-    );
-    assert!(!payload.to_string().contains("rm -rf"));
-    bench.pass(Duration::from_secs(300));
-    bench
-        .pusher
-        .notify(&bench.store, &Notice::permission("surveyor", root, expires))
-        .unwrap();
-    assert!(bench.fake.take().is_empty(), "expired");
 }
 
 fn audit(store: &Store, action: &str) -> Vec<Value> {
@@ -867,7 +817,7 @@ fn the_minute_is_spent_only_by_a_send() {
 
 /// A failed send is tried again only if the rules still send it: the kind's
 /// switch, the owner's subscription and the device's console in view are asked
-/// again. A permission card is held by neither the subscription nor the minute.
+/// again.
 #[test]
 fn a_retry_asks_the_rules_again() {
     let failing = |name: &str| {
@@ -895,25 +845,6 @@ fn a_retry_asks_the_rules_again() {
     let (mut bench, _, _) = failing("retry-same");
     bench.pass(Duration::from_secs(1));
     assert_eq!(bench.tick().len(), 1);
-    // A permission card is retried in a thread the owner left.
-    let mut bench = self::bench("retry-permission");
-    bench.device(1);
-    let root = bench.post("surveyor", OWNER, PostKind::Post, None, "Status");
-    bench.tick();
-    bench.store.unsubscribe_topic(root, OWNER).unwrap();
-    bench.fake.answer(500, None);
-    let expires = Timestamp(bench.clock.now().0 + 600_000);
-    bench
-        .pusher
-        .notify(&bench.store, &Notice::permission("surveyor", root, expires))
-        .unwrap();
-    assert_eq!(bench.fake.take().len(), 1);
-    bench.pass(Duration::from_secs(30));
-    assert_eq!(
-        bench.tick().len(),
-        1,
-        "a permission card passes an unsubscribe"
-    );
 }
 
 /// A key that cannot be read for a tick loses no queued retry: once it is

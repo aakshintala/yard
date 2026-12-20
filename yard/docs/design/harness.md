@@ -254,6 +254,8 @@ API, for the console: `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}
 
 A role's session runs with nobody at its terminal. When its harness asks "may I run this", nobody there can answer. Yard starts the harness (section 1), so it takes the question and puts it to the owner on the console.
 
+Being removed (t-1183). The console and the app no longer show or answer a permission card, and `POST /api/permissions/{id}` is gone (t-1184): a request waits until it expires, and its post is hidden and kept out of Needs you (D-1184-1). The prompt tool and the store table stay until t-1185 removes them.
+
 ### What is routed
 
 | Case | Rule |

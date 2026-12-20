@@ -120,7 +120,7 @@ pub struct Thread {
     /// marked, with the time its mark goes (app.md, Links in a post).
     goto: Option<u64>,
     lit: Option<(u64, f64)>,
-    /// What the owner has done to the thread's question, form and permission cards.
+    /// What the owner has done to the thread's question and form cards.
     pub(super) cards: super::cards::Cards,
     /// The controls on `yardd`'s cards to the owner: a write out, and what the last came to.
     pub(super) owner: super::owner_cards::Owner,
@@ -1339,9 +1339,8 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
         }
         main = main.child(head);
     }
-    let (mut said, ticked) = match (&t.read, &p.question, &p.permission) {
-        (Read::Ready(thread), Some(q), _) => (cards::question(t, thread, p, q, k), false),
-        (_, None, Some(perm)) => (cards::permission(t, p, perm, k), false),
+    let (mut said, ticked) = match (&t.read, &p.question) {
+        (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k), false),
         _ => body(t, p, k),
     };
     if let Some(c) = super::owner_cards::controls(t, p, k) {

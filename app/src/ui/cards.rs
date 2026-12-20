@@ -1,11 +1,9 @@
 //! The cards a thread draws under a post, as the page does (app.md, ticket 7): a question's card
-//! (console-api.md, Amendment 20), a role's form card (console-cards.md, version 1) and a
-//! permission card (Amendment 8). Each answers from its own controls; a card the app cannot
+//! (console-api.md, Amendment 20) and a role's form card (console-cards.md, version 1). Each
+//! answers from its own controls; a card the app cannot
 //! draw shows its text form, and the reply box answers it.
 
-use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
 use std::sync::Arc;
 
 use rune::{El, TextEdit, Tx, col, el, row, text};
@@ -20,33 +18,7 @@ use serde_json::{Map, Value};
 use super::thread::{Thread, find, find_uid, refresh};
 use super::{Screen, State, home};
 use crate::client::picture::WriteError;
-use crate::client::thread::{
-    self as client, Field, FormCard, Permission, Post, Question, QuestionOption,
-};
-
-/// A permission's input longer than this shows its first part and "Show all" (Amendment 8).
-const INPUT: usize = 2000;
-
-/// A permission's command shows this many lines, then "Show all" (D-788-1): a permission is
-/// answered at a glance, so Allow once and Deny stay close under it on a phone's first screen.
-const SHOWN: usize = 4;
-
-/// The narrowest a permission card's command is laid out in, in points (D-788-10): the smallest
-/// supported iPhone screen (320) less the thread's padding (2 x 16), a post's side column and gap
-/// (28 + 10), the card's padding (2 x 12) and the command box's (2 x 8). A command is judged at
-/// this width only until the card is first laid out, so before then a command that might wrap
-/// past [`SHOWN`] lines offers "Show all".
-const NARROWEST: f32 = 320.0 - 2.0 * 16.0 - (28.0 + 10.0) - 2.0 * 12.0 - 2.0 * 8.0;
-
-/// Whether `input` takes more than [`SHOWN`] lines at `width`, the command's laid-out width, in
-/// `k`'s monospace face, as the text system lays it out: its measured height against [`SHOWN`]
-/// line heights, from its own glyph widths, so full-width and fallback glyphs count as wide as
-/// they are drawn.
-fn over_shown(input: &str, k: &Kit, width: f32) -> bool {
-    let (_, one) = rune::text::measure("x", &[], k.ty.mono, None);
-    let (_, all) = rune::text::measure(input, &[], k.ty.mono, Some(width));
-    one > 0.0 && (all / one).round() as usize > SHOWN
-}
+use crate::client::thread::{self as client, Field, FormCard, Post, Question, QuestionOption};
 
 /// What the owner has done to a thread's cards and not sent.
 #[derive(Default)]
@@ -57,15 +29,6 @@ pub struct Cards {
     unfolded: HashSet<u64>,
     /// Each live form card's controls, from its starting values.
     forms: HashMap<u64, Form>,
-    /// Permission cards whose Deny opened its note.
-    deny: HashMap<u64, TextEdit>,
-    /// Permission inputs opened with "Show all".
-    all: HashSet<u64>,
-    /// Each permission command's laid-out width, by post, read from the layout (D-788-1).
-    /// Held in cells because Rune's exact layout watch has no state to write to; 0 is unmeasured.
-    widths: RefCell<HashMap<u64, Rc<Cell<f32>>>>,
-    /// The whole input of a permission whose thread read cut it (`input_more`), by post.
-    whole: HashMap<u64, Whole>,
     /// An answer of a card is out.
     pub sending: bool,
     /// Why a card's answer was not taken, by its post.
@@ -74,13 +37,6 @@ pub struct Cards {
     /// holds what the answer sent besides its option, to clear from the reply box once the read
     /// shows it was taken.
     unsure: HashMap<u64, Submitted>,
-}
-
-/// The whole input of a permission request, read when "Show all" is pressed.
-enum Whole {
-    Loading,
-    Ready(String),
-    Failed,
 }
 
 /// What an option answer sent besides the option: the reply box's draft as it was, the note
@@ -152,11 +108,10 @@ impl Cards {
     pub fn settle(&mut self, thread: &client::Thread) -> Vec<Submitted> {
         let waits = |post: u64| {
             thread.state == "open"
-                && thread.posts.iter().any(|p| {
-                    p.id == post
-                        && p.answered.is_none()
-                        && p.permission.as_ref().is_none_or(|x| x.state == "waiting")
-                })
+                && thread
+                    .posts
+                    .iter()
+                    .any(|p| p.id == post && p.answered.is_none())
         };
         if self.pick.as_ref().is_some_and(|(post, _)| !waits(*post)) {
             self.pick = None;
@@ -370,9 +325,8 @@ fn cards(st: &mut State, id: u64) -> Option<&mut Cards> {
     find(st, id).map(|t| &mut t.cards)
 }
 
-/// The text box of a card in thread `id`: a form field's, by its key, or a deny note's when
-/// `key` is `None`. A spare one when the thread or the card has gone under an edit.
-fn edit<'a>(st: &'a mut State, id: u64, post: u64, key: Option<&str>) -> &'a mut TextEdit {
+/// The text box of a form field in thread `id`, by its key. A spare one when the thread or the card has gone under an edit.
+fn edit<'a>(st: &'a mut State, id: u64, post: u64, key: &str) -> &'a mut TextEdit {
     let State {
         screens,
         spare,
@@ -383,10 +337,7 @@ fn edit<'a>(st: &'a mut State, id: u64, post: u64, key: Option<&str>) -> &'a mut
         .iter_mut()
         .filter(|(i, _)| nav.entries().contains(i))
         .find_map(|(_, s)| match s {
-            Screen::Thread(t) if t.id == id => match key {
-                Some(key) => t.cards.forms.get_mut(&post)?.edits.get_mut(key),
-                None => t.cards.deny.get_mut(&post),
-            },
+            Screen::Thread(t) if t.id == id => t.cards.forms.get_mut(&post)?.edits.get_mut(key),
             _ => None,
         })
         .unwrap_or(spare)
@@ -396,9 +347,9 @@ fn edit<'a>(st: &'a mut State, id: u64, post: u64, key: Option<&str>) -> &'a mut
 fn edits(
     id: u64,
     post: u64,
-    key: Option<String>,
+    key: String,
 ) -> impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static {
-    move |st| edit(st, id, post, key.as_deref())
+    move |st| edit(st, id, post, &key)
 }
 
 /// The date picker of a form field in thread `id`, by its key; a spare one when the thread or
@@ -641,75 +592,6 @@ fn press_button(st: &mut State, id: u64, post: u64, source: String) {
             }
         }),
     );
-}
-
-fn answer_permission(st: &mut State, id: u64, post: u64, perm: String, allow: bool) {
-    let Some(t) = find(st, id) else { return };
-    let note = t
-        .cards
-        .deny
-        .get(&post)
-        .map(|e| e.text.clone())
-        .unwrap_or_default();
-    let origin = t.origin.clone();
-    let work: Work = Arc::new(move |fetch| client::permission(fetch, &origin, &perm, allow, &note));
-    answer(
-        st,
-        id,
-        post,
-        work,
-        Arc::new(move |st, _| {
-            if let Some(c) = cards(st, id) {
-                c.deny.remove(&post);
-            }
-        }),
-    );
-}
-
-/// Show all, or Show less, on a permission's input. Opening one the thread read cut
-/// (`input_more`) reads the whole of it from the console once; a read that fails closes it
-/// again, with a line that says so.
-fn show_all(st: &mut State, id: u64, post: u64, perm: &str, more: bool) {
-    let Some(t) = find(st, id) else { return };
-    let c = &mut t.cards;
-    if c.all.remove(&post) {
-        return;
-    }
-    c.all.insert(post);
-    if !more || matches!(c.whole.get(&post), Some(Whole::Loading | Whole::Ready(_))) {
-        return;
-    }
-    c.whole.insert(post, Whole::Loading);
-    let (uid, origin, perm) = (t.uid(), t.origin.clone(), perm.to_owned());
-    let started = super::run(
-        st,
-        move |fetch| client::permission_input(fetch, &origin, &perm),
-        move |st, answer, _| {
-            if let Some(t) = find_uid(st, id, uid) {
-                match answer {
-                    Ok(input) => drop(t.cards.whole.insert(post, Whole::Ready(input))),
-                    Err(_) => failed(&mut t.cards, post),
-                }
-            }
-        },
-    );
-    if !started && let Some(c) = cards(st, id) {
-        failed(c, post);
-    }
-}
-
-/// The first `INPUT` bytes of a permission's input, ended on a character.
-fn first(input: &str) -> &str {
-    let mut end = input.len().min(INPUT);
-    while !input.is_char_boundary(end) {
-        end -= 1;
-    }
-    &input[..end]
-}
-
-fn failed(c: &mut Cards, post: u64) {
-    c.all.remove(&post);
-    c.whole.insert(post, Whole::Failed);
 }
 
 fn flip(
@@ -1226,7 +1108,7 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
             .placeholder(placeholder)
             .read_only(!on)
             .width(None)
-            .on_edit(edits(id, post, Some(key.to_owned())))
+            .on_edit(edits(id, post, key.to_owned()))
             .build(k)
     };
     let control = match f {
@@ -1239,7 +1121,7 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
                     .auto_grow(2, 8)
                     .width(None)
                     .read_only(!on)
-                    .on_edit(edits(id, post, Some(key.to_owned())))
+                    .on_edit(edits(id, post, key.to_owned()))
                     .build(k)
             } else {
                 boxed(&edit, "")
@@ -1341,215 +1223,6 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
     el().key(fkey).w_full().min_w(0.0).child(control)
 }
 
-/// A permission card, in place of its post's text: what the role wants to run, why, and Allow
-/// once and Deny while it waits; answered or expired, the line that says which.
-pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
-    let (id, post) = (t.id, p.id);
-    let role = home::name(&p.sender);
-    let waiting = perm.state == "waiting";
-    let mut out = frame(format!("permission-{post}"), waiting, k).child(
-        text(format!("{role} wants to run a command"))
-            .font(k.ty.ui_medium)
-            .color(k.c.text_base)
-            .wrap()
-            .w_full(),
-    );
-    if !perm.reason.trim().is_empty() {
-        out = out
-            .child(small(format!("{role} says"), k))
-            .child(line(perm.reason.clone(), k).key(format!("reason-{post}")));
-    }
-    let open = t.cards.all.contains(&post);
-    let whole = t.cards.whole.get(&post);
-    let cut = super::thread::cut_at(&perm.input, INPUT);
-    // Open or closed, the command the thread read holds is cut at INPUT bytes (D-788-1). The rest
-    // of one the console cut (`input_more`) is read whole on Show all (app.md, Cards).
-    fn capped(s: &str) -> &str {
-        super::thread::cut_at(s, INPUT).unwrap_or(s)
-    }
-    let input = match (open, whole) {
-        (true, Some(Whole::Ready(all))) => first(all),
-        (false, _) => cut.unwrap_or(&perm.input),
-        _ => capped(&perm.input),
-    };
-    out = out.child(
-        col()
-            .w_full()
-            .min_w(0.0)
-            .padding(8.0)
-            .radius(6.0)
-            .fill(k.c.layer_01)
-            .gap(4.0)
-            .child(
-                text(perm.tool.clone())
-                    .font(k.ty.mono)
-                    .color(k.c.text_muted),
-            )
-            .child({
-                let measured = Rc::clone(t.cards.widths.borrow_mut().entry(post).or_default());
-                let shown = text(input.to_owned())
-                    .font(k.ty.mono)
-                    .color(k.c.text_base)
-                    .w_full()
-                    .key(format!("input-{post}"))
-                    .on_layout_any_exact(move |[_, _, w, _], tx| {
-                        // Only a new width runs the view again, not a scroll that moves it. Any
-                        // change counts, with no deadband: a word can cross a wrap boundary by
-                        // a fraction of a point.
-                        if measured.replace(w) == w {
-                            tx.live_only();
-                        }
-                    });
-                if open {
-                    shown.wrap()
-                } else {
-                    shown.max_lines(SHOWN)
-                }
-            }),
-    );
-    // Closed, the command shows its first lines (D-788-1). The thread read cuts a long input and
-    // says so (`input_more`): the rest is read when the owner asks, so Allow once is never
-    // pressed on a command the owner could not read.
-    let width = t.cards.widths.borrow().get(&post).map_or(0.0, |w| w.get());
-    let width = if width > 0.0 { width } else { NARROWEST };
-    // An open command keeps its Show less at any width, so a column widened past the point where
-    // the command fits cannot leave it open with no way to close it.
-    if perm.input_more || cut.is_some() || open || over_shown(&perm.input, k, width) {
-        let (perm_id, more) = (perm.key(), perm.input_more);
-        out = out.child(row().key(format!("show-all-row-{post}")).child(ghost(
-            if open { "Show less" } else { "Show all" },
-            format!("show-all-{post}"),
-            k,
-            move |st: &mut State| show_all(st, id, post, &perm_id, more),
-        )));
-        let note = match whole {
-            Some(Whole::Loading) if open => Some("Reading the rest of the command"),
-            Some(Whole::Failed) => {
-                Some("Could not read the rest of the command. Show all tries again")
-            }
-            _ => None,
-        };
-        if let Some(note) = note {
-            out = out.child(small(note.to_owned(), k).key(format!("input-note-{post}")));
-        }
-    }
-    if perm.hidden > 0 {
-        let n = perm.hidden;
-        out = out.child(small(
-            format!(
-                "{n} {} hidden: Allow runs the full command",
-                if n == 1 { "value" } else { "values" }
-            ),
-            k,
-        ));
-    }
-    if perm.asked_before > 0 {
-        out = out.child(small(
-            format!("Asked {} times this week. A standing rule is yours to add in the harness's settings", perm.asked_before),
-            k,
-        ));
-    }
-    let at = |ms: Option<i64>| ms.map_or(String::new(), |ms| format!(" {}", super::when(ms)));
-    let state = match perm.state.as_str() {
-        "waiting" => None,
-        "allowed" => Some(format!("Allowed{}", at(perm.answered_at))),
-        "denied" => Some(format!("Denied{}", at(perm.answered_at))),
-        "expired" => Some(format!("Not answered{}", at(perm.expires_at))),
-        other => Some(other.to_owned()),
-    };
-    match state {
-        None => {
-            out = out.child(small(format!("Asked {}", super::when(perm.asked_at)), k));
-            let key = perm.key();
-            let busy = t.cards.sending;
-            match t.cards.deny.get(&post) {
-                None => {
-                    let allow = key.clone();
-                    out = out.child(
-                        row()
-                            .w_full()
-                            .flex_wrap()
-                            .gap(8.0)
-                            .child(
-                                Button::new("Allow once")
-                                    .variant(ButtonVariant::Neutral)
-                                    .disabled(busy)
-                                    .on_press(move |st: &mut State| {
-                                        answer_permission(st, id, post, allow.clone(), true)
-                                    })
-                                    .build(k)
-                                    .key(format!("allow-{post}")),
-                            )
-                            .child(
-                                Button::new("Deny")
-                                    .variant(ButtonVariant::Outline)
-                                    .disabled(busy)
-                                    .on_press(move |st: &mut State| {
-                                        if let Some(c) = cards(st, id) {
-                                            c.deny.insert(post, TextEdit::default());
-                                        }
-                                    })
-                                    .build(k)
-                                    .key(format!("deny-{post}")),
-                            ),
-                    );
-                }
-                Some(note) => {
-                    let send = key.clone();
-                    out = out.child(
-                        TextInput::new(note)
-                            .label("Why, if you want to say")
-                            .placeholder("Why, if you want to say")
-                            .width(None)
-                            .on_edit(edits(id, post, None))
-                            .on_submit(move |st: &mut State, _: &mut Tx| {
-                                answer_permission(st, id, post, send.clone(), false)
-                            })
-                            .build(k)
-                            .key(format!("deny-note-{post}")),
-                    );
-                    out = out.child(
-                        row()
-                            .gap(8.0)
-                            .child(
-                                Button::new("Deny")
-                                    .variant(ButtonVariant::Neutral)
-                                    .disabled(busy)
-                                    .on_press(move |st: &mut State| {
-                                        answer_permission(st, id, post, key.clone(), false)
-                                    })
-                                    .build(k)
-                                    .key(format!("deny-send-{post}")),
-                            )
-                            .child(ghost(
-                                "Cancel",
-                                format!("deny-cancel-{post}"),
-                                k,
-                                move |st: &mut State| {
-                                    if let Some(c) = cards(st, id) {
-                                        c.deny.remove(&post);
-                                    }
-                                },
-                            )),
-                    );
-                }
-            }
-        }
-        Some(state) => {
-            out = out.child(line(state, k).key(format!("permission-state-{post}")));
-            if perm.state == "denied"
-                && let Some(note) = perm.note.as_deref().filter(|n| !n.trim().is_empty())
-            {
-                out = out.child(small(note.to_owned(), k));
-            }
-        }
-    }
-    if let Some(e) = error_line(t, post, k) {
-        out = out.child(e);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -1619,15 +1292,6 @@ mod tests {
         assert!(has(rt, key), "no {key}");
         crate::ui_tests::click(rt, key);
         until(rt, settled);
-    }
-
-    /// Frames until the card's height stops moving: Show all and Show less animate it.
-    fn still(rt: &mut Runtime<State>) {
-        for _ in 0..120 {
-            if !rt.frame(1.0 / 60.0) && rt.wake_deadline().is_none() {
-                break;
-            }
-        }
     }
 
     fn typed(rt: &mut Runtime<State>, key: &str, words: &str) {
@@ -2105,278 +1769,6 @@ mod tests {
         }
     }
 
-    /// Thread 10 with post 19, a permission card from switchyard, in `state`.
-    fn permission_thread(fake: &Fake, state: &str) {
-        permission_with(fake, state, "systemctl --user restart yard-queue");
-    }
-
-    /// [`permission_thread`] asking to run `input`.
-    fn permission_with(fake: &Fake, state: &str, input: &str) {
-        let (state, input) = (state.to_owned(), input.to_owned());
-        serve(fake, 10, move |t| {
-            let mut p = post(t, 17).clone();
-            p["id"] = json!(19);
-            p["sender"] = json!("switchyard");
-            p["kind"] = json!("permission");
-            p["text"] = json!("Switchyard wants to run a command");
-            p["permission"] = json!({
-                "id": 7, "tool": "Bash", "reason": "Restart the queue on the box.",
-                "input": input, "hidden": 1,
-                "asked_at": 1796213200000_i64, "expires_at": 1796213800000_i64, "state": state,
-                "note": if state == "denied" { json!("Not during the merge.") } else { json!(null) },
-                "asked_before": 2, "answered_at": 1796213300000_i64
-            });
-            t["posts"].as_array_mut().unwrap().push(p);
-        });
-    }
-
-    #[test]
-    fn a_long_command_shows_four_lines_then_show_all_with_its_buttons_close_under_it() {
-        let fake = Arc::new(Fake::console());
-        let long: Vec<String> = (1..=30).map(|i| format!("echo step {i}")).collect();
-        permission_with(&fake, "waiting", &long.join("\n"));
-        let mut rt = opened(&fake, TALL, 10);
-        let line = |rt: &Runtime<State>| rect(rt, "input-19")[3];
-        let closed = line(&rt);
-        // Four lines of the monospace face, not thirty.
-        assert!(closed > 3.0 * 13.0 && closed < 5.0 * 20.0, "{closed}");
-        assert!(has(&rt, "show-all-19") && shows(&rt, "Show all"));
-        // Allow once sits close under the command, not a long scroll below it.
-        let (input, allow) = (rect(&rt, "input-19"), rect(&rt, "allow-19"));
-        assert!(
-            allow[1] - (input[1] + input[3]) < 200.0,
-            "{input:?} {allow:?}"
-        );
-        // Show all opens it in place, and Show less clamps it again.
-        click(&mut rt, "show-all-19");
-        still(&mut rt);
-        assert!(line(&rt) > 20.0 * 13.0, "{}", line(&rt));
-        assert!(shows(&rt, "Show less"));
-        click(&mut rt, "show-all-19");
-        still(&mut rt);
-        assert!((line(&rt) - closed).abs() < 0.5, "{closed} {}", line(&rt));
-        assert!(shows(&rt, "Show all"));
-        // A command of four lines or fewer has no Show all.
-        let fake = Arc::new(Fake::console());
-        permission_with(
-            &fake,
-            "waiting",
-            "cd yard\ncargo build\ncargo test\ngit status",
-        );
-        let rt = opened(&fake, TALL, 10);
-        assert!(has(&rt, "input-19") && !has(&rt, "show-all-19"));
-    }
-
-    #[test]
-    fn show_all_follows_how_the_command_wraps_not_its_character_count() {
-        let shows_all = |input: &str| {
-            let fake = Arc::new(Fake::console());
-            permission_with(&fake, "waiting", input);
-            let rt = opened(&fake, TALL, 10);
-            has(&rt, "show-all-19")
-        };
-        // One short line fits; one long line of words wraps past four lines.
-        assert!(!shows_all("cargo test --lib"));
-        assert!(shows_all(&"word ".repeat(120)));
-        // 100 full-width characters are 300 bytes and 100 chars, yet each is a whole em wide
-        // and wraps past four lines at the narrowest column.
-        assert!(shows_all(&"漢".repeat(100)));
-        // The same 100 characters in narrow glyphs fit on a few lines.
-        assert!(!shows_all(&"i".repeat(100)));
-    }
-
-    #[test]
-    fn a_command_just_over_four_lines_at_the_cards_width_offers_show_all() {
-        const SMALL: (f32, f32) = (320.0, 2400.0);
-        let open_with = |input: &str| {
-            let fake = Arc::new(Fake::console());
-            permission_with(&fake, "waiting", input);
-            let mut rt = opened(&fake, SMALL, 10);
-            still(&mut rt);
-            rt
-        };
-        let width = rect(&open_with("cargo test"), "input-19")[2];
-        let k = Kit::neutral(false);
-        let fits = |n: usize| !over_shown(&"i ".repeat(n), &k, width);
-        let n = (1..2000).find(|&n| !fits(n)).expect("a long line wraps");
-        assert!(n > 4 && fits(n - 1), "{n}");
-        // One line never does, and the card draws the control for the first command past it.
-        assert!(fits(10));
-        assert!(has(&open_with(&"i ".repeat(n)), "show-all-19"));
-        assert!(!has(&open_with(&"i ".repeat(n - 1)), "show-all-19"));
-        assert!(!has(&open_with(&"i ".repeat(10)), "show-all-19"));
-    }
-
-    #[test]
-    fn a_command_that_fits_four_lines_on_a_wide_column_offers_show_all_only_on_a_narrow_one() {
-        let (narrow, wide) = ((320.0, 2400.0), (900.0, 2400.0));
-        let width = |size| {
-            let fake = Arc::new(Fake::console());
-            permission_with(&fake, "waiting", "cargo test");
-            rect(&opened(&fake, size, 10), "input-19")[2]
-        };
-        let (thin, broad) = (width(narrow), width(wide));
-        // The smallest phone's column is the narrowest the card is judged at before layout.
-        assert!(thin >= NARROWEST - 0.5, "{thin} against {NARROWEST}");
-        assert!(broad > thin + 100.0, "{broad} against {thin}");
-        // The first command that wraps past four lines in the narrow column fits in the wide one.
-        let k = Kit::neutral(false);
-        let n = (1..400)
-            .find(|&n| over_shown(&"ab ".repeat(n), &k, thin))
-            .expect("a long line wraps");
-        let input = "ab ".repeat(n);
-        assert!(!over_shown(&input, &k, broad), "{n} words");
-        let shows_all = |size| {
-            let fake = Arc::new(Fake::console());
-            permission_with(&fake, "waiting", &input);
-            let mut rt = opened(&fake, size, 10);
-            still(&mut rt);
-            assert!(has(&rt, "input-19"));
-            has(&rt, "show-all-19")
-        };
-        assert!(!shows_all(wide), "fits in four lines on the wide column");
-        assert!(
-            shows_all(narrow),
-            "wraps past four lines on the narrow column"
-        );
-        // Read from the drawn text, not from `over_shown`: forced open, so nothing caps it, the
-        // command takes more than four lines of the one-line command's height on the narrow
-        // column, and two to four on the wide one.
-        let height = |size, input: &str| {
-            let fake = Arc::new(Fake::console());
-            permission_with(&fake, "waiting", input);
-            let mut rt = opened(&fake, size, 10);
-            rt.update(|st, _| {
-                cards(st, 10).unwrap().all.insert(19);
-            });
-            still(&mut rt);
-            rect(&rt, "input-19")[3]
-        };
-        let one = height(wide, "ab");
-        let lines = |h: f32| (h / one).round() as usize;
-        assert!(lines(height(narrow, &input)) > 4);
-        let broad_lines = lines(height(wide, &input));
-        assert!((2..=4).contains(&broad_lines), "{broad_lines} lines");
-    }
-
-    #[test]
-    fn a_column_resized_by_a_fraction_of_a_point_across_a_wrap_boundary_changes_show_all() {
-        let size = |w: f32| (w, 2400.0);
-        let open_at = |w: f32, input: &str| {
-            let fake = Arc::new(Fake::console());
-            permission_with(&fake, "waiting", input);
-            let mut rt = opened(&fake, size(w), 10);
-            still(&mut rt);
-            rt
-        };
-        let thin = rect(&open_at(320.0, "cargo test"), "input-19")[2];
-        let k = Kit::neutral(false);
-        let input = "ab ".repeat(
-            (1..400)
-                .find(|&n| over_shown(&"ab ".repeat(n), &k, thin))
-                .expect("a long line wraps"),
-        );
-        // The widest column that still takes more than four lines, to within a tenth of a point.
-        let (mut over, mut fits) = (thin, thin + 300.0);
-        assert!(over_shown(&input, &k, over) && !over_shown(&input, &k, fits));
-        while fits - over > 0.1 {
-            let mid = (over + fits) / 2.0;
-            if over_shown(&input, &k, mid) {
-                over = mid;
-            } else {
-                fits = mid;
-            }
-        }
-        let (w_over, w_fits) = (320.0 + (over - thin), 320.0 + (fits - thin));
-        let mut rt = open_at(w_fits, &input);
-        let at_fits = rect(&rt, "input-19")[2];
-        assert!(!has(&rt, "show-all-19"), "fits at {at_fits}");
-        // The same runtime, narrowed by less than half a point: the fifth line appears.
-        rt.set_viewport(size(w_over), 2.0);
-        still(&mut rt);
-        let at_over = rect(&rt, "input-19")[2];
-        assert!(
-            at_fits - at_over > 0.0 && at_fits - at_over < 0.5,
-            "{at_fits} {at_over}"
-        );
-        assert!(has(&rt, "show-all-19"), "wraps past four at {at_over}");
-        // And widened again: it fits, and Show all goes.
-        rt.set_viewport(size(w_fits), 2.0);
-        still(&mut rt);
-        assert!(!has(&rt, "show-all-19"));
-    }
-
-    #[test]
-    fn an_open_command_keeps_show_less_when_the_column_fits_it() {
-        let fake = Arc::new(Fake::console());
-        permission_with(&fake, "waiting", "cargo test");
-        let mut rt = opened(&fake, (900.0, 2400.0), 10);
-        assert!(!has(&rt, "show-all-19"));
-        rt.update(|st, _| {
-            cards(st, 10).unwrap().all.insert(19);
-        });
-        still(&mut rt);
-        assert!(has(&rt, "show-all-19") && shows(&rt, "Show less"));
-        click(&mut rt, "show-all-19");
-        assert!(!has(&rt, "show-all-19"));
-    }
-
-    #[test]
-    fn show_all_opens_no_more_than_the_first_two_thousand_bytes() {
-        let fake = Arc::new(Fake::console());
-        let long = format!("{}\n{}", "a".repeat(1990), "z".repeat(1000));
-        permission_with(&fake, "waiting", &long);
-        let mut rt = opened(&fake, TALL, 10);
-        click(&mut rt, "show-all-19");
-        rt.frame(1.0 / 60.0);
-        assert!(!shows(&rt, "zzzz"));
-    }
-
-    #[test]
-    fn a_waiting_permission_card_allows_once_or_denies_with_a_note() {
-        let fake = Arc::new(Fake::console());
-        permission_thread(&fake, "waiting");
-        let mut rt = opened(&fake, TALL, 10);
-        assert!(has(&rt, "permission-19") && has(&rt, "reason-19") && has(&rt, "input-19"));
-        assert!(shows(&rt, "1 value hidden") && shows(&rt, "Asked 2 times this week"));
-        compare(&mut rt, "card-permission");
-        click(&mut rt, "allow-19");
-        assert_eq!(
-            sent(&fake, "/api/permissions/7"),
-            [json!({"answer": "allow", "note": ""})]
-        );
-
-        let fake = Arc::new(Fake::console());
-        permission_thread(&fake, "waiting");
-        let mut rt = opened(&fake, TALL, 10);
-        click(&mut rt, "deny-19");
-        typed(&mut rt, "deny-note-19", "Not now");
-        click(&mut rt, "deny-send-19");
-        assert_eq!(
-            sent(&fake, "/api/permissions/7"),
-            [json!({"answer": "deny", "note": "Not now"})]
-        );
-    }
-
-    #[test]
-    fn an_answered_or_expired_permission_card_has_no_buttons_and_says_which() {
-        for (state, words) in [
-            ("allowed", "Allowed 2 Dec"),
-            ("denied", "Denied 2 Dec"),
-            ("expired", "Not answered 2 Dec"),
-        ] {
-            let fake = Arc::new(Fake::console());
-            permission_thread(&fake, state);
-            let rt = opened(&fake, TALL, 10);
-            assert!(has(&rt, "permission-state-19"), "{state}");
-            assert!(shows(&rt, words), "{state}: {:?}", texts(&rt));
-            assert!(!has(&rt, "allow-19") && !has(&rt, "deny-19"), "{state}");
-            if state == "denied" {
-                assert!(shows(&rt, "Not during the merge."));
-            }
-        }
-    }
-
     /// The thread `id` of the fixtures, changed by `change`, as the console would serve it.
     fn edited(id: u64, change: impl FnOnce(&mut Value)) -> String {
         let body = THREADS.iter().find(|(t, _)| *t == id).unwrap().1;
@@ -2398,30 +1790,6 @@ mod tests {
     }
 
     const ANSWER: &str = "POST /api/questions/18/answer";
-    /// What `GET /api/topics/{id}` really gives for a waiting permission request: a thread the
-    /// server's own test wrote (`yard/src/service/console/tests/topics.rs`).
-    const SERVER_PERMISSION: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../yard/console/fixtures/server/permission.json"
-    ));
-
-    #[test]
-    fn the_permission_card_draws_and_answers_from_the_thread_the_server_reads() {
-        let fake = Arc::new(Fake::console());
-        fake.serve("/api/topics/3", SERVER_PERMISSION);
-        let mut rt = opened(&fake, TALL, 3);
-        assert!(has(&rt, "permission-3") && has(&rt, "allow-3") && has(&rt, "deny-3"));
-        assert!(
-            shows(&rt, "git push origin v1.2") && shows(&rt, "The release needs the tag pushed.")
-        );
-        assert!(shows(&rt, "1 value hidden") && shows(&rt, "Asked 1 times this week"));
-        click(&mut rt, "allow-3");
-        assert_eq!(
-            sent(&fake, "/api/permissions/2"),
-            [json!({"answer": "allow", "note": ""})]
-        );
-    }
-
     #[test]
     fn an_answer_in_the_window_whose_question_is_above_it_is_still_drawn() {
         let fake = Arc::new(Fake::console());
@@ -2572,182 +1940,6 @@ mod tests {
         assert!(!has(&rt, "card-error-18"));
         let last = fake.heads().last().cloned().unwrap();
         assert!(last.contains(&("Authorization".into(), "Bearer tok-1".into())));
-    }
-
-    #[test]
-    fn a_permission_answer_refused_for_want_of_a_session_is_sent_once_after_sign_in_or_says_not_sent()
-     {
-        let fake = Arc::new(Fake::console());
-        permission_thread(&fake, "waiting");
-        let mut rt = opened(&fake, TALL, 10);
-        needs_sign_in(&fake, &mut rt);
-        crate::ui_tests::tap(&mut rt, "allow-19");
-        until(&mut rt, signing_in);
-        crate::ui_tests::tap(&mut rt, "signin-go");
-        until(&mut rt, |st| !signing_in(st) && settled(st));
-        let want = json!({"answer": "allow", "note": ""});
-        assert_eq!(sent(&fake, "/api/permissions/7"), [want.clone(), want]);
-        assert!(!has(&rt, "card-error-19"));
-
-        // Cancelled: the card says it was not sent, and nothing more is sent.
-        let fake = Arc::new(Fake::console());
-        permission_thread(&fake, "waiting");
-        let mut rt = opened(&fake, TALL, 10);
-        needs_sign_in(&fake, &mut rt);
-        crate::ui_tests::tap(&mut rt, "allow-19");
-        until(&mut rt, signing_in);
-        crate::ui_tests::tap(&mut rt, "signin-cancel");
-        until(&mut rt, |st| !signing_in(st) && settled(st));
-        assert!(
-            shows(&rt, "Not sent: sign in to Yard first"),
-            "{:?}",
-            texts(&rt)
-        );
-        assert_eq!(sent(&fake, "/api/permissions/7").len(), 1);
-
-        // A second refusal after signing in is not sent a third time.
-        let fake = Arc::new(Fake::console());
-        permission_thread(&fake, "waiting");
-        let mut rt = opened(&fake, TALL, 10);
-        needs_sign_in(&fake, &mut rt);
-        fake.answer_auth(
-            "/auth/login",
-            200,
-            r#"{"ok":true,"text":"Signed in","token":"tok-2","expires_at":1}"#,
-        );
-        crate::ui_tests::tap(&mut rt, "allow-19");
-        until(&mut rt, signing_in);
-        crate::ui_tests::tap(&mut rt, "signin-go");
-        until(&mut rt, |st| !signing_in(st) && settled(st));
-        assert_eq!(sent(&fake, "/api/permissions/7").len(), 2);
-        assert!(
-            shows(&rt, "Not sent: sign in to Yard first"),
-            "{:?}",
-            texts(&rt)
-        );
-    }
-
-    /// What `GET /api/topics/{id}` gives for a request whose input is over 2,000 bytes, and
-    /// `GET /api/permissions/{id}` for the whole of it: the server's own test wrote both.
-    const SERVER_LONG: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../yard/console/fixtures/server/permission-long.json"
-    ));
-    const SERVER_WHOLE: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../yard/console/fixtures/server/permission-input.json"
-    ));
-
-    fn input_of(rt: &Runtime<State>, post: u64) -> String {
-        let key = format!("input-{post}");
-        crate::ui_tests::on_screen(rt)
-            .into_iter()
-            .find(|e| e.key.as_deref() == Some(key.as_str()))
-            .and_then(|e| e.text)
-            .unwrap()
-    }
-
-    #[test]
-    fn a_long_permission_input_the_server_cut_is_read_whole_with_show_all() {
-        let fake = Arc::new(Fake::console());
-        fake.serve("/api/topics/1", SERVER_LONG);
-        fake.serve("/api/permissions/1", SERVER_WHOLE);
-        let whole: Value = serde_json::from_str(SERVER_WHOLE).unwrap();
-        let whole = whole["input"].as_str().unwrap().to_owned();
-        let mut rt = opened(&fake, TALL, 1);
-        // The server's cut is at 2,000 bytes: the app draws it, and offers the rest.
-        assert_eq!(input_of(&rt, 1).len(), 2000);
-        assert!(has(&rt, "show-all-1") && shows(&rt, "Show all"));
-        click(&mut rt, "show-all-1");
-        until(&mut rt, |st| {
-            matches!(
-                shown(st).unwrap().cards.whole.get(&1),
-                Some(Whole::Ready(_))
-            )
-        });
-        // Open, it shows the first 2,000 bytes of the whole input, never more (D-788-1).
-        assert!(whole.len() > 2000);
-        assert_eq!(input_of(&rt, 1), whole[..2000]);
-        assert!(shows(&rt, "Show less") && !shows(&rt, "Show all"));
-        click(&mut rt, "show-all-1");
-        assert_eq!(input_of(&rt, 1).len(), 2000, "Show less puts the cut back");
-    }
-
-    #[test]
-    fn show_all_never_shows_more_than_2000_bytes_of_an_input_read_whole() {
-        let fake = Arc::new(Fake::console());
-        fake.serve("/api/topics/1", SERVER_LONG);
-        fake.serve("/api/permissions/1", SERVER_WHOLE);
-        let mut rt = opened(&fake, TALL, 1);
-        click(&mut rt, "show-all-1");
-        until(&mut rt, |st| {
-            matches!(
-                shown(st).unwrap().cards.whole.get(&1),
-                Some(Whole::Ready(_))
-            )
-        });
-        assert!(input_of(&rt, 1).len() <= 2000, "{}", input_of(&rt, 1).len());
-    }
-
-    #[test]
-    fn show_all_caps_an_input_the_thread_read_gave_whole_on_a_character() {
-        // 1,999 ASCII bytes then 3-byte characters: byte 2,000 falls inside one.
-        let mut body: Value = serde_json::from_str(SERVER_LONG).unwrap();
-        let input = format!("{}{}", "a".repeat(1999), "€".repeat(300));
-        let mut hit = 0;
-        fn walk(v: &mut Value, input: &str, hit: &mut u32) {
-            match v {
-                Value::Object(m) => {
-                    if m.contains_key("input_more") {
-                        m.insert("input".into(), input.into());
-                        m.insert("input_more".into(), false.into());
-                        *hit += 1;
-                    }
-                    m.values_mut().for_each(|x| walk(x, input, hit));
-                }
-                Value::Array(a) => a.iter_mut().for_each(|x| walk(x, input, hit)),
-                _ => {}
-            }
-        }
-        walk(&mut body, &input, &mut hit);
-        assert_eq!(hit, 1);
-        let fake = Arc::new(Fake::console());
-        fake.serve("/api/topics/1", body.to_string());
-        let mut rt = opened(&fake, TALL, 1);
-        assert!(has(&rt, "show-all-1"), "a client-cut input offers Show all");
-        click(&mut rt, "show-all-1");
-        assert!(shows(&rt, "Show less"));
-        let shown = input_of(&rt, 1);
-        assert!(shown.len() <= 2000 && !shown.is_empty(), "{}", shown.len());
-        assert!(input.starts_with(&shown));
-    }
-
-    #[test]
-    fn show_all_that_cannot_read_the_rest_says_so_and_can_be_pressed_again() {
-        let fake = Arc::new(Fake::console());
-        fake.serve("/api/topics/1", SERVER_LONG);
-        let mut rt = opened(&fake, TALL, 1);
-        click(&mut rt, "show-all-1");
-        until(&mut rt, |st| {
-            matches!(shown(st).unwrap().cards.whole.get(&1), Some(Whole::Failed))
-        });
-        assert!(
-            shows(&rt, "Could not read the rest of the command"),
-            "{:?}",
-            texts(&rt)
-        );
-        assert_eq!(input_of(&rt, 1).len(), 2000);
-        assert!(shows(&rt, "Show all"), "pressed again, it tries again");
-        fake.serve("/api/permissions/1", SERVER_WHOLE);
-        click(&mut rt, "show-all-1");
-        until(&mut rt, |st| {
-            matches!(
-                shown(st).unwrap().cards.whole.get(&1),
-                Some(Whole::Ready(_))
-            )
-        });
-        assert!(!shows(&rt, "Could not read the rest of the command"));
-        assert!(shows(&rt, "Show less"));
     }
 
     /// Thread 10 with question 18 answered, by the owner, in the words an option answer with a
