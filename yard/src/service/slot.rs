@@ -2568,4 +2568,76 @@ mod tests {
         clear_cache(&config, &shared, repo, None).unwrap();
         assert!(!cache.exists());
     }
+
+    /// t-1230: a check the gate starts on a worker host before the worker's
+    /// holds are restored takes a slot a running `yard slot run` still holds,
+    /// so the host runs more builds than its cap once they are restored.
+    #[test]
+    fn a_check_started_before_the_hosts_holds_are_restored_does_not_pass_the_cap() {
+        use crate::service::gate::{Gated, Starts};
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        kept(&store, &host, id, &format!("{job}{MARK}1-1"), 1);
+        let shared = Shared::new(1);
+        shared.lock().awaiting.insert(host.clone());
+        store.claim(id, "run@h", Duration::from_secs(3600)).unwrap();
+        let runner = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let slots = shared.slots(&host);
+        let starts = Starts::default();
+        let gate = Gated {
+            jobs: &runner,
+            slots: &slots,
+            review_slots: None,
+            starts: &starts,
+            apply_caps: &|| Ok(()),
+            clear: &|| {},
+            need: &|_| Need::default(),
+            store: &store,
+            holder: "run@h",
+            lease: Duration::from_secs(3600),
+            queue: Duration::ZERO,
+            retry: Duration::from_secs(60),
+            spend_factor: crate::config::Limits::DEFAULT.spend_factor,
+            host_check: None,
+            paused: &|| None,
+        };
+        let spec = crate::ports::job_runner::JobSpec {
+            models: None,
+            command: None,
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            head: None,
+            builds: None,
+            token: None,
+            ticket: id,
+            ticket_kind: crate::store::TicketKind::Task,
+            kind: JobKind::Check,
+            worktree: std::path::PathBuf::from("w"),
+            brief: String::new(),
+            revision: 1,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: crate::types::Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+            lane: Default::default(),
+            token_limit: None,
+            slot: None,
+            build_only: false,
+            failed_first: Vec::new(),
+        };
+        let started = crate::ports::job_runner::JobRunner::start(&gate, "check-1", &spec);
+        restore(&config, &store, &shared, &host);
+        assert!(
+            slots.in_use() <= 1,
+            "cap 1, {} holders after the restore; the check start was {started:?}",
+            slots.in_use()
+        );
+    }
 }

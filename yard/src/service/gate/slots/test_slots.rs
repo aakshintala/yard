@@ -55,6 +55,9 @@ impl Taken {
             });
         }
         let test = |why: HeldBack| Some(HeldBack::Test { why: Box::new(why) });
+        if self.restoring {
+            return test(HeldBack::Restoring);
+        }
         if self.unread {
             return test(HeldBack::Unread);
         }
