@@ -55,7 +55,12 @@ mod main_fixes;
 pub use main_fixes::{MAIN_FIX_FILED, MAIN_FIX_NOTED, MainFix};
 pub mod reviewer_forms;
 pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
+mod entries;
 mod issue_sync;
+pub use entries::{
+    ENTRY_NAME_MAX, ENTRY_TEXT_MAX, Entry, EntryRow, EntryRowKind, EntryScope, check_entry_name,
+    may_write_entry,
+};
 mod journal;
 mod lessons;
 pub mod major;
@@ -541,6 +546,11 @@ pub enum StoreError {
     /// A journal rule refused the call (roles.md, section 10).
     #[error("{0}")]
     Journal(String),
+    /// An entry rule refused the call (roles.md, section 2d).
+    #[error("{0}")]
+    Entry(String),
+    #[error("no entry {0}")]
+    NoEntry(String),
     /// `yard search` or `yard query` refused or stopped the call
     /// (roles.md, section 10, Looking things up).
     #[error("{0}")]
