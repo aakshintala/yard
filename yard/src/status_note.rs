@@ -16,8 +16,9 @@ use crate::store::{OWNER, PostKind, StatusNote, Store, status_slug};
 pub const PREAMBLE_FILE: &str = "status.md";
 pub const PREAMBLE_MAX_BYTES: usize = 6000;
 
-/// The facts pack's budget: its lists are capped at 10 entries each, so a
-/// pack this long is never cut in practice.
+/// The facts pack's budget. Its lists drop no entry; every line is cut to
+/// a few hundred bytes, and what the owner is owed comes first, so a pack
+/// this long loses its least urgent tail.
 pub const PACK_MAX_BYTES: usize = 24_000;
 
 /// `briefs/status.md` from `[jobs] briefs`, filled for `note`.

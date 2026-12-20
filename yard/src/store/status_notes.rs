@@ -14,7 +14,7 @@ use rusqlite::{OptionalExtension, params};
 use super::import::GATE_BODY;
 use super::merge_holds::TICKET_MERGE_HOLD;
 use super::parks::park_headline;
-use super::posts::{OWNER, Post};
+use super::posts::{OWNER, Post, PostKind, QuestionBody};
 use super::works::NewWork;
 use super::{Store, StoreError, Subject, SubjectKind};
 use crate::brief::{cut, when};
@@ -24,8 +24,10 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 const DAY_MS: i64 = 24 * HOUR_MS;
 /// Repeats and the cost average look back this far.
 const WEEK_MS: i64 = 7 * DAY_MS;
-/// The most entries one list of the pack shows; the rest are counted.
-const LIST_MAX: usize = 10;
+/// Bytes of a question's or alert's body in the pack.
+const BODY_MAX: usize = 800;
+/// A first note counts visible merges this far back.
+const FIRST_LOOKBACK_MS: i64 = WEEK_MS;
 /// Bytes of a park's cause, a hold's reason or a headline in the pack.
 const LINE_MAX: usize = 200;
 /// The times a ticket must stop or fail one way to be a repeat.
@@ -103,6 +105,26 @@ impl Store {
         Ok(at.map(Timestamp))
     }
 
+    /// When `repo`'s last note that ended `settled` was started, before note
+    /// `before` when given. A note whose activation failed, was interrupted
+    /// or is still live consumed no activity: the next one counts again what
+    /// it was to report (t-1181 review).
+    fn last_good_status_note(
+        &self,
+        repo: &str,
+        before: Option<i64>,
+    ) -> Result<Option<Timestamp>, StoreError> {
+        let at: Option<i64> = self.conn.query_row(
+            "SELECT MAX(n.at) FROM status_notes n JOIN activations a
+               ON a.subject_kind = 'status' AND a.subject_id = CAST(n.id AS TEXT)
+             WHERE n.repo = ?1 AND n.id < ?2
+               AND a.state = 'ended' AND a.end_reason = 'settled'",
+            params![repo, before.unwrap_or(i64::MAX)],
+            |row| row.get(0),
+        )?;
+        Ok(at.map(Timestamp))
+    }
+
     /// The `status` activation of `repo` queued or running, if one is.
     fn live_status_note(&self, repo: &str) -> Result<Option<i64>, StoreError> {
         Ok(self
@@ -162,8 +184,8 @@ impl Store {
     /// Queue a `status` activation for each repo whose note is due: its role
     /// can activate, none of its notes is queued or running, `every_hours`
     /// have passed since its last note, and something that changes its pack
-    /// happened since then ([`Store::status_activity`]). A repo with no note
-    /// yet counts from `every_hours` ago. Any other repo is skipped with no
+    /// happened since its last settled note ([`Store::status_activity`]); a
+    /// repo with no settled note counts all it has. Any other repo is skipped with no
     /// word (D-1181-1, 4); `every_hours` 0 queues none. Returns the ids
     /// queued.
     pub fn queue_due_status(&self, every_hours: u64) -> Result<Vec<i64>, StoreError> {
@@ -179,11 +201,16 @@ impl Store {
             let Ok(role) = self.status_role(&repo) else {
                 continue;
             };
-            let since = match self.last_status_note(&repo)? {
-                Some(last) if now - last.0 < period => continue,
-                Some(last) => last,
-                None => Timestamp(now - period),
-            };
+            if matches!(self.last_status_note(&repo)?, Some(last) if now - last.0 < period) {
+                continue;
+            }
+            // Activity counts from the last note that settled, or from the
+            // start for a repo with none: what is outstanding is noted even
+            // when yardd was down or the schedule off for longer than a
+            // period.
+            let since = self
+                .last_good_status_note(&repo, None)?
+                .unwrap_or(Timestamp(-1));
             if self.live_status_note(&repo)?.is_some() || !self.status_activity(&repo, since)? {
                 continue;
             }
@@ -193,7 +220,8 @@ impl Store {
         Ok(queued)
     }
 
-    /// Whether `repo` had pipeline activity since `since`: an event of one of
+    /// Whether `repo` had pipeline activity after `since` (strictly: what a
+    /// note started at `since` already held is not counted again): an event of one of
     /// its tickets that changes the pack ([`PACK_EVENT`]), a gate ticket
     /// made, or a question or alert to the owner about one of its tickets or
     /// from its role outside any ticket (D-1181-1, 2).
@@ -203,12 +231,12 @@ impl Store {
         Ok(self.conn.query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM events e JOIN tickets t ON t.id = e.ticket_id
-                                WHERE t.repo = ?1 AND e.at >= ?2 AND {pack_event})
+                                WHERE t.repo = ?1 AND e.at > ?2 AND {pack_event})
                      OR EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 AND body = ?3
-                                AND internal = 1 AND github_issue IS NULL AND created_at >= ?2)
+                                AND internal = 1 AND github_issue IS NULL AND created_at > ?2)
                      OR EXISTS (SELECT 1 FROM posts p LEFT JOIN tickets t ON t.id = p.ticket
                                 WHERE p.addressee = '{OWNER}' AND p.kind IN ('question', 'alert')
-                                  AND p.at >= ?2
+                                  AND p.at > ?2
                                   AND (t.repo = ?1 OR (p.ticket IS NULL AND p.sender IS ?4)))"
             ),
             params![repo, since.0, GATE_BODY, role],
@@ -223,15 +251,10 @@ impl Store {
     pub fn status_facts(&self, note: &StatusNote) -> Result<String, StoreError> {
         let repo = note.repo.as_str();
         let now = self.now();
-        let previous: Option<i64> = self.conn.query_row(
-            "SELECT MAX(at) FROM status_notes WHERE repo = ?1 AND id < ?2",
-            params![repo, note.id],
-            |row| row.get(0),
-        )?;
-        let since = previous.map(Timestamp);
+        let since = self.last_good_status_note(repo, Some(note.id))?;
         let mut out = format!("Repo {repo}, as of {}.\n\n", when(now));
         out.push_str(&match since {
-            Some(at) => format!("The last note was started {}.\n\n", when(at)),
+            Some(at) => format!("The last settled note was started {}.\n\n", when(at)),
             None => "This is the repo's first note.\n\n".to_string(),
         });
         let mut parks = Vec::new();
@@ -266,7 +289,7 @@ impl Store {
                     post.kind.word(),
                     post.sender,
                     when(post.at),
-                    cut(&post.headline(), LINE_MAX)
+                    post_text(&post)
                 ));
             }
         }
@@ -317,7 +340,7 @@ impl Store {
         section(
             &mut out,
             "Merged and visible since the last note (not yet seen by the owner)",
-            self.merged_visible(repo, since.unwrap_or(Timestamp(now.0 - DAY_MS)))?,
+            self.merged_visible(repo, since.unwrap_or(Timestamp(now.0 - FIRST_LOOKBACK_MS)))?,
         );
         section(&mut out, "Milestones", self.milestone_counts(repo)?);
         Ok(out)
@@ -427,7 +450,7 @@ impl Store {
             "SELECT t.id, COALESCE(t.summary, t.title) FROM tickets t
              WHERE t.repo = ?1 AND t.visible = 1
                AND EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id
-                           AND e.name = 'merge.done' AND e.at >= ?2)
+                           AND e.name = 'merge.done' AND e.at > ?2)
              ORDER BY t.id",
         )?;
         let rows = statement
@@ -460,21 +483,50 @@ impl Store {
     }
 }
 
-/// Append `### title` and its lines, at most [`LIST_MAX`] of them and a count
-/// of the rest, or "None.".
+/// What a question or alert says, in one line: a question's title, context,
+/// options and recommendation, or an alert's whole body, fitted to
+/// [`BODY_MAX`] bytes. The pack's own cap bounds the whole.
+fn post_text(post: &Post) -> String {
+    let text = match (post.kind, QuestionBody::parse(&post.body)) {
+        (PostKind::Question, Ok(q)) => {
+            let options: Vec<String> = q
+                .options
+                .iter()
+                .map(|o| {
+                    format!(
+                        "{}) {}{}",
+                        o.key,
+                        o.label,
+                        if o.recommended { " (recommended)" } else { "" }
+                    )
+                })
+                .collect();
+            format!(
+                "{} Context: {} Options: {} Recommendation: {}",
+                q.title,
+                q.context.join(" "),
+                options.join("; "),
+                q.recommendation
+            )
+        }
+        _ => post.body.clone(),
+    };
+    cut(
+        &text.split_whitespace().collect::<Vec<_>>().join(" "),
+        BODY_MAX,
+    )
+}
+
+/// Append `### title` and its lines, or "None.".
 fn section(out: &mut String, title: &str, lines: Vec<String>) {
     out.push_str(&format!("### {title}\n\n"));
     if lines.is_empty() {
         out.push_str("None.\n\n");
         return;
     }
-    let more = lines.len().saturating_sub(LIST_MAX);
-    for line in lines.into_iter().take(LIST_MAX) {
+    for line in lines {
         out.push_str(&line);
         out.push('\n');
-    }
-    if more > 0 {
-        out.push_str(&format!("- and {more} more\n"));
     }
     out.push('\n');
 }

@@ -110,9 +110,10 @@ fn only_the_merge_of_a_visible_ticket_counts_as_activity() {
     store.append_event(shown, "merge.done", &json!({})).unwrap();
     assert!(store.status_activity(REPO, since).unwrap());
     // A merge hold counts too.
-    let (store, _) = activating();
+    let (store, clock) = activating();
     let held = ticket(&store, "Hold me", &[]).id;
     assert!(!store.status_activity(REPO, since).unwrap());
+    clock.step(Timestamp(10 * DAY_MS + HOUR_MS));
     store
         .set_merge_hold(held, true, OWNER, Some("wait for the release"))
         .unwrap();
@@ -188,4 +189,80 @@ fn an_unknown_routing_skips_every_repo_silently() {
     let id = ticket(&store, "Fix the socket path", &[]).id;
     park(&store, id);
     assert!(store.queue_due_status(4).unwrap().is_empty());
+}
+
+#[test]
+fn activity_a_note_already_held_is_not_counted_again_in_the_same_millisecond() {
+    let (store, clock) = activating();
+    let id = ticket(&store, "Fix the socket path", &[]).id;
+    park(&store, id);
+    let [first] = store.queue_due_status(4).unwrap().try_into().unwrap();
+    end(&store, first);
+    // No time passes before the note ends; four hours pass with no activity.
+    clock.step(Timestamp(10 * DAY_MS + 4 * HOUR_MS));
+    assert!(store.queue_due_status(4).unwrap().is_empty());
+}
+
+#[test]
+fn a_failed_note_does_not_consume_its_activity() {
+    let (store, clock) = activating();
+    let id = ticket(&store, "Fix the socket path", &[]).id;
+    park(&store, id);
+    let [first] = store.queue_due_status(4).unwrap().try_into().unwrap();
+    execute(
+        &store,
+        "UPDATE activations SET state = 'ended', end_reason = 'failed' WHERE id = ?1",
+        [first],
+    );
+    clock.step(Timestamp(10 * DAY_MS + 4 * HOUR_MS));
+    let [second] = store.queue_due_status(4).unwrap().try_into().unwrap();
+    assert_ne!(first, second);
+}
+
+#[test]
+fn a_first_note_counts_activity_older_than_a_period() {
+    let (store, clock) = activating();
+    let id = ticket(&store, "Fix the socket path", &[]).id;
+    park(&store, id);
+    clock.step(Timestamp(10 * DAY_MS + 30 * HOUR_MS));
+    assert_eq!(store.queue_due_status(4).unwrap().len(), 1);
+}
+
+#[test]
+fn the_pack_keeps_every_item_and_a_questions_body() {
+    let (store, _) = activating();
+    for n in 0..12 {
+        let id = ticket(&store, &format!("Stuck {n}"), &[]).id;
+        park(&store, id);
+    }
+    let question = json!({
+        "topic": "widgets", "keep_list": false, "title": "Approve the change?",
+        "context": ["The release freezes on Friday."], "options": [
+            {"key": "A", "label": "Ship it", "recommended": true}],
+        "recommendation": "Approve before Friday."
+    })
+    .to_string();
+    let t = ticket(&store, "Needs a ruling", &[]).id;
+    let post = crate::store::NewPost {
+        sender: ROLE.to_string(),
+        addressee: Some(OWNER.to_string()),
+        kind: crate::store::PostKind::Question,
+        ticket: Some(t),
+        reply_to: None,
+        body: question,
+    };
+    store.new_post(&post).unwrap();
+    let activation = store.note_status(REPO, OWNER).unwrap();
+    let subject = store.activation(activation).unwrap().subject;
+    let id: i64 = subject.strip_prefix("status:").unwrap().parse().unwrap();
+    let pack = store.status_facts(&store.status_note(id).unwrap()).unwrap();
+    assert_eq!(pack.matches("Stuck ").count(), 12, "{pack}");
+    assert!(!pack.contains("and 2 more"), "{pack}");
+    for said in [
+        "The release freezes on Friday.",
+        "Ship it",
+        "Approve before Friday.",
+    ] {
+        assert!(pack.contains(said), "{said}\n{pack}");
+    }
 }
