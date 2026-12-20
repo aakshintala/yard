@@ -54,6 +54,15 @@ pub struct Home {
     pub(super) dismiss: needs::Dismissing,
     /// The phone's Channels shows all, not six: "More channels" was pressed.
     more: bool,
+    /// What Needs you's and Inbox's reads of this pass answered before the nav did.
+    early: Early,
+}
+
+/// The optional reads of a pass that landed before its nav: `Some(None)` is one that failed.
+#[derive(Default)]
+struct Early {
+    needs: Option<Option<NeedsYou>>,
+    unread: Option<Option<Vec<Unread>>>,
 }
 
 // Home holds one; its size does not matter.
@@ -92,6 +101,7 @@ impl Home {
             waited: false,
             dismiss: Default::default(),
             more: false,
+            early: Early::default(),
         }
     }
 
@@ -278,19 +288,15 @@ fn reread(st: &mut State) {
         return;
     };
     home.reading = Some(next);
+    home.early = Early::default();
     let origin = home.origin.clone();
     st.due = Some(st.clock + EVERY);
     // The three reads go at once, not one after another, so a cold start waits on the slowest
-    // of them rather than their sum (t-1189, P-9450).
+    // of them rather than their sum, and the nav draws without waiting for the other two
+    // (t-1189, P-9450).
     let get = |fetch: &dyn crate::client::Fetch, origin: &str| {
-        let (nav, needs, unread) = std::thread::scope(|s| {
-            let needs = s.spawn(|| needs_you::get(fetch, origin).ok());
-            let unread = s.spawn(|| inbox::get(fetch, origin).ok().map(|i| i.unread));
-            let nav = nav::get(fetch, origin);
-            (nav, needs.join().ok().flatten(), unread.join().ok().flatten())
-        });
-        let nav = nav?;
-        Ok(Lists { tickets: nav.open_tickets, nav, needs, unread })
+        let nav = nav::get(fetch, origin)?;
+        Ok(Lists { tickets: nav.open_tickets, nav, needs: None, unread: None })
     };
     super::read(st, origin, get, |st, _, answer| {
         let Some(home) = find(st) else {
@@ -306,6 +312,12 @@ fn reread(st: &mut State) {
                 let Some(home) = find(st) else {
                     return;
                 };
+                // What the other two reads answered before the nav lands now; else the last
+                // list stays until they do.
+                let early = std::mem::take(&mut home.early);
+                let needs_answered = early.needs.is_some();
+                lists.needs = early.needs.flatten();
+                lists.unread = early.unread.flatten();
                 if let Read::Ready(last) = &home.read {
                     lists.needs = lists.needs.or_else(|| last.needs.clone());
                     lists.tickets = lists.tickets.or(last.tickets);
@@ -313,16 +325,11 @@ fn reread(st: &mut State) {
                 }
                 let count = super::mac::count(&lists.nav);
                 let landed = lists.nav.clone();
-                if let Some(n) = &lists.needs {
-                    let (owed, nav) = (n.topics.clone(), lists.nav.clone());
-                    let unread = lists.unread.clone();
-                    home.read = Read::Ready(lists);
-                    needs::land(st, &owed, unread.as_deref(), &nav);
-                    if find(st).is_some_and(|h| std::mem::take(&mut h.want_inbox)) {
-                        open_needs(st);
-                    }
-                } else {
-                    home.read = Read::Ready(lists);
+                let has_needs = lists.needs.is_some();
+                home.read = Read::Ready(lists);
+                if has_needs {
+                    land_needs(st);
+                } else if needs_answered {
                     home.want_inbox = false;
                 }
                 channel::nav_landed(st);
@@ -344,6 +351,50 @@ fn reread(st: &mut State) {
             home.want_inbox = false;
         }
     });
+    let origin = find(st).map(|h| h.origin.clone()).unwrap_or_default();
+    super::part(st, origin.clone(), |f, o| needs_you::get(f, o), needs_landed);
+    super::part(st, origin, |f, o| inbox::get(f, o).map(|i| i.unread), unread_landed);
+}
+
+/// Needs you's read of this pass landed (`None`: it failed and the last list stays).
+fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
+    let Some(home) = find(st) else { return };
+    let Read::Ready(lists) = &mut home.read else {
+        home.early.needs = Some(got);
+        return;
+    };
+    match got {
+        Some(n) => lists.needs = Some(n),
+        None if lists.needs.is_none() => home.want_inbox = false,
+        None => {}
+    }
+    land_needs(st);
+}
+
+/// Inbox's Unread read of this pass landed.
+fn unread_landed(st: &mut State, got: Option<Vec<Unread>>) {
+    let Some(home) = find(st) else { return };
+    let Read::Ready(lists) = &mut home.read else {
+        home.early.unread = Some(got);
+        return;
+    };
+    if got.is_some() {
+        lists.unread = got;
+    }
+    land_needs(st);
+}
+
+/// Hands Needs you's rows, with the unread threads, to the screens that draw them, and opens
+/// Inbox when it was asked for before they were read.
+fn land_needs(st: &mut State) {
+    let Some(home) = find(st) else { return };
+    let Read::Ready(lists) = &home.read else { return };
+    let Some(n) = &lists.needs else { return };
+    let (owed, nav, unread) = (n.topics.clone(), lists.nav.clone(), lists.unread.clone());
+    needs::land(st, &owed, unread.as_deref(), &nav);
+    if find(st).is_some_and(|h| std::mem::take(&mut h.want_inbox)) {
+        open_needs(st);
+    }
 }
 
 /// Whether the large "Yard" has gone under the top, or come back, since the last frame: the pill

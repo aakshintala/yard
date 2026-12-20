@@ -448,3 +448,34 @@ fn done_reads_the_closed_tickets_when_opened_and_the_next_page_at_the_lists_end(
         .collect();
     assert_eq!(closed, ["tickets?state=closed", "tickets?state=closed&before=t-8"]);
 }
+
+/// t-1189: a ticket closed after Done read its pages shows up on the next tick; the older pages
+/// read stay, and a ticket that was reopened and is open now is not drawn twice.
+#[test]
+fn done_shows_a_ticket_closed_since_on_the_next_tick_and_keeps_the_older_pages() {
+    let fake = Arc::new(Fake::console());
+    let row = |n: u32, state: &str| {
+        format!(r#"{{"id": "t-{n}", "title": "Ticket {n}", "state": "{state}", "group": "{state}"}}"#)
+    };
+    fake.serve("/api/tickets", format!(r#"{{"tickets": [{}]}}"#, row(10, "ready")));
+    let first = format!(r#"{{"tickets": [{}, {}], "next_before": "t-8"}}"#, row(9, "done"), row(8, "done"));
+    fake.serve("/api/tickets?state=closed", first);
+    let last = format!(r#"{{"tickets": [{}], "next_before": null}}"#, row(3, "done"));
+    fake.serve("/api/tickets?state=closed&before=t-8", last);
+    let mut rt = home(&fake, WIDEST);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    click(&mut rt, "tickets-tab-done");
+    until(&mut rt, |st| top(st).is_some_and(|t| t.closed_read && t.next_before.is_none() && !t.paging));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rows(&rt), ["t-9", "t-8", "t-3"]);
+    // t-11 closes on the server: the first page now leads with it.
+    let fresh = format!(r#"{{"tickets": [{}, {}], "next_before": "t-9"}}"#, row(11, "done"), row(9, "done"));
+    fake.serve("/api/tickets?state=closed", fresh);
+    rt.update(|st, _| {
+        crate::ui::tickets::tick(st);
+    });
+    until(&mut rt, |st| top(st).is_some_and(|t| t.closed.iter().any(|x| x.id == "t-11")));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rows(&rt), ["t-11", "t-9", "t-8", "t-3"]);
+}

@@ -385,13 +385,50 @@ fn paged(st: &mut State, uid: u64, page: Option<(Vec<Ticket>, Option<String>)>) 
     }
 }
 
-/// Reads the list on top again on Home's schedule.
+/// Reads the list on top again on Home's schedule: the open list, and the first closed page
+/// when closed pages were read, so a ticket closed since shows up in Done (t-1189).
 pub(super) fn tick(st: &mut State) -> bool {
     let Some(uid) = top(st).map(|t| t.uid) else {
         return false;
     };
     load(st, uid);
+    refresh(st, uid);
     true
+}
+
+/// Reads the first closed page again and folds it into the pages kept: its tickets lead, the
+/// older pages follow without them, and the cursor stays where the kept pages end.
+fn refresh(st: &mut State, uid: u64) {
+    let Some(t) = find(st, uid) else { return };
+    if !t.closed_read || t.paging {
+        return;
+    }
+    let origin = t.origin.clone();
+    let work = move |f: &dyn crate::client::Fetch| client::closed(f, &origin, None);
+    super::run(st, work, move |st, answer, _| refreshed(st, uid, answer.ok()));
+}
+
+fn refreshed(st: &mut State, uid: u64, page: Option<(Vec<Ticket>, Option<String>)>) {
+    let Some(t) = find(st, uid) else { return };
+    // A failed read keeps the pages it has.
+    let Some((mut list, next)) = page else { return };
+    let kept: Vec<Ticket> = std::mem::take(&mut t.closed)
+        .into_iter()
+        .filter(|x| !list.iter().any(|n| n.id == x.id))
+        .collect();
+    if next.is_none() {
+        // The first page ends the list: no older page is kept.
+        t.next_before = None;
+    } else if kept.is_empty() {
+        t.next_before = next;
+    } else {
+        // Older pages kept: their cursor stands.
+        list.extend(kept);
+    }
+    t.closed = list;
+    if matches!(t.read, Read::Ready(_)) {
+        t.join();
+    }
 }
 
 fn apply(st: &mut State, uid: u64, act: Act) {
@@ -409,6 +446,7 @@ fn apply(st: &mut State, uid: u64, act: Act) {
     t.picker = None;
     if done {
         more(st, uid);
+        refresh(st, uid);
     }
 }
 
