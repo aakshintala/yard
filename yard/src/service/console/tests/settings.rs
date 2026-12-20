@@ -370,7 +370,7 @@ fn a_passkey_is_renamed_and_removed_and_the_last_one_is_not_removed() {
     assert_eq!(got, "200", "{reply}");
     assert_eq!(ids(&world), [(phone_id, "phone".to_string())]);
     // Gone from System too, and the phone, now the last, stays.
-    let passkeys = json_body(&get(world.addr, "/api/system"))["passkeys"].clone();
+    let passkeys = json_body(&owner_get(&world, "/api/system"))["passkeys"].clone();
     assert_eq!(passkeys.as_array().unwrap().len(), 1);
     let (got, _) = write(
         &world,

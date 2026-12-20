@@ -134,7 +134,7 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
         })
     );
     for bad in ["days=0", "days=91", "days=x"] {
-        let answer = get(world.addr, &format!("/api/rounds?{bad}"));
+        let answer = owner_get(&world, &format!("/api/rounds?{bad}"));
         assert_eq!(status(&answer), "400", "{bad}");
     }
 }
@@ -382,7 +382,7 @@ fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes()
         wide["by_cause"][1],
         json!({"cause": "environment", "rounds": 1.0, "share": 20})
     );
-    let answer = get(world.addr, "/api/rounds?days=91");
+    let answer = owner_get(&world, "/api/rounds?days=91");
     assert_eq!(status(&answer), "400");
 }
 
