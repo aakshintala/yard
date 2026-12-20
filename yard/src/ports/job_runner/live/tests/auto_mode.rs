@@ -137,7 +137,8 @@ fn the_installed_cli_reads_the_rules_and_the_whole_authority_file_from_the_setti
     let job = runner.launch("t-0-activation-1-9", &order).unwrap();
     runner.wait_for(&job, wait::bound()).unwrap();
     let file = setup.job_dir("t-0-activation-1-9").join(SETTINGS);
-    let out = std::process::Command::new("claude")
+    let out = crate::testing::command("claude")
+        .env("PATH", crate::testing::path_with(&["claude"]))
         .arg("--settings")
         .arg(&file)
         .args(["auto-mode", "config"])
