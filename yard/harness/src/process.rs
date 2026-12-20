@@ -35,6 +35,7 @@ pub(crate) fn attempt(
     match spec.driver {
         Driver::Fiber => return crate::fiber::attempt(spec, handle, clock, on),
         Driver::Muse => return crate::muse::attempt(spec, handle, clock, on),
+        Driver::Cursor => return crate::cursor::attempt(spec, handle, clock, on),
         Driver::Claude => {}
     }
     let fresh;
