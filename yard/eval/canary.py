@@ -82,6 +82,11 @@ def default_series():
     return os.path.join(state, "yard-canary", "series.jsonl")
 
 
+def lock_path():
+    """One lock for every run on the host, whatever its series file."""
+    return os.path.join(os.path.dirname(default_series()), "run.lock")
+
+
 def load_config(path):
     with open(path) as f:
         return json.load(f)
@@ -143,6 +148,8 @@ def classify(out, graded):
         return "fail", "the run was stopped"
     if ended == "exited" and (out.get("is_error") or not out.get("clean_exit") or error):
         return "fail", error or "the harness exited %s" % out.get("exit_code")
+    if out.get("forget_error"):
+        return "fail", "the session was not deleted: %s" % out["forget_error"]
     if graded["passed"] == 0:
         return "fail", "no graded case passed"
     return "ok", ""
@@ -191,7 +198,7 @@ def run_one(runner, name, driver, task, caps, keep):
         "model_reported": o.get("model"),
         "result": result,
         "reason": reason,
-        "score": graded["passed"],
+        "score": None if result == "unavailable" else graded["passed"],
         "cases": graded["total"],
         "main_tokens": sum(tokens.values()),
         **tokens,
@@ -226,11 +233,13 @@ def cmd_run(args):
     date = datetime.date.fromisoformat(args.date) if args.date else datetime.datetime.now(datetime.timezone.utc).date()
     run_tasks = tasks if args.full else [args.task or day_task(tasks, date)]
     os.makedirs(os.path.dirname(os.path.abspath(args.series)), exist_ok=True)
-    lock = open(args.series + ".lock", "w")
+    lock_file = lock_path()
+    os.makedirs(os.path.dirname(lock_file), exist_ok=True)
+    lock = open(lock_file, "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        print("canary: another run holds %s.lock" % args.series, file=sys.stderr)
+        print("canary: another run holds %s" % lock_file, file=sys.stderr)
         return 3
     runner = args.runner
     if runner is None:
@@ -247,8 +256,9 @@ def cmd_run(args):
             with open(args.series, "a") as f:
                 f.write(json.dumps(row, sort_keys=True) + "\n")
             cost += row["cost_usd"] or 0.0
-            print("%-7s %-14s %-11s %2d/%-2d tokens %-9d $%.4f%s %5.0fs %s" % (
-                name, task, row["result"], row["score"], row["cases"], row["main_tokens"],
+            shown = "-" if row["score"] is None else row["score"]
+            print("%-7s %-14s %-11s %2s/%-2d tokens %-9d $%.4f%s %5.0fs %s" % (
+                name, task, row["result"], shown, row["cases"], row["main_tokens"],
                 row["cost_usd"] or 0.0, "~" if row["cost_estimated"] else " ",
                 row["wall_seconds"], row["reason"]))
             if row["result"] == "fail":
@@ -284,12 +294,18 @@ def report(rows, today, days, drivers, baseline):
         for name, pair in latest.items():
             last = pair[-1]
             graded = [r for r in pair if r["result"] != "unavailable"]
-            scores = [r["score"] / r["cases"] for r in graded if r["cases"]]
+            scores = [r["score"] / r["cases"] for r in graded if r["cases"] and r["score"] is not None]
             tokens = [r["main_tokens"] for r in graded]
-            score = last["score"] / last["cases"] if last["cases"] else 0.0
+            gone = last["result"] == "unavailable"
+            score = last["score"] / last["cases"] if last["cases"] and not gone else 0.0
             rel = "-"
             if base and base["main_tokens"] and last["main_tokens"] and last["result"] != "unavailable":
                 rel = "%.2fx" % (last["main_tokens"] / base["main_tokens"])
+            if gone:
+                lines.append("%-14s %-7s %-11s %6s %5.0f%% %6s %10s %10.0f %10s %6s" % (
+                    task, name, last["result"], "-", 100 * mean(scores), "-",
+                    "-", mean(tokens), "-", rel))
+                continue
             lines.append("%-14s %-7s %-11s %5.0f%% %5.0f%% %+5.0f%% %10d %10.0f %+10.0f %6s" % (
                 task, name, last["result"], 100 * score, 100 * mean(scores),
                 100 * (score - mean(scores)), last["main_tokens"], mean(tokens),

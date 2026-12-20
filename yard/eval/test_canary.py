@@ -12,6 +12,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from contextlib import redirect_stderr, redirect_stdout
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -67,6 +68,8 @@ if mode == "limit":
     out.update(limit=True, error="You've hit your usage limit", clean_exit=False, exit_code=1, is_error=True)
 if mode == "capped":
     out.update(ended="stopped", capped="turns", clean_exit=False, exit_code=None)
+if mode == "stale":
+    out.update(forget_error="cannot remove the session directory")
 if mode == "idle":
     out.update(ended="idle")
 print(json.dumps(out))
@@ -107,6 +110,9 @@ class Run(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        patch = mock.patch.dict(os.environ, {"XDG_STATE_HOME": os.path.join(self.tmp.name, "state")})
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def test_each_driver_gets_a_graded_row_and_a_clean_run_exits_0(self):
         s = Scratch(self.tmp.name, {"claude": "good", "fiber": "good", "muse": "good"})
@@ -145,6 +151,7 @@ class Run(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         rows = {r["driver"]: r for r in s.rows()}
         self.assertEqual(rows["claude"]["result"], "unavailable")
+        self.assertIsNone(rows["claude"]["score"])
         self.assertEqual(rows["fiber"]["result"], "ok")
 
     def test_a_partial_score_passes_a_capped_run_is_graded_and_a_watchdog_fails(self):
@@ -177,11 +184,19 @@ class Run(unittest.TestCase):
         self.assertEqual(s.run("--driver", "codex")[0], 2)
         self.assertFalse(os.path.exists(s.series))
 
+    def test_a_session_that_could_not_be_deleted_is_a_failure(self):
+        s = Scratch(self.tmp.name, {"claude": "stale"})
+        code, out, err = s.run()
+        self.assertEqual(code, 1)
+        self.assertIn("FAILED: claude on utf16: the session was not deleted", err)
+
     def test_a_held_lock_refuses_a_second_run(self):
         s = Scratch(self.tmp.name, {"claude": "good"})
-        with open(s.series + ".lock", "w") as held:
+        os.makedirs(os.path.dirname(canary.lock_path()))
+        with open(canary.lock_path(), "w") as held:
             fcntl.flock(held, fcntl.LOCK_EX)
-            code, _, err = s.run()
+            other = os.path.join(self.tmp.name, "elsewhere.jsonl")
+            code, _, err = s.run("--series", other)
         self.assertEqual(code, 3)
         self.assertIn("another run", err)
         self.assertFalse(os.path.exists(s.series))
@@ -244,12 +259,12 @@ class Report(unittest.TestCase):
     def test_an_unavailable_row_stays_out_of_the_means_and_a_missing_pair_is_named(self):
         rows = [
             row("2026-12-19", "claude", score=10, tokens=1000),
-            row("2026-12-20", "claude", score=0, tokens=0, result="unavailable"),
+            row("2026-12-20", "claude", score=None, tokens=0, result="unavailable"),
         ]
         lines, missing = canary.report(rows, self.TODAY, 14, ["claude", "muse"], "claude")
         claude = next(l for l in lines if l.split()[1] == "claude").split()
         self.assertEqual(claude[2], "unavailable")
-        self.assertEqual(claude[4], "100%")
+        self.assertEqual(claude[3:9], ["-", "100%", "-", "-", "1000", "-"])
         self.assertEqual(missing, ["muse on utf16"])
 
     def test_the_command_exits_1_on_a_missing_pair_or_no_rows(self):

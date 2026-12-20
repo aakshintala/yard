@@ -46,6 +46,52 @@ fn number(request: &Value, key: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("the request has no `{key}`"))
 }
 
+/// The turn and token caps: stops the run when either is reached.
+struct Caps {
+    max_turns: u64,
+    max_tokens: u64,
+    turns: u64,
+    used: u64,
+    capped: Option<&'static str>,
+}
+
+impl Caps {
+    fn new(max_turns: u64, max_tokens: u64) -> Self {
+        Caps {
+            max_turns,
+            max_tokens,
+            turns: 0,
+            used: 0,
+            capped: None,
+        }
+    }
+
+    fn observe(&mut self, event: &Event, handle: &Handle) {
+        match event {
+            Event::Tool { .. } => {
+                self.turns += 1;
+                if self.turns >= self.max_turns {
+                    self.cap("turns", handle);
+                }
+            }
+            Event::Usage(usage) => {
+                self.used += usage.input + usage.output;
+                if self.used >= self.max_tokens {
+                    self.cap("tokens", handle);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn cap(&mut self, why: &'static str, handle: &Handle) {
+        if self.capped.is_none() {
+            self.capped = Some(why);
+            handle.stop();
+        }
+    }
+}
+
 /// Run the request's session and give its result.
 fn canary(request: &Value) -> Result<Value, String> {
     let name = text(request, "driver")?;
@@ -81,28 +127,16 @@ fn canary(request: &Value) -> Result<Value, String> {
         resume_same_level: false,
     };
     let handle = Handle::default();
-    let (mut turns, mut used) = (0u64, 0u64);
-    let mut capped: Option<&str> = None;
+    let mut caps = Caps::new(max_turns, max_tokens);
     let mut failed_tools = 0u64;
     let started = Instant::now();
-    let finished = harness::run(&spec, &handle, &mut |event| match event {
-        Event::Tool { failed, .. } => {
-            turns += 1;
+    let finished = harness::run(&spec, &handle, &mut |event| {
+        if let Event::Tool { failed, .. } = event {
             failed_tools += u64::from(*failed);
-            if turns >= max_turns && capped.is_none() {
-                capped = Some("turns");
-                handle.stop();
-            }
         }
-        Event::Usage(usage) => {
-            used += usage.input + usage.output;
-            if used >= max_tokens && capped.is_none() {
-                capped = Some("tokens");
-                handle.stop();
-            }
-        }
-        _ => {}
+        caps.observe(event, &handle);
     });
+    let (turns, capped) = (caps.turns, caps.capped);
     // The canary's sessions are scratch: what the harness kept of them goes.
     let var = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let forgotten = driver.forget_sessions(&spec.cwd, &var).err();
@@ -197,6 +231,52 @@ mod tests {
         assert_eq!(out["retries"], 0, "{out}");
         assert!(out["usage"]["output"].as_u64().unwrap() > 0, "{out}");
         assert_eq!(out["limit"], false, "{out}");
+    }
+
+    fn tool() -> Event {
+        Event::Tool {
+            name: "Bash".into(),
+            input: "{}".into(),
+            result: String::new(),
+            failed: false,
+        }
+    }
+
+    #[test]
+    fn the_turn_cap_stops_the_session_at_the_tool_call_that_reaches_it() {
+        let (handle, mut caps) = (Handle::default(), Caps::new(2, 1_000_000));
+        caps.observe(&tool(), &handle);
+        assert!(!handle.stopping());
+        caps.observe(&tool(), &handle);
+        assert!(handle.stopping());
+        assert_eq!((caps.turns, caps.capped), (2, Some("turns")));
+    }
+
+    #[test]
+    fn the_token_cap_stops_the_session_when_input_plus_output_reach_it() {
+        let (handle, mut caps) = (Handle::default(), Caps::new(10, 100));
+        let usage = |input, output, cache_read| {
+            Event::Usage(harness::Usage {
+                input,
+                output,
+                cache_read,
+                cache_write: 0,
+            })
+        };
+        caps.observe(&usage(30, 20, 9999), &handle);
+        assert!(!handle.stopping(), "cache reads do not count");
+        caps.observe(&usage(30, 20, 0), &handle);
+        assert!(handle.stopping());
+        assert_eq!(caps.capped, Some("tokens"));
+    }
+
+    #[test]
+    fn a_recorded_run_over_the_cap_reports_it() {
+        let dir = fake("clean-end");
+        let mut over = request(&dir);
+        over["max_turns"] = json!(1);
+        let out = canary(&over).unwrap();
+        assert_eq!(out["capped"], "turns", "{out}");
     }
 
     #[test]
