@@ -5,7 +5,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 ## Commands
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
-- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: write a post, its first line the headline; a reply takes `--reply-to <id>` and no `--to`, and reaches everyone subscribed to the thread. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
+- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: write a post, its first line the headline; a reply takes `--reply-to <id>` and no `--to`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
 - `yard topic subscribe <id> --by <role>`, `unsubscribe <id> --by <role>`: start or stop getting a thread's posts. Posting in a thread or being tagged subscribes you.
 - `yard resolve <id> --by <role> [--text <s>]`: resolve an alert `yardd` raised to you whose cause you ended. Threads never close: one you have finished needs no command.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: act on a parked ticket; `activation end --waiting-on <t> --why <s>`: wait on ticket <t>.
@@ -19,7 +19,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 | Kind | When |
 |---|---|
 | `decision` | You decide within your charter. A rule for the repo's other tickets takes `--reach repo --doc <path>`, and yardd files a ticket to write it there |
-| `post` | Any other post. In a post's thread, with `--reply-to`; `--to <name>` brings a name in and sends it this post too |
+| `post` | Any other post. In a post's thread, with `--reply-to`; it reaches everyone subscribed to the thread, and `--to <name>` brings a name in and sends it this post too |
 | `alert` | The owner or a role must act and no question fits |
 | `question` | You need an answer the store lacks; a new thread to the owner, as below |
 | `answer` | You answer a question addressed to you |
