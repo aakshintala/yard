@@ -405,7 +405,7 @@ fn lane_check(
         format!("#!/bin/sh\ncase \"$*\" in *--list*) printf '%s' '{list}' ;; esac\nexit 0\n");
     let cargo_path = root.join("bin/cargo");
     std::fs::write(&cargo_path, cargo).unwrap();
-    std::process::Command::new("chmod")
+    hermetic::command("chmod")
         .arg("+x")
         .arg(&cargo_path)
         .status()
