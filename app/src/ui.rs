@@ -241,6 +241,10 @@ pub struct State {
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
     spare: TextEdit,
+    /// What a date picker's edit lands in when its thread has closed under it.
+    spare_date: rune_kit::DateFieldState,
+    /// The same for a date-and-time picker's edit.
+    spare_moment: rune_kit::DateTimeFieldState,
     /// Replies on their way, by the origin and thread they go to: the number of the send, so a
     /// screen of that thread opened before its answer holds Send (`thread::send`).
     going: HashMap<(String, u64), u64>,
@@ -406,6 +410,8 @@ impl State {
             opened: 0,
             thread_due: None,
             spare: TextEdit::default(),
+            spare_date: rune_kit::DateFieldState::empty(),
+            spare_moment: rune_kit::DateTimeFieldState::empty(),
             going: HashMap::new(),
             sends: 0,
             acts: post_actions::Acts::new(),
@@ -983,6 +989,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     new_thread::layer(st, &k, &mut layer);
     shelf::layer(st, &k, &mut layer);
     post_actions::layer(st, &k, cx, &mut layer);
+    cards::layer(st, &k, &mut layer);
     thread::menu::layer(st, &k, cx, &mut layer);
     thread::bar::moving::layer(st, &k, &mut layer);
     setting::layer(st, &k, &mut layer);
