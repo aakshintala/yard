@@ -386,3 +386,32 @@ fn a_failed_read_offers_try_again() {
     until(&mut rt, settled);
     assert!(has(&rt, "tickets-error") && has(&rt, "tickets-try-again"));
 }
+
+#[test]
+fn the_list_opened_again_draws_the_last_read_at_once_and_keeps_it_when_the_read_fails() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = home(&fake, PHONE);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    let first = rows(&rt);
+    assert!(!first.is_empty());
+    // Opened again while its read is held: the last list is drawn, not Loading.
+    fake.hold_reads("/api/tickets");
+    let held = read(&mut rt, |st| st.ran);
+    rt.update(|st, _| open(st));
+    rt.frame(1.0 / 60.0);
+    assert!(read(&mut rt, settled));
+    assert_eq!(rows(&rt), first);
+    // The held read lands: the screen waits for its callback, not for the fake's answer.
+    fake.release_reads();
+    until(&mut rt, |st| st.ran > held);
+    assert_eq!(rows(&rt), first);
+    // Opened again and the read fails: the last list stays, with no error, once the failed
+    // answer has been applied.
+    fake.fail_reads("/api/tickets", Some(500));
+    let failing = read(&mut rt, |st| st.ran);
+    rt.update(|st, _| open(st));
+    until(&mut rt, |st| st.ran > failing);
+    assert_eq!(rows(&rt), first);
+    assert!(!has(&rt, "tickets-error"));
+}
