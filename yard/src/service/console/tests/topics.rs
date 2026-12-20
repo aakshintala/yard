@@ -366,7 +366,7 @@ fn topic_reads_rebuild_the_fixtures() {
         (&json!("yardd"), &json!(1_796_207_000_000_i64), &json!([]))
     );
     // A filler press is in no topic.
-    assert_eq!(status(&get(world.addr, "/api/topics/3")), "404");
+    assert_eq!(status(&owner_get(&world, "/api/topics/3")), "404");
 }
 
 /// A permission request as `GET /api/topics/{id}` reads it, over the socket: the app's own
@@ -453,8 +453,8 @@ fn a_long_permission_input_is_cut_in_the_thread_and_whole_at_its_own_read() {
     assert_eq!(card["input"].as_str().unwrap().len(), 2000);
     let whole = json_of(&world, &format!("/api/permissions/{}", request.id));
     assert_eq!(whole["input"], input.as_str());
-    assert_eq!(status(&get(world.addr, "/api/permissions/999")), "404");
-    assert_eq!(status(&get(world.addr, "/api/permissions/x")), "404");
+    assert_eq!(status(&owner_get(&world, "/api/permissions/999")), "404");
+    assert_eq!(status(&owner_get(&world, "/api/permissions/x")), "404");
     rebuilt("server/permission-long.json", &read);
     rebuilt("server/permission-input.json", &whole);
 }
@@ -583,13 +583,13 @@ fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies()
         .unwrap()
         .id;
     assert_eq!(
-        status(&get(world.addr, &format!("/api/topics/{between}"))),
+        status(&owner_get(&world, &format!("/api/topics/{between}"))),
         "200"
     );
     assert!(ids(&json_of(&world, "/api/topics?all=1")["topics"]).contains(&between));
     for id in [report.to_string(), "999".into(), "x".into()] {
         let path = format!("/api/topics/{id}");
-        assert_eq!(status(&get(world.addr, &path)), "404", "{path}");
+        assert_eq!(status(&owner_get(&world, &path)), "404", "{path}");
     }
     assert!(ids(&json_of(&world, "/api/topics")["topics"]).contains(&asked));
     assert!(!ids(&json_of(&world, "/api/topics")["topics"]).contains(&between));
@@ -640,7 +640,7 @@ fn the_archive_pages_through_45_closed_topics_newest_closed_first() {
     assert!(filtered("state=closed&ticket=nonsense").is_empty());
     assert!(filtered("role=surveyor").is_empty());
     for query in ["state=shut", "state=closed&before=x"] {
-        let answer = get(world.addr, &format!("/api/topics?{query}"));
+        let answer = owner_get(&world, &format!("/api/topics?{query}"));
         assert_eq!(status(&answer), "400", "{query}");
     }
 }

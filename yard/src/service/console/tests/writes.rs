@@ -272,7 +272,7 @@ fn a_write_needs_json_under_the_size_limit_and_a_post() {
         let value: Value = serde_json::from_str(self::body(&answer)).unwrap();
         assert_eq!(value["ok"], false);
 
-        let get = get(world.addr, path);
+        let get = owner_get(&world, path);
         assert_eq!(status(&get), "405", "{path}");
         assert_eq!(header(&get, "allow"), Some("POST"));
     }
@@ -922,7 +922,7 @@ fn with_signed_writes_off_a_session_and_a_challenge_answer_a_keep_list_question_
     );
     assert_eq!(code, "200", "{value}");
     assert!(world.shared.lock().paused);
-    let system: Value = serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap();
+    let system: Value = serde_json::from_str(body(&owner_get(&world, "/api/system"))).unwrap();
     assert_eq!(system["launching"]["on"], false, "{system}");
     assert_eq!(system["launching"]["reason"], "box upgrade", "{system}");
     // The press is stored, so a restarted yardd is still paused.
@@ -1151,7 +1151,7 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
     let body = r#"{"reason": "box upgrade"}"#;
     let (code, value) = press(&world, &phone, "/api/actions/pause", body);
     assert_eq!(code, "200", "{value}");
-    let system = json_of(&get(world.addr, "/api/system"));
+    let system = json_of(&owner_get(&world, "/api/system"));
     assert_eq!(system["launching"]["paused_by"], "owner", "{system}");
     assert_eq!(
         system["launching"]["since"],
@@ -1169,7 +1169,7 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
         r#"{"confirm": true}"#,
     );
     assert_eq!(code, "200", "{value}");
-    let system = json_of(&get(world.addr, "/api/system"));
+    let system = json_of(&owner_get(&world, "/api/system"));
     assert_eq!(system["launching"]["paused_by"], Value::Null, "{system}");
     assert_eq!(system["launching"]["since"], Value::Null, "{system}");
 
@@ -1186,7 +1186,7 @@ fn a_pause_from_the_console_reports_the_owner_and_each_press_is_an_action_post()
         );
         assert_eq!((post.ticket, post.topic, post.reply_to), (None, None, None));
     }
-    let activity = json_of(&get(world.addr, "/api/activity"));
+    let activity = json_of(&owner_get(&world, "/api/activity"));
     let texts: Vec<&Value> = activity["items"]
         .as_array()
         .unwrap()
@@ -1729,7 +1729,7 @@ fn a_cli_pause_by_an_actor_is_an_action_post_and_an_activity_line_naming_them() 
         .store
         .action_post("flywheel", None, "Paused launching: maintenance")
         .unwrap();
-    let activity = json_of(&get(world.addr, "/api/activity"));
+    let activity = json_of(&owner_get(&world, "/api/activity"));
     let texts: Vec<&Value> = activity["items"]
         .as_array()
         .unwrap()

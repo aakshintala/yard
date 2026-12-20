@@ -325,7 +325,7 @@ fn a_test_and_the_in_view_header_reach_the_sender() {
         )
         .as_bytes(),
     );
-    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(status(&answer), "401", "{answer}");
     assert!(!world.shared.push.in_view(id, now()), "not signed in");
     let (code, _) = call(&world, &phone.session, "GET", "/api/system", &visible, "");
     assert_eq!(code, "200");

@@ -71,9 +71,10 @@ pub enum Method {
 pub trait Fetch: Send + Sync {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer>;
 
-    /// `GET <url>` as the signed-in owner: with the session token of `url`'s origin as
-    /// `Authorization: Bearer`, for the reads a console gives a reader only and answers 401
-    /// without one (a ticket's sessions). With no token it goes as `get` does.
+    /// `GET <url>` as the signed-in owner, for a ticket's sessions. [`Http`] sends the session
+    /// token of `url`'s origin with every read, so it goes as `get` does; it is apart because
+    /// the screens that make it say "Sign in" themselves where a plain read's 401 opens the
+    /// sign-in sheet (`ui::signin::read_refused`).
     fn get_session(&self, url: &str) -> Result<Answer, NoAnswer> {
         self.get(url)
     }
@@ -168,10 +169,10 @@ impl Http {
         Http::unsigned()
     }
 
-    /// `Authorization: Bearer <token>` for a request to `url` that needs a signed-in session:
-    /// pictures are served to one only, and written by one. The token is the one of `url`'s own
-    /// origin: another console's is never sent. With no token the request goes as it is and the
-    /// console answers 401. The JSON reads send none: an expired token would refuse them.
+    /// `Authorization: Bearer <token>` for a request to `url`: every read under `/api/` wants a
+    /// reader (console-api.md, "Every read wants a reader"), and pictures and writes a signed-in
+    /// session. The token is the one of `url`'s own origin: another console's is never sent.
+    /// With no token the request goes as it is and the console answers 401 `sign_in`.
     fn session<B>(&self, request: ureq::RequestBuilder<B>, url: &str) -> ureq::RequestBuilder<B> {
         match self.1.read().unwrap().get(origin_of(url)) {
             Some(token) => request.header("Authorization", format!("Bearer {token}")),
@@ -200,8 +201,7 @@ impl Default for Http {
 impl Fetch for Http {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
         let mut res = self
-            .0
-            .get(url)
+            .session(self.0.get(url), url)
             .header("Accept", "application/json")
             .call()
             .map_err(|_| NoAnswer)?;
@@ -603,15 +603,11 @@ mod tests {
             let head = heads.recv().unwrap().to_ascii_lowercase();
             assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
         }
-        // The JSON reads send none, and neither does a client with no token.
+        // The JSON reads send it too: every read wants a reader. A client with no token sends
+        // none.
         let _ = http.get(&format!("{origin}/api/nav"));
-        assert!(
-            !heads
-                .recv()
-                .unwrap()
-                .to_ascii_lowercase()
-                .contains("authorization")
-        );
+        let head = heads.recv().unwrap().to_ascii_lowercase();
+        assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
         http.set_token(&origin, None);
         let _ = http.get_bytes(&format!("{origin}/api/pictures/owner?v=ab"));
         assert!(
@@ -624,21 +620,18 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_only_read_carries_the_token_and_the_plain_read_does_not() {
+    fn every_read_carries_its_own_origins_token_and_no_other() {
         let (origin, heads) = serve_heads(json_200("{}"));
         let http = Http::unsigned();
         http.set_token(&origin, Some("tok123".into()));
+        http.set_token("https://other.example", Some("theirs".into()));
         let _ = http.get_session(&format!("{origin}/api/tickets/38/sessions"));
-        let head = heads.recv().unwrap().to_ascii_lowercase();
-        assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
-        let _ = http.get(&format!("{origin}/api/tickets/38/sessions"));
-        assert!(
-            !heads
-                .recv()
-                .unwrap()
-                .to_ascii_lowercase()
-                .contains("authorization")
-        );
+        let _ = http.get(&format!("{origin}/api/inbox"));
+        for _ in 0..2 {
+            let head = heads.recv().unwrap().to_ascii_lowercase();
+            assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
+            assert!(!head.contains("theirs"), "{head}");
+        }
     }
 
     #[test]

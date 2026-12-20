@@ -23,6 +23,8 @@ struct World {
     clock: Arc<FakeClock>,
     /// The lanes the console stops a ticket's jobs through.
     lanes: Arc<Stops>,
+    /// The owner's session [`owner_get`] sends, made on its first use.
+    reader: std::sync::OnceLock<String>,
 }
 
 /// Lanes that run no pass and record each ticket whose jobs they are asked
@@ -283,6 +285,7 @@ fn world_from(
         shared,
         clock: fake,
         lanes,
+        reader: std::sync::OnceLock::new(),
     }
 }
 
@@ -309,6 +312,48 @@ fn send(addr: SocketAddr, request: &[u8]) -> String {
 
 fn get(addr: SocketAddr, path: &str) -> String {
     send(addr, format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes())
+}
+
+/// A live owner's session in `world`, as its cookie's value: every read
+/// under `/api/` wants a reader (t-1187). On the first passkey when one is
+/// enrolled; else on a passkey stored for it, which nothing can sign with.
+fn reader(world: &World) -> &str {
+    world.reader.get_or_init(|| {
+        use crate::service::owner::{code_hash, sha256_hex};
+        let store = &world.store;
+        let credential = match store.owner_credentials().unwrap().first() {
+            Some(credential) => credential.id,
+            None => {
+                let code = code_hash("test-reader");
+                store
+                    .new_enrolment(&code, "reader", Timestamp(i64::MAX), "owner")
+                    .unwrap();
+                store
+                    .finish_enrolment(&code, "test-reader", "{}", 0)
+                    .unwrap()
+                    .unwrap()
+                    .id
+            }
+        };
+        let session = "test-reader-session".to_string();
+        store
+            .new_session(
+                &sha256_hex(session.as_bytes()),
+                credential,
+                Timestamp(i64::MAX),
+            )
+            .unwrap();
+        session
+    })
+}
+
+/// `GET path` as the owner, with [`reader`]'s session.
+fn owner_get(world: &World, path: &str) -> String {
+    let session = reader(world);
+    send(
+        world.addr,
+        format!("GET {path} HTTP/1.1\r\nCookie: yard_session={session}\r\n\r\n").as_bytes(),
+    )
 }
 
 fn status(answer: &str) -> &str {
@@ -372,7 +417,7 @@ fn the_root_links_the_break_glass_pages_and_runs_no_script() {
     assert!(home.contains("files/&lt;id&gt;"), "{home}");
     assert!(!home.contains("<script"), "{home}");
     for gone in ["/app.js", "/app.css", "/index.html"] {
-        assert_eq!(status(&get(world.addr, gone)), "404", "{gone}");
+        assert_eq!(status(&owner_get(&world, gone)), "404", "{gone}");
     }
     // The links resolve.
     assert_eq!(status(&get(world.addr, "/enrol")), "200");
@@ -386,7 +431,7 @@ fn the_page_and_its_files_are_served_with_their_types() {
         ("/enrol", "text/html; charset=utf-8", ENROL),
         ("/origin.js", "text/javascript; charset=utf-8", ORIGIN_JS),
     ] {
-        let answer = get(world.addr, path);
+        let answer = owner_get(&world, path);
         assert_eq!(status(&answer), "200", "{path}");
         assert_eq!(header(&answer, "content-type"), Some(content_type));
         assert_eq!(body(&answer), text);
@@ -426,7 +471,7 @@ fn the_pages_old_assets_are_not_served() {
         "/fonts/AtkinsonHyperlegibleNext-SemiBold.woff2",
         "/fonts/AtkinsonHyperlegibleNext-Bold.woff2",
     ] {
-        assert_eq!(status(&get(world.addr, path)), "404", "{path}");
+        assert_eq!(status(&owner_get(&world, path)), "404", "{path}");
     }
     for page in [
         ENROL,
@@ -453,7 +498,7 @@ fn the_pages_old_assets_are_not_served() {
 fn every_answer_denies_framing_and_the_referrer() {
     let world = world("frames", Duration::from_secs(5));
     for path in ["/", "/enrol.js", "/api/system", "/nope"] {
-        let answer = get(world.addr, path);
+        let answer = owner_get(&world, path);
         let csp = header(&answer, "content-security-policy").unwrap();
         for directive in [
             "frame-ancestors 'none'",
@@ -532,7 +577,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
         std::fs::write(backups.join(name), "").unwrap();
     }
 
-    let answer = get(world.addr, "/api/system");
+    let answer = owner_get(&world, "/api/system");
     assert_eq!(status(&answer), "200");
     assert_eq!(header(&answer, "content-type"), Some("application/json"));
     assert_eq!(header(&answer, "cache-control"), Some("no-store"));
@@ -582,7 +627,7 @@ fn api_system_reads_slots_claims_and_memory_with_the_fixtures_fields() {
 fn api_system_mains_note_names_the_release_hold() {
     let world = world("system-release", Duration::from_secs(5));
     let note = || {
-        let answer = get(world.addr, "/api/system");
+        let answer = owner_get(&world, "/api/system");
         let value: Value = serde_json::from_str(body(&answer)).unwrap();
         value["mains"].clone()
     };
@@ -636,7 +681,7 @@ fn api_system_lists_the_answers_recorded_in_the_last_30_days() {
     world.store.retract_decision(&gone.name(), "owner").unwrap();
     world.clock.step(Timestamp(131 * day));
 
-    let answer = get(world.addr, "/api/system");
+    let answer = owner_get(&world, "/api/system");
     assert_eq!(status(&answer), "200");
     let value: Value = serde_json::from_str(body(&answer)).unwrap();
     assert_eq!(
@@ -770,7 +815,7 @@ fn api_system_lists_what_holds_whatever_its_age_and_the_rest_for_30_days() {
     );
     world.clock.step(Timestamp(100 * day));
 
-    let answer = get(world.addr, "/api/system");
+    let answer = owner_get(&world, "/api/system");
     assert_eq!(status(&answer), "200");
     let value: Value = serde_json::from_str(body(&answer)).unwrap();
     assert_eq!(
@@ -817,7 +862,7 @@ fn api_system_lists_what_holds_whatever_its_age_and_the_rest_for_30_days() {
 
     // One day younger, the used record is listed, with its state.
     world.clock.step(Timestamp(98 * day));
-    let answer = get(world.addr, "/api/system");
+    let answer = owner_get(&world, "/api/system");
     let value: Value = serde_json::from_str(body(&answer)).unwrap();
     let states: Vec<(&str, &str)> = value["recorded_answers"]
         .as_array()
@@ -848,7 +893,7 @@ fn a_pending_record_counts_in_what_needs_the_owner() {
     let world = world("nav-pending-answer", Duration::from_secs(5));
     let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
     let needs = || {
-        let answer = get(world.addr, "/api/nav");
+        let answer = owner_get(&world, "/api/nav");
         let value: Value = serde_json::from_str(body(&answer)).unwrap();
         (value["needs_you"].clone(), value["pending_answers"].clone())
     };
@@ -903,7 +948,7 @@ fn api_system_lists_every_recorded_answer_however_many() {
     }
     world.clock.step(Timestamp(101 * day));
 
-    let answer = get(world.addr, "/api/system");
+    let answer = owner_get(&world, "/api/system");
     assert_eq!(status(&answer), "200");
     let value: Value = serde_json::from_str(body(&answer)).unwrap();
     let texts: Vec<String> = value["recorded_answers"]
@@ -947,7 +992,7 @@ fn api_system_lists_a_topic_only_answer_by_its_topic_and_name() {
         .unwrap();
     assert_eq!(decision.name(), format!("D-P{topic}-1"));
 
-    let answer = get(world.addr, "/api/system");
+    let answer = owner_get(&world, "/api/system");
     assert_eq!(status(&answer), "200");
     let value: Value = serde_json::from_str(body(&answer)).unwrap();
     assert_eq!(
@@ -1017,7 +1062,7 @@ fn api_system_counts_lanes_as_the_cap_does() {
         )
         .unwrap();
 
-    let answer = get(world.addr, "/api/system");
+    let answer = owner_get(&world, "/api/system");
     assert_eq!(status(&answer), "200");
     let value: Value = serde_json::from_str(body(&answer)).unwrap();
     let host = &value["hosts"][0];
@@ -1033,13 +1078,13 @@ fn bad_requests_get_their_status() {
     let world = world("bad", Duration::from_secs(5));
     let answer = get(world.addr, "/nothing");
     assert_eq!(status(&answer), "404");
-    let api = get(world.addr, "/api/nothing");
+    let api = owner_get(&world, "/api/nothing");
     assert_eq!(status(&api), "404");
     assert_eq!(header(&api, "cache-control"), Some("no-store"));
     assert_eq!(header(&api, "x-content-type-options"), Some("nosniff"));
 
     assert_eq!(status(&get(world.addr, "/../yard.db")), "400");
-    assert_eq!(status(&get(world.addr, "/api/..%2f")), "400");
+    assert_eq!(status(&owner_get(&world, "/api/..%2f")), "400");
 
     let post = send(
         world.addr,
@@ -1082,7 +1127,7 @@ fn a_silent_client_is_dropped_after_the_timeout_and_holds_nobody_up() {
     let world = world("silent", Duration::from_millis(300));
     let mut silent = TcpStream::connect(world.addr).unwrap();
     let started = Instant::now();
-    assert_eq!(status(&get(world.addr, "/api/system")), "200");
+    assert_eq!(status(&owner_get(&world, "/api/system")), "200");
     let mut rest = Vec::new();
     silent.read_to_end(&mut rest).unwrap();
     assert!(rest.is_empty());
@@ -1189,7 +1234,10 @@ fn a_request_that_names_another_host_reads_nothing() {
         format!("LocalHost:{port}"),
         "box.example.ts.net".to_string(),
     ] {
-        let request = format!("GET /api/system HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        let request = format!(
+            "GET /api/system HTTP/1.1\r\nHost: {host}\r\nCookie: yard_session={}\r\n\r\n",
+            reader(&world)
+        );
         assert_eq!(
             status(&send(world.addr, request.as_bytes())),
             "200",
@@ -1242,7 +1290,7 @@ fn a_write_needs_the_consoles_own_origin() {
         assert_eq!(post(Some(&origin)), "401", "{origin}");
     }
     // A read needs no `Origin`.
-    assert_eq!(status(&get(world.addr, "/api/system")), "200");
+    assert_eq!(status(&owner_get(&world, "/api/system")), "200");
 }
 
 #[test]
@@ -1322,6 +1370,7 @@ mod pause;
 mod phases;
 mod pictures;
 mod push;
+mod readers;
 mod refs;
 mod roles;
 mod rounds;
@@ -1350,7 +1399,7 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
     let connection = Arc::new(Connection::new("lane-host", tcp.accept().unwrap().0));
     assert!(world.shared.workers.insert(connection.clone()));
     let caps = || {
-        let value: Value = serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap();
+        let value: Value = serde_json::from_str(body(&owner_get(&world, "/api/system"))).unwrap();
         let host = &value["hosts"][0];
         (host["lanes"].clone(), host["builds"].clone())
     };
@@ -1377,7 +1426,7 @@ fn the_app_site_association_lists_app_ids_and_is_404_while_unset() {
         Some("https://box.example.ts.net"),
     );
     let path = "/.well-known/apple-app-site-association";
-    assert_eq!(status(&get(world.addr, path)), "404");
+    assert_eq!(status(&owner_get(&world, path)), "404");
 
     let mut config = world.config.clone();
     let apps = [

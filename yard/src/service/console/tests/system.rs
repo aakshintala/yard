@@ -1416,7 +1416,7 @@ fn api_system_counts_stuck_jobs_by_the_stuck_minutes_in_force() {
 fn api_system_errors_when_the_stored_settings_cannot_be_read() {
     let world = world("system-settings-unread", Duration::from_secs(5));
     assert_eq!(
-        status(&get(world.addr, "/api/system")),
+        status(&owner_get(&world, "/api/system")),
         "200",
         "readable at first"
     );
@@ -1424,7 +1424,7 @@ fn api_system_errors_when_the_stored_settings_cannot_be_read() {
         .unwrap()
         .execute_batch("ALTER TABLE settings RENAME TO settings_gone")
         .unwrap();
-    assert_eq!(status(&get(world.addr, "/api/system")), "500");
+    assert_eq!(status(&owner_get(&world, "/api/system")), "500");
 }
 
 /// A review worker yardd refused is listed in System as not connected, with

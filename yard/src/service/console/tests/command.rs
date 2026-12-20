@@ -1326,7 +1326,7 @@ fn waits_leave_connections_for_the_console_and_other_commands() {
     assert_eq!(status(&over), "503", "{over}");
     assert!(body(&over).contains("retry"), "{over}");
     // The console, and a command that does not wait, still answer.
-    assert_eq!(status(&get(world.addr, "/api/system")), "200");
+    assert_eq!(status(&owner_get(&world, "/api/system")), "200");
     let status_cmd = serde_json::to_string(&command(&["ticket", "list"])).unwrap();
     let quick = post(
         &world,
