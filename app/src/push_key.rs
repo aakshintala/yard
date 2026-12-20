@@ -91,7 +91,8 @@ pub trait Content {
 
 /// What the extension does to a notification: when its `ct` opens under the key in `store`, the
 /// body becomes the title and the card id and console origin, if it names them, join the user
-/// info, and this gives `true`. Otherwise the role-only line shows as it came.
+/// info, and this gives `true`. Otherwise the notification is left as it came, the role-only
+/// line (D-1152-1).
 pub fn present(content: &mut dyn Content, store: &dyn Store) -> bool {
     let (ct, enc) = (content.info("ct"), content.info("enc"));
     let Some(sealed) = open(ct.as_deref(), enc.as_deref(), store) else {
