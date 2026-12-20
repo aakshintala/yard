@@ -216,6 +216,7 @@ impl Dispatcher {
 
     pub(super) fn watch_now(&self) -> Result<(), StoreError> {
         let now = self.clock.now();
+        self.second_review_late(now)?;
         let holds = self.watch_holds(now)?;
         let open = self.store.open_conditions()?;
         for (name, detail) in &holds {
@@ -229,6 +230,66 @@ impl Dispatcher {
             if !holds.contains_key(&open.name) {
                 self.store.condition_close(&open.name)?;
             }
+        }
+        Ok(())
+    }
+
+    /// A head that has waited [`LATE_HOURS`] on its second review's approval
+    /// reminds the second-review role, never the lane or the coordinator
+    /// (t-1227, P-9609). Posted once per head; an approval or a new head
+    /// resolves it.
+    fn second_review_late(&self, now: Timestamp) -> Result<(), StoreError> {
+        use crate::store::second_review::{LATE_HOURS, SecondReviewAsk};
+        for wait in self.store.open_waits()? {
+            if wait.reason != "merge"
+                || wait.cause.as_deref() != Some("second_review")
+                || (now.0 - wait.since.0) / 3_600_000 < LATE_HOURS
+            {
+                continue;
+            }
+            let ticket = self.store.ticket(wait.ticket)?;
+            if ticket.state != TicketState::Open {
+                continue;
+            }
+            let events = self.store.events(wait.ticket)?;
+            let Some(due) = events
+                .iter()
+                .rev()
+                .find(|event| event.name == "second_review.due")
+            else {
+                continue;
+            };
+            let list = |key: &str| -> Vec<String> {
+                due.payload[key]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let (Some(head), Some(role)) = (
+                due.payload["head"].as_str(),
+                due.payload["role"].as_str().filter(|role| !role.is_empty()),
+            ) else {
+                continue;
+            };
+            let pr = events.iter().rev().find_map(|event| {
+                (event.name == "open_pr.done")
+                    .then(|| event.payload["pr"].as_i64())
+                    .flatten()
+            });
+            self.store.second_review_late_alert(&SecondReviewAsk {
+                ticket: wait.ticket,
+                title: &ticket.title,
+                pr: pr.map(crate::types::PrNumber),
+                head,
+                paths: &list("paths"),
+                check: &list("check"),
+                role,
+            })?;
         }
         Ok(())
     }

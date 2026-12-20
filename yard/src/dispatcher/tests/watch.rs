@@ -387,6 +387,48 @@ fn a_merge_held_ticket_is_not_a_stall() {
     assert!(watched.open().contains(&format!("stall:{id}")));
 }
 
+/// t-1227 (P-9609): a green ticket waiting only on a second review's
+/// approval is no stall; after 12 hours the second-review role is reminded
+/// once, the lane and the coordinator never, and an approval resolves it.
+#[test]
+fn a_second_review_wait_reminds_its_role_after_12_hours_only() {
+    let (mut watched, _dir) = Watched::new("watch-second-review");
+    let id = green(&mut watched);
+    watched
+        .store
+        .append_event(
+            id,
+            "second_review.due",
+            &json!({"head": "abc123", "paths": ["src/x"], "role": "surveyor"}),
+        )
+        .unwrap();
+    at_merge(
+        &watched,
+        id,
+        &Wait::SecondReview("surveyor's approval".into()),
+    );
+    let reminders = |watched: &Watched| {
+        watched
+            .store
+            .open_cards_to(Some("surveyor"), "second-review-late ")
+            .unwrap()
+            .len()
+    };
+    watch_after(&watched, 11 * 60);
+    assert_eq!(reminders(&watched), 0, "not yet 12 hours");
+    watch_after(&watched, 61);
+    assert_eq!(reminders(&watched), 1);
+    watch_after(&watched, 60);
+    assert_eq!(reminders(&watched), 1, "once per head");
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched
+        .store
+        .resolve_second_review_of(id, "abc123", "surveyor approved")
+        .unwrap();
+    assert_eq!(reminders(&watched), 0, "an approval resolves it");
+}
+
 /// t-1227 (P-9492, P-9604): a green ticket held at merge, by a hold or an
 /// overlap, behind a blocker raises no alert past 12 hours, while the
 /// blocker, quiet as long, is stalled.
