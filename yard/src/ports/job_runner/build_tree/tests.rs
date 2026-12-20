@@ -226,26 +226,21 @@ fn a_tree_that_cannot_be_read_removes_the_directory() {
     assert!(!target.join(RECORD).exists());
 }
 
-/// A command that rewrites a source while it builds and puts it back leaves
-/// the tree as it was but the artifacts not: no record, the next build
-/// cleans.
+/// A build that edits its own sources (a check may) still records the tree it
+/// began with: the next build at that head cleans nothing (D-1171-2).
 #[test]
-fn a_source_changed_and_restored_during_the_build_is_not_recorded() {
-    let root = scratch("restored");
+fn a_build_that_edits_its_sources_records_the_tree_it_began_with() {
+    let root = scratch("edits");
     let (one, target) = (root.join("one"), root.join("target"));
     tree(&one, "one", None);
     assert_eq!(build(&one, &target).0, Prepared::Fresh);
     prepare(&one, &one, &target, &env()).unwrap();
     let main = one.join("src/main.rs");
-    let original = fs::read_to_string(&main).unwrap();
-    // Past the file system's time grain, so the edit is later than the record.
-    std::thread::sleep(Duration::from_millis(50));
-    fs::write(&main, "fn main() { println!(\"other\"); }\n").unwrap();
-    fs::write(&main, original).unwrap();
+    fs::write(&main, "fn main() { println!(\"edited\"); }\n").unwrap();
     built(&one, &target).unwrap();
-    assert!(!target.join(RECORD).exists());
+    assert!(target.join(RECORD).exists());
     assert!(!target.join(".yard-tree.pending").exists());
-    let (prepared, said) = build(&one, &target);
-    assert_eq!(prepared, Prepared::Cleaned(vec!["same@0.1.0".to_string()]));
-    assert_eq!(said, "one");
+    // Put back, the sources are the tree the build began with: nothing to clean.
+    fs::write(&main, "fn main() { println!(\"one\"); }\n").unwrap();
+    assert_eq!(build(&one, &target).0, Prepared::Same);
 }

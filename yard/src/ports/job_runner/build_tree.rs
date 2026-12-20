@@ -18,7 +18,6 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::SystemTime;
 
 use serde_json::Value;
 
@@ -134,58 +133,16 @@ pub fn prepare(
     Ok(prepared)
 }
 
-/// After a build into `target` that passed: the tree [`prepare`] kept becomes
-/// the directory's record, when the sources the build ran in (`tree_dir`) are
-/// still that tree. A command that changed them while it ran, or a tree that
-/// cannot be read now, leaves no record: the artifacts may be of other
-/// sources, so the next build cleans. Nothing when no build was prepared.
-pub fn built(tree_dir: &Path, target: &Path) -> io::Result<()> {
-    let pending = match fs::read_to_string(target.join(PENDING)) {
-        Ok(pending) => pending,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
-    // A file written after the build was prepared may have been another
-    // tree's while it compiled and put back since, which its content no
-    // longer shows: its mtime does.
-    let prepared_at = fs::metadata(target.join(PENDING)).and_then(|meta| meta.modified())?;
-    match tree_id(tree_dir, &target.join(INDEX)) {
-        Ok(Some(now)) if now == pending.trim() && !written_since(tree_dir, prepared_at) => {
-            fs::rename(target.join(PENDING), target.join(RECORD))
-        }
-        _ => remove_if_there(&target.join(PENDING)),
+/// After a build into `target` that passed: the tree [`prepare`] kept, the one
+/// taken before the build and compared against, becomes the directory's record.
+/// It is not taken again after the build: a check may edit its own sources, and
+/// the next check at the same head must still find the directory built for it.
+/// Nothing when no build was prepared.
+pub fn built(_tree_dir: &Path, target: &Path) -> io::Result<()> {
+    match fs::rename(target.join(PENDING), target.join(RECORD)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        other => other,
     }
-}
-
-/// Whether any file git sees in `dir` (tracked or new, not ignored) was
-/// modified after `since`; true too when that cannot be told.
-fn written_since(dir: &Path, since: SystemTime) -> bool {
-    let Ok(listed) = Command::new("git")
-        .args([
-            "ls-files",
-            "-z",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-        ])
-        .current_dir(dir)
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .stderr(Stdio::null())
-        .output()
-    else {
-        return true;
-    };
-    if !listed.status.success() {
-        return true;
-    }
-    String::from_utf8_lossy(&listed.stdout)
-        .split('\0')
-        .filter(|path| !path.is_empty())
-        .any(|path| {
-            fs::symlink_metadata(dir.join(path))
-                .and_then(|meta| meta.modified())
-                .is_ok_and(|modified| modified > since)
-        })
 }
 
 fn remove_if_there(path: &Path) -> io::Result<()> {

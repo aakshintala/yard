@@ -1010,11 +1010,10 @@ mod tests {
         run_into(&args, true, Some(target.display().to_string())).unwrap()
     }
 
-    /// A check records the tree it built only when the command passed and
-    /// left the sources as they were; a check that builds another tree after
-    /// either leaves the crates cleaned (D-1171-1).
+    /// A check records the tree it began with, and only when the command
+    /// passed; a failed check leaves the crates to be cleaned (D-1171-1).
     #[test]
-    fn a_check_records_its_tree_only_after_a_pass_that_left_the_sources_alone() {
+    fn a_check_records_the_tree_it_began_with_only_after_a_pass() {
         let root = crate::testing::TempDir::new("supervise", "tree-record");
         let (tree, target) = (root.join("tree"), root.join("target"));
         fs::create_dir_all(&tree).unwrap();
@@ -1034,14 +1033,11 @@ mod tests {
         assert!(!record.exists(), "a failed check leaves no record");
         assert_eq!(check("pass-again", "true"), "0");
         assert_eq!(fs::read_to_string(&record).unwrap(), first);
-        // Sources changed by the command and put back: the artifacts may be
-        // of the changed ones, so nothing is recorded.
-        let edit = "sleep 0.05; echo b > f.txt; echo a > f.txt";
-        assert_eq!(check("restored", edit), "0");
-        assert!(!record.exists(), "sources changed during the run");
-        // Changed and left changed: the tree built is not the one prepared.
-        assert_eq!(check("changed", "sleep 0.05; echo c > f.txt"), "0");
-        assert!(!record.exists());
+        // A command that edits the sources still records the tree it began
+        // with, so the next check at that head cleans nothing (D-1171-2).
+        assert_eq!(check("edits", "echo c >> f.txt"), "0");
+        assert!(record.exists());
+        assert_eq!(fs::read_to_string(&record).unwrap(), first);
     }
 
     /// Two checkouts whose one workspace crate differs, the second's source

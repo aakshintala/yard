@@ -1916,11 +1916,15 @@ mod tests {
             );
             assert_eq!(run("true"), 0);
             assert!(record.exists(), "a pass records (copy {slot_copy})");
-            // A command that changes the sources it builds: not recorded.
-            assert_eq!(run("sleep 0.05; echo x >> sub/f.txt"), 0);
-            assert!(
-                !record.exists(),
-                "a changed tree is recorded (copy {slot_copy})"
+            let before = std::fs::read_to_string(&record).unwrap();
+            // A command that edits the sources it builds still records the
+            // tree it began with (D-1171-2): the next run at that head keeps
+            // the build.
+            assert_eq!(run("echo x >> sub/f.txt"), 0);
+            assert_eq!(
+                std::fs::read_to_string(&record).unwrap(),
+                before,
+                "the tree recorded is the one the run began with (copy {slot_copy})"
             );
         }
     }
