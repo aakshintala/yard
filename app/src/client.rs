@@ -2,7 +2,7 @@
 //! `yardd` and shares no crate with it. Each read is a file of its own under `src/client/`,
 //! holding its `get` and the types of the fields the app draws.
 //!
-//! The real client, [`Http`], gives a read [`LIMIT`] (10 seconds) to answer; `src/client.rs` lists
+//! The real client, [`Http`], gives a read [`LIMIT`] (10 seconds) to answer, and System's and Tickets' [`SLOW_LIMIT`] (30); `src/client.rs` lists
 //! the reads, one `pub mod` each.
 
 // The reads. A new read adds one line here.
@@ -39,6 +39,10 @@ use serde::de::DeserializeOwned;
 /// Every read gives up after this long.
 pub const LIMIT: Duration = Duration::from_secs(10);
 
+/// The System and Tickets reads give up after this long: the server's heavy reads were measured
+/// at 9.4 s, and a cache does not help a first open (t-1178, D-1178-2).
+pub const SLOW_LIMIT: Duration = Duration::from_secs(30);
+
 /// An HTTP answer: its status and body (empty when the body could not be read).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
@@ -70,6 +74,11 @@ pub enum Method {
 /// The seam every read and write goes through. [`Http`] in the app; a fake in tests.
 pub trait Fetch: Send + Sync {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer>;
+
+    /// As `get`, for a read the server is slow to answer: [`SLOW_LIMIT`] in place of [`LIMIT`].
+    fn get_slow(&self, url: &str) -> Result<Answer, NoAnswer> {
+        self.get(url)
+    }
 
     /// `GET <url>` as the signed-in owner: with the session token of `url`'s origin as
     /// `Authorization: Bearer`, for the reads a console gives a reader only and answers 401
@@ -212,6 +221,18 @@ impl Fetch for Http {
         Ok(Answer { status, body })
     }
 
+    fn get_slow(&self, url: &str) -> Result<Answer, NoAnswer> {
+        answer(
+            self.0
+                .get(url)
+                .config()
+                .timeout_global(Some(SLOW_LIMIT))
+                .build()
+                .header("Accept", "application/json")
+                .call(),
+        )
+    }
+
     fn get_session(&self, url: &str) -> Result<Answer, NoAnswer> {
         answer(
             self.session(self.0.get(url), url)
@@ -337,7 +358,19 @@ pub enum ReadError {
 
 /// `GET <url>`, read as JSON into `T`.
 pub(crate) fn read<T: DeserializeOwned>(fetch: &dyn Fetch, url: &str) -> Result<T, ReadError> {
-    let answer = fetch.get(url).map_err(|NoAnswer| ReadError::NoAnswer)?;
+    read_with(fetch.get(url), url)
+}
+
+/// As [`read`], with [`SLOW_LIMIT`] to answer.
+pub(crate) fn read_slow<T: DeserializeOwned>(fetch: &dyn Fetch, url: &str) -> Result<T, ReadError> {
+    read_with(fetch.get_slow(url), url)
+}
+
+fn read_with<T: DeserializeOwned>(
+    answer: Result<Answer, NoAnswer>,
+    url: &str,
+) -> Result<T, ReadError> {
+    let answer = answer.map_err(|NoAnswer| ReadError::NoAnswer)?;
     if answer.status != 200 {
         return Err(ReadError::NotYard);
     }
@@ -367,6 +400,33 @@ fn path_of(url: &str) -> &str {
 mod tests {
     use super::*;
     use crate::fixtures::{self, Fake};
+
+    /// Records which kind of read each URL got.
+    struct Kinds(std::sync::Mutex<Vec<(String, bool)>>);
+
+    impl Fetch for Kinds {
+        fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+            self.0.lock().unwrap().push((url.to_owned(), false));
+            Err(NoAnswer)
+        }
+        fn get_slow(&self, url: &str) -> Result<Answer, NoAnswer> {
+            self.0.lock().unwrap().push((url.to_owned(), true));
+            Err(NoAnswer)
+        }
+    }
+
+    #[test]
+    fn the_system_and_tickets_reads_get_the_slow_limit_and_others_the_short_one() {
+        assert_eq!(SLOW_LIMIT, Duration::from_secs(30));
+        let kinds = Kinds(Default::default());
+        let _ = system::get(&kinds, "https://y");
+        let _ = tickets::get(&kinds, "https://y");
+        let _ = inbox::get(&kinds, "https://y");
+        let seen = kinds.0.lock().unwrap().clone();
+        assert_eq!(seen[0], ("https://y/api/system".to_owned(), true));
+        assert_eq!(seen[1], ("https://y/api/tickets".to_owned(), true));
+        assert!(!seen[2].1, "{seen:?}");
+    }
 
     #[test]
     fn a_log_line_names_the_path_of_a_read_and_no_host() {
