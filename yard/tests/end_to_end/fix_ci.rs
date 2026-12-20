@@ -101,6 +101,9 @@ fn a_ci_failure_starts_fix_ci_at_once_with_only_the_new_failures() {
     assert_eq!(failure["checks"], serde_json::json!(["test"]));
     assert_eq!(failure["commit"], "c1");
     assert_eq!(failure["rerun_failed"], false);
+    // No `ci_verdict` here: the failure groups read the test from `tests`
+    // (t-1213), `lint`'s forgiven failure left out.
+    assert_eq!(failure["tests"], serde_json::json!(["widgets::count"]));
     assert_eq!(payloads(&world, ticket, "fix.done")[0]["node"], "fix_ci");
 
     let fixes = jobs_of(&world, JobKind::Fix);
@@ -116,6 +119,49 @@ fn a_ci_failure_starts_fix_ci_at_once_with_only_the_new_failures() {
     assert!(!brief.contains("Before any change"), "{brief}");
     // One rerun only: wait_ci's own.
     assert_eq!(world.github.reruns(), [sha("c1")]);
+}
+
+/// A test that fails its rerun too, with a closed flake ticket of its own,
+/// opens that ticket again as the fix job starts (t-1213, D-1213-1).
+#[test]
+fn a_test_failing_its_rerun_reopens_its_closed_flake_ticket() {
+    let world = World::new();
+    let flake = NewTicket {
+        github_issue: None,
+        repo: REPO.to_string(),
+        title: "Flaky test: widgets::count".to_string(),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let flake = world.store.new_ticket(&flake).unwrap().id;
+    world.store.close_ticket(flake).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    world
+        .github
+        .set_pr(PrNumber(1), failing("c1", &["test"], 1))
+        .unwrap();
+    world
+        .github
+        .add_failed_log(&sha("c1"), "test", "test widgets::count ... FAILED");
+    world.run(ticket);
+    world
+        .github
+        .set_pr(PrNumber(1), failing("c1", &["test"], 2))
+        .unwrap();
+
+    world.run(ticket);
+
+    assert_eq!(payloads(&world, ticket, "wait_ci.failed").len(), 1);
+    assert_eq!(world.store.ticket(flake).unwrap().state, TicketState::Open);
+    let reopened = payloads(&world, flake, "ticket.reopened");
+    assert_eq!(reopened.len(), 1);
+    assert_eq!(reopened[0]["test"], "widgets::count");
+    assert_eq!(reopened[0]["on"], ticket.to_string());
 }
 
 #[test]

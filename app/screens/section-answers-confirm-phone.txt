@@ -37,7 +37,7 @@ confirm-state-D-118-2 "Holds" 28 418 46 16 bg=#e0e0e0 ink=#008020
 - "Flywheel, said 28 Nov 21:06" 136 827 226 20 under the bar
 - "Holds" 28 887 46 16 empty
 - "Do docs-only tickets need your look before merging?" 28 911 334 20 empty
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 939 334 45 empty
+- "From now on, docs-only tickets merge on green without asking me." 28 939 334 45 empty
 - "Covers" 28 992 96 40 empty
 - "merging docs-only tickets once their checks are green." 136 992 226 40 empty
 - "Lasts" 28 1040 96 40 empty

@@ -52,6 +52,8 @@
     ]
   },
   "title": "Status bar shows the git branch of the focused pane",
+  "summary": null,
+  "visible": false,
   "tone": "normal",
   "rounds": 0,
   "findings": [],

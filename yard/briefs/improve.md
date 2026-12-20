@@ -32,7 +32,7 @@ Every write cites evidence that exists: a post `P-<id>`, an event `E-<seq>`, a m
 | Write | Command |
 |---|---|
 | Lesson changes, proposed | `yard lesson add`, `yard lesson rescope`, `yard lesson retire`, each with `--evidence`. Each is a proposal, `LC-<n>`, and changes no lesson now: it applies when the stand-up is resolved unless another role's objection stands. A change the stand-up dropped is listed first under Live lessons; bring it back changed, or not at all |
-| A ticket, when the root cause is a defect in yard or a tool | `yard ticket new`. `yardd` records this activation on it and labels it `improve` |
+| A ticket, when the root cause is a defect in yard or a tool | `yard ticket new --summary "<line>" [--visible]`. `yardd` records this activation on it and labels it `improve` |
 | Commitments: add, drop, close out fired ones not done | `yard commitment add`, `yard commitment drop`, `yard commitment done` |
 | A miss on one of your own posts | `yard miss <post> --kind context|commitment --why <s>` |
 | A decision that should have had reach `repo`, or a `lapsed` one | A topic opened to `owner` with `--kind post`. Name the decisions and the document |

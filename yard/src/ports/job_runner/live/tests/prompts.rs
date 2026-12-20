@@ -63,6 +63,7 @@ fn an_activation_puts_its_permission_prompts_to_the_owner() {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 0,
             permission_wait_secs: Some(600),
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -167,6 +168,7 @@ fn an_unanswered_prompt_gets_the_expiry_message() {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 0,
             permission_wait_secs: Some(600),
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -227,6 +229,7 @@ fn an_activation_that_cannot_bind_its_prompt_socket_does_not_start() {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 0,
             permission_wait_secs: Some(600),
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
     };
