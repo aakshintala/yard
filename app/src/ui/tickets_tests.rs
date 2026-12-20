@@ -415,3 +415,36 @@ fn the_list_opened_again_draws_the_last_read_at_once_and_keeps_it_when_the_read_
     assert_eq!(rows(&rt), first);
     assert!(!has(&rt, "tickets-error"));
 }
+
+#[test]
+fn done_reads_the_closed_tickets_when_opened_and_the_next_page_at_the_lists_end() {
+    let fake = Arc::new(Fake::console());
+    let row = |n: u32, state: &str| {
+        format!(r#"{{"id": "t-{n}", "title": "Ticket {n}", "state": "{state}", "group": "{state}"}}"#)
+    };
+    fake.serve("/api/tickets", format!(r#"{{"tickets": [{}]}}"#, row(10, "ready")));
+    let first = format!(r#"{{"tickets": [{}, {}], "next_before": "t-8"}}"#, row(9, "done"), row(8, "done"));
+    fake.serve("/api/tickets?state=closed", first);
+    let last = format!(r#"{{"tickets": [{}], "next_before": null}}"#, row(3, "done"));
+    fake.serve("/api/tickets?state=closed&before=t-8", last);
+    let mut rt = home(&fake, WIDEST);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    // Open asks for no closed ticket.
+    assert!(!fake.asked().iter().any(|p| p.contains("state=closed")), "{:?}", fake.asked());
+    assert_eq!(rows(&rt), ["t-10"]);
+    click(&mut rt, "tickets-tab-done");
+    // The first page lands, its foot comes into view and the next page follows; then the
+    // last page leaves no foot to read from.
+    until(&mut rt, |st| top(st).is_some_and(|t| t.closed_read && t.next_before.is_none() && !t.paging));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rows(&rt), ["t-9", "t-8", "t-3"]);
+    assert!(!has(&rt, "tickets-more"));
+    let closed: Vec<String> = fake
+        .asked()
+        .into_iter()
+        .filter_map(|url| url.split_once("/api/").map(|(_, p)| p.to_owned()))
+        .filter(|p| p.contains("state=closed"))
+        .collect();
+    assert_eq!(closed, ["tickets?state=closed", "tickets?state=closed&before=t-8"]);
+}

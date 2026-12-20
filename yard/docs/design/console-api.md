@@ -277,7 +277,11 @@ The owner's Direct threads with one role: a row for every thread with no channel
 
 ### GET /api/tickets
 
-Every ticket, open or closed, blocked and held ones included (D-713-1). No paging: about 800 tickets is a few hundred KB; paging (`?before=t-<n>`) comes when the count passes 5,000. Fixture: `fixtures/tickets.json`.
+Every open ticket, blocked and held ones included (D-713-1); closed tickets come only on request (t-1189, D-1189-1). With no query the read gives every ticket whose state is not closed, `{"tickets": [...]}`; `?state=open` is the same. The open list stays well under 100 KB where every ticket was over 700 KB.
+
+`?state=closed` gives closed tickets, newest close first (the last `after_merge.done` or `close.requested`; ties newest id first), in a fixed page of 50, as `{"tickets": [...], "next_before": "t-<n>" or null}`. `next_before` is the page's last ticket while the page is full, else `null`; pass it as `?state=closed&before=t-<n>` for the next page. There is no limit parameter. A `before` that names an open or unknown ticket answers 404; any other key, a repeated key, an unparsable id, or `before` without `state=closed` answers 400. The app's Done tab reads the first page when the owner opens it and the next as the list's end scrolls into view.
+
+Why: the full list was 721 KB and up to 3.7 s, nearly all of it closed tickets whose history was read to draw them; the open list's cost grows with the open tickets only. Fixture: `fixtures/tickets.json`, which holds done rows beside the open ones, as the open list and a closed page drawn together.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -310,7 +314,7 @@ Every ticket, open or closed, blocked and held ones included (D-713-1). No pagin
 
 An open ticket that is blocked or held and unclaimed is in none of the groups: it is listed with `group` `null`.
 
-The app's open count on the Tickets row is the tickets here that are not `done`, those with `group` `null` included. The app keeps the last count while the read fails.
+The app's open count on the Tickets row is the tickets the open list gives, those with `group` `null` included. The app keeps the last count while the read fails.
 
 Priority is shown in one place: the "urgent" chip on a Tickets row while `priority_effective` is `urgent` ("The Tickets place" under "Tickets"). Its tooltip and accessible name say why, first that applies: the ticket's own `urgent`, "set by <by>: <why>"; its mark, "marked as the fix for main by <role>: <why>"; or the ticket in `priority_from`. No "low" or "fixes main" chip is drawn, and the console has no priority write: a role sets it with `yard ticket priority` (order.md, on priority).
 

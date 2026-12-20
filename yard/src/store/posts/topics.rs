@@ -543,6 +543,99 @@ impl Store {
             .collect()
     }
 
+    /// The topics the owner's badge reads can show (nav, needs-you, inbox):
+    /// every open topic, whoever its subscribers are; every standing topic;
+    /// a closed one the owner is subscribed to that holds a post not the
+    /// owner's, or a reaction to the owner's post, after its settling and
+    /// after the owner's mark; and a closed permission request that expired
+    /// with a post after the owner's mark. A superset of what those reads
+    /// list, for the console to apply its exact rules to: their cost is set
+    /// by what they show, not by how many topics have closed (t-1189).
+    /// Oldest first.
+    pub fn live_topics(&self) -> Result<Vec<Topic>, StoreError> {
+        let _snapshot = match self.conn.is_autocommit() {
+            true => Some(rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Deferred,
+            )?),
+            false => None,
+        };
+        // The newest post that settled `r`, by id, as `Topic::settled_by`.
+        let settled = |column: &str| {
+            format!(
+                "(SELECT c.{column} FROM posts c WHERE c.topic = r.id AND {CLOSES}
+                  ORDER BY c.id DESC LIMIT 1)"
+            )
+        };
+        let mark = |column: &str| {
+            format!("COALESCE((SELECT d.{column} FROM reads d WHERE d.topic = r.id), 0)")
+        };
+        let (settled_id, settled_at) = (settled("id"), settled("at"));
+        let (read_post, read_at) = (mark("post"), mark("at"));
+        let roots: Vec<Post> = self
+            .conn
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM posts r
+                 WHERE r.topic IS NULL
+                   AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
+                   AND (NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+                     OR EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = r.id)
+                     OR (EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = ?1)
+                       AND (EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
+                              AND p.sender <> ?1 AND p.kind NOT IN ('event', 'closed')
+                              AND p.id > {read_post} AND p.id > {settled_id})
+                         OR EXISTS (SELECT 1 FROM posts p JOIN reactions x ON x.post_id = p.id
+                              WHERE (p.id = r.id OR p.topic = r.id)
+                              AND p.sender = ?1 AND x.\"by\" <> ?1
+                              AND x.at > {read_at} AND x.at > {settled_at})))
+                     OR (r.kind = 'permission'
+                       AND {read_post} < (SELECT MAX(p.id) FROM posts p WHERE p.topic = r.id)
+                       AND EXISTS (SELECT 1 FROM permission_requests q
+                                   WHERE q.post = r.id AND q.state = 'expired')))
+                 ORDER BY r.id"
+            ))?
+            .query_map([OWNER], row_post)?
+            .collect::<Result<_, _>>()?;
+        roots
+            .into_iter()
+            .map(|root| self.read_topic(root))
+            .collect()
+    }
+
+    /// Each topic in a channel or that the owner is subscribed to, as the
+    /// lean row nav takes the newest post of a place from, closed topics
+    /// included, without reading the topics' posts. Oldest first.
+    pub fn topic_lasts(&self) -> Result<Vec<TopicLast>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT r.id, r.work, r.tags,
+               COALESCE((SELECT p.at FROM posts p WHERE p.topic = r.id
+                           AND p.kind NOT IN ('event', 'closed') ORDER BY p.id DESC LIMIT 1), r.at),
+               (SELECT group_concat(m.name, char(10)) FROM subscriptions m WHERE m.topic = r.id),
+               EXISTS (SELECT 1 FROM triage_notes n WHERE n.post = r.id)
+             FROM posts r
+             WHERE r.topic IS NULL
+               AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
+               AND (r.work IS NOT NULL
+                 OR EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = ?1))
+             ORDER BY r.id",
+        )?;
+        let rows = statement.query_map([OWNER], |row| {
+            let tags: String = row.get(2)?;
+            let subscribers: Option<String> = row.get(4)?;
+            Ok(TopicLast {
+                root: row.get(0)?,
+                work: row.get(1)?,
+                tags: serde_json::from_str(&tags).unwrap_or_default(),
+                last_at: row.get(3)?,
+                subscribers: subscribers
+                    .map(|names| names.split('\n').map(str::to_string).collect())
+                    .unwrap_or_default(),
+                triage_note: row.get(5)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The root of the topic `id` is in: the post itself when it is a root,
     /// else the one its `topic` names.
     pub(in crate::store) fn topic_root(&self, id: i64) -> Result<Post, StoreError> {

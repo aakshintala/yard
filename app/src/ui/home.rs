@@ -280,14 +280,17 @@ fn reread(st: &mut State) {
     home.reading = Some(next);
     let origin = home.origin.clone();
     st.due = Some(st.clock + EVERY);
+    // The three reads go at once, not one after another, so a cold start waits on the slowest
+    // of them rather than their sum (t-1189, P-9450).
     let get = |fetch: &dyn crate::client::Fetch, origin: &str| {
-        let nav = nav::get(fetch, origin)?;
-        Ok(Lists {
-            tickets: nav.open_tickets,
-            nav,
-            needs: needs_you::get(fetch, origin).ok(),
-            unread: inbox::get(fetch, origin).ok().map(|i| i.unread),
-        })
+        let (nav, needs, unread) = std::thread::scope(|s| {
+            let needs = s.spawn(|| needs_you::get(fetch, origin).ok());
+            let unread = s.spawn(|| inbox::get(fetch, origin).ok().map(|i| i.unread));
+            let nav = nav::get(fetch, origin);
+            (nav, needs.join().ok().flatten(), unread.join().ok().flatten())
+        });
+        let nav = nav?;
+        Ok(Lists { tickets: nav.open_tickets, nav, needs, unread })
     };
     super::read(st, origin, get, |st, _, answer| {
         let Some(home) = find(st) else {

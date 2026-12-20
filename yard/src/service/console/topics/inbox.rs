@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 
-use super::{Thread, needs_you, thread_summary, threads};
+use super::{Thread, live_threads, needs_you_with, thread_summary};
 use crate::store::{Store, StoreError};
 
 /// `GET /api/inbox`: `{needs, unread}`. `needs` is Needs you in the order
@@ -19,12 +19,14 @@ use crate::store::{Store, StoreError};
 /// `direct_role`, and `direct_thread` names the thread inside it its newest
 /// post is in (app.md, Inbox rows; t-1169).
 pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
-    let all = threads(store)?;
+    // One build of the threads for the whole read, Needs you's fill
+    // included (t-1189).
+    let all = live_threads(store)?;
     let by_root: HashMap<i64, &Thread> = all
         .iter()
         .map(|thread| (thread.topic.root.id, thread))
         .collect();
-    let fill = needs_you(store)?;
+    let fill = needs_you_with(store, &all)?;
     let mut owed = BTreeSet::new();
     let mut needs = Vec::new();
     for entry in fill["topics"].as_array().into_iter().flatten() {

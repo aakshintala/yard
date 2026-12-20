@@ -1,5 +1,6 @@
-//! `GET /api/tickets`: every ticket, open or closed (D-713-1). The Tickets list draws them, and
-//! Stop a lane offers the tickets a stop can reach.
+//! `GET /api/tickets`: the open tickets (D-713-1), and on request the closed ones a page of 50
+//! at a time (t-1189, D-1189-1). The Tickets list draws them, and Stop a lane offers the
+//! tickets a stop can reach.
 
 use serde::Deserialize;
 
@@ -11,9 +12,26 @@ pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Vec<Ticket>, ReadError> {
     Ok(read.tickets)
 }
 
+/// `GET <origin>/api/tickets?state=closed`: one page of closed tickets, newest close first, after
+/// the ticket `before` names when given, and the cursor for the next page (`None` on the last).
+pub fn closed(
+    fetch: &dyn Fetch,
+    origin: &str,
+    before: Option<&str>,
+) -> Result<(Vec<Ticket>, Option<String>), ReadError> {
+    let url = match before {
+        Some(id) => format!("{origin}/api/tickets?state=closed&before={id}"),
+        None => format!("{origin}/api/tickets?state=closed"),
+    };
+    let read: Tickets = super::read_slow(fetch, &url)?;
+    Ok((read.tickets, read.next_before))
+}
+
 #[derive(Deserialize)]
 struct Tickets {
     tickets: Vec<Ticket>,
+    #[serde(default)]
+    next_before: Option<String>,
 }
 
 /// One row. Each field past the title is optional or defaulted, so a console older or newer

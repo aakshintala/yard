@@ -1,5 +1,6 @@
-//! Tickets (console-api.md, Tickets, "The Tickets place"; ticket 29, D-713-1): every ticket, open
-//! or done, read from `GET /api/tickets`. Above the list, the tabs Open, Running, Parked and Done
+//! Tickets (console-api.md, Tickets, "The Tickets place"; ticket 29, D-713-1): the open tickets
+//! from `GET /api/tickets`, and the done ones from `?state=closed` a page of 50 at a time, the
+//! first when Done opens and each next as the list's end comes into view (t-1189, D-1189-1). Above the list, the tabs Open, Running, Parked and Done
 //! with counts, the text filter, the State, Labels, Milestone, Kind and Repo menus and the sort
 //! menu. They fold by the width the list is drawn in: under 1080 points the filter shortens, under 920
 //! the four menus fold into one Filters menu, and under 760 the tabs fold into one menu and the
@@ -11,7 +12,7 @@
 //! with Open as a page and Close. The folds go by the width the list is drawn in (app.md,
 //! Tickets in the app).
 
-use rune::{El, ScrollSpec, TextEdit, col, el, row, text};
+use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, Dialog, IconButtonVariant, Kit, Menu, MenuItem, TextField};
 
 use super::ticket::{self, Kind};
@@ -26,6 +27,16 @@ pub struct Tickets {
     /// Which list this is, so a read lands on the list that asked for it.
     uid: u64,
     pub read: Read,
+    /// The open list as last read, which the closed pages join in `read`.
+    open: Vec<Ticket>,
+    /// The closed pages read so far, newest close first.
+    closed: Vec<Ticket>,
+    /// The first closed page has landed.
+    closed_read: bool,
+    /// The cursor for the next closed page; `None` before the first and after the last.
+    next_before: Option<String>,
+    /// A closed page's read is under way.
+    paging: bool,
     tab: Tab,
     edit: TextEdit,
     state: Option<Kind>,
@@ -186,6 +197,11 @@ impl Tickets {
             origin,
             uid,
             read: Read::Loading,
+            open: Vec::new(),
+            closed: Vec::new(),
+            closed_read: false,
+            next_before: None,
+            paging: false,
             tab: Tab::Open,
             edit: TextEdit::default(),
             state: None,
@@ -232,6 +248,19 @@ impl Tickets {
             .collect()
     }
 
+    /// The open list with the closed pages read so far after it, a ticket in both once.
+    fn join(&mut self) {
+        let mut all = self.open.clone();
+        all.extend(self.closed.iter().filter(|x| !self.open.iter().any(|o| o.id == x.id)).cloned());
+        self.read = Read::Ready(all);
+    }
+
+    /// Done is drawn and more closed tickets may come: the first page is not read, or the last
+    /// read gave a cursor.
+    fn more_to_read(&self) -> bool {
+        self.tab == Tab::Done && (!self.closed_read || self.next_before.is_some())
+    }
+
     fn count(&self, tab: Tab) -> usize {
         self.list().iter().filter(|x| self.passes(x) && tab.holds(state(x))).count()
     }
@@ -267,7 +296,8 @@ fn make(st: &mut State) -> Option<Tickets> {
     let mut t = Tickets::new(origin, st.opened);
     // The last list read draws at once while this read is under way.
     if let Some(list) = st.last.tickets(&t.origin) {
-        t.read = Read::Ready(list);
+        t.open = list;
+        t.join();
     }
     Some(t)
 }
@@ -293,6 +323,9 @@ pub(super) fn arrive(st: &mut State, filter: Filter, tab: Tab) {
     let uid = t.uid;
     super::push(st, Screen::Tickets(t));
     load(st, uid);
+    if tab == Tab::Done {
+        more(st, uid);
+    }
 }
 
 fn load(st: &mut State, uid: u64) {
@@ -312,10 +345,43 @@ fn landed(st: &mut State, uid: u64, list: Option<Vec<Ticket>>) {
     }
     let Some(t) = find(st, uid) else { return };
     match list {
-        Some(list) => t.read = Read::Ready(list),
+        Some(list) => {
+            t.open = list;
+            t.join();
+        }
         // A failed read again keeps the list it has.
         None if matches!(t.read, Read::Ready(_)) => {}
         None => t.read = Read::Failed,
+    }
+}
+
+/// Reads the next page of closed tickets, the first when none is read, unless one is under way
+/// or the last has landed.
+fn more(st: &mut State, uid: u64) {
+    let Some(t) = find(st, uid) else { return };
+    if t.paging || (t.closed_read && t.next_before.is_none()) {
+        return;
+    }
+    t.paging = true;
+    let origin = t.origin.clone();
+    let before = t.next_before.clone();
+    let work = move |f: &dyn crate::client::Fetch| client::closed(f, &origin, before.as_deref());
+    let started = super::run(st, work, move |st, answer, _| paged(st, uid, answer.ok()));
+    if !started {
+        paged(st, uid, None);
+    }
+}
+
+fn paged(st: &mut State, uid: u64, page: Option<(Vec<Ticket>, Option<String>)>) {
+    let Some(t) = find(st, uid) else { return };
+    t.paging = false;
+    // A failed page leaves the cursor, so the list's end coming into view again retries it.
+    let Some((list, next)) = page else { return };
+    t.closed_read = true;
+    t.next_before = next;
+    t.closed.extend(list);
+    if matches!(t.read, Read::Ready(_)) {
+        t.join();
     }
 }
 
@@ -330,6 +396,7 @@ pub(super) fn tick(st: &mut State) -> bool {
 
 fn apply(st: &mut State, uid: u64, act: Act) {
     let Some(t) = find(st, uid) else { return };
+    let done = matches!(act, Act::Tab(Tab::Done));
     match act {
         Act::Tab(tab) => t.tab = tab,
         Act::State(s) => t.state = s,
@@ -340,6 +407,9 @@ fn apply(st: &mut State, uid: u64, act: Act) {
         Act::Sort(s) => t.sort = s,
     }
     t.picker = None;
+    if done {
+        more(st, uid);
+    }
 }
 
 fn set_picker(uid: u64, pick: Option<Pick>) -> impl Fn(&mut State) + 'static {
@@ -600,6 +670,7 @@ fn above(t: &Tickets, back: bool, card: f32, k: &Kit, device: &Device) -> El {
         Read::Ready(_) => {
             // Every ticket the console lists, not the tab's: the tabs beside it count by state.
             let all = t.list().len();
+            // Every open ticket and the closed pages read so far.
             top = top.children(super::card::quiet(format!("{all} tickets"), device, k));
         }
         Read::Loading => top = top.children(super::card::waiting(false, device, k)),
@@ -881,7 +952,9 @@ fn body(t: &Tickets, card: f32, now: i64, k: &Kit, device: &Device) -> El {
             )),
         Read::Ready(_) => {
             let rows = sorted(t.shown(), t.sort);
-            if rows.is_empty() {
+            if rows.is_empty() && t.more_to_read() {
+                col()
+            } else if rows.is_empty() {
                 note("No tickets match", "tickets-none", k)
             } else if t.sort == Sort::ByMilestone {
                 groups(t, rows, now, narrow, k)
@@ -897,9 +970,30 @@ fn body(t: &Tickets, card: f32, now: i64, k: &Kit, device: &Device) -> El {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .child(row().w_full().justify_center().child(col().w_full().max_w(COLUMN).pb(16.0).child(inner))),
+            .child(
+                row().w_full().justify_center().child(
+                    col()
+                        .w_full()
+                        .max_w(COLUMN)
+                        .pb(16.0)
+                        .child(inner)
+                        .children(matches!(t.read, Read::Ready(_)).then(|| more_row(t, k)).flatten()),
+                ),
+            ),
         device,
     )
+}
+
+/// At the foot of Done while more closed tickets may come: coming into view reads the next page.
+fn more_row(t: &Tickets, k: &Kit) -> Option<El> {
+    let uid = t.uid;
+    t.more_to_read().then(|| {
+        note("Loading", "tickets-more", k).on_visible(move |st: &mut State, on: bool, _: &mut Tx| {
+            if on {
+                more(st, uid);
+            }
+        })
+    })
 }
 
 /// `row` in the list's column, centred in the pane.

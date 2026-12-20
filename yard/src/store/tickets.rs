@@ -1392,6 +1392,57 @@ impl Store {
         Ok(tickets)
     }
 
+    /// Every open ticket, by id: what a read bounded by the open work takes
+    /// instead of [`Store::list_tickets`] (t-1189).
+    pub fn open_tickets(&self) -> Result<Vec<Ticket>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM tickets WHERE state <> 'closed' ORDER BY id"
+        ))?;
+        let tickets = statement
+            .query_map([], ticket_from)?
+            .collect::<Result<_, _>>()?;
+        Ok(tickets)
+    }
+
+    /// Up to `count` closed tickets, newest closed first: by the time of the
+    /// last `after_merge.done` or `close.requested` event, a ticket with
+    /// neither last, then by id downward. `before` starts the page after that
+    /// ticket in the same order; `None` when it names no closed ticket.
+    pub fn closed_page(
+        &self,
+        before: Option<TicketId>,
+        count: usize,
+    ) -> Result<Option<Vec<Ticket>>, StoreError> {
+        if let Some(before) = before {
+            match self.ticket(before) {
+                Ok(ticket) if ticket.state == TicketState::Closed => {}
+                Ok(_) | Err(StoreError::NoTicket(_)) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        let mut statement = self.conn.prepare(
+            "WITH closed AS (
+                 SELECT t.id AS id, COALESCE((SELECT e.at FROM events e
+                     WHERE e.ticket_id = t.id
+                       AND e.name IN ('after_merge.done', 'close.requested')
+                     ORDER BY e.seq DESC LIMIT 1), 0) AS at
+                 FROM tickets t WHERE t.state = 'closed')
+             SELECT id FROM closed
+             WHERE ?1 IS NULL OR (at, id) < (SELECT at, id FROM closed WHERE id = ?1)
+             ORDER BY at DESC, id DESC LIMIT ?2",
+        )?;
+        let ids = statement
+            .query_map(params![before.map(|id| id.0), count as i64], |row| {
+                row.get::<_, i64>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let tickets = ids
+            .into_iter()
+            .map(|id| self.ticket(TicketId(id)))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(tickets))
+    }
+
     /// Every ticket `id` waits on, open or closed: the open ones first,
     /// then by id.
     pub fn blocked_by(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {

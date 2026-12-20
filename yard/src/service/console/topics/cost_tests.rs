@@ -1,0 +1,106 @@
+//! The badge reads' cost (t-1189): nav, needs-you and inbox read the open
+//! and unread threads, not every thread ever, so their work stays put as
+//! closed topics pile up.
+
+use serde_json::Value;
+
+use super::inbox::inbox;
+use super::{nav, needs_you};
+use crate::store::testing::count_work;
+use crate::store::{NewPost, OWNER, PostKind, Store, YARDD};
+
+const ROLES: [&str; 2] = ["flywheel", "switchyard"];
+
+/// The closed threads the big store has over the small one.
+const EXTRA_CLOSED: usize = 360;
+
+/// The SQL steps a closed root may add: the open-or-unread filter's look
+/// at it, not a read of its posts.
+const STEPS_PER_ROOT: usize = 300;
+
+fn post(store: &Store, sender: &str, to: &str, reply_to: Option<i64>) -> i64 {
+    said(store, PostKind::Post, sender, to, reply_to)
+}
+
+fn said(store: &Store, kind: PostKind, sender: &str, to: &str, reply_to: Option<i64>) -> i64 {
+    let new = NewPost {
+        sender: sender.to_string(),
+        addressee: reply_to.is_none().then(|| to.to_string()),
+        kind,
+        ticket: None,
+        reply_to,
+        body: format!("From {sender}.\nMore."),
+    };
+    store.new_post(&new).unwrap().id
+}
+
+/// A store holding `closed` settled threads, each answered and resolved
+/// before anything else, then what the badges show: a question a role asked
+/// the owner, an open thread with an unread reply, and a closed one with a
+/// reply after its settling.
+fn store(closed: usize) -> Store {
+    let (store, _) = crate::store::testing::store();
+    for n in 0..closed {
+        let role = ROLES[n % 2];
+        let root = post(&store, OWNER, role, None);
+        post(&store, role, "", Some(root));
+        store.resolve_topic(root, YARDD, None).unwrap();
+    }
+    said(&store, PostKind::Question, "flywheel", OWNER, None);
+    let asked = post(&store, OWNER, "switchyard", None);
+    post(&store, "switchyard", "", Some(asked));
+    let settled = post(&store, OWNER, "flywheel", None);
+    store.resolve_topic(settled, YARDD, None).unwrap();
+    post(&store, "flywheel", "", Some(settled));
+    store
+}
+
+/// Each read's work `(selects, steps in thousands)` on `store`, with its reply.
+fn reads(store: &mut Store) -> Vec<(&'static str, (usize, usize), Value)> {
+    type Read = fn(&Store) -> Value;
+    let list: [(&'static str, Read); 3] = [
+        ("nav", |store| nav(store, &ROLES, false).unwrap()),
+        ("needs-you", |store| needs_you(store).unwrap()),
+        ("inbox", |store| inbox(store, &ROLES).unwrap()),
+    ];
+    list.into_iter()
+        .map(|(name, read)| {
+            let work = count_work(store);
+            let reply = read(store);
+            (name, work.taken(), reply)
+        })
+        .collect()
+}
+
+#[test]
+fn badge_reads_cost_the_same_with_ten_times_the_closed_threads() {
+    let (mut small, mut big) = (store(40), store(400));
+    let (small, big) = (reads(&mut small), reads(&mut big));
+    for ((name, (selects, steps), reply), (_, (big_selects, big_steps), big_reply)) in
+        small.iter().zip(&big)
+    {
+        assert!(
+            *big_selects * 5 <= *selects * 6,
+            "{name}: {selects} statements with 40 closed threads, {big_selects} with 400"
+        );
+        // One statement still looks at each root to tell open from closed
+        // (no stored state to index), about 250 VM steps a closed root:
+        // allowed, as a scan that reads no posts of a closed topic.
+        assert!(
+            *big_steps * 5 <= (*steps).max(1) * 6 + EXTRA_CLOSED * STEPS_PER_ROOT * 5 / 1000,
+            "{name}: {steps}k SQL steps with 40 closed threads, {big_steps}k with 400"
+        );
+        let shown = |reply: &Value| {
+            ["needs", "unread", "topics"].map(|list| reply[list].as_array().map(Vec::len))
+        };
+        assert_eq!(shown(reply), shown(big_reply), "{name}");
+    }
+    // The question is owed in both stores; the threads with unread replies
+    // are listed in both.
+    let (nav, big_nav) = (&small[0].2, &big[0].2);
+    assert_eq!(nav["needs_you"], 1, "{nav}");
+    assert_eq!(big_nav["needs_you"], 1, "{big_nav}");
+    let inbox = &small[2].2;
+    assert!(!inbox["needs"].as_array().unwrap().is_empty(), "{inbox}");
+    assert!(!inbox["unread"].as_array().unwrap().is_empty(), "{inbox}");
+}

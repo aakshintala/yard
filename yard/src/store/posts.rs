@@ -254,6 +254,22 @@ impl QuestionBody {
     }
 }
 
+/// A topic as nav places it and dates it ([`Store::topic_lasts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopicLast {
+    pub root: i64,
+    /// Its channel's id, `None` with none.
+    pub work: Option<i64>,
+    /// Its root's tags.
+    pub tags: Vec<String>,
+    /// When its newest post that is not an `event` was written: the root's
+    /// time with none after it.
+    pub last_at: i64,
+    pub subscribers: Vec<String>,
+    /// Its root was sent with no role named, so it went to the triage role.
+    pub triage_note: bool,
+}
+
 /// A root post and every post in its topic after it, oldest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Topic {

@@ -1059,8 +1059,9 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
     // Let the older read, which found no answer, land after it.
     gate.let_through();
     until(&mut rt, |st| st.landed == 2);
-    // The gated read failed at the nav; the newer one read the nav, Needs you and the inbox.
-    assert_eq!(gate.reads(), 4);
+    // Each read asks the nav, Needs you and the inbox at once (t-1189): one of the first's three
+    // failed at the gate, and the newer one asked all three.
+    assert_eq!(gate.reads(), 6);
     assert!(has(&rt, "channel-general"), "{:?}", texts(&rt));
     assert!(!has(&rt, "home-error"));
 }
@@ -2055,9 +2056,10 @@ fn a_read_that_has_not_landed_is_not_superseded_by_the_schedule() {
     // Ten seconds pass with the first read still out.
     rt.frame(10.5);
     std::thread::sleep(Duration::from_millis(300));
+    // The first batch asks its three reads at once (t-1189); none of a second batch.
     assert_eq!(
         slow.reads.load(Ordering::SeqCst),
-        1,
+        3,
         "no second batch while the first is out"
     );
     slow.let_through();
