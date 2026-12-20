@@ -1,127 +1,127 @@
-home "" 0 28 300 772 bg=#202020 ink=#e0e0e0
-home-title "Yard" 16 40 30 21 bg=#202020 ink=#e0e0e0
-home-health "" 54 44 14 14 bg=#60c080 ink=#202020 label="Yard running"
-- "✓" 57 45 10 12 bg=#60c080 ink=#202020
-side-search "" 16 69 268 32 bg=#202020 ink=#a0a0a0 label="Search"
-- "Search" 28 75 216 20 bg=#202020 ink=#a0a0a0
-- "⌘K" 254 79 18 12 bg=#202020 ink=#808080
-home-list "" 0 109 300 654 bg=#202020 ink=#e0e0e0
-needs-you "" 0 109 300 36 bg=#202020 ink=#e0e0e0 label="Inbox, 5"
-- "Inbox" 16 117 251 20 bg=#202020 ink=#e0e0e0
-- "5" 277 121 7 12 bg=#202020 ink=#e0a020
-- "Channels" 0 145 300 32 bg=#202020 ink=#808080
-- "#" 16 185 22 20 bg=#202020 ink=#808080
-- "General" 48 185 221 20 bg=#202020 ink=#e0e0e0
-- "1" 279 189 5 12 bg=#202020 ink=#e0e0e0
-- "◇" 16 221 22 20 bg=#202020 ink=#808080
-- "Identities" 48 221 221 20 bg=#202020 ink=#e0e0e0
-- "1" 279 225 5 12 bg=#202020 ink=#e0e0e0
-- "◇" 16 257 22 20 bg=#202020 ink=#808080
-- "Eval" 48 257 221 20 bg=#202020 ink=#e0e0e0
-- "1" 279 261 5 12 bg=#202020 ink=#e0e0e0
-- "◇" 16 293 22 20 bg=#202020 ink=#808080
-- "Fiber cutover" 48 293 236 20 bg=#202020 ink=#e0e0e0
-- "◇" 16 329 22 20 bg=#202020 ink=#808080
-- "Release notes" 48 329 236 20 bg=#202020 ink=#e0e0e0
-- "≈" 16 365 22 20 bg=#202020 ink=#808080
-- "Flaky tests" 48 365 236 20 bg=#202020 ink=#e0e0e0
-- "Direct" 0 393 300 32 bg=#202020 ink=#808080
-- "Coordinator" 48 434 236 20 bg=#202020 ink=#e0e0e0
-- "Surveyor" 48 472 236 20 bg=#202020 ink=#e0e0e0
-- "Flywheel" 48 510 236 20 bg=#202020 ink=#e0e0e0
-- "Switchyard" 48 548 236 20 bg=#202020 ink=#e0e0e0
-- "Design" 48 586 236 20 bg=#202020 ink=#e0e0e0
-- "Yard" 0 615 300 32 bg=#202020 ink=#808080
-home-tickets "" 0 647 300 36 bg=#202020 ink=#e0e0e0 label="Tickets"
-- "Tickets" 16 655 249 20 bg=#202020 ink=#e0e0e0
-- "11" 275 659 9 12 bg=#202020 ink=#a0a0a0
-home-system "" 0 683 300 36 bg=#202020 ink=#e0e0e0 label="System"
-- "System" 16 691 268 20 bg=#202020 ink=#e0e0e0
-home-reports "" 0 719 300 36 bg=#202020 ink=#e0e0e0 label="Reports"
-- "Reports" 16 727 268 20 bg=#202020 ink=#e0e0e0
-side-settings "" 0 764 300 36 bg=#202020 ink=#e0e0e0 label="Settings"
-- "Settings" 16 772 50 20 bg=#202020 ink=#e0e0e0
-main "" 300 28 900 772 bg=#202020 ink=#e0e0e0
-system "" 300 36 892 756 bg=#202020 ink=#e0e0e0
-- "System" 316 52 61 21 bg=#202020 ink=#e0e0e0
-- "paused" 385 52 45 20 bg=#202020 ink=#a0a0a0
-system-list "" 300 89 892 703 bg=#202020 ink=#e0e0e0
-- "‖" 336 95 6 12 bg=#808080 ink=#202020
-- "Yard is paused: you paused it, “Upgrading the box tonight”. Nothing new starts; running jobs finish." 354 91 724 21 bg=#202020 ink=#e0e0e0
-- "Resume" 1098 91 50 20 bg=#e0e0e0 ink=#202020
-- "✓" 334 130 10 12 bg=#60c080 ink=#202020
-- "yardd up 6 h 20 min" 351 130 104 12 bg=#202020 ink=#e0e0e0
-- "✓" 469 130 10 12 bg=#60c080 ink=#202020
-- "main green" 486 130 58 12 bg=#202020 ink=#e0e0e0
-- "✓" 558 130 10 12 bg=#60c080 ink=#202020
-- "backup 0 min ago" 575 130 93 12 bg=#202020 ink=#e0e0e0
-- "✓" 683 130 10 12 bg=#60c080 ink=#202020
-- "2 machines connected" 699 130 118 12 bg=#202020 ink=#e0e0e0
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 159 828 12 bg=#202020 ink=#808080
-- "Nothing needs attention." 344 199 804 20 bg=#202020 ink=#a0a0a0
-- "Machines" 332 247 65 21 bg=#202020 ink=#e0e0e0
-- "2 connected" 405 252 755 12 bg=#202020 ink=#a0a0a0
-- "box" 344 288 384 20 bg=#202020 ink=#e0e0e0
-- "Lanes" 344 314 64 12 bg=#202020 ink=#808080
-- "Builds" 344 332 64 12 bg=#202020 ink=#808080
-- "Jobs" 344 350 64 12 bg=#202020 ink=#808080
-- "Disk" 344 368 64 14 bg=#202020 ink=#808080
-- "✓" 418 369 10 12 bg=#60c080 ink=#202020
-- "180 GB free" 435 369 61 12 bg=#202020 ink=#e0e0e0
-- "Memory" 344 388 64 14 bg=#202020 ink=#808080
-- "✓" 418 389 10 12 bg=#60c080 ink=#202020
-- "39 GB free" 435 389 56 12 bg=#202020 ink=#e0e0e0
-- "Worker" 344 408 64 12 bg=#202020 ink=#808080
-- "0.1.0, 4 threads" 416 408 224 12 bg=#202020 ink=#a0a0a0
-- "mac" 764 288 384 20 bg=#202020 ink=#e0e0e0
-- "Lanes" 764 314 64 12 bg=#202020 ink=#808080
-- "none" 836 314 26 12 bg=#202020 ink=#808080
-- "Builds" 764 332 64 12 bg=#202020 ink=#808080
-- "none" 836 332 26 12 bg=#202020 ink=#808080
-- "Jobs" 764 350 64 12 bg=#202020 ink=#808080
-- "none" 836 350 26 12 bg=#202020 ink=#808080
-- "Disk" 764 368 64 12 bg=#202020 ink=#808080
-- "not known" 836 368 224 12 bg=#202020 ink=#808080
-- "Memory" 764 386 64 12 bg=#202020 ink=#808080
-- "not known" 836 386 224 12 bg=#202020 ink=#808080
-- "Worker" 764 404 64 28 bg=#202020 ink=#808080
-- "0.1.0, 2 threads" 836 404 224 12 bg=#202020 ink=#a0a0a0
-- "no token issued" 855 419 82 12 bg=#202020 ink=#e0e0e0
-- "Work" 332 462 35 21 bg=#202020 ink=#e0e0e0
-- "0 running, 0 parked, 0 waiting" 375 466 524 12 bg=#202020 ink=#a0a0a0
+home "" 0 28 300 772 bg=#000000 ink=#e0e0e0
+home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
+home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
+- "✓" 57 45 10 12 bg=#40e080 ink=#000000
+side-search "" 16 69 268 32 bg=#000000 ink=#a0a0a0 label="Search"
+- "Search" 28 75 216 20 bg=#000000 ink=#a0a0a0
+- "⌘K" 254 79 18 12 bg=#000000 ink=#808080
+home-list "" 0 109 300 654 bg=#000000 ink=#e0e0e0
+needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 5"
+- "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
+- "5" 277 121 7 12 bg=#000000 ink=#e0a040
+- "Channels" 0 145 300 32 bg=#000000 ink=#808080
+- "#" 16 185 22 20 bg=#000000 ink=#808080
+- "General" 48 185 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 189 5 12 bg=#000000 ink=#e0e0e0
+- "◇" 16 221 22 20 bg=#000000 ink=#808080
+- "Identities" 48 221 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 225 5 12 bg=#000000 ink=#e0e0e0
+- "◇" 16 257 22 20 bg=#000000 ink=#808080
+- "Eval" 48 257 221 20 bg=#000000 ink=#e0e0e0
+- "1" 279 261 5 12 bg=#000000 ink=#e0e0e0
+- "◇" 16 293 22 20 bg=#000000 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#000000 ink=#e0e0e0
+- "◇" 16 329 22 20 bg=#000000 ink=#808080
+- "Release notes" 48 329 236 20 bg=#000000 ink=#e0e0e0
+- "≈" 16 365 22 20 bg=#000000 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#000000 ink=#e0e0e0
+- "Direct" 0 393 300 32 bg=#000000 ink=#808080
+- "Coordinator" 48 434 236 20 bg=#000000 ink=#e0e0e0
+- "Surveyor" 48 472 236 20 bg=#000000 ink=#e0e0e0
+- "Flywheel" 48 510 236 20 bg=#000000 ink=#e0e0e0
+- "Switchyard" 48 548 236 20 bg=#000000 ink=#e0e0e0
+- "Design" 48 586 236 20 bg=#000000 ink=#e0e0e0
+- "Yard" 0 615 300 32 bg=#000000 ink=#808080
+home-tickets "" 0 647 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#000000 ink=#e0e0e0
+- "11" 275 659 9 12 bg=#000000 ink=#a0a0a0
+home-system "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="System"
+- "System" 16 691 268 20 bg=#000000 ink=#e0e0e0
+home-reports "" 0 719 300 36 bg=#000000 ink=#e0e0e0 label="Reports"
+- "Reports" 16 727 268 20 bg=#000000 ink=#e0e0e0
+side-settings "" 0 764 300 36 bg=#000000 ink=#e0e0e0 label="Settings"
+- "Settings" 16 772 50 20 bg=#000000 ink=#e0e0e0
+main "" 300 28 900 772 bg=#000000 ink=#e0e0e0
+system "" 300 36 892 756 bg=#000000 ink=#e0e0e0
+- "System" 316 52 61 21 bg=#000000 ink=#e0e0e0
+- "paused" 385 52 45 20 bg=#000000 ink=#a0a0a0
+system-list "" 300 89 892 703 bg=#000000 ink=#e0e0e0
+- "‖" 336 95 6 12 bg=#808080 ink=#000000
+- "Yard is paused: you paused it, “Upgrading the box tonight”. Nothing new starts; running jobs finish." 354 91 724 21 bg=#000000 ink=#e0e0e0
+- "Resume" 1098 91 50 20 bg=#e0e0e0 ink=#000000
+- "✓" 334 130 10 12 bg=#40e080 ink=#000000
+- "yardd up 6 h 20 min" 351 130 104 12 bg=#000000 ink=#e0e0e0
+- "✓" 469 130 10 12 bg=#40e080 ink=#000000
+- "main green" 486 130 58 12 bg=#000000 ink=#e0e0e0
+- "✓" 558 130 10 12 bg=#40e080 ink=#000000
+- "backup 0 min ago" 575 130 93 12 bg=#000000 ink=#e0e0e0
+- "✓" 683 130 10 12 bg=#40e080 ink=#000000
+- "2 machines connected" 699 130 118 12 bg=#000000 ink=#e0e0e0
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 159 828 12 bg=#000000 ink=#808080
+- "Nothing needs attention." 344 199 804 20 bg=#000000 ink=#a0a0a0
+- "Machines" 332 247 65 21 bg=#000000 ink=#e0e0e0
+- "2 connected" 405 252 755 12 bg=#000000 ink=#a0a0a0
+- "box" 344 288 384 20 bg=#000000 ink=#e0e0e0
+- "Lanes" 344 314 64 12 bg=#000000 ink=#808080
+- "Builds" 344 332 64 12 bg=#000000 ink=#808080
+- "Jobs" 344 350 64 12 bg=#000000 ink=#808080
+- "Disk" 344 368 64 14 bg=#000000 ink=#808080
+- "✓" 418 369 10 12 bg=#40e080 ink=#000000
+- "180 GB free" 435 369 61 12 bg=#000000 ink=#e0e0e0
+- "Memory" 344 388 64 14 bg=#000000 ink=#808080
+- "✓" 418 389 10 12 bg=#40e080 ink=#000000
+- "39 GB free" 435 389 56 12 bg=#000000 ink=#e0e0e0
+- "Worker" 344 408 64 12 bg=#000000 ink=#808080
+- "0.1.0, 4 threads" 416 408 224 12 bg=#000000 ink=#a0a0a0
+- "mac" 764 288 384 20 bg=#000000 ink=#e0e0e0
+- "Lanes" 764 314 64 12 bg=#000000 ink=#808080
+- "none" 836 314 26 12 bg=#000000 ink=#808080
+- "Builds" 764 332 64 12 bg=#000000 ink=#808080
+- "none" 836 332 26 12 bg=#000000 ink=#808080
+- "Jobs" 764 350 64 12 bg=#000000 ink=#808080
+- "none" 836 350 26 12 bg=#000000 ink=#808080
+- "Disk" 764 368 64 12 bg=#000000 ink=#808080
+- "not known" 836 368 224 12 bg=#000000 ink=#808080
+- "Memory" 764 386 64 12 bg=#000000 ink=#808080
+- "not known" 836 386 224 12 bg=#000000 ink=#808080
+- "Worker" 764 404 64 28 bg=#000000 ink=#808080
+- "0.1.0, 2 threads" 836 404 224 12 bg=#000000 ink=#a0a0a0
+- "no token issued" 855 419 82 12 bg=#000000 ink=#e0e0e0
+- "Work" 332 462 35 21 bg=#000000 ink=#e0e0e0
+- "0 running, 0 parked, 0 waiting" 375 466 524 12 bg=#000000 ink=#a0a0a0
 - "Running 0" 919 462 63 20 bg=#202020 ink=#e0e0e0
-- "Parked 0" 1008 462 55 20 bg=#202020 ink=#e0e0e0
-- "Waiting 0" 1090 462 58 20 bg=#202020 ink=#e0e0e0
-- "Nothing is running." 332 492 828 20 bg=#202020 ink=#a0a0a0
-- "Fuel" 332 528 28 21 bg=#202020 ink=#e0e0e0
-- "0 of 2 run out before their reset" 368 533 792 12 bg=#202020 ink=#a0a0a0
-- "Claude" 332 558 90 20 bg=#202020 ink=#e0e0e0
-- "58% left" 432 562 64 12 bg=#202020 ink=#e0e0e0
-- "now" 506 567 134 12 bg=#202020 ink=#808080
-- "reset" 640 567 26 12 bg=#202020 ink=#808080
-- "lasts, 17% to spare" 676 562 97 12 bg=#202020 ink=#a0a0a0
-- "resets Mon 09:00" 783 562 92 12 bg=#202020 ink=#a0a0a0
-- "Codex" 332 587 90 20 bg=#202020 ink=#e0e0e0
-- "44% left" 432 591 64 12 bg=#202020 ink=#e0e0e0
-- "lasts, 32% to spare" 676 591 100 12 bg=#202020 ink=#a0a0a0
-- "resets Fri 00:00" 786 591 82 12 bg=#202020 ink=#a0a0a0
-- "Fix rounds by cause, last 7 days" 332 623 213 21 bg=#202020 ink=#e0e0e0
-- "Cause" 332 652 644 12 bg=#202020 ink=#a0a0a0
-- "Rounds" 984 652 84 12 bg=#202020 ink=#a0a0a0
-- "Share" 1076 652 84 12 bg=#202020 ink=#a0a0a0
-- "spec gap" 332 672 57 20 bg=#202020 ink=#e0e0e0
-- "2.0" 984 672 84 20 bg=#202020 ink=#e0e0e0
-- "50%" 1076 672 84 20 bg=#202020 ink=#e0e0e0
-- "regression" 332 702 65 20 bg=#202020 ink=#e0e0e0
-- "1.0" 984 702 84 20 bg=#202020 ink=#e0e0e0
-- "25%" 1076 702 84 20 bg=#202020 ink=#e0e0e0
-- "implementation" 332 732 94 20 bg=#202020 ink=#e0e0e0
-- "0.7" 984 732 84 20 bg=#202020 ink=#e0e0e0
-- "17%" 1076 732 84 20 bg=#202020 ink=#e0e0e0
-- "test gap" 332 762 50 20 bg=#202020 ink=#e0e0e0
-- "0.3" 984 762 84 20 bg=#202020 ink=#e0e0e0
-- "8%" 1076 762 84 20 bg=#202020 ink=#e0e0e0
-- "Over 3 tickets merged." 332 792 828 12 bg=#202020 ink=#202020
+- "Parked 0" 1008 462 55 20 bg=#000000 ink=#e0e0e0
+- "Waiting 0" 1090 462 58 20 bg=#000000 ink=#e0e0e0
+- "Nothing is running." 332 492 828 20 bg=#000000 ink=#a0a0a0
+- "Fuel" 332 528 28 21 bg=#000000 ink=#e0e0e0
+- "0 of 2 run out before their reset" 368 533 792 12 bg=#000000 ink=#a0a0a0
+- "Claude" 332 558 90 20 bg=#000000 ink=#e0e0e0
+- "58% left" 432 562 64 12 bg=#000000 ink=#e0e0e0
+- "now" 506 567 134 12 bg=#000000 ink=#808080
+- "reset" 640 567 26 12 bg=#000000 ink=#808080
+- "lasts, 17% to spare" 676 562 97 12 bg=#000000 ink=#a0a0a0
+- "resets Mon 09:00" 783 562 92 12 bg=#000000 ink=#a0a0a0
+- "Codex" 332 587 90 20 bg=#000000 ink=#e0e0e0
+- "44% left" 432 591 64 12 bg=#000000 ink=#e0e0e0
+- "lasts, 32% to spare" 676 591 100 12 bg=#000000 ink=#a0a0a0
+- "resets Fri 00:00" 786 591 82 12 bg=#000000 ink=#a0a0a0
+- "Fix rounds by cause, last 7 days" 332 623 213 21 bg=#000000 ink=#e0e0e0
+- "Cause" 332 652 644 12 bg=#000000 ink=#a0a0a0
+- "Rounds" 984 652 84 12 bg=#000000 ink=#a0a0a0
+- "Share" 1076 652 84 12 bg=#000000 ink=#a0a0a0
+- "spec gap" 332 672 57 20 bg=#000000 ink=#e0e0e0
+- "2.0" 984 672 84 20 bg=#000000 ink=#e0e0e0
+- "50%" 1076 672 84 20 bg=#000000 ink=#e0e0e0
+- "regression" 332 702 65 20 bg=#000000 ink=#e0e0e0
+- "1.0" 984 702 84 20 bg=#000000 ink=#e0e0e0
+- "25%" 1076 702 84 20 bg=#000000 ink=#e0e0e0
+- "implementation" 332 732 94 20 bg=#000000 ink=#e0e0e0
+- "0.7" 984 732 84 20 bg=#000000 ink=#e0e0e0
+- "17%" 1076 732 84 20 bg=#000000 ink=#e0e0e0
+- "test gap" 332 762 50 20 bg=#000000 ink=#e0e0e0
+- "0.3" 984 762 84 20 bg=#000000 ink=#e0e0e0
+- "8%" 1076 762 84 20 bg=#000000 ink=#e0e0e0
+- "Over 3 tickets merged." 332 792 828 12 bg=#000000 ink=#000000
 - "Where waiting went, last 7 days" 332 820 212 21 empty
 - "Reason" 332 849 276 12 empty
 - "Tickets" 616 849 84 12 empty

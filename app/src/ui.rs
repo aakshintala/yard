@@ -109,6 +109,7 @@ mod rounds;
 pub mod signin;
 pub mod split;
 mod system_page;
+pub mod theme;
 
 #[cfg(test)]
 mod foot_tests;
