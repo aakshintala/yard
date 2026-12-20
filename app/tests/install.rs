@@ -89,7 +89,6 @@ fn the_example_settings_file_is_refused() {
         for line in [
             r#"team still holds the example's value "TEAMID0000""#,
             r#"bundle_id still holds the example's value "com.example.yard""#,
-            r#"console_host still holds the example's value "yard.example.ts.net""#,
             r#"[mac] profile still holds the example's value"#,
             r#"[iphone] profile still holds the example's value"#,
         ] {
@@ -150,6 +149,176 @@ fn a_console_host_with_a_port_is_refused_and_nothing_is_written() {
     );
     assert!(err.contains("port 443"), "{err}");
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// Yard's config, whose `[console] rp_id` is `rp_id`, among the tables a real one has: a key of
+/// the same name in another table is not taken.
+fn yard_config(dir: &Path, rp_id: &str) -> PathBuf {
+    let file = dir.join("yard.toml");
+    std::fs::write(
+        &file,
+        format!(
+            "database = \"yard.db\"\n\n[service]\nrp_id = \"not.this.one\"\n\n\
+             [console]\nlisten = \"127.0.0.1:7878\"\norigin = \"https://{rp_id}\"\n\
+             rp_id = \"{rp_id}\"  # the passkeys' host\n\n[[models.pool]]\nrp_id = \"nor.this\"\n"
+        ),
+    )
+    .unwrap();
+    file
+}
+
+/// The settings with no `console_host`, and both profiles matching them.
+fn settings_without_host(dir: &Path) -> PathBuf {
+    let file = dir.join("signing.toml");
+    std::fs::write(
+        &file,
+        SETTINGS.replace("console_host = \"yard.test.internal\"\n", ""),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("mac.provisionprofile"),
+        profile("ABCDE12345", "ABCDE12345.org.test.yard"),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("phone.mobileprovision"),
+        phone_profile("ABCDE12345", "ABCDE12345.org.test.yard"),
+    )
+    .unwrap();
+    file
+}
+
+/// t-1222: the console's host is `[console] rp_id` in yard's config; the settings file need not
+/// name it, and the associated domain and the app's `Info.plist` both carry it.
+#[test]
+fn the_console_host_is_read_from_yard_config() {
+    let dir = scratch("yard-config");
+    let file = settings_without_host(&dir);
+    let config = yard_config(&dir, "yard.tail0.ts.net");
+    let out = python_with(
+        &dir.join("bin"),
+        &format!(
+            "s = install.load_settings(pathlib.Path({file:?}), 'mac', pathlib.Path({config:?}))\n\
+             print('HOST', s['console_host'])\n\
+             print('DOMAINS', install.entitlements('iphone', s)['com.apple.developer.associated-domains'])\n\
+             print('PLIST', install.info_plist('mac', s, 'c')['YardConsoleHost'])\n",
+            file = file.to_str().unwrap(),
+            config = config.to_str().unwrap(),
+        ),
+    );
+    assert!(out.contains("HOST yard.tail0.ts.net\n"), "{out}");
+    assert!(
+        out.contains("DOMAINS ['webcredentials:yard.tail0.ts.net?mode=developer']"),
+        "{out}"
+    );
+    assert!(out.contains("PLIST yard.tail0.ts.net\n"), "{out}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// t-1222: a `console_host` in the settings file that differs from yard's `rp_id` is refused
+/// before any build, naming both.
+#[test]
+fn a_console_host_that_differs_from_yard_rp_id_is_refused() {
+    let dir = scratch("host-differs");
+    let file = settings_without_host(&dir);
+    std::fs::write(&file, SETTINGS).unwrap();
+    let config = yard_config(&dir, "yard.tail0.ts.net");
+    for platform in ["mac", "iphone"] {
+        let (ok, err) = install(
+            &[
+                platform,
+                "--settings",
+                file.to_str().unwrap(),
+                "--yard-config",
+                config.to_str().unwrap(),
+            ],
+            &[],
+        );
+        assert!(!ok);
+        let line = format!(
+            r#"console_host "yard.test.internal" in the settings file differs from [console] rp_id "yard.tail0.ts.net" in {}"#,
+            config.display()
+        );
+        assert!(err.contains(&line), "{line:?} missing from:\n{err}");
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// On a host that is not a Mac, settings and yard's config that agree leave only the host to
+/// refuse, as do yard's config with no `console_host` in the settings.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn a_console_host_that_matches_yard_rp_id_passes() {
+    let dir = scratch("host-matches");
+    let bare = settings_without_host(&dir);
+    let both = dir.join("both.toml");
+    std::fs::write(&both, SETTINGS).unwrap();
+    let config = yard_config(&dir, "yard.test.internal");
+    for file in [&bare, &both] {
+        let (ok, err) = install(
+            &[
+                "mac",
+                "--check",
+                "--settings",
+                file.to_str().unwrap(),
+                "--yard-config",
+                config.to_str().unwrap(),
+            ],
+            &[],
+        );
+        assert!(!ok);
+        assert_eq!(
+            err.trim(),
+            "install.py mac: refused:\n- The app is built and signed only on a Mac"
+        );
+    }
+    std::fs::remove_dir_all(dir).ok();
+}
+
+/// With neither yard's config nor `console_host` the install is refused saying how to give it;
+/// a config with no `[console] rp_id`, or none at the path, is refused naming it.
+#[test]
+fn a_console_host_from_nowhere_is_refused() {
+    let dir = scratch("no-host");
+    let file = settings_without_host(&dir);
+    let (ok, err) = install(
+        &["mac", "--check", "--settings", file.to_str().unwrap()],
+        &[],
+    );
+    assert!(!ok);
+    assert!(
+        err.contains("The console's host is not given: name yard's config with --yard-config"),
+        "{err}"
+    );
+    let config = dir.join("yard.toml");
+    std::fs::write(
+        &config,
+        "[console]\nlisten = \"127.0.0.1:7878\"\n[web]\nrp_id = \"x\"\n",
+    )
+    .unwrap();
+    let missing = dir.join("absent.toml");
+    for (path, line) in [
+        (
+            &config,
+            format!("{} has no [console] rp_id", config.display()),
+        ),
+        (&missing, format!("No yard config at {}", missing.display())),
+    ] {
+        let (ok, err) = install(
+            &[
+                "mac",
+                "--check",
+                "--settings",
+                file.to_str().unwrap(),
+                "--yard-config",
+                path.to_str().unwrap(),
+            ],
+            &[],
+        );
+        assert!(!ok);
+        assert!(err.contains(&line), "{line:?} missing from:\n{err}");
+    }
     std::fs::remove_dir_all(dir).ok();
 }
 

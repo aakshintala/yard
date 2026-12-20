@@ -2,11 +2,13 @@
 """Builds the Yard app, signs it for development and installs it: on this Mac into
 /Applications, or on an iPhone over the cable or the network (yard/docs/design/app.md, Install).
 
-    python3 app/install.py mac|iphone [--settings FILE] [--check]
+    python3 app/install.py mac|iphone [--settings FILE] [--yard-config FILE] [--check]
     python3 app/install.py icon mac|simulator APP
 
 The settings file is ~/.config/yard/app/signing.toml unless --settings or YARD_APP_SIGNING
-names another; app/signing.example.toml shows its keys. The first act is a preflight of the
+names another; app/signing.example.toml shows its keys. The console's host, the app's
+associated domain, is `[console] rp_id` in yard's config (--yard-config), or console_host in
+the settings file when no config is named; given both, they must agree. The first act is a preflight of the
 settings file, the profile, the toolchain and the signing certificate, which says what is
 missing and how to add it. --check stops after it. The second form puts the app icon into a
 bundle the run scripts made.
@@ -142,10 +144,36 @@ def placeholders() -> set[str]:
     return set(re.findall(r'^\s*#?\s*[A-Za-z_]+\s*=\s*"([^"]*)"', text, re.M))
 
 
-def load_settings(path: Path, platform: str) -> dict[str, str]:
+def yard_rp_id(path: Path) -> str:
+    """`[console] rp_id` in yard's config at `path`. Only that key is read, by lines: a
+    `[console]` header opens the table, any other table header closes it."""
+    if not path.is_file():
+        raise Refused([f"No yard config at {path}: name yard's yard.toml with --yard-config"])
+    section = None
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        m = re.fullmatch(r"\[\[?\s*([^\]]+?)\s*\]\]?\s*(#.*)?", line)
+        if m:
+            section = m.group(1)
+            continue
+        if section != "console":
+            continue
+        m = re.fullmatch(r"rp_id" + VALUE, line)
+        if m:
+            try:
+                return m.group(2) if m.group(2) is not None else unescape(m.group(1))
+            except ValueError as e:
+                raise Refused([f"[console] rp_id in {path}: {e}"])
+    raise Refused([
+        f"{path} has no [console] rp_id: the console's host, which the app's passkeys are bound to"
+    ])
+
+
+def load_settings(path: Path, platform: str, yard_config: Path | None = None) -> dict[str, str]:
     """The settings for `platform`, flattened (both platforms' profiles are required, so that
     each is checked before any build): team, bundle_id, console_host, profile (absolute),
-    and identity, device and notify_profile (absolute) when set."""
+    and identity, device and notify_profile (absolute) when set. console_host is `[console]
+    rp_id` of `yard_config` when one is named, else the settings file's own; the two must agree."""
     if not path.is_file():
         raise Refused([
             f"No settings file at {path}. Copy {EXAMPLE} there and fill it in, "
@@ -160,7 +188,7 @@ def load_settings(path: Path, platform: str) -> dict[str, str]:
             if value in examples:
                 name = f"[{section}] {key}" if section else key
                 problems.append(f'{name} still holds the example\'s value "{value}": replace it')
-    for key in ("team", "bundle_id", "console_host"):
+    for key in ("team", "bundle_id"):
         if not top.get(key):
             problems.append(f"{key} is missing at the top of the settings file")
     for each in PROFILE_PLATFORM:
@@ -173,6 +201,23 @@ def load_settings(path: Path, platform: str) -> dict[str, str]:
     if bundle and not re.fullmatch(r"[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", bundle):
         problems.append(f'bundle_id "{bundle}" is not an identifier such as com.example.yard')
     host = top.get("console_host", "")
+    if yard_config is not None:
+        try:
+            rp_id = yard_rp_id(yard_config)
+        except Refused as e:
+            problems += e.problems
+        else:
+            if host and host != rp_id:
+                problems.append(
+                    f'console_host "{host}" in the settings file differs from [console] rp_id '
+                    f'"{rp_id}" in {yard_config}: remove console_host, or make the two the same'
+                )
+            host = rp_id
+    elif not host:
+        problems.append(
+            "The console's host is not given: name yard's config with --yard-config (its "
+            "[console] rp_id), or set console_host at the top of the settings file"
+        )
     if re.fullmatch(r"[A-Za-z0-9.-]+:[0-9]*", host):
         problems.append(
             "console_host is a host name with no port. The app's associated domain is served "
@@ -399,13 +444,14 @@ def choose_identity(settings: dict[str, str], profile: dict, platform: str) -> s
     raise Refused([f"The keychain holds more than one certificate the profile allows ({names}): name one as identity"])
 
 
-def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict, bytes, str, tuple[dict, bytes] | None]:
+def preflight(settings_path: Path, platform: str,
+              yard_config: Path | None = None) -> tuple[dict[str, str], dict, bytes, str, tuple[dict, bytes] | None]:
     """Every problem found before the build, all at once. The last is the notification
     extension's checked profile and its bytes, or None when the platform's settings name none."""
     problems: list[str] = []
     settings, profile, data, identity, notify = None, None, b"", "", None
     try:
-        settings = load_settings(settings_path, platform)
+        settings = load_settings(settings_path, platform, yard_config)
         profile, data = check_profile(settings, platform)
     except Refused as e:
         problems += e.problems
@@ -419,7 +465,7 @@ def preflight(settings_path: Path, platform: str) -> tuple[dict[str, str], dict,
         # on that platform.
         other = "iphone" if platform == "mac" else "mac"
         try:
-            check_profile(load_settings(settings_path, other), other)
+            check_profile(load_settings(settings_path, other, yard_config), other)
         except Refused as e:
             problems += e.problems
     if sys.platform != "darwin":
@@ -481,6 +527,9 @@ def info_plist(platform: str, settings: dict[str, str], commit: str) -> dict:
         "CFBundleShortVersionString": version,
         # The About sheet reads the commit from here.
         "YardCommit": commit,
+        # The console's host, the one the associated domain names: a kept origin on another host
+        # is offered this one at launch (app.md, Sign-in).
+        "YardConsoleHost": settings["console_host"],
         # Rises with every commit, so the device takes each install as newer.
         "CFBundleVersion": git("rev-list", "--count", "HEAD") or "1",
     }
@@ -796,11 +845,14 @@ def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("platform", choices=["mac", "iphone"])
     parser.add_argument("--settings", type=Path, help=f"the settings file (default {DEFAULT_SETTINGS})")
+    parser.add_argument("--yard-config", type=Path,
+                        help="yard's config, whose [console] rp_id is the console's host")
     parser.add_argument("--check", action="store_true", help="stop after the preflight")
     args = parser.parse_args(argv)
+    yard_config = args.yard_config.expanduser() if args.yard_config else None
     settings_path = args.settings or Path(os.environ.get("YARD_APP_SIGNING") or DEFAULT_SETTINGS)
     try:
-        settings, profile, data, identity, notify = preflight(settings_path.expanduser(), args.platform)
+        settings, profile, data, identity, notify = preflight(settings_path.expanduser(), args.platform, yard_config)
         if args.check:
             print(f"Ready to build for the {NAME[args.platform]}.")
             return 0
