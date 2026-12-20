@@ -29,8 +29,9 @@ mod helpers;
 
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
+pub use helpers::{SlotPlace, helper_output, run_helper, run_slot_helper, slot_checkout};
 use helpers::{cancel_helpers, poll_helpers};
-pub use helpers::{helper_output, run_helper, wait_helper};
+pub use helpers::{sweep_slot_helpers, wait_helper};
 
 /// One pass: queue the self-improvement runs that are due, end what
 /// ended, then start what may start. Returns the ids

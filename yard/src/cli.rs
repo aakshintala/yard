@@ -723,7 +723,10 @@ fn delegated_refuses_writes(
     command: &Command,
     delegated: Option<&std::ffi::OsStr>,
 ) -> Result<(), CliError> {
-    if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) {
+    // A helper started with `--slot` builds in its host's slots under its
+    // own token, which runs nothing else (harness.md section 1).
+    let builds = matches!(command, Command::Build(BuildCommand::Slot { .. }));
+    if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) || builds {
         return Ok(());
     }
     Err(CliError::Usage(
@@ -734,7 +737,7 @@ fn delegated_refuses_writes(
 }
 
 /// Whether `command` only reads. A command not listed is a write.
-fn reads_only(command: &Command) -> bool {
+pub(crate) fn reads_only(command: &Command) -> bool {
     match command {
         Command::Read { .. }
         | Command::Export(ExportArgs { topic: Some(_), .. })

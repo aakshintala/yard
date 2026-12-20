@@ -18,7 +18,10 @@ fn a_delegated_job_may_read_and_is_refused_every_write() {
         assert!(error.to_string().contains("YARD_DELEGATED"), "{error}");
         assert!(delegated_refuses_writes(command, None).is_ok());
     }
-    for command in [&read, &wait] {
+    // A `--slot` helper builds through `yard slot run`, which its token
+    // alone may take a slot with (harness.md section 1).
+    let slot = parse(&["slot", "run", "--job", "t-0-helper-1-2", "--", "true"]);
+    for command in [&read, &wait, &slot] {
         assert!(delegated_refuses_writes(command, Some(flag)).is_ok());
     }
 }

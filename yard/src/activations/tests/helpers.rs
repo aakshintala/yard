@@ -360,3 +360,102 @@ fn the_tick_records_a_helper_nobody_waits_for() {
     assert_eq!(ended.state, Some(JobState::Succeeded));
     assert_eq!(ended.tokens, Some(100));
 }
+
+/// `yard job run --slot` (t-1224): the helper is placed on the host and
+/// repo it builds, started on that host's runner in the worktree made for
+/// it, not on the activation's, and holds a token for its own job alone. A
+/// worktree that cannot be made ends it failed, and an ended helper's
+/// worktree is removed once.
+#[test]
+fn a_slot_helper_is_placed_with_a_token_of_its_own_and_its_worktree_removed_once() {
+    let (h, id) = running();
+    let made = std::cell::RefCell::new(Vec::new());
+    let ready = |checkout: TicketId| -> Result<(std::path::PathBuf, Box<dyn JobRunner>), String> {
+        made.borrow_mut().push(checkout);
+        Ok((
+            std::path::PathBuf::from("/tmp/checkout"),
+            Box::new(FakeJobRunner::new()),
+        ))
+    };
+    let place = SlotPlace {
+        repo: "example/widgets".to_string(),
+        host: "box".to_string(),
+        ready: &ready,
+    };
+    let started = h.jobs.started().len();
+    let helper = run_slot_helper(&h.store, &h.config, &place, "model-a", "Walk.").unwrap();
+    assert_eq!((helper.parent, helper.state), (id, None));
+    assert!(helper.handle.is_some());
+    assert_eq!(*made.borrow(), vec![slot_checkout(helper.id)]);
+    // Not on the activation's runner.
+    assert_eq!(h.jobs.started().len(), started);
+    let placed = h.store.running_slot_helper(&helper.key).unwrap().unwrap();
+    assert_eq!(
+        (placed.repo.as_str(), placed.host.as_str()),
+        ("example/widgets", "box")
+    );
+    let tokens = h
+        .store
+        .tokens_of(&format!("helper:{}", helper.key))
+        .unwrap();
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].scope, serde_json::json!({ "job": helper.key }));
+    assert!(tokens[0].live(h.store.now()));
+    // A worktree that cannot be made: failed, with the reason, and no token.
+    let refuse = |_: TicketId| -> Result<(std::path::PathBuf, Box<dyn JobRunner>), String> {
+        Err("the remote does not hold main".to_string())
+    };
+    let refused = SlotPlace {
+        ready: &refuse,
+        ..place
+    };
+    let error = run_slot_helper(&h.store, &h.config, &refused, "model-a", "Walk.").unwrap_err();
+    assert!(
+        error.contains("could not start: the remote does not hold main"),
+        "{error}"
+    );
+    let ended = h.store.helpers(id, false).unwrap();
+    let failed = ended.iter().find(|row| row.id != helper.id).unwrap();
+    assert_eq!(failed.state, Some(JobState::Failed));
+    assert!(
+        h.store
+            .tokens_of(&format!("helper:{}", failed.key))
+            .unwrap()
+            .is_empty()
+    );
+    // The failed one's worktree goes now, the running one's once it ends.
+    let removed = std::cell::RefCell::new(Vec::new());
+    let remove = |host: &str, repo: &str, checkout: TicketId| -> Result<(), String> {
+        removed
+            .borrow_mut()
+            .push((host.to_string(), repo.to_string(), checkout));
+        Ok(())
+    };
+    assert!(sweep_slot_helpers(&h.store, &remove).is_empty());
+    let box_ = |job: JobId| {
+        (
+            "box".to_string(),
+            "example/widgets".to_string(),
+            slot_checkout(job),
+        )
+    };
+    assert_eq!(*removed.borrow(), vec![box_(failed.id)]);
+    h.store
+        .finish_helper(
+            helper.id,
+            JobState::Succeeded,
+            "",
+            (None, &Usage::default()),
+            None,
+        )
+        .unwrap();
+    assert!(sweep_slot_helpers(&h.store, &remove).is_empty());
+    assert!(sweep_slot_helpers(&h.store, &remove).is_empty());
+    assert_eq!(*removed.borrow(), vec![box_(failed.id), box_(helper.id)]);
+    assert!(
+        !h.store
+            .tokens_of(&format!("helper:{}", helper.key))
+            .unwrap()[0]
+            .live(h.store.now())
+    );
+}

@@ -384,6 +384,28 @@ pub fn helper_env(activation: i64) -> Vec<(String, String)> {
     ]
 }
 
+/// The mark in a helper's order that it was started with `--slot`: it holds
+/// a token for its own job's builds and runs with its key (t-1224).
+pub const SLOT_HELPER: &str = "YARD_SLOT_HELPER";
+
+/// The environment that makes every `git push` from a `--slot` helper fail:
+/// every remote's push address is rewritten to a path that does not exist.
+/// Fetches are untouched. Its token has no GitHub rights either, so this is
+/// the second wall, not the only one (harness.md, section 1).
+pub const NO_PUSH: [(&str, &str); 3] = [
+    ("GIT_CONFIG_COUNT", "1"),
+    (
+        "GIT_CONFIG_KEY_0",
+        "url./yard-helper-may-not-push.pushInsteadOf",
+    ),
+    ("GIT_CONFIG_VALUE_0", ""),
+];
+
+/// Whether `order` is a helper's started with `--slot`.
+pub fn slot_helper(order: &Order) -> bool {
+    order.kind == JobKind::Helper && order.env.iter().any(|(name, _)| name == SLOT_HELPER)
+}
+
 /// [`helper_env`] for the activation a helper's order names: `YARD_DELEGATED`
 /// is set whatever the order holds.
 fn helper_env_of(order: &Order) -> Vec<(String, String)> {

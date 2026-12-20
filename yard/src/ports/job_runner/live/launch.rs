@@ -141,7 +141,10 @@ impl LiveJobRunner {
         // A helper job's model and prompt are the activation's choice, and
         // it runs with the activation's id, marked delegated, and no token
         // (`docs/design/harness.md`, section 1): the `yard` it runs refuses
-        // every write.
+        // every write. A helper started with `--slot` keeps the token its
+        // activation minted for it, which runs its own job's builds and
+        // nothing else (t-1224); the marker in its environment tells the
+        // launch, which reads the recorded order, to set its job key.
         if spec.kind == JobKind::Helper {
             let job = spec
                 .activation
@@ -150,8 +153,10 @@ impl LiveJobRunner {
             order.model = Some(job.model.clone());
             order.prompt = Some(spec.brief.clone());
             order.job_timeout_ms = Some(job.timeout_ms);
-            order.token = None;
             order.env = helper_env(job.id);
+            if order.token.is_some() {
+                order.env.push((SLOT_HELPER.to_string(), "1".to_string()));
+            }
             return Ok(order);
         }
         order.model = Some(self.model(spec, refused)?);
@@ -323,6 +328,24 @@ impl LiveJobRunner {
             // A helper holds no token, whatever the host's or the order's,
             // and nothing in its order's environment can give it one; nor a
             // job key, since it ends no ticket's job.
+            // A helper started with `--slot` holds the token minted for its
+            // own job, its key as `YARD_JOB` for `yard slot run`, and a git
+            // that refuses every push (t-1224).
+            JobKind::Helper if slot_helper(order) => {
+                let token = token.as_ref().ok_or_else(|| {
+                    failed(format!("helper {key} started with --slot has no token"))
+                })?;
+                let mut command = self.with_lane_token(command, Some(token))?;
+                for (name, value) in helper_env_of(order) {
+                    command.env(name, value);
+                }
+                for (name, value) in NO_PUSH {
+                    command.env(name, value);
+                }
+                command.env("YARD_JOB", key);
+                command.env("YARD_WORKTREE", &order.worktree);
+                command
+            }
             JobKind::Helper => {
                 let mut command = self.with_lane_token(command, None)?;
                 command.env_remove("YARD_JOB");

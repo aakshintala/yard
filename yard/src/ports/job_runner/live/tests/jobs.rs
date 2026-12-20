@@ -126,6 +126,94 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
     assert_eq!(read("run-1.job"), "unset");
 }
 
+/// A helper started with `yard job run --slot` (t-1224) runs with the token
+/// minted for its own job and its key as `YARD_JOB`, so `yard slot run`
+/// works as written, and with a git that refuses every push while a fetch
+/// still works: `--slot` adds a place to build, not write rights.
+#[test]
+fn a_slot_helper_runs_with_its_own_token_and_key_and_a_git_that_will_not_push() {
+    let setup = Setup::new("slot-helper");
+    let mut config = setup.config();
+    config.token = Some("host-lane-token".to_string());
+    let runner = LiveJobRunner::new(config);
+    setup.record("DONE", "Walked every flow.");
+    // A checkout of a bare remote, which the job pushes to and fetches.
+    let git = |dir: &Path, args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    let remote = setup.root.join("remote.git");
+    let checkout = setup.root.join("checkout");
+    fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    git(&setup.root, &["clone", "-q", "remote.git", "checkout"]);
+    git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+    );
+    let pre = format!(
+        "(cd '{}' && git push -q origin HEAD:refs/heads/qa; echo $? > \"$dir/push.code\"; \
+         git fetch -q origin; echo $? > \"$dir/fetch.code\")\n",
+        checkout.display()
+    );
+    fs::write(setup.bin("claude.pre"), pre).unwrap();
+    let activation = super::super::super::ActivationJob {
+        id: 9,
+        model: "example/reader".to_string(),
+        timeout_ms: 60_000,
+        token: String::new(),
+        compact_window_tokens: 0,
+        permission_wait_secs: None,
+    };
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        kind: JobKind::Helper,
+        brief: "Walk the flows.\n".to_string(),
+        activation: Some(activation),
+        token: Some(super::super::super::LaneToken(
+            "yard_helper_own".to_string(),
+        )),
+        ..setup.spec(JobKind::Helper)
+    };
+    let order = runner.prepare(&spec).unwrap();
+    assert!(slot_helper(&order), "{:?}", order.env);
+    let key = "t-0-helper-1000-5";
+    let job = runner.launch(key, &order).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read = |name: &str| fs::read_to_string(setup.bin(name)).unwrap();
+    assert_eq!(read("run-1.token"), "yard_helper_own");
+    assert_eq!(read("run-1.job"), key);
+    assert_eq!(read("run-1.delegated"), "1");
+    assert_eq!(read("run-1.activation"), "9\n");
+    assert_ne!(read("push.code").trim(), "0", "a push from it is refused");
+    assert_eq!(read("fetch.code").trim(), "0", "a fetch from it works");
+    let heads = std::process::Command::new("git")
+        .args(["for-each-ref", "refs/heads"])
+        .current_dir(&remote)
+        .output()
+        .unwrap();
+    assert!(heads.stdout.is_empty(), "{heads:?}");
+}
+
 #[test]
 fn a_review_job_runs_in_its_harness_and_its_text_gives_no_findings() {
     let setup = Setup::new("review");

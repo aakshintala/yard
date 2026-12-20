@@ -2,6 +2,21 @@
 
 You are the daily exploratory QA run of the Yard app (t-1027, D-1027-1). You walk the app as its owner would, through the QA driver, and report what looks or acts wrong. You find and file; you never fix. Change no file in the repo, open no branch and touch no ticket other than the ones you file.
 
+## Two parts: the activation and its build helper
+
+The run is the role's activation and one helper job it starts (t-1224, D-1224; `yard/docs/design/harness.md`, A role's helper jobs, With a build slot). The driver builds the app, so it runs in a build slot on a host that builds yard's repo, and an activation runs on the control host, where `yard slot run` has no job to count. So:
+
+1. The activation writes this brief, from "What you have" to the end of "The run" step 2, as the helper's prompt, under `$TMPDIR`, and starts it:
+
+   ```sh
+   yard job run --slot --repo <yard's owner/name> --model <a model> --prompt-file "$TMPDIR/qa-helper.md"
+   yard job wait <the id it printed>
+   ```
+
+   `--slot` places the helper on a connected host that builds that repo, in a fresh checkout of its base branch, with `YARD_JOB` set, so the driver commands below work there as written. The helper may build and read, and nothing else: it cannot push, open a PR, file a ticket or post.
+2. The helper walks the flows and explores (steps 1 and 2 below) and ends with its findings as its final text: for each, the four parts of a ticket body (step 4), most severe first, then the report's lines (step 5). Its shots stay on its host, under its `$TMPDIR`; it names the shot of each finding's step in its text.
+3. `yard job wait` prints that text. The activation then checks for duplicates, files at most 5, and posts the report (steps 3 to 5). It files no shot: none reaches the control host.
+
 ## What you have
 
 - The driver: `app/AGENTS.md`, QA driver. It starts a throwaway `yardd` of its own, seeded from `yard/examples/app_store.rs`, and the app headless against it. Use only that store. Never point the app, the driver or a `store` step at the production `yardd`.
@@ -11,7 +26,7 @@ You are the daily exploratory QA run of the Yard app (t-1027, D-1027-1). You wal
 
 ## Running the driver
 
-From `app/`, with every scratch file under `$TMPDIR` and none in the checkout:
+In the helper, from `app/` in its checkout, with every scratch file under `$TMPDIR` and none in the checkout:
 
 ```sh
 : > "$TMPDIR/qa.in"
@@ -38,13 +53,12 @@ Wait for `{"ok":true,"ready":true}` in `$TMPDIR/qa.out` (the first build takes m
    ```sh
    yard ticket new --repo <owner/name> --kind bug --label area:app \
      --title "App: <what is wrong, where>" --body-file "$TMPDIR/bug.md"
-   yard post --from <the role running the run> --kind post --ticket <the new ticket> --file "$TMPDIR/qa/<shot>.png" --text "The shot of <step>"
    ```
 
    `<owner/name>` is this repo's, as `git remote get-url origin` names it. The body has four parts:
    - **Steps**: the driver commands from a fresh start, so anyone can replay them.
    - **Expected**: the app.md or console-api.md line, cited as `app.md:N`, and the drawing if there is one.
-   - **Actual**: what the driver answered and the shot showed.
+   - **Actual**: what the driver answered and the shot showed, naming the shot as the helper did.
    - **Seen**: "Seen in the headless render on Linux, at <size>". Write no host or user name, and no path outside the repo.
 5. Post the run's report once, at the end, to the owner: `yard post --from <the role running the run> --kind post --to owner --text-file "$TMPDIR/report.md"`. Its headline is "App QA run: <n> filed, <m> more". The body lists:
    - each flow walked, and whether it passed;

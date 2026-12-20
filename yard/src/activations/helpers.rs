@@ -7,7 +7,7 @@
 //!
 //! Edit it for: `yard job run`, `yard job wait` and how a helper job ends.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::config::Config;
@@ -28,6 +28,85 @@ pub fn run_helper(
     model: &str,
     prompt: &str,
     cwd: Option<&Path>,
+) -> Result<Helper, String> {
+    start_helper(store, config, Start::Here { jobs, cwd }, model, prompt)
+}
+
+/// Where a `yard job run --slot` helper is placed (`docs/design/harness.md`,
+/// section 1): `repo` on `host`, a host that builds it, and how to make its
+/// fresh worktree there and reach that host's job runner.
+pub struct SlotPlace<'a> {
+    pub repo: String,
+    pub host: String,
+    /// A fresh worktree of the repo's base branch on `host`, named by the
+    /// ticket number [`slot_checkout`] gives, and the runner of `host`.
+    #[allow(clippy::type_complexity)]
+    pub ready: &'a dyn Fn(TicketId) -> Result<(PathBuf, Box<dyn JobRunner>), String>,
+}
+
+/// The ticket number a `--slot` helper's worktree is named by: no ticket's,
+/// far above any a store gives, so it names the helper's checkout alone.
+/// The job's key still names ticket 0, as every helper's does.
+pub fn slot_checkout(helper: JobId) -> TicketId {
+    TicketId(SLOT_CHECKOUTS + helper.0)
+}
+
+const SLOT_CHECKOUTS: i64 = 1_000_000_000_000;
+
+/// [`run_helper`] for `yard job run --slot`: the job is placed on
+/// `place.host`, runs in a fresh worktree of the repo's base branch there,
+/// and holds a token that runs its own job's builds and nothing else
+/// (`yard slot run`, with `YARD_JOB` set to its key). Its git refuses every
+/// push. The worktree is removed once the job ended ([`sweep_slot_helpers`]).
+pub fn run_slot_helper(
+    store: &Store,
+    config: &Config,
+    place: &SlotPlace<'_>,
+    model: &str,
+    prompt: &str,
+) -> Result<Helper, String> {
+    start_helper(store, config, Start::Placed(place), model, prompt)
+}
+
+enum Start<'a> {
+    Here {
+        jobs: &'a dyn JobRunner,
+        cwd: Option<&'a Path>,
+    },
+    Placed(&'a SlotPlace<'a>),
+}
+
+/// Remove the worktree of each `--slot` helper that ended, through
+/// `remove(host, repo, ticket)`, and record it removed. One that fails is
+/// tried again on the next call.
+pub fn sweep_slot_helpers(
+    store: &Store,
+    remove: &dyn Fn(&str, &str, TicketId) -> Result<(), String>,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    let ended = match store.slot_helpers_to_remove() {
+        Ok(ended) => ended,
+        Err(error) => return vec![error.to_string()],
+    };
+    for helper in ended {
+        let removed = remove(&helper.host, &helper.repo, slot_checkout(helper.id)).and_then(|()| {
+            store
+                .slot_helper_removed(helper.id)
+                .map_err(|error| error.to_string())
+        });
+        if let Err(error) = removed {
+            failures.push(format!("helper job {}'s worktree: {error}", helper.id.0));
+        }
+    }
+    failures
+}
+
+fn start_helper(
+    store: &Store,
+    config: &Config,
+    start: Start<'_>,
+    model: &str,
+    prompt: &str,
 ) -> Result<Helper, String> {
     match config.harness_for(model) {
         None => return Err(format!("no [harness] serves model {model}")),
@@ -54,13 +133,61 @@ pub fn run_helper(
     let left = row
         .started_at
         .map_or(limit_ms, |started| started.0 + limit_ms - store.now().0);
-    let worktree = match cwd {
-        Some(cwd) => cwd.to_path_buf(),
-        None => role
-            .charter
-            .as_ref()
-            .and_then(|charter| charter.parent())
-            .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf),
+    let timeout_ms = u64::try_from(left.max(60_000)).unwrap_or(60_000);
+    let failed = |reason: String| -> String {
+        let reason = format!("failed: it could not start: {reason}");
+        match store.finish_helper(
+            helper.id,
+            JobState::Failed,
+            "",
+            (None, &Default::default()),
+            Some(&reason),
+        ) {
+            Ok(_) => format!("helper job {} {reason}", helper.id.0),
+            Err(error) => error.to_string(),
+        }
+    };
+    let (worktree, token, placed) = match start {
+        Start::Here { cwd, .. } => {
+            let worktree = match cwd {
+                Some(cwd) => cwd.to_path_buf(),
+                None => role
+                    .charter
+                    .as_ref()
+                    .and_then(|charter| charter.parent())
+                    .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf),
+            };
+            (worktree, None, None)
+        }
+        Start::Placed(place) => {
+            // Placed first, so a worktree made and then not used is still
+            // swept once the row ends.
+            store
+                .place_helper(helper.id, &place.repo, &place.host)
+                .map_err(|error| failed(error.to_string()))?;
+            let (worktree, jobs) = (place.ready)(slot_checkout(helper.id)).map_err(&failed)?;
+            let token = crate::service::actor::generate(crate::service::actor::Kind::Helper)
+                .map_err(|_| failed("no random bytes for its token".to_string()))?;
+            let expires = crate::types::Timestamp(store.now().0 + timeout_ms as i64);
+            store
+                .issue_helper_token(
+                    helper.parent,
+                    &helper.key,
+                    &crate::service::actor::hash(&token),
+                    expires,
+                )
+                .map_err(|error| failed(error.to_string()))?;
+            (
+                worktree,
+                Some(crate::ports::job_runner::LaneToken(token)),
+                Some(jobs),
+            )
+        }
+    };
+    let jobs: &dyn JobRunner = match (&placed, &start) {
+        (Some(placed), _) => &**placed,
+        (None, Start::Here { jobs, .. }) => *jobs,
+        (None, Start::Placed(_)) => unreachable!("a placed helper has its host's runner"),
     };
     let spec = JobSpec {
         models: None,
@@ -85,14 +212,16 @@ pub fn run_helper(
         conflict: None,
         merge_review: None,
         docs: String::new(),
-        token: None,
+        // A `--slot` helper's token runs its own job's builds; any other
+        // helper holds none.
+        token,
         lane: Default::default(),
         token_limit: None,
         activation: Some(ActivationJob {
             id: helper.parent,
             model: model.to_string(),
-            timeout_ms: u64::try_from(left.max(60_000)).unwrap_or(60_000),
-            // A helper holds no token.
+            timeout_ms,
+            // Nor the activation's.
             token: String::new(),
             // Nor does it compact: its environment carries no window.
             compact_window_tokens: 0,
@@ -101,22 +230,9 @@ pub fn run_helper(
         build_only: false,
         failed_first: Vec::new(),
     };
-    let handle = match jobs.start(&helper.key, &spec) {
-        Ok(handle) => handle,
-        Err(error) => {
-            let reason = format!("failed: it could not start: {error}");
-            store
-                .finish_helper(
-                    helper.id,
-                    JobState::Failed,
-                    "",
-                    (None, &Default::default()),
-                    Some(&reason),
-                )
-                .map_err(|error| error.to_string())?;
-            return Err(format!("helper job {} {reason}", helper.id.0));
-        }
-    };
+    let handle = jobs
+        .start(&helper.key, &spec)
+        .map_err(|error| failed(error.to_string()))?;
     settle_started(store, jobs, &helper, &handle)
 }
 

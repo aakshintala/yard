@@ -8,7 +8,7 @@ A daily exploratory QA run of the app against a throwaway `yardd` (t-1027, D-102
 
 ## Who runs it
 
-Yard's repo role owns the run, its findings and its cost line (D-1027-1, 1); until t-1064 deploys, that is the coordinator. The run is a repeating commitment the role holds: each day it fires a `due` post and an activation (`yard/docs/design/roles.md`, section 2, commitments; section 3, activations). The activation runs on a Linux host that builds the app, and its cost goes on the activation, within the role's `max_tokens_per_day` and the subscriptions' quota. There is no new spend.
+Yard's repo role owns the run, its findings and its cost line (D-1027-1, 1); until t-1064 deploys, that is the coordinator. The run is a repeating commitment the role holds: each day it fires a `due` post and an activation (`yard/docs/design/roles.md`, section 2, commitments; section 3, activations). The activation runs on the control host. It starts the driver in a helper job with `yard job run --slot` (t-1224), which runs on a host that builds yard's repo, in a fresh checkout and inside that host's build slots; the helper walks the app and returns its findings, and the activation files them and posts the report (`brief.md`, Two parts). Its cost, the helper's included, goes on the activation, within the role's `max_tokens_per_day` and the subscriptions' quota. There is no new spend.
 
 The role adds the commitment once, after this file merges:
 
@@ -23,4 +23,4 @@ The first run is the commitment's first firing: its report and filed findings ar
 
 ## Data
 
-Each run starts its own `yardd` on a fresh store seeded from `yard/examples/app_store.rs`; it never touches the production store. Shots are written under the run's `$TMPDIR` and reach a ticket only as a post's file (`yard post --file`). No PNG goes in the repo.
+Each run starts its own `yardd` on a fresh store seeded from `yard/examples/app_store.rs`; it never touches the production store. Shots are written under the helper's `$TMPDIR` on the building host and stay there: the helper may not post, and no shot reaches the activation, so a filed finding names its shot and gives the driver steps that redraw it. No PNG goes in the repo.

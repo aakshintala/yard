@@ -115,6 +115,7 @@ roles.md section 3 lets an activation hand reading and computing to helper jobs.
 |---|---|
 | The command | `yard job run --model <m> --prompt-file <f> [--cwd <dir>]`, from an activation. It is refused for a lane's token and outside an activation. It prints a job id and returns. `yard job wait <id>`, for the role whose activation started it, blocks until the job ends. A helper that ended done prints its final text and exits 0, or with no text prints nothing and says "the helper ended with no text" on stderr. One that failed or was cancelled prints nothing, exits 1 and says `failed: <reason>` or `cancelled: <why>` on stderr. A helper's row has `run_id` NULL, `parent` set and `reason` saying why it did not end done. `briefs/activation.md` names the two commands |
 | What the job is | A job of kind `helper` whose parent is the activation. It runs on the control host through the worker, as the role's user, with `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN`. The rules of roles.md section 3 hold: it reads and computes, the activation makes every write |
+| With a build slot | `yard job run --slot [--repo <r>]` (t-1224, D-1224), for a helper that must build, such as the daily app QA walk (`app/qa/README.md`). `--repo` names the repo it builds, and may be left out when the config has one. A daily ticket was rejected for this: such a run has nothing to build into a PR, review or merge. `yardd` places the job on a connected host with build slots that serves the repo and is not `only_marked`, as it places a lane, and refuses the command when there is none. The job gets a fresh checkout of `origin/<base_branch>` on that host (a scratch checkout, as a check's), runs there, and the tick removes the checkout once the job has ended. It runs with a token minted for its own job (identity `helper:<key>`, kind `yard_helper_`, scope `{"job": <key>}`, revoked when the job ends) and its key as `YARD_JOB`, so `yard slot run -- <command>` works as written: yardd counts it against that host's build slots like a lane's build, so it waits for a free slot and never runs outside one, and what the build writes is copied back to the job's checkout. `--slot` gives a place to build, not write rights. The token may send reads and `slot run` for its own job, and nothing else. It has no GitHub permission. Git in the job refuses every push (`GIT_CONFIG_*` sets a `pushInsteadOf` to a path that does not exist), while a fetch works. It still ends by its final text, read with `yard job wait`. A helper without `--slot`, and a lane's job, run as before |
 | Accounting | Its usage is on its own job row and counts against the role's day. `activations.delegated_jobs` and `delegated_tokens` are sums over its helper rows. A helper that reported no usage adds 0 to the day cap and is counted apart in the delegated sums, which show `at least <n> tokens (<k> of them unknown)` or `unknown tokens`, never 0. No tag and no second record |
 | The end | When the activation ends, `yardd` cancels its helper jobs by parent. A helper's result is given to nobody by `yardd`: the activation reads it with `yard job wait`. One that ended and was never read stays on its job row and in its session log, where a later activation of the subject can read it |
 | Visible | A helper job is listed with the activation that started it, and has a session log like any job (section 3) |
@@ -340,7 +341,8 @@ The cache lifetime stays 1 hour (D-1164-1, 2c). The 5-minute and 1-hour entries 
 | Where | What it says |
 |---|---|
 | spec 4.4 | Each step is a model job started by yard's own harness layer (this document) |
-| roles.md section 3, "An activation delegates" | Helper jobs are `yard job run` (section 1), with no change in `delegate` |
+| roles.md section 3, "An activation delegates" | Helper jobs are `yard job run` (section 1), with no change in `delegate`; one started with `--slot` builds in a slot and still writes nothing |
+| identities.md | A `--slot` helper's token, kind `yard_helper_` (section 1, With a build slot) |
 | roles.md section 6, "The cached block" | The brief's fixed part is the system prompt of an activation on Claude Code, launched stripped (An activation's launch) |
 | roles.md section 7 | Which harness runs a role's job is set by `[harness.<name>]` |
 | roles.md section 10, Boundaries | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
@@ -348,10 +350,10 @@ The cache lifetime stays 1 hour (D-1164-1, 2c). The 5-minute and 1-hour entries 
 | roles.md section 10, What the harness must do | Resume is the layer's; a compaction is reported by the parser |
 | worker.md section 2 | Adds `send` and `log.append` |
 | worker.md section 9 | A version is the commit alone. Harness programs are installed per host and are not pinned; the job row records the version that ran |
-| contracts.md Store | `session_runs`, `session_events`; jobs gain `session_id`, `harness`, `harness_version`, `model_reported`, `retries`, `parent`; kind `helper` |
+| contracts.md Store | `session_runs`, `session_events`; jobs gain `session_id`, `harness`, `harness_version`, `model_reported`, `retries`, `parent`, `slot_repo`, `slot_host`, `slot_removed_at`; kind `helper` |
 | `src/conductor/event.rs` | `message.delivered` |
 | contracts.md Config | `[harness.<name>]` (`program`, `models`, `carries_env`); `[jobs] idle_secs`, `tool_idle_secs`; `worker.toml` `refuse_harness`; `[hosts.<name>] send_mid_run`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
-| contracts.md CLI | `yard job run`, `yard job wait`, `yard session list`, `show`, `search`; `yard post --to lane` |
+| contracts.md CLI | `yard job run` (with `--slot`, `--repo`), `yard job wait`, `yard session list`, `show`, `search`; `yard post --to lane` |
 
 ## Old amendment numbers
 

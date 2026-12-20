@@ -205,7 +205,7 @@ pub use handoffs::{
     AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, SESSION_NODES,
     earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
 };
-pub use helpers::{CANCELLED, Delegated, Helper};
+pub use helpers::{CANCELLED, Delegated, Helper, SlotHelper};
 pub use host_workers::HostWorker;
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
@@ -985,6 +985,32 @@ pub(crate) mod testing {
                 card_answer: None,
             })
             .unwrap()
+    }
+
+    /// `store` with `role` activating, writing as a running activation of
+    /// it, and that activation's id.
+    pub(crate) fn as_running_activation(store: Store, role: &str) -> (Store, i64) {
+        let mut routing = store.routing.clone();
+        routing.activating.insert(
+            role.to_string(),
+            super::Activating {
+                wake_on: Vec::new(),
+                max_parallel: 3,
+                max_minutes: 30,
+                max_tokens_per_day: None,
+                improve_every_hours: 0,
+                always_max_bytes: 8000,
+            },
+        );
+        let store = store.with_routing(routing);
+        let subject = super::Subject::parse("improve").unwrap();
+        let row = store.start_activation(role, subject, "owner").unwrap();
+        let started = super::Started {
+            key: row.job_key(),
+            ..super::Started::default()
+        };
+        store.mark_running(row.id, &started).unwrap();
+        (store.with_activation(row.id, role), row.id)
     }
 
     pub(crate) fn store() -> (Store, Arc<FakeClock>) {

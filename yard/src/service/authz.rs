@@ -109,6 +109,9 @@ enum Who<'a> {
     /// A reviewer job's token: `job end` on its own job and `slot run` for
     /// it, and nothing else (`docs/design/pipeline.md`, section 2).
     Reviewer,
+    /// A `--slot` helper job's token: `slot run` for its own job, and
+    /// nothing else (harness.md, section 1).
+    Helper,
 }
 
 fn who(actor: &Actor) -> Option<Who<'_>> {
@@ -126,6 +129,7 @@ fn who(actor: &Actor) -> Option<Who<'_>> {
         _ => match (name.strip_prefix("lane:"), name.strip_prefix("worker:")) {
             (Some(ticket), _) => ticket.parse().ok().map(Who::Lane),
             (_, Some(host)) => Some(Who::Worker(host)),
+            _ if name.starts_with("helper:") => Some(Who::Helper),
             _ => name
                 .strip_prefix("reviewer:")
                 .and_then(|ticket| ticket.parse::<TicketId>().ok())
@@ -156,6 +160,9 @@ pub fn authorize(
     }
     if matches!(who, Who::Reviewer) && !reviewer_may(command) {
         return refuse(REVIEWER_ONLY);
+    }
+    if matches!(who, Who::Helper) && !helper_may(command) {
+        return refuse(HELPER_ONLY);
     }
     let check = |fact: Result<bool, StoreError>, why: &str| match fact {
         Ok(true) => Ok(()),
@@ -499,7 +506,7 @@ pub fn authorize(
         // A lane takes and frees a build slot for its own ticket's job, and
         // a reviewer job for itself; yardd checks the job is the caller's.
         Command::Build(BuildCommand::Slot { .. }) => match who {
-            Lane(_) | Who::Reviewer => Ok(()),
+            Lane(_) | Who::Reviewer | Who::Helper => Ok(()),
             _ => refuse("take a build slot: only a lane or a reviewer job does, for its own job"),
         },
         Command::Build(BuildCommand::Cache { .. }) => match who {
@@ -927,6 +934,19 @@ pub const REVIEWER_ONLY: &str = "run anything but `yard job end` and `yard slot 
 /// yardd checks (`docs/design/pipeline.md`, section 2).
 pub fn reviewer_may(command: &Command) -> bool {
     ends_a_job(command) || matches!(command, Command::Build(BuildCommand::Slot { .. }))
+}
+
+/// What a `--slot` helper job's token is refused everything else with,
+/// after its name and "may not".
+pub const HELPER_ONLY: &str = "write: a `--slot` helper job's token reads and runs its own \
+     job's builds only, and its activation makes every write";
+
+/// Whether a `--slot` helper job's token may send `command`: a read, as a
+/// helper job makes (roles.md section 3, R11), or `slot run`'s take, claim
+/// and free, each for its own job, which yardd checks (harness.md, section
+/// 1). It ends no job: its activation reads its end.
+pub fn helper_may(command: &Command) -> bool {
+    crate::cli::reads_only(command) || matches!(command, Command::Build(BuildCommand::Slot { .. }))
 }
 
 /// Whether `command` sets a ticket's priority: `ticket priority`, or

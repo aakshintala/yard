@@ -33,6 +33,16 @@ impl Dispatcher {
         if let Err(error) = result {
             eprintln!("yardd: activations: {error}");
         }
+        // The worktree of a `--slot` helper goes once its job ended
+        // (harness.md, section 1), on the host it was placed on.
+        let remove = |host: &str, repo: &str, ticket| {
+            self.lanes
+                .remove_scratch_checkout(host, repo, ticket)
+                .map_err(|error| error.to_string())
+        };
+        for failure in crate::activations::sweep_slot_helpers(&self.store, &remove) {
+            eprintln!("yardd: activations: {failure}");
+        }
     }
 
     /// Start, stop and end the console's summary jobs (`docs/design/

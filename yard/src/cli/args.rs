@@ -292,6 +292,12 @@ pub enum JobCommand {
     /// activation ends. Refused outside an activation, and for a model
     /// whose harness does not carry the environment (`carries_env =
     /// false`).
+    ///
+    /// With `--slot` it runs instead on a host that builds the repo, in a
+    /// fresh worktree of the repo's base branch that is removed when it
+    /// ends, with `YARD_JOB` set to its key so `yard slot run` builds in that
+    /// host's build slots. Its token runs those builds and reads, and
+    /// nothing else; a push from it is refused.
     Run {
         /// The model it runs on, as a model list names it.
         #[arg(long)]
@@ -301,8 +307,18 @@ pub enum JobCommand {
         prompt_file: Option<PathBuf>,
         /// The directory it runs in, on the control host. Default: the
         /// one your activation runs in.
-        #[arg(long)]
+        #[arg(long, conflicts_with = "slot")]
         cwd: Option<PathBuf>,
+        /// Run on a host that builds `--repo`, in a fresh worktree of its
+        /// base branch, with build slots (harness.md section 1).
+        #[arg(long)]
+        #[serde(default)]
+        slot: bool,
+        /// The repo it builds, `owner/name`, with `--slot`. Default: the one
+        /// repo yardd is configured with.
+        #[arg(long, requires = "slot")]
+        #[serde(default)]
+        repo: Option<String>,
     },
     /// Wait for a helper job of your role to end. Done: prints its final
     /// text and exits 0; with no text, prints nothing and says so on

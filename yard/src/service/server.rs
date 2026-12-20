@@ -374,7 +374,8 @@ impl Server {
         let store = Store::open_configured(&self.config.get(), self.clock.clone()).ok()?;
         let row = store.token_by_hash(&actor::hash(token?)).ok()??;
         let lane = match (actor::Kind::of(&row.identity), row.claim_gen) {
-            (Some(actor::Kind::Lane | actor::Kind::Reviewer), Some(_)) => {
+            (Some(actor::Kind::Lane | actor::Kind::Reviewer), Some(_))
+            | (Some(actor::Kind::Helper), None) => {
                 super::slot::caller(&row.identity, Some(&row.scope), free).ok()?
             }
             _ => return None,
@@ -443,6 +444,7 @@ impl Server {
                             && !token.starts_with("yard_role_")
                             && !token.starts_with("yard_lane_")
                             && !token.starts_with("yard_reviewer_")
+                            && !token.starts_with("yard_helper_")
                             && self.config.get().identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");
@@ -478,7 +480,15 @@ impl Server {
         }
         // An `improve` activation's token permits only the run's reads and
         // writes (roles.md section 4).
+        // A `--slot` helper job's token runs its builds and nothing else,
+        // under every `enforce` value (harness.md, section 1); its
+        // activation's limits are not its.
+        if name.starts_with("helper:") && !authz::helper_may(command) {
+            let only = authz::HELPER_ONLY;
+            return Err(CliError::Service(format!("{name} may not {only}")));
+        }
         if on
+            && !name.starts_with("helper:")
             && let Presented::Valid(token) = &caller.token
             && let Some(activation) = token.activation_id
         {
@@ -688,8 +698,18 @@ impl Server {
                 command: CacheCommand::Clear { repo, host },
             }) => super::slot::clear_cache(&self.config.get(), &self.shared, repo, host.as_deref()),
             Command::Job {
-                command: JobCommand::Run { model, cwd, .. },
-            } => self.job_run(model, cwd.as_deref(), request, caller),
+                command:
+                    JobCommand::Run {
+                        model,
+                        cwd,
+                        slot,
+                        repo,
+                        ..
+                    },
+            } => {
+                let slot = slot.then_some(repo.as_deref());
+                self.job_run(model, cwd.as_deref(), slot, request, caller)
+            }
             Command::Job {
                 command: JobCommand::Wait { job },
             } => self.job_wait(*job, caller, gone),

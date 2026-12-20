@@ -745,6 +745,32 @@ pub trait Lanes: Send + Sync {
         })
     }
 
+    /// A `yard job run --slot` helper's place on `host`
+    /// (`docs/design/harness.md`, section 1): a fresh detached checkout of
+    /// `commit` of `repo` named by `ticket` ([`crate::activations::slot_checkout`]),
+    /// removed by [`Lanes::remove_scratch_checkout`], and `host`'s job
+    /// runner. Lanes that start no job have none.
+    fn slot_helper_place(
+        &self,
+        host: &str,
+        repo: &str,
+        ticket: TicketId,
+        commit: &crate::types::CommitSha,
+    ) -> Result<(std::path::PathBuf, Box<dyn JobRunner>), PortError> {
+        let _ = (host, repo, ticket, commit);
+        Err(PortError::Failed {
+            port: "job_runner",
+            message: "this yardd runs no jobs, so places no helper job".to_string(),
+        })
+    }
+
+    /// The head of `repo`'s base branch on GitHub, which a `--slot` helper's
+    /// worktree checks out. `None` for lanes with no GitHub.
+    fn base_head(&self, repo: &str) -> Result<Option<crate::types::CommitSha>, PortError> {
+        let _ = repo;
+        Ok(None)
+    }
+
     /// The ticket's worktree's head and uncommitted paths on its host, read
     /// before `yard job stop` stops its jobs. `None` when it has none, or
     /// for lanes with no worktrees.

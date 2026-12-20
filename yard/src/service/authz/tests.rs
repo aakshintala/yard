@@ -1377,3 +1377,31 @@ fn only_a_role_the_owner_or_admin_changes_a_shelf_and_anyone_reads_it() {
     }
     assert!(always_applied(&command(&["shelf", "ls", "kiln"])));
 }
+
+/// A `--slot` helper job's token (t-1224) runs `yard slot run` and reads,
+/// and makes no write: no ticket, post or claim.
+#[test]
+fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
+    let helper = Actor::Identity("helper:t-0-helper-1-2".to_string());
+    let may = |args: &[&str]| authorize(&helper, &command(args), &holding(), config()).is_ok();
+    assert!(may(&[
+        "slot",
+        "run",
+        "--job",
+        "t-0-helper-1-2",
+        "--",
+        "true"
+    ]));
+    assert!(may(&["ticket", "show", "t-1"]));
+    for args in [
+        &["ticket", "new", "--repo", "o/r", "--title", "T"][..],
+        &[
+            "post", "--from", "x", "--to", "all", "--kind", "post", "--text", "T",
+        ][..],
+        &["claim", "t-1", "--lease-secs", "60"][..],
+    ] {
+        let refused = authorize(&helper, &command(args), &holding(), config());
+        assert!(refused.is_err(), "{args:?}");
+        assert!(refused.unwrap_err().0.contains(HELPER_ONLY), "{args:?}");
+    }
+}

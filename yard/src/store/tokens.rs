@@ -237,6 +237,66 @@ impl Store {
         Ok(token)
     }
 
+    /// Insert the token of the `--slot` helper job `key` of running
+    /// activation `activation`: identity `helper:<key>`, scope
+    /// `{"job": <key>}`. Bound to the activation like its own token, it is
+    /// valid only while the activation runs, and is revoked when the job
+    /// ends ([`Store::finish_helper`]). It runs `yard slot` for that job and
+    /// nothing else (harness.md section 1).
+    pub fn issue_helper_token(
+        &self,
+        activation: i64,
+        key: &str,
+        hash: &str,
+        expires_at: Timestamp,
+    ) -> Result<Token, StoreError> {
+        let tx = self.join()?;
+        let new = NewToken {
+            identity: format!("helper:{key}"),
+            hash: hash.to_string(),
+            scope: serde_json::json!({ "job": key }),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            expires_at: Some(expires_at),
+        };
+        let token = self.insert_token(&self.conn, &new, None)?;
+        self.conn.execute(
+            "UPDATE tokens SET activation_id = ?2 WHERE id = ?1",
+            params![token.id, activation],
+        )?;
+        audit(
+            &self.conn,
+            YARDD,
+            "token.issue",
+            &subject(&token),
+            self.now(),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(token)
+    }
+
+    /// Revoke the live tokens of helper job `key`, each with a
+    /// `token.revoke` audit row. For the caller's transaction.
+    pub(super) fn revoke_helper_tokens(&self, key: &str) -> Result<(), StoreError> {
+        let now = self.now();
+        let mut statement = self.conn.prepare(&format!(
+            "UPDATE tokens SET revoked_at = ?2, revoked_by = ?3
+             WHERE identity = ?1 AND revoked_at IS NULL
+             RETURNING {COLUMNS}"
+        ))?;
+        let revoked: Vec<Token> = statement
+            .query_map(params![format!("helper:{key}"), now.0, YARDD], token_from)?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        for token in &revoked {
+            audit(&self.conn, YARDD, "token.revoke", &subject(token), now)?;
+        }
+        Ok(())
+    }
+
     /// Revoke the live tokens of activation `activation`, each with a
     /// `token.revoke` audit row. For the caller's transaction.
     pub(super) fn revoke_activation_tokens(&self, activation: i64) -> Result<(), StoreError> {
