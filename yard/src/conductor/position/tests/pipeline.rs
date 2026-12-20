@@ -640,6 +640,8 @@ fn a_command_cycle_on_pass_reaches_its_limit() {
         alert: None,
         park: 3,
         reason: ParkReason::RoundLimit,
+        per_unpark: None,
+        max_round: None,
     });
     let mut events = built_to("c1");
     for job in [4, 5] {
@@ -677,6 +679,8 @@ fn a_receipted_command_cycle_on_pass_reaches_its_limit() {
         alert: None,
         park: 3,
         reason: ParkReason::RoundLimit,
+        per_unpark: None,
+        max_round: None,
     });
     let mut events = built_to("c1");
     for job in [4, 5] {

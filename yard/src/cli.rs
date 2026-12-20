@@ -2114,9 +2114,12 @@ pub fn execute_store_on(
         }
         Command::Ack(AckArgs { ticket, by }) => {
             let by = named(by)?.to_string();
-            let event = Event::RoundsAcknowledged { by };
-            let (name, payload) = event.to_row()?;
-            let row = store.append_event(*ticket, &name, &payload)?;
+            let event = Event::RoundsAcknowledged { by }.to_row()?;
+            let current = Some(store.ticket(*ticket)?)
+                .map(|row| config.shape(&row).pipeline.rounds_limit().max_round);
+            let check =
+                |rows: &[EventRow]| crate::store::past_max_round_refusal(*ticket, rows, current);
+            let row = store.append_events_if(*ticket, check, &[event])?.remove(0);
             let text = event_line(&row);
             Output::new(row, text)
         }
