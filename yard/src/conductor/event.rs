@@ -807,6 +807,13 @@ pub enum Event {
         finding: FindingId,
         text: String,
     },
+    /// The free `evidence` a fix job's form gives as one text, keyed by no
+    /// finding: a fix a placement sent with no open finding has no `F-<id>`
+    /// to key it by (t-1237). At most 20 lines. Appended in one transaction
+    /// with the job's `fix.done`, commit or none. The latest is listed in the
+    /// PR body under `## Evidence` and shown in the next verify brief.
+    #[serde(rename = "fix.evidence")]
+    FixEvidence { job: JobId, text: String },
     /// A sign the pipeline is going round in a circle, recorded for a reader
     /// and read by no step. `smell` `why_not_quoted` (t-292, D-292-1): fix job
     /// `job` was sent `finding` with the latest verify's quote under it (the

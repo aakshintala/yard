@@ -46,7 +46,8 @@ enum Shape {
     Count,
     /// A fix's claims: `{"F-<id>": {"claim": <word>, "line": <one line>}}`.
     Claims,
-    /// A fix's evidence: `{"F-<id>": <at most 20 lines>}`.
+    /// A fix's evidence: `{"F-<id>": <at most 20 lines>}`, or one text of
+    /// at most 20 lines for a fix sent no finding (t-1237).
     Evidence,
     /// A diagnosis's reproduction: `{"test", "command", "local", "ci_job"}`.
     Reproduce,
@@ -542,10 +543,27 @@ fn claims_faults(value: &Value) -> Vec<String> {
 }
 
 /// What is wrong with a fix's `evidence`: keyed `F-<id>`, each at most
-/// [`EVIDENCE_LINES`] lines and not blank.
+/// [`EVIDENCE_LINES`] lines and not blank; or one text as long, the free
+/// evidence of a fix a placement sent no finding (t-1237).
 fn evidence_faults(value: &Value) -> Vec<String> {
+    if let Some(text) = value.as_str() {
+        // One text counts every line, blank ones too: blank lines are no
+        // way round the limit.
+        // Leading blank lines count too: they are kept in what is stored.
+        let lines = text.trim_end().lines().count();
+        return match lines {
+            _ if text.trim().is_empty() => vec!["`evidence`: empty".to_string()],
+            n if n > EVIDENCE_LINES => {
+                vec![format!("`evidence`: {n} lines, at most {EVIDENCE_LINES}")]
+            }
+            _ => Vec::new(),
+        };
+    }
     let Some(map) = value.as_object() else {
-        return vec!["`evidence`: must be an object, `{\"F-<id>\": \"...\"}`".to_string()];
+        return vec![
+            "`evidence`: must be an object, `{\"F-<id>\": \"...\"}`, or one text when you were sent no finding"
+                .to_string(),
+        ];
     };
     let mut faults = Vec::new();
     for (key, text) in map {
@@ -1542,6 +1560,15 @@ mod tests {
 
     const BRANCH_FORM: &str = r#""changed": "x", "check": "x", "left_out": "", "weakened": "none""#;
 
+    /// t-1237: a fix placed with no open findings has no `F-<id>` to key
+    /// its evidence by, and its form takes no free evidence.
+    #[test]
+    fn a_fix_with_no_findings_records_free_evidence() {
+        let form = format!(r#"{{{BRANCH_FORM}, "evidence": "20 runs: 20 passed"}}"#);
+        let result = validate("fix", "done", &form);
+        assert!(result.is_ok(), "{result:?}");
+    }
+
     #[test]
     fn a_fix_form_holds_claims_and_evidence_with_the_old_limits() {
         let good: Value = serde_json::from_str(&format!(
@@ -1575,8 +1602,21 @@ mod tests {
             ),
             (json!({"evidence": {"F-5": " "}}), "`evidence.F-5`: empty"),
             (
+                json!({"evidence": format!("x\n{}y", "\n".repeat(25))}),
+                "`evidence`: 27 lines, at most 20",
+            ),
+            (
+                json!({"evidence": format!("{}x", "\n".repeat(25))}),
+                "`evidence`: 26 lines, at most 20",
+            ),
+            (
                 json!({"evidence": ["ran it"]}),
-                "`evidence`: must be an object, `{\"F-<id>\": \"...\"}`",
+                "`evidence`: must be an object, `{\"F-<id>\": \"...\"}`, or one text when you were sent no finding",
+            ),
+            (json!({"evidence": " \n "}), "`evidence`: empty"),
+            (
+                json!({"evidence": long.join("\n")}),
+                "`evidence`: 21 lines, at most 20",
             ),
         ];
         for (extra, fault) in cases {
