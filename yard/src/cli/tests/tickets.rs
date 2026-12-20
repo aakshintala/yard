@@ -2709,7 +2709,9 @@ fn a_split_slices_carry_the_parents_problem() {
     for id in filed {
         let slice_body = world.store.ticket(id).unwrap().body;
         assert!(
-            slice_body.contains("## Problem\n\nThe test file is 2430 lines and every ticket conflicts in it."),
+            slice_body.contains(
+                "## Problem\n\nThe test file is 2430 lines and every ticket conflicts in it."
+            ),
             "{id:?}: {slice_body}"
         );
     }

@@ -430,4 +430,3 @@ mod tests {
         assert!(split_faults(&text, 800, false)[0].contains("must be a list"));
     }
 }
-
