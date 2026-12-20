@@ -267,7 +267,7 @@ API, for the console: `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}
 
 ## 4. Permission prompts
 
-A call the harness would ask a person about is decided by its permission mode (`--permission-mode auto`), and a refusal reaches the owner as a question card: the job ends `blocked` of kind `denied`, which parks (parks.md section 2).
+A call the harness would ask a person about is decided by its permission mode (`--permission-mode auto`); nothing is put to a person mid-job. When a guard refuses a command the job needs, the job may end `blocked` of kind `denied`, which parks to the repo's role (parks.md section 2). The role rules on it, and asks the owner only if the answer is the owner's.
 
 ## An activation's launch
 
