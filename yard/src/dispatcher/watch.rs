@@ -251,10 +251,7 @@ impl Dispatcher {
     fn second_review_late(&self, now: Timestamp) -> Result<(), StoreError> {
         use crate::store::second_review::{LATE_HOURS, SecondReviewAsk};
         for wait in self.store.open_waits()? {
-            if wait.reason != "merge"
-                || wait.cause.as_deref() != Some("second_review")
-                || (now.0 - wait.since.0) / 3_600_000 < LATE_HOURS
-            {
+            if wait.reason != "merge" || wait.cause.as_deref() != Some("second_review") {
                 continue;
             }
             let ticket = self.store.ticket(wait.ticket)?;
@@ -280,6 +277,12 @@ impl Dispatcher {
                     })
                     .unwrap_or_default()
             };
+            // Timed from the head's `second_review.due`, written once per
+            // head: a pass that rechecks the wait replaces its row, so the
+            // row's `since` never reaches [`LATE_HOURS`].
+            if (now.0 - due.at.0) / 3_600_000 < LATE_HOURS {
+                continue;
+            }
             let (Some(head), Some(role)) = (
                 due.payload["head"].as_str(),
                 due.payload["role"].as_str().filter(|role| !role.is_empty()),

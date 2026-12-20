@@ -416,6 +416,13 @@ fn a_second_review_wait_reminds_its_role_after_12_hours_only() {
     };
     watch_after(&mut watched, 11 * 60);
     assert_eq!(reminders(&watched), 0, "not yet 12 hours");
+    // A pass that rechecks the wait writes a fresh row: the 12 hours count
+    // from the head's due event, not from the row.
+    at_merge(
+        &watched,
+        id,
+        &Wait::SecondReview("surveyor's approval".into()),
+    );
     watch_after(&mut watched, 61);
     assert_eq!(reminders(&watched), 1);
     watch_after(&mut watched, 60);

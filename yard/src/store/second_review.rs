@@ -283,6 +283,37 @@ mod tests {
         assert!(store.topic(second.id).unwrap().open);
     }
 
+    /// A new head resolves the old head's late reminder and keeps the new
+    /// head's own (t-1227).
+    #[test]
+    fn a_new_head_resolves_the_old_heads_late_reminder() {
+        let (store, _clock) = store();
+        let store = activating(store);
+        let ticket = store.new_ticket(&new_ticket("t", &[])).unwrap().id;
+        let check = Vec::new();
+        let open = |store: &Store| {
+            store
+                .open_cards_to(Some("surveyor"), "second-review-late ")
+                .unwrap()
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect::<Vec<_>>()
+        };
+        store
+            .second_review_late_alert(&ask(ticket, "abc", &check))
+            .unwrap()
+            .unwrap();
+        assert_eq!(open(&store), vec![second_review_late_key(ticket, "abc")]);
+        store
+            .second_review_late_alert(&ask(ticket, "def", &check))
+            .unwrap()
+            .unwrap();
+        store
+            .second_review_alert(&ask(ticket, "def", &check))
+            .unwrap();
+        assert_eq!(open(&store), vec![second_review_late_key(ticket, "def")]);
+    }
+
     /// The activation an alert started settles once the alert is resolved
     /// (its head approved), and is unsettled before.
     #[test]
