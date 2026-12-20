@@ -186,7 +186,8 @@ pub use conditions::{
 };
 pub use cpu_readings::{CPU_READING_DAYS, CpuPressure};
 pub use decisions::{
-    Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, round_limit_acknowledgement,
+    Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, past_max_round_refusal,
+    round_limit_acknowledgement,
 };
 pub use events::EventRow;
 pub use experiment::{

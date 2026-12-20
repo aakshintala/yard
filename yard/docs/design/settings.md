@@ -38,7 +38,7 @@ Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations
 
 `[roles] standup_chair` is kept and has no default name (roles.md section 4, t-1066): a load with one role table and no `standup_chair` makes that role the chair; with two or more and none, the load fails with a message naming the key and the roles, saying to set it; a chair that names no configured role fails the load, at `yardd`'s start and at `yard role add` alike.
 
-Pipelines are kept although a change to a pipeline rule is the team's to decide: a pipeline says which checks and reviews stand between a change and `main`, and removing a node is loosening a guard. The team decides and ratifies the change; admin applies it with the file and a reload.
+Pipelines are kept although a change to a pipeline rule is the team's to decide: a pipeline says which checks and reviews stand between a change and `main`, and removing a node is loosening a guard. The team decides and ratifies the change; admin applies it with the file and a reload. So is a repo's round limit: when a ticket parks before a round, how many rounds one unpark admits and the last round it may start are its pipeline's `fix` limit (`park`, `per_unpark`, `max_round`; pipeline.md section 1), not keys `yard set` takes. Unset, one unpark admits every later round and no round is the last, yard's own rule; Fiber sets `park = 3`, `per_unpark = 1` and `max_round = 4` (t-1199).
 
 Operating settings, the whole list:
 

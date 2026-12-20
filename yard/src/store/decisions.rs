@@ -129,6 +129,31 @@ fn refuse_questions_park(ticket: TicketId, rows: &[EventRow]) -> Result<(), Stor
     }
 }
 
+/// Refuse an unpark, a ruling or `yard ack` of a park past its limit's
+/// `max_round`: no acknowledgement admits another round there, so the
+/// ticket is closed, split, or its pipeline's `max_round` raised (parks.md,
+/// "Lift a brake", D-1199-1).
+pub fn past_max_round_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), String> {
+    match open_park_report(rows) {
+        Some(report)
+            if report
+                .seen
+                .contains(crate::conductor::rounds::PAST_MAX_ROUND) =>
+        {
+            Err(format!(
+                "{ticket} is parked at its last round ({}): no unpark or ack admits another; \
+                 close the ticket, split it, or raise max_round in its pipeline's fix limit",
+                report.seen.lines().next().unwrap_or_default()
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+fn refuse_past_max_round(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
+    past_max_round_refusal(ticket, rows).map_err(|reason| StoreError::Refused { ticket, reason })
+}
+
 /// Refuse a role's unpark of a `denied` park whose one retry is spent: only
 /// `--override --ran` releases it (parks.md, `denied`), or the owner. A park
 /// of the owner's, moved there, is released by the owner.
@@ -380,6 +405,7 @@ impl Store {
         let rows = self.events(ticket)?;
         refuse_spent_retry(ticket, by, &rows)?;
         refuse_questions_park(ticket, &rows)?;
+        refuse_past_max_round(ticket, &rows)?;
         if recheck {
             recheck_refusal(ticket, &rows)?;
         }
@@ -541,6 +567,7 @@ impl Store {
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
         refuse_questions_park(ticket, &rows)?;
+        refuse_past_max_round(ticket, &rows)?;
         if recheck {
             recheck_refusal(ticket, &rows)?;
         }
@@ -593,6 +620,7 @@ impl Store {
             }
             _ => {}
         }
+        refuse_past_max_round(ticket, &rows)?;
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         // Only the park's taker rules a `too_big` ticket whole, and only at
         // that park (pipeline.md, "Splitting a big ticket", D-955-4). Admin
@@ -1108,6 +1136,37 @@ mod tests {
         team(Some("flywheel"));
         let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
         assert_eq!(row.payload["ruling"], "D-1-2");
+    }
+
+    /// A park past the fix limit's `max_round` is released by no bare
+    /// unpark and no ack (D-1199-1): nothing is written, and the refusal
+    /// names close, split and max_round.
+    #[test]
+    fn a_park_past_max_round_refuses_an_unpark_and_an_ack() {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let seen = format!(
+            "round 5 {} 4: no unpark admits another round",
+            crate::conductor::rounds::PAST_MAX_ROUND
+        );
+        let park =
+            serde_json::json!({"step": "fix", "reason": "round_limit", "seen": seen, "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        let before = store.events(id).unwrap().len();
+        let refused = store.unpark(id, "flywheel", || Ok(())).unwrap_err();
+        let said = refused.to_string();
+        assert!(
+            said.contains("close the ticket, split it, or raise max_round"),
+            "{said}"
+        );
+        let ack = past_max_round_refusal(id, &store.events(id).unwrap()).unwrap_err();
+        assert!(ack.contains("no unpark or ack admits another"), "{ack}");
+        assert_eq!(store.events(id).unwrap().len(), before);
+
+        // A round_limit park inside max_round unparks as before.
+        let park = serde_json::json!({"step": "fix", "reason": "round_limit", "seen": "round 4 would start", "logs": []});
+        store.append_event(id, "parked", &park).unwrap();
+        store.unpark(id, "flywheel", || Ok(())).unwrap();
     }
 
     /// A ticket filed by `filer` whose review found two `spec_gap`
