@@ -1272,3 +1272,50 @@ fn a_reviewer_token_ends_its_own_job_and_runs_nothing_else() {
         );
     }
 }
+
+/// t-1215: a drain sets a host's job cap to 0 while a held ticket's job
+/// runs. The job ends and its pass goes on, but the ticket's next job does
+/// not start: the runner is asked for nothing, the job slot stays free and
+/// the ticket keeps its lane. The next job's row is reserved, with no
+/// handle, as any job the cap holds; once the cap is raised that same row
+/// starts.
+#[test]
+fn with_the_job_cap_at_0_a_held_tickets_next_job_does_not_start() {
+    let mut world = job_world("job-cap-0-next", 2, Some(2));
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    let keys = world.running_jobs(&[a]);
+    let drained = world.ask(&["caps", "--host", "lane-host", "--jobs", "0"]);
+    assert_eq!(drained.value["effective"]["jobs"], 0, "{}", drained.text);
+    let before = world.lanes.jobs.lock().unwrap().started().len();
+
+    // The build ends; its pass goes on to the ticket's next step.
+    world.shared.lock().running.clear();
+    let slots = world.shared.slots("lane-host");
+    for key in &keys {
+        slots.free_key(key);
+    }
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    let started = world.lanes.jobs.lock().unwrap().started();
+    assert_eq!(started.len(), before, "a job started at cap 0: {started:?}");
+    assert_eq!(slots.jobs_in_use(), 0);
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a]);
+    let held = world.store.jobs(a).unwrap().pop().unwrap();
+    assert_ne!(held.key, keys[0]);
+    assert_eq!((held.handle.as_ref(), held.state), (None, None));
+    assert_eq!(
+        world.store.open_wait(a).unwrap().map(|wait| wait.reason),
+        Some("job_cap".to_string())
+    );
+
+    // The cap is raised: the held job starts under the row it was reserved.
+    world.ask(&["caps", "--host", "lane-host", "--jobs", "2"]);
+    world.clock.advance(WAIT);
+    world.tick();
+    let job = world.store.jobs(a).unwrap();
+    let job = job.iter().find(|job| job.id == held.id).unwrap();
+    assert!(job.handle.is_some(), "{job:?}");
+}
