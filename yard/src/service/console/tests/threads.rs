@@ -2923,3 +2923,31 @@ fn general_leaves_out_ended_yardd_notices_until_someone_else_posts() {
     assert_eq!(general["unread"]["count"], 2, "{general}");
     assert_eq!(json_of(&world, "/api/nav")["general"]["open"], 3);
 }
+
+/// t-1194, D-1194-1: a yardd question nobody answered stays in General and
+/// is counted in its nav numbers, with Needs you; an answered one leaves.
+#[test]
+fn general_keeps_an_unanswered_yardd_question() {
+    let world = world("general-yardd-question", Duration::from_secs(5));
+    let asked = world
+        .store
+        .new_post(&post(
+            "yardd",
+            "owner",
+            PostKind::Question,
+            None,
+            &question("Pick one?"),
+        ))
+        .unwrap()
+        .id;
+    let notice = world
+        .store
+        .new_post(&post("yardd", "owner", PostKind::Post, None, "FYI."))
+        .unwrap()
+        .id;
+    let list = || ids(&json_of(&world, "/api/topics?general=1&state=any"));
+    assert_eq!(list(), [asked], "notice {notice} is listed or the question is not");
+    let nav = json_of(&world, "/api/nav");
+    assert_eq!(nav["general"]["open"], 1, "{nav}");
+    assert_eq!(nav["general"]["needs_you"], 1, "{nav}");
+}

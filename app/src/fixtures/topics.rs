@@ -31,6 +31,20 @@ fn direct(t: &Value) -> bool {
     t["work"].is_null() && members.len() == 2 && members.contains(&"owner".into())
 }
 
+/// A thread General leaves out (t-1194, D-1194-1): rooted by yardd, no post by anyone else, and
+/// neither an open alert, an open question, park or permission, nor owed to the owner.
+fn ended_notice(t: &Value) -> bool {
+    let yardd = |v: &Value| v.as_str() == Some("yardd");
+    let open = t["state"] == "open";
+    let waiting = open && matches!(t["kind"].as_str(), Some("alert" | "question" | "park" | "permission"));
+    let owed = t["owes"].as_array().is_some_and(|o| o.iter().any(|r| r == "owner"));
+    yardd(&t["from"])
+        && yardd(&t["last_from"])
+        && t["repliers"].as_array().is_none_or(|r| r.iter().all(yardd))
+        && !waiting
+        && !owed
+}
+
 /// The page `query` gives over `threads`, the `topics` of a `GET /api/topics` answer.
 pub fn page(threads: &str, query: &str) -> String {
     let all: Value = serde_json::from_str(threads).expect("the fixture is JSON");
@@ -51,7 +65,7 @@ pub fn page(threads: &str, query: &str) -> String {
         .flatten()
         .filter(|t| match &work {
             Some(slug) => t["work"].as_str() == Some(slug),
-            None => general && !direct(t) && t["work"].is_null(),
+            None => general && !direct(t) && t["work"].is_null() && !ended_notice(t),
         })
         .cloned()
         .collect();
@@ -84,6 +98,26 @@ pub fn serve(path: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn general_leaves_out_a_yardd_notice_nobody_else_posted_in() {
+        let thread = |id: i64, kind: &str, state: &str, last: &str, owes: &[&str]| {
+            serde_json::json!({"id": id, "kind": kind, "state": state, "from": "yardd",
+                "last_from": last, "owes": owes, "repliers": [], "work": null,
+                "subscribers": ["owner", "yardd", "flywheel"]})
+        };
+        let all = serde_json::json!({"topics": [
+            thread(1, "note", "open", "yardd", &[]),
+            thread(2, "alert", "closed", "yardd", &[]),
+            thread(3, "alert", "open", "yardd", &[]),
+            thread(4, "question", "open", "yardd", &["owner"]),
+            thread(5, "note", "open", "owner", &[]),
+        ]})
+        .to_string();
+        let got: Value = serde_json::from_str(&page(&all, "general=1&order=started")).unwrap();
+        let ids: Vec<i64> = got["topics"].as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect();
+        assert_eq!(ids, [3, 4, 5]);
+    }
 
     #[test]
     fn a_role_added_by_a_tag_is_a_member_whoever_the_root_was_from_and_to() {
