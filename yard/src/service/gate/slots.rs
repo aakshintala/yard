@@ -482,6 +482,12 @@ impl BuildSlots {
         taken.job_ceiling = ceiling;
     }
 
+    /// Whether the job cap in effect is 0: a drain, which starts nothing
+    /// (P-9481).
+    pub fn job_cap_is_zero(&self) -> bool {
+        self.lock().job_cap == Some(0)
+    }
+
     /// How many job slots are taken.
     pub fn jobs_in_use(&self) -> usize {
         self.lock().jobs.len()
