@@ -12,8 +12,8 @@ mark-owner "" 36 17 28 28 bg=#e0e0e0 ink=#e0e0e0
 - "needs you" 111 21 55 12 bg=#e0e0e0 ink=#e0e0e0
 - "11:10" 180 21 24 12 bg=#e0e0e0 ink=#e0e0e0
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 74 41 790 20 bg=#e0e0e0 ink=#202020
-- "8 replies" 86 67 45 12 bg=#e0e0e0 ink=#808080
-- "Last reply 12:06" 203 67 83 12 bg=#e0e0e0 ink=#e0e0e0
+- "8 replies" 86 67 45 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:06" 203 67 83 12 bg=#e0e0e0 ink=#808080
 - "Reply" 43 123 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 36 97 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 46 105 8 12 bg=#e0e0e0 ink=#202020

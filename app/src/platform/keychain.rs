@@ -2,7 +2,9 @@
 //! generic password in the access group the app and its notification extension both list in
 //! `keychain-access-groups` (`install.py`, `entitlements`), so the extension reads what the app
 //! wrote. It can be read after the first unlock since a restart and never leaves the device, so
-//! the extension opens a notification that arrives while the iPhone is locked.
+//! the extension opens a notification that arrives while the device is locked. On the Mac the item
+//! goes in the data protection Keychain, the iPhone's kind: only there are access groups shared,
+//! and the sandboxed extension reads no file-based keychain the app writes.
 //!
 //! The extension (`src/bin/notify.rs`) includes this file by path, as it does `push_key.rs`.
 
@@ -26,6 +28,7 @@ impl Keychain {
     fn options() -> PasswordOptions {
         let mut o = PasswordOptions::new_generic_password(SERVICE, ACCOUNT);
         o.set_access_synchronized(Some(false));
+        o.use_protected_keychain();
         o
     }
 }

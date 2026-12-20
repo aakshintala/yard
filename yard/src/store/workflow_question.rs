@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use yaml_rust2::{Yaml, YamlLoader};
 
-use super::posts::HEADLINE_MAX;
+use super::posts::fit_template;
 use super::{QuestionBody, QuestionDiff, QuestionOption};
 use crate::conductor::WorkflowChange;
 use crate::types::TicketId;
@@ -58,6 +58,11 @@ pub(super) fn permissions_question(
             .unwrap_or_else(|| "Nothing is widened.".to_string()),
     );
     let nothing_widens = widened.is_none();
+    // The headline names the ticket by its id alone: its title is here.
+    context.push(format!(
+        "Ticket: {}",
+        title.trim().replace(['\r', '\n'], " ")
+    ));
     let options = vec![
         QuestionOption {
             key: APPROVE.to_string(),
@@ -90,7 +95,7 @@ pub(super) fn permissions_question(
     QuestionBody {
         topic: repo.to_string(),
         keep_list: true,
-        title: question_title(title, id),
+        title: question_title(id),
         context,
         options,
         recommendation,
@@ -112,20 +117,11 @@ pub(super) fn permissions_question(
     }
 }
 
-/// "<ticket title> (t-N): a workflow's permissions change", with the ticket's
-/// title cut so the whole stays within a headline and keeps the ticket id.
-fn question_title(title: &str, id: TicketId) -> String {
-    let suffix = format!(" ({id}): a workflow's permissions change");
-    let line = title.trim().replace(['\r', '\n'], " ");
-    let room = HEADLINE_MAX.saturating_sub(suffix.len());
-    if line.len() <= room {
-        return format!("{line}{suffix}");
-    }
-    let mut end = room.saturating_sub("…".len());
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…{suffix}", line[..end].trim_end())
+/// "t-N: a workflow's permissions change": the ticket by its id, within a
+/// template's 70 characters (console-api.md, "One template for every post
+/// `yardd` writes").
+fn question_title(id: TicketId) -> String {
+    fit_template(&format!("{id}: a workflow's permissions change"))
 }
 
 /// What the change widens, over every file.
@@ -587,10 +583,7 @@ mod tests {
     #[test]
     fn a_new_file_with_contents_read_shows_the_block_and_widens_contents() {
         let question = ask(None, Some(APP));
-        assert_eq!(
-            question.title,
-            "Build the app (t-293): a workflow's permissions change"
-        );
+        assert_eq!(question.title, "t-293: a workflow's permissions change");
         assert!(question.keep_list);
         let file = &question.context[0];
         assert!(file.contains(PATH), "{file}");
@@ -872,7 +865,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_ticket_title_is_cut_and_the_ticket_id_stays_in_the_headline() {
+    fn a_long_ticket_title_stays_out_of_the_headline_and_the_ticket_id_is_in_it() {
         let long = "word ".repeat(60);
         let question = permissions_question(
             &long,
@@ -881,16 +874,10 @@ mod tests {
             &[change(None, Some(APP))],
             200,
         );
-        assert!(question.title.len() <= HEADLINE_MAX, "{}", question.title);
-        assert!(
-            question
-                .title
-                .ends_with("(t-293): a workflow's permissions change")
-        );
-        assert_eq!(
-            super::super::posts::fit_headline(&question.title),
-            question.title
-        );
+        assert_eq!(question.title, "t-293: a workflow's permissions change");
+        assert!(question.title.chars().count() <= super::super::posts::TEMPLATE_HEADLINE_CHARS);
+        let ticket = question.context.last().unwrap();
+        assert_eq!(ticket, &format!("Ticket: {}", long.trim()));
     }
 
     #[test]

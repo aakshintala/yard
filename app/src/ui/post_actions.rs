@@ -2,8 +2,9 @@
 //! part of a post"), on a post in a thread, on a channel entry's root and on a message of a
 //! Direct conversation: the hover bar on the Mac, the swipe to reply over Rune's `SwipeRow` (the
 //! gesture is the app's, shared with Needs you's swipe to dismiss: it commits at `SWIPE_COMMIT`
-//! points or on a flick), the row's one menu a long press, a right click and the menu key open,
-//! the reaction chips, Quote, Share and Forward.
+//! points or on a flick), the row's one menu a long press, a right click and the menu key open
+//! (on the iPhone the post lifted with the reaction pill above it and the menu under it), the
+//! reaction chips, Quote, Share and Forward.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,8 +14,8 @@ use rune::{
     text,
 };
 use rune_kit::{
-    Button, ButtonVariant, Dialog, Kit, Markdown, Menu, MenuItem, Sheet, SheetDetent, SheetState,
-    SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState, TextField,
+    Button, ButtonVariant, Dialog, Kit, Markdown, Menu, MenuItem, SwipeAction, SwipeEvent,
+    SwipeRow, SwipeSide, SwipeState, TextField,
 };
 
 use super::channel::Place;
@@ -62,8 +63,6 @@ pub struct Acts {
     /// tapped it to: it is written when the write in flight lands, so the writes reach the
     /// console in the order of the taps.
     writing: HashMap<(u64, String), Option<bool>>,
-    /// The iPhone's sheet for the one menu: open while the swipe's context menu is ([`sync`]).
-    sheet: SheetState,
     /// The Direct message on the iPhone whose text is shown to select (Select text in the sheet).
     selecting: Option<At>,
     /// The post the emoji picker is open for, and its search.
@@ -90,7 +89,6 @@ impl Acts {
             focus: None,
             selected: None,
             writing: HashMap::new(),
-            sheet: SheetState::default(),
             selecting: None,
             picking: None,
             search: TextEdit::default(),
@@ -242,12 +240,17 @@ pub(super) fn wrap(at: At, label: String, child: El, k: &Kit) -> El {
             })
             .child(swipe);
         if hovered {
-            out = out.fill(k.c.layer_01).child(bar(at, k).pin(
-                Some(8.0),
-                Some(-14.0),
-                Some(8.0),
-                None,
-            ));
+            // Over the post's top-right corner, half above it: it takes no row.
+            // The strip it sits in spans the post and holds the pill at its right; at a large text
+            // size the pill wraps its buttons to the strip's width instead of running off it.
+            out = out
+                .fill(k.c.layer_01)
+                .child(row().justify_end().child(bar(at, k)).pin(
+                    Some(8.0),
+                    Some(-BAR_H / 2.0),
+                    Some(8.0),
+                    None,
+                ));
         }
         out
     })
@@ -358,35 +361,64 @@ pub(super) fn swipe_commit<Id: Clone + PartialEq + 'static>(
         })
 }
 
+/// How tall the Mac's hover bar stands, and each of its buttons: a pill (app.md, Thread and post
+/// controls).
+const BAR_H: f32 = 28.0;
+const BAR_TARGET: f32 = 24.0;
+/// How tall the iPhone's reaction pill stands, each button a touch target as tall, and the gap
+/// between it, the post and the menu.
+const PILL_H: f32 = 44.0;
+const PILL_GAP: f32 = 8.0;
+const MENU_PAD: f32 = 6.0;
+
+/// A pill: one row of buttons `h` points tall, its corners half its height, with a hairline border
+/// and a soft shadow.
+fn pill(key: String, h: f32, k: &Kit) -> El {
+    row()
+        .key(key)
+        .center_y()
+        .gap(2.0)
+        .px(4.0)
+        .min_h(h)
+        .radius(h / 2.0)
+        .fill(k.c.bg_base)
+        .border(1.0, k.c.border_muted)
+        .shadow(2.0, 8.0, k.c.text_base.alpha(0.12))
+}
+
+/// A pill's button, `size` points tall and at least as wide.
+fn pill_button(b: Button, size: f32, k: &Kit) -> El {
+    b.variant(ButtonVariant::Ghost)
+        .build(k)
+        .min_h(size)
+        .min_w(size)
+        .radius(size / 2.0)
+}
+
 /// The hover bar: the three quick reactions, Add reaction, Reply in thread, Forward and More.
 fn bar(at: At, k: &Kit) -> El {
     let id = at.key();
-    let mut out = row()
-        .key(format!("{id}-bar"))
-        .flex_wrap()
-        .justify_end()
-        .gap(2.0)
+    let mut out = pill(format!("{id}-bar"), BAR_H, k)
         .px(2.0)
-        .py(2.0)
-        .radius(6.0)
-        .fill(k.c.bg_base)
-        .border(1.0, k.c.border_muted);
+        .flex_wrap()
+        .shrink();
     for (emoji, name) in QUICK {
         out = out.child(
-            Button::new(emoji)
-                .variant(ButtonVariant::Ghost)
-                .help(format!("React with {emoji}"))
-                .on_press(move |st: &mut State, tx: &mut Tx| react(st, at, emoji.to_owned(), tx))
-                .build(k)
-                .key(format!("{id}-react-{name}"))
-                .label(format!("React with {name}")),
+            pill_button(
+                Button::new(emoji)
+                    .help(format!("React with {emoji}"))
+                    .on_press(move |st: &mut State, tx: &mut Tx| {
+                        react(st, at, emoji.to_owned(), tx)
+                    }),
+                BAR_TARGET,
+                k,
+            )
+            .key(format!("{id}-react-{name}"))
+            .label(format!("React with {name}")),
         );
     }
     let tool = |glyph: &str, name: &str, key: &str| {
-        Button::new(glyph)
-            .variant(ButtonVariant::Ghost)
-            .help(name)
-            .build(k)
+        pill_button(Button::new(glyph).help(name), BAR_TARGET, k)
             .key(format!("{id}-{key}"))
             .label(name)
     };
@@ -720,21 +752,6 @@ fn share(st: &mut State, at: At, tx: &mut Tx) {
     });
 }
 
-/// Runs each frame: on the iPhone the context menu a long press opens is drawn as a sheet, which
-/// is open for as long as the menu is (app.md, "What Rune gives"). True when it changed.
-pub(super) fn sync(st: &mut State) -> bool {
-    let want = st.device.phone && st.acts.swipe.context_menu().is_some();
-    if want && !st.acts.sheet.is_open() {
-        drop(st.acts.sheet.open_at(SheetDetent::Medium));
-        true
-    } else if !want && st.acts.sheet.is_open() {
-        drop(st.acts.sheet.close());
-        true
-    } else {
-        false
-    }
-}
-
 /// Closes the menu.
 fn close(st: &mut State) {
     drop(st.acts.swipe.close_context_menu());
@@ -754,7 +771,7 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     quote_float(st, k, cx, layer);
     if let Some(open) = st.acts.swipe.context_menu() {
         match st.device.phone {
-            true => sheet(st, open.id, k, cx, layer),
+            true => lifted(st, open.id, k, cx, layer),
             false => menu(st, open.id, open.point, k, layer),
         }
     }
@@ -858,68 +875,155 @@ pub(super) fn sheet_row(
         .child(text(label).font(k.ty.ui).color(k.c.text_base))
 }
 
-/// The one menu on the iPhone, a sheet (app.md, "What Rune gives"): the reaction row over Reply,
-/// Forward, Copy text, Copy link and Share….
-fn sheet(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
-    let mut quick = row().key("post-menu-reactions").gap(4.0).px(12.0).py(4.0);
+/// The one menu on the iPhone, as iMessage's tapback (app.md, Thread and post controls): the post
+/// stays lit while the window around it dims, the reaction pill sits just above it and Rune's
+/// menu just under it, with Reply, Forward, Copy text, Select text, Copy link and Share…. A tap
+/// outside closes both.
+fn lifted(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+    let Some([x, y, w, h]) = cx.window_layout(&format!("{}-row", at.key())) else {
+        return;
+    };
+    let (ww, wh) = cx.window_size();
+    // The dim, in four pieces around the post, so the post shows lifted out of it.
+    let dim = k.c.scrim;
+    let piece = |key: &str, l: f32, t: f32, pw: f32, ph: f32| {
+        el().key(key)
+            .w(pw.max(0.0))
+            .h(ph.max(0.0))
+            .fill(dim)
+            .pin(Some(l), Some(t), None, None)
+    };
+    layer.push(piece("post-dim-top", 0.0, 0.0, ww, y));
+    layer.push(piece("post-dim-foot", 0.0, y + h, ww, wh - y - h));
+    layer.push(piece("post-dim-left", 0.0, y, x, h));
+    layer.push(piece("post-dim-right", x + w, y, ww - x - w, h));
+    // The menu goes under the post; above the pill when the post sits too low for it; else, on a
+    // post that leaves room for neither, at the window's foot over the post, and the pill rises
+    // to sit just above it so the menu never covers the pill. Its height is last frame's, or its
+    // rows' on the frame it opens. The anchor is always a place the menu fits under, so Rune
+    // never flips it onto the pill.
+    let (menu, rows) = menu_items(st, at, Menu::new("post-menu").standard().padding(MENU_PAD));
+    let menu_h = cx
+        .window_layout("post-menu-menu")
+        .map_or(rows as f32 * PILL_H + 2.0 * MENU_PAD, |r| r[3]);
+    let mut pill_top = (y - PILL_GAP - PILL_H).max(PILL_GAP);
+    let above = pill_top - PILL_GAP - menu_h;
+    let menu_top = if y + h + PILL_GAP + menu_h <= wh - PILL_GAP {
+        y + h + PILL_GAP
+    } else if above >= PILL_GAP {
+        above
+    } else {
+        let top = (wh - PILL_GAP - menu_h).max(PILL_GAP);
+        pill_top = pill_top.min(top - PILL_GAP - PILL_H).max(PILL_GAP);
+        top
+    };
+    menu.open(true)
+        .modal(false)
+        .at(x + 12.0, menu_top)
+        .min_width(220.0)
+        .label("Post actions")
+        .on_close(close)
+        .build_overlay(&k.with_touch_controls(true), layer);
+    // Last, so it sits over the menu's dismiss layer and takes its own taps.
+    let mut quick = pill("post-menu-reactions".into(), PILL_H, k);
     for (emoji, name) in QUICK {
         quick = quick.child(
-            Button::new(emoji)
-                .variant(ButtonVariant::Ghost)
-                .on_press(move |st: &mut State, tx: &mut Tx| {
+            pill_button(
+                Button::new(emoji).on_press(move |st: &mut State, tx: &mut Tx| {
                     close(st);
                     react(st, at, emoji.to_owned(), tx)
-                })
-                .build(k)
-                .key(format!("menu-react-{name}"))
-                .label(format!("React with {name}")),
+                }),
+                PILL_H,
+                k,
+            )
+            .key(format!("menu-react-{name}"))
+            .label(format!("React with {name}")),
         );
     }
     quick = quick.child(
-        Button::new("☺+")
-            .variant(ButtonVariant::Ghost)
-            .on_press(move |st: &mut State| open_picker(st, at))
-            .build(k)
-            .key("menu-react-add")
-            .label("Add reaction"),
+        pill_button(
+            Button::new("☺+").on_press(move |st: &mut State| open_picker(st, at)),
+            PILL_H,
+            k,
+        )
+        .key("menu-react-add")
+        .label("Add reaction"),
     );
-    let mut rows = col().w_full().child(quick);
+    layer.push(quick.pin(Some(x + 12.0), Some(pill_top), None, None));
+}
+
+/// The iPhone menu's items: Quote (with a selection in the post), Reply, Forward, Copy text,
+/// Select text (on a Direct message), Copy link, Put on shelf and Share…, and how many rows that is.
+fn menu_items(st: &State, at: At, m: Menu) -> (Menu, usize) {
+    let mut rows = 0;
+    let mut m = m;
+    let mut add = |m: Menu, i: MenuItem| {
+        rows += 1;
+        m.item(i)
+    };
+    if st.acts.selected.as_ref().is_some_and(|(on, _)| *on == at) {
+        m = add(
+            m,
+            MenuItem::new("Quote")
+                .key("menu-quote")
+                .on_select_tx(|st: &mut State, tx: &mut Tx| quote_selected(st, tx)),
+        );
+    }
     if !at.root {
-        rows = rows.child(sheet_row("menu-reply", "Reply", k, move |st, tx| {
-            reply(st, at, tx)
-        }));
+        m = add(
+            m,
+            MenuItem::new("Reply")
+                .key("menu-reply")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
+        );
     }
-    rows = rows
-        .child(sheet_row("menu-forward", "Forward", k, move |st, _| {
-            close(st);
-            st.acts.forwarding = Some(at);
-        }))
-        .child(sheet_row("menu-copy", "Copy text", k, move |st, tx| {
-            copy_text(st, at, tx)
-        }));
+    m = add(
+        m,
+        MenuItem::new("Forward")
+            .key("menu-forward")
+            .on_select(move |st: &mut State| {
+                close(st);
+                st.acts.forwarding = Some(at);
+            }),
+    );
+    m = add(
+        m,
+        MenuItem::new("Copy text")
+            .key("menu-copy")
+            .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_text(st, at, tx)),
+    );
     if at.direct {
-        rows = rows.child(sheet_row("menu-select", "Select text", k, move |st, _| {
-            close(st);
-            st.acts.selecting = Some(at);
-        }));
+        m = add(
+            m,
+            MenuItem::new("Select text")
+                .key("menu-select")
+                .on_select(move |st: &mut State| {
+                    close(st);
+                    st.acts.selecting = Some(at);
+                }),
+        );
     }
-    rows = rows.child(sheet_row("menu-link", "Copy link", k, move |st, tx| {
-        copy_link(st, at, tx)
-    }));
+    m = add(
+        m,
+        MenuItem::new("Copy link")
+            .key("menu-link")
+            .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_link(st, at, tx)),
+    );
     if offers_shelf(st, at) {
-        rows = rows.child(sheet_row("menu-shelf", "Put on shelf", k, move |st, tx| {
-            put_on_shelf(st, at, tx)
-        }));
+        m = add(
+            m,
+            MenuItem::new("Put on shelf")
+                .key("menu-shelf")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| put_on_shelf(st, at, tx)),
+        );
     }
-    rows = rows.child(sheet_row("menu-share", "Share…", k, move |st, tx| {
-        share(st, at, tx)
-    }));
-    Sheet::new("post-sheet", &st.acts.sheet)
-        .label("Post actions")
-        .bind(|st: &mut State| &mut st.acts.sheet)
-        .on_close(close)
-        .child(rows)
-        .build(k, cx, layer);
+    m = add(
+        m,
+        MenuItem::new("Share…")
+            .key("menu-share")
+            .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
+    );
+    (m, rows)
 }
 
 /// Select text, on the iPhone's Direct message: the message's Markdown as selectable text, with

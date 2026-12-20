@@ -104,4 +104,4 @@ Home reads every 10 s of frame time, so `frames 620` after a store step lets it 
 
 ## Where code goes
 
-Each file opens with a header saying what it holds; read it before editing the file. Calls to Apple APIs will go in `src/platform/`; everything else stays plain Rust and builds on Linux and on the Mac. The one exception is `src/bin/notify.rs`, the iPhone's notification service extension: a binary of its own so it links none of Rune, which includes `push_key.rs` and `platform/keychain.rs` by path.
+Each file opens with a header saying what it holds; read it before editing the file. Calls to Apple APIs will go in `src/platform/`; everything else stays plain Rust and builds on Linux and on the Mac. The one exception is `src/bin/notify.rs`, the notification service extension of the Mac and the iPhone: a binary of its own so it links none of Rune, which includes `push_key.rs` and `platform/keychain.rs` by path.

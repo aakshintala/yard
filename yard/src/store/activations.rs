@@ -236,6 +236,12 @@ pub struct Activation {
     /// why. It ends the activation `settled` with no post (section 3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pass: Option<super::Pass>,
+    /// `yard activation end --waiting-on <ticket>`: the ticket its park
+    /// waits on, and why. A clean exit ends it `waiting` while the park is
+    /// parked, and that ticket's merge or close wakes the role on the park
+    /// (section 3; D-1174-1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait: Option<super::TicketWait>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -265,7 +271,7 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
-     pass_post, pass_why";
+     pass_post, pass_why, wait_ticket, wait_why";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -345,6 +351,16 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
             row.get::<_, Option<String>>(43)?,
         ) {
             (Some(post), Some(why)) => Some(super::Pass { post, why }),
+            _ => None,
+        },
+        wait: match (
+            row.get::<_, Option<i64>>(44)?,
+            row.get::<_, Option<String>>(45)?,
+        ) {
+            (Some(ticket), Some(why)) => Some(super::TicketWait {
+                ticket: TicketId(ticket),
+                why,
+            }),
             _ => None,
         },
     })
@@ -1096,17 +1112,17 @@ impl Store {
         Ok(Verdict::Capped)
     }
 
-    /// What an activation on `subject` was doing, in words: its ticket's
-    /// title, else its topic's, else what kind of work it was.
+    /// What an activation on `subject` was doing, in words: its ticket's id
+    /// (a headline never holds a ticket's title), else its topic's title,
+    /// else what kind of work it was.
     fn subject_words(
         &self,
         subject: Subject,
         ticket: Option<TicketId>,
     ) -> Result<Vec<super::cards::Part>, StoreError> {
-        use super::cards::{fill, ticket_parts, words};
+        use super::cards::{fill, words};
         if let Some(ticket) = ticket {
-            let ticket = self.ticket(ticket)?;
-            return Ok(ticket_parts(&ticket.title, ticket.id).into());
+            return Ok(vec![words(self.ticket(ticket)?.id.to_string())]);
         }
         Ok(match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => {
@@ -1466,7 +1482,7 @@ impl Store {
                             .push(super::alerts::writes_list::writes_evidence(id, writes));
                         let held = card.detail.as_ref().map_or(0, |detail| detail.len() + 2);
                         let room =
-                            super::cards::POST_MAX_BYTES.saturating_sub(card.body().len() + held);
+                            super::cards::POST_MAX_BYTES.saturating_sub(card.held_len() + held);
                         if let (Some(detail), Some(list)) = (
                             &mut card.detail,
                             super::alerts::writes_list::writes_detail(id, writes, room),
@@ -1684,13 +1700,14 @@ impl Store {
             )?,
             SubjectKind::Park => {
                 let ticket = row.ticket.ok_or(StoreError::NoParkEvent(id))?;
-                self.ticket(ticket)?.state == TicketState::Closed
-                    || self.conn.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND seq > ?2
-                                        AND name IN ('unparked', 'close.requested'))",
-                        params![ticket.0, id],
-                        |row| row.get(0),
-                    )?
+                let parked = self.park_still_parked(ticket, id)?;
+                // `yard activation end --waiting-on <ticket>`: the park
+                // stays parked until that ticket merges or closes, whose
+                // merge or close wakes the role on it again (D-1174-1).
+                if parked && row.wait.is_some() {
+                    return Ok(EndReason::Waiting);
+                }
+                !parked
             }
             SubjectKind::Due => matches!(
                 self.commitment(id)?.state,
