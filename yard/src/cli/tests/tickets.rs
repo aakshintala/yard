@@ -2701,12 +2701,16 @@ fn a_split_slices_carry_the_parents_problem() {
             },
         )
         .unwrap();
+    world.store.label(TicketId(1), "area:app", false).unwrap();
     let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
     let filed = world
         .store
         .split_by_hand(TicketId(1), "admin", &json!([slice("a"), slice("b")]))
         .unwrap();
     for id in filed {
+        // P-9740: a slice keeps the parent's labels too.
+        let labels = world.store.ticket(id).unwrap().labels;
+        assert_eq!(labels, vec!["area:app".to_string()], "{id:?}");
         let slice_body = world.store.ticket(id).unwrap().body;
         assert!(
             slice_body.contains(
@@ -2715,4 +2719,46 @@ fn a_split_slices_carry_the_parents_problem() {
             "{id:?}: {slice_body}"
         );
     }
+}
+
+/// t-1250: a slice whose body already has a `## Problem` section, empty or
+/// not, still carries the parent's problem, with its own text after it.
+#[test]
+fn a_split_slice_with_its_own_problem_section_still_carries_the_parents() {
+    let world = parked_too_big("split-own-problem");
+    let revision = world.store.ticket(TicketId(1)).unwrap().revision;
+    let body = "## Problem\n\nThe test file is 2430 lines.\n\n## Done when\n\n- [ ] split\n";
+    world
+        .store
+        .edit_ticket(
+            TicketId(1),
+            &crate::store::TicketEdit {
+                at: Some(revision),
+                title: None,
+                body: Some(body),
+                by: "admin",
+                running: true,
+            },
+        )
+        .unwrap();
+    let empty = json!({"title": "a", "leaves": "main green",
+        "body": "## Problem\n\n## Done when\n\n- [ ] Extract tests."});
+    let own = json!({"title": "b", "leaves": "main green",
+        "body": "## Problem\n\nThis part is slow.\n\n## Done when\n\n- [ ] Speed it."});
+    let filed = world
+        .store
+        .split_by_hand(TicketId(1), "admin", &json!([empty, own]))
+        .unwrap();
+    let first = world.store.ticket(filed[0]).unwrap().body;
+    assert_eq!(first.matches("## Problem").count(), 1, "{first}");
+    assert!(
+        first.ends_with("## Problem\n\nThe test file is 2430 lines."),
+        "{first}"
+    );
+    let second = world.store.ticket(filed[1]).unwrap().body;
+    assert_eq!(second.matches("## Problem").count(), 1, "{second}");
+    assert!(
+        second.ends_with("## Problem\n\nThe test file is 2430 lines.\n\nThis part is slow."),
+        "{second}"
+    );
 }
