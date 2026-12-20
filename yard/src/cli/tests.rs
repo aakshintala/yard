@@ -23,6 +23,7 @@ mod cards;
 mod charter;
 mod commands;
 mod decisions;
+mod entry;
 mod environment_evidence;
 mod export;
 mod finding_cause;

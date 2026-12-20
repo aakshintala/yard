@@ -374,6 +374,7 @@ impl Facts {
                         ruled_out: std::mem::take(&mut facts.ruled_out),
                         raised: facts.raised,
                         acknowledged: facts.acknowledged,
+                        acknowledged_fixes: facts.acknowledged_fixes,
                         fixes: facts.fixes,
                         reopened: true,
                         ..Facts::default()
@@ -834,6 +835,7 @@ impl Facts {
                     checks,
                     rerun_failed,
                     new,
+                    ..
                 } => {
                     facts.flake_owed = None;
                     facts.flake_asked = None;
@@ -1084,7 +1086,10 @@ impl Facts {
                 Event::SaveUnused { .. } => facts.save_unused = true,
                 Event::BranchDeleted { .. } => facts.branch_deleted = true,
                 Event::AfterMerge { .. } => facts.finished = true,
-                Event::RoundsAcknowledged { .. } => facts.acknowledged = true,
+                Event::RoundsAcknowledged { .. } => {
+                    facts.acknowledged = true;
+                    facts.acknowledged_fixes = Some(facts.fixes);
+                }
                 Event::JobRetried {
                     kind, commit, rule, ..
                 } => facts.retried.push((*kind, commit.clone(), rule.clone())),

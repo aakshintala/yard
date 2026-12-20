@@ -46,6 +46,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 120_000,
             permission_wait_secs: None,
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -97,6 +98,7 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
             token: String::new(),
             compact_window_tokens: 0,
             permission_wait_secs: None,
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Helper)
     };
@@ -162,7 +164,8 @@ fn a_review_job_runs_in_its_harness_and_its_text_gives_no_findings() {
     let worktree = setup.root.join("worktree").canonicalize().unwrap();
     assert_eq!(Path::new(cwd.trim()).canonicalize().unwrap(), worktree);
     let prompt = fs::read_to_string(prompt).unwrap();
-    assert!(prompt.starts_with("# Review a ticket\n"), "{prompt}");
+    assert!(prompt.starts_with("# The code-review method\n"), "{prompt}");
+    assert!(prompt.contains("\n# Review a ticket\n"), "{prompt}");
     assert!(prompt.contains("## Ticket t-3\n"), "{prompt}");
     assert!(prompt.contains("It should hold three items."));
     assert!(!prompt.contains("{{"));

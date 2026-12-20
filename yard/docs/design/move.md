@@ -185,13 +185,13 @@ A repo whose CI files one issue per flaky test file works those issues by rules 
 |---|---|
 | The issue is the key CI files sightings under | The ticket keeps its issue for life. A split makes new tickets with new issues; the original keeps the key |
 | A capture PR merges and does not close the issue, when the cause was not found | The capture is its own ticket. On a `cause_not_found` park (review-rounds.md section 2b) the taker runs `yard ticket capture <ticket>`: it files an internal ticket for the capture change, whose PR body says `Refs` the issue, and sets the parent's hold to `sighting`. The parent is not blocked by the capture; the next sighting, with the capture's output, makes it ready and its diagnose runs again |
-| Quiet close: after N days and M runs of the base branch's CI with no sighting, the issue closes with no fix; a later sighting reopens it | `[repos."<owner>/<name>"] quiet_close = { days = 14, base_runs = <M> }`. A ticket whose `sighting` hold has lasted that long gets a close request with reason `quiet`. A sighting comment on an issue whose ticket closed `quiet` reopens the issue and the ticket: `ticket.reopened`, state `open`, the record continuing. No other close is reopened: a sighting after any other close files a new flake ticket that names the closed one |
+| Quiet close: after N days and M runs of the base branch's CI with no sighting, the issue closes with no fix; a later sighting reopens it | `[repos."<owner>/<name>"] quiet_close = { days = 14, base_runs = <M> }`. A ticket whose `sighting` hold has lasted that long gets a close request with reason `quiet`. A sighting comment on an issue whose ticket closed `quiet` reopens the issue and the ticket: `ticket.reopened`, state `open`, the record continuing. A sighting yard records of a test whose flake ticket closed for any other reason reopens that ticket too, in the same repo and whether the test passed its rerun or failed it too, with a note naming the new failure and any merged fix, and it starts again at diagnose (D-1213-1; contracts.md, the flake ticket paragraph) |
 
 The three, in detail:
 
 - The capture. `yard ticket capture <ticket> --title <text> --body-file <path> --by <role>` writes, in one transaction, the capture ticket, `capture.filed` {`capture`, `by`} on the parent, `unparked`, and the parent's `sighting` hold. It is refused, writing nothing, unless the parent's open park is `cause_not_found`; that park's condition becomes: the last `diagnose.done` is `not_found`, and no `unparked` with a `ruling`, no `diagnose.again` and no `capture.filed` follows it. Title and body are both required; an empty or whitespace-only body is refused. yardd appends to the body the parent's id, `Refs #<issue>` and the parent's `ruled_out` list. The capture ticket is in the parent's repo, kind `task`, internal, tier `normal`, filed by the role. After the capture the parent's position is `diagnose`, run on the list the first diagnosis used, not the `deep` list, once the sighting ends the hold. That brief carries the earlier `ruled_out` list and names the capture ticket and its PR. A capture does not use up `diagnose.again`, and a second `not_found` parks `cause_not_found` again.
 - The quiet close. The clock starts at the later of the time the hold was set and the newest sighting comment; a hold cleared and set again starts over. `days` counts whole days. `base_runs` counts distinct base-branch commits with at least one workflow run on that branch that finished `success` or `failure` since the start. yardd asks GitHub only once `days` are met, at most once a day a ticket, and when the request fails nothing closes on that pass. Both must be met. `base_runs` absent means 0; `quiet_close` absent means no quiet close; `days` is required. A run counts when it finished at or after the start, whenever it was created. The close is asked for once: a ticket with a close request already open keeps it and its reason, and a hold cleared and set again while GitHub is being asked is judged afresh, not closed on the old hold's days and runs. An issue outside the repo's `only_label` fence, or with a `skip_labels` label, is not closed.
-- The reopening. A sighting posted after the quiet close was asked for, on a ticket closed `quiet`, appends `ticket.reopened` and puts the position at `diagnose`, with no hold (of any kind) and no park; one that arrives while the close is still running opens the ticket once the close has finished. A sighting posted before the ticket's `sighting` hold was set does not end that hold. A close of a reopened ticket is judged by its own events: those before `ticket.reopened` are not under way, and the 30 days its saved work keeps run from its latest close. The diagnosis runs on the ordinary list with the earlier `ruled_out` in its brief. Nothing earlier is cleared: a used `diagnose.again` stays used.
+- The reopening. A sighting posted after the quiet close was asked for, on a ticket closed `quiet`, appends `ticket.reopened` and puts the position at `diagnose`, with no hold (of any kind) and no park; one that arrives while the close is still running opens the ticket once the close has finished. A sighting posted before the ticket's `sighting` hold was set does not end that hold. A close of a reopened ticket is judged by its own events: those before `ticket.reopened` are not under way, and the 30 days its saved work keeps run from its latest close. The diagnosis runs on the ordinary list with the earlier `ruled_out` in its brief. Nothing earlier is cleared: a used `diagnose.again` stays used. A sighting yard records itself (a `flake.seen` filing, or the tests of a `wait_ci.failed`, so a test that fails its rerun too counts) reopens the test's flake ticket, in the failing ticket's repo, the same way whatever its close's reason, `fixed` and a merged fix included, and one that arrives while a close of any reason is still running opens the ticket once the close has finished, and so does a sighting of a test whose flake ticket closed `--into` another, which reopens that other ticket; the reopening names the test, the ticket it failed on, the close reason and the merged fix's PR, and `yardd` posts a note saying so on the ticket to the repo's role (D-1213-1). No new flake ticket is filed for such a test.
 - Closing into another ticket. `yard ticket close <t> --into <open ticket> --note <why>` moves a flake ticket's tests to the target, which tracks them from then on: sightings are noted there and file no new ticket while it is open (identities.md, `ticket close`).
 
 ## 5. After the import: one record, two doors
@@ -296,7 +296,13 @@ Preconditions:
 
 ## 8. Backing out
 
-At Fiber's switch the switchyard repo, which holds the old tools, is archived on GitHub. Archiving is recoverable: a back-out unarchives it first. For 14 days after the switch delegate, the flywheel scripts and the skills stay installed and untouched; then they are removed. The back-out steps below stand for those 14 days.
+At Fiber's switch the switchyard repo, which holds the old tools, is archived on GitHub. Archiving is recoverable: a back-out unarchives it first. After the switch delegate, the flywheel scripts and the skills stay installed and untouched until all of these hold (owner ruling, 2026-12-20):
+
+- yard has run 3 days since the cutover with no back-out. A back-out restarts the 3 days from the next cutover;
+- one nightly backup push has succeeded at every destination;
+- one daily restore check has passed. The chief of staff runs that check, outside yard; this doc names it only as a condition.
+
+Once all three hold, the old tools are removed even before 14 days have passed; the 14 days no longer apply. Until then a back-out takes the steps below.
 
 | Step | Detail |
 |---|---|
@@ -307,7 +313,7 @@ At Fiber's switch the switchyard repo, which holds the old tools, is archived on
 
 What a back-out loses: yard's event history for those tickets stays in the store and is not on GitHub; a ticket filed in yard as `internal` has no issue and must be filed by hand.
 
-After 14 days with no back-out the old tools are removed (spec section 7), and `yard export` stays as the way out of yard for any repo.
+Once all three conditions above hold, the old tools are removed by their own PRs (spec section 7), and `yard export` stays as the way out of yard for any repo.
 
 ## 9. Roles and briefs
 
@@ -469,7 +475,7 @@ The details:
 
 - A ticket that needs a provider's credentials for a live-model test.
 - A second fix PR on a ticket whose first PR is still open. The old tools split such a fix into a new ticket. Yard does the same until it is shown to be common.
-- The old tools' removal for Fiber. That is section 8's, 14 days after the switch.
+- The old tools' removal for Fiber. That is section 8's, once its conditions hold.
 
 ## Open
 

@@ -143,12 +143,16 @@ pub enum Event {
     /// merge closes no issue (`docs/design/move.md`, section 4a).
     #[serde(rename = "capture.filed")]
     CaptureFiled { capture: TicketId, by: String },
-    /// A sighting comment on the issue of a ticket closed `quiet` opened the
-    /// ticket again: the close and its after-merge steps stand no more. The
-    /// record continues, the position goes to `diagnose` with no hold and no
-    /// park, and the diagnose brief carries the earlier `ruled_out`. Nothing
-    /// earlier is cleared. No other close is reopened: a sighting after any
-    /// other close files a new flake ticket that names the closed one
+    /// A sighting opened a closed flake ticket again: a sighting comment on
+    /// the issue of a ticket closed `quiet`, or yard recording the test fail
+    /// again, as a pass or a failure of its rerun, after the flake ticket of
+    /// the same repo closed for any reason (D-1213-1).
+    /// The close, any merged fix and its after-merge steps stand no more.
+    /// The record continues, the position goes to `diagnose` with no hold
+    /// and no park, and the diagnose brief carries the earlier `ruled_out`.
+    /// Nothing earlier is cleared. Yard's own reopening also carries `test`,
+    /// `on` (the ticket it failed on), the close's `reason` and `fix` (the
+    /// PR merged before the close, or `null`); the fold reads only `by`
     /// (`docs/design/move.md`, 4a).
     #[serde(rename = "ticket.reopened")]
     TicketReopened { by: String },
@@ -431,6 +435,12 @@ pub enum Event {
         /// not forgive, by full identity.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         new: Vec<String>,
+        /// For a repo without `ci_verdict`: each test the logs of the failed
+        /// `checks` name, and `job:<workflow>/<job>` for a check whose log
+        /// names none. Only the failure groups read it (t-1213); `new` is
+        /// what the fix brief tells the job.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tests: Vec<String>,
     },
     /// The `fix_ci` job `job` ended `blocked` with kind `flake` on `commit`,
     /// saying `what`: it could not make the failure happen locally and the
@@ -1264,7 +1274,9 @@ pub enum Event {
     /// A role (`by`) has seen the round alert (`yard ack`, to acknowledge
     /// before round 6 is reached); the stop at round 6 no longer applies. `yard
     /// unpark` of a `round_limit` park appends it first, `by` the unparking
-    /// actor, owner included.
+    /// actor, owner included. Under a fix limit's `per_unpark` it admits
+    /// that many rounds from the next one, and never one past `max_round`,
+    /// where an ack or unpark is refused (pipeline.md section 1).
     #[serde(rename = "rounds.acknowledged")]
     RoundsAcknowledged { by: String },
     /// A role (`by`) let a parked ticket go on: `yard unpark` (with or without
@@ -1658,6 +1670,7 @@ mod tests {
             checks: vec!["test".to_string()],
             rerun_failed: true,
             new: vec!["t::a".to_string()],
+            tests: Vec::new(),
         };
         let (name, payload) = failed.to_row().unwrap();
         assert_eq!(name, "wait_ci.failed");
@@ -1666,6 +1679,16 @@ mod tests {
             json!({"commit": "c1", "checks": ["test"], "rerun_failed": true, "new": ["t::a"]})
         );
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), failed);
+        let logged = Event::CiFailed {
+            commit: CommitSha("c1".to_string()),
+            checks: vec!["test".to_string()],
+            rerun_failed: false,
+            new: Vec::new(),
+            tests: vec!["t::a".to_string(), "job:ci/lint".to_string()],
+        };
+        let (_, payload) = logged.to_row().unwrap();
+        assert_eq!(payload["tests"], json!(["t::a", "job:ci/lint"]));
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), logged);
         let first = row("wait_ci.failed", json!({"commit": "c1", "checks": []}));
         assert!(matches!(
             Event::from_row(&first).unwrap(),

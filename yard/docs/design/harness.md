@@ -54,6 +54,21 @@ What does not change: the conductor, parks, the job runner's port, the worker an
 - The contract tests come with it: recorded streams of each harness and the result the parser must give. Before a recorded stream is committed it is passed through the redaction of section 3 and the repo's leak scan; one that fails either is not committed. This repo is public.
 - Yard does not depend on `delegate` as a crate: it has no library boundary, and its job records and command line would come along.
 
+### The drivers
+
+A `[harness.<name>]` names one of these; any other name fails config load (`harness::NAMES`).
+
+| Name | Harness | Mid-run channel (section 2) | Tests |
+|---|---|---|---|
+| `claude` | Claude Code, print mode | Standard input kept open | `harness/tests/contract.rs`, the shared suite, and `send.rs` |
+| `fiber` | Fiber's hub, over its socket | The hub's steer | `harness/tests/fiber.rs` |
+| `muse` | Muse Code, `muse exec` | None: held | `harness/tests/muse.rs` |
+| `cursor` | Cursor's `cursor-agent --print` | None: held | `harness/tests/contract.rs`, the shared suite, `cursor.rs` and `send.rs` |
+
+The shared suite in `contract.rs` replays each listed driver's recorded streams (a clean end, a resumed session, a harness error, a limit, a stream cut short) and holds each to the same result. A driver joins it when its streams are recorded.
+
+The Cursor driver (t-1216, t-1217) is ported from `delegate`'s `src/backends/cursor/mod.rs` and `src/stream.rs`. Kept: the argv (`--print --output-format stream-json --trust --approve-mcps --force --sandbox disabled`, `--workspace`, `--resume`), the prompt written on standard input and closed, the reading of the result's text, session and usage, the joining of messages the stream glues together, and the standard error of a start that printed nothing. Left out: `delegate`'s progress snapshots and its lookup of the binary (the layer has events and `[harness.cursor] program`), and appending a failed stdin write to the standard error (a failed write shows as a run with no result). Added: the events, the model from the stream's `init`, the reading of a harness error and a limit, the version from `cursor-agent --version`, and a cost estimated from token counts where the model has a price. Its run takes no message mid-run, it reports no per-turn usage or compaction, it chooses no session id of its own, and the effort is part of the model's name, so none is passed. Resume, held sends and cancel are the layer's own (`run`, `watch`) and needed no driver code. Its models need a pool entry before any job runs on it: a later ticket, which picks the names `[harness.cursor] models` claims, since Cursor's model ids such as `claude-opus-5-5-high` start with the prefix `[harness.claude]` claims.
+
 ### Nothing a host refuses starts
 
 Two guards live in `delegate` or read what it sets. Yard carries both, so a job that does not pass through `delegate` slips past neither.
@@ -151,7 +166,7 @@ The rule that bounds this: a job never takes an instruction from text another jo
 |---|---|
 | A print-mode run that reads a stream of user messages on standard input | The supervisor keeps standard input open and writes the message as a line. When the harness reports the turn's end and nothing is waiting, the supervisor closes it and the run ends. Tested: Claude Code 2.1.337 on `claude-opus-5-5`, the build list's first model, repeating the Evidence run through the channel: a message sent during a tool call was given after its result and acted on, answered `sent` (`harness/tests/send.rs`, the ignored live test) |
 | A harness with a long-lived mode that takes a steer request | That request, with the code copied from `delegate`. Where the harness answers that a steer was not consumed or cannot be confirmed, the supervisor waits for the turn's end and reads the harness's own record for it before it answers: `sent` only when the record shows the model was given it, else `held`, and the message is given at the turn's end marked as possibly a repeat. So `message.delivered` never records a message the model did not get. Tested: Fiber 0.0.0's hub on `codex/gpt-6-luna`, the review lists' first model: a steer sent during a tool call was queued, applied after the call's result and acted on in the same turn, answered `sent` (`harness/tests/fiber.rs`, the ignored live test). A steer the hub has not applied when the turn ends is `held` |
-| A harness with neither | None: `held`. Muse 1.4.28's `muse exec` run is one: `muse session-message send` to a live exec session answered `target_surface_excluded` and the model did not get the message, so the muse driver opens no channel and a send is `held`, given in the one more turn. Tested: Muse Code 1.4.28 on `muse/muse-spark-1.3`: a message sent during a tool call was answered `held` and acted on in the one more turn (`harness/tests/muse.rs`, the ignored live test). Muse's long-lived `muse serve` mode has a turn steer and is not driven |
+| A harness with neither | None: `held`. Muse 1.4.28's `muse exec` run is one: `muse session-message send` to a live exec session answered `target_surface_excluded` and the model did not get the message, so the muse driver opens no channel and a send is `held`, given in the one more turn. Tested: Muse Code 1.4.28 on `muse/muse-spark-1.3`: a message sent during a tool call was answered `held` and acted on in the one more turn (`harness/tests/muse.rs`, the ignored live test). Muse's long-lived `muse serve` mode has a turn steer and is not driven. Cursor's `cursor-agent --print` is another: it reads its prompt on standard input to its end, so the cursor driver opens no channel and a send is `held`, given in the one more turn with `--resume`. Tested with a stand-in `cursor-agent` (`harness/tests/send.rs`); a live run is UNVERIFIED |
 
 By the reading of `delegate`'s code so far, three harnesses have a steer request and two have neither; one of the three expands a message that starts with `/` as a command, which the frame's first character rules out. Which mode each configured harness has is UNVERIFIED except where a row names its test. Each harness's channel is tested when that harness is added, and the result written in this table, and a harness is `held` until its test passes.
 
@@ -309,8 +324,11 @@ An activation runs on Claude Code with a stripped launch, whatever the role (t-1
 | `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` | The owner's global CLAUDE.md and any other CLAUDE.md |
 | `ENABLE_CLAUDEAI_MCP_SERVERS=false` | The claude.ai connectors and their deferred-tool lists |
 | `--append-system-prompt-file <job dir>/system.md` | Nothing: it adds the brief's fixed part to the system prompt (roles.md section 6, "The cached block") |
+| `--settings <job dir>/settings.json` | Nothing: it gives the auto-mode reviewer the owner's rules and the authority file (roles.md section 1, t-1207), and holds `cleanupPeriodDays` |
 
 All of these are launch flags and environment of the one process. None changes `~/.claude/settings.json`, a credential or a permission. Rejected: `--bare`, which drops the OAuth sign-in; `--safe-mode`, which also turns off the compaction hooks (roles.md section 10, What the harness must do); `--setting-sources` without `user`, which drops the owner's permissions. The agent listing stays, parked for the owner: OPEN whether to take out the Agent tool (`--tools`, `--disallowedTools`). It is a permission change, which t-1164 may not make, and roles.md section 7 lets a role use subagents. The option is to drop the Agent tool from every activation and let a role that needs a subagent ask for it; until the owner decides, the listing is paid on every activation.
+
+One settings file. Checked against the installed CLI (2.1.347): with two `--settings` flags only the last one is in force, the other's `autoMode` entries missing from `claude auto-mode config`; so an activation gets one file. `yardd` sends the built `autoMode` as the order's `auto_mode_settings`, and the worker writes it with `cleanupPeriodDays` (from `[session_log] keep_days`) as `settings.json` and passes no other `--settings`. A resume carries the same settings, since its reviewer needs them too. Every other job keeps the `--settings` that holds `cleanupPeriodDays` alone. With no user-scope `autoMode`, a `--settings` list replaces Claude Code's default list of that name rather than adding to it; the rules file's text, which is the owner's, decides what is kept.
 
 Where the fixed part goes. Claude Code marks a cache breakpoint at the end of the system prompt and at the last message only, so a prefix inside the first user message is never read from the cache by another session. The live runner splits the brief at the fixed part's closing line (`split_fixed` in `launch.rs`), sends the fixed part as the order's `system`, and the subject as the prompt. The worker writes `system` to `system.md` in the job directory and passes its absolute path. A resume carries no `system`: the session keeps the system prompt it started with. Checked against the real CLI: a session started with `--session-id` and `--append-system-prompt-file` naming a codeword, then resumed with `--resume` and no system flag, answered the codeword. A harness with no system prompt file gets `system` first in its prompt.
 
@@ -328,6 +346,10 @@ Before, on the coordinator (12-19): 120 activations cost $48.39, about $0.40 eac
 
 The cache lifetime stays 1 hour (D-1164-1, 2c). The 5-minute and 1-hour entries are kept apart: switching one session's lifetime rewrote all 29,860 tokens. With the fixed part in the system prompt, it is one 1-hour entry the role's activations share, read at $0.20 a million. A 5-minute activation would write that prefix again, about 25k tokens or $0.12 more, whenever no activation of the role ran in the last 5 minutes. All it saves is on the subject, about 8k tokens at $3 a million less: $0.024 an activation, under the $0.03 D-1164-1 set. Only ticketless commitment and wake firings are never resumed (roles.md section 10), and they cost $3.59 of the coordinator's day.
 
+## A daily canary
+
+The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12.
+
 ## Cost
 
 - A resume costs what the harness charges for it; the layer adds no model call.
@@ -342,6 +364,7 @@ The cache lifetime stays 1 hour (D-1164-1, 2c). The 5-minute and 1-hour entries 
 | spec 4.4 | Each step is a model job started by yard's own harness layer (this document) |
 | roles.md section 3, "An activation delegates" | Helper jobs are `yard job run` (section 1), with no change in `delegate` |
 | roles.md section 6, "The cached block" | The brief's fixed part is the system prompt of an activation on Claude Code, launched stripped (An activation's launch) |
+| roles.md section 1 | An activation on Claude Code launches with one `--settings` file holding the owner's auto-mode rules, the authority file and `cleanupPeriodDays` (An activation's launch) |
 | roles.md section 7 | Which harness runs a role's job is set by `[harness.<name>]` |
 | roles.md section 10, Boundaries | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
 | roles.md section 10, Looking things up | The session log of section 3, and its commands |
