@@ -590,6 +590,8 @@ fn a_callers_jobs_and_spend_show_in_its_activations_read() {
         assert_eq!(day["delegated_jobs"], 1, "{caller}: {read}");
         assert_eq!(day["delegated_tokens"], tokens, "{caller}: {read}");
     }
+    let list = json_of(&world, "/api/roles");
+    assert_eq!(list["callers"][0]["name"], "owner", "{list}");
 }
 
 /// `GET /api/roles/{name}/activations` rebuilds its fixture: the last

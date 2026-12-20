@@ -21,13 +21,16 @@ fn head(name: &str, status: Option<&RoleStatus>) -> Value {
     })
 }
 
-/// `GET /api/roles`: `roles` are the config's role names.
+/// `GET /api/roles`: `roles` are the config's role names; `callers` are the
+/// identities that run `yard job run` and are no role (`owner`, t-1211), whose
+/// jobs are read at `/api/roles/owner/activations`.
 pub fn list(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
     let roles = roles
         .iter()
         .map(|name| Ok(head(name, store.role_status(name)?.as_ref())))
         .collect::<Result<Vec<_>, StoreError>>()?;
-    Ok(json!({ "roles": roles }))
+    let owner = crate::service::actor::OWNER_IDENTITY;
+    Ok(json!({ "roles": roles, "callers": [head(owner, None)] }))
 }
 
 /// `GET /api/roles/{name}`; `None` for a name not in `roles`.
