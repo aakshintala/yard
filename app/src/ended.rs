@@ -225,8 +225,30 @@ fn fit(text: &str, max: usize) -> String {
     format!("{}\n```\n(cut short)", &text[..end])
 }
 
+/// A short stable id of `text`, FNV-1a, so a retry can tell whether its first try arrived.
+fn id_of(text: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("Report id: {h:016x}")
+}
+
+/// Whether a thread carrying `id` is already on the console's General channel.
+fn arrived(fetch: &dyn Fetch, origin: &str, id: &str) -> bool {
+    topics::get(fetch, origin, &topics::Channel::General, None)
+        .map(|page| page.topics.iter().any(|r| r.root_text.contains(id)))
+        .unwrap_or(false)
+}
+
 /// Sends the report waiting in `dir`, if any, as a new thread on `origin`, and deletes it once
 /// `yardd` takes it. Runs off the UI thread. True when one was sent.
+///
+/// `POST /api/topics` is not idempotent, so the thread ends with an id of the report's text. A
+/// send that got no answer may have arrived: the report is kept marked, and the retry reads
+/// General for that id first and sends nothing when it is there. A thread past the first page of
+/// General, or one whose text the list cuts short before the id, cannot be seen, and is sent
+/// again.
 pub fn send(fetch: &dyn Fetch, origin: &str, dir: &Path) -> bool {
     let path = dir.join(REPORT);
     let Some(text) = std::fs::read_to_string(&path)
@@ -235,8 +257,17 @@ pub fn send(fetch: &dyn Fetch, origin: &str, dir: &Path) -> bool {
     else {
         return false;
     };
+    let (maybe, body) = match text.strip_prefix(MAYBE) {
+        Some(rest) => (true, rest.to_string()),
+        None => (false, text),
+    };
+    let id = id_of(&body);
+    if maybe && arrived(fetch, origin, &id) {
+        let _ = std::fs::remove_file(&path);
+        return true;
+    }
     let new = NewThread {
-        text,
+        text: format!("{body}\n\n{id}"),
         ..NewThread::default()
     };
     match topics::start(fetch, origin, &new) {
@@ -245,10 +276,8 @@ pub fn send(fetch: &dyn Fetch, origin: &str, dir: &Path) -> bool {
             true
         }
         Err(WriteError::NoAnswer) => {
-            // The write may have arrived with only its reply lost: the retry says so, so a
-            // second thread reads as that one's twin.
-            if !new.text.starts_with(MAYBE) {
-                let _ = std::fs::write(&path, format!("{MAYBE}{}", new.text));
+            if !maybe {
+                let _ = std::fs::write(&path, format!("{MAYBE}{body}"));
             }
             false
         }
@@ -381,18 +410,119 @@ mod tests {
     }
 
     #[test]
-    fn a_send_with_no_answer_marks_the_retry_as_a_possible_twin() {
+    fn a_send_with_no_answer_is_not_sent_again_when_it_arrived() {
         let dir = scratch("twin");
         std::fs::write(dir.join(REPORT), "The app panicked.").unwrap();
         let fake = Fake::console();
         fake.lose_writes(true);
         assert!(!send(&fake, ORIGIN, &dir));
         let kept = std::fs::read_to_string(dir.join(REPORT)).unwrap();
-        assert!(kept.starts_with("(An earlier send"));
-        assert!(kept.ends_with("The app panicked."));
+        assert_eq!(kept, format!("{MAYBE}The app panicked."));
+        let posts = |f: &Fake| {
+            f.written()
+                .iter()
+                .filter(|(_, u, _)| u.ends_with("/api/topics"))
+                .count()
+        };
+        assert_eq!(posts(&fake), 1);
+        // The console has the thread: General lists it with the id in its text.
+        let id = id_of("The app panicked.");
+        fake.serve(
+            "/api/topics?general=1&state=any&order=started",
+            serde_json::json!({"topics": [{
+                "id": 9, "title": "The app panicked.", "state": "open", "at": 1, "last_at": 1,
+                "root_text": format!("The app panicked.\n\n{id}")
+            }]})
+            .to_string(),
+        );
+        assert!(send(&fake, ORIGIN, &dir));
+        assert_eq!(posts(&fake), 1, "no second thread is written");
+        assert!(!dir.join(REPORT).exists());
+    }
+
+    #[test]
+    fn a_send_with_no_answer_is_sent_again_when_it_did_not_arrive() {
+        let dir = scratch("lost");
+        std::fs::write(dir.join(REPORT), "The app panicked.").unwrap();
+        let fake = Fake::console();
+        fake.lose_writes(false);
         assert!(!send(&fake, ORIGIN, &dir));
-        let again = std::fs::read_to_string(dir.join(REPORT)).unwrap();
-        assert_eq!(again, kept, "the note is added once");
+        let fake = Fake::console();
+        assert!(send(&fake, ORIGIN, &dir));
+        assert!(!dir.join(REPORT).exists());
+    }
+
+    /// The child half of the next tests: a process that installs the hooks as `main` does and
+    /// then ends as the env var says. A normal run of this test does nothing.
+    #[test]
+    fn child_ends_as_told() {
+        let (Ok(dir), Ok(how)) = (
+            std::env::var("YARD_ENDED_DIR"),
+            std::env::var("YARD_ENDED_HOW"),
+        ) else {
+            return;
+        };
+        install(PathBuf::from(dir), "child");
+        match how.as_str() {
+            "exit" => std::process::exit(0),
+            "quit" => {
+                quitting();
+                std::process::exit(0)
+            }
+            "panic" => {
+                let _ = std::thread::spawn(|| panic!("boom in a worker")).join();
+                std::process::exit(0)
+            }
+            "front" => std::process::exit(0),
+            _ => {}
+        }
+    }
+
+    /// Runs this test binary as a child that ends `how`, and gives its dir.
+    fn child(tag: &str, how: &str) -> PathBuf {
+        let dir = scratch(tag);
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "ended::tests::child_ends_as_told",
+                "--test-threads=1",
+            ])
+            .env("YARD_ENDED_DIR", &dir)
+            .env("YARD_ENDED_HOW", how)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        dir
+    }
+
+    #[test]
+    fn a_process_that_calls_exit_leaves_its_exit_through_the_installed_atexit() {
+        let dir = child("proc-exit", "exit");
+        assert!(dir.join(EXIT).exists());
+        collect(&dir);
+        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        assert!(report.contains("called exit() without a quit"));
+    }
+
+    #[test]
+    fn a_process_that_quits_leaves_nothing_to_report() {
+        let dir = child("proc-quit", "quit");
+        assert!(!dir.join(EXIT).exists() && !dir.join(RUNNING).exists());
+        collect(&dir);
+        assert!(!dir.join(REPORT).exists());
+    }
+
+    #[test]
+    fn a_panic_on_a_worker_thread_of_an_installed_process_is_reported() {
+        let dir = child("proc-panic", "panic");
+        assert!(dir.join(PANIC).exists());
+        collect(&dir);
+        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        assert!(report.starts_with("The app panicked.") && report.contains("boom in a worker"));
     }
 
     #[test]
@@ -405,7 +535,12 @@ mod tests {
         let (_, url, body) = written.last().unwrap();
         assert_eq!(url, &format!("{ORIGIN}/api/topics"));
         let body: serde_json::Value = serde_json::from_slice(body).unwrap();
-        assert_eq!(body["text"], "The app panicked.");
+        assert!(
+            body["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("The app panicked.\n\nReport id: ")
+        );
         assert!(body["to"].is_null());
         assert!(!dir.join(REPORT).exists());
         assert!(!send(&fake, ORIGIN, &dir), "nothing is left to send");

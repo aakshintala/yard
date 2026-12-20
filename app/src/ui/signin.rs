@@ -449,7 +449,12 @@ mod tests {
             .collect();
         assert_eq!(sent.len(), 1);
         let body: serde_json::Value = serde_json::from_slice(&sent[0].2).unwrap();
-        assert_eq!(body["text"], "The app panicked.");
+        assert!(
+            body["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("The app panicked.\n\nReport id: ")
+        );
     }
 
     /// A launch with no usable token sends the report once the owner signs in.
