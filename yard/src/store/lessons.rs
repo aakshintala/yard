@@ -52,6 +52,9 @@ pub enum SubjectKind {
     Park,
     Due,
     Improve,
+    /// The owner's test permission request (`docs/design/harness.md`,
+    /// section 4): role `yard`, no id, one step that runs `true`.
+    PermissionTest,
 }
 
 /// A subject, written `<kind>:<id>`, or `improve` alone.
@@ -116,8 +119,10 @@ impl Subject {
             serde_json::from_value(serde_json::Value::String(kind.into())).map_err(|_| bad())?;
         let mut wake = None;
         let id = match (kind, id) {
-            (SubjectKind::Improve, None) => None,
-            (SubjectKind::Improve, Some(_)) | (_, None) => return Err(bad()),
+            (SubjectKind::Improve | SubjectKind::PermissionTest, None) => None,
+            (SubjectKind::Improve | SubjectKind::PermissionTest, Some(_)) | (_, None) => {
+                return Err(bad());
+            }
             (_, Some(id)) => {
                 let (prefix, digits) = ["P-", "E-", "C-", "t-", "F-"]
                     .iter()
