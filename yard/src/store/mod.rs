@@ -611,6 +611,13 @@ pub struct Store {
     /// Each repo's `split_lines`: what a questions job's `estimate` is held
     /// against at `yard job end` (pipeline.md, "Splitting a big ticket").
     split_lines: std::collections::BTreeMap<String, u32>,
+    /// The pipelines config loaded and each repo's choice among them: what
+    /// an unpark of a park past `max_round` reads the limit now in force
+    /// from. Empty in a store opened without config.
+    pipelines: Option<(
+        crate::conductor::pipeline_load::Loaded,
+        std::collections::BTreeMap<String, Option<crate::conductor::pipeline_load::PipelineSetting>>,
+    )>,
     /// The redactor every board post's body and headline go through on
     /// write (descriptions.md, section 4): from config in `yardd` and the
     /// CLI; a store opened without it redacts nothing.
@@ -810,6 +817,7 @@ impl Store {
             hints: Default::default(),
             forms: Default::default(),
             split_lines: Default::default(),
+            pipelines: None,
             redactor: None,
             held: None,
             only_marked: Default::default(),

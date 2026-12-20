@@ -1126,7 +1126,7 @@ fn unbounded_cycle(pipeline: &Pipeline) -> Option<Vec<String>> {
 mod limits;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// An unparseable event on one ticket does not stop the scan of the
@@ -1145,7 +1145,7 @@ mod tests {
     }
 
     /// The built-in default written as config: the base each test changes.
-    const DEFAULT: &str = r#"
+    pub(crate) const DEFAULT: &str = r#"
 [pipeline.p]
 rounds_node = "fix"
 
