@@ -39,16 +39,16 @@ system-list "" 0 48 390 730 bg=#000000 ink=#e0e0e0
 - "Builds" 28 276 64 12 bg=#000000 ink=#808080
 - "Jobs" 28 294 64 12 bg=#000000 ink=#808080
 - "Disk" 28 312 64 14 bg=#000000 ink=#808080
-- "!" 105 313 3 12 bg=#c06060 ink=#000000
+- "!" 105 313 3 12 bg=#e0a0a0 ink=#000000
 - "9 GB free" 119 313 49 12 bg=#000000 ink=#e0e0e0
 - "Memory" 28 332 64 14 bg=#000000 ink=#808080
-- "!" 105 333 3 12 bg=#c06060 ink=#000000
+- "!" 105 333 3 12 bg=#e0a0a0 ink=#000000
 - "3 GB free" 119 333 49 12 bg=#000000 ink=#e0e0e0
 - "Worker" 28 352 64 12 bg=#000000 ink=#808080
 - "0.1.0, 4 threads" 100 352 174 12 bg=#000000 ink=#a0a0a0
-- "!" 33 404 3 12 bg=#c06060 ink=#000000
+- "!" 33 404 3 12 bg=#e0a0a0 ink=#000000
 - "mac" 50 400 26 20 bg=#000000 ink=#e0e0e0
-- "not connected since 2 Dec 13:15" 84 404 168 12 bg=#000000 ink=#c06060
+- "not connected since 2 Dec 13:15" 84 404 168 12 bg=#000000 ink=#e0a0a0
 - "Work" 16 448 35 21 bg=#000000 ink=#e0e0e0
 - "3 running, 0 parked, 0 waiting" 59 453 315 12 bg=#000000 ink=#a0a0a0
 - "Running 3" 28 479 63 20 bg=#202020 ink=#e0e0e0
@@ -146,7 +146,7 @@ home-bar "" 0 778 390 66 bg=#000000 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#002020 ink=#00c0c0 label="Home"
 - "Home" 45 813 31 12 bg=#002020 ink=#00c0c0
 bar-inbox "" 106 786 90 44 bg=#000000 ink=#a0a0a0 label="Inbox, 4 need you"
-- "4" 166 787 7 12 bg=#202020 ink=#e0a040
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
 - "Inbox" 136 813 29 12 bg=#000000 ink=#a0a0a0
 bar-tickets "" 195 786 90 44 bg=#000000 ink=#a0a0a0 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#000000 ink=#a0a0a0

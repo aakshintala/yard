@@ -8,7 +8,7 @@ side-search "" 16 69 268 32 bg=#000000 ink=#a0a0a0 label="Search"
 home-list "" 0 109 300 654 bg=#000000 ink=#e0e0e0
 needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
-- "4" 277 121 7 12 bg=#000000 ink=#e0a040
+- "4" 277 121 7 12 bg=#000000 ink=#e0a060
 - "Channels" 0 145 300 32 bg=#000000 ink=#808080
 - "#" 16 185 22 20 bg=#000000 ink=#808080
 - "General" 48 185 221 20 bg=#000000 ink=#e0e0e0

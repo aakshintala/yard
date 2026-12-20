@@ -8,7 +8,7 @@ side-search "" 16 69 268 32 bg=#000000 ink=#a0a0a0 label="Search"
 home-list "" 0 109 300 654 bg=#000000 ink=#e0e0e0
 needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
-- "4" 277 121 7 12 bg=#000000 ink=#e0a040
+- "4" 277 121 7 12 bg=#000000 ink=#e0a060
 - "Channels" 0 145 300 32 bg=#000000 ink=#808080
 - "#" 16 185 22 20 bg=#000000 ink=#808080
 - "General" 48 185 221 20 bg=#000000 ink=#e0e0e0
@@ -56,7 +56,7 @@ system-list "" 300 89 892 703 bg=#000000 ink=#e0e0e0
 - "✓" 683 52 10 12 cut by the top
 - "2 machines connected" 699 52 118 12 cut by the top
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 81 828 12 bg=#000000 ink=#808080
-- "!" 349 118 3 12 bg=#c06060 ink=#000000
+- "!" 349 118 3 12 bg=#e0a0a0 ink=#000000
 - "mac is past its disk guard" 368 117 780 20 bg=#000000 ink=#e0e0e0
 - "No new lane starts there until it is back under." 368 139 780 12 bg=#000000 ink=#a0a0a0
 - "t-49 is running longer than it should" 368 167 780 20 bg=#000000 ink=#e0e0e0
@@ -73,7 +73,7 @@ system-list "" 300 89 892 703 bg=#000000 ink=#e0e0e0
 - "2 connected" 405 430 755 12 bg=#000000 ink=#a0a0a0
 - "box" 344 466 384 20 bg=#000000 ink=#e0e0e0
 - "Lanes" 344 492 64 12 bg=#000000 ink=#808080
-- "+2 waiting" 648 492 54 12 bg=#000000 ink=#e0a040
+- "+2 waiting" 648 492 54 12 bg=#000000 ink=#e0a060
 - "Builds" 344 510 64 12 bg=#000000 ink=#808080
 - "Jobs" 344 528 64 12 bg=#000000 ink=#808080
 - "Disk" 344 546 64 12 bg=#000000 ink=#808080
@@ -87,7 +87,7 @@ system-list "" 300 89 892 703 bg=#000000 ink=#e0e0e0
 - "Builds" 764 510 64 12 bg=#000000 ink=#808080
 - "Jobs" 764 528 64 12 bg=#000000 ink=#808080
 - "Disk" 764 546 64 14 bg=#000000 ink=#808080
-- "!" 841 547 3 12 bg=#c06060 ink=#000000
+- "!" 841 547 3 12 bg=#e0a0a0 ink=#000000
 - "12 GB free" 855 547 54 12 bg=#000000 ink=#e0e0e0
 - "Memory" 764 566 64 14 bg=#000000 ink=#808080
 - "✓" 838 567 10 12 bg=#40e080 ink=#000000

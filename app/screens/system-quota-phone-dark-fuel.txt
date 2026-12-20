@@ -63,13 +63,13 @@ system-list "" 0 48 390 730 bg=#000000 ink=#e0e0e0
 - "Fuel" 16 581 28 21 bg=#000000 ink=#e0e0e0
 - "2 of 3 run out before their reset" 52 586 322 12 bg=#000000 ink=#a0a0a0
 - "Muse" 16 619 90 20 bg=#000000 ink=#e0e0e0
-- "17% left" 116 623 64 12 bg=#000000 ink=#e0a040
+- "17% left" 116 623 64 12 bg=#000000 ink=#e0a060
 - "now" 190 636 134 12 bg=#000000 ink=#808080
 - "reset" 324 636 26 12 bg=#000000 ink=#808080
 - "runs out Sun evening, 8 days early" 35 659 180 12 bg=#000000 ink=#e0e0e0
 - "resets Dec 14" 225 659 70 12 bg=#000000 ink=#a0a0a0
 - "Codex" 16 682 90 20 bg=#000000 ink=#e0e0e0
-- "12% left" 116 686 64 12 bg=#000000 ink=#e0a040
+- "12% left" 116 686 64 12 bg=#000000 ink=#e0a060
 - "runs out Thu afternoon, 1 days early" 35 715 187 12 bg=#000000 ink=#e0e0e0
 - "resets Fri 00:00" 232 715 82 12 bg=#000000 ink=#a0a0a0
 - "Claude" 16 736 90 20 bg=#000000 ink=#e0e0e0
@@ -141,7 +141,7 @@ home-bar "" 0 778 390 66 bg=#000000 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#002020 ink=#00c0c0 label="Home"
 - "Home" 45 813 31 12 bg=#002020 ink=#00c0c0
 bar-inbox "" 106 786 90 44 bg=#000000 ink=#a0a0a0 label="Inbox, 4 need you"
-- "4" 166 787 7 12 bg=#202020 ink=#e0a040
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
 - "Inbox" 136 813 29 12 bg=#000000 ink=#a0a0a0
 bar-tickets "" 195 786 90 44 bg=#000000 ink=#a0a0a0 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#000000 ink=#a0a0a0

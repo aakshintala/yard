@@ -13,7 +13,7 @@ system-list "" 0 48 390 730 bg=#000000 ink=#e0e0e0
 - "✓" 18 40 10 12 bg=#40e080 ink=#000000
 - "2 machines connected" 35 40 118 12 bg=#000000 ink=#e0e0e0
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 69 358 12 bg=#000000 ink=#808080
-- "!" 33 106 3 12 bg=#c06060 ink=#000000
+- "!" 33 106 3 12 bg=#e0a0a0 ink=#000000
 - "mac is past its disk guard" 52 105 310 20 bg=#000000 ink=#e0e0e0
 - "No new lane starts there until it is back under." 52 127 310 12 bg=#000000 ink=#a0a0a0
 - "t-49 is running longer than it should" 52 155 310 20 bg=#000000 ink=#e0e0e0
@@ -30,7 +30,7 @@ system-list "" 0 48 390 730 bg=#000000 ink=#e0e0e0
 - "2 connected" 89 418 285 12 bg=#000000 ink=#a0a0a0
 - "box" 28 454 334 20 bg=#000000 ink=#e0e0e0
 - "Lanes" 28 480 64 12 bg=#000000 ink=#808080
-- "+2 waiting" 282 480 54 12 bg=#000000 ink=#e0a040
+- "+2 waiting" 282 480 54 12 bg=#000000 ink=#e0a060
 - "Builds" 28 498 64 12 bg=#000000 ink=#808080
 - "Jobs" 28 516 64 12 bg=#000000 ink=#808080
 - "Disk" 28 534 64 12 bg=#000000 ink=#808080
@@ -44,7 +44,7 @@ system-list "" 0 48 390 730 bg=#000000 ink=#e0e0e0
 - "Builds" 28 662 64 12 bg=#000000 ink=#808080
 - "Jobs" 28 680 64 12 bg=#000000 ink=#808080
 - "Disk" 28 698 64 14 bg=#000000 ink=#808080
-- "!" 105 699 3 12 bg=#c06060 ink=#000000
+- "!" 105 699 3 12 bg=#e0a0a0 ink=#000000
 - "12 GB free" 119 699 54 12 bg=#000000 ink=#e0e0e0
 - "Memory" 28 718 64 14 bg=#000000 ink=#808080
 - "✓" 102 719 10 12 bg=#40e080 ink=#000000
@@ -161,7 +161,7 @@ home-bar "" 0 778 390 66 bg=#000000 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#002020 ink=#00c0c0 label="Home"
 - "Home" 45 813 31 12 bg=#002020 ink=#00c0c0
 bar-inbox "" 106 786 90 44 bg=#000000 ink=#a0a0a0 label="Inbox, 4 need you"
-- "4" 166 787 7 12 bg=#202020 ink=#e0a040
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
 - "Inbox" 136 813 29 12 bg=#000000 ink=#a0a0a0
 bar-tickets "" 195 786 90 44 bg=#000000 ink=#a0a0a0 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#000000 ink=#a0a0a0

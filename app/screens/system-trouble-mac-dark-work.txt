@@ -8,7 +8,7 @@ side-search "" 16 69 268 32 bg=#000000 ink=#a0a0a0 label="Search"
 home-list "" 0 109 300 654 bg=#000000 ink=#e0e0e0
 needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
-- "4" 277 121 7 12 bg=#000000 ink=#e0a040
+- "4" 277 121 7 12 bg=#000000 ink=#e0a060
 - "Channels" 0 145 300 32 bg=#000000 ink=#808080
 - "#" 16 185 22 20 bg=#000000 ink=#808080
 - "General" 48 185 221 20 bg=#000000 ink=#e0e0e0
@@ -57,16 +57,16 @@ system-list "" 300 89 892 703 bg=#000000 ink=#e0e0e0
 - "1 of 2 machines connected" 719 48 139 12 cut by the top
 - "Surveyor silent 1 h 20 min" 890 48 133 12 cut by the top
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 77 828 12 cut by the top
-- "!" 349 114 3 12 bg=#c06060 ink=#000000
+- "!" 349 114 3 12 bg=#e0a0a0 ink=#000000
 - "main is red in yard" 368 113 780 20 bg=#000000 ink=#e0e0e0
 - "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 368 135 780 12 bg=#000000 ink=#a0a0a0
-- "!" 349 164 3 12 bg=#c06060 ink=#000000
+- "!" 349 164 3 12 bg=#e0a0a0 ink=#000000
 - "box is past its disk and memory guards" 368 163 780 20 bg=#000000 ink=#e0e0e0
 - "No new lane starts there until it is back under. Switchyard has it." 368 185 780 12 bg=#000000 ink=#a0a0a0
-- "!" 349 214 3 12 bg=#c06060 ink=#000000
+- "!" 349 214 3 12 bg=#e0a0a0 ink=#000000
 - "mac is not connected since 2 Dec 13:15" 368 213 780 20 bg=#000000 ink=#e0e0e0
 - "Its 2 lanes are idle; their tickets wait. Switchyard has it; t-44 wait on it." 368 235 780 12 bg=#000000 ink=#a0a0a0
-- "!" 349 264 3 12 bg=#c06060 ink=#000000
+- "!" 349 264 3 12 bg=#e0a0a0 ink=#000000
 - "Last night's backup failed" 368 263 780 20 bg=#000000 ink=#e0e0e0
 - "The last good one to second disk is 38 h old." 368 285 780 12 bg=#000000 ink=#a0a0a0
 - "t-49 is running longer than it should" 368 313 780 20 bg=#000000 ink=#e0e0e0
@@ -82,16 +82,16 @@ system-list "" 300 89 892 703 bg=#000000 ink=#e0e0e0
 - "Builds" 344 556 64 12 bg=#000000 ink=#808080
 - "Jobs" 344 574 64 12 bg=#000000 ink=#808080
 - "Disk" 344 592 64 14 bg=#000000 ink=#808080
-- "!" 421 593 3 12 bg=#c06060 ink=#000000
+- "!" 421 593 3 12 bg=#e0a0a0 ink=#000000
 - "9 GB free" 435 593 49 12 bg=#000000 ink=#e0e0e0
 - "Memory" 344 612 64 14 bg=#000000 ink=#808080
-- "!" 421 613 3 12 bg=#c06060 ink=#000000
+- "!" 421 613 3 12 bg=#e0a0a0 ink=#000000
 - "3 GB free" 435 613 49 12 bg=#000000 ink=#e0e0e0
 - "Worker" 344 632 64 12 bg=#000000 ink=#808080
 - "0.1.0, 4 threads" 416 632 224 12 bg=#000000 ink=#a0a0a0
-- "!" 769 516 3 12 bg=#c06060 ink=#000000
+- "!" 769 516 3 12 bg=#e0a0a0 ink=#000000
 - "mac" 786 512 26 20 bg=#000000 ink=#e0e0e0
-- "not connected since 2 Dec 13:15" 820 516 168 12 bg=#000000 ink=#c06060
+- "not connected since 2 Dec 13:15" 820 516 168 12 bg=#000000 ink=#e0a0a0
 - "Work" 332 674 35 21 bg=#000000 ink=#e0e0e0
 - "3 running, 0 parked, 0 waiting" 375 678 524 12 bg=#000000 ink=#a0a0a0
 - "Running 3" 920 674 63 20 bg=#202020 ink=#e0e0e0

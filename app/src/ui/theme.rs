@@ -5,6 +5,7 @@
 //! Edit for: a theme's values, or how a kit is built from them.
 
 use rune::Color;
+use rune::color::{srgb_decode, srgb_encode};
 use rune_kit::{Kit, PaletteFocus, PaletteSeed, StateColors, legible_on_all};
 
 /// A theme's colours as 0xRRGGBB in sRGB, named for what the kit uses each for.
@@ -86,6 +87,49 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::from_oklab(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t))
 }
 
+/// `c` laid over the opaque `under` as a browser blends it, in sRGB.
+fn over(c: Color, under: Color) -> Color {
+    let m = |t: f32, u: f32| srgb_decode(srgb_encode(t) * c.a + srgb_encode(u) * (1.0 - c.a));
+    Color {
+        r: m(c.r, under.r),
+        g: m(c.g, under.g),
+        b: m(c.b, under.b),
+        a: 1.0,
+    }
+}
+
+/// WCAG contrast of `text` drawn over `surface`, each laid over the page first.
+fn contrast(k: &Kit, text: Color, surface: Color) -> f32 {
+    let surface = over(surface, k.c.page);
+    let text = over(text, surface);
+    let (a, b) = (text.luminance(), surface.luminance());
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The surfaces the app draws text over.
+fn surfaces(k: &Kit) -> [Color; 6] {
+    let c = &k.c;
+    [
+        c.page,
+        c.bg_base,
+        c.layer_01,
+        c.surface_raised,
+        c.bg_deep,
+        c.surface_hover,
+    ]
+}
+
+/// `text`, raised only as far as it must for each of `under` to give it the contrast `was`
+/// gives the same text there: the theme keeps what neutral dark gives each pair.
+fn held(k: &Kit, was: &Kit, text: fn(&Kit) -> Color, under: fn(&Kit) -> Vec<Color>) -> Color {
+    let mut now = text(k);
+    for (u, w) in under(k).into_iter().zip(under(was)) {
+        let want = contrast(was, text(was), w) + 0.02;
+        now = legible_on_all(now, &[over(u, k.c.page)], want);
+    }
+    now
+}
+
 impl Theme {
     /// The kit from the theme's background, foreground and accent (focus ring in the accent),
     /// with its four states in the theme's colours. A state's fill and border mix its colour
@@ -99,14 +143,21 @@ impl Theme {
         };
         let mut k = Kit::from_palette_focus(seed, PaletteFocus::Accent);
         let (page, layer) = (k.c.page, k.c.layer_01);
-        let state = |hue: u32, was: StateColors| {
+        let neutral = Kit::neutral(true);
+        let state = |hue: u32, was: StateColors, plain: StateColors| {
             let hue = rgb(hue);
             // Rune's fill is `mix(surface, fg, 0.12)`, the surface being the page lifted off
             // pure black; it is not public, so it is recovered from the role Rune built.
             let base = mix(was.bg, was.fg, -0.12 / 0.88);
             let bg = mix(base, hue, 0.12);
             let border = mix(base, hue, 0.35);
-            let fg = legible_on_all(hue, &[bg, page, layer], STATE_TEXT);
+            let mut fg = legible_on_all(hue, &[bg, page, layer], STATE_TEXT);
+            // And the contrast neutral dark gives its state's text on each of those.
+            let (nb, np, nl) = (plain.bg, neutral.c.page, neutral.c.layer_01);
+            for (u, n) in [(bg, nb), (page, np), (layer, nl)] {
+                let want = contrast(&neutral, plain.fg, n) + 0.02;
+                fg = legible_on_all(fg, &[over(u, page)], want);
+            }
             StateColors {
                 bg,
                 fg,
@@ -114,58 +165,37 @@ impl Theme {
                 icon: fg,
             }
         };
-        k.c.danger = state(self.danger, k.c.danger);
-        k.c.success = state(self.success, k.c.success);
-        k.c.warning = state(self.warning, k.c.warning);
-        k.c.info = state(self.info, k.c.info);
+        k.c.danger = state(self.danger, k.c.danger, neutral.c.danger);
+        k.c.success = state(self.success, k.c.success, neutral.c.success);
+        k.c.warning = state(self.warning, k.c.warning, neutral.c.warning);
+        k.c.info = state(self.info, k.c.info, neutral.c.info);
+        let was = Kit::neutral(true);
+        let all = |k: &Kit| surfaces(k).to_vec();
+        k.c.text_base = held(&k, &was, |k| k.c.text_base, all);
+        k.c.text_muted = held(&k, &was, |k| k.c.text_muted, all);
+        k.c.text_faint = held(&k, &was, |k| k.c.text_faint, all);
+        k.c.text_accent = held(&k, &was, |k| k.c.text_accent, all);
         k
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use rune::color::{srgb_decode, srgb_encode};
 
     use super::*;
-
-    /// `c` laid over the opaque `under` as a browser blends it, in sRGB.
-    fn over(c: Color, under: Color) -> Color {
-        let m = |t: f32, u: f32| srgb_decode(srgb_encode(t) * c.a + srgb_encode(u) * (1.0 - c.a));
-        Color {
-            r: m(c.r, under.r),
-            g: m(c.g, under.g),
-            b: m(c.b, under.b),
-            a: 1.0,
-        }
-    }
-
-    /// WCAG contrast of `text` drawn over `surface`, each laid over the page first.
-    fn contrast(k: &Kit, text: Color, surface: Color) -> f32 {
-        let surface = over(surface, k.c.page);
-        let text = over(text, surface);
-        let (a, b) = (text.luminance(), surface.luminance());
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
 
     /// Each text the app draws with the surfaces it is drawn over, by name.
     fn pairs(k: &Kit) -> Vec<(&'static str, Color, Color)> {
         let c = &k.c;
         let mut out = Vec::new();
-        let surfaces = [
-            ("page", c.page),
-            ("bg_base", c.bg_base),
-            ("layer_01", c.layer_01),
-            ("surface_raised", c.surface_raised),
-            ("bg_deep", c.bg_deep),
-            ("surface_hover", c.surface_hover),
-        ];
+        let surfaces = surfaces(k);
         for (text, t) in [
             ("text_base", c.text_base),
             ("text_muted", c.text_muted),
             ("text_faint", c.text_faint),
             ("text_accent", c.text_accent),
         ] {
-            for (_, s) in surfaces {
+            for s in surfaces {
                 out.push((text, t, s));
             }
         }
@@ -179,6 +209,10 @@ mod tests {
             out.push((name, st.fg, c.page));
             out.push((name, st.fg, c.layer_01));
         }
+        // Text drawn over a selection: the selection is what `selection` gives, laid over the page.
+        for (text, t) in [("text_base", c.text_base), ("text_muted", c.text_muted)] {
+            out.push((text, t, selection(k)));
+        }
         out.push(("text_inverse", c.text_inverse, c.bg_inverse));
         out.push(("text_contrast", c.text_contrast, c.bg_contrast));
         out.push(("submit_fg", c.submit_fg, c.bg_accent));
@@ -187,20 +221,15 @@ mod tests {
         out
     }
 
-    /// The most a text is held to: WCAG AA for body text. Below it, a text keeps what neutral
-    /// dark gives it.
-    const AA: f32 = 4.5;
-
     #[test]
-    fn every_text_keeps_the_contrast_neutral_dark_gives_it_up_to_aa_on_each_surface() {
+    fn every_text_keeps_the_contrast_neutral_dark_gives_it_on_each_surface() {
         let (neutral, theme) = (Kit::neutral(true), kit(true));
         for ((name, a, b), (_, x, y)) in pairs(&neutral).into_iter().zip(pairs(&theme)) {
             let was = contrast(&neutral, a, b);
-            let floor = was.min(AA) - 0.01;
             let now = contrast(&theme, x, y);
             assert!(
-                now >= floor,
-                "{name}: {now:.2} under {floor:.2} (neutral dark {was:.2})"
+                now >= was - 0.01,
+                "{name}: {now:.2} under neutral dark's {was:.2}"
             );
         }
     }
@@ -212,9 +241,21 @@ mod tests {
         assert_eq!(c.text_base, rgb(0xfeffff));
         assert_eq!(c.text_accent, rgb(0x00b0c0));
         assert_eq!(c.border_focus, rgb(0x00b0c0));
-        // A state colour that reads as it is stays the theme's own.
-        assert_eq!(c.success.fg, rgb(0x40d080));
-        assert_eq!(c.warning.icon, rgb(0xe09040));
+        // A state's text is the theme's colour, lifted only as far as the contrast it must keep:
+        // it stays the same hue.
+        let hue = |c: Color| {
+            let [_, a, b, _] = c.to_oklab();
+            b.atan2(a)
+        };
+        for (got, want) in [
+            (c.danger.fg, 0xc06060),
+            (c.success.fg, 0x40d080),
+            (c.warning.fg, 0xe09040),
+            (c.info.fg, 0x0090c0),
+        ] {
+            let off = (hue(got) - hue(rgb(want))).abs();
+            assert!(off < 0.12, "{got:?} is not the hue of {want:06x}: {off}");
+        }
         // Selected text and fields highlight in the theme's selection; light keeps Rune's.
         assert_eq!(selection(&kit(true)), rgb(0x606060));
         assert_eq!(selection(&kit(false)), kit(false).selection());
@@ -245,5 +286,59 @@ mod select_tests {
         let mut found = Vec::new();
         texts(&tree, &mut found);
         assert_eq!(found, vec![rgb(0x606060); 2]);
+    }
+}
+
+#[cfg(test)]
+mod wiring_tests {
+    use std::path::Path;
+
+    /// Every `.rs` file under `dir`, with its text up to its test module.
+    fn sources(dir: &Path, out: &mut Vec<(String, String)>) {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                sources(&p, out);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                let s = std::fs::read_to_string(&p).unwrap();
+                let live = s.split("#[cfg(test)]").next().unwrap().to_owned();
+                out.push((p.display().to_string(), live));
+            }
+        }
+    }
+
+    /// Rune's kit has no selection token, so a field takes the theme's by `selection_color`
+    /// where it is built: a field built without it draws Rune's accent-derived highlight.
+    #[test]
+    fn every_field_the_app_builds_takes_the_themes_selection() {
+        let mut files = Vec::new();
+        sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui"),
+            &mut files,
+        );
+        let mut bare = Vec::new();
+        let mut seen = 0;
+        for (name, s) in &files {
+            let lines: Vec<&str> = s.lines().collect();
+            for (i, l) in lines.iter().enumerate() {
+                // `compose::area` has no kit: its callers set the selection on what it returns.
+                let field = ["TextInput::new(", "TextArea::new(", "compose::area("]
+                    .iter()
+                    .any(|f| l.contains(f))
+                    && !l.contains("fn ");
+                if field && !name.ends_with("compose.rs") {
+                    seen += 1;
+                    let near = lines[i..lines.len().min(i + 4)].join("\n");
+                    if !near.contains("selection_color(crate::ui::theme::selection(k))") {
+                        bare.push(format!("{name}:{}", i + 1));
+                    }
+                }
+            }
+        }
+        assert!(seen >= 15, "found only {seen} fields: the scan is broken");
+        assert!(
+            bare.is_empty(),
+            "fields without the theme's selection: {bare:?}"
+        );
     }
 }

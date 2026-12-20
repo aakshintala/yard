@@ -8,7 +8,7 @@ side-search "" 16 69 268 32 bg=#000000 ink=#a0a0a0 label="Search"
 home-list "" 0 109 300 654 bg=#000000 ink=#e0e0e0
 needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
-- "4" 277 121 7 12 bg=#000000 ink=#e0a040
+- "4" 277 121 7 12 bg=#000000 ink=#e0a060
 - "Channels" 0 145 300 32 bg=#000000 ink=#808080
 - "#" 16 185 22 20 bg=#000000 ink=#808080
 - "General" 48 185 221 20 bg=#000000 ink=#e0e0e0
@@ -104,7 +104,7 @@ system-list "" 300 89 892 703 bg=#000000 ink=#e0e0e0
 - "Fuel" 332 557 28 21 bg=#000000 ink=#e0e0e0
 - "1 of 3 run out before their reset" 368 562 792 12 bg=#000000 ink=#a0a0a0
 - "Codex" 332 595 90 20 bg=#000000 ink=#e0e0e0
-- "12% left" 432 599 64 12 bg=#000000 ink=#e0a040
+- "12% left" 432 599 64 12 bg=#000000 ink=#e0a060
 - "now" 506 612 134 12 bg=#000000 ink=#808080
 - "reset" 640 612 26 12 bg=#000000 ink=#808080
 - "runs out Thu morning, 2 days early" 695 599 182 12 bg=#000000 ink=#e0e0e0

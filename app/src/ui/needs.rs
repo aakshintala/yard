@@ -454,9 +454,13 @@ fn wheel(st: &mut State, id: u64, ev: WheelEvent, tx: &mut Tx) -> bool {
     open > 0.0
 }
 
-/// The tick of a chosen circle: white, moved only as far as it must to read on the accent fill.
+/// The tick of a chosen circle: Rune's white. On a dark page the theme's accent is light, so the
+/// white is moved only as far as it must to read on that fill; a light page keeps Rune's white.
 pub(crate) fn check_ink(k: &Kit) -> rune::Color {
-    rune_kit::legible_on_all(k.c.white, &[k.c.text_accent], 4.5)
+    match k.c.page.luminance() < 0.5 {
+        true => rune_kit::legible_on_all(k.c.white, &[k.c.text_accent], 4.5),
+        false => k.c.white,
+    }
 }
 
 /// Select's circle: empty, or filled with a tick when chosen.
