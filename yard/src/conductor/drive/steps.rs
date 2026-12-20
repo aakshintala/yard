@@ -1249,7 +1249,9 @@ impl Conductor<'_> {
             ),
             false => format!(
                 "`git diff {base}..{commit}`: judge the findings against it, and add \
-                 only a new P1 on a line this diff added or changed."
+                 only a new P1 on a line this diff added or changed. When no finding \
+                 was sent, the section \"No finding was sent\" below says what else \
+                 `new` takes."
             ),
         };
         // The fix's claims, from its form.

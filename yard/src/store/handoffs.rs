@@ -501,7 +501,9 @@ fn claims_faults(value: &Value) -> Vec<String> {
 /// evidence of a fix a placement sent no finding (t-1237).
 fn evidence_faults(value: &Value) -> Vec<String> {
     if let Some(text) = value.as_str() {
-        let lines = text.lines().filter(|line| !line.trim().is_empty()).count();
+        // One text counts every line, blank ones too: blank lines are no
+        // way round the limit.
+        let lines = text.trim().lines().count();
         return match lines {
             0 => vec!["`evidence`: empty".to_string()],
             n if n > EVIDENCE_LINES => {
@@ -1552,6 +1554,10 @@ mod tests {
                 "`evidence.F-5`: 21 lines, at most 20",
             ),
             (json!({"evidence": {"F-5": " "}}), "`evidence.F-5`: empty"),
+            (
+                json!({"evidence": format!("x\n{}y", "\n".repeat(25))}),
+                "`evidence`: 27 lines, at most 20",
+            ),
             (
                 json!({"evidence": ["ran it"]}),
                 "`evidence`: must be an object, `{\"F-<id>\": \"...\"}`, or one text when you were sent no finding",
