@@ -243,6 +243,10 @@ fn merge_with(
 ) -> Outcome {
     world.git.set_main_dir(&app_dir(), main);
     world.git.set_branch_dir(&app_dir(), branch);
+    // The branch was cut from main as it stands, unless a test says not.
+    world
+        .git
+        .set_dir_at(&CommitSha("c0".to_string()), &app_dir(), main);
     drive_with(world, &merge_checked(world), ticket)
 }
 
@@ -330,4 +334,81 @@ fn an_entry_on_main_naming_a_closed_ticket_does_not_refuse_the_merge_and_is_list
     assert_eq!(stale[0].path, format!("{}/{FLAKY}", app_dir()));
     assert_eq!(stale[0].ticket, fixing);
     assert_eq!(stale[0].repo, REPO);
+}
+
+#[test]
+fn a_change_made_only_on_main_does_not_refuse_the_branch() {
+    let world = World::new();
+    let fixing = listed(&world);
+    let old = world.ticket(TicketKind::Task, &[]);
+    world.store.close_ticket(old).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let was = format!("{old}\n");
+    let repointed = format!("{fixing}\n");
+    let base = CommitSha("c0".to_string());
+
+    // Main repointed the entry; the branch kept the old copy.
+    world
+        .git
+        .set_main_dir(&app_dir(), &[(FLAKY, repointed.as_str())]);
+    world
+        .git
+        .set_branch_dir(&app_dir(), &[(FLAKY, was.as_str())]);
+    world
+        .git
+        .set_dir_at(&base, &app_dir(), &[(FLAKY, was.as_str())]);
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+
+    // Main deleted it; the branch kept the old copy.
+    let world = World::new();
+    let old = world.ticket(TicketKind::Task, &[]);
+    world.store.close_ticket(old).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let was = format!("{old}\n");
+    world.git.set_main_dir(&app_dir(), &[]);
+    world
+        .git
+        .set_branch_dir(&app_dir(), &[(FLAKY, was.as_str())]);
+    world
+        .git
+        .set_dir_at(&base, &app_dir(), &[(FLAKY, was.as_str())]);
+    assert_eq!(
+        drive_with(&world, &merge_checked(&world), ticket),
+        Outcome::Done
+    );
+}
+
+#[test]
+fn a_main_that_cannot_be_read_stops_the_gate_instead_of_passing_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let text = format!("{ticket}\n");
+    world
+        .git
+        .set_branch_dir(&app_dir(), &[(FLAKY, text.as_str())]);
+    world.git.set_main_unreadable(true);
+
+    let result = merge_checked(&world).run(ticket);
+
+    assert!(result.is_err(), "{result:?}");
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+#[test]
+fn main_entries_naming_an_open_ticket_are_recorded_for_status_to_filter() {
+    let world = World::new();
+    let fixing = listed(&world);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let text = format!("{fixing}\n");
+    let entries = [(FLAKY, text.as_str())];
+    assert_eq!(
+        merge_with(&world, ticket, &entries, &entries),
+        Outcome::Done
+    );
+    let held = world.store.stale_quarantine().unwrap();
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0].ticket, fixing);
 }

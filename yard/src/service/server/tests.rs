@@ -926,7 +926,7 @@ fn status_shows_dropped_events_only_when_there_are_some() {
 fn status_lists_quarantine_entries_on_main_that_name_a_closed_ticket() {
     use crate::ports::clock::Clock;
     use crate::ports::clock::fake::FakeClock;
-    use crate::types::{TicketId, Timestamp};
+    use crate::types::Timestamp;
     let dir = crate::testing::temp_path("status-stale-quarantine");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -938,15 +938,32 @@ fn status_lists_quarantine_entries_on_main_that_name_a_closed_ticket() {
     assert_eq!(value["stale_quarantine"], serde_json::json!([]));
     assert!(!text.contains("quarantine names closed"), "{text}");
 
+    let new = crate::store::NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: "Fix the flaky tests".to_string(),
+        body: String::new(),
+        kind: crate::store::TicketKind::Task,
+        internal: false,
+        tier: crate::types::Tier::Normal,
+        blocked_by: vec![],
+    };
+    let fixing = store.new_ticket(&new).unwrap().id;
     let path = "yard/scripts/quarantine/app/ui::tests::a_test";
     store
-        .set_stale_quarantine("example/widgets", &[(path.to_string(), TicketId(949))])
+        .set_stale_quarantine("example/widgets", &[(path.to_string(), fixing)])
         .unwrap();
+    // Named, but its ticket is open: not listed.
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(value["stale_quarantine"], serde_json::json!([]));
+    assert!(!text.contains("quarantine names closed"), "{text}");
+    // Closed with no merge check since: listed.
+    store.close_ticket(fixing).unwrap();
     let (value, text) = status(&config, &clock, &shared).unwrap();
     assert_eq!(value["stale_quarantine"][0]["path"], path);
     assert_eq!(value["stale_quarantine"][0]["repo"], "example/widgets");
     let repo = text.find("repo example/widgets:").expect("repo heading");
-    let line = format!("\n  quarantine names closed t-949: {path}\n");
+    let line = format!("\n  quarantine names closed {fixing}: {path}\n");
     assert!(text[repo..].contains(&line), "{text}");
 }
 

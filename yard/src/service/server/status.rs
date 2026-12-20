@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::dispatcher::{self, host_lanes, parked};
 use crate::ports::clock::Clock;
 use crate::ports::github::live::{GhToken, TokenCache};
-use crate::store::{Store, StoreError};
+use crate::store::{Store, StoreError, TicketState};
 
 /// `yard gh-token`: a 1-hour token of the agents App for `repo` alone, with
 /// the permissions [`authz::gh_token_permissions`] gives `actor`, with
@@ -286,7 +286,7 @@ fn serving(
 /// `dropped_events` (event rows a lenient read dropped since start; the text
 /// line `dropped unparseable events since start: ...`, left out at zero), and
 /// `stale_quarantine` (each quarantine entry on a repo's main whose first
-/// line names a closed ticket, as the merge step last read main: `repo`,
+/// line names a closed ticket, as the merge step last read main, closed as of this read: `repo`,
 /// `path`, `ticket`, `since`; a `quarantine names closed <ticket>: <path>`
 /// line under its repo, t-1228).
 /// `GET /api/status` returns the same payload.
@@ -572,7 +572,16 @@ pub fn status(
     // Quarantine entries on main that name a closed ticket, as the merge
     // step last read main (repos.md section 2, t-1228): each is repointed at
     // an open ticket or deleted.
-    let stale_quarantine = store.stale_quarantine()?;
+    let mut stale_quarantine = Vec::new();
+    for entry in store.stale_quarantine()? {
+        // Read now, so an entry whose ticket closed since the last merge
+        // check is listed without waiting for another merge.
+        match store.ticket(entry.ticket) {
+            Ok(named) if named.state == TicketState::Closed => stale_quarantine.push(entry),
+            Ok(_) | Err(StoreError::NoTicket(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
     let stale_lines: Vec<(&str, String)> = stale_quarantine
         .iter()
         .map(|entry| {
