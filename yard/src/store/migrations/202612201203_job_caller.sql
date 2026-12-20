@@ -60,6 +60,7 @@ CREATE TABLE jobs (
     review_head        TEXT,
     producer           TEXT,
     worktree_build_mb  INTEGER,
+    host               TEXT,
     caller             TEXT,
     edit               TEXT,
     edit_result        TEXT,
@@ -72,7 +73,7 @@ INSERT INTO jobs (
     cache_read_tokens, cache_write_tokens, cost_usd, cost_estimated, tier,
     session_id, harness, harness_version, model_reported, retries,
     sends_refused, briefed_at, node, parent, reason, cost_source,
-    review_nonce, review_head, producer, worktree_build_mb
+    review_nonce, review_head, producer, worktree_build_mb, host
 )
 SELECT
     id, run_id, kind, key, handle, state, log, tokens, started_at, ended_at,
@@ -80,7 +81,7 @@ SELECT
     cache_read_tokens, cache_write_tokens, cost_usd, cost_estimated, tier,
     session_id, harness, harness_version, model_reported, retries,
     sends_refused, briefed_at, node, parent, reason, cost_source,
-    review_nonce, review_head, producer, worktree_build_mb
+    review_nonce, review_head, producer, worktree_build_mb, host
 FROM jobs_aside;
 
 UPDATE sqlite_sequence
