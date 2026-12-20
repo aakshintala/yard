@@ -437,6 +437,11 @@ pub(super) fn take_lock(dir: &Path, tag: &str, content: &str) -> io::Result<bool
 }
 
 fn run(args: &Args, check: bool) -> io::Result<String> {
+    run_into(args, check, std::env::var("CARGO_TARGET_DIR").ok())
+}
+
+/// [`run`] with the cargo target directory the runner gave it, as text.
+fn run_into(args: &Args, check: bool, target_dir: Option<String>) -> io::Result<String> {
     if let Some(tmp) = &args.tmp {
         fs::create_dir_all(tmp)?;
     }
@@ -447,7 +452,7 @@ fn run(args: &Args, check: bool) -> io::Result<String> {
     };
     // A check that builds into a cargo target directory first cleans the
     // workspace's crates there when it last built another tree (D-1171-1).
-    let target = check_target(args, check);
+    let target = check_target(args, check, target_dir);
     if let (Some(target), Some(cwd)) = (&target, &args.cwd) {
         let prepared = super::build_tree::prepare(cwd, cwd, target, &[])?;
         if let Some(note) = prepared.note() {
@@ -481,8 +486,8 @@ fn run(args: &Args, check: bool) -> io::Result<String> {
             overall,
         );
     }
-    if let (Some(target), Ok("0")) = (&target, result.as_deref())
-        && let Err(error) = super::build_tree::built(target)
+    if let (Some(target), Some(cwd), Ok("0")) = (&target, &args.cwd, result.as_deref())
+        && let Err(error) = super::build_tree::built(cwd, target)
     {
         let note = format!("\nyard: could not record the tree built: {error}\n");
         let _ = append(&args.dir.join("stdout"), &note);
@@ -502,12 +507,11 @@ fn run(args: &Args, check: bool) -> io::Result<String> {
 /// The cargo target directory a check builds into, from the environment the
 /// runner gave this supervisor; none for a model job, or for a test job (its
 /// dir names the test slot's checkout), which builds nothing.
-fn check_target(args: &Args, check: bool) -> Option<PathBuf> {
+fn check_target(args: &Args, check: bool, target_dir: Option<String>) -> Option<PathBuf> {
     if !check || args.dir.join(CHECKOUT).exists() {
         return None;
     }
-    let env: Vec<(String, String)> = std::env::var("CARGO_TARGET_DIR")
-        .ok()
+    let env: Vec<(String, String)> = target_dir
         .map(|dir| ("CARGO_TARGET_DIR".to_string(), dir))
         .into_iter()
         .collect();
@@ -981,6 +985,63 @@ mod tests {
         let took = began.elapsed();
         let log = fs::read_to_string(dir.join("stdout")).unwrap();
         (result, log, took, dir)
+    }
+
+    /// A check in a git worktree at `cwd` running `script` into the target
+    /// directory `target`: its result.
+    fn check_in(dir: &Path, cwd: &Path, target: &Path, script: &str) -> String {
+        fs::create_dir_all(dir).unwrap();
+        advance(dir, Duration::ZERO);
+        let argv: Vec<OsString> = [
+            "--dir",
+            dir.to_str().unwrap(),
+            "--cwd",
+            cwd.to_str().unwrap(),
+            "--merge-stderr",
+            "--",
+            "/bin/sh",
+            "-c",
+            script,
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        let args = parse(&argv).unwrap();
+        run_into(&args, true, Some(target.display().to_string())).unwrap()
+    }
+
+    /// A check records the tree it built only when the command passed and
+    /// left the sources as they were; a check that builds another tree after
+    /// either leaves the crates cleaned (D-1171-1).
+    #[test]
+    fn a_check_records_its_tree_only_after_a_pass_that_left_the_sources_alone() {
+        let root = crate::testing::TempDir::new("supervise", "tree-record");
+        let (tree, target) = (root.join("tree"), root.join("target"));
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("f.txt"), "a\n").unwrap();
+        let init = crate::testing::command(crate::testing::git())
+            .args(["init", "-q"])
+            .current_dir(&tree)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let record = target.join(super::super::build_tree::RECORD);
+        let check = |name: &str, script: &str| check_in(&root.join(name), &tree, &target, script);
+        assert_eq!(check("pass", "true"), "0");
+        assert!(record.exists(), "a pass records its tree");
+        let first = fs::read_to_string(&record).unwrap();
+        assert_ne!(check("fail", "exit 3"), "0");
+        assert!(!record.exists(), "a failed check leaves no record");
+        assert_eq!(check("pass-again", "true"), "0");
+        assert_eq!(fs::read_to_string(&record).unwrap(), first);
+        // Sources changed by the command and put back: the artifacts may be
+        // of the changed ones, so nothing is recorded.
+        let edit = "sleep 0.05; echo b > f.txt; echo a > f.txt";
+        assert_eq!(check("restored", edit), "0");
+        assert!(!record.exists(), "sources changed during the run");
+        // Changed and left changed: the tree built is not the one prepared.
+        assert_eq!(check("changed", "sleep 0.05; echo c > f.txt"), "0");
+        assert!(!record.exists());
     }
 
     /// A job dir naming a checkout gets that checkout's peak size in its

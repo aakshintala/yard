@@ -108,7 +108,7 @@ fn run(dir: &Path, target: &Path) -> String {
 fn build(dir: &Path, target: &Path) -> (Prepared, String) {
     let prepared = prepare(dir, dir, target, &env()).unwrap();
     let said = run(dir, target);
-    built(target).unwrap();
+    built(dir, target).unwrap();
     (prepared, said)
 }
 
@@ -189,7 +189,63 @@ fn a_directory_outside_git_is_left_alone() {
         prepare(&root, &root, &target, &[]).unwrap(),
         Prepared::NoTree
     );
-    built(&target).unwrap();
+    built(&root, &target).unwrap();
     assert!(!target.join(RECORD).exists());
     assert!(target.join("debug").exists());
+}
+
+/// A manifest cargo cannot read leaves the workspace's crates unknown: the
+/// clean cannot be done, so the directory is removed and the build is cold,
+/// not allowed to reuse what it holds.
+#[test]
+fn a_failed_discovery_of_the_crates_removes_the_directory() {
+    let root = scratch("bad-manifest");
+    let (one, target) = (root.join("one"), root.join("target"));
+    tree(&one, "one", None);
+    assert_eq!(build(&one, &target).0, Prepared::Fresh);
+    assert!(target.join("debug").exists());
+    fs::create_dir_all(one.join("bad")).unwrap();
+    fs::write(one.join("bad/Cargo.toml"), "this is [not toml\n").unwrap();
+    let prepared = prepare(&one, &one, &target, &env()).unwrap();
+    assert!(matches!(prepared, Prepared::Removed(_)), "{prepared:?}");
+    assert!(!target.join("debug").exists(), "old artifacts were kept");
+}
+
+/// A git worktree whose tree cannot be computed is not a directory outside
+/// git: what the target holds cannot be told from it, so it is removed.
+#[test]
+fn a_tree_that_cannot_be_read_removes_the_directory() {
+    let root = scratch("bad-index");
+    let (one, target) = (root.join("one"), root.join("target"));
+    tree(&one, "one", None);
+    assert_eq!(build(&one, &target).0, Prepared::Fresh);
+    fs::write(one.join(".git/index"), "garbage").unwrap();
+    let prepared = prepare(&one, &one, &target, &env()).unwrap();
+    assert!(matches!(prepared, Prepared::Removed(_)), "{prepared:?}");
+    assert!(!target.join("debug").exists());
+    assert!(!target.join(RECORD).exists());
+}
+
+/// A command that rewrites a source while it builds and puts it back leaves
+/// the tree as it was but the artifacts not: no record, the next build
+/// cleans.
+#[test]
+fn a_source_changed_and_restored_during_the_build_is_not_recorded() {
+    let root = scratch("restored");
+    let (one, target) = (root.join("one"), root.join("target"));
+    tree(&one, "one", None);
+    assert_eq!(build(&one, &target).0, Prepared::Fresh);
+    prepare(&one, &one, &target, &env()).unwrap();
+    let main = one.join("src/main.rs");
+    let original = fs::read_to_string(&main).unwrap();
+    // Past the file system's time grain, so the edit is later than the record.
+    std::thread::sleep(Duration::from_millis(50));
+    fs::write(&main, "fn main() { println!(\"other\"); }\n").unwrap();
+    fs::write(&main, original).unwrap();
+    built(&one, &target).unwrap();
+    assert!(!target.join(RECORD).exists());
+    assert!(!target.join(".yard-tree.pending").exists());
+    let (prepared, said) = build(&one, &target);
+    assert_eq!(prepared, Prepared::Cleaned(vec!["same@0.1.0".to_string()]));
+    assert_eq!(said, "one");
 }

@@ -315,6 +315,28 @@ fn prepare_tree(top: &Path, build_dir: &Path, env: &[String]) -> Result<(), CliE
     Ok(())
 }
 
+/// The cargo target directory `env` names in the slot's, with where the
+/// command builds (the slot's copy of `top`, or `top`): what [`record_built`]
+/// records the tree of after a build that passed.
+fn tree_to_record(
+    env: &[String],
+    copy: Option<&SlotCopy>,
+    top: &Path,
+) -> Option<(PathBuf, PathBuf)> {
+    let target = build_tree::target_of(&build_tree::pairs(env))?;
+    let build_dir = copy.map_or_else(|| top.to_path_buf(), |copy| copy.dir_for(top));
+    Some((target, build_dir))
+}
+
+/// After a command that passed: record the tree it built (D-1171-1).
+fn record_built(to_record: Option<&(PathBuf, PathBuf)>) {
+    if let Some((target, build_dir)) = to_record
+        && let Err(error) = build_tree::built(build_dir, target)
+    {
+        eprintln!("yard slot-guard: recording the tree built: {error}");
+    }
+}
+
 /// How long the guard waits for the slot's lock to copy back: the slot's
 /// next build holds it only while it makes the directory.
 const COPY_LOCK_WAIT: Duration = Duration::from_secs(60);
@@ -817,7 +839,7 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     // The cargo target directory in the slot's that the command builds in,
     // once the environment names it: it records the tree after a build that
     // passed (D-1171-1).
-    let target = std::cell::RefCell::new(None::<PathBuf>);
+    let target = std::cell::RefCell::new(None::<(PathBuf, PathBuf)>);
     let job = key
         .split_once(crate::service::slot::MARK)
         .map_or(key.as_str(), |(job, _)| job)
@@ -877,7 +899,7 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
                     .and_then(|taken| slot_env(&taken, &worktree_top()?))?;
                 if paths.is_some() {
-                    target.replace(build_tree::target_of(&build_tree::pairs(&env)));
+                    target.replace(tree_to_record(&env, made.as_ref(), &worktree_top()?));
                 }
                 slot_copy.set(made);
                 slot_paths.replace(paths);
@@ -936,13 +958,7 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     let _ = mark_guard_copying(worktrees, &key, &[std::process::id(), group]);
                 }
             },
-            built: &|| {
-                if let Some(target) = target.borrow().as_ref()
-                    && let Err(error) = build_tree::built(target)
-                {
-                    eprintln!("yard slot-guard: recording the tree built: {error}");
-                }
-            },
+            built: &|| record_built(target.borrow().as_ref()),
             free: &|| {
                 // Before the slot is freed: another build may take its copy.
                 // The slot's lock is held for it: the slot's expiry waits.
@@ -1843,6 +1859,70 @@ mod tests {
             },
         );
         (hold.code(code), events.into_inner())
+    }
+
+    /// Through the guard's own steps, as `guard_with` wires them: the tree is
+    /// recorded in the slot's target directory only after a command that
+    /// passed, and the next run of another tree cleans first.
+    #[test]
+    fn the_guard_records_the_tree_built_only_after_a_pass() {
+        for slot_copy in [false, true] {
+            let root = crate::testing::TempDir::new("slot", "tree-guard");
+            let lane = copy_lane(&root);
+            let record = root
+                .join("worktrees/.cache/o/r/slot-1/target")
+                .join(build_tree::RECORD);
+            let run = |script: &str| {
+                let taken = serde_json::json!({
+                    "repo": "o/r", "slot": 1,
+                    "job_build_dir": if slot_copy { "slot_copy" } else { "slot" },
+                    "check_env": ["CARGO_TARGET_DIR={slot_dir}/target"],
+                    "copy_back": false,
+                });
+                let to_record = std::cell::RefCell::new(None);
+                let hold = copy::Hold::default();
+                let (_gone, rx) = mpsc::channel::<()>();
+                let mut command = Process::new("sh");
+                command.args(["-c", script]);
+                command.current_dir(&lane);
+                run_guarded(
+                    &mut command,
+                    None,
+                    &rx,
+                    &Steps {
+                        record: &|| true,
+                        claim: &|| Claimed::Taken,
+                        env: &|| {
+                            let (env, made, _) = slot_env(&taken, &lane)?;
+                            to_record.replace(tree_to_record(&env, made.as_ref(), &lane));
+                            hold.set(made);
+                            Ok(env)
+                        },
+                        dir: &|| hold.dir(&lane),
+                        started: &|_| true,
+                        ended: &|| {},
+                        built: &|| record_built(to_record.borrow().as_ref()),
+                        free: &|| {
+                            hold.copy_back(|| Ok::<_, String>(()));
+                        },
+                        late: &|| false,
+                    },
+                )
+            };
+            assert_eq!(run("exit 3"), 3);
+            assert!(
+                !record.exists(),
+                "a failed command records (copy {slot_copy})"
+            );
+            assert_eq!(run("true"), 0);
+            assert!(record.exists(), "a pass records (copy {slot_copy})");
+            // A command that changes the sources it builds: not recorded.
+            assert_eq!(run("sleep 0.05; echo x >> sub/f.txt"), 0);
+            assert!(
+                !record.exists(),
+                "a changed tree is recorded (copy {slot_copy})"
+            );
+        }
     }
 
     #[test]

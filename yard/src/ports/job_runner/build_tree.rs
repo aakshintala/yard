@@ -18,6 +18,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
 use serde_json::Value;
 
@@ -98,9 +99,19 @@ pub fn prepare(
 ) -> io::Result<Prepared> {
     let existed = target.is_dir();
     fs::create_dir_all(target)?;
-    let Some(tree) = tree_id(tree_dir, &target.join(INDEX)) else {
-        let _ = fs::remove_file(target.join(PENDING));
-        return Ok(Prepared::NoTree);
+    let tree = match tree_id(tree_dir, &target.join(INDEX)) {
+        Ok(Some(tree)) => tree,
+        Ok(None) => {
+            let _ = fs::remove_file(target.join(PENDING));
+            return Ok(Prepared::NoTree);
+        }
+        // A git worktree whose tree cannot be read: what the directory holds
+        // cannot be told from this tree, so the build starts cold.
+        Err(why) => {
+            fs::remove_dir_all(target)?;
+            fs::create_dir_all(target)?;
+            return Ok(Prepared::Removed(why));
+        }
     };
     let recorded = fs::read_to_string(target.join(RECORD)).ok();
     remove_if_there(&target.join(RECORD))?;
@@ -124,12 +135,57 @@ pub fn prepare(
 }
 
 /// After a build into `target` that passed: the tree [`prepare`] kept becomes
-/// the directory's record. Nothing when no build was prepared.
-pub fn built(target: &Path) -> io::Result<()> {
-    match fs::rename(target.join(PENDING), target.join(RECORD)) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        renamed => renamed,
+/// the directory's record, when the sources the build ran in (`tree_dir`) are
+/// still that tree. A command that changed them while it ran, or a tree that
+/// cannot be read now, leaves no record: the artifacts may be of other
+/// sources, so the next build cleans. Nothing when no build was prepared.
+pub fn built(tree_dir: &Path, target: &Path) -> io::Result<()> {
+    let pending = match fs::read_to_string(target.join(PENDING)) {
+        Ok(pending) => pending,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    // A file written after the build was prepared may have been another
+    // tree's while it compiled and put back since, which its content no
+    // longer shows: its mtime does.
+    let prepared_at = fs::metadata(target.join(PENDING)).and_then(|meta| meta.modified())?;
+    match tree_id(tree_dir, &target.join(INDEX)) {
+        Ok(Some(now)) if now == pending.trim() && !written_since(tree_dir, prepared_at) => {
+            fs::rename(target.join(PENDING), target.join(RECORD))
+        }
+        _ => remove_if_there(&target.join(PENDING)),
     }
+}
+
+/// Whether any file git sees in `dir` (tracked or new, not ignored) was
+/// modified after `since`; true too when that cannot be told.
+fn written_since(dir: &Path, since: SystemTime) -> bool {
+    let Ok(listed) = Command::new("git")
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .current_dir(dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return true;
+    };
+    if !listed.status.success() {
+        return true;
+    }
+    String::from_utf8_lossy(&listed.stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .any(|path| {
+            fs::symlink_metadata(dir.join(path))
+                .and_then(|meta| meta.modified())
+                .is_ok_and(|modified| modified > since)
+        })
 }
 
 fn remove_if_there(path: &Path) -> io::Result<()> {
@@ -153,9 +209,9 @@ fn only_records(target: &Path) -> io::Result<bool> {
 /// The tree id of the worktree `dir` as its files are: its index copied to
 /// `scratch`, every change added to that copy, and the copy written as a
 /// tree. The worktree's own index is not touched. `None` when `dir` is not
-/// a git worktree.
-fn tree_id(dir: &Path, scratch: &Path) -> Option<String> {
-    let git = |args: &[&str]| {
+/// a git worktree (`Ok(None)`); any other failure is an `Err`.
+fn tree_id(dir: &Path, scratch: &Path) -> Result<Option<String>, String> {
+    let git = |args: &[&str]| -> Result<String, String> {
         let output = Command::new("git")
             .args(args)
             .current_dir(dir)
@@ -164,11 +220,16 @@ fn tree_id(dir: &Path, scratch: &Path) -> Option<String> {
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .map_err(|error| format!("running git {}: {error}", args[0]))?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        } else {
+            Err(format!(
+                "git {} exited {}",
+                args[0],
+                output.status.code().unwrap_or(-1)
+            ))
+        }
     };
     let index = Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-path", "index"])
@@ -176,18 +237,23 @@ fn tree_id(dir: &Path, scratch: &Path) -> Option<String> {
         .env_remove("GIT_INDEX_FILE")
         .stderr(Stdio::null())
         .output()
-        .ok()
-        .filter(|output| output.status.success())?;
+        .map_err(|error| format!("running git rev-parse: {error}"))?;
+    if !index.status.success() {
+        return Ok(None);
+    }
     let index = PathBuf::from(String::from_utf8_lossy(&index.stdout).trim());
     let _ = fs::remove_file(scratch);
     // A worktree with no index yet starts from an empty one; the copy keeps
     // its file stats, so only changed files are read.
     if index.is_file() {
-        fs::copy(&index, scratch).ok()?;
+        fs::copy(&index, scratch).map_err(|error| format!("copying the index: {error}"))?;
     }
     let tree = git(&["add", "-A", "--", "."]).and_then(|_| git(&["write-tree"]));
     let _ = fs::remove_file(scratch);
-    tree.filter(|tree| !tree.is_empty())
+    match tree? {
+        tree if tree.is_empty() => Err("git write-tree printed nothing".to_string()),
+        tree => Ok(Some(tree)),
+    }
 }
 
 /// Run `cargo clean -p` into `target` for every workspace member under
@@ -237,8 +303,8 @@ fn cargo(env: &[(String, String)]) -> Command {
 }
 
 /// Each cargo workspace among the `Cargo.toml` files git sees under
-/// `build_dir`, tracked or new but not ignored: its root and its members as `name@version`. A manifest cargo
-/// cannot read is passed over: a build of it fails as well.
+/// `build_dir`, tracked or new but not ignored: its root and its members as
+/// `name@version`. A manifest cargo cannot read is an error.
 fn workspaces(
     build_dir: &Path,
     env: &[(String, String)],
@@ -288,16 +354,25 @@ fn workspaces(
             .arg(&manifest)
             .output()
             .map_err(|error| format!("running cargo metadata: {error}"))?;
-        let Some(metadata) = output
-            .status
-            .success()
-            .then(|| serde_json::from_slice::<Value>(&output.stdout).ok())
-            .flatten()
-        else {
-            continue;
-        };
+        // A manifest that cannot be read leaves its crates unknown, so none
+        // can be cleaned: fail, and the caller starts the build cold.
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let last = said.lines().rev().find(|line| !line.trim().is_empty());
+            return Err(format!(
+                "cargo metadata of {} exited {}: {}",
+                manifest.display(),
+                output.status.code().unwrap_or(-1),
+                last.unwrap_or("").trim()
+            ));
+        }
+        let metadata = serde_json::from_slice::<Value>(&output.stdout)
+            .map_err(|error| format!("cargo metadata of {}: {error}", manifest.display()))?;
         let Some(root) = metadata["workspace_root"].as_str().map(PathBuf::from) else {
-            continue;
+            return Err(format!(
+                "cargo metadata of {} named no workspace root",
+                manifest.display()
+            ));
         };
         let mut members = Vec::new();
         for package in metadata["packages"].as_array().into_iter().flatten() {
