@@ -113,12 +113,17 @@ pub(super) fn find_with_id(st: &mut State) -> Option<(u64, &mut System)> {
 /// Opens System as a place picked on Home, and reads it.
 pub fn open(st: &mut State) {
     let Some(origin) = st.kept() else { return };
+    // The last page read draws at once, as of its read, while this one is under way.
+    let (at, read) = match st.last.system(&origin) {
+        Some((at, sys)) => (at, Read::Ready(sys)),
+        None => (0, Read::Loading),
+    };
     super::open_place(
         st,
         Screen::System(System {
             origin,
-            read: Read::Loading,
-            at: 0,
+            read,
+            at,
             failed_at: None,
             list: List::Running,
             menu: false,
@@ -155,30 +160,35 @@ pub(super) fn reveal(st: &mut State, tx: &mut Tx) -> bool {
 
 pub fn refresh(st: &mut State) {
     let now = (st.device.now)();
-    let Some(s) = find(st) else { return };
+    let Some((id, s)) = find_with_id(st) else { return };
     s.seq += 1;
     s.reading = true;
     let (origin, seq) = (s.origin.clone(), s.seq);
     // The report is read apart from the page and lands by itself, so a slow report holds nothing
     // up; a report that fails keeps the last one read, as of when it was read.
     let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin).ok();
-    let started = super::run(st, work, move |st, answer, _| landed(st, seq, now, answer));
+    let started = super::run(st, work, move |st, answer, _| landed(st, id, seq, now, answer));
     if !started {
-        landed(st, seq, now, None);
+        landed(st, id, seq, now, None);
         return;
     }
     let Some(s) = find(st) else { return };
     let origin = s.origin.clone();
     let work = move |fetch: &dyn crate::client::Fetch| crate::client::rounds::get(fetch, &origin).ok();
-    let started = super::run(st, work, move |st, report, _| landed_rounds(st, seq, now, report));
+    let started = super::run(st, work, move |st, report, _| landed_rounds(st, id, seq, now, report));
     if !started {
-        landed_rounds(st, seq, now, None);
+        landed_rounds(st, id, seq, now, None);
     }
 }
 
-/// The rounds report asked for with read `seq` came back, or `None` when it failed.
-fn landed_rounds(st: &mut State, seq: u64, at: i64, report: Option<Rounds>) {
-    let Some(s) = find(st) else { return };
+/// The rounds report asked for with read `seq` of the screen `id` came back, or `None` when it
+/// failed. A read of an earlier screen of System changes nothing: its `seq` counts from the
+/// same start as this screen's.
+fn landed_rounds(st: &mut State, id: u64, seq: u64, at: i64, report: Option<Rounds>) {
+    let Some((now, s)) = find_with_id(st) else { return };
+    if now != id {
+        return;
+    }
     match report {
         Some(report) if seq > s.rounds_ok => {
             s.rounds = Some(Box::new(report));
@@ -194,7 +204,8 @@ fn landed_rounds(st: &mut State, seq: u64, at: i64, report: Option<Rounds>) {
 /// Lands a rounds answer as if read `seq` returned it.
 #[cfg(test)]
 pub(super) fn land_rounds_for_test(st: &mut State, seq: u64, at: i64, report: Option<Rounds>) {
-    landed_rounds(st, seq, at, report);
+    let Some((id, _)) = find_with_id(st) else { return };
+    landed_rounds(st, id, seq, at, report);
 }
 
 /// The read on the page's schedule while System is open (console-api.md, Refresh): what Home
@@ -210,12 +221,13 @@ pub(super) fn tick(st: &mut State) -> bool {
     }
 }
 
-/// Read `seq`, asked for at `at`, came back, or `None` for none. A read that fails after one that
-/// landed keeps what is drawn, as of when it was read, and marks `yardd` not answering since the
-/// first read that failed.
-fn landed(st: &mut State, seq: u64, at: i64, answer: Option<client::System>) {
-    let Some(s) = find(st) else { return };
-    if s.seq != seq {
+/// Read `seq` of the screen `id`, asked for at `at`, came back, or `None` for none. A read of an
+/// earlier screen of System is not this screen's and changes nothing, nor does the cache keep it.
+/// A read that fails after one that landed keeps what is drawn, as of when it was read, and marks
+/// `yardd` not answering since the first read that failed.
+fn landed(st: &mut State, id: u64, seq: u64, at: i64, answer: Option<client::System>) {
+    let Some((now, s)) = find_with_id(st) else { return };
+    if now != id || s.seq != seq {
         return;
     }
     s.reading = false;
@@ -235,6 +247,9 @@ fn landed(st: &mut State, seq: u64, at: i64, answer: Option<client::System>) {
             }
             s.at = at;
             s.failed_at = None;
+            let origin = s.origin.clone();
+            st.last.keep_system(&origin, at, &sys);
+            let Some(s) = find(st) else { return };
             s.read = Read::Ready(Box::new(sys));
         }
         None => {

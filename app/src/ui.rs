@@ -89,6 +89,7 @@ mod emoji;
 pub mod enrol;
 mod hide;
 pub mod icons;
+mod last;
 mod lines;
 pub mod links;
 pub mod mac;
@@ -97,7 +98,6 @@ pub mod mark;
 mod measure;
 mod new_thread;
 mod notify;
-mod notify_buttons;
 mod owner_cards;
 mod pause;
 mod phone_box;
@@ -224,6 +224,9 @@ pub struct State {
     /// Reads whose answer has arrived, stale or not; lets a test wait for one.
     #[cfg(test)]
     pub landed: u32,
+    /// Answers of `run` applied on the UI thread; lets a test wait for the answer it asked for.
+    #[cfg(test)]
+    pub(crate) ran: u32,
     /// The open screens, by id, the one drawn last on top. Rune's stack holds the ids; a screen
     /// it has popped stays here until its slide out is over.
     nav: NavigationStackState<u64>,
@@ -323,6 +326,8 @@ pub struct State {
     pub(crate) keep_session: bool,
     /// The state `--measure-state` puts the window in (`measure.rs`).
     measure: Option<measure::Run>,
+    /// The last System and Tickets reads that landed, drawn when either opens again (`last`).
+    last: last::Last,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -382,6 +387,7 @@ impl State {
             unsaved: false,
             keep_session: true,
             measure: None,
+            last: last::Last::default(),
             spare_zoom: StageZoom::default(),
             spare_swipe: Default::default(),
             dismissals: Default::default(),
@@ -410,6 +416,8 @@ impl State {
             settings_landed: 0,
             #[cfg(test)]
             landed: 0,
+            #[cfg(test)]
+            ran: 0,
             nav: stack(0),
             screens: vec![(0, screen)],
             next: 1,
@@ -823,7 +831,13 @@ fn run<T: Send + 'static>(
     let fetch = Arc::clone(&st.fetch);
     rune::task::spawn("read", move || {
         let answer = work(&*fetch);
-        handle.update(move |st, tx| done(st, answer, tx));
+        handle.update(move |st, tx| {
+            done(st, answer, tx);
+            #[cfg(test)]
+            {
+                st.ran += 1;
+            }
+        });
         #[cfg(test)]
         posted::bump();
     })
@@ -1346,16 +1360,8 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     let count = handle.clone();
     // A press on a notification, set before the app runs so the one that launched it comes too.
     let pressed = handle.clone();
-    crate::platform::notify::on_press(move |press| {
-        use crate::platform::notify::Press;
-        pressed.update(move |st, _| match press {
-            Press::Open(thread) => notify::pressed(st, thread),
-            Press::Answer {
-                allow,
-                card,
-                origin,
-            } => notify_buttons::pressed(st, allow, card, origin),
-        });
+    crate::platform::notify::on_press(move |thread| {
+        pressed.update(move |st, _| notify::pressed(st, thread));
     });
     app.init(move || {
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));

@@ -1,7 +1,6 @@
 //! `GET /api/topics/{id}`: one thread, and `POST /api/topics/{id}/reply`: the owner's reply in it.
 //! The cards a thread carries, and their answers: `POST /api/questions/{id}/answer` for a
-//! question's option or a form card's button (console-cards.md), and `POST /api/permissions/{id}`
-//! (console-api.md, Amendment 8).
+//! question's option or a form card's button (console-cards.md).
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -127,30 +126,6 @@ pub fn answer_card(
     }
     let path = format!("/api/questions/{id}/answer");
     signed::write_if_asked(fetch, passkey, origin, &path, body.as_bytes()).map(|_| ())
-}
-
-/// `POST <origin>/api/permissions/<id>`: `allow` or `deny`, with the note a deny may carry.
-pub fn permission(
-    fetch: &dyn Fetch,
-    origin: &str,
-    id: &str,
-    allow: bool,
-    note: &str,
-) -> Result<(), WriteError> {
-    let body =
-        serde_json::json!({ "answer": if allow { "allow" } else { "deny" }, "note": note.trim() });
-    let url = format!("{origin}/api/permissions/{id}");
-    write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
-}
-
-/// `GET <origin>/api/permissions/<id>`: the whole input of a request whose thread read cut it
-/// (`input_more`), secret removal applied.
-pub fn permission_input(fetch: &dyn Fetch, origin: &str, id: &str) -> Result<String, ReadError> {
-    #[derive(Deserialize)]
-    struct Whole {
-        input: String,
-    }
-    super::read::<Whole>(fetch, &format!("{origin}/api/permissions/{id}")).map(|w| w.input)
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -354,8 +329,6 @@ pub struct Post {
     /// On a question: whom it asks, `owner` or a role.
     #[serde(default)]
     pub to: Option<String>,
-    #[serde(default)]
-    pub permission: Option<Permission>,
     /// On the owner's posts: each role that has picked it up, and when.
     #[serde(default)]
     pub picked_up: Vec<PickedUp>,
@@ -422,47 +395,6 @@ pub struct CardAnswer {
     pub source: String,
     #[serde(default)]
     pub values: Map<String, Value>,
-}
-
-/// A permission request from a role's harness (console-api.md, Amendment 8).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub struct Permission {
-    /// A number or a string: it goes in the write's address as it is.
-    pub id: Value,
-    pub tool: String,
-    #[serde(default)]
-    pub reason: String,
-    #[serde(default)]
-    pub input: String,
-    /// The input is longer than what is drawn before "Show all".
-    #[serde(default)]
-    pub input_more: bool,
-    /// Values secret removal took out of the input.
-    #[serde(default)]
-    pub hidden: u32,
-    pub asked_at: i64,
-    #[serde(default)]
-    pub expires_at: Option<i64>,
-    /// `waiting`, `allowed`, `denied` or `expired`.
-    pub state: String,
-    #[serde(default)]
-    pub note: Option<String>,
-    /// Times the same tool and input was asked in the last 7 days.
-    #[serde(default)]
-    pub asked_before: u32,
-    /// When it was allowed or denied, when `yardd` says.
-    #[serde(default)]
-    pub answered_at: Option<i64>,
-}
-
-impl Permission {
-    /// The id as it goes in an address.
-    pub fn key(&self) -> String {
-        match &self.id {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        }
-    }
 }
 
 /// The form card version the app draws (console-cards.md, The format).
@@ -609,13 +541,6 @@ mod tests {
             let old = read(serde_json::json!({ "members": members }));
             assert_eq!(old.direct_role(), None, "{members}");
         }
-    }
-
-    #[test]
-    fn a_permissions_whole_input_reads_from_the_consoles_fixture() {
-        let fake = Fake::console();
-        fake.serve("/api/permissions/21", fixture!("permissions/21.json"));
-        assert!(!permission_input(&fake, ORIGIN, "21").unwrap().is_empty());
     }
 
     #[test]
@@ -844,23 +769,6 @@ mod tests {
             answer_card(&fake, &Passkeys::signing(), ORIGIN, 40, "go", &values).unwrap_err();
         assert!(refused.line().contains("too long"), "{refused:?}");
         assert_eq!(fake.written().len(), 2, "the long one is not sent");
-    }
-
-    #[test]
-    fn a_permission_answer_is_allow_or_deny_with_its_note() {
-        let fake = Fake::console();
-        permission(&fake, ORIGIN, "p7", true, "").unwrap();
-        permission(&fake, ORIGIN, "p7", false, " Not on main. ").unwrap();
-        let sent = bodies(&fake);
-        assert_eq!(sent[0].0, format!("{ORIGIN}/api/permissions/p7"));
-        assert_eq!(
-            sent[0].1,
-            serde_json::json!({"answer": "allow", "note": ""})
-        );
-        assert_eq!(
-            sent[1].1,
-            serde_json::json!({"answer": "deny", "note": "Not on main."})
-        );
     }
 
     #[test]

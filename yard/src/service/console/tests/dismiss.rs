@@ -168,9 +168,9 @@ fn a_park_or_a_permission_is_refused_and_nothing_is_written() {
     };
     let permission = request.post.unwrap();
     let before = needs_you(&world);
-    for id in [alert, permission] {
-        assert!(before.contains(&id), "{id} in {before:?}");
-    }
+    assert!(before.contains(&alert), "{alert} in {before:?}");
+    // A permission request is in no read (D-1184-1), yet still refused.
+    assert!(!before.contains(&permission), "{before:?}");
     let posts = all_posts(&world);
 
     for (what, body) in [
