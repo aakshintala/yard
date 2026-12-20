@@ -46,6 +46,7 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 120_000,
             permission_wait_secs: None,
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
     };
@@ -115,6 +116,7 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
             token: String::new(),
             compact_window_tokens: 0,
             permission_wait_secs: None,
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Helper)
     };

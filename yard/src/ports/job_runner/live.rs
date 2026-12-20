@@ -605,6 +605,15 @@ pub struct Order {
     /// other job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
+    /// An activation's Claude Code settings, JSON: the owner's auto-mode
+    /// rules and the authority file ([`super::ActivationJob::auto_mode_settings`]).
+    /// On Claude Code the supervisor writes them to `settings.json` in the
+    /// job's directory, with `cleanupPeriodDays` merged in when the order
+    /// keeps its session, and passes that file with `--settings`, which
+    /// Claude Code takes once (`docs/design/harness.md`, "An activation's
+    /// launch"). `None` for every other job: a lane or a job never ratifies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_mode_settings: Option<String>,
     /// The most input plus output tokens a model job may use: a builtin
     /// job's supervisor stops it once its turns reach this. `None`: no
     /// limit.

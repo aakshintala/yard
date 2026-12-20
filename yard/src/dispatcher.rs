@@ -529,6 +529,7 @@ impl Dispatcher {
         self.read_hand_prs();
         self.sync_issues();
         self.ask_triage();
+        self.group_failures();
         self.read_hosts();
         self.read_serving();
         // The watch's conditions alert as they open (D-1148-1).

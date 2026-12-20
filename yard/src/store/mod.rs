@@ -41,6 +41,8 @@ mod experiment;
 mod files;
 mod finding_causes;
 pub use finding_causes::{CauseReason, CauseSet};
+mod failure_groups;
+pub use failure_groups::{CI_TESTS_FAILED, FAILURE_GROUPED};
 mod filings;
 pub use filings::{FLAKY_TITLE, FlakeLine, Quarantine, TRIAGE_ASKED};
 mod flakes;

@@ -870,7 +870,12 @@ fn an_unpark_with_no_new_commit_parks_ci_failed_again() {
     };
 
     assert_eq!(report.reason, ParkReason::CiFailed);
-    assert_eq!(world.record(ticket)[before..], ["parked"]);
+    // The pipeline has no `fix_ci` job, so the failed tests are recorded for
+    // the failure groups before the park.
+    assert_eq!(
+        world.record(ticket)[before..],
+        ["ci.tests_failed", "parked"]
+    );
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
 
