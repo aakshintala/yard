@@ -232,8 +232,7 @@ impl Fetch for Http {
 
     fn get_slow(&self, url: &str) -> Result<Answer, NoAnswer> {
         answer(
-            self.0
-                .get(url)
+            self.session(self.0.get(url), url)
                 .config()
                 .timeout_global(Some(self.2))
                 .build()
@@ -802,7 +801,8 @@ mod tests {
         http.set_token("https://other.example", Some("theirs".into()));
         let _ = http.get_session(&format!("{origin}/api/tickets/38/sessions"));
         let _ = http.get(&format!("{origin}/api/inbox"));
-        for _ in 0..2 {
+        let _ = http.get_slow(&format!("{origin}/api/system"));
+        for _ in 0..3 {
             let head = heads.recv().unwrap().to_ascii_lowercase();
             assert!(head.contains("authorization: bearer tok123\r\n"), "{head}");
             assert!(!head.contains("theirs"), "{head}");
