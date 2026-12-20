@@ -325,9 +325,10 @@ fn control(s: &Setting, k: &Kit) -> El {
             .invalid(s.refused.is_some())
             .read_only(s.busy)
             .input_mode(mode)
-            .on_edit(|st: &mut State| match st.top_mut() {
-                Screen::Setting(s) => &mut s.value,
-                _ => unreachable!("the field is drawn only on its screen"),
+            .on_edit_opt(|st: &mut State| match st.top_mut() {
+                Screen::Setting(s) => Some(&mut s.value),
+                // Rune may ask after the screen has gone (t-1177): the event is dropped.
+                _ => None,
             })
             .build(k)
             .key("setting-value")
@@ -600,9 +601,10 @@ pub fn view(s: &Setting, k: &Kit, back: bool, _device: &Device) -> El {
         .placeholder("Why are you changing it?")
         .width(None)
         .read_only(s.busy)
-        .on_edit(|st: &mut State| match st.top_mut() {
-            Screen::Setting(s) => &mut s.why,
-            _ => unreachable!("the field is drawn only on its screen"),
+        .on_edit_opt(|st: &mut State| match st.top_mut() {
+            Screen::Setting(s) => Some(&mut s.why),
+            // Rune may ask after the screen has gone (t-1177): the event is dropped.
+            _ => None,
         })
         .build(k)
         .key("setting-why");

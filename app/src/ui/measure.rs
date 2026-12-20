@@ -68,6 +68,8 @@ impl Window for Own {
     }
 
     fn exit(&self, code: i32) {
+        // A `--measure-state` run ends as asked: not an end to report (`ended`).
+        crate::ended::quitting();
         std::process::exit(code);
     }
 }
