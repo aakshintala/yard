@@ -790,6 +790,13 @@ fn first_difference(kept: &str, now: &str) -> Option<String> {
 }
 
 #[test]
+#[should_panic(expected = "the read never landed in")]
+fn a_wait_that_times_out_says_how_long_it_waited() {
+    let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);
+    until_within(&mut rt, Duration::from_millis(20), |_| false);
+}
+
+#[test]
 fn the_tests_measure_with_the_repo_fonts_alone() {
     let rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);
     assert_eq!(rt.font_families(), ("Inter", "IBM Plex Mono"));
