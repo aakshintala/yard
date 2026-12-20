@@ -2569,6 +2569,37 @@ mod tests {
         assert!(!cache.exists());
     }
 
+    /// t-1230: a split check asking for a test slot while the host's holds
+    /// are not restored is held with `restoring` and launches no tests; once
+    /// the restore is done it gets the slot.
+    #[test]
+    fn a_split_checks_tests_wait_for_the_restore_then_get_a_test_slot() {
+        use crate::service::gate::HeldBack;
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let id = ticket(&store, "t", &[]).id;
+        let repo = store.ticket(id).unwrap().repo;
+        let shared = Shared::new(1);
+        let slots = shared.slots(&host);
+        slots.set_test_caps(1, None);
+        slots.set_restoring(true);
+        let need = Need::of(&config, &repo, id);
+        let none = |_: &HeldBack| {};
+        assert_eq!(
+            slots.take_test("split", &need, Duration::ZERO, &none),
+            Err(HeldBack::Test {
+                why: Box::new(HeldBack::Restoring)
+            })
+        );
+        assert_eq!(slots.test_number("split"), None, "no test slot is held");
+        slots.set_restoring(false);
+        assert_eq!(
+            slots.take_test("split", &need, Duration::ZERO, &none),
+            Ok(1)
+        );
+    }
+
     /// t-1230: a check the gate starts on a worker host before the worker's
     /// holds are restored takes a slot a running `yard slot run` still holds,
     /// so the host runs more builds than its cap once they are restored.
