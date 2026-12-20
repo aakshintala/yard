@@ -441,6 +441,9 @@ fn main_reading(
         dispatcher.tick().unwrap();
         red.push(shared.lock().red.contains(repo));
     }
+    // t-1209: wait out the backup the first tick started, or the test's
+    // directory can go while it still writes its `.partial`.
+    dispatcher.settle();
     let store = Store::open(&config.database, clock).unwrap();
     let alerts = store
         .read_posts(&crate::store::PostFilter {
@@ -1179,4 +1182,23 @@ fn an_answered_read_of_main_closes_a_holderless_github_condition() {
     fake.advance(Duration::from_secs(40 * 60));
     dispatcher.tick().unwrap();
     assert_eq!(github_alerts(&store), Vec::<String>::new());
+}
+
+/// t-1209: `main_reading` ends with no backup thread running. It ticks a
+/// dispatcher that starts the hourly backup on its own thread and never
+/// settles it, so the test's directory can go while the copy still writes
+/// its `.partial`.
+#[test]
+fn main_reading_leaves_no_backup_running() {
+    let (config, _dir) = config("main-no-backup-left");
+    let dir = config.service.backup_dir.clone();
+    let _ = main_failing(&config, vec!["nightly"]);
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        !names.iter().any(|name| name.ends_with(".partial")),
+        "a backup is still being written: {names:?}"
+    );
 }
