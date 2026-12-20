@@ -393,6 +393,32 @@ fn a_merge_of_a_main_the_clone_had_not_fetched_is_no_workflow_edit() {
     assert_eq!(edits.paths, [".github/workflows/ci.yml"]);
 }
 
+/// A workflow main changed after the branch forked, and the branch did
+/// not, is `behind`: GitHub refuses to create the branch without
+/// `workflows`. A file the branch edits is not, and a merge of main
+/// leaves nothing behind (t-1170).
+#[test]
+fn a_workflow_only_main_changed_after_the_fork_is_behind() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let path = &worktree.path;
+    sandbox.write(path, ".github/workflows/own.yml", "on: push\n");
+    sandbox.git.commit(&worktree, "t-7: own ci").unwrap();
+    sandbox.push_to_main("other", ".github/workflows/app.yml", "on: push\n");
+
+    let read = sandbox.git.workflow_files(&worktree).unwrap();
+    assert_eq!(read.remote, None);
+    assert_eq!(read.behind, [".github/workflows/app.yml"]);
+    assert_eq!(
+        crate::conductor::workflow_edits(&read.files).paths,
+        [".github/workflows/own.yml"]
+    );
+
+    sandbox.run(path, &["merge", "--quiet", "--no-edit", "origin/main"]);
+    let read = sandbox.git.workflow_files(&worktree).unwrap();
+    assert_eq!(read.behind, Vec::<String>::new());
+}
+
 /// The close's compare reads `refs/yard/closed/<ticket>`, the ref the
 /// save updates, not the push branch (parks.md section 3b).
 #[test]

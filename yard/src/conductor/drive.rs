@@ -1071,9 +1071,12 @@ const SESSION_REFUSED: &str = "session_refused";
 /// Whether a failed job's final text is a harness refusing to resume a
 /// session it does not hold.
 fn session_refused(text: &str) -> bool {
-    // Claude's wording, and Fiber's hub refusing to subscribe to a session
-    // it does not hold.
-    text.contains("No conversation found") || text.contains("hub rejected subscribe")
+    // Claude's wording; Fiber's hub refusing to subscribe to a session it
+    // does not hold, or refusing the `model` switch a resumed session is
+    // sent before its prompt (t-1165).
+    text.contains("No conversation found")
+        || text.contains("hub rejected subscribe")
+        || text.contains("hub rejected model")
 }
 
 /// The `job.retried` rule of a job started again on the next entry of its

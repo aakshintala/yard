@@ -296,6 +296,36 @@ The owner learns of a waiting card from Needs you. The console has no way to rea
 | Config | `[owner] permission_wait_secs`, `[owner] permission_open`: kept settings in the sense of settings.md, read from the file only. A role cannot change how long or how many requests may wait on the owner |
 | Store | `permission_requests`: id, activation, role, tool, input as shown, values removed, reason, session, post, asked at, expires at, state, note, `why`, answered at |
 
+## An activation's launch
+
+An activation runs on Claude Code with a stripped launch, whatever the role (t-1164, D-1164-1). The startup material is the same for every role, so every role gets it; the coordinator is only the sample it is measured on. `harness::Startup` holds it, `claude::startup_args` and `claude::STARTUP_ENV` add it, and `builtin.rs` sets it for a job of kind `activation` on Claude. No other job and no other harness gets it.
+
+| Launch | Takes out |
+|---|---|
+| `--disable-slash-commands` | The skill listing |
+| `--strict-mcp-config` | Every MCP server but the ones `--mcp-config` names: the permission prompt tool stays (section 4) |
+| `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` | The owner's global CLAUDE.md and any other CLAUDE.md |
+| `ENABLE_CLAUDEAI_MCP_SERVERS=false` | The claude.ai connectors and their deferred-tool lists |
+| `--append-system-prompt-file <job dir>/system.md` | Nothing: it adds the brief's fixed part to the system prompt (roles.md section 6, "The cached block") |
+
+All of these are launch flags and environment of the one process. None changes `~/.claude/settings.json`, a credential or a permission. Rejected: `--bare`, which drops the OAuth sign-in; `--safe-mode`, which also turns off the compaction hooks (roles.md section 10, What the harness must do); `--setting-sources` without `user`, which drops the owner's permissions. The agent listing stays, parked for the owner: OPEN whether to take out the Agent tool (`--tools`, `--disallowedTools`). It is a permission change, which t-1164 may not make, and roles.md section 7 lets a role use subagents. The option is to drop the Agent tool from every activation and let a role that needs a subagent ask for it; until the owner decides, the listing is paid on every activation.
+
+Where the fixed part goes. Claude Code marks a cache breakpoint at the end of the system prompt and at the last message only, so a prefix inside the first user message is never read from the cache by another session. The live runner splits the brief at the fixed part's closing line (`split_fixed` in `launch.rs`), sends the fixed part as the order's `system`, and the subject as the prompt. The worker writes `system` to `system.md` in the job directory and passes its absolute path. A resume carries no `system`: the session keeps the system prompt it started with. Checked against the real CLI: a session started with `--session-id` and `--append-system-prompt-file` naming a codeword, then resumed with `--resume` and no system flag, answered the codeword. A harness with no system prompt file gets `system` first in its prompt.
+
+Measured on a lane, one activation brief, call 1 (12-19):
+
+| Launch | Cache write (tokens) |
+|---|---|
+| Plain, fixed part in the prompt, a second subject | about 9,100 rewritten every run |
+| Stripped, fixed part in `system.md`, first run | 29,729 |
+| Stripped, fixed part in `system.md`, a second subject | 2,732 |
+
+The strip flags took about 1,300 tokens off the lane's own startup (24.2k to 22.9k: slash commands 1.6k, CLAUDE.md files 1.0k). A lane has none of the owner's skills or connectors; on the owner's machine they were about 13k of an activation's 29k (t-1164).
+
+Before, on the coordinator (12-19): 120 activations cost $48.39, about $0.40 each, with about 35.7k cache-write tokens each (43.2M read, 4.29M written, 275k out at $0.20, $8 and $20 a million). The after numbers are the 24-hour sample t-1164 names. UNVERIFIED: that call-1 cache writes average under 15k tokens and a coordinator activation under $0.25; nobody has taken the sample, which needs a day of activations after deploy, and its numbers go in the PR.
+
+The cache lifetime stays 1 hour (D-1164-1, 2c). The 5-minute and 1-hour entries are kept apart: switching one session's lifetime rewrote all 29,860 tokens. With the fixed part in the system prompt, it is one 1-hour entry the role's activations share, read at $0.20 a million. A 5-minute activation would write that prefix again, about 25k tokens or $0.12 more, whenever no activation of the role ran in the last 5 minutes. All it saves is on the subject, about 8k tokens at $3 a million less: $0.024 an activation, under the $0.03 D-1164-1 set. Only ticketless commitment and wake firings are never resumed (roles.md section 10), and they cost $3.59 of the coordinator's day.
+
 ## Cost
 
 - A resume costs what the harness charges for it; the layer adds no model call.
@@ -309,6 +339,7 @@ The owner learns of a waiting card from Needs you. The console has no way to rea
 |---|---|
 | spec 4.4 | Each step is a model job started by yard's own harness layer (this document) |
 | roles.md section 3, "An activation delegates" | Helper jobs are `yard job run` (section 1), with no change in `delegate` |
+| roles.md section 6, "The cached block" | The brief's fixed part is the system prompt of an activation on Claude Code, launched stripped (An activation's launch) |
 | roles.md section 7 | Which harness runs a role's job is set by `[harness.<name>]` |
 | roles.md section 10, Boundaries | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
 | roles.md section 10, Looking things up | The session log of section 3, and its commands |

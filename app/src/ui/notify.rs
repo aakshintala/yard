@@ -241,6 +241,22 @@ fn kept(st: &State) -> Vec<Kept> {
     st.prefs.get(KEPT).unwrap_or_default()
 }
 
+/// The consoles of the devices kept for this one.
+pub(super) fn kept_origins(st: &State) -> impl Iterator<Item = String> {
+    kept(st).into_iter().map(|k| k.origin)
+}
+
+/// Test only: keeps device `id` of `origin` for this one, as a subscription does.
+#[cfg(test)]
+pub(super) fn remember_device(st: &mut State, origin: &str, id: u64) {
+    let mut all = kept(st);
+    all.push(Kept {
+        origin: origin.into(),
+        id,
+    });
+    st.prefs.set(KEPT, &all).unwrap();
+}
+
 fn save(st: &mut State, all: &[Kept]) -> Result<(), rune::prefs::PrefsError> {
     if all.is_empty() {
         st.prefs.remove(KEPT)
@@ -329,7 +345,7 @@ mod tests {
     use crate::platform::notify::{answer, set_permission, settings_opened};
     use crate::ui::settings::tests::{reach, settings};
     use crate::ui_tests::{
-        KEPT as ORIGIN, PHONE, click, compare, has, read, runtime, texts, until,
+        KEPT as ORIGIN, PHONE, click, compare, has, read, runtime, texts, until, until_within,
     };
 
     /// A subscription answer that arrives while the permission is on and the address is the one
@@ -405,6 +421,8 @@ mod tests {
     /// the same key, the public half of the one pair made the first time.
     #[test]
     fn every_subscription_sends_the_one_key_made_the_first_time() {
+        // Three reads in a row on a host busy with the whole suite outlast `until`'s 10 seconds.
+        const LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
         set_permission(Allowed::NotAsked);
         answer(Allowed::Yes);
         let fake = Arc::new(Fake::console());
@@ -412,12 +430,12 @@ mod tests {
         fake.answer_writes(200, r#"{"ok":true,"id":7,"text":"on"}"#);
         let mut rt = sheet(&fake);
         click(&mut rt, "notifications-turn-on");
-        until(&mut rt, |st| st.notify.allowed == Some(Allowed::Yes));
+        until_within(&mut rt, LIMIT, |st| st.notify.allowed == Some(Allowed::Yes));
         rt.update(|st, _| token(st, Ok(vec![0x0a])));
-        until(&mut rt, |_| fake.written().len() == 1);
+        until_within(&mut rt, LIMIT, |_| fake.written().len() == 1);
         // The address changes: the subscription is sent again.
         rt.update(|st, _| token(st, Ok(vec![0x0b])));
-        until(&mut rt, |_| fake.written().len() == 2);
+        until_within(&mut rt, LIMIT, |_| fake.written().len() == 2);
         let keys: Vec<serde_json::Value> = fake
             .written()
             .iter()

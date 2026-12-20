@@ -225,3 +225,76 @@ fn a_repair_and_a_merge_with_generated_files_share_their_rules_across_tickets() 
         assert!(!shared.contains("t-3") && !shared.contains("t-48"));
     }
 }
+
+/// An activation's fixed part goes to the system prompt, where Claude Code
+/// caches it across sessions (t-1164): two activations on different
+/// subjects get the same `system.md`, their prompts only the rest, and
+/// both start with none of the startup material a role does not use. A
+/// resume keeps the system prompt its session started with.
+#[test]
+fn an_activations_fixed_part_is_its_system_prompt_and_its_launch_is_stripped() {
+    use crate::brief::{FIXED_CLOSE, FIXED_OPEN};
+    use crate::ports::job_runner::builtin::SYSTEM_PROMPT;
+    let setup = Setup::new("activation-system");
+    let runner = setup.runner();
+    setup.record("DONE", "Settled.");
+    fs::write(
+        setup.bin("claude.pre"),
+        "printf '%s %s' \"$CLAUDE_CODE_DISABLE_CLAUDE_MDS\" \"$ENABLE_CLAUDEAI_MCP_SERVERS\" \
+         > \"$dir/strip-$n\"\n",
+    )
+    .unwrap();
+    let fixed = format!("{FIXED_OPEN}The preamble and the charter.\n{FIXED_CLOSE}");
+    let activation = |subject: &str| JobSpec {
+        models: None,
+        kind: JobKind::Activation,
+        brief: format!("{fixed}## Subject\n\n{subject}\n"),
+        activation: Some(super::super::super::ActivationJob {
+            id: 9,
+            model: "example/role".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+            compact_window_tokens: 0,
+            permission_wait_secs: None,
+        }),
+        ..setup.spec(JobKind::Activation)
+    };
+    let mut jobs = Vec::new();
+    for (n, subject) in [(1, "Ticket t-5 parked"), (2, "Topic T-8 asked")] {
+        let key = format!("t-0-activation-{n}-9");
+        let job = runner.start(&key, &activation(subject)).unwrap();
+        runner.wait_for(&job, wait::bound()).unwrap();
+        let system = setup.job_dir(&key).join(SYSTEM_PROMPT);
+        assert_eq!(fs::read_to_string(&system).unwrap(), fixed);
+        let argv = fs::read_to_string(setup.bin(&format!("claude-{n}.argv"))).unwrap();
+        let file = format!("--append-system-prompt-file\n{}\n", system.display());
+        assert!(argv.contains(&file), "{argv}");
+        assert!(argv.contains("--disable-slash-commands\n"), "{argv}");
+        assert!(argv.contains("--strict-mcp-config\n"), "{argv}");
+        let strip = fs::read_to_string(setup.bin(&format!("strip-{n}"))).unwrap();
+        assert_eq!(strip, "1 false");
+        let prompt = delivered(&setup, n);
+        assert!(prompt.contains(subject), "{prompt}");
+        assert!(!prompt.contains("The preamble"), "{prompt}");
+        jobs.push(job);
+    }
+    let next = runner
+        .resume(
+            "t-0-activation-3-9",
+            &jobs[0],
+            &activation("Ticket t-5 parked again"),
+            "What changed.",
+        )
+        .unwrap();
+    runner.wait_for(&next, wait::bound()).unwrap();
+    let argv = fs::read_to_string(setup.bin("claude-3.argv")).unwrap();
+    assert!(argv.contains("--resume\n"), "{argv}");
+    assert!(!argv.contains("--append-system-prompt-file"), "{argv}");
+    assert!(argv.contains("--disable-slash-commands\n"), "{argv}");
+    assert!(
+        !setup
+            .job_dir("t-0-activation-3-9")
+            .join(SYSTEM_PROMPT)
+            .exists()
+    );
+}
