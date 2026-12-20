@@ -387,6 +387,15 @@ fn a_failed_read_offers_try_again() {
     assert!(has(&rt, "tickets-error") && has(&rt, "tickets-try-again"));
 }
 
+/// Waits until the fake has answered `n` reads of the list, which land on the frames after.
+fn wait_answered(fake: &Fake, answered: &dyn Fn(&Fake) -> usize, n: usize) {
+    let start = std::time::Instant::now();
+    while answered(fake) < n {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "the read was not answered");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn the_list_opened_again_draws_the_last_read_at_once_and_keeps_it_when_the_read_fails() {
     let fake = Arc::new(Fake::console());
@@ -396,18 +405,25 @@ fn the_list_opened_again_draws_the_last_read_at_once_and_keeps_it_when_the_read_
     let first = rows(&rt);
     assert!(!first.is_empty());
     // Opened again while its read is held: the last list is drawn, not Loading.
+    let answered = |f: &Fake| f.answered().iter().filter(|u| u.contains("/api/tickets")).count();
     fake.hold_reads("/api/tickets");
     rt.update(|st, _| open(st));
     rt.frame(1.0 / 60.0);
     assert!(read(&mut rt, settled));
     assert_eq!(rows(&rt), first);
     fake.release_reads();
+    // The held read is answered first, so the failing one is counted from after it.
+    wait_answered(&fake, &answered, 2);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
     // Opened again and the read fails: the last list stays, with no error.
-    let before = read(&mut rt, |st| st.landed);
     fake.fail_reads("/api/tickets", Some(500));
     rt.update(|st, _| open(st));
-    until(&mut rt, |st| st.landed > before + 1);
-    rt.frame(1.0 / 60.0);
+    wait_answered(&fake, &answered, 3);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
     assert_eq!(rows(&rt), first);
     assert!(!has(&rt, "tickets-error"));
 }
