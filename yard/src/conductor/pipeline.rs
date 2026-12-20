@@ -365,6 +365,8 @@ impl Pipeline {
             alert: None,
             park: 2,
             reason: ParkReason::JobFailed,
+            per_unpark: None,
+            max_round: None,
         });
         let mut fix = Node::new("fix", NodeType::Job(Brief::Fix), &[("done", "check")]);
         fix.limit = Some(Limit::ROUNDS);
@@ -1185,7 +1187,14 @@ impl Pipeline {
                     .ok()
                     .and_then(|value| value.as_str().map(str::to_string))
                     .unwrap_or_default();
-                let _ = write!(line, " park {} {reason}]", limit.park);
+                let _ = write!(line, " park {} {reason}", limit.park);
+                if let Some(n) = limit.per_unpark {
+                    let _ = write!(line, ", {n} per unpark");
+                }
+                if let Some(max) = limit.max_round {
+                    let _ = write!(line, ", max round {max}");
+                }
+                line.push(']');
             }
             let _ = writeln!(text, "{}", line.trim_end());
         }

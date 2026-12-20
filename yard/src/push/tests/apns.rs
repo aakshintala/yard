@@ -125,8 +125,7 @@ fn clear_text(sent: &Value) -> String {
 /// A device that registered a key is sent the thread's title and id
 /// encrypted to it, which its private key opens, with `mutable-content`;
 /// the visible alert stays the role-only line and the title is nowhere in
-/// the clear. A permission card's names the permission category, a Needs
-/// you notification's does not (D-311-1).
+/// the clear. No notification names a category (D-311-1).
 #[test]
 fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     let (mut bench, _, _) = app_bench("apns-keyed", 0o600);
@@ -154,35 +153,6 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
         json!({ "title": "Ship the docs today?", "card_id": root.to_string(), "origin": null })
     );
 
-    // A permission card in that thread: the category, and inside, the
-    // thread's title and the card's id.
-    let card = bench.post(
-        "flywheel",
-        OWNER,
-        PostKind::Post,
-        Some(root),
-        "rm -rf target",
-    );
-    bench.tick();
-    let expires = Timestamp(bench.clock.now().0 + 300_000);
-    bench
-        .pusher
-        .notify(&bench.store, &Notice::permission("flywheel", card, expires))
-        .unwrap();
-    let got = bench.fake.take();
-    let sent = payload(&got[0]);
-    assert_eq!(sent["aps"]["category"], apns::PERMISSION_CATEGORY);
-    assert_eq!(sent["aps"]["mutable-content"], 1);
-    assert_eq!(
-        sent["aps"]["alert"],
-        json!({ "title": "flywheel", "body": "wants to run a command" })
-    );
-    assert_eq!(
-        open(&sent, &private),
-        json!({ "title": "Ship the docs today?", "card_id": card.to_string(), "origin": null })
-    );
-    assert_eq!(clear_text(&sent), "flywheel wants to run a command");
-
     // The test has no thread: a null card id, no category.
     bench.hub.ask_test();
     let got = bench.tick();
@@ -194,8 +164,7 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     );
 }
 
-/// With `[console] origin` set, the sealed text names it as a browser writes it, so the app's
-/// buttons answer on the console that sent the notification and no other (D-1124-2).
+/// With `[console] origin` set, the sealed text names it as a browser writes it (D-1124-2).
 #[test]
 fn a_keyed_device_is_sent_the_consoles_origin_sealed_with_the_card() {
     let (pem, _) = p8();
@@ -208,21 +177,15 @@ fn a_keyed_device_is_sent_the_consoles_origin_sealed_with_the_card() {
     });
     let (private, key) = device_key();
     bench.keyed_app(TOKEN, "production", Some(&key));
-    let card = bench.post("flywheel", OWNER, PostKind::Post, None, "rm -rf target");
-    bench.tick();
-    let expires = Timestamp(bench.clock.now().0 + 300_000);
-    bench
-        .pusher
-        .notify(&bench.store, &Notice::permission("flywheel", card, expires))
-        .unwrap();
-    let got = bench.fake.take();
+    let card = bench.post("flywheel", OWNER, PostKind::Question, None, "Ship it?");
+    let got = bench.tick();
     let sealed = open(&payload(&got[0]), &private);
     assert_eq!(sealed["origin"], "https://box.example.ts.net");
     assert_eq!(sealed["card_id"], card.to_string());
 }
 
 /// A device with no key, and one whose stored key cannot be sealed to, get
-/// today's role-only payload, a permission card's with no category.
+/// today's role-only payload.
 #[test]
 fn an_unkeyed_device_or_a_failed_encryption_gets_the_role_only_payload() {
     let (mut bench, _, _) = app_bench("apns-unkeyed", 0o600);
@@ -230,21 +193,15 @@ fn an_unkeyed_device_or_a_failed_encryption_gets_the_role_only_payload() {
     // A stored key that is not a P-256 point, as an older or damaged row
     // could hold: sealing fails.
     bench.keyed_app(SANDBOX_TOKEN, "sandbox", Some("AAAA"));
-    let card = bench.post("flywheel", OWNER, PostKind::Post, None, "rm -rf target");
-    bench.tick();
-    let expires = Timestamp(bench.clock.now().0 + 300_000);
-    bench
-        .pusher
-        .notify(&bench.store, &Notice::permission("flywheel", card, expires))
-        .unwrap();
-    let got = bench.fake.take();
+    let card = bench.post("flywheel", OWNER, PostKind::Question, None, "Ship it?");
+    let got = bench.tick();
     assert_eq!(got.len(), 2);
     for got in &got {
         let sent = payload(got);
         assert!(role_only(&sent), "{sent}");
         assert_eq!(
             sent["aps"]["alert"],
-            json!({ "title": "flywheel", "body": "wants to run a command" })
+            json!({ "title": "flywheel", "body": "needs you" })
         );
         assert_eq!(sent["thread"], json!(card.to_string()));
     }
@@ -276,7 +233,7 @@ fn token_of(got: &Got, public: &[u8]) -> (Value, Value) {
 }
 
 /// Every rule's notification reaches the app as the role's name and one of
-/// three fixed lines, with the thread's id and the Needs you count as the
+/// two fixed lines, with the thread's id and the Needs you count as the
 /// badge, and nothing else: never the title, the post's text, the command
 /// or an alert's headline. The host is the one the device registered for.
 #[test]
@@ -320,25 +277,6 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
         claims,
         json!({ "iss": "TEAM456", "iat": bench.clock.now().0 / 1000 })
     );
-
-    // A permission card: its fixed line, never its command.
-    let card = bench.post("flywheel", OWNER, PostKind::Post, None, "rm -rf target");
-    bench.tick();
-    let expires = Timestamp(bench.clock.now().0 + 300_000);
-    bench
-        .pusher
-        .notify(&bench.store, &Notice::permission("flywheel", card, expires))
-        .unwrap();
-    let got = bench.fake.take();
-    let sent = payload(&got[0]);
-    assert_eq!(
-        sent["aps"]["alert"],
-        json!({ "title": "flywheel", "body": "wants to run a command" })
-    );
-    // A string: the app's `rune-notify` drops a user-info value that is a number.
-    assert_eq!(sent["thread"], json!(card.to_string()));
-    assert!(!sent.to_string().contains("rm -rf"));
-    assert_eq!(got[0].headers["apns-priority"], "10");
 
     // An alert to all is in no thread: "needs you", no headline, no thread.
     bench.pass(ONE_PER_THREAD);

@@ -1,2 +1,2 @@
-t-1173
-Failed in t-1166 check 24790 (\"16 held\"); same head passed in check 24772. t-1166 changes no tile code.
+t-1233
+Failed in t-1166 check 24790 ("16 held") and in t-1219 diagnose runs (69117120 bytes held, thread.rs:3473); t-1173 closed without fixing it.

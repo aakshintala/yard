@@ -56,13 +56,29 @@ impl Store {
     /// by hand whose title is exactly [`FLAKY_TITLE`] and the name, an open
     /// one before a closed one, the newest first.
     pub fn flake_ticket(&self, test: &str) -> Result<Option<TicketId>, StoreError> {
+        self.flake_ticket_where(test, None)
+    }
+
+    /// [`Store::flake_ticket`] among the tickets of `repo` only: the same
+    /// test name in another repo is another repo's flake.
+    pub fn flake_ticket_in(&self, repo: &str, test: &str) -> Result<Option<TicketId>, StoreError> {
+        self.flake_ticket_where(test, Some(repo))
+    }
+
+    fn flake_ticket_where(
+        &self,
+        test: &str,
+        repo: Option<&str>,
+    ) -> Result<Option<TicketId>, StoreError> {
         let filed: Option<String> = self
             .conn
             .query_row(
-                "SELECT json_extract(payload, '$.ticket') FROM events
-                 WHERE name IN (?1, ?2) AND json_extract(payload, '$.test') = ?3
-                 ORDER BY seq DESC LIMIT 1",
-                params![FILINGS[0], FILINGS[1], test],
+                "SELECT json_extract(e.payload, '$.ticket') FROM events e
+                 LEFT JOIN tickets t ON 't-' || t.id = json_extract(e.payload, '$.ticket')
+                 WHERE e.name IN (?1, ?2) AND json_extract(e.payload, '$.test') = ?3
+                   AND (?4 IS NULL OR t.repo = ?4)
+                 ORDER BY e.seq DESC LIMIT 1",
+                params![FILINGS[0], FILINGS[1], test, repo],
                 |row| row.get(0),
             )
             .optional()?;
@@ -73,9 +89,9 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT id FROM tickets WHERE title = ?1
+                "SELECT id FROM tickets WHERE title = ?1 AND (?3 IS NULL OR repo = ?3)
                  ORDER BY state = ?2 DESC, id DESC LIMIT 1",
-                params![format!("{FLAKY_TITLE}{test}"), open],
+                params![format!("{FLAKY_TITLE}{test}"), open, repo],
                 |row| row.get(0).map(TicketId),
             )
             .optional()?)
@@ -84,6 +100,18 @@ impl Store {
     /// [`Store::flake_ticket`] when that ticket is open.
     pub fn open_flake_ticket(&self, test: &str) -> Result<Option<TicketId>, StoreError> {
         match self.flake_ticket(test)? {
+            Some(id) if self.ticket(id)?.state != TicketState::Closed => Ok(Some(id)),
+            _ => Ok(None),
+        }
+    }
+
+    /// [`Store::flake_ticket_in`] when that ticket is open.
+    pub fn open_flake_ticket_in(
+        &self,
+        repo: &str,
+        test: &str,
+    ) -> Result<Option<TicketId>, StoreError> {
+        match self.flake_ticket_in(repo, test)? {
             Some(id) if self.ticket(id)?.state != TicketState::Closed => Ok(Some(id)),
             _ => Ok(None),
         }
@@ -281,12 +309,13 @@ impl Store {
     /// earlier sightings are read inside the same transaction, before `then`
     /// is appended, so of two first sightings of one test the later one sees
     /// the earlier and files. A test whose ticket ([`Store::flake_ticket`])
-    /// is open is not filed again; a sighting of it opens that ticket again
-    /// when it was closed quiet (move.md, section 4a), and is noted on it
-    /// when a flake ticket closed into it. A ticket closed for
-    /// any other reason stays closed: a test sighted again after that close,
-    /// counting only the sightings since it, gets a new ticket whose body
-    /// names the closed one (D-478-1).
+    /// is open is not filed again, and a sighting is noted on it when a
+    /// flake ticket closed into it. A sighting of a test whose ticket is
+    /// closed opens that ticket again, whatever the close's reason
+    /// ([`Store::reopen_sighted`], D-1213-1). Only a host ticket closed for
+    /// a reason other than quiet stays closed: a test sighted again after
+    /// that close, counting only the sightings since it, gets a new flake
+    /// ticket whose body names the closed one (D-478-1).
     pub fn file_seen_before(
         &self,
         held: Held<'_>,
@@ -329,22 +358,25 @@ impl Store {
         self.while_held(held, || {
             let mut repeats = Vec::new();
             let mut again = Vec::new();
+            let repo = self.ticket(held.ticket)?.repo;
             for (test, ticket) in file {
                 if let Some(listed) = self.quarantined_on(quarantine.listed, test)? {
-                    let payload = json!({ "test": test });
+                    // `quarantine` marks this note, among the sightings noted
+                    // on a ticket, as main's quarantine at this sighting.
+                    let payload = json!({ "test": test, "on": held.ticket, "quarantine": true });
                     self.append_event(listed, super::flakes::FLAKE_SIGHTED, &payload)?;
                     continue;
                 }
                 if !quarantine.filing {
                     continue;
                 }
-                if let Some(known) = self.flake_ticket(test)? {
-                    if self.reopen_quiet(known, super::commitments::YARDD)? {
+                if let Some(known) = self.flake_ticket_in(&repo, test)? {
+                    if self.reopen_sighted(known, test, held.ticket)? {
                         continue;
                     }
                     let Some(close) = self.closed_not_quiet(known)? else {
-                        self.note_sighting_in_close(known, test)?;
-                        self.note_sighting_closed_into(known, test)?;
+                        self.note_sighting_in_close(known, test, held.ticket)?;
+                        self.note_sighting_closed_into(known, test, held.ticket)?;
                         continue;
                     };
                     if self.sighted_after(seen, test, close.seq)? {
@@ -545,7 +577,7 @@ impl Store {
     }
 }
 
-/// The close of a flake ticket that a sighting does not reopen.
+/// The close of a host ticket that a sighting does not reopen.
 struct Close {
     reason: String,
     /// The close's event; a sighting after it counts toward a new ticket.
@@ -948,90 +980,227 @@ mod tests {
         (filed[0], sight)
     }
 
-    /// A flake ticket closed as fixed stays closed; once the test is seen
-    /// twice after the close, a new ticket names the old one and its cause,
-    /// and the test's sightings go to it (D-478-1).
+    /// The `ticket.reopened` of `ticket` and the note yard posted on it.
+    fn reopened(store: &Store, ticket: TicketId) -> (Value, String) {
+        let events = store.events(ticket).unwrap();
+        let event = events
+            .iter()
+            .rfind(|e| e.name == "ticket.reopened")
+            .expect("reopened");
+        let posts = store.posts_after(0).unwrap();
+        let note = posts
+            .iter()
+            .rfind(|post| post.ticket == Some(ticket))
+            .expect("a note");
+        assert_eq!(
+            (note.sender.as_str(), note.addressee.as_str()),
+            ("yardd", "flywheel")
+        );
+        (event.payload.clone(), note.body.clone())
+    }
+
+    /// A flake ticket closed as fixed, its fix merged, opens again on the
+    /// next sighting instead of a new ticket being filed: its reopening and
+    /// a note name the new failure and the merged fix (D-1213-1).
     #[test]
-    fn a_sighting_after_a_non_quiet_close_files_a_new_ticket_naming_the_old_one() {
+    fn a_sighting_after_a_fixed_close_reopens_the_ticket_naming_the_merged_fix() {
         let (store, _) = store();
         let (old, sight) = filed_flake(&store);
-        let run = store.start_run(old, "test-host").unwrap();
-        let job = store
-            .new_job(run, old, crate::ports::job_runner::JobKind::Diagnose)
-            .unwrap();
-        let form = json!({"verdict": "confirmed", "cause": "a race on the shared port"});
         store
-            .insert_handoff(job.id, old, "diagnose", "done", &form)
+            .append_event(old, "merge.done", &json!({"pr": 42}))
             .unwrap();
         store
             .append_event(old, "after_merge.done", &json!({}))
             .unwrap();
         store.close_ticket(old).unwrap();
-        let day = &crate::store::format_at(store.now())[..10];
-
-        assert!(sight("c3").is_empty());
-        assert_eq!(store.ticket(old).unwrap().state, TicketState::Closed);
         let line = &store.flake_list(Timestamp(0)).unwrap()[0];
         assert_eq!((line.ticket, line.closed), (Some(old), true));
 
-        let filed = sight("c4");
+        assert!(sight("c3").is_empty());
 
-        assert_eq!(filed.len(), 1);
-        let new = store.ticket(filed[0]).unwrap();
-        assert_eq!(new.state, TicketState::Open);
-        assert!(
-            new.body.ends_with(&format!(
-                "Seen again after {old} closed as fixed on {day}. \
-                 Its cause: a race on the shared port"
-            )),
-            "{}",
-            new.body
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+        let (payload, note) = reopened(&store, old);
+        let on = payload["on"].clone();
+        assert_eq!(
+            payload,
+            json!({"by": "yardd", "test": "a", "on": on, "reason": "fixed", "fix": 42})
         );
-        assert_eq!(store.ticket(old).unwrap().state, TicketState::Closed);
-        assert_eq!(store.open_flake_ticket("a").unwrap(), Some(new.id));
+        assert_ne!(on, json!(old));
+        let on = on.as_str().unwrap();
+        assert_eq!(
+            note,
+            format!(
+                "Reopened: its test failed again\n\nTest: a, failed on {on}\n\
+                 Closed as fixed after its fix, PR #42, merged. It starts again at diagnose."
+            )
+        );
+        assert_eq!(store.open_flake_ticket("a").unwrap(), Some(old));
         let line = &store.flake_list(Timestamp(0)).unwrap()[0];
-        assert_eq!((line.ticket, line.closed), (Some(new.id), false));
-        assert!(sight("c5").is_empty());
+        assert_eq!((line.ticket, line.closed), (Some(old), false));
+        assert!(sight("c4").is_empty());
     }
 
-    /// Only sightings after the close count toward the new ticket: one
-    /// before it, while the old ticket was open, does not.
+    /// Every close reason reopens: a duplicate close and a hand close with
+    /// no close event of its own (`fixed`, no fix) both open the ticket on
+    /// the first sighting after them.
     #[test]
-    fn a_sighting_before_a_non_quiet_close_does_not_count_toward_a_new_ticket() {
+    fn a_sighting_after_any_close_reopens_the_flake_ticket() {
         let (store, _) = store();
         let (old, sight) = filed_flake(&store);
-        assert!(sight("c3").is_empty());
         let duplicate = json!({"reason": "duplicate", "by": "surveyor"});
         store
             .append_event(old, "close.requested", &duplicate)
             .unwrap();
         store.close_ticket(old).unwrap();
 
-        assert!(sight("c4").is_empty());
-        assert_eq!(store.flake_ticket("a").unwrap(), Some(old));
-        let filed = sight("c5");
-        assert_eq!(filed.len(), 1);
-        let body = store.ticket(filed[0]).unwrap().body;
-        assert!(
-            body.contains(&format!("after {old} closed as duplicate on ")),
-            "{body}"
+        assert!(sight("c3").is_empty());
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+        let (payload, note) = reopened(&store, old);
+        assert_eq!(
+            (&payload["reason"], &payload["fix"]),
+            (&json!("duplicate"), &Value::Null)
         );
-        assert!(!body.contains("Its cause"), "{body}");
+        assert!(
+            note.ends_with("\nClosed as duplicate. It starts again at diagnose."),
+            "{note}"
+        );
+
+        store.close_ticket(old).unwrap();
+        assert!(sight("c4").is_empty());
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+        let (payload, _) = reopened(&store, old);
+        assert_eq!(payload["reason"], json!("fixed"));
+        let reopens = store.events(old).unwrap();
+        let reopens = reopens.iter().filter(|e| e.name == "ticket.reopened");
+        assert_eq!(reopens.count(), 2);
     }
 
-    /// A flake ticket closed by hand, with no close event of its own, still
-    /// closes at the close: a sighting just before it does not count.
+    /// A hand-filed flake ticket for test `a` in `repo`, closed as fixed.
+    fn closed_hand_flake(store: &Store, repo: &str) -> TicketId {
+        let mut new = new_ticket("Flaky test: a", &[]);
+        new.repo = repo.to_string();
+        let id = store.new_ticket(&new).unwrap().id;
+        store.close_ticket(id).unwrap();
+        id
+    }
+
+    /// Two repos each have a closed flake ticket for a test of the same
+    /// name, the other repo's the newer: a sighting, and a failed rerun, in
+    /// one repo reopen that repo's ticket and leave the other closed
+    /// (F-5390, F-5400, F-5391).
     #[test]
-    fn a_sighting_before_a_hand_close_does_not_count_toward_a_new_ticket() {
+    fn a_recurring_flake_reopens_its_own_repos_ticket_only() {
         let (store, _) = store();
-        let (old, sight) = filed_flake(&store);
-        assert!(sight("c3").is_empty());
+        let lease = Duration::from_secs(60);
+        let one = ticket(&store, "one", &[]).id;
+        let mut elsewhere = new_ticket("elsewhere", &[]);
+        elsewhere.repo = "example/gadgets".to_string();
+        let two = store.new_ticket(&elsewhere).unwrap().id;
+        let here = closed_hand_flake(&store, &one_repo(&store, one));
+        let there = closed_hand_flake(&store, "example/gadgets");
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(there));
+        assert_eq!(
+            store.flake_ticket_in(&one_repo(&store, one), "a").unwrap(),
+            Some(here)
+        );
+        store.claim(one, "lane-a", lease).unwrap();
+        let held = Held {
+            ticket: one,
+            holder: "lane-a",
+            lease,
+        };
+        let file = [("a".to_string(), new_ticket("Flaky test: a", &[]))];
+        let seen = [(
+            "flake.seen".to_string(),
+            json!({"test": "a", "commit": "c1"}),
+        )];
+
+        store
+            .file_seen_before(held, "flake.seen", "flake.filed", &file, &seen)
+            .unwrap();
+
+        assert_eq!(store.ticket(here).unwrap().state, TicketState::Open);
+        assert_eq!(store.ticket(there).unwrap().state, TicketState::Closed);
+        assert_eq!(
+            store.open_flake_ticket_in("example/gadgets", "a").unwrap(),
+            None
+        );
+
+        store.close_ticket(here).unwrap();
+        let opened = store.reopen_failed_flakes(one, &["a".to_string()]).unwrap();
+        assert_eq!(opened, [here]);
+        assert_eq!(store.ticket(there).unwrap().state, TicketState::Closed);
+        let opened = store.reopen_failed_flakes(two, &["a".to_string()]).unwrap();
+        assert_eq!(opened, [there]);
+        assert_eq!(store.ticket(there).unwrap().state, TicketState::Open);
+    }
+
+    /// The repo of `ticket`.
+    fn one_repo(store: &Store, ticket: TicketId) -> String {
+        store.ticket(ticket).unwrap().repo
+    }
+
+    /// A known flake that fails its rerun too comes as a `wait_ci.failed`
+    /// name, in the spelling the verdict writes: it reopens the closed flake
+    /// ticket with the note naming the failure and the merged fix, once
+    /// (F-5391, F-5401, F-5392).
+    #[test]
+    fn a_known_flake_failing_its_rerun_reopens_its_closed_ticket() {
+        let (store, _) = store();
+        let (old, _) = filed_flake(&store);
+        let on = ticket(&store, "failing", &[]).id;
+        store
+            .append_event(old, "merge.done", &json!({"pr": 7}))
+            .unwrap();
+        store
+            .append_event(old, "after_merge.done", &json!({}))
+            .unwrap();
         store.close_ticket(old).unwrap();
 
-        assert!(sight("c4").is_empty());
-        assert_eq!(store.flake_ticket("a").unwrap(), Some(old));
-        let filed = sight("c5");
-        assert_eq!(filed.len(), 1);
+        let failed = ["CI/test: yard a (fixes_main target)".to_string()];
+        assert_eq!(store.reopen_failed_flakes(on, &failed).unwrap(), [old]);
+
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+        let (payload, note) = reopened(&store, old);
+        assert_eq!(
+            payload,
+            json!({"by": "yardd", "test": "a", "on": on, "reason": "fixed", "fix": 7})
+        );
+        assert!(note.contains(&format!("failed on {on}")), "{note}");
+        assert!(note.contains("PR #7"), "{note}");
+        assert!(store.reopen_failed_flakes(on, &failed).unwrap().is_empty());
+        let events = store.events(old).unwrap();
+        let reopens = events.iter().filter(|e| e.name == "ticket.reopened");
+        assert_eq!(reopens.count(), 1);
+    }
+
+    /// A flake that fails again while a close that is not quiet is under
+    /// way: the close finishes, and the ticket opens again (F-5402).
+    #[test]
+    fn a_sighting_during_a_non_quiet_close_opens_the_ticket_once_it_finishes() {
+        let (store, _) = store();
+        let (old, _) = filed_flake(&store);
+        let on = ticket(&store, "failing", &[]).id;
+        store.append_event(old, "placed", &json!({})).unwrap();
+        let close = json!({"reason": "duplicate", "by": "surveyor"});
+        store
+            .close_or_request(old, None, "close.requested", &close, || Ok(()))
+            .unwrap();
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+
+        assert!(
+            store
+                .reopen_failed_flakes(on, &["a".to_string()])
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+        store.close_ticket(old).unwrap();
+
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+        let (payload, note) = reopened(&store, old);
+        assert_eq!(payload["reason"], json!("duplicate"));
+        assert!(note.contains(&format!("failed on {on}")), "{note}");
     }
 
     /// `old` closed into `into` by `yard ticket close --into`.
@@ -1043,8 +1212,8 @@ mod tests {
     }
 
     /// A flake ticket closed into an open ticket hands its test over: later
-    /// sightings file nothing and are noted on the target, and when the
-    /// target closes the test follows that close.
+    /// sightings file nothing and are noted on the target, and once the
+    /// target closes a sighting reopens the target.
     #[test]
     fn a_flake_ticket_closed_into_an_open_one_is_tracked_there() {
         let (store, _) = store();
@@ -1063,7 +1232,10 @@ mod tests {
         let noted = store.events(target).unwrap();
         let noted: Vec<_> = noted.iter().filter(|e| e.name == "flake.sighted").collect();
         assert_eq!(noted.len(), 2);
-        assert_eq!(noted[0].payload, json!({"test": "a"}));
+        // The note names the ticket the test failed on, not the target.
+        let on = noted[0].payload["on"].clone();
+        assert_eq!(noted[0].payload, json!({"test": "a", "on": on}));
+        assert!(on != json!(old) && on != json!(target), "{on}");
         let line = &store.flake_list(Timestamp(0)).unwrap()[0];
         assert_eq!((line.ticket, line.closed), (Some(target), false));
 
@@ -1073,13 +1245,10 @@ mod tests {
             .close_or_request(target, None, "close.requested", &fixed, || Ok(()))
             .unwrap();
         assert!(sight("c5").is_empty());
-        let filed = sight("c6");
-        assert_eq!(filed.len(), 1);
-        let body = store.ticket(filed[0]).unwrap().body;
-        assert!(
-            body.contains(&format!("after {target} closed as fixed")),
-            "{body}"
-        );
+        assert_eq!(store.ticket(target).unwrap().state, TicketState::Open);
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Closed);
+        let (payload, _) = reopened(&store, target);
+        assert_eq!(payload["reason"], json!("fixed"));
     }
 
     /// A close still under way, asked again `--into` another ticket, moves

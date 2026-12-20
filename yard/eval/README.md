@@ -103,3 +103,7 @@ Tests: `python3 -m unittest discover -s eval` from `yard/`.
 ## CI verdict measures
 
 `python3 -I eval/verdict_measures.py --db <copy of yard.db> [--repo NAME] [--days 7] [--before-weeks 4]` prints measures 1, 2 and 4 of `docs/design/ci-throughput.md` section 7 for the last week and for the four weeks before it: failed heads while main was red or green, runner-hours and runs per merged ticket, forgiven and masked failures. `eval/test_verdict_measures.py` tests it.
+
+## The daily harness canary
+
+`canary.py` runs one small task through each driver of the harness crate and keeps a scored series (`docs/design/eval.md`, section 12): `python3 -I eval/canary.py run`, then `report --days 14`.

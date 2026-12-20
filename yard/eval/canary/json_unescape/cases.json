@@ -1,0 +1,121 @@
+[
+ {
+  "call": "unescape",
+  "args": [
+   "plain"
+  ],
+  "want": "plain"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "a\\\"b"
+  ],
+  "want": "a\"b"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "back\\\\slash"
+  ],
+  "want": "back\\slash"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "\\/"
+  ],
+  "want": "/"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "\\b\\f\\n\\r\\t"
+  ],
+  "want": "\b\f\n\r\t"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "A\u00e9"
+  ],
+  "want": "A\u00e9"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "\u20ac"
+  ],
+  "want": "\u20ac"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "\ud83d\ude00"
+  ],
+  "want": "\ud83d\ude00"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "mix \\\"q\\\" & \\\\n"
+  ],
+  "want": "mix \"q\" & \\n"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   ""
+  ],
+  "want": ""
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "JJ"
+  ],
+  "want": "JJ"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "\\x41"
+  ],
+  "raises": "ValueError"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "\\u12"
+  ],
+  "raises": "ValueError"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "trailing\\\\\\"
+  ],
+  "raises": "ValueError"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "\\ud83d"
+  ],
+  "raises": "ValueError"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "\\ude00x"
+  ],
+  "raises": "ValueError"
+ },
+ {
+  "call": "unescape",
+  "args": [
+   "tab\there"
+  ],
+  "raises": "ValueError"
+ }
+]

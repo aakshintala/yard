@@ -85,7 +85,12 @@ fn two_jobs_of_one_kind_for_different_tickets_share_every_static_instruction() {
         (MERGE_REVIEW_BRIEF, merge_review),
     ];
     for (name, spec) in jobs {
-        let template = briefs.read(name).unwrap();
+        let mut template = briefs.read(name).unwrap();
+        // A first review leads with the code-review method (t-1210).
+        if name == "review.md" {
+            let method = briefs.read(CODE_REVIEW_BRIEF).unwrap();
+            template = format!("{}\n\n{template}", method.trim_end());
+        }
         let at = template
             .find("{{docs}}")
             .unwrap_or_else(|| panic!("{name}"));
@@ -256,6 +261,7 @@ fn an_activations_fixed_part_is_its_system_prompt_and_its_launch_is_stripped() {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 0,
             permission_wait_secs: None,
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
     };

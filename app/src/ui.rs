@@ -45,6 +45,13 @@ macro_rules! screens {
                 $(Screen::$variant(s) => $module::view(s, k, back, device),)*
             }
         }
+
+        /// The screen's name, as the report on how the app last ended names the one in front.
+        fn name(screen: &Screen) -> &'static str {
+            match screen {
+                $(Screen::$variant(_) => stringify!($variant),)*
+            }
+        }
     };
 }
 
@@ -96,9 +103,9 @@ pub mod mac;
 mod mac_box;
 pub mod mark;
 mod measure;
+mod moved;
 mod new_thread;
 mod notify;
-mod notify_buttons;
 mod owner_cards;
 mod pause;
 mod phone_box;
@@ -278,6 +285,8 @@ pub struct State {
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
     notice: Option<(String, f64)>,
+    /// The built-in console host, while the moved-console notice offers it (`moved`).
+    pub(crate) moved: Option<String>,
     /// This device's notifications: the permission and the address sent.
     notify: notify::Status,
     /// iPhone's box that is focused, drawn as a card with the tab bar hidden (`phone_box`).
@@ -350,7 +359,9 @@ impl State {
         device: Device,
         handle: Option<AppHandle<State>>,
     ) -> State {
-        let screen = match crate::prefs::get::<String>(&prefs, ORIGIN) {
+        let kept = crate::prefs::get::<String>(&prefs, ORIGIN);
+        let moved = moved::check(kept.as_deref(), device.info.console_host.as_deref());
+        let screen = match kept {
             Some(origin) => Screen::Home(home::Home::loading(origin)),
             None => Screen::Field(field::Field::new("")),
         };
@@ -371,6 +382,7 @@ impl State {
             ended: crate::ended::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
+            moved,
             notify: notify::Status::default(),
             boxed: None,
             opened_focus: None,
@@ -698,6 +710,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= channel::seek(st, tx);
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
+    crate::ended::tick(name(st.top()));
     mac::sync(st);
     changed |= shelf::sync(st);
     if home::pulled(st) {
@@ -1018,6 +1031,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     thread::menu::layer(st, &k, cx, &mut layer);
     thread::bar::moving::layer(st, &k, &mut layer);
     setting::layer(st, &k, &mut layer);
+    moved::sheet(st, &k, cx.window_size().0, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     thread::rail::layer(st, &k, cx, &mut layer);
     enrol::sheet(st, &k, cx.window_size().0, &mut layer);
@@ -1361,16 +1375,8 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     let count = handle.clone();
     // A press on a notification, set before the app runs so the one that launched it comes too.
     let pressed = handle.clone();
-    crate::platform::notify::on_press(move |press| {
-        use crate::platform::notify::Press;
-        pressed.update(move |st, _| match press {
-            Press::Open(thread) => notify::pressed(st, thread),
-            Press::Answer {
-                allow,
-                card,
-                origin,
-            } => notify_buttons::pressed(st, allow, card, origin),
-        });
+    crate::platform::notify::on_press(move |thread| {
+        pressed.update(move |st, _| notify::pressed(st, thread));
     });
     app.init(move || {
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));
