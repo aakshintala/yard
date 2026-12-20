@@ -64,7 +64,6 @@ impl LiveJobRunner {
             session_keep_days: None,
             slot: None,
             head: None,
-            permission: None,
             format: None,
             ending: None,
             every_job: None,
@@ -123,12 +122,6 @@ impl LiveJobRunner {
                     job.compact_window_tokens.to_string(),
                 ),
             ];
-            order.permission = job.permission_wait_secs.map(|wait_secs| {
-                Box::new(super::super::permission::PermissionOrder {
-                    wait_secs,
-                    ask: None,
-                })
-            });
             return Ok(order);
         }
         // A repo's `check_env` that names `RUST_TEST_THREADS` keeps the

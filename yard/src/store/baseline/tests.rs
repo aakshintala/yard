@@ -160,6 +160,94 @@ fn without_dropped(rows: &str, conn: &Connection) -> String {
             out += line;
         }
     }
+    without_dropped_columns(&out, conn)
+}
+
+/// The column names of `table` on `conn`, in order.
+fn column_names(conn: &Connection, table: &str) -> Vec<String> {
+    conn.prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// The values of one [`dump_conn`] row line, each with its trailing `|`. A
+/// text value is cut at its closing quote, so a `|` inside it splits nothing.
+fn row_values(line: &str) -> Vec<&str> {
+    let mut values = Vec::new();
+    let mut rest = line;
+    while !rest.is_empty() {
+        let end = if rest.starts_with("Text(\"") {
+            let bytes = rest.as_bytes();
+            let mut i = 6;
+            while !(bytes[i] == b'"' && bytes[i + 1] == b')' && bytes[i + 2] == b'|') {
+                i += if bytes[i] == b'\\' { 2 } else { 1 };
+            }
+            i + 3
+        } else {
+            rest.find('|').unwrap() + 1
+        };
+        values.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    values
+}
+
+/// `rows` without the value of each column of a baseline table that `conn`
+/// no longer has: a later migration dropped it (t-1185 drops
+/// `push_settings.permission`), so its values cannot be compared. The rows of
+/// a table that lost a column are sorted again, as [`dump_conn`] sorts them.
+fn without_dropped_columns(rows: &str, conn: &Connection) -> String {
+    let baseline = Connection::open_in_memory().unwrap();
+    baseline.execute_batch(MIGRATIONS[0].1).unwrap();
+    let mut cut: std::collections::HashMap<String, Vec<usize>> = Default::default();
+    for table in baseline_tables() {
+        let now = column_names(conn, &table);
+        let gone: Vec<usize> = column_names(&baseline, &table)
+            .iter()
+            .enumerate()
+            .filter(|(_, name)| !now.contains(name))
+            .map(|(i, _)| i)
+            .collect();
+        if !gone.is_empty() && !now.is_empty() {
+            cut.insert(format!("{table}:\n"), gone);
+        }
+    }
+    let headers: Vec<String> = baseline_tables()
+        .into_iter()
+        .map(|table| format!("{table}:\n"))
+        .collect();
+    let mut out = String::new();
+    let mut gone: Option<&Vec<usize>> = None;
+    let mut held: Vec<String> = Vec::new();
+    let flush = |out: &mut String, held: &mut Vec<String>, gone: Option<&Vec<usize>>| {
+        if gone.is_some() {
+            held.sort();
+        }
+        for row in held.drain(..) {
+            *out += &row;
+        }
+    };
+    for line in rows.split_inclusive('\n') {
+        if headers.iter().any(|header| header == line) {
+            flush(&mut out, &mut held, gone);
+            gone = cut.get(line);
+            out += line;
+        } else if let Some(cols) = gone.filter(|_| line != "\n") {
+            let kept: String = row_values(line.trim_end_matches('\n'))
+                .into_iter()
+                .enumerate()
+                .filter(|(i, _)| !cols.contains(i))
+                .map(|(_, value)| value)
+                .collect();
+            held.push(format!("{kept}\n"));
+        } else {
+            held.push(line.to_string());
+        }
+    }
+    flush(&mut out, &mut held, gone);
     out
 }
 
@@ -227,6 +315,43 @@ fn a_table_a_later_migration_adds_changes_neither_row_comparison() {
     let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
     opened.migrate_with(&list).unwrap();
     assert!(dump(&opened).contains("throwaway:\nInteger(7)|\n"));
+    let spans_added = "condition_spans_cut:\nInteger(1)|Integer(1000)|\n";
+    assert_eq!(
+        baseline_rows(&opened.conn),
+        without_dropped(
+            &with_later_columns(&before).replace("condition_spans_cut:\n\n", spans_added),
+            &opened.conn
+        )
+    );
+    drop(opened);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A migration after the baseline that drops a column a baseline row seeds.
+const COLUMN_DROPPER: (&str, &str) = (
+    "299912312358_drop_a_seeded_column",
+    "ALTER TABLE counters DROP COLUMN value;",
+);
+
+#[test]
+fn a_column_a_later_migration_drops_changes_neither_row_comparison() {
+    let mut list = MIGRATIONS.to_vec();
+    list.push(COLUMN_DROPPER);
+    // A fresh store: the seeded `claim_gen` counter keeps its name only.
+    let (fresh, _) = store();
+    fresh.migrate_with(&list).unwrap();
+    assert!(dump(&fresh).contains("counters:\nText(\"claim_gen\")|\n"));
+    assert_eq!(
+        baseline_rows(&fresh.conn),
+        without_dropped(PRE_SQUASH_ROWS, &fresh.conn)
+    );
+    // A folded store: every other value the replaced migrations left is kept.
+    let dir = crate::testing::temp_path("fold-drop-column");
+    let path = store_from_before(&dir);
+    let before = baseline_rows(&Connection::open(&path).unwrap());
+    let opened = Store::open_backed_up(&path, Arc::new(SystemClock), &dir.join("backups")).unwrap();
+    opened.migrate_with(&list).unwrap();
+    assert!(dump(&opened).contains("counters:\nText(\"claim_gen\")|\n"));
     let spans_added = "condition_spans_cut:\nInteger(1)|Integer(1000)|\n";
     assert_eq!(
         baseline_rows(&opened.conn),

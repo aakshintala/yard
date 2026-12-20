@@ -120,7 +120,6 @@ fn canary(request: &Value) -> Result<Value, String> {
         tool_idle: Duration::from_secs(300),
         deadline: Some(Instant::now() + deadline),
         grace: Duration::from_secs(5),
-        prompt_tool: None,
         keep_days: None,
         compact_tokens: None,
         startup: None,

@@ -110,9 +110,8 @@ pub struct Config {
     #[serde(default)]
     pub waits: Waits,
     /// `[owner]`: how long an owner answer recorded in session holds
-    /// (`docs/design/identities.md`, section 4a), and how long, and how many,
-    /// permission requests wait on the owner (`docs/design/harness.md`,
-    /// Amendment 2026-12-05). Kept settings: read from this file only.
+    /// (`docs/design/identities.md`, section 4a). Kept settings: read from
+    /// this file only.
     #[serde(default)]
     pub owner: OwnerSettings,
     /// How long the store keeps what it records.
