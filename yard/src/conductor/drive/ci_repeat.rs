@@ -15,18 +15,21 @@ use crate::ports::github::{FailedTestPattern, log_failed_tests};
 impl Conductor<'_> {
     /// What failed in CI on the pushed head: each test a failed check's log
     /// names, and `job:<check>` for a failed check whose log names none or
-    /// could not be had. Empty with no failed check.
+    /// could not be had. Empty with no failed check. With `only`, just the
+    /// failed checks of those names.
     pub(super) fn ci_failures(
         &self,
         ticket: &Ticket,
         facts: &Facts,
         pr: Option<&PrRead>,
+        only: Option<&[String]>,
     ) -> Result<Vec<String>, Halt> {
         let failed: Vec<&Check> = match pr {
             Some(PrRead::Ready(snapshot)) => snapshot
                 .checks
                 .iter()
                 .filter(|check| check.state == CheckState::Failed)
+                .filter(|check| only.is_none_or(|names| names.contains(&check.name)))
                 .collect(),
             _ => Vec::new(),
         };
