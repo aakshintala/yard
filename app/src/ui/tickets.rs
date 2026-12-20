@@ -759,6 +759,9 @@ fn ticket_row(x: &Ticket, now: i64, narrow: bool, k: &Kit) -> El {
         .min_w(0.0)
         .gap(3.0)
         .child(text(x.title.clone()).font(k.ty.ui_medium).color(k.c.text_base).wrap())
+        .children(x.summary.clone().map(|s| {
+            text(s).font(k.ty.small).color(k.c.text_muted).wrap().key(format!("tickets-summary-{}", x.id))
+        }))
         .child(line(x, now, k));
     let meta = doing(x, now).map(|(w, park)| {
         let ink = if park { k.c.warning.fg } else { k.c.text_muted };

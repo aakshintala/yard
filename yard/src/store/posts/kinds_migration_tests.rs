@@ -253,7 +253,7 @@ fn the_open_parks_are_the_same_across_the_migration() {
 fn permission_conversion() -> String {
     let (_, sql) = crate::store::MIGRATIONS
         .iter()
-        .find(|(name, _)| *name == "202612201200_no_permissions")
+        .find(|(name, _)| *name == "202612201202_no_permissions")
         .unwrap();
     let start = sql.find("INSERT OR IGNORE INTO topic_roots").unwrap();
     format!("BEGIN; {} COMMIT;", &sql[start..])

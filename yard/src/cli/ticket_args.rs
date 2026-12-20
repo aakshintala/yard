@@ -520,7 +520,7 @@ pub struct SearchArgs {
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
-#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work", "labels"])))]
+#[command(group(clap::ArgGroup::new("text").required(true).multiple(true).args(["title", "body_file", "work", "labels", "summary", "visible"])))]
 pub struct EditArgs {
     #[arg(value_parser = parse_ticket)]
     pub ticket: TicketId,
@@ -535,6 +535,17 @@ pub struct EditArgs {
     /// A file holding the new body, or `-` for stdin.
     #[arg(long)]
     pub body_file: Option<PathBuf>,
+    /// The new summary: one plain line of at most 140 bytes saying what
+    /// the change does for the owner or the team. Alone, it changes no
+    /// text and needs no --at.
+    #[arg(long)]
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// Whether the owner will notice the change, `yes` or `no`; the flag
+    /// alone is `yes`. Alone, it changes no text and needs no --at.
+    #[arg(long, num_args = 0..=1, default_missing_value = "yes", value_parser = parse_yes_no)]
+    #[serde(default)]
+    pub visible: Option<bool>,
     /// Edit while a job of the ticket runs. That job keeps the brief it
     /// started with; the next job reads the new text.
     #[arg(long)]
@@ -636,6 +647,17 @@ pub struct NewArgs {
     pub repo: String,
     #[arg(long)]
     pub title: String,
+    /// What the change does for the owner or the team, in one plain line
+    /// of at most 140 bytes with no code names (descriptions.md, section
+    /// 3). Required.
+    #[arg(long)]
+    pub summary: String,
+    /// The owner will notice the change: app behaviour, cost, alerts they
+    /// get, what they must do. `yes` or `no`; the flag alone is `yes`.
+    /// Default no.
+    #[arg(long, num_args = 0..=1, default_value = "no", default_missing_value = "yes", value_parser = parse_yes_no)]
+    #[serde(default)]
+    pub visible: bool,
     /// A file holding the body, or `-` for stdin. No file means no body.
     #[arg(long)]
     pub body_file: Option<PathBuf>,
@@ -691,6 +713,15 @@ pub struct NewArgs {
     /// caller's token: it must be the caller's own name. Default: the caller.
     #[arg(long)]
     pub by: Option<String>,
+}
+
+/// `yes` or `no`, for `--visible`.
+pub(super) fn parse_yes_no(value: &str) -> Result<bool, String> {
+    match value {
+        "yes" => Ok(true),
+        "no" => Ok(false),
+        other => Err(format!("yes or no, not {other}")),
+    }
 }
 
 /// `yard settle`'s arguments, in a struct of their own so the root
