@@ -275,6 +275,8 @@ mod tests {
     struct Fake {
         info: std::collections::HashMap<String, String>,
         body: Option<String>,
+        /// What the notification's category is; the extension leaves it as it came.
+        category: Option<String>,
     }
 
     impl Content for Fake {
@@ -296,6 +298,7 @@ mod tests {
                 .map(|(k, v)| (k.to_owned(), v))
                 .into(),
             body: None,
+            category: Some("other".into()),
         }
     }
 
@@ -314,6 +317,11 @@ mod tests {
             content.info("origin").as_deref(),
             Some("https://box.example"),
             "the console that sent it (D-1124-2)"
+        );
+        assert_eq!(
+            content.category.as_deref(),
+            Some("other"),
+            "left as it came"
         );
         assert_eq!(
             content.info("thread").as_deref(),
@@ -338,11 +346,13 @@ mod tests {
         public(&other).unwrap();
         assert!(!present(&mut sealed, &other));
         assert_eq!(sealed.body, None, "no key that opens it");
+        assert_eq!(sealed.category.as_deref(), Some("other"), "left as it came");
         // Garbled.
         sealed.info.get_mut("ct").unwrap().insert(0, '!');
         assert!(!present(&mut sealed, &store));
         assert_eq!(sealed.body, None);
         assert_eq!(sealed.info.get("card_id"), None);
+        assert_eq!(sealed.category.as_deref(), Some("other"), "left as it came");
         // No key kept, or one the store can not read.
         for store in [
             Memory::default(),
@@ -354,6 +364,7 @@ mod tests {
             let mut content = arrived(&key, r#"{"title":"T","card_id":"1"}"#);
             assert!(!present(&mut content, &store));
             assert_eq!(content.body, None);
+            assert_eq!(content.category.as_deref(), Some("other"));
         }
         // An old subscription: nothing sealed at all.
         let mut old = Fake::default();

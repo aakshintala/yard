@@ -1897,6 +1897,16 @@ mod tests {
         assert_eq!(listed["topics"], json!([]));
         assert_eq!(needs_you(&store).unwrap()["topics"], json!([]));
         assert_eq!(needs_you_count(&store).unwrap(), 0);
+        // A question to the owner inside it does not bring it back. The
+        // board refuses to write one there, so the thread is built by hand.
+        let mut topic = store.topic(root).unwrap();
+        let mut asked = topic.root.clone();
+        asked.id += 1;
+        asked.kind = PostKind::Question;
+        asked.sender = "flywheel".to_string();
+        asked.addressee = OWNER.to_string();
+        topic.replies.push(asked);
+        assert!(topic.needs(OWNER).is_none());
         // Its words, in the title or a post, find nothing.
         let found = search::answer(&store, &ROLES, "q=push").unwrap().unwrap();
         assert_eq!(found["results"], json!([]));

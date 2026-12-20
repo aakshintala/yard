@@ -389,12 +389,13 @@ impl Topic {
     /// What in the open thread waits on `name` (console-api.md, The board,
     /// Needs you): the oldest of a question to it with no answer, and a
     /// root to it that is an alert `yardd` has not resolved. A permission
-    /// request is never in it: its card is gone (t-1184). `None` on a
+    /// request's thread is never in it, whatever it holds: its card is gone
+    /// and the thread is shown nowhere (t-1184, D-1184-1). `None` on a
     /// closed thread. A park is in Needs you by
     /// [`Store::parks`], not by a thread: a park thread of old is not
     /// counted twice.
     pub fn needs(&self, name: &str) -> Option<&Post> {
-        if !self.open {
+        if !self.open || self.root.kind == PostKind::Permission {
             return None;
         }
         let resolved = self.resolved;

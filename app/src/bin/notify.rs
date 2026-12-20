@@ -186,6 +186,9 @@ mod extension {
                 let content: Retained<AnyObject> = msg_send![content_class, new];
                 let role = NSString::from_str("Role: needs you");
                 let _: () = msg_send![&*content, setBody: &*role];
+                // A category the extension must leave as it came, before anything is opened.
+                let category = NSString::from_str("other");
+                let _: () = msg_send![&*content, setCategoryIdentifier: &*category];
                 let _: () = msg_send![&*content, setUserInfo: &*dict];
                 let id = NSString::from_str("thread-9");
                 let none: *const AnyObject = std::ptr::null();
@@ -193,8 +196,8 @@ mod extension {
             }
         }
 
-        /// What the content handler was given: the body and the user info's strings.
-        fn delivered(request: &AnyObject) -> (String, Vec<(String, String)>) {
+        /// What the content handler was given: the body, the user info's strings and the category.
+        fn delivered(request: &AnyObject) -> (String, Vec<(String, String)>, String) {
             register();
             let class = AnyClass::get(PRINCIPAL).expect("the principal class is registered");
             let got: Rc<RefCell<Option<Retained<AnyObject>>>> = Rc::default();
@@ -225,7 +228,8 @@ mod extension {
                 }
             }
             all.sort();
-            (body.to_string(), all)
+            let category: Retained<NSString> = unsafe { msg_send![&*shown.0, categoryIdentifier] };
+            (body.to_string(), all, category.to_string())
         }
 
         fn keep(store: Memory) {
@@ -255,8 +259,9 @@ mod extension {
             keep(store);
             let (ct, enc) = (STANDARD.encode(ct), STANDARD.encode(enc.to_bytes()));
             let req = request(&[("thread", "9"), ("ct", &ct), ("enc", &enc)]);
-            let (body, info) = delivered(&req);
+            let (body, info, category) = delivered(&req);
             assert_eq!(body, "Fix the flaky test");
+            assert_eq!(category, "other", "left as it came");
             let info: Vec<(&str, &str)> = info.iter().map(|(k, v)| (&**k, &**v)).collect();
             assert!(info.contains(&("card_id", "42")), "{info:?}");
             assert!(
@@ -269,14 +274,16 @@ mod extension {
         #[test]
         fn a_notification_with_nothing_sealed_or_the_wrong_key_is_delivered_as_it_came() {
             keep(Memory::default());
-            let (body, info) = delivered(&request(&[("thread", "9")]));
+            let (body, info, category) = delivered(&request(&[("thread", "9")]));
             assert_eq!(body, "Role: needs you");
             assert_eq!(info, vec![("thread".to_owned(), "9".to_owned())]);
+            assert_eq!(category, "other", "left as it came");
             // Sealed text that does not open.
             let req = request(&[("thread", "9"), ("ct", "AAAA"), ("enc", "AAAA")]);
-            let (body, info) = delivered(&req);
+            let (body, info, category) = delivered(&req);
             assert_eq!(body, "Role: needs you");
             assert!(info.iter().all(|(k, _)| k != "card_id"), "{info:?}");
+            assert_eq!(category, "other", "left as it came");
         }
     }
 }
