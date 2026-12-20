@@ -314,6 +314,7 @@ fn check_order(lane: &Path) -> Order {
         slot: None,
         ending: None,
         every_job: None,
+        system: None,
         token_limit: None,
         measure_build: false,
         head: None,

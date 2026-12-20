@@ -57,8 +57,14 @@ pub(crate) fn attempt(
                 .iter()
                 .flat_map(|days| claude::keep_args(*days)),
         )
+        .args(spec.startup.iter().flat_map(claude::startup_args))
         .current_dir(&spec.cwd)
         .envs(spec.env.iter().map(|(k, v)| (k, v)))
+        .envs(
+            spec.startup
+                .iter()
+                .flat_map(|_| claude::STARTUP_ENV.iter().copied()),
+        )
         .envs(spec.prompt_tool.iter().map(|tool| tool.env()))
         // The prompt goes in on stdin: a brief can be longer than the
         // operating system lets one argument be.

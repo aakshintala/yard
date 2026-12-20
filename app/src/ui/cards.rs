@@ -11,8 +11,8 @@ use std::sync::Arc;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::MissingImage;
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, Kit, Markdown, RadioGroup, RadioItem, Slider, TextArea,
-    TextInput,
+    Button, ButtonVariant, Checkbox, DateField, DateFieldState, DateTimeField, DateTimeFieldState,
+    DateTimeValue, DateValue, Kit, Markdown, RadioGroup, RadioItem, Slider, TextArea, TextInput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -213,9 +213,14 @@ impl Cards {
     }
 }
 
-/// A form card's values as the controls hold them: text boxes in `edits`, the rest in `values`.
+/// A form card's values as the controls hold them: text boxes in `edits`, a date with no time in
+/// `dates` and one with a time in `moments` (Rune's date pickers), the rest in `values`.
 struct Form {
     edits: HashMap<String, TextEdit>,
+    dates: HashMap<String, DateFieldState>,
+    moments: HashMap<String, DateTimeFieldState>,
+    /// Each date's label, for its calendar drawn over the window.
+    labels: HashMap<String, String>,
     values: Map<String, Value>,
 }
 
@@ -223,15 +228,30 @@ impl Form {
     fn start(card: &FormCard, values: &Map<String, Value>) -> Form {
         let mut form = Form {
             edits: HashMap::new(),
+            dates: HashMap::new(),
+            moments: HashMap::new(),
+            labels: HashMap::new(),
             values: Map::new(),
         };
         for f in &card.fields {
             let Some((key, _)) = f.named() else { continue };
             let v = values.get(key).cloned().unwrap_or(Value::Null);
-            let boxed = match f {
-                Field::Text { .. } | Field::Date { .. } => {
-                    Some(v.as_str().unwrap_or("").to_owned())
+            if let Field::Date { time, label, .. } = f {
+                form.labels.insert(key.to_owned(), label.clone());
+                // A start that is not a day (and minute) on the calendar starts the picker empty.
+                let start = v.as_str();
+                if *time {
+                    let at = start.and_then(DateTimeValue::parse);
+                    form.moments
+                        .insert(key.to_owned(), DateTimeFieldState::new(at));
+                } else {
+                    let day = start.and_then(DateValue::parse);
+                    form.dates.insert(key.to_owned(), DateFieldState::new(day));
                 }
+                continue;
+            }
+            let boxed = match f {
+                Field::Text { .. } => Some(v.as_str().unwrap_or("").to_owned()),
                 Field::Number {
                     min: Some(_),
                     max: Some(_),
@@ -253,6 +273,21 @@ impl Form {
     }
 
     fn value(&self, key: &str) -> Value {
+        if let Some(d) = self.dates.get(key) {
+            return Value::String(d.value().map(|d| d.to_string()).unwrap_or_default());
+        }
+        if let Some(d) = self.moments.get(key) {
+            // `YYYY-MM-DDTHH:MM`: Rune's own text adds the seconds the card has no field for.
+            let at = d.value().map(|d| {
+                format!(
+                    "{}T{:02}:{:02}",
+                    d.date(),
+                    d.time().hour(),
+                    d.time().minute()
+                )
+            });
+            return Value::String(at.unwrap_or_default());
+        }
         match self.edits.get(key) {
             Some(e) => Value::String(e.text.clone()),
             None => self.values.get(key).cloned().unwrap_or(Value::Null),
@@ -429,6 +464,116 @@ fn edits(
     key: Option<String>,
 ) -> impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static {
     move |st| edit(st, id, post, key.as_deref())
+}
+
+/// The date picker of a form field in thread `id`, by its key; a spare one when the thread or
+/// the card has gone under an edit.
+fn date(
+    id: u64,
+    post: u64,
+    key: String,
+) -> impl for<'a> Fn(&'a mut State) -> &'a mut DateFieldState + 'static {
+    move |st| {
+        let State {
+            screens,
+            spare_date,
+            nav,
+            ..
+        } = st;
+        screens
+            .iter_mut()
+            .filter(|(i, _)| nav.entries().contains(i))
+            .find_map(|(_, s)| match s {
+                Screen::Thread(t) if t.id == id => {
+                    t.cards.forms.get_mut(&post)?.dates.get_mut(&key)
+                }
+                _ => None,
+            })
+            .unwrap_or(spare_date)
+    }
+}
+
+/// The date-and-time picker of a form field, as `date` finds a day's.
+fn moment(
+    id: u64,
+    post: u64,
+    key: String,
+) -> impl for<'a> Fn(&'a mut State) -> &'a mut DateTimeFieldState + 'static {
+    move |st| {
+        let State {
+            screens,
+            spare_moment,
+            nav,
+            ..
+        } = st;
+        screens
+            .iter_mut()
+            .filter(|(i, _)| nav.entries().contains(i))
+            .find_map(|(_, s)| match s {
+                Screen::Thread(t) if t.id == id => {
+                    t.cards.forms.get_mut(&post)?.moments.get_mut(&key)
+                }
+                _ => None,
+            })
+            .unwrap_or(spare_moment)
+    }
+}
+
+/// A form card's date picker, as `field` draws it and `layer` draws its open calendar again.
+fn date_field(
+    d: &DateFieldState,
+    label: &str,
+    on: bool,
+    id: u64,
+    post: u64,
+    key: &str,
+) -> DateField {
+    DateField::new(d)
+        .key(format!("date-{post}-{key}"))
+        .label(label)
+        .read_only(!on)
+        .on_edit(date(id, post, key.to_owned()))
+}
+
+/// A form card's date-and-time picker, drawn as `date_field` is; its calendar keeps the time.
+fn moment_field(
+    d: &DateTimeFieldState,
+    label: &str,
+    on: bool,
+    id: u64,
+    post: u64,
+    key: &str,
+) -> DateTimeField {
+    DateTimeField::new(d)
+        .key(format!("date-{post}-{key}"))
+        .label(label)
+        .read_only(!on)
+        .on_edit(moment(id, post, key.to_owned()))
+}
+
+/// The open calendar of a form card's date picker, over the window: the card draws the field in
+/// its thread, and Rune anchors the calendar to it by its key.
+pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
+    let open = st
+        .screens
+        .iter()
+        .filter(|(i, _)| st.nav.entries().contains(i))
+        .filter_map(|(_, s)| match s {
+            Screen::Thread(t) if !t.cards.sending => Some(t),
+            _ => None,
+        });
+    for t in open {
+        for (post, form) in &t.cards.forms {
+            for (key, d) in form.dates.iter().filter(|(_, d)| d.is_picker_open()) {
+                let label = form.labels.get(key).map_or(key.as_str(), String::as_str);
+                drop(date_field(d, label, true, t.id, *post, key).build(k, layer));
+            }
+            for (key, d) in form.moments.iter().filter(|(_, d)| d.is_picker_open()) {
+                let label = form.labels.get(key).map_or(key.as_str(), String::as_str);
+                drop(moment_field(d, label, true, t.id, *post, key).build_with_picker(k, layer));
+            }
+        }
+    }
 }
 
 fn set_value(st: &mut State, id: u64, post: u64, key: &str, v: Value) {
@@ -1216,14 +1361,23 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
             s.build(k)
         }
         Field::Number { .. } => boxed(&form.edits.get(key).cloned().unwrap_or_default(), ""),
-        Field::Date { time, .. } => boxed(
-            &form.edits.get(key).cloned().unwrap_or_default(),
-            if *time {
-                "YYYY-MM-DDTHH:MM"
-            } else {
-                "YYYY-MM-DD"
-            },
-        ),
+        Field::Date { time: false, .. } => {
+            let d = form
+                .dates
+                .get(key)
+                .cloned()
+                .unwrap_or_else(DateFieldState::empty);
+            // The calendar opens over the window, drawn by `layer`; the card draws the field.
+            date_field(&d, label, on, id, post, key).build(k, &mut Vec::new())
+        }
+        Field::Date { .. } => {
+            let d = form
+                .moments
+                .get(key)
+                .cloned()
+                .unwrap_or_else(DateTimeFieldState::empty);
+            moment_field(&d, label, on, id, post, key).build_with_picker(k, &mut Vec::new())
+        }
         Field::Check { .. } => {
             let key = key.to_owned();
             let mut c = Checkbox::new(form.value(&key) == Value::Bool(true)).disabled(!on);
@@ -2026,6 +2180,66 @@ mod tests {
                 "day": "2026-12-10", "warn": true, "host": "mac", "hosts": ["box"]}})
             ]
         );
+    }
+
+    #[test]
+    fn a_date_field_is_rune_s_picker_and_sends_the_day_picked_on_its_calendar() {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, with_card(every_field()));
+        let mut rt = opened(&fake, TALL, 10);
+        assert!(has(&rt, "date-18-day") && !has(&rt, "date-18-day-calendar"));
+        click(&mut rt, "date-18-day-picker");
+        // The calendar opens over the window, at the card's day.
+        assert!(has(&rt, "date-18-day-calendar"));
+        click(&mut rt, "date-18-day-calendar-day-2026-12-17");
+        assert!(!has(&rt, "date-18-day-calendar"));
+        click(&mut rt, "button-18-go");
+        assert_eq!(sent(&fake, "/answer")[0]["values"]["day"], "2026-12-17");
+    }
+
+    /// A form whose day field has a time, starting at `at`.
+    fn with_time(at: &str) -> Value {
+        let mut card = every_field();
+        card["fields"][4] = json!({"key": "day", "type": "date", "label": "Day", "time": true,
+            "min": "2026-12-01", "max": "2026-12-31T12:00"});
+        card["values"]["day"] = json!(at);
+        card
+    }
+
+    #[test]
+    fn a_date_field_with_a_time_is_rune_s_date_and_time_picker_and_keeps_the_time_on_a_new_day() {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, with_card(with_time("2026-12-10T09:30")));
+        let mut rt = opened(&fake, TALL, 10);
+        assert!(has(&rt, "date-18-day") && !has(&rt, "date-18-day-calendar"));
+        click(&mut rt, "date-18-day-picker");
+        assert!(has(&rt, "date-18-day-calendar"));
+        click(&mut rt, "date-18-day-calendar-day-2026-12-17");
+        assert!(!has(&rt, "date-18-day-calendar"));
+        click(&mut rt, "button-18-go");
+        assert_eq!(
+            sent(&fake, "/answer")[0]["values"]["day"],
+            "2026-12-17T09:30"
+        );
+    }
+
+    #[test]
+    fn a_day_and_time_outside_min_and_max_or_not_picked_is_not_sent() {
+        for (at, ok) in [
+            ("2026-12-31T12:00", true),
+            ("2026-12-31T12:01", false),
+            ("2026-11-30T23:59", false),
+            ("10 Dec", false),
+        ] {
+            let fake = Arc::new(Fake::console());
+            serve(&fake, 10, with_card(with_time(at)));
+            let mut rt = opened(&fake, TALL, 10);
+            click(&mut rt, "button-18-go");
+            assert_eq!(sent(&fake, "/answer").len(), usize::from(ok), "{at}");
+            if !ok {
+                assert!(shows(&rt, "Day: write "), "{at}: {:?}", texts(&rt));
+            }
+        }
     }
 
     /// Presses the words `words` drawn inside the field `field`, in the middle of the text.
