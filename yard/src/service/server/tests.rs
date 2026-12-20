@@ -919,6 +919,37 @@ fn status_shows_dropped_events_only_when_there_are_some() {
     assert!(text.contains(&line), "{text}");
 }
 
+/// `yard status` lists each quarantine entry on a repo's main that names a
+/// closed ticket, under its repo, as the merge step last recorded it
+/// (repos.md section 2, t-1228).
+#[test]
+fn status_lists_quarantine_entries_on_main_that_name_a_closed_ticket() {
+    use crate::ports::clock::Clock;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::types::{TicketId, Timestamp};
+    let dir = crate::testing::temp_path("status-stale-quarantine");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
+    let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
+    let shared = Shared::new(1);
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(value["stale_quarantine"], serde_json::json!([]));
+    assert!(!text.contains("quarantine names closed"), "{text}");
+
+    let path = "yard/scripts/quarantine/app/ui::tests::a_test";
+    store
+        .set_stale_quarantine("example/widgets", &[(path.to_string(), TicketId(949))])
+        .unwrap();
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(value["stale_quarantine"][0]["path"], path);
+    assert_eq!(value["stale_quarantine"][0]["repo"], "example/widgets");
+    let repo = text.find("repo example/widgets:").expect("repo heading");
+    let line = format!("\n  quarantine names closed t-949: {path}\n");
+    assert!(text[repo..].contains(&line), "{text}");
+}
+
 /// A command that changes what a tick acts on raises the dispatcher's wake
 /// once it has run (pipeline.md, "Tick cadence"); a read, or a command
 /// that failed, raises nothing.

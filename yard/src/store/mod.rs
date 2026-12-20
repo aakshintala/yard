@@ -118,6 +118,7 @@ mod service;
 mod session_log;
 mod session_read;
 mod shelf;
+mod stale_quarantine;
 pub use shelf::{ShelfItem, ShelfKind, ShelfPut};
 mod severity;
 mod supersede;
@@ -286,6 +287,7 @@ pub use service::{
 };
 pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold};
+pub use stale_quarantine::StaleQuarantine;
 pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
     Effective, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX,

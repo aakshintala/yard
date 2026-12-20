@@ -227,3 +227,107 @@ fn with_file_flake_tickets_off_a_quarantined_sighting_is_still_noted_on_the_list
     assert!(flake_tickets(&world).is_empty());
     assert_eq!(noted(&world, fixing).len(), 2);
 }
+
+/// t-1228: the app folder of the quarantine directory.
+fn app_dir() -> String {
+    format!("{QUARANTINE_DIR}/app")
+}
+
+/// Drive `ticket` through a merge-checking conductor whose branch holds
+/// `branch` in the app folder and whose main holds `main` there.
+fn merge_with(
+    world: &World,
+    ticket: TicketId,
+    main: &[(&str, &str)],
+    branch: &[(&str, &str)],
+) -> Outcome {
+    world.git.set_main_dir(&app_dir(), main);
+    world.git.set_branch_dir(&app_dir(), branch);
+    drive_with(world, &merge_checked(world), ticket)
+}
+
+/// The park `outcome` is at the merge step, with what it saw.
+fn refused_at_merge(outcome: &Outcome) -> String {
+    let Outcome::Park(report) = outcome else {
+        panic!("expected a park, got {outcome:?}");
+    };
+    assert_eq!(report.step, Step::Merge);
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    report.seen.clone()
+}
+
+#[test]
+fn a_branch_adding_an_entry_that_names_a_closed_ticket_is_refused_at_merge() {
+    let world = World::new();
+    let fixing = listed(&world);
+    world.store.close_ticket(fixing).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let text = format!("{fixing}\nflaky on the box\n");
+
+    let outcome = merge_with(&world, ticket, &[], &[(FLAKY, text.as_str())]);
+
+    let seen = refused_at_merge(&outcome);
+    let path = format!("{}/{FLAKY}", app_dir());
+    assert!(
+        seen.contains(&format!("{path} names {fixing}, which is closed")),
+        "{seen}"
+    );
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+#[test]
+fn a_branch_changing_an_entry_to_name_its_own_ticket_is_refused_at_merge() {
+    let world = World::new();
+    let fixing = listed(&world);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let was = format!("{fixing}\n");
+    let now = format!("{ticket}\n");
+
+    let outcome = merge_with(
+        &world,
+        ticket,
+        &[(FLAKY, was.as_str())],
+        &[(FLAKY, now.as_str())],
+    );
+
+    let seen = refused_at_merge(&outcome);
+    assert!(
+        seen.contains(&format!("names {ticket}, this ticket")),
+        "{seen}"
+    );
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+#[test]
+fn a_branch_adding_an_entry_that_names_an_open_ticket_merges() {
+    let world = World::new();
+    let fixing = listed(&world);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let text = format!("{fixing}\n");
+
+    let outcome = merge_with(&world, ticket, &[], &[(FLAKY, text.as_str())]);
+
+    assert_eq!(outcome, Outcome::Done);
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+    assert!(world.store.stale_quarantine().unwrap().is_empty());
+}
+
+#[test]
+fn an_entry_on_main_naming_a_closed_ticket_does_not_refuse_the_merge_and_is_listed() {
+    let world = World::new();
+    let fixing = listed(&world);
+    world.store.close_ticket(fixing).unwrap();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let text = format!("{fixing}\n");
+    let entries = [("README", "The quarantine.\n"), (FLAKY, text.as_str())];
+
+    let outcome = merge_with(&world, ticket, &entries, &entries);
+
+    assert_eq!(outcome, Outcome::Done);
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+    let stale = world.store.stale_quarantine().unwrap();
+    assert_eq!(stale.len(), 1, "{stale:?}");
+    assert_eq!(stale[0].path, format!("{}/{FLAKY}", app_dir()));
+    assert_eq!(stale[0].ticket, fixing);
+    assert_eq!(stale[0].repo, REPO);
+}

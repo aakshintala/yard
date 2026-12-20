@@ -282,9 +282,13 @@ fn serving(
 /// none), `parks` (every parked ticket with its reason, taker and since
 /// when; the text line `parked: <n>` counts them), builds and
 /// `conditions` (every open wait condition: name, role, since when, the
-/// tickets waiting, whether it alerted, and what its alert names), and
+/// tickets waiting, whether it alerted, and what its alert names),
 /// `dropped_events` (event rows a lenient read dropped since start; the text
-/// line `dropped unparseable events since start: ...`, left out at zero).
+/// line `dropped unparseable events since start: ...`, left out at zero), and
+/// `stale_quarantine` (each quarantine entry on a repo's main whose first
+/// line names a closed ticket, as the merge step last read main: `repo`,
+/// `path`, `ticket`, `since`; a `quarantine names closed <ticket>: <path>`
+/// line under its repo, t-1228).
 /// `GET /api/status` returns the same payload.
 pub fn status(
     config: &Config,
@@ -565,6 +569,17 @@ pub fn status(
                 .get(repo)
                 .is_none_or(|settings| settings.red_main_holds_merges)
         });
+    // Quarantine entries on main that name a closed ticket, as the merge
+    // step last read main (repos.md section 2, t-1228): each is repointed at
+    // an open ticket or deleted.
+    let stale_quarantine = store.stale_quarantine()?;
+    let stale_lines: Vec<(&str, String)> = stale_quarantine
+        .iter()
+        .map(|entry| {
+            let line = format!("quarantine names closed {}: {}", entry.ticket, entry.path);
+            (entry.repo.as_str(), line)
+        })
+        .collect();
     let value = json!({
         "host": config.service.host,
         "paused": state.paused,
@@ -625,6 +640,7 @@ pub fn status(
         "jobs_at_zero": at_zero,
         "dispatch_stops": dispatch_stops,
         "dropped_events": crate::conductor::event_read::dropped_count(),
+        "stale_quarantine": stale_quarantine,
     });
     let mut text = match (state.paused, &state.pause_reason) {
         (true, Some(reason)) => format!("launching: paused: {reason}"),
@@ -662,6 +678,9 @@ pub fn status(
     }
     for (repo, _, line) in &open_prs {
         repo_lines.entry(repo.as_str()).or_default().push(line);
+    }
+    for (repo, line) in &stale_lines {
+        repo_lines.entry(repo).or_default().push(line);
     }
     for (repo, lines) in repo_lines {
         text += &format!("\nrepo {repo}:");

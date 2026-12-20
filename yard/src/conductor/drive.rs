@@ -76,6 +76,7 @@ mod mac_only;
 mod merging;
 mod pick;
 mod pr;
+mod quarantine;
 mod red_main_brief;
 mod repair;
 mod run_job;

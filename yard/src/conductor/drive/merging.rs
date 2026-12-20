@@ -177,6 +177,9 @@ impl Conductor<'_> {
             }
             self.git.reset(worktree, pushed)?;
         }
+        // A quarantine entry the branch adds or changes names an open
+        // ticket other than this one (t-1228), before any merge is made.
+        self.quarantine_gate(ticket, worktree, pushed)?;
         self.settle_overlap(ticket.id)?;
         let (commit, base) = match self.git.merge_main(worktree)? {
             MergeMain::UpToDate => (pushed.clone(), None),

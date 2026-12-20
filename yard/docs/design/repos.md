@@ -89,6 +89,10 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 
 Briefs gain the placeholder `{{base}}`, filled with the repo's `base_branch`. `briefs/review.md` and `briefs/review-behaviour.md` use it where they name `main`.
 
+### Quarantine entries need an open ticket
+
+A quarantine entry (a file in `yard/scripts/quarantine/`, its first line the ticket that fixes the test) whose ticket is closed has no owner: the test stays skipped and nothing brings it back (t-1193). An entry naming the ticket of the PR that adds it is the same trap, since that ticket closes on merge. So the merge step, in a repo that sets `merge_check`, refuses before the merge of main and before the command runs (t-1228, D-1228-1): when the pushed head adds or changes an entry, in the directory or its `yard/` or `app/` folder, whose first line names a closed ticket or the ticket being merged, the ticket parks `job_failed` at the merge step, its `seen` naming each such file and its ticket. Repointing the file at an open ticket that fixes the test, or deleting it, and unparking lets it merge. An entry main already holds, unchanged, never refuses an unrelated merge: each time the gate reads main it records main's entries that name a closed ticket for the repo (`stale_quarantine`, replacing the repo's earlier list), and `yard status` lists each under its repo as `quarantine names closed <ticket>: <path>`, so it is repointed. When main cannot be read the gate passes and records nothing. CI and `quarantine-check.sh` are unchanged: yardd holds the store, and every yard merge of such a repo passes this step.
+
 ### A repo's own briefs
 
 `[repos."<owner>/<name>"] briefs` names a directory, resolved as `[jobs] briefs` is (relative to the config file). For a job of a ticket in that repo, each brief file is read from that directory when it has the file, and from `[jobs] briefs` when it does not, file by file, as `pr_template` wins over `[jobs] templates` (descriptions.md, section 5). A file in the repo's directory that exists but cannot be read fails the job, naming it; only an absent one falls through. Jobs with no ticket repo (activations, stand-up, triage, improve) read `[jobs] briefs` alone. Every file is read when its job's brief is built, so an edit reaches the next job without a restart. Unset, the repo reads `[jobs] briefs` alone. Two files are the exception and are read from `[jobs] briefs` alone, whatever the repo's directory holds: `host-cpu.md` and `code-review.md` (in the table below), so a repo's brief cannot drop them.
@@ -333,6 +337,7 @@ Choosing a model by quota. Lanes on the large repo are paced by quota across sev
 | contracts.md Service | Main is red by `main_checks`; the host guards as wait conditions, `host:<name>:cpu` included; `yard caps`; `yard cache clear` |
 | `src/conductor/event.rs`, `check.started` | Adds `slot` |
 | contracts.md Config and Service (t-917) | `[[repos.<name>.host_checks]]`; the `merge` wait cause `host_check`; `yard status` `host_check[]` |
+| contracts.md Config and Service (t-1228) | `merge_check` refuses an added or changed quarantine entry naming a closed ticket or its own; `yard status` `stale_quarantine[]` |
 | contracts.md Config (t-1065) | The close removes a host check's worktrees on its host, `after_merge.check_worktree_removed`; the sweep at registration and at start |
 | contracts.md Config (t-1121) | The in-process sweep starts at the first tick, at most 20 removals a tick |
 | worker.md section 6, slot order (t-917) | A host check takes a slot ahead of builds, as a merge check does |
