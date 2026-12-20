@@ -45,6 +45,13 @@ macro_rules! screens {
                 $(Screen::$variant(s) => $module::view(s, k, back, device),)*
             }
         }
+
+        /// The screen's name, as the report on how the app last ended names the one in front.
+        fn name(screen: &Screen) -> &'static str {
+            match screen {
+                $(Screen::$variant(_) => stringify!($variant),)*
+            }
+        }
     };
 }
 
@@ -698,6 +705,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= channel::seek(st, tx);
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
+    crate::ended::tick(name(st.top()));
     mac::sync(st);
     changed |= shelf::sync(st);
     if home::pulled(st) {

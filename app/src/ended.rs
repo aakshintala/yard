@@ -1,30 +1,40 @@
 //! How the app last ended (app.md, "How the app last ended"; t-1177, D-1177-1). A panic hook, an
 //! exit hook and a marker kept while the app is in front write to `ended/` beside the settings.
 //! The next launch reads what the last one left into one report, and sends it to `yardd` as a
-//! new thread once the session is back. The report is deleted only after `yardd` takes it.
+//! new thread to design, the app's role, once the session is back. The report is deleted only
+//! after `yardd` takes it.
 //!
 //! - `panic`: a panic's message, place, thread and backtrace, from the hook, on any thread.
 //! - `exit`: `exit()` was called, or `main` returned, without a quit: the backtrace of that call.
-//! - `running`: the launch's version and time, kept only while the app is in front. If it is
-//!   still there at the next launch, with no `panic` and no `exit`, the process was ended from
-//!   outside while in front: a kill, a watchdog, a memory limit or a signal.
+//! - `running`: kept only while the app is in front. It names the build, launch time, platform,
+//!   device model and OS version, and the last reading of the app's memory footprint and of the
+//!   screen in front, rewritten at most every `EVERY_MS` while in front (t-1197). If it is still
+//!   there at the next launch, with no `panic` and no `exit`, the process was ended from outside
+//!   while in front: a kill, a watchdog, a memory limit or a signal; the footprint tells a memory
+//!   kill from the others.
 //! - `report`: the text waiting to be sent.
 //!
 //! Only `main` installs the hooks, so tests and `--snap` runs write nothing here.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use crate::client::Fetch;
 use crate::client::picture::WriteError;
-use crate::client::topics::{self, NewThread};
+use crate::client::topics::{self, NewThread, To};
+
+mod probe;
 
 const PANIC: &str = "panic";
 const EXIT: &str = "exit";
 const RUNNING: &str = "running";
 const REPORT: &str = "report";
+/// The role a report is sent to: design, the app's role (t-1197).
+const TO: &str = "design";
+/// The least time between two rewrites of `running` while in front, in milliseconds.
+const EVERY_MS: u64 = 10_000;
 const MAYBE: &str = "(An earlier send of this report got no answer and may have arrived: this may be its twin.)\n\n";
 /// The longest report sent, in bytes: under the 64 KB `yardd` takes as a write's body, with
 /// room for the JSON around it.
@@ -49,8 +59,11 @@ pub fn install(dir: PathBuf, version: &str) {
     if DIR.set(dir).is_err() {
         return;
     }
-    let version = version.to_string();
-    let _ = MARK.set(format!("{version}, launched {}", now_ms()));
+    let _ = MARK.set(Mark {
+        build: version.to_string(),
+        launched: now_ms(),
+        platform: probe::platform(),
+    });
     front(true);
     let previous = std::panic::take_hook();
     std::panic::set_hook(panic_hook(DIR.get().cloned().unwrap_or_default(), previous));
@@ -76,7 +89,7 @@ fn panic_hook(dir: PathBuf, previous: Hook) -> Hook {
         let text = format!(
             "A panic on thread {} at {}, {} ms: {message}\nAt {place}\n\n{backtrace}",
             thread.name().unwrap_or("unnamed"),
-            MARK.get().map_or("", String::as_str),
+            MARK.get().map(Mark::head).unwrap_or_default(),
             now_ms(),
         );
         let _ = std::fs::write(dir.join(PANIC), text);
@@ -84,8 +97,109 @@ fn panic_hook(dir: PathBuf, previous: Hook) -> Hook {
     })
 }
 
-/// The build and launch time `running` holds.
-static MARK: OnceLock<String> = OnceLock::new();
+/// What `running` holds that the launch fixes.
+static MARK: OnceLock<Mark> = OnceLock::new();
+/// The app is in front, so `running` is kept.
+static FRONT: AtomicBool = AtomicBool::new(false);
+/// When `running` was last written, in milliseconds since 1970.
+static WRITTEN: AtomicU64 = AtomicU64::new(0);
+/// The screen in front, as `tick` last gave it.
+static SCREEN: Mutex<String> = Mutex::new(String::new());
+
+struct Mark {
+    build: String,
+    launched: u128,
+    /// The platform, device model and OS version (`probe::platform`).
+    platform: String,
+}
+
+impl Mark {
+    /// The build and launch time, as a panic names them.
+    fn head(&self) -> String {
+        format!("{}, launched {}", self.build, self.launched)
+    }
+}
+
+/// One reading taken when `running` is written.
+struct Reading<'a> {
+    footprint: Option<u64>,
+    screen: &'a str,
+    at: u128,
+}
+
+/// The text of `running`: one `key: value` a line, read back by `Running::parse`.
+fn marker(mark: &Mark, r: &Reading<'_>) -> String {
+    let footprint = r.footprint.map_or("unknown".into(), |b| b.to_string());
+    let screen = if r.screen.is_empty() {
+        "none yet"
+    } else {
+        r.screen
+    };
+    format!(
+        "build: {}\nlaunched: {}\nplatform: {}\nfootprint: {footprint}\nscreen: {screen}\nat: {}\n",
+        mark.build, mark.launched, mark.platform, r.at
+    )
+}
+
+/// `running` as read back at the next launch.
+#[derive(Debug, Default, PartialEq)]
+struct Running {
+    /// The build and launch time; the whole text of a marker written before t-1197.
+    head: String,
+    platform: Option<String>,
+    footprint: Option<String>,
+    screen: Option<String>,
+    /// How long the launch ran, launch to the last reading, in milliseconds.
+    ran: Option<u128>,
+}
+
+impl Running {
+    fn parse(text: &str) -> Running {
+        let field = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key)?.strip_prefix(": "))
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+        };
+        let Some(build) = field("build") else {
+            return Running {
+                head: text.trim().to_string(),
+                ..Running::default()
+            };
+        };
+        let launched = field("launched").and_then(|v| v.parse::<u128>().ok());
+        let at = field("at").and_then(|v| v.parse::<u128>().ok());
+        Running {
+            head: match launched {
+                Some(l) => format!("{build}, launched {l}"),
+                None => build.to_string(),
+            },
+            platform: field("platform").map(String::from),
+            footprint: field("footprint").map(String::from),
+            screen: field("screen").map(String::from),
+            ran: launched.zip(at).map(|(l, a)| a.saturating_sub(l)),
+        }
+    }
+}
+
+/// Bytes as megabytes, one decimal: `812.3 MB (851754598 bytes)`.
+fn megabytes(bytes: &str) -> String {
+    match bytes.parse::<u64>() {
+        Ok(b) => format!("{:.1} MB ({b} bytes)", b as f64 / (1024.0 * 1024.0)),
+        Err(_) => bytes.to_string(),
+    }
+}
+
+/// Milliseconds as hours, minutes and seconds: `1 h 2 min 3 s`.
+fn span(ms: u128) -> String {
+    let s = ms / 1000;
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    match (h, m) {
+        (0, 0) => format!("{s} s"),
+        (0, _) => format!("{m} min {s} s"),
+        _ => format!("{h} h {m} min {s} s"),
+    }
+}
 
 unsafe extern "C" {
     fn atexit(f: extern "C" fn()) -> std::ffi::c_int;
@@ -128,9 +242,53 @@ pub fn returned() {
 /// The app came to the front or went behind. An iPhone app is ended in the background as a
 /// matter of course, so only an end while in front is reported: `running` is kept only then.
 pub fn front(shown: bool) {
+    FRONT.store(shown, Ordering::SeqCst);
     if let Some(dir) = DIR.get() {
-        set_front(dir, MARK.get().map_or("", String::as_str), shown);
+        if shown {
+            rewrite(dir);
+        } else {
+            set_front(dir, "", false);
+        }
     }
+}
+
+/// Called at each frame with the screen in front: rewrites `running` with a new reading when the
+/// app is in front and the last was `EVERY_MS` ago or more, so the next launch has the last one
+/// before a kill. The app wakes at least that often while in front, for Home's reads.
+pub fn tick(screen: &str) {
+    if let Ok(mut s) = SCREEN.lock()
+        && *s != screen
+    {
+        screen.clone_into(&mut s);
+    }
+    let Some(dir) = DIR.get() else {
+        return;
+    };
+    let now = u64::try_from(now_ms()).unwrap_or(u64::MAX);
+    if FRONT.load(Ordering::SeqCst) && due(WRITTEN.load(Ordering::SeqCst), now) {
+        rewrite(dir);
+    }
+}
+
+/// Whether a reading written at `last` is old enough at `now` to be written again.
+fn due(last: u64, now: u64) -> bool {
+    now.saturating_sub(last) >= EVERY_MS
+}
+
+/// Writes `running` with a reading taken now.
+fn rewrite(dir: &Path) {
+    let Some(mark) = MARK.get() else {
+        return;
+    };
+    let at = now_ms();
+    WRITTEN.store(u64::try_from(at).unwrap_or(u64::MAX), Ordering::SeqCst);
+    let screen = SCREEN.lock().map(|s| s.clone()).unwrap_or_default();
+    let reading = Reading {
+        footprint: probe::footprint(),
+        screen: &screen,
+        at,
+    };
+    set_front(dir, &marker(mark, &reading), true);
 }
 
 fn set_front(dir: &Path, mark: &str, shown: bool) {
@@ -201,8 +359,29 @@ pub fn describe(panic: Option<&str>, exit: Option<&str>, running: Option<&str>) 
         return None;
     }
     let mut text = format!("The app {what}.");
-    if let Some(r) = running.filter(|r| !r.is_empty()) {
-        let _ = write!(text, " Build {r}.");
+    if let Some(r) = running.map(Running::parse).filter(|r| !r.head.is_empty()) {
+        let _ = write!(text, " Build {}.", r.head);
+        if let Some(p) = &r.platform {
+            let _ = write!(text, "\nPlatform: {p}.");
+        }
+        if let Some(f) = &r.footprint {
+            let _ = write!(
+                text,
+                "\nMemory footprint at the last reading: {}.",
+                megabytes(f)
+            );
+        }
+        if let Some(s) = &r.screen {
+            let _ = write!(text, "\nScreen in front at the last reading: {s}.");
+        }
+        if let Some(ran) = r.ran {
+            let _ = write!(
+                text,
+                "\nThe launch ran at least {}, to the last reading (taken at most every {} s while in front).",
+                span(ran),
+                EVERY_MS / 1000
+            );
+        }
     }
     if !log.is_empty() {
         let _ = write!(text, "\n\n```\n{}\n```", log.trim_end());
@@ -241,7 +420,8 @@ fn arrived(fetch: &dyn Fetch, origin: &str, id: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Sends the report waiting in `dir`, if any, as a new thread on `origin`, and deletes it once
+/// Sends the report waiting in `dir`, if any, as a new thread on `origin` to design, the app's
+/// role, so triage does not pick a role for it (t-1197), and deletes it once
 /// `yardd` takes it. Runs off the UI thread. True when one was sent.
 ///
 /// `POST /api/topics` is not idempotent, so the thread ends with an id of the report's text. A
@@ -268,6 +448,7 @@ pub fn send(fetch: &dyn Fetch, origin: &str, dir: &Path) -> bool {
     }
     let new = NewThread {
         text: format!("{body}\n\n{id}"),
+        to: Some(To::One(TO.into())),
         ..NewThread::default()
     };
     match topics::start(fetch, origin, &new) {
@@ -441,6 +622,21 @@ mod tests {
     }
 
     #[test]
+    fn a_report_is_sent_to_design() {
+        let dir = scratch("to_design");
+        std::fs::write(dir.join(REPORT), "The app panicked.").unwrap();
+        let fake = Fake::console();
+        assert!(send(&fake, ORIGIN, &dir));
+        let w = fake.written();
+        let (_, _, body) = w
+            .iter()
+            .find(|(_, u, _)| u.ends_with("/api/topics"))
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(v["to"], "design", "the report is addressed to design");
+    }
+
+    #[test]
     fn a_send_with_no_answer_is_sent_again_when_it_did_not_arrive() {
         let dir = scratch("lost");
         std::fs::write(dir.join(REPORT), "The app panicked.").unwrap();
@@ -475,6 +671,14 @@ mod tests {
             }
             // Neither the panic hook nor atexit runs: the quiet end of D-1177-1.
             "vanish" => std::process::abort(),
+            // A kill from outside after a reading on a screen: as a memory kill leaves it.
+            "killed" => {
+                tick("Thread");
+                if let Some(dir) = DIR.get() {
+                    rewrite(dir);
+                }
+                std::process::abort()
+            }
             _ => {}
         }
     }
@@ -494,7 +698,7 @@ mod tests {
             .unwrap();
         // A child that aborts ends by a signal, as a kill from outside does.
         assert!(
-            out.status.success() || how == "vanish",
+            out.status.success() || how == "vanish" || how == "killed",
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
@@ -518,6 +722,78 @@ mod tests {
         collect(&dir);
         let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
         assert!(report.contains("ended from outside while in front"));
+    }
+
+    #[test]
+    fn a_kill_in_front_is_reported_to_design_with_the_device_memory_screen_and_run_time() {
+        let dir = child("proc-killed", "killed");
+        assert!(dir.join(RUNNING).exists());
+        collect(&dir);
+        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        assert!(
+            report.starts_with("The app was ended from outside while in front"),
+            "{report}"
+        );
+        assert!(report.contains("Build child, launched "), "{report}");
+        let platform = report
+            .lines()
+            .find(|l| l.starts_with("Platform: "))
+            .unwrap_or_else(|| panic!("no platform in {report}"));
+        assert!(
+            platform.contains(", device ") && platform.contains(", OS "),
+            "{platform}"
+        );
+        assert!(
+            report.contains("\nMemory footprint at the last reading: ") && report.contains(" MB ("),
+            "{report}"
+        );
+        assert!(
+            report.contains("\nScreen in front at the last reading: Thread."),
+            "{report}"
+        );
+        assert!(report.contains("\nThe launch ran at least "), "{report}");
+        let fake = Fake::console();
+        assert!(send(&fake, ORIGIN, &dir));
+        let w = fake.written();
+        let (_, _, body) = w
+            .iter()
+            .find(|(_, u, _)| u.ends_with("/api/topics"))
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(body).unwrap();
+        assert_eq!(v["to"], "design");
+        assert!(v["text"].as_str().unwrap().contains("Screen in front"));
+    }
+
+    #[test]
+    fn a_marker_reads_back_with_its_device_memory_screen_and_run_time() {
+        let mark = Mark {
+            build: "0.2.0 (abc)".into(),
+            launched: 1_000,
+            platform: "iOS, device iPhone15,2, OS 18.2".into(),
+        };
+        let reading = Reading {
+            footprint: Some(1_500 * 1024 * 1024),
+            screen: "Thread",
+            at: 1_000 + 3_723_000,
+        };
+        let text = describe(None, None, Some(&marker(&mark, &reading))).unwrap();
+        assert!(
+            text.contains(" Build 0.2.0 (abc), launched 1000."),
+            "{text}"
+        );
+        assert!(text.contains("\nPlatform: iOS, device iPhone15,2, OS 18.2."));
+        assert!(text.contains("\nMemory footprint at the last reading: 1500.0 MB ("));
+        assert!(text.contains("\nScreen in front at the last reading: Thread."));
+        assert!(
+            text.contains("\nThe launch ran at least 1 h 2 min 3 s,"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_marker_is_rewritten_at_most_every_ten_seconds() {
+        assert!(!due(5_000, 14_999));
+        assert!(due(5_000, 15_000));
     }
 
     #[test]
@@ -553,7 +829,7 @@ mod tests {
                 .unwrap()
                 .starts_with("The app panicked.\n\nReport id: ")
         );
-        assert!(body["to"].is_null());
+        assert_eq!(body["to"], TO);
         assert!(!dir.join(REPORT).exists());
         assert!(!send(&fake, ORIGIN, &dir), "nothing is left to send");
     }
