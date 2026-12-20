@@ -546,21 +546,53 @@ pub(super) fn owed_entry(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> El {
     owed(t, nav, line, true, k)
 }
 
+/// What a press on a row of a role's Direct conversation opens: the thread inside it that holds
+/// the post, else the conversation, scrolled to the post `last` when it is a top-level message
+/// (app.md, Inbox rows; t-1169).
+pub(super) fn open_direct(
+    role: String,
+    thread: Option<crate::client::inbox::DirectThread>,
+    last: Option<u64>,
+) -> Box<dyn Fn(&mut State)> {
+    match thread {
+        Some(t) => Box::new(move |st: &mut State| {
+            let Some(origin) = origin(st) else {
+                return;
+            };
+            super::thread::open(st, origin, t.id, t.title.clone())
+        }),
+        None => Box::new(move |st: &mut State| {
+            let place = super::channel::Place::Role(role.clone());
+            match last {
+                Some(post) => super::channel::open_at(st, place, post),
+                None => super::channel::open(st, place),
+            }
+        }),
+    }
+}
+
 fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
     if t.park() {
         return park_row(t, k);
     }
     let id = t.id;
     let title = t.title.clone();
-    let open = move |st: &mut State| {
-        let Some(origin) = find(st).map(|h| h.origin.clone()) else {
-            return;
-        };
-        super::places::route(st, id, |st| super::thread::open(st, origin, id, title.clone()))
+    let open: Box<dyn Fn(&mut State)> = match t.direct() {
+        Some(role) => open_direct(role.to_owned(), t.direct_thread.clone(), t.last_id),
+        None => Box::new(move |st: &mut State| {
+            let Some(origin) = find(st).map(|h| h.origin.clone()) else {
+                return;
+            };
+            super::places::route(st, id, |st| super::thread::open(st, origin, id, title.clone()))
+        }),
+    };
+    let shown = match t.direct() {
+        Some(role) => t.direct_thread.as_ref().map_or_else(|| name(role), |d| d.title.clone()),
+        None => t.title.clone(),
     };
     let named = t.title.clone();
     let right = t.title.clone();
-    press_row(format!("owed-{id}"), t.title.clone(), open)
+    press_row(format!("owed-{id}"), shown, open)
         // A long press or a right click opens the thread's ⋯; rows in lists have no swipe
         // (console-api.md, app.md).
         .on_long_press(move |st: &mut State, e: rune::PointerEvent, _tx: &mut rune::Tx| {
@@ -584,7 +616,11 @@ pub(super) fn owed_parts(
     k: &Kit,
 ) -> [El; 3] {
     let title = if dim { k.c.text_muted } else { k.c.text_base };
-    let title_text = text(t.title.clone()).font(k.ty.ui).color(title);
+    let shown = match t.direct() {
+        Some(role) => t.direct_thread.as_ref().map_or_else(|| name(role), |d| d.title.clone()),
+        None => t.title.clone(),
+    };
+    let title_text = text(shown).font(k.ty.ui).color(title);
     let title_text = if full { title_text.wrap() } else { title_text.fit(k) };
     [
         mark::view(
@@ -601,11 +637,10 @@ pub(super) fn owed_parts(
             .gap(2.0)
             .child(title_text)
             .child(
-                text(format!(
-                    "{} in {}",
-                    name(&t.asked_by),
-                    channel(nav, t.work.as_deref())
-                ))
+                text(match t.direct() {
+                    Some(_) => format!("{} in Direct", name(&t.asked_by)),
+                    None => format!("{} in {}", name(&t.asked_by), channel(nav, t.work.as_deref())),
+                })
                 .font(k.ty.small)
                 .color(k.c.text_muted)
                 .fit(k),
@@ -1427,9 +1462,18 @@ mod tests {
     fn settings_opened_before_the_lists_land_leaves_the_kept_place_for_back() {
         let mut prefs = kept(KEPT);
         prefs.set(PLACE, "system").unwrap();
-        let mut rt = runtime(&Arc::new(Fake::console()), prefs, MAC);
+        let fake = Arc::new(Fake::console());
+        // The nav waits until Settings is open: a read that landed before the tap would open
+        // the kept place first, and Settings would replace it (t-1172).
+        fake.hold_reads("/api/nav");
+        let mut rt = runtime(&fake, prefs, MAC);
         rt.update(|st, _| refresh(st));
         crate::ui_tests::tap(&mut rt, "side-settings");
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Settings(_))),
+            "Settings is open before the lists land"
+        );
+        fake.release_reads();
         until(&mut rt, home_settled);
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);

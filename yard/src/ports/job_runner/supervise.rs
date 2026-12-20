@@ -295,8 +295,8 @@ pub fn main(args: &[OsString]) -> i32 {
             return BROKEN;
         }
     };
-    match inputs(&args.dir) {
-        Ok(_) => {}
+    let check = match inputs(&args.dir) {
+        Ok(check) => check,
         Err(message) => {
             let _ = writeln!(io::stderr(), "yard supervise: {message}");
             return BROKEN;
@@ -342,7 +342,7 @@ pub fn main(args: &[OsString]) -> i32 {
             args.own_uid_sends,
             args.send_socket.as_deref(),
         ),
-        false => run(&args),
+        false => run(&args, check),
     };
     let mut ended = ran.unwrap_or_else(|error| {
         let _ = append(&args.dir.join("stderr"), &format!("yard: {error}\n"));
@@ -436,7 +436,12 @@ pub(super) fn take_lock(dir: &Path, tag: &str, content: &str) -> io::Result<bool
     }
 }
 
-fn run(args: &Args) -> io::Result<String> {
+fn run(args: &Args, check: bool) -> io::Result<String> {
+    run_into(args, check, std::env::var("CARGO_TARGET_DIR").ok())
+}
+
+/// [`run`] with the cargo target directory the runner gave it, as text.
+fn run_into(args: &Args, check: bool, target_dir: Option<String>) -> io::Result<String> {
     if let Some(tmp) = &args.tmp {
         fs::create_dir_all(tmp)?;
     }
@@ -445,6 +450,17 @@ fn run(args: &Args) -> io::Result<String> {
         true => stdout.try_clone()?,
         false => File::create(args.dir.join("stderr"))?,
     };
+    // A check that builds into a cargo target directory first cleans the
+    // workspace's crates there when it last built another tree (D-1171-1).
+    let target = check_target(args, check, target_dir);
+    if let (Some(target), Some(cwd)) = (&target, &args.cwd) {
+        let prepared = super::build_tree::prepare(cwd, cwd, target, &[])?;
+        if let Some(note) = prepared.note() {
+            // Through the log's own handle, which the command's output
+            // shares, so it is not written over.
+            let _ = writeln!(&stdout, "{note}");
+        }
+    }
     // What the build measured goes in `measure` before `exit` is written
     // (repos.md section 6); a peak only when a sample found the group.
     let began = now(args);
@@ -470,6 +486,12 @@ fn run(args: &Args) -> io::Result<String> {
             overall,
         );
     }
+    if let (Some(target), Some(cwd), Ok("0")) = (&target, &args.cwd, result.as_deref())
+        && let Err(error) = super::build_tree::built(cwd, target)
+    {
+        let note = format!("\nyard: could not record the tree built: {error}\n");
+        let _ = append(&args.dir.join("stdout"), &note);
+    }
     let measure = super::BuildMeasure {
         peak_mem_mb: peak,
         test_disk_mb: disk,
@@ -480,6 +502,20 @@ fn run(args: &Args) -> io::Result<String> {
         let _ = write_atomic(&args.dir.join(MEASURE), &text);
     }
     result
+}
+
+/// The cargo target directory a check builds into, from the environment the
+/// runner gave this supervisor; none for a model job, or for a test job (its
+/// dir names the test slot's checkout), which builds nothing.
+fn check_target(args: &Args, check: bool, target_dir: Option<String>) -> Option<PathBuf> {
+    if !check || args.dir.join(CHECKOUT).exists() {
+        return None;
+    }
+    let env: Vec<(String, String)> = target_dir
+        .map(|dir| ("CARGO_TARGET_DIR".to_string(), dir))
+        .into_iter()
+        .collect();
+    super::build_tree::target_of(&env)
 }
 
 /// Start `command` with its output on `stdout` and `stderr`, in its own
@@ -894,7 +930,7 @@ mod tests {
         ]);
         let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
         let result = thread::scope(|scope| {
-            let running = scope.spawn(|| run(&args).unwrap());
+            let running = scope.spawn(|| run(&args, false).unwrap());
             for (name, step) in ["build", "test"].into_iter().zip(steps) {
                 wait_for(&dir.join(format!("{name}.started")));
                 advance(&dir, Duration::from_millis(step));
@@ -945,10 +981,90 @@ mod tests {
         ]);
         let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
         let began = Instant::now();
-        let result = run(&args).unwrap();
+        let result = run(&args, false).unwrap();
         let took = began.elapsed();
         let log = fs::read_to_string(dir.join("stdout")).unwrap();
         (result, log, took, dir)
+    }
+
+    /// A check in a git worktree at `cwd` running `script` into the target
+    /// directory `target`: its result.
+    fn check_in(dir: &Path, cwd: &Path, target: &Path, script: &str) -> String {
+        fs::create_dir_all(dir).unwrap();
+        advance(dir, Duration::ZERO);
+        let argv: Vec<OsString> = [
+            "--dir",
+            dir.to_str().unwrap(),
+            "--cwd",
+            cwd.to_str().unwrap(),
+            "--merge-stderr",
+            "--",
+            "/bin/sh",
+            "-c",
+            script,
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        let args = parse(&argv).unwrap();
+        run_into(&args, true, Some(target.display().to_string())).unwrap()
+    }
+
+    /// A check records the tree it began with, and only when the command
+    /// passed; a failed check leaves the crates to be cleaned (D-1171-1).
+    #[test]
+    fn a_check_records_the_tree_it_began_with_only_after_a_pass() {
+        let root = crate::testing::TempDir::new("supervise", "tree-record");
+        let (tree, target) = (root.join("tree"), root.join("target"));
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join("f.txt"), "a\n").unwrap();
+        let init = crate::testing::command(crate::testing::git())
+            .args(["init", "-q"])
+            .current_dir(&tree)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        let record = target.join(super::super::build_tree::RECORD);
+        let check = |name: &str, script: &str| check_in(&root.join(name), &tree, &target, script);
+        assert_eq!(check("pass", "true"), "0");
+        assert!(record.exists(), "a pass records its tree");
+        let first = fs::read_to_string(&record).unwrap();
+        assert_ne!(check("fail", "exit 3"), "0");
+        assert!(!record.exists(), "a failed check leaves no record");
+        assert_eq!(check("pass-again", "true"), "0");
+        assert_eq!(fs::read_to_string(&record).unwrap(), first);
+        // A command that edits the sources still records the tree it began
+        // with, so the next check at that head cleans nothing (D-1171-2).
+        assert_eq!(check("edits", "echo c >> f.txt"), "0");
+        assert!(record.exists());
+        assert_eq!(fs::read_to_string(&record).unwrap(), first);
+    }
+
+    /// Two checkouts whose one workspace crate differs, the second's source
+    /// older than the first's build, checked in turn into one target
+    /// directory through `run_into`: each links its own source.
+    #[test]
+    fn two_checks_in_turn_in_one_target_directory_each_link_their_own_source() {
+        use super::super::build_tree::tests as trees;
+        let root = crate::testing::TempDir::new("supervise", "cross-tree");
+        let (one, two, target) = (root.join("one"), root.join("two"), root.join("target"));
+        trees::tree(&one, "A", None);
+        trees::tree(&two, "B", None);
+        trees::age(&two.join("src/main.rs"));
+        let check = |name: &str, lane: &Path| {
+            let said = root.join(format!("said-{name}"));
+            let script = format!(
+                "RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= CARGO_TARGET_DIR='{}' cargo run -q --offline > '{}'",
+                target.display(),
+                said.display()
+            );
+            assert_eq!(check_in(&root.join(name), lane, &target, &script), "0");
+            fs::read_to_string(said).unwrap().trim().to_string()
+        };
+        assert_eq!(check("a", &one), "A");
+        assert_eq!(check("b", &two), "B", "linked the other tree's crate");
+        trees::age(&one.join("src/main.rs"));
+        assert_eq!(check("c", &one), "A", "linked the other tree's crate");
     }
 
     /// A job dir naming a checkout gets that checkout's peak size in its
@@ -995,7 +1111,7 @@ mod tests {
                 fs::write(dir.join("seen"), "").unwrap();
             })
         };
-        assert_eq!(run(&args).unwrap(), "0");
+        assert_eq!(run(&args, false).unwrap(), "0");
         watcher.join().unwrap();
         assert_eq!(super::super::peak_mem::dir_kb(&checkout), 0);
         let measure: super::super::BuildMeasure =
