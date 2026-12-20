@@ -285,6 +285,8 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
         decisions,
         ticket,
         repo,
+        owner,
+        all,
         by,
         since,
         id,
@@ -311,6 +313,28 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
             let text = post_text(&post);
             let id = post.id;
             file::with_files(store, Output::raw(post, text)?, &[id])
+        }
+        (None, topic, name) if *owner => {
+            // The socket skips clap's `requires` and conflicts.
+            let alone = topic.is_none() && name.is_none() && ticket.is_none();
+            if !*decisions || !alone || repo.is_some() || by.is_some() {
+                return Err(CliError::Usage(OWNER_USAGE.into()));
+            }
+            store.atomically(|| {
+                let rulings = store.owner_rulings(*all)?;
+                let new = new_decisions(store)?;
+                let text = new
+                    .iter()
+                    .cloned()
+                    .chain(rulings.iter().map(crate::store::OwnerRuling::line))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                let mut value = serde_json::to_value(&rulings)?;
+                if let Value::Array(items) = &mut value {
+                    items.splice(..0, new.into_iter().map(Value::String));
+                }
+                Output::new(value, text)
+            })
         }
         (None, Some(_), _) if by.is_some() => Err(CliError::Usage(BY_USAGE.into())),
         (None, None, None) if let Some(role) = by => {
