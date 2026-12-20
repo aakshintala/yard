@@ -20,8 +20,8 @@ pub struct Theme {
     pub success: u32,
     pub warning: u32,
     pub info: u32,
-    /// The theme's text selection. Held, not drawn: Rune's kit has no selection token (its
-    /// fields select in the accent at 30%, `Kit::selection`).
+    /// The theme's text selection, drawn by [`selection`] in fields and selectable text (Rune's
+    /// kit has no selection token: `Kit::selection` is the accent at 30%).
     pub selection: u32,
 }
 
@@ -52,6 +52,26 @@ pub fn kit(dark: bool) -> Kit {
     } else {
         Kit::neutral(false)
     }
+}
+
+/// The highlight of selected text in a field or selectable text: dark's theme selection, light's
+/// own `Kit::selection`. Set on each field (`selection_color`) and on selectable Markdown
+/// ([`select_tree`]), as Rune's kit holds no token for it.
+pub fn selection(k: &Kit) -> Color {
+    if k.dark {
+        rgb(DARK.selection)
+    } else {
+        k.selection()
+    }
+}
+
+/// `el` and everything under it with the selection highlight of [`selection`]: Rune's Markdown
+/// takes `Kit::selection` and offers no setter, so its text is set after it is built.
+pub fn select_tree(mut el: rune::El, k: &Kit) -> rune::El {
+    let kids = std::mem::take(&mut el.children);
+    let mut el = el.selection_color(selection(k));
+    el.extend_children(kids.into_iter().map(|c| select_tree(c, k)));
+    el
 }
 
 /// `0xRRGGBB` in sRGB as a colour.
@@ -137,6 +157,7 @@ mod tests {
             ("layer_01", c.layer_01),
             ("surface_raised", c.surface_raised),
             ("bg_deep", c.bg_deep),
+            ("surface_hover", c.surface_hover),
         ];
         for (text, t) in [
             ("text_base", c.text_base),
@@ -194,8 +215,35 @@ mod tests {
         // A state colour that reads as it is stays the theme's own.
         assert_eq!(c.success.fg, rgb(0x40d080));
         assert_eq!(c.warning.icon, rgb(0xe09040));
+        // Selected text and fields highlight in the theme's selection; light keeps Rune's.
+        assert_eq!(selection(&kit(true)), rgb(0x606060));
+        assert_eq!(selection(&kit(false)), kit(false).selection());
         let light = kit(false).c;
         assert_eq!(light.page, Kit::neutral(false).c.page);
         assert_eq!(light.danger.fg, Kit::neutral(false).c.danger.fg);
+    }
+}
+
+#[cfg(test)]
+mod select_tests {
+    use rune::{el, text};
+
+    use super::*;
+
+    /// The selection colour of each text under `e`.
+    fn texts(e: &rune::El, out: &mut Vec<Color>) {
+        out.extend(e.text.as_ref().map(|t| t.cold.selection));
+        e.children.iter().for_each(|c| texts(c, out));
+    }
+
+    #[test]
+    fn select_tree_sets_the_selection_of_every_text_under_it() {
+        let tree = el()
+            .child(el().child(text("a").selectable(true)))
+            .child(text("b").selectable(true));
+        let tree = select_tree(tree, &kit(true));
+        let mut found = Vec::new();
+        texts(&tree, &mut found);
+        assert_eq!(found, vec![rgb(0x606060); 2]);
     }
 }

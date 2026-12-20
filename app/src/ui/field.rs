@@ -83,7 +83,7 @@ pub fn change_address(st: &mut State) {
 }
 
 pub fn view(field: &Field, k: &Kit, _back: bool, _device: &Device) -> El {
-    let input = TextInput::new(&field.edit)
+    let input = TextInput::new(&field.edit).selection_color(crate::ui::theme::selection(k))
         .placeholder("yard.example.ts.net")
         .label("Console address")
         .width(None)

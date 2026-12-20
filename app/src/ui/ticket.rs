@@ -519,6 +519,7 @@ fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
     if let Some(s) = second {
         let quiet = MarkdownStyle::from_kit(k).body_font(k.ty.small).text(k.c.text_muted);
         let s = links::drawn(&links::link(&s, &known(t, d))).style(quiet).build(k);
+        let s = crate::ui::theme::select_tree(s, k);
         words = words.child(el().key("ticket-since").w_full().min_w(0.0).child(s));
     }
     if let Some(a) = after {
@@ -736,6 +737,7 @@ fn known(t: &Ticket, d: &Detail) -> links::Known {
 /// Text written in Markdown, drawn as a post's body is (app.md, Tickets in the app).
 fn prose(words: &str, known: &links::Known, k: &Kit) -> El {
     let drawn = links::drawn(&links::link(words, known)).build(k);
+    let drawn = crate::ui::theme::select_tree(drawn, k);
     el().w_full().min_w(0.0).child(drawn)
 }
 
@@ -743,6 +745,7 @@ fn prose(words: &str, known: &links::Known, k: &Kit) -> El {
 fn prose_in(words: &str, known: &links::Known, ink: Color, k: &Kit) -> El {
     let style = MarkdownStyle::from_kit(k).body_font(k.ty.ui).text(ink);
     let drawn = links::drawn(&links::link(words, known)).style(style).build(k);
+    let drawn = crate::ui::theme::select_tree(drawn, k);
     el().w_full().min_w(0.0).child(drawn)
 }
 

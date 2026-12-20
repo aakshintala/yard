@@ -876,6 +876,7 @@ fn md(words: &str, key: String, k: &Kit) -> El {
             let _ = tx.open_url(url);
         })
         .build(k);
+    let m = crate::ui::theme::select_tree(m, k);
     el().key(key).w_full().min_w(0.0).child(m)
 }
 
@@ -1170,6 +1171,7 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         let field = t.cards.notes.get(&p.id).map(|edit| {
             let post = p.id;
             TextArea::new(edit)
+                .selection_color(crate::ui::theme::selection(k))
                 .label(format!("Note for {}", home::name(&p.sender)))
                 .placeholder("Note")
                 .auto_grow(1, 5)
@@ -1314,6 +1316,7 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
     let fkey = format!("field-{post}-{key}");
     let boxed = |edit: &TextEdit, placeholder: &str| {
         TextInput::new(edit)
+            .selection_color(crate::ui::theme::selection(k))
             .label(label)
             .placeholder(placeholder)
             .read_only(!on)
@@ -1327,6 +1330,7 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
             let edit = form.edits.get(key).cloned().unwrap_or_default();
             if lines.as_deref() == Some("many") {
                 TextArea::new(&edit)
+                    .selection_color(crate::ui::theme::selection(k))
                     .label(label)
                     .auto_grow(2, 8)
                     .width(None)
@@ -1590,6 +1594,7 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
                     let send = key.clone();
                     out = out.child(
                         TextInput::new(note)
+                            .selection_color(crate::ui::theme::selection(k))
                             .label("Why, if you want to say")
                             .placeholder("Why, if you want to say")
                             .width(None)

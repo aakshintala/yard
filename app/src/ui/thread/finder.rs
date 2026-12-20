@@ -136,7 +136,7 @@ pub(super) fn bar(t: &Thread, k: &Kit) -> Option<El> {
             .build(k)
             .key(key.to_owned())
     };
-    let input = TextInput::new(&f.field)
+    let input = TextInput::new(&f.field).selection_color(crate::ui::theme::selection(k))
         .label("Find in thread")
         .placeholder("Find in thread")
         .width(None)
