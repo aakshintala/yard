@@ -431,9 +431,24 @@ fn main_reading(
     repo: &str,
     between: impl Fn(&MainFailing, usize),
 ) -> (Vec<bool>, Vec<String>) {
+    main_reading_with(config, fake, lanes, shared, repo, None, between)
+}
+
+/// [`main_reading`] with `backup` standing in for the copy the first tick
+/// starts, when given.
+fn main_reading_with(
+    config: &Config,
+    fake: &Arc<crate::ports::clock::fake::FakeClock>,
+    lanes: Arc<MainFailing>,
+    shared: Arc<Shared>,
+    repo: &str,
+    backup: Option<backup::TestWrite>,
+    between: impl Fn(&MainFailing, usize),
+) -> (Vec<bool>, Vec<String>) {
     let clock: Arc<dyn Clock> = fake.clone();
     let mut dispatcher =
         Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone()).unwrap();
+    dispatcher.backup_write = backup;
     let mut red = Vec::new();
     for (index, wait) in [0, 60, 24 * 60 * 60].into_iter().enumerate() {
         fake.advance(Duration::from_secs(wait));
@@ -441,6 +456,9 @@ fn main_reading(
         dispatcher.tick().unwrap();
         red.push(shared.lock().red.contains(repo));
     }
+    // t-1209: wait out the backup the first tick started, or the test's
+    // directory can go while it still writes its `.partial`.
+    dispatcher.settle();
     let store = Store::open(&config.database, clock).unwrap();
     let alerts = store
         .read_posts(&crate::store::PostFilter {
@@ -1179,4 +1197,78 @@ fn an_answered_read_of_main_closes_a_holderless_github_condition() {
     fake.advance(Duration::from_secs(40 * 60));
     dispatcher.tick().unwrap();
     assert_eq!(github_alerts(&store), Vec::<String>::new());
+}
+
+/// t-1209: `main_reading` returns only once the backup its first tick
+/// started has ended. The backup here is held in flight until the test lets
+/// it go: a helper that returned first would leave it writing in a
+/// directory the test is about to delete.
+#[test]
+fn main_reading_waits_for_the_backup_it_started() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (config, _dir) = config("main-waits-for-backup");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let (started_tx, started) = std::sync::mpsc::channel::<()>();
+    let (release, wait) = std::sync::mpsc::channel::<()>();
+    let (started_tx, wait) = (Mutex::new(started_tx), Mutex::new(wait));
+    let ended = Arc::new(AtomicBool::new(false));
+    let end = ended.clone();
+    let path = config.service.backup_dir.join("yard-1.db.gz");
+    let write: backup::TestWrite = Arc::new(move |_: &backup::Copier, _: Timestamp| {
+        started_tx.lock().unwrap().send(()).unwrap();
+        // Bounded, so a test that never releases fails and does not hang.
+        let released = wait.lock().unwrap().recv_timeout(Duration::from_secs(30));
+        end.store(true, Ordering::SeqCst);
+        released
+            .map(|()| path.clone())
+            .map_err(|_| DispatchError::Backup {
+                path: path.clone(),
+                source: std::io::Error::other("never released"),
+            })
+    });
+    // Sent as the helper starts its last tick, so the test knows the helper
+    // is past the first two and has only that tick and its end left.
+    let (last_tx, last) = std::sync::mpsc::channel::<()>();
+    let last_tx = Mutex::new(last_tx);
+    let reading = {
+        let config = config.clone();
+        std::thread::spawn(move || {
+            let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+            let lanes = Arc::new(MainFailing::red(vec!["nightly"]));
+            main_reading_with(
+                &config,
+                &fake,
+                lanes,
+                Arc::new(Shared::new(1)),
+                &repo,
+                Some(write),
+                |_, index| {
+                    if index == 2 {
+                        last_tx.lock().unwrap().send(()).unwrap();
+                    }
+                },
+            )
+        })
+    };
+    started.recv_timeout(Duration::from_secs(30)).unwrap();
+    last.recv_timeout(Duration::from_secs(30)).unwrap();
+    // The helper has one tick left, which takes milliseconds: given up to
+    // 2 s it returns well within them unless it waits for the backup, which
+    // only this test lets go. It is polled, not slept on, so a delayed
+    // thread is waited for and the test ends as soon as the helper does.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !reading.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let returned_early = reading.is_finished();
+    release.send(()).unwrap();
+    reading.join().unwrap();
+    assert!(
+        !returned_early,
+        "main_reading returned with a backup running"
+    );
+    assert!(
+        ended.load(Ordering::SeqCst),
+        "main_reading returned before the backup ended"
+    );
 }

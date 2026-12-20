@@ -178,6 +178,14 @@ impl LiveJobRunner {
         };
         let briefs = &self.config.briefs;
         let mut template = briefs.read(&name).map_err(failed)?;
+        // A first review leads with the code-review method, from the
+        // shipped briefs alone; the review brief follows and wins (t-1210).
+        if spec.kind == JobKind::Review && spec.conflict.is_none() && spec.merge_review.is_none() {
+            let method = crate::briefs::Briefs::from(briefs.shared.clone())
+                .read(CODE_REVIEW_BRIEF)
+                .map_err(failed)?;
+            template = format!("{}\n\n{template}", method.trim_end());
+        }
         order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
         // What a merge says of its generated files: the static rules join

@@ -1,5 +1,5 @@
-//! What the app's own bundle says of it, read at run time: the version and the commit the
-//! install script wrote into `Info.plist` (yard/docs/design/app.md, Install).
+//! What the app's own bundle says of it, read at run time: the version, the commit and the
+//! console's host the install script wrote into `Info.plist` (yard/docs/design/app.md, Install).
 
 use std::path::PathBuf;
 
@@ -9,6 +9,9 @@ pub struct Info {
     pub version: String,
     /// `None` when the bundle does not say, as in a build that is not installed.
     pub commit: Option<String>,
+    /// The console's host the app's associated domain names, the only one its passkeys sign in
+    /// to; `None` in a build that is not installed (app.md, Sign-in).
+    pub console_host: Option<String>,
 }
 
 impl Info {
@@ -17,6 +20,7 @@ impl Info {
         Info {
             version: env!("CARGO_PKG_VERSION").into(),
             commit: None,
+            console_host: None,
         }
     }
 }
@@ -57,6 +61,7 @@ pub fn read(bytes: &[u8]) -> Info {
         version: string_of(&text, "CFBundleShortVersionString")
             .unwrap_or_else(|| Info::unbundled().version),
         commit: string_of(&text, "YardCommit"),
+        console_host: string_of(&text, "YardConsoleHost").filter(|h| !h.is_empty()),
     }
 }
 
@@ -75,5 +80,16 @@ mod tests {
     #[test]
     fn a_plist_with_no_commit_has_none() {
         assert_eq!(read(b"<dict></dict>").commit, None);
+        assert_eq!(read(b"<dict></dict>").console_host, None);
+    }
+
+    #[test]
+    fn reads_the_console_host_from_the_plist() {
+        let plist =
+            "<dict>\n\t<key>YardConsoleHost</key>\n\t<string>yard.tail0.ts.net</string>\n</dict>";
+        assert_eq!(
+            read(plist.as_bytes()).console_host.as_deref(),
+            Some("yard.tail0.ts.net")
+        );
     }
 }

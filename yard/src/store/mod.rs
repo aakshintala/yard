@@ -39,6 +39,8 @@ mod experiment;
 mod files;
 mod finding_causes;
 pub use finding_causes::{CauseReason, CauseSet};
+mod failure_groups;
+pub use failure_groups::{CI_TESTS_FAILED, FAILURE_GROUPED};
 mod filings;
 pub use filings::{FLAKY_TITLE, FlakeLine, Quarantine, TRIAGE_ASKED};
 mod flakes;
@@ -55,7 +57,12 @@ mod main_fixes;
 pub use main_fixes::{MAIN_FIX_FILED, MAIN_FIX_NOTED, MainFix};
 pub mod reviewer_forms;
 pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
+mod entries;
 mod issue_sync;
+pub use entries::{
+    ENTRY_NAME_MAX, ENTRY_TEXT_MAX, Entry, EntryRow, EntryRowKind, EntryScope, check_entry_name,
+    may_write_entry,
+};
 mod journal;
 mod lessons;
 pub mod major;
@@ -75,6 +82,8 @@ pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
 mod migration_checks;
 mod overrides;
 mod owner;
+mod owner_rulings;
+pub use owner_rulings::OwnerRuling;
 mod owner_said;
 mod park_offers;
 mod parks;
@@ -186,7 +195,8 @@ pub use conditions::{
 };
 pub use cpu_readings::{CPU_READING_DAYS, CpuPressure};
 pub use decisions::{
-    Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, round_limit_acknowledgement,
+    Decision, DecisionKind, Proof, RoleDecision, Ruled, Standing, past_max_round_refusal,
+    round_limit_acknowledgement,
 };
 pub use events::EventRow;
 pub use experiment::{
@@ -541,6 +551,11 @@ pub enum StoreError {
     /// A journal rule refused the call (roles.md, section 10).
     #[error("{0}")]
     Journal(String),
+    /// An entry rule refused the call (roles.md, section 2d).
+    #[error("{0}")]
+    Entry(String),
+    #[error("no entry {0}")]
+    NoEntry(String),
     /// `yard search` or `yard query` refused or stopped the call
     /// (roles.md, section 10, Looking things up).
     #[error("{0}")]
@@ -610,6 +625,16 @@ pub struct Store {
     /// Each repo's `split_lines`: what a questions job's `estimate` is held
     /// against at `yard job end` (pipeline.md, "Splitting a big ticket").
     split_lines: std::collections::BTreeMap<String, u32>,
+    /// The pipelines config loaded and each repo's choice among them: what
+    /// an unpark of a park past `max_round` reads the limit now in force
+    /// from. Empty in a store opened without config.
+    pipelines: Option<(
+        crate::conductor::pipeline_load::Loaded,
+        std::collections::BTreeMap<
+            String,
+            Option<crate::conductor::pipeline_load::PipelineSetting>,
+        >,
+    )>,
     /// The redactor every board post's body and headline go through on
     /// write (descriptions.md, section 4): from config in `yardd` and the
     /// CLI; a store opened without it redacts nothing.
@@ -809,6 +834,7 @@ impl Store {
             hints: Default::default(),
             forms: Default::default(),
             split_lines: Default::default(),
+            pipelines: None,
             redactor: None,
             held: None,
             only_marked: Default::default(),

@@ -106,6 +106,57 @@ fn a_failed_rerun_whose_tests_fail_nowhere_else_sends_one_fix_with_the_tests_and
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
 }
 
+/// A pipeline with no `fix_ci` job writes no `wait_ci.failed`, yet its
+/// failed test is recorded for the failure groups, and a closed flake
+/// ticket of the test opens again (t-1213, D-1213-1).
+#[test]
+fn a_pipeline_with_no_fix_ci_records_the_failed_test_for_the_failure_groups() {
+    let world = World::new().parking_ci();
+    let flake = NewTicket {
+        github_issue: None,
+        repo: REPO.to_string(),
+        title: format!("Flaky test: {TEST}"),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let flake = world.store.new_ticket(&flake).unwrap().id;
+    world.store.close_ticket(flake).unwrap();
+    let ticket = failed_after_rerun(&world, &long_log(3));
+
+    world.run(ticket);
+
+    let events = world.store.events(ticket).unwrap();
+    assert!(events.iter().all(|event| event.name != "wait_ci.failed"));
+    let noted: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "ci.tests_failed")
+        .collect();
+    assert_eq!(noted.len(), 1, "{:?}", world.record(ticket));
+    assert_eq!(noted[0].payload["tests"], serde_json::json!([TEST]));
+    assert_eq!(noted[0].payload["commit"], "c1");
+    assert_eq!(world.store.ticket(flake).unwrap().state, TicketState::Open);
+
+    // A second ticket failing the same test groups with it.
+    let other = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .note_failed_tests(other, "c9", &[TEST.to_string()])
+        .unwrap();
+    let posts = world
+        .store
+        .group_failures(REPO, 24 * 60 * 60 * 1000)
+        .unwrap();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(
+        posts[0].body.contains(&format!("Test: {TEST}\n")),
+        "{}",
+        posts[0].body
+    );
+}
+
 #[test]
 fn the_rounds_head_failing_ci_again_parks_ci_failed_with_no_second_round() {
     let world = World::new().parking_ci();

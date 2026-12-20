@@ -30,6 +30,7 @@ mod briefs;
 mod browser_to_ci;
 mod builtin_jobs;
 mod checks;
+mod code_review;
 mod every_job;
 mod format;
 mod jobs;

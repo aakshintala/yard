@@ -482,12 +482,17 @@ impl Shared {
 
     /// The build slots of `host`.
     pub fn slots(&self, host: &str) -> Arc<BuildSlots> {
+        // Read before the slots' lock is taken, so no order of the two locks
+        // is set: slots made for a host still awaited hold every take until
+        // its holds are restored (t-1230).
+        let awaited = self.lock().awaiting.contains(host);
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         let ledger = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
         slots
             .entry(host.to_string())
             .or_insert_with(|| {
                 let made = Arc::new(BuildSlots::new(self.first_cap));
+                made.set_restoring(awaited);
                 if let Some(ledger) = ledger.as_ref() {
                     made.keep_in(host, ledger.clone());
                 }
