@@ -1,6 +1,5 @@
 //! The activation engine's tests (ticket R5 and on): the shared `Harness`
-//! and its helpers, and one file per area. The tests still inline in
-//! `activations.rs` use this harness too until they move here (t-1137).
+//! and its helpers, and one file per area.
 //!
 //! Holds: the harness every activation test builds on.
 //!
@@ -14,9 +13,12 @@ mod declared;
 mod ends;
 mod failures;
 mod handoff;
+mod helpers;
 mod limits;
 mod pass;
 mod resume;
+mod role_alerts;
+mod sessions;
 mod standing;
 mod standup;
 mod starts;
