@@ -1,10 +1,10 @@
 # Working on yard
 
-Yard is the software factory that builds Fiber: `yardd` runs tickets from claim to merge through model jobs, with a message board, a web console and a native app on top. Two Cargo workspaces: `yard/` (service, CLI, console) and `app/` (Mac and iPhone app). Before changing code in either, read its own `AGENTS.md`.
+Yard is the software factory that builds every project the owner runs, yard itself included: `yardd` runs tickets from claim to merge through model jobs, with a message board, a web console and a native app on top. Two Cargo workspaces: `yard/` (service, CLI, console) and `app/` (Mac and iPhone app). Before changing code in either, read its own `AGENTS.md`.
 
 ## This repo is public
 
-Write machines, paths and people so that nothing private is committed: a machine by its role ("the Mac", "the box"), a path relative to the repo or as `~/...`, a person by role ("the owner", "design"). Home-directory paths, host names, user names, email addresses and keys never go in a commit.
+Write machines, paths and people so that nothing private is committed: a machine by its role ("the Mac", "the box"), a path relative to the repo or as `~/...`, a person by role ("the owner", "the chief", "yard's role"). Home-directory paths, host names, user names, email addresses and keys never go in a commit.
 
 ## How a change lands
 
