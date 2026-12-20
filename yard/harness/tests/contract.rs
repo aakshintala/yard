@@ -1,16 +1,22 @@
 //! Contract tests: recorded Claude Code 2.1.337 streams and the result the
-//! parser must give. No test starts a model.
+//! parser must give, then the shared suite every driver listed in it must
+//! pass on its own recordings (Claude Code and Cursor). No test starts a
+//! model.
 //!
 //! `limit` is not a real recording: no limit message was available to
 //! record. It is `clean-end` with its result line edited to the error a
 //! usage limit gives (`is_error` true, the limit text). The others are real
-//! recordings made with `scripts/record.sh`.
+//! recordings made with `scripts/record.sh`. `cursor-limit` is not a real
+//! recording either, for the same reason: it is `cursor-plain-answer` with
+//! its thinking and answer lines dropped and its result line edited to an
+//! error with a usage limit's text and no usage. The other `cursor-*`
+//! streams are described in `cursor.rs`.
 
 #[path = "../../src/testing/hermetic.rs"]
 mod hermetic;
 
 use harness::claude::{NO_RESULT, Parser};
-use harness::{Event, Outcome, Usage, status};
+use harness::{Driver, Event, Outcome, Usage, status};
 use std::path::{Path, PathBuf};
 
 fn streams() -> PathBuf {
@@ -138,6 +144,179 @@ fn a_stream_cut_short() {
         status::derive(&out.text, out.is_error, out.clean_exit),
         "ERROR"
     );
+}
+
+/// The outcome and the events of a recorded stream, read by `driver`'s
+/// parser as a run that continued `launched` (None for a fresh one).
+fn replay_as(
+    driver: Driver,
+    name: &str,
+    clean_exit: bool,
+    launched: Option<&str>,
+) -> (Outcome, Vec<Event>) {
+    let dir = streams();
+    let stdout = std::fs::read_to_string(dir.join(format!("{name}.stdout"))).unwrap();
+    let stderr = std::fs::read_to_string(dir.join(format!("{name}.stderr"))).unwrap();
+    match driver {
+        Driver::Claude => {
+            let mut parser = Parser::new(launched.is_some());
+            let mut events: Vec<Event> = stdout.lines().flat_map(|l| parser.line(l)).collect();
+            events.extend(parser.flush());
+            (parser.finish(clean_exit, stderr, launched), events)
+        }
+        Driver::Cursor => {
+            let mut parser = harness::cursor::Parser::new();
+            let mut events: Vec<Event> = stdout.lines().flat_map(|l| parser.line(l)).collect();
+            events.extend(parser.flush());
+            (parser.finish(clean_exit, stderr, launched), events)
+        }
+        Driver::Fiber | Driver::Muse => unreachable!("not in the shared suite"),
+    }
+}
+
+/// The drivers the shared suite holds, and each one's recording of a case.
+struct Recordings {
+    driver: Driver,
+    clean_end: &'static str,
+    /// The same session as `clean_end`, resumed.
+    resumed: &'static str,
+    harness_error: &'static str,
+    limit: &'static str,
+    /// Stopped mid-run: no result line.
+    cut_short: &'static str,
+}
+
+const DRIVERS: [Recordings; 2] = [
+    Recordings {
+        driver: Driver::Claude,
+        clean_end: "clean-end",
+        resumed: "resumed",
+        harness_error: "harness-error",
+        limit: "limit",
+        cut_short: "cut-short",
+    },
+    Recordings {
+        driver: Driver::Cursor,
+        clean_end: "cursor-plain-answer",
+        resumed: "cursor-resume-answer",
+        harness_error: "cursor-error-bad-model",
+        limit: "cursor-limit",
+        cut_short: "cursor-cancel-mid-tool",
+    },
+];
+
+/// Every driver: a clean end is `DONE` with its text, its session first in
+/// the events, the model's text as an event and a usage.
+#[test]
+fn every_driver_reads_a_clean_end() {
+    for d in DRIVERS {
+        let (out, events) = replay_as(d.driver, d.clean_end, true, None);
+        let at = format!("{:?}", d.driver);
+        assert!(out.text.ends_with("STATUS: DONE"), "{at}: {}", out.text);
+        assert_eq!(out.error, None, "{at}");
+        assert_eq!(out.is_error, Some(false), "{at}");
+        assert!(!out.limit, "{at}");
+        assert_eq!(
+            status::derive(&out.text, out.is_error, out.clean_exit),
+            "DONE",
+            "{at}"
+        );
+        let session = out.session_id.clone().expect(&at);
+        assert_eq!(events[0], Event::Session(session), "{at}");
+        assert!(out.model.is_some(), "{at}");
+        assert!(
+            events.iter().any(|e| matches!(e, Event::Said(_))),
+            "{at}: {events:?}"
+        );
+        assert_ne!(out.usage, Usage::default(), "{at}");
+        // Claude Code's per-turn counts are the stream's own and may lag the
+        // result line's, so only their presence is shared.
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, Event::Usage(u) if *u != Usage::default())),
+            "{at}: a usage event: {events:?}"
+        );
+    }
+}
+
+/// Every driver: a resumed session keeps its id and counts its own usage.
+#[test]
+fn every_driver_resumes_the_same_session() {
+    for d in DRIVERS {
+        let at = format!("{:?}", d.driver);
+        let (first, _) = replay_as(d.driver, d.clean_end, true, None);
+        let id = first.session_id.clone().expect(&at);
+        let (out, _) = replay_as(d.driver, d.resumed, true, Some(&id));
+        assert_eq!(out.session_id.as_deref(), Some(id.as_str()), "{at}");
+        assert_eq!(
+            status::derive(&out.text, out.is_error, out.clean_exit),
+            "DONE",
+            "{at}"
+        );
+        assert_ne!(out.usage, first.usage, "{at}: the resumed run's own usage");
+    }
+}
+
+/// Every driver: an error the harness reports is never the text, is not a
+/// limit and is not retried.
+#[test]
+fn every_driver_keeps_a_harness_error_out_of_the_text() {
+    for d in DRIVERS {
+        let at = format!("{:?}", d.driver);
+        let (out, _) = replay_as(d.driver, d.harness_error, false, None);
+        assert_eq!(out.text, "", "{at}");
+        assert!(!out.error.as_deref().expect(&at).is_empty(), "{at}");
+        assert_eq!(out.is_error, Some(true), "{at}");
+        assert!(!out.limit, "{at}");
+        assert_eq!(
+            status::derive(&out.text, out.is_error, out.clean_exit),
+            "ERROR",
+            "{at}"
+        );
+        assert!(!harness::retryable(&out, false), "{at}");
+    }
+}
+
+/// Every driver: a usage limit is read as one, with its message as the
+/// error and never the text.
+#[test]
+fn every_driver_reads_a_limit() {
+    for d in DRIVERS {
+        let at = format!("{:?}", d.driver);
+        let (out, _) = replay_as(d.driver, d.limit, true, None);
+        assert!(out.limit, "{at}");
+        assert_eq!(out.text, "", "{at}");
+        assert!(
+            harness::claude::is_limit(out.error.as_deref().expect(&at)),
+            "{at}"
+        );
+        assert_eq!(
+            status::derive(&out.text, out.is_error, out.clean_exit),
+            "ERROR",
+            "{at}"
+        );
+    }
+}
+
+/// Every driver: a run stopped mid-stream has no result, is an error, and
+/// keeps the session the stream showed for a resume.
+#[test]
+fn every_driver_keeps_the_session_of_a_stream_cut_short() {
+    for d in DRIVERS {
+        let at = format!("{:?}", d.driver);
+        let (out, events) = replay_as(d.driver, d.cut_short, false, None);
+        assert_eq!(out.error.as_deref(), Some(NO_RESULT), "{at}");
+        assert_eq!(out.text, "", "{at}");
+        assert_eq!(out.is_error, Some(true), "{at}");
+        let session = out.session_id.clone().expect(&at);
+        assert!(events.contains(&Event::Session(session)), "{at}");
+        assert_eq!(
+            status::derive(&out.text, out.is_error, out.clean_exit),
+            "ERROR",
+            "{at}"
+        );
+    }
 }
 
 #[test]

@@ -835,6 +835,7 @@ impl Facts {
                     checks,
                     rerun_failed,
                     new,
+                    ..
                 } => {
                     facts.flake_owed = None;
                     facts.flake_asked = None;

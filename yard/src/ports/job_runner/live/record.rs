@@ -90,6 +90,18 @@ pub const EVERY_JOB_BRIEF: &str = "every-job.md";
 /// `[jobs] briefs` alone, so a repo's own `every-job.md` cannot drop it.
 pub const HOST_CPU_BRIEF: &str = "host-cpu.md";
 
+/// The code-review method (t-1210): the one copy of the `code-review`
+/// skill's text, which leads a first review's brief (a `review` job with no
+/// merge review). Read from `[jobs] briefs` alone and put ahead of the
+/// review brief, so a repo's own `review.md` cannot drop it and, coming
+/// after it, wins where the two speak to the same thing.
+pub const CODE_REVIEW_BRIEF: &str = "code-review.md";
+
+/// The most bytes a first review's static text may hold, filled: the
+/// code-review method and `review.md` up to `{{docs}}`. Raised from the
+/// review brief's own 4,500 by 11,500 for the method (t-1210).
+pub const REVIEW_STATIC_BUDGET: usize = 16_000;
+
 /// The section a `task` ticket's question brief gets, in the briefs dir.
 pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
 

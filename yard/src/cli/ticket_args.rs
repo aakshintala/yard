@@ -370,7 +370,7 @@ pub struct UnparkArgs {
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct ReadArgs {
     /// The name reading.
-    #[arg(long = "for", required_unless_present_any = ["id", "topic", "work", "ticket", "repo", "by"])]
+    #[arg(long = "for", required_unless_present_any = ["id", "topic", "work", "ticket", "repo", "by", "owner"])]
     pub for_name: Option<String>,
     /// Only posts with an id above this.
     #[arg(long)]
@@ -419,6 +419,21 @@ pub struct ReadArgs {
     /// newest first, one line each. Takes no `--for`.
     #[arg(long, requires = "decisions", conflicts_with = "for_name")]
     pub repo: Option<String>,
+    /// With `--decisions`: the owner's rulings as one list, newest said
+    /// first, one line each: every owner answer recorded in session and
+    /// every console answer that holds, each with its id, when the owner
+    /// said it, its subject (`ticket <id>`, `topic <post>` or `-`), where
+    /// it came from and the owner's words whole. Takes no `--for`,
+    /// `--ticket`, `--repo`, `--topic` or `--by`.
+    #[arg(long, requires = "decisions", conflicts_with_all = ["for_name", "ticket", "repo", "topic", "by"])]
+    #[serde(default)]
+    pub owner: bool,
+    /// With `--owner`: also the answers that do not hold (pending, used,
+    /// expired, ended, replaced or retracted), each marked with its state
+    /// and naming what replaced or ended it.
+    #[arg(long, requires = "owner")]
+    #[serde(default)]
+    pub all: bool,
     /// Without `--decisions`: every write of this role's activations a
     /// headline reports, newest first, one line each (roles.md, section
     /// 10): its decisions, journal lines (a role reads only its own),

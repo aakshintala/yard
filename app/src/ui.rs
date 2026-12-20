@@ -103,6 +103,7 @@ pub mod mac;
 mod mac_box;
 pub mod mark;
 mod measure;
+mod moved;
 mod new_thread;
 mod notify;
 mod owner_cards;
@@ -284,6 +285,8 @@ pub struct State {
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
     notice: Option<(String, f64)>,
+    /// The built-in console host, while the moved-console notice offers it (`moved`).
+    pub(crate) moved: Option<String>,
     /// This device's notifications: the permission and the address sent.
     notify: notify::Status,
     /// iPhone's box that is focused, drawn as a card with the tab bar hidden (`phone_box`).
@@ -356,7 +359,9 @@ impl State {
         device: Device,
         handle: Option<AppHandle<State>>,
     ) -> State {
-        let screen = match crate::prefs::get::<String>(&prefs, ORIGIN) {
+        let kept = crate::prefs::get::<String>(&prefs, ORIGIN);
+        let moved = moved::check(kept.as_deref(), device.info.console_host.as_deref());
+        let screen = match kept {
             Some(origin) => Screen::Home(home::Home::loading(origin)),
             None => Screen::Field(field::Field::new("")),
         };
@@ -377,6 +382,7 @@ impl State {
             ended: crate::ended::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
+            moved,
             notify: notify::Status::default(),
             boxed: None,
             opened_focus: None,
@@ -1025,6 +1031,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     thread::menu::layer(st, &k, cx, &mut layer);
     thread::bar::moving::layer(st, &k, &mut layer);
     setting::layer(st, &k, &mut layer);
+    moved::sheet(st, &k, cx.window_size().0, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     thread::rail::layer(st, &k, cx, &mut layer);
     enrol::sheet(st, &k, cx.window_size().0, &mut layer);

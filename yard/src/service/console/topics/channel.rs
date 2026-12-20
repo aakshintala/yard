@@ -11,7 +11,8 @@ use crate::store::{OWNER, Store, StoreError};
 pub enum Channel {
     /// A channel, by its slug.
     Work(String),
-    /// General: no channel and not Direct.
+    /// General: no channel, not Direct and not a yardd notice that needs
+    /// nothing (t-1194).
     General,
     /// A role's page: its Direct threads with the owner and its standing
     /// topic.
@@ -62,7 +63,7 @@ impl On {
             Channel::Work(slug) => thread.work.as_ref().is_some_and(|work| work.slug == *slug),
             Channel::General => {
                 let roles: Vec<&str> = self.roles.iter().map(String::as_str).collect();
-                thread.work.is_none() && !thread.direct(&roles)
+                thread.general(&roles)
             }
             Channel::Role(role) => {
                 thread.direct_with(role) || Some(thread.topic.root.id) == self.standing
