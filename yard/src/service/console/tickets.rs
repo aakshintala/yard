@@ -861,6 +861,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::PipelineChanged => "its pipeline changed: a role places it at a node",
         ParkReason::Evicted => "its lane went to the fix of a red main",
         ParkReason::TooBig => "its change is too big: split it or rule it whole",
+        ParkReason::PlanReview => "its plan waits on the role's review",
     }
 }
 
@@ -876,6 +877,7 @@ fn edge(reason: ParkReason) -> bool {
             | ParkReason::NoCiJob
             | ParkReason::Question
             | ParkReason::PipelineChanged
+            | ParkReason::PlanReview
     )
 }
 

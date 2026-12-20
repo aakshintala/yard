@@ -519,6 +519,13 @@ impl Facts {
                     facts.commands.clear();
                     facts.commands_before_fix = 0;
                     facts.park_releases = 0;
+                    // A park at a `park` node the placement moves the ticket
+                    // back past (a replan at `plan_review`, t-1260): the
+                    // unpark that follows it releases no node of the new
+                    // walk, which reaches that node again.
+                    if park_step == Some(Step::Park) {
+                        park_step = None;
+                    }
                 }
                 Event::CheckLost {
                     commit, token_lost, ..

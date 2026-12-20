@@ -54,6 +54,8 @@ pub struct ParkStat {
 /// topic write no event on the ticket, nor does a hold, which a running
 /// ticket refuses. A decision post on the ticket that a role wrote
 /// (`yard note`) writes no event either; [`Store::unassisted`] counts it.
+/// A `parked` at `plan_review`, and the plain `unparked` that accepts it,
+/// are not counted (D-1260-1).
 pub const ASSISTED: &[&str] = &[
     "parked",
     crate::dispatcher::SPEND_STOPPED,
@@ -200,10 +202,22 @@ impl Store {
                 params![ticket, super::commitments::YARDD, from, to],
                 |row| row.get(0),
             )?;
+            // A `plan_review` park is a planned stop, and a plain unpark of it
+            // accepts the plan: neither is a hand (D-1260-1). A ruling on it
+            // is, by its `ruling` and its decision row.
+            let mut reviewing = false;
             let assisted = noted
-                || events[claim..merge]
-                    .iter()
-                    .any(|event| ASSISTED.contains(&event.name.as_str()));
+                || events[claim..merge].iter().any(|event| {
+                    let review = event.name == "parked"
+                        && event.payload["reason"].as_str() == Some("plan_review");
+                    let accept = reviewing
+                        && event.name == crate::dispatcher::UNPARKED
+                        && event.payload["ruling"].is_null();
+                    if event.name == "parked" || event.name == crate::dispatcher::UNPARKED {
+                        reviewing = review;
+                    }
+                    !review && !accept && ASSISTED.contains(&event.name.as_str())
+                });
             unassisted += u32::from(!assisted);
         }
         Ok((unassisted, merged.len() as u32))
