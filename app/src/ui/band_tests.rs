@@ -447,6 +447,7 @@ fn the_phone_has_no_band_on_any_screen_and_its_content_starts_at_the_top() {
 
 fn the_phone_has_no_band() {
     let mut layout = String::new();
+    let mut raw = Vec::new();
     for (name, rt) in every_screen(PHONE) {
         assert!(!has(&rt, "window-band"), "{name}");
         let [_, y, _, _] = rect(&rt, "screen");
@@ -458,6 +459,7 @@ fn the_phone_has_no_band() {
             _ => {}
         }
         layout.push_str(&layout_of(name, &rt));
+        raw.push((name, raw_of(&rt)));
     }
     // Every text and control of every screen sits where it did before the band existed. The
     // kept layout is rewritten with UPDATE_SCREENS=1.
@@ -470,11 +472,29 @@ fn the_phone_has_no_band() {
     }
     let kept = std::fs::read_to_string(&path).expect("run with UPDATE_SCREENS=1");
     if let Some(i) = kept.lines().zip(layout.lines()).position(|(a, b)| a != b) {
+        // The whole block around the first difference, kept and now, so a failure under the full
+        // suite shows what stands where the kept line is (t-1190).
+        let block = |s: &str| {
+            s.lines()
+                .enumerate()
+                .skip(i.saturating_sub(20))
+                .take(41)
+                .map(|(n, l)| format!("{:5} {l}\n", n + 1))
+                .collect::<String>()
+        };
+        let now = layout.lines().nth(i).unwrap_or("");
+        let screen = now.split(' ').next().unwrap_or("");
+        let tree = raw
+            .iter()
+            .find(|(n, _)| *n == screen)
+            .map_or("", |(_, t)| t.as_str());
         panic!(
-            "the phone layout changed at line {}:\n kept {}\n  now {}",
+            "the phone layout changed at line {}:\n kept {}\n  now {now}\n--- kept\n{}--- now\n{}\
+             --- every element of {screen}, shown or not\n{tree}",
             i + 1,
             kept.lines().nth(i).unwrap_or(""),
-            layout.lines().nth(i).unwrap_or("")
+            block(&kept),
+            block(&layout)
         );
     }
     assert_eq!(
@@ -497,6 +517,27 @@ fn layout_of(name: &str, rt: &Runtime<State>) -> String {
             "{name} {} {x:.1} {y:.1} {w:.1} {h:.1} {:?}\n",
             e.key.as_deref().unwrap_or("-"),
             e.text.as_deref().unwrap_or("")
+        ));
+    }
+    out
+}
+
+/// Every element of a screen as Rune lists it, shown or not, with its index, parent, whether it
+/// exits, its opacity and its rects: what a failed layout comparison prints (t-1190).
+fn raw_of(rt: &Runtime<State>) -> String {
+    let mut out = String::new();
+    for (i, e) in rt.elements().iter().enumerate() {
+        out.push_str(&format!(
+            "{i:4} parent {:?} {} exiting {} opacity {:.2} rect {:?} visible {:?} target {:?} {:?} {}\n",
+            e.parent,
+            e.key.as_deref().unwrap_or("-"),
+            e.exiting,
+            e.opacity,
+            e.rect,
+            e.visible,
+            e.target,
+            e.text.as_deref().unwrap_or(""),
+            e.path,
         ));
     }
     out
