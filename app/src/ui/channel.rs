@@ -239,6 +239,8 @@ pub struct Channel {
     dwell: HashMap<u64, f64>,
     /// The entry the new-replies button stepped to last.
     stepped: Option<u64>,
+    /// The Direct message to scroll to once the conversation is drawn (Inbox, t-1169).
+    goto: Option<u64>,
     /// Layouts of the list since its rows last changed. The first places the list before it
     /// sticks to the bottom, so the top is not taken as reached until the second.
     laid: u8,
@@ -301,6 +303,7 @@ impl Channel {
             whole: HashMap::new(),
             dwell: HashMap::new(),
             stepped: None,
+            goto: None,
             laid: 0,
             reach: Rc::default(),
             origin: String::new(),
@@ -380,6 +383,14 @@ pub(super) fn list_reach(st: &mut State) -> Option<([f32; 2], bool)> {
 /// Opens `place` from Home, and reads its threads.
 pub fn open(st: &mut State, place: Place) {
     open_as(st, place, false);
+}
+
+/// Opens `place` and, once its messages are drawn, scrolls to the message `post`.
+pub fn open_at(st: &mut State, place: Place, post: u64) {
+    open_as(st, place, false);
+    if let Some(c) = find(st) {
+        c.goto = Some(post);
+    }
 }
 
 /// Opens `place` for a new thread asked from Home, Inbox or System: the box reads "New thread"

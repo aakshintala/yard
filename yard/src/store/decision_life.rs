@@ -751,7 +751,11 @@ mod tests {
             .unwrap()
             .into_iter()
             .filter(|post| post.kind == PostKind::Alert && post.headline() == headline)
-            .map(|post| (post.addressee, post.body))
+            // What passes the template's three lines is in the detail.
+            .map(|post| {
+                let whole = format!("{}\n{}", post.body, post.detail.unwrap_or_default());
+                (post.addressee, whole)
+            })
             .collect()
     }
 

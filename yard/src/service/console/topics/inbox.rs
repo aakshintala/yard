@@ -15,7 +15,9 @@ use crate::store::{Store, StoreError};
 /// gives it with `place` and `asked_by`; an entry that is no thread (a park)
 /// is passed on as that fill gives it. `unread` is every other thread the
 /// owner is subscribed to that is unread, the latest post first, each with
-/// `place` and `last: {by, line}`.
+/// `place` and `last: {by, line}`. An entry of a standing topic says so by
+/// `direct_role`, and `direct_thread` names the thread inside it its newest
+/// post is in (app.md, Inbox rows; t-1169).
 pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
     let all = threads(store)?;
     let by_root: HashMap<i64, &Thread> = all
@@ -35,6 +37,7 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
         let mut value = thread_summary(store, roles, thread)?;
         value["place"] = json!(thread.place());
         value["asked_by"] = entry["asked_by"].clone();
+        direct(store, thread, false, &mut value)?;
         needs.push(value);
     }
     let mut unread: Vec<&Thread> = all
@@ -49,10 +52,50 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
             let mut value = thread_summary(store, roles, thread)?;
             value["place"] = json!(thread.place());
             value["last"] = json!({ "by": last.sender, "line": last.headline() });
+            direct(store, thread, true, &mut value)?;
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
     Ok(json!({ "needs": needs, "unread": unread }))
+}
+
+/// Marks an entry of a role's standing topic with the owner: `direct_role`, the role, and
+/// `direct_thread: {id, title}`, the thread inside the conversation that holds its newest post,
+/// null when that post is a top-level message. Both are null for any other thread. The
+/// standing topic's root is `yardd`'s note, never a title (app.md, Inbox rows).
+pub(super) fn direct(
+    store: &Store,
+    thread: &Thread,
+    unread: bool,
+    value: &mut Value,
+) -> Result<(), StoreError> {
+    let role = store.standing_role(thread.topic.root.id)?;
+    // The row is about the newest unread post, not the newest post: another thread of the
+    // conversation may hold a newer one the owner has seen or wrote.
+    let last = match thread.newest_unread().filter(|_| role.is_some()) {
+        Some(post) => post,
+        None => thread.last(),
+    };
+    if role.is_some() {
+        value["last_id"] = json!(last.id);
+    }
+    if unread && role.is_some() {
+        value["last"] = json!({ "by": last.sender, "line": last.headline() });
+    }
+    let top = thread
+        .dm
+        .as_ref()
+        .and_then(|dm| dm.tops.get(&last.id))
+        .copied();
+    let top = top.filter(|_| role.is_some()).and_then(|top| {
+        std::iter::once(&thread.topic.root)
+            .chain(&thread.topic.replies)
+            .find(|post| post.id == top)
+    });
+    value["direct_role"] = json!(role);
+    value["direct_thread"] =
+        json!(top.map(|post| json!({ "id": post.id, "title": post.headline() })));
+    Ok(())
 }
 
 #[cfg(test)]
@@ -163,5 +206,67 @@ mod tests {
         let found = inbox(&store, &ROLES).unwrap();
         assert_eq!(ids(&found, "unread"), vec![mine]);
         assert!(!ids(&found, "needs").contains(&apart));
+    }
+
+    #[test]
+    fn a_standing_topic_entry_names_its_role_and_the_thread_its_newest_post_is_in() {
+        let (store, clock) = crate::store::testing::store();
+        let tick = || clock.advance(Duration::from_secs(60));
+        let standing = store.open_standing_topic("flywheel").unwrap();
+        tick();
+        // The owner's note lands in the standing topic as a top-level message.
+        let note = post(&store, OWNER, "flywheel", PostKind::Post, None);
+        tick();
+        let reply = post(&store, "flywheel", "", PostKind::Post, Some(standing));
+        let found = inbox(&store, &ROLES).unwrap();
+        assert_eq!(ids(&found, "unread"), vec![standing]);
+        let entry = &found["unread"][0];
+        assert_eq!(entry["direct_role"], json!("flywheel"));
+        // The newest post is outside any thread: no thread is named.
+        assert_eq!(entry["direct_thread"], Value::Null);
+        assert_eq!(entry["last_id"], json!(reply));
+
+        // A reply in the note's thread: the entry names that thread by its message.
+        tick();
+        let inside = post(&store, "flywheel", "", PostKind::Post, Some(note));
+        let found = inbox(&store, &ROLES).unwrap();
+        let entry = &found["unread"][0];
+        assert_eq!(entry["direct_role"], json!("flywheel"));
+        assert_eq!(
+            entry["direct_thread"],
+            json!({"id": note, "title": "From owner."})
+        );
+        assert_eq!(entry["last_id"], json!(inside));
+    }
+
+    #[test]
+    fn a_standing_topic_entry_is_about_its_newest_unread_post_not_its_newest_post() {
+        let (store, clock) = crate::store::testing::store();
+        let tick = || clock.advance(Duration::from_secs(60));
+        let standing = store.open_standing_topic("flywheel").unwrap();
+        tick();
+        let a = post(&store, OWNER, "flywheel", PostKind::Post, None);
+        tick();
+        let b = post(&store, OWNER, "flywheel", PostKind::Post, None);
+        tick();
+        let unread_in_a = post(&store, "flywheel", "", PostKind::Post, Some(a));
+        tick();
+        let seen_in_b = post(&store, "flywheel", "", PostKind::Post, Some(b));
+        store.mark_read(b, seen_in_b).unwrap();
+        let found = inbox(&store, &ROLES).unwrap();
+        assert_eq!(ids(&found, "unread"), vec![standing]);
+        let entry = &found["unread"][0];
+        assert_eq!(entry["last_id"], json!(unread_in_a));
+        assert_eq!(entry["direct_thread"]["id"], json!(a));
+    }
+
+    #[test]
+    fn a_thread_that_is_no_standing_topic_names_no_role() {
+        let (store, _) = crate::store::testing::store();
+        let root = post(&store, OWNER, "flywheel", PostKind::Post, None);
+        post(&store, "flywheel", "", PostKind::Post, Some(root));
+        let found = inbox(&store, &ROLES).unwrap();
+        assert_eq!(found["unread"][0]["direct_role"], Value::Null);
+        assert_eq!(found["unread"][0]["direct_thread"], Value::Null);
     }
 }

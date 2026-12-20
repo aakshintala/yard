@@ -12,7 +12,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 - `yard ticket new ...`: file a defect or follow-up.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: come back later.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact for later.
-- `yard activation end --settled|--waiting-on <name> --why <s>`: declare how this ends.
+- `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: declare how this ends.
 - `yard job run --model <m> --prompt-file <f>`: a helper that reads or tests for you. `yard job wait <id>`: its answer, or exit 1 if it failed.
 
 ## What you post

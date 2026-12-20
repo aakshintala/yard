@@ -207,8 +207,13 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         Some(declared) => format!(" {}", declared_line(declared)),
         None => String::new(),
     };
+    // `yard activation end --waiting-on`: the ticket its park waits on.
+    let wait = match &row.wait {
+        Some(wait) => format!(" waiting on {}: {}", wait.ticket, wait.why),
+        None => String::new(),
+    };
     format!(
-        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}{declared}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}{declared}{wait}",
         row.id,
         row.role,
         row.subject,
@@ -363,6 +368,17 @@ pub(super) fn activation_command(
             let id = store.caller_activation().ok_or_else(|| {
                 CliError::Usage("yard activation end runs from an activation's token".to_string())
             })?;
+            // `--waiting-on t-<n>` is a park's wait on that ticket (D-1174-1).
+            if let Some(ticket) = waiting_on.as_deref().filter(|name| name.starts_with("t-"))
+                && let Ok(ticket) = parse_ticket(ticket)
+            {
+                let wait = store.wait_on_ticket(ticket, why)?;
+                let text = format!(
+                    "waiting on {}: {}; ends waiting on a clean exit",
+                    wait.ticket, wait.why
+                );
+                return Output::new(wait, text);
+            }
             let declare = match (settled, waiting_on) {
                 (true, None) => crate::store::Declare::Settled,
                 (false, Some(name)) => crate::store::Declare::WaitingOn(name.clone()),

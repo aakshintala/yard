@@ -44,7 +44,7 @@ fn a_failed_check_outside_main_checks_goes_to_the_roles_alerts_names() {
             .unwrap()
             .into_iter()
             .filter(|post| post.addressee == role)
-            .map(|post| post.body)
+            .map(|post| format!("{}\n{}", post.body, post.detail.unwrap_or_default()))
             .collect()
     };
     for role in ["ops", "design"] {

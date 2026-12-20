@@ -236,6 +236,12 @@ pub struct Activation {
     /// it declared more than once (section 3; D-1156-1).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub declared: Option<Declared>,
+    /// `yard activation end --waiting-on <ticket>`: the ticket its park
+    /// waits on, and why. A clean exit ends it `waiting` while the park is
+    /// parked, and that ticket's merge or close wakes the role on the park
+    /// (section 3; D-1174-1).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait: Option<super::TicketWait>,
 }
 
 /// An end an activation declared of itself (section 3, "How an activation
@@ -296,7 +302,7 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
-     pass_post";
+     pass_post, wait_ticket, wait_why";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -380,6 +386,16 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
                 post: row.get(46)?,
             }),
             None => None,
+        },
+        wait: match (
+            row.get::<_, Option<i64>>(47)?,
+            row.get::<_, Option<String>>(48)?,
+        ) {
+            (Some(ticket), Some(why)) => Some(super::TicketWait {
+                ticket: TicketId(ticket),
+                why,
+            }),
+            _ => None,
         },
     })
 }
@@ -1130,17 +1146,17 @@ impl Store {
         Ok(Verdict::Capped)
     }
 
-    /// What an activation on `subject` was doing, in words: its ticket's
-    /// title, else its topic's, else what kind of work it was.
+    /// What an activation on `subject` was doing, in words: its ticket's id
+    /// (a headline never holds a ticket's title), else its topic's title,
+    /// else what kind of work it was.
     fn subject_words(
         &self,
         subject: Subject,
         ticket: Option<TicketId>,
     ) -> Result<Vec<super::cards::Part>, StoreError> {
-        use super::cards::{fill, ticket_parts, words};
+        use super::cards::{fill, words};
         if let Some(ticket) = ticket {
-            let ticket = self.ticket(ticket)?;
-            return Ok(ticket_parts(&ticket.title, ticket.id).into());
+            return Ok(vec![words(self.ticket(ticket)?.id.to_string())]);
         }
         Ok(match (subject.kind, subject.id) {
             (SubjectKind::Topic, Some(id)) => {
@@ -1334,18 +1350,6 @@ impl Store {
         Ok(context.map(|n| n as u64))
     }
 
-    /// Whether the park of event `seq` on `ticket` is over: the ticket is
-    /// closed, or unparked or asked to close since.
-    fn park_over(&self, ticket: TicketId, seq: i64) -> Result<bool, StoreError> {
-        Ok(self.ticket(ticket)?.state == TicketState::Closed
-            || self.conn.query_row(
-                "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND seq > ?2
-                                AND name IN ('unparked', 'close.requested'))",
-                params![ticket.0, seq],
-                |row| row.get(0),
-            )?)
-    }
-
     /// `yard activation end` (section 3; D-1156-1): running activation `id`
     /// declares its own end, with a one-line `why`. The last declaration
     /// stands. `--settled` is refused, saying what is open, while the store
@@ -1416,7 +1420,8 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE activations SET declared = ?2, declared_on = ?3, declared_why = ?4,
-                 declared_at = ?5, pass_post = ?6
+                 declared_at = ?5, pass_post = ?6,
+                 wait_ticket = NULL, wait_why = NULL
              WHERE id = ?1",
             params![id, text(&end)?, on, why, self.now().0, pass],
         )?;
@@ -1450,7 +1455,7 @@ impl Store {
         }
         Ok(match subject.kind {
             SubjectKind::Park => match row.ticket {
-                Some(ticket) if !self.park_over(ticket, id)? => Some(format!(
+                Some(ticket) if self.park_still_parked(ticket, id)? => Some(format!(
                     "{ticket}'s park is still open: unpark it, answer it, or close the ticket"
                 )),
                 _ => None,
@@ -1667,7 +1672,7 @@ impl Store {
                             .push(super::alerts::writes_list::writes_evidence(id, writes));
                         let held = card.detail.as_ref().map_or(0, |detail| detail.len() + 2);
                         let room =
-                            super::cards::POST_MAX_BYTES.saturating_sub(card.body().len() + held);
+                            super::cards::POST_MAX_BYTES.saturating_sub(card.held_len() + held);
                         if let (Some(detail), Some(list)) = (
                             &mut card.detail,
                             super::alerts::writes_list::writes_detail(id, writes, room),
@@ -1887,7 +1892,14 @@ impl Store {
             )?,
             SubjectKind::Park => {
                 let ticket = row.ticket.ok_or(StoreError::NoParkEvent(id))?;
-                self.park_over(ticket, id)?
+                let parked = self.park_still_parked(ticket, id)?;
+                // `yard activation end --waiting-on <ticket>`: the park
+                // stays parked until that ticket merges or closes, whose
+                // merge or close wakes the role on it again (D-1174-1).
+                if parked && row.wait.is_some() {
+                    return Ok(EndReason::Waiting);
+                }
+                !parked
             }
             SubjectKind::Due => matches!(
                 self.commitment(id)?.state,

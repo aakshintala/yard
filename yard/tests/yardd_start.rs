@@ -392,12 +392,17 @@ fn yardd_start_on_a_repaired_store_posts_the_earlier_failure_once() {
         assert_eq!(posts[0].sender, "yardd");
         assert!(
             posts[0].body.starts_with(
-                "The store failed quick_check at 2026-12-13T18:05:00Z; it passes now."
+                "The store failed quick_check at 2026-12-13T18:05:00Z; it passes now\n\n"
             ),
             "{}",
             posts[0].body
         );
-        assert!(posts[0].body.contains("Tree 20 page 94638"));
+        let whole = format!(
+            "{}\n{}",
+            posts[0].body,
+            posts[0].detail.as_deref().unwrap_or_default()
+        );
+        assert!(whole.contains("Tree 20 page 94638"), "{whole}");
     }
     assert!(!marker.exists());
     assert_eq!(archived(), 1);

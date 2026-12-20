@@ -1171,7 +1171,9 @@ pub enum ActivationCommand {
         /// Nothing more is owed on the subject.
         #[arg(long)]
         settled: bool,
-        /// The subject waits on this role, or the owner.
+        /// The subject waits on this role or the owner; or, from a park
+        /// activation, `t-<n>`: the park stays parked until that ticket
+        /// merges or closes, which wakes you on it again.
         #[arg(long)]
         waiting_on: Option<String>,
         /// One line: why.
