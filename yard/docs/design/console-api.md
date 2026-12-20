@@ -149,8 +149,8 @@ The left column. Fixture: `fixtures/nav.json`.
 | `works[].unread` | integer | Its threads with unread posts; 0 for a hidden channel | topics, reads |
 | `works[].last_at` | ms or null | The newest post in any of its threads; `null` with none | posts |
 | `works[].hidden` | bool | The channel is hidden; not built (t-313) | works.hidden |
-| `general.open`, `general.needs_you` | integer | The same for threads with no channel that are not Direct | topics |
-| `general.unread`, `general.last_at` | integer, ms or null | As for a channel | topics, reads |
+| `general.open`, `general.needs_you` | integer | The same for the threads General lists (The board, Channels): no channel, not Direct, and not a `yardd` notice that needs nothing | topics |
+| `general.unread`, `general.last_at` | integer, ms or null | As for a channel, over the same threads as `general.open` | topics, reads |
 | `direct[].role`, `direct[].needs_you` | | One row per role | config, topics |
 | `direct[].reading` | bool | An activation or live session of the role is running on one of its Direct threads. Always `false` until the tickets that build `reading[]` land | as `reading[]` below |
 | `direct[].unread` | integer | The owner's Direct threads with the role that hold unread posts | topics, reads |
@@ -165,7 +165,7 @@ The left column. Fixture: `fixtures/nav.json`.
 
 The thread list. Fixture: `fixtures/threads.json` (every thread; in fixtures mode the app applies the query itself).
 
-Query: `role=<name>` (threads between the owner and that role), `ticket=t-<n>` (threads about that ticket), `work=<slug>`, `general=1`, `needs=1`, `all=1` (every thread, the owner subscribed or not), `between=roles`, `order=started`, `before=<id>`. Filters combine; `all=1` never drops the `work` filter. An unknown role or ticket gives an empty list, not 404.
+Query: `role=<name>` (threads between the owner and that role), `ticket=t-<n>` (threads about that ticket), `work=<slug>`, `general=1` (the threads General lists, by The board, Channels; its `unread` counts the same threads), `needs=1`, `all=1` (every thread, the owner subscribed or not), `between=roles`, `order=started`, `before=<id>`. Filters combine; `all=1` never drops the `work` filter. An unknown role or ticket gives an empty list, not 404.
 
 By default a list holds only the threads the owner is subscribed to. Under `work=<slug>` a channel lists every thread placed in it, the owner subscribed or not. Lists sort by last post: newest last post first, 20 to a page; `before=<id>` returns those whose last post has a smaller id, and `next_before` is the page's last `last_id`.
 
@@ -307,6 +307,8 @@ Every ticket, open or closed, blocked and held ones included (D-713-1). No pagin
 | `tickets[].fixes_main` | boolean | Marked as the fix for its repo's red main (order.md section 4); the mark makes it urgent only while main or the release run is red | tickets.fixes_main_at not NULL |
 | `tickets[].fixes_main_by` | string or null | Who marked it; `null` when unmarked | tickets.fixes_main_by |
 | `tickets[].fixes_main_why` | string or null | Why, in one line; `null` when unmarked | tickets.fixes_main_why |
+| `tickets[].summary` | string or null | One plain line, at most 140 bytes, on what the change does for the owner (descriptions.md section 2); `null` for a ticket filed with none: one filed before t-1180, imported, or filed by yard itself. A `null` draws no summary line, never the title again or a placeholder | tickets.summary |
+| `tickets[].visible` | boolean | Whether the owner will notice the change; `false` when nobody said, and for every ticket with no summary | tickets.visible |
 
 An open ticket that is blocked or held and unclaimed is in none of the groups: it is listed with `group` `null`.
 
@@ -320,7 +322,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `id`, `repo`, `title`, `group`, `position`, `tone`, `labels`, `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from`, `fixes_main`, `fixes_main_by`, `fixes_main_why` | | As in the list | As in the list |
+| `id`, `repo`, `title`, `group`, `position`, `tone`, `labels`, `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from`, `fixes_main`, `fixes_main_by`, `fixes_main_why`, `summary`, `visible` | | As in the list | As in the list |
 | `host` | string or null | Host running it | runs.host of the newest run |
 | `pr` | integer or null | PR number | `open_pr.done`.pr |
 | `pr_url` | string or null | PR link | built from tickets.repo and `pr` |
@@ -738,7 +740,9 @@ A browser offers WebAuthn only in a secure context: an `https` page, or `http://
 tailscale serve --bg --https=443 http://127.0.0.1:7878
 ```
 
-The console's origin is then `https://<host>.<tailnet>.ts.net`, reachable only from the owner's tailnet. `[console] rp_id` is that host name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. `GET /auth/origin` answers `{"origin": "<[console] origin or null>"}` with no session, behind the same `Host` check as everything else (421 otherwise). When a page is opened on `localhost` or a loopback address and the origin names another host, the enrol page and the console say that passkeys work only at the console's own address, and link to it, at the view open when the link is shown; a draft is kept per origin, so the sign-in sheet tells the owner to copy unsent text first; there is no notice when the origin is itself localhost or unset. For tests and work on yardd's host itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
+The console's origin is then `https://<name>.<tailnet>.ts.net`, reachable only from the owner's tailnet.
+
+The console is served under a tailnet service name, not the machine's own name: the host that runs yardd advertises the service, and `tailscale serve --service=svc:<service name>` serves it there (UNVERIFIED: the flag as Tailscale documents it, not yet run on yardd's host), so `origin = "https://<service name>"` and `rp_id = "<service name>"`, the service's full `ts.net` name. Passkeys are bound to `rp_id` and the apps' associated domain names the same host (`app.md`, Install), so moving yardd to another host changes only which host advertises the service. The apps, the passkeys and `[console]` in the config stay as they are. Creating the service and its access rules is the owner's step in the tailnet's admin. Rejected: the machine's own name, which tied every host move to a rebuild of both apps and a passkey enrolment on every device. `[console] rp_id` is that name and `[console] origin` is that URL. `yardd` refuses to start when `origin` is neither `https` nor `http://localhost`, or when `rp_id` is not its host or a parent domain of it. `origin` is also what #115 checks `Host` and `Origin` against. Without `rp_id` the console serves reads and refuses every write. `GET /auth/origin` answers `{"origin": "<[console] origin or null>"}` with no session, behind the same `Host` check as everything else (421 otherwise). When a page is opened on `localhost` or a loopback address and the origin names another host, the enrol page and the console say that passkeys work only at the console's own address, and link to it, at the view open when the link is shown; a draft is kept per origin, so the sign-in sheet tells the owner to copy unsent text first; there is no notice when the origin is itself localhost or unset. For tests and work on yardd's host itself, `rp_id = "localhost"` and `origin = "http://localhost:<port>"` work with no certificate. Rejected: TLS inside `yardd`, which would need a certificate, its renewal and a TLS dependency for what `tailscale serve` already does.
 
 ### Enrol
 
@@ -880,7 +884,7 @@ The owner's last look at a thread is its `reads` row (topic, newest post seen, w
 
 ### Channels
 
-A channel is a place to talk: something such as one design being built, or a flow of like threads that never ends. It is a row in `works` (`id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `scope`, `opened_by`, `keeper` (a role, or null), `hidden`, `at`). A root post carries `work` (a `works.id` or NULL). General is the threads with no channel that are not Direct. A channel holds threads, and nothing nests: no channel holds another, and no channel follows a repo or a ticket ("Tickets", Channels are not tied to tickets).
+A channel is a place to talk: something such as one design being built, or a flow of like threads that never ends. It is a row in `works` (`id`, `slug` (`[a-z][a-z0-9-]*`, unique), `name`, `scope`, `opened_by`, `keeper` (a role, or null), `hidden`, `at`). A root post carries `work` (a `works.id` or NULL). General is the threads with no channel that are not Direct, leaving out a `yardd` notice that needs nothing: a thread rooted by `yardd` that holds no post by the owner or a role (an `event`, such as a dismissal, does not count) and is not an open alert, an unanswered question, or anything else in Needs you (t-1194, D-1194-1). So a resolved or dismissed alert, and a notice to the owner such as "The queued CI job ... cleared", leave General's list, `general.*` and its unread count; no text is matched. The thread itself is unchanged: search, its ticket, `GET /api/topics/{id}` and its link still find it, and the first post in it by the owner or a role brings it back. A channel holds threads, and nothing nests: no channel holds another, and no channel follows a repo or a ticket ("Tickets", Channels are not tied to tickets).
 
 | Command | Effect | Who |
 |---|---|---|
@@ -1067,7 +1071,7 @@ One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. p
 
 An alert from `yardd` to a role is the root of a thread, with `yardd` and the role subscribed, so the role can reply on it: its reply is its mark that it has the fault, and its notes on the fault stay with the alert. It starts one activation, not two: roles.md section 3 starts a `post` activation for an alert addressed to a role and a `topic` one for a topic opened to it, and this alert is both. The `post` trigger owns it, and the topic trigger does not fire for a root that `yardd` wrote as an alert. This holds for every alert `yardd` sends a role, the condition alerts of parks.md section 1 included.
 
-An alert is resolved when its cause ends, shown on the thread with the clearing line; resolving does not close the thread. Where `yardd` sees the cause end (a wait condition, a host that is down, a token cap, which ends when the day turns), only `yardd` resolves it. An alert with no end `yardd` can see (a failed activation, worker.md's `tools_failed`) is resolved by its role, and that ends the owner's time limit. `yardd` also resolves a failed-activation alert when an activation next starts on that subject. However a role's alert is resolved, an owner's card made from it is resolved with it, with the same line.
+An alert is resolved when its cause ends, shown on the thread with the clearing line; resolving does not close the thread. Where `yardd` sees the cause end (a wait condition, a host that is down, a token cap, which ends when the day turns), only `yardd` resolves it, and the clearing line ("The GitHub outage ... cleared", "no longer waiting") is the resolving post in the alert's own thread, as `yard resolve` writes it, never a new root (t-1194). An alert with no end `yardd` can see (a failed activation, worker.md's `tools_failed`) is resolved by its role, and that ends the owner's time limit. `yardd` also resolves a failed-activation alert when an activation next starts on that subject. However a role's alert is resolved, an owner's card made from it is resolved with it, with the same line.
 
 The owner gets one of these as an `alert`, built by the card table above, whose "what it means" opens with why it came. Three ways:
 
@@ -1179,6 +1183,7 @@ Every fact on a ticket is one of three sorts, by who sets it and what reads it.
 |---|---|---|
 | Kept by yard | State (queued, running, parked, waiting, done); what it waits on (a ticket, a hold's date, a park's role); who owes the next step; who filed it and when; jobs, rounds and spend; its issue, PR and thread | Never set by hand and never a label |
 | Set at filing, read by code | Repo; kind (bug, task); tier; milestone, one or none; priority | Fields, checked on entry, one value each |
+| Set at filing, read by the owner | Summary, one plain line; visible, yes or no (descriptions.md section 2) | Fields, checked on entry; `yard ticket edit` changes them |
 | Added to find things | Labels: free text, any number. An area is a label, `area:<name>`, since it never finishes and a ticket can touch two | No code acts on a label |
 
 Yard keeps state itself, so labels never carry it, and a field the dispatcher reads cannot be misspelled.
@@ -1219,7 +1224,7 @@ The look: `mocks/mac/mock-tickets.html`.
 |---|---|
 | Order | Newest first by ticket number, every ticket open or done, so any ticket is found here. A sort menu also offers oldest, recently updated (the time of the ticket's latest event), milestone order (milestone rank, then priority, then number) and "By milestone" |
 | By milestone | The list is grouped under each milestone in milestone order, then "No milestone". A group's header holds a chevron, the name, "<n> of <m> done" and a thin bar of that share, and folds; the first two open groups start open. Inside a group: parked, running, ready, blocked, held, then by priority, then by number. It is a sort, not the standing view: a count of tickets says nothing of what is working or failing, which is what a report is for |
-| A row | A state mark; the title on the first line, wrapping in full; and a quiet second line: `t-<n>`, its age (since `created_at`), the pull request while it has one open, the milestone or "no milestone", then its chips. Chips sit on the second line after the facts and wrap with it, never on a line of their own. At the right, across both lines, what it is doing or waits on, from the list's `park`, `host`, `position`, `hold_until` and `blocked_by`: a running ticket's step and host; a hold's date; "waits on t-<n>" for the first open blocker; a park, drawn in the warning ink with its role, cause and age |
+| A row | A state mark; the title on the first line, wrapping in full; under it the summary in the small muted ink, wrapping in full, when the ticket has one (none is drawn for a `null`); and a quiet line: `t-<n>`, its age (since `created_at`), the pull request while it has one open, the milestone or "no milestone", then its chips. Chips sit on the second line after the facts and wrap with it, never on a line of their own. At the right, across both lines, what it is doing or waits on, from the list's `park`, `host`, `position`, `hold_until` and `blocked_by`: a running ticket's step and host; a hold's date; "waits on t-<n>" for the first open blocker; a park, drawn in the warning ink with its role, cause and age |
 | Chips | "urgent" first, then labels, then "bug", each 18px tall |
 | States | Ready: nothing holds it, drawn as a grey ring. Running: a ring with a centre dot. Parked: a filled disc in the warning colour. Blocked: a ring holding a bar, for a ticket that waits on another. Held: a dashed ring, for a hold with a date. Done: a disc holding a check. Each mark has its state as its accessible name |
 | Above the list | The tabs Open, Running, Parked and Done with counts; the text filter; then the State, Labels, Milestone, Kind and Repo menus and the sort menu. The State menu lists "All states" and each state with its mark and count, so it is also the legend, and no other legend is drawn. The Labels menu shows each label's open and done counts. A menu with a choice made shows the choice and an accent border |
@@ -1235,7 +1240,7 @@ The look: `mocks/mac/mock-ticket.html`.
 | Part | Rule |
 |---|---|
 | Two zones | Where the page's own width is 900px or more: a main column of at most 680px and beside it a rail 240px wide that stays in view while the main column scrolls. Narrower, as in the second card: one column, with the facts as a tinted panel between the head and the body, in two columns of label and value. A rail in a narrow card squeezes the text |
-| The head | "← Tickets" on a page and nothing in the second card; the title; then the status block |
+| The head | "← Tickets" on a page and nothing in the second card; the title; the summary under it in the muted ink when the ticket has one, and nothing for a `null`; then the status block |
 | The status block | The state's mark, one sentence of what the ticket is doing, and where it helps a quiet second line. Running: the step and host, then "Started <time>". Merged: "Merged <date> after <n> review rounds." Ready, blocked and held: what it waits on. Parked: the block is filled in the soft warning colour with a bar at its left; the sentence is "Parked for <role>: <cause>.", the second line gives the park's reason and since when, and Unpark and Answer are at the right. They are the page's only buttons; Move to a role is in ⋯ |
 | Answer | Always drawn on a parked ticket and never disabled: a park always waits on someone, and Answer is how the owner speaks to it. With `question` set it opens that question; else it opens the ticket's newest linked thread with the box focused; with no linked thread it opens the Direct conversation with the park's taker, the box focused and starting "t-<n>: ". A job-failed park takes the second or third case |
 | The facts | In the rail, each a quiet label over its value, in this order: State, Milestone, PR, Review, Cost, Labels, Threads, Filed. Then links to Changes and the issue. A fact with no value is left out, and Cost with no recorded cost reads "<n> jobs, not recorded". The milestone and each label open Tickets filtered to it ("A filtered arrival" under "The Tickets place"); a thread opens the thread |

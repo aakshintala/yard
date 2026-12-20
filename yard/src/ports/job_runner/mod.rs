@@ -84,6 +84,11 @@ pub struct ActivationJob {
     /// prompt tool, and a prompt waits this long for the owner (harness.md,
     /// H12). `None`: no prompt tool.
     pub permission_wait_secs: Option<u64>,
+    /// The Claude Code settings an activation is launched with, JSON: the
+    /// owner's `[roles] auto_mode_rules` and the authority file, built at
+    /// its launch (`config::auto_mode::settings`). `None` for a helper job,
+    /// which never ratifies.
+    pub auto_mode_settings: Option<String>,
 }
 
 // The token is a credential: it is never printed.

@@ -1272,3 +1272,41 @@ fn a_reviewer_token_ends_its_own_job_and_runs_nothing_else() {
         );
     }
 }
+
+/// t-1215: with the host's jobs cap at 0, a held ticket's next job is never
+/// sent to the host's remote lane worker, through pass after pass; the
+/// ticket keeps its lane and does not park. Raised to 1, the job goes out.
+#[test]
+fn at_jobs_cap_0_a_held_tickets_next_job_is_never_sent_to_its_remote_worker() {
+    let mut world = remote_lane_world("cap-0-remote");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    let lane = world.connect_remote_lane();
+    world
+        .store
+        .claim(a, "run@lane-host", Duration::from_secs(3600))
+        .unwrap();
+    world.ask(&["caps", "--host", "lane-host", "--jobs", "0"]);
+
+    let mut passes = 0;
+    for _ in 0..4 {
+        passes += world.tick().iter().filter(|ticket| **ticket == a).count();
+        world.clock.advance(WAIT);
+    }
+    assert!(passes > 0, "no pass ran over the held ticket");
+    assert_eq!(lane.launched(), Vec::<String>::new());
+    assert!(!world.started_a_job(a));
+    assert_ne!(world.last_event(a), "parked");
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a]);
+    assert_eq!(world.shared.slots("lane-host").jobs_in_use(), 0);
+
+    world.ask(&["caps", "--host", "lane-host", "--jobs", "1"]);
+    world.tick();
+    let launched = lane.launched();
+    assert!(
+        launched
+            .first()
+            .is_some_and(|key| key.starts_with(&format!("{a}-"))),
+        "{launched:?}"
+    );
+}

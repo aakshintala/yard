@@ -233,7 +233,9 @@ fn an_answer_after_another_activations_decision_is_refused_until_the_read() {
         error.contains("`yard read --decisions --ticket t-1`"),
         "{error}"
     );
-    assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+    // The refused answer records nothing: the one decision is the id the
+    // other activation's decision post minted (t-1231).
+    assert_eq!(world.store.decisions(TicketId(1)).unwrap().len(), 1);
     world
         .yard_in(
             answering,
@@ -242,7 +244,7 @@ fn an_answer_after_another_activations_decision_is_refused_until_the_read() {
         )
         .unwrap();
     answer().unwrap();
-    assert_eq!(world.store.decisions(TicketId(1)).unwrap().len(), 1);
+    assert_eq!(world.store.decisions(TicketId(1)).unwrap().len(), 2);
 }
 
 #[test]
@@ -1552,4 +1554,86 @@ fn read_decisions_marks_the_later_said_answer_another_role_recorded() {
         "{}",
         by_topic.text
     );
+}
+
+/// `read --decisions --owner` lists the owner's rulings that hold: a ruling
+/// a later answer replaces, or one `decision end` ends, leaves the list, and
+/// `--all` brings each back marked with what replaced or ended it.
+#[test]
+fn read_decisions_owner_lists_the_rulings_that_hold() {
+    let world = World::new("owner-rulings");
+    crate::store::testing::ticket(&world.store, "One", &[]);
+    let record = |text: &str, said_at: &str| {
+        world
+            .yard(&[
+                "decision",
+                "record",
+                "--asked",
+                "May I?",
+                "--covers",
+                "the ship",
+                "--life",
+                "standing",
+                "--owner-said",
+                text,
+                "--ticket",
+                "t-1",
+                "--by",
+                "surveyor",
+                "--said-at",
+                said_at,
+            ])
+            .unwrap();
+    };
+    record("Ship it.", "1970-01-01T00:00:00Z");
+    record("Do not ship.", "1970-01-01T00:00:01Z");
+    let read = |extra: &[&str]| {
+        let mut args = vec!["read", "--decisions", "--owner"];
+        args.extend_from_slice(extra);
+        world.yard(&args).unwrap()
+    };
+    let at = |ms| crate::store::format_at(Timestamp(ms));
+    assert_eq!(
+        read(&[]).text,
+        format!(
+            "- D-1-2, said {}, ticket t-1, in session, recorded by surveyor (holds): Do not ship.",
+            at(1000)
+        )
+    );
+    let all = read(&["--all"]);
+    let lines: Vec<&str> = all.text.lines().collect();
+    assert_eq!(lines.len(), 2, "{}", all.text);
+    assert!(
+        lines[1].starts_with(&format!("- D-1-1, said {}, ", at(0)))
+            && lines[1].ends_with("(replaced by D-1-2): Ship it."),
+        "{}",
+        all.text
+    );
+    world
+        .yard(&[
+            "decision", "end", "D-1-2", "--why", "moot", "--by", "flywheel",
+        ])
+        .unwrap();
+    // With the later one ended, the earlier ruling holds again.
+    let now = read(&[]);
+    assert_eq!(now.text.lines().count(), 1, "{}", now.text);
+    assert_eq!(now.value[0]["id"], "D-1-1", "{}", now.value);
+    assert_eq!(now.value[0]["state"], "holds");
+    let all = read(&["--all"]);
+    assert!(
+        all.text.contains("(ended by flywheel: moot): Do not ship."),
+        "{}",
+        all.text
+    );
+    for refused in [
+        vec!["yard", "read", "--decisions", "--owner", "--ticket", "t-1"],
+        vec!["yard", "read", "--decisions", "--owner", "--by", "surveyor"],
+        vec!["yard", "read", "--owner"],
+        vec!["yard", "read", "--decisions", "--all"],
+    ] {
+        assert!(
+            Cli::try_parse_from(&refused).is_err(),
+            "{refused:?} was taken"
+        );
+    }
 }

@@ -595,6 +595,30 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("change a channel's shelf: only a role or the owner may"),
         },
+        // Anyone reads an entry; a role writes one where the write rule
+        // lets it, the owner and admin anywhere (roles.md, section 2d). A
+        // scope that does not parse is the command's refusal.
+        Command::Entry { command } if command.reads() => Ok(()),
+        Command::Entry { command } => match who {
+            Owner | Admin => Ok(()),
+            Who::Role(role) => {
+                let scope = command.written_scope().map(crate::store::EntryScope::parse);
+                match scope {
+                    Some(Ok(scope)) => {
+                        let repo_role = crate::cli::entry_repo_role(&scope, config);
+                        match crate::store::may_write_entry(&scope, role, repo_role) {
+                            true => Ok(()),
+                            false => refuse(&format!(
+                                "write an entry in {}: not its scope's role",
+                                scope.word()
+                            )),
+                        }
+                    }
+                    _ => Ok(()),
+                }
+            }
+            _ => refuse("write an entry: only a role or the owner may"),
+        },
         // A role's rights are kept settings: no role adds or removes one
         // (roles.md, Amendment 2026-12-09).
         Command::Role {
@@ -1067,6 +1091,8 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Journal { .. }
             // New with the shelf (console-api.md, The channel's shelf).
             | Command::Shelf { .. }
+            // New with entries (roles.md, section 2d).
+            | Command::Entry { .. }
             // New with the stand-up (roles.md, section 4).
             | Command::Ledger { .. }
             // New with search and query (roles.md, section 10): the same.

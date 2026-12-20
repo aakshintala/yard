@@ -55,6 +55,8 @@
     ]
   },
   "title": "Scrollback search keeps the current match in view",
+  "summary": null,
+  "visible": false,
   "tone": "normal",
   "rounds": 0,
   "findings": [],

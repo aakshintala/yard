@@ -249,3 +249,57 @@ Ten tickets show a large difference and hide a small one. The report says so, an
 | The old tools read their repo from one setting | Section 3 |
 
 Identities enforcement, the install on yardd's host, and parks.md's wait conditions, stale-park alert, rounds-report counts and moves are not needed: the eval runs on the host yard runs on today, on its own `yardd` (section 8.2).
+
+## 12. The daily harness canary
+
+A scored, trended benchmark of yard's harness crate (`harness/`, `docs/design/harness.md`), run once a day with one real session per driver. Its job is to catch a driver broken by a changed model CLI or hub before a lane's job does. It replaces the old canary, which ran on one build host against the old `delegate` runner's harnesses; that host's timer keeps running until this one is scheduled (t-1214; D-1214-1).
+
+### What one run does
+
+| Part | Rule |
+|---|---|
+| Drivers | `claude`, `fiber` and `muse`, each with one fixed model in `eval/canary/config.json`. `cursor` joins when its driver lands (t-1212) |
+| Tasks | Three small fixed tasks in `eval/canary/<task>/`: `json_unescape` (decode a JSON string body), `float_print` (shortest round-trip digits, no exponent) and `utf16` (code units to and from a string). Each has `task.md`, the prompt, and `cases.json`, the hidden graded cases. One task a day, in turn by day number; `--full` runs all three |
+| A session | `harness/examples/canary_run.rs` runs it through `harness::run`, in a fresh scratch directory, with no status line. The session writes `solution.py`; what the harness kept of the session is deleted after it |
+| Caps | A turn cap, default 10, 1 to 60 (`--turns`); a turn is counted per tool call the stream shows, the nearest every driver's stream gives. A token cap on input plus output (default 300,000) and a deadline (default 900 s). At a cap the session is stopped and what it wrote is still graded |
+| Grade | `score` is the number of the task's cases `solution.py` passes, run by `python3 -I` with a 60 s limit |
+| A lock | `run.lock` beside the default series file, one per host whatever `--series` names, so two runs never overlap: a second exits 3 |
+| Result | `ok`; `unavailable` for a usage limit, a 429, a provider 5xx left after the harness's retries, or an error naming a rate limit, quota or overload; else `fail` when the runner gave no result, the harness reported an error or exited unclean, a watchdog or anything but a cap stopped it, the session the harness kept could not be deleted, or no case passed. A partial score is `ok`: the canary is after a broken harness, not a weaker model |
+
+`python3 -I eval/canary.py run` builds the runner with cargo and runs every driver on the day's task. It prints one line per driver (result, score, tokens, cost, wall time, why) and the run's total cost, and exits 1 when any driver failed, printing `FAILED: <driver> on <task>: <why>` for each. An unavailable driver does not fail the run and never stops the others. Exit 2 is bad input or a runner that does not build.
+
+### The series
+
+Each driver's run appends one JSON line to the series file (`--series`, default `$XDG_STATE_HOME/yard-canary/series.jsonl`, else under `~/.local/state`): `date`, `host`, `driver`, `version` (from the stream, else the program's `--version`), `task`, `model`, `model_reported`, `result`, `reason`, `score`, `cases`, `main_tokens` (the four counts summed), `input`, `output`, `cache_read`, `cache_write`, `cost_usd`, `cost_estimated`, `wall_seconds`, `turns`, `capped`, `failed_attempts` (the harness's retries of a passing failure) and `exit_code`. It is on the host, never in the repo: it names the host.
+
+`python3 -I eval/canary.py report --days 14` prints, per task and driver over the window: the latest result and score, the score's mean and the latest's delta from it, the latest main tokens, their mean and delta, and the latest tokens relative to the baseline driver's on the same task (`baseline` in the config, `claude`, or `--baseline`). An unavailable row has no score (`null` in the series) and is shown as latest with `-` for its score, tokens and deltas, and left out of the means. It exits 1 when a driver has no row for a task another driver ran in the window, printing `NO ROW: <driver> on <task>`, or when the window has no row.
+
+### Cost and calls
+
+The daily run makes real calls, on the subscriptions: one session per driver, about one task's worth of turns, capped as above, with its cost on each line and in the total. CI and the tests never call a model: `eval/test_canary.py` plays each driver with a stand-in runner, and the runner's own tests (`cargo test -p harness --example canary_run`) play recorded streams.
+
+One model cannot run in all three drivers on the subscriptions: Fiber's subscription models are codex's, Muse's are its own. So each driver keeps its own fixed model, a driver's trend is read against itself, and the ratio to the baseline compares harness and model together. UNVERIFIED: the configured Fiber and Muse model names are served on the host the canary runs on.
+
+### From the old canary
+
+| Old canary | Here |
+|---|---|
+| A daily parity benchmark of one fixed model through each harness | Changed: one fixed model per driver, since no one model runs in all three on the subscriptions |
+| Three fixed bench tasks: JSON unescape, float printing, UTF-16 transcoding | Changed: three equivalent small tasks of the same names, written for this eval with their own cases; the old tasks and grading live outside this repo |
+| One task a day by date; `--full` all three | Carried over |
+| Harnesses codex, fiber, pi | Changed: claude, fiber, muse; codex and pi dropped (owner, 2026-12-20); cursor once t-1212 lands |
+| A turn cap, default 10, 1 to 60 | Carried over, with a turn counted per tool call; a token cap and a deadline added |
+| A run lock | Carried over |
+| A series row: date, host, harness and version, task, model, score, input, output and cache tokens, cost, wall time, failed attempts, exit code | Carried over |
+| Main and reviewer tokens in the row | Changed: `main_tokens` carried; reviewer tokens dropped, since the harness crate reports one usage per run and the canary starts no reviewer |
+| `report --days N`: latest score, trend mean and delta, main tokens, token mean and delta, tokens relative to a baseline | Carried over |
+| Exit non-zero when a pair produces no row or report | Carried over: `run` exits 1 on a failed driver, `report` on a missing pair |
+| An outage scored as a failure | Changed: `unavailable` is its own result (D-1214-1) |
+
+### Scheduling (proposed, not installed)
+
+A new timer is the owner's to approve, so none is installed. Yard has no scheduler that fits: `yardd`'s timed work is built in (the backups), and no timer wakes a role (`docs/design/pipeline.md`). The proposal is a host timer on the box, a systemd user timer as the user whose subscriptions the drivers bill:
+
+- What it runs: in a checkout of main kept for it, `git pull --ff-only`, then `python3 -I eval/canary.py run`, then `python3 -I eval/canary.py report --days 14`.
+- How often: once a day, at a quiet hour (06:00 UTC), with `Persistent=true` so a missed day runs at boot. The old host's timer is stopped once this one has run clean for three days.
+- Where a failure goes: on a non-zero exit of either command, a `yard post --kind alert --to <the repo's role>` (`[repos.yard] role`) carrying the `FAILED:` and `NO ROW:` lines; the role files a ticket for the driver. An `unavailable` driver posts nothing; its rows show in the report.

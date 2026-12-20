@@ -780,7 +780,7 @@ def start_ticket(world, suite, inst, c, t, run_id, st):
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:
         f.write(t["body"])
     try:
-        out = world.inst(inst["dir"], inst["config"], "ticket", "new", "--repo", repo, "--title", t["title"], "--body-file", f.name, "--kind", t["kind"], "--tier", suite["tier"], "--github-issue", str(issue))
+        out = world.inst(inst["dir"], inst["config"], "ticket", "new", "--repo", repo, "--title", t["title"], "--summary", t["title"].encode()[:140].decode(errors="ignore"), "--body-file", f.name, "--kind", t["kind"], "--tier", suite["tier"], "--github-issue", str(issue))
     finally:
         os.remove(f.name)
     got = ticket_id(out)

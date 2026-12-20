@@ -2754,4 +2754,107 @@ mod tests {
         clear_cache(&config, &shared, repo, None).unwrap();
         assert!(!cache.exists());
     }
+
+    /// t-1230: a split check asking for a test slot while the host's holds
+    /// are not restored is held with `restoring` and launches no tests; once
+    /// the restore is done it gets the slot.
+    #[test]
+    fn a_split_checks_tests_wait_for_the_restore_then_get_a_test_slot() {
+        use crate::service::gate::HeldBack;
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let id = ticket(&store, "t", &[]).id;
+        let repo = store.ticket(id).unwrap().repo;
+        let shared = Shared::new(1);
+        let slots = shared.slots(&host);
+        slots.set_test_caps(1, None);
+        slots.set_restoring(true);
+        let need = Need::of(&config, &repo, id);
+        let none = |_: &HeldBack| {};
+        assert_eq!(
+            slots.take_test("split", &need, Duration::ZERO, &none),
+            Err(HeldBack::Test {
+                why: Box::new(HeldBack::Restoring)
+            })
+        );
+        assert_eq!(slots.test_number("split"), None, "no test slot is held");
+        slots.set_restoring(false);
+        assert_eq!(
+            slots.take_test("split", &need, Duration::ZERO, &none),
+            Ok(1)
+        );
+    }
+
+    /// t-1230: a check the gate starts on a worker host before the worker's
+    /// holds are restored takes a slot a running `yard slot run` still holds,
+    /// so the host runs more builds than its cap once they are restored.
+    #[test]
+    fn a_check_started_before_the_hosts_holds_are_restored_does_not_pass_the_cap() {
+        use crate::service::gate::{Gated, Starts};
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        kept(&store, &host, id, &format!("{job}{MARK}1-1"), 1);
+        let shared = Shared::new(1);
+        shared.lock().awaiting.insert(host.clone());
+        store.claim(id, "run@h", Duration::from_secs(3600)).unwrap();
+        let runner = crate::ports::job_runner::fake::FakeJobRunner::new();
+        let slots = shared.slots(&host);
+        let starts = Starts::default();
+        let gate = Gated {
+            jobs: &runner,
+            slots: &slots,
+            review_slots: None,
+            starts: &starts,
+            apply_caps: &|| Ok(()),
+            clear: &|| {},
+            need: &|_| Need::default(),
+            store: &store,
+            holder: "run@h",
+            lease: Duration::from_secs(3600),
+            queue: Duration::ZERO,
+            retry: Duration::from_secs(60),
+            spend_factor: crate::config::Limits::DEFAULT.spend_factor,
+            host_check: None,
+            paused: &|| None,
+        };
+        let spec = crate::ports::job_runner::JobSpec {
+            models: None,
+            command: None,
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            head: None,
+            builds: None,
+            token: None,
+            ticket: id,
+            ticket_kind: crate::store::TicketKind::Task,
+            kind: JobKind::Check,
+            worktree: std::path::PathBuf::from("w"),
+            brief: String::new(),
+            revision: 1,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: crate::types::Tier::Normal,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+            lane: Default::default(),
+            token_limit: None,
+            slot: None,
+            build_only: false,
+            failed_first: Vec::new(),
+        };
+        let started = crate::ports::job_runner::JobRunner::start(&gate, "check-1", &spec);
+        restore(&config, &store, &shared, &host);
+        assert!(
+            slots.in_use() <= 1,
+            "cap 1, {} holders after the restore; the check start was {started:?}",
+            slots.in_use()
+        );
+    }
 }

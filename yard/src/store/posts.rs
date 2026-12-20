@@ -478,7 +478,7 @@ pub fn check_title(title: &str) -> Result<String, String> {
 
 /// The question an answer answers: the question inside the topic its
 /// `reply_to` names, else the root.
-fn answered_by(answer: &Post, root: &Post, replies: &[Post]) -> i64 {
+pub(super) fn answered_by(answer: &Post, root: &Post, replies: &[Post]) -> i64 {
     replies
         .iter()
         .find(|post| Some(post.id) == answer.reply_to && post.kind == PostKind::Question)

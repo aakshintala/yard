@@ -468,6 +468,9 @@ pub fn reserve_unfinished(
             store.drop_slot_hold(&hold.key)?;
         }
     }
+    // Every hold from before the restart is reserved: takes on the host may
+    // be given slots now (t-1230).
+    slots.set_restoring(false);
     Ok(())
 }
 
@@ -676,6 +679,9 @@ where
         match config.remote(host) {
             true => {
                 shared.lock().awaiting.insert(host.clone());
+                // Slots made before this hold every take too, until the
+                // worker registers and its holds are restored (t-1230).
+                shared.slots(host).set_restoring(true);
             }
             false => {
                 let guards = crate::ports::job_runner::slots::running_guards(&config.worktrees)

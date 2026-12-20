@@ -158,6 +158,8 @@ fn ticket_new_with_a_host_holds_under_every_enforce_and_refuses_worker_and_owner
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "T",
         "--host",
@@ -169,6 +171,8 @@ fn ticket_new_with_a_host_holds_under_every_enforce_and_refuses_worker_and_owner
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "T"
     ])));
@@ -339,14 +343,32 @@ fn every_row_of_the_table_for_every_column() {
         "yyyyyyyy-",
     );
     row(
-        &["ticket", "new", "--repo", "o/r", "--title", "T"],
+        &[
+            "ticket",
+            "new",
+            "--repo",
+            "o/r",
+            "--summary",
+            "S",
+            "--title",
+            "T",
+        ],
         &facts,
         "-yyyyy---",
     );
     // A worker files none, whatever its shape.
     row(
         &[
-            "ticket", "new", "--repo", "o/r", "--title", "T", "--kind", "bug",
+            "ticket",
+            "new",
+            "--repo",
+            "o/r",
+            "--summary",
+            "S",
+            "--title",
+            "T",
+            "--kind",
+            "bug",
         ],
         &facts,
         "-yyyyy---",
@@ -369,6 +391,8 @@ fn every_row_of_the_table_for_every_column() {
             "new",
             "--repo",
             "o/r",
+            "--summary",
+            "S",
             "--title",
             "T",
             "--priority",
@@ -394,6 +418,8 @@ fn every_row_of_the_table_for_every_column() {
             "new",
             "--repo",
             "o/r",
+            "--summary",
+            "S",
             "--title",
             "T",
             "--fixes-main",
@@ -428,6 +454,8 @@ fn every_row_of_the_table_for_every_column() {
             "t-1",
             "--title",
             "T",
+            "--summary",
+            "S",
             "--body-file",
             "-",
         ],
@@ -1123,7 +1151,16 @@ fn a_worker_acts_only_on_tickets_its_host_holds() {
 #[test]
 fn a_worker_files_no_ticket_through_the_command() {
     let worker = Actor::Identity("worker:mac".to_string());
-    let new = ["ticket", "new", "--repo", "o/r", "--title", "T"];
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "o/r",
+        "--summary",
+        "S",
+        "--title",
+        "T",
+    ];
     for extra in [
         &[][..],
         &["--kind", "bug"],
@@ -1394,7 +1431,16 @@ fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
     ]));
     assert!(may(&["ticket", "show", "t-1"]));
     for args in [
-        &["ticket", "new", "--repo", "o/r", "--title", "T"][..],
+        &[
+            "ticket",
+            "new",
+            "--repo",
+            "o/r",
+            "--title",
+            "T",
+            "--summary",
+            "S",
+        ][..],
         &[
             "post", "--from", "x", "--to", "all", "--kind", "post", "--text", "T",
         ][..],
@@ -1403,5 +1449,38 @@ fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
         let refused = authorize(&helper, &command(args), &holding(), config());
         assert!(refused.is_err(), "{args:?}");
         assert!(refused.unwrap_err().0.contains(HELPER_ONLY), "{args:?}");
+    }
+}
+
+/// Anyone reads an entry; a role writes one in `all`, in its own scope and
+/// in its repo's, the owner and admin in any (roles.md, section 2d). Its
+/// rows hold under every `enforce` value.
+#[test]
+fn an_entry_is_written_by_its_scopes_role_or_the_owner_and_read_by_anyone() {
+    let facts = holding();
+    for args in [
+        &["entry", "show", "all", "x"][..],
+        &["entry", "list"][..],
+        &["entry", "list", "surveyor", "--all"][..],
+        &["entry", "history", "all", "x"][..],
+    ] {
+        //                 oasfslwru
+        row(args, &facts, "yyyyyyyy-");
+        assert!(always_applied(&command(args)), "{args:?}");
+    }
+    let set = |scope: &str| ["entry", "set", scope, "x", "--text", "t"].map(str::to_string);
+    let end = |scope: &str| ["entry", "end", scope, "x", "--why", "w"].map(str::to_string);
+    for (scope, allowed) in [
+        //                     oasfslwru
+        ("all", "yyyyy----"),
+        ("surveyor", "yyy------"),
+        // flywheel is example/widgets's role.
+        ("example/widgets", "yy-y-----"),
+    ] {
+        for args in [set(scope).to_vec(), end(scope).to_vec()] {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            row(&args, &facts, allowed);
+            assert!(always_applied(&command(&args)), "{args:?}");
+        }
     }
 }

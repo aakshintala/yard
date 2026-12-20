@@ -52,7 +52,9 @@ Wait for `{"ok":true,"ready":true}` in `$TMPDIR/qa.out` (the first build takes m
 
    ```sh
    yard ticket new --repo <owner/name> --kind bug --label area:app \
-     --title "App: <what is wrong, where>" --body-file "$TMPDIR/bug.md"
+     --title "App: <what is wrong, where>" --body-file "$TMPDIR/bug.md" \
+     --summary "<what the owner sees go wrong, one plain line, at most 140 bytes>" --visible
+   yard post --from <the role running the run> --kind post --ticket <the new ticket> --file "$TMPDIR/qa/<shot>.png" --text "The shot of <step>"
    ```
 
    `<owner/name>` is this repo's, as `git remote get-url origin` names it. The body has four parts:

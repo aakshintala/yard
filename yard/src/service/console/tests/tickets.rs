@@ -189,6 +189,43 @@ fn a_ticket_gives_its_milestone_and_labels_in_the_list_and_the_read() {
     assert_eq!(one["labels"], json!(["area:console", "hot"]));
 }
 
+/// A ticket's summary and visible mark are in its list row and its read;
+/// one with no summary gives null, never the title (descriptions.md,
+/// section 3; D-1180-1).
+#[test]
+fn a_ticket_gives_its_summary_and_visible_mark_in_the_list_and_the_read() {
+    let world = world("ticket-summary", Duration::from_secs(5));
+    let said = ticket(&world, "example/yard", "Carries a summary", "", None);
+    let bare = ticket(&world, "example/yard", "Filed before summaries", "", None);
+    world
+        .store
+        .set_summary(
+            said,
+            Some("The app shows what each ticket costs"),
+            Some(true),
+            "design",
+        )
+        .unwrap();
+    let list = json_of(&world, "/api/tickets");
+    let row = |id: TicketId| {
+        list["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id.to_string())
+            .cloned()
+            .unwrap()
+    };
+    for value in [row(said), json_of(&world, &format!("/api/tickets/{said}"))] {
+        assert_eq!(value["summary"], "The app shows what each ticket costs");
+        assert_eq!(value["visible"], true);
+    }
+    for value in [row(bare), json_of(&world, &format!("/api/tickets/{bare}"))] {
+        assert_eq!(value["summary"], Value::Null);
+        assert_eq!(value["visible"], false);
+    }
+}
+
 /// A ticket's read carries its own priority, the one in effect, who set it
 /// and why, the ticket it inherits from, and the `fixes_main` mark (order.md
 /// O5): in the list and in the detail alike.
@@ -501,6 +538,8 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         &format!("{parts}{}", body.trim_start_matches("Why.\n\n")),
         Some(5277),
     );
+    let summary = "The notice that an extension stopped working fades on its own after ten seconds";
+    world.store.file_summary(flight, summary, true).unwrap();
     let parked = ticket_n(&world, 49, "example/fiber", "Renamed panes", "", Some(5290));
     let ready = ticket(&world, "example/fiber", "Copy mode", "", None);
     let blocked = NewTicket {

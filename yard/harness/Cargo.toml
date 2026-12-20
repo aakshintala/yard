@@ -10,3 +10,9 @@ publish = false
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+# The daily harness canary's runner (`eval/canary.py`); its tests run with
+# the crate's.
+[[example]]
+name = "canary_run"
+test = true

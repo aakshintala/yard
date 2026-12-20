@@ -54,6 +54,8 @@
   "phases": [],
   "closed_at": null,
   "title": "Tab titles follow the shell's working directory",
+  "summary": null,
+  "visible": false,
   "tone": "normal",
   "rounds": 0,
   "findings": [],

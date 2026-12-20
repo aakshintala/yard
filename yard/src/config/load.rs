@@ -940,6 +940,11 @@ impl Config {
             }
         }
         config.authority.path.iter_mut().for_each(resolve);
+        config
+            .authority
+            .auto_mode_rules
+            .iter_mut()
+            .for_each(resolve);
         for (name, role) in config.roles.iter_mut().flatten() {
             if let Some(path) = &mut role.charter {
                 resolve(path);
@@ -948,6 +953,12 @@ impl Config {
             role.check(name).map_err(serde::de::Error::custom)?;
         }
         (config.authority.check_roles(&config.roles)).map_err(serde::de::Error::custom)?;
+        let activating = config
+            .activating_roles()
+            .first()
+            .map(|(name, _)| name.to_string());
+        super::auto_mode::check(&config.authority, activating.as_deref())
+            .map_err(serde::de::Error::custom)?;
         config
             .models
             .check_families()
@@ -1007,6 +1018,21 @@ impl Config {
                 "[service] backup_retry_secs is 0: it is at least 1, or a failed backup \
                  is tried again every tick",
             ));
+        }
+        for entry in &config.service.backup_push {
+            use crate::service::backup_push::Destination;
+            let tilde = match Destination::parse(entry) {
+                Destination::Ssh { dir, .. } => dir.starts_with('~'),
+                Destination::Local(dir) => dir.to_string_lossy().starts_with('~'),
+                Destination::Rclone(_) => false,
+            };
+            if tilde {
+                return Err(serde::de::Error::custom(format!(
+                    "[service] backup_push entry {entry:?} starts its path with ~, which is \
+                     never expanded: use a relative path (over SSH, from the login's home) \
+                     or an absolute one"
+                )));
+            }
         }
         if config.owner.once_days == 0 {
             return Err(serde::de::Error::custom(

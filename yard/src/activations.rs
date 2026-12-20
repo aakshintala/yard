@@ -734,6 +734,10 @@ fn start(
     std::fs::create_dir_all(&worktree)
         .map_err(|error| format!("{}: {error}", worktree.display()))?;
     hook_settings(&worktree, role.compaction_hooks)?;
+    // Every activation's reviewer is given the owner's auto-mode rules and
+    // the authority file, read now, so an owner's edit is in the next
+    // launch (roles.md section 1). An activation never starts without them.
+    let auto_mode_settings = crate::config::auto_mode::settings(&config.authority)?;
     let spec = JobSpec {
         models: None,
         command: None,
@@ -771,6 +775,7 @@ fn start(
             token,
             compact_window_tokens: role.compact_window_tokens,
             permission_wait_secs: Some(config.owner.permission_wait_secs),
+            auto_mode_settings: Some(auto_mode_settings),
         }),
         slot: None,
         build_only: false,
