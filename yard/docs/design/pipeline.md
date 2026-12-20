@@ -115,7 +115,9 @@ brief = "plan-verify"     # its handoff form holds its notes; it writes nothing
 when = { label = "needs-plan" }
 session = "fresh"
 models = "verify"         # a [models] step of another family than the planner's
+limit = { park = 3, reason = "round_limit" }
 done = "build"
+findings = "plan"         # the planner revises with the findings; verify runs again
 
 [pipeline.fiber.build]
 type = "job"
@@ -124,7 +126,9 @@ session = "fresh"         # plan defaults to continue; without this build would 
 done = "check"
 ```
 
-`plan_verify` sits after `plan`, so an unlabelled ticket passes `plan` along its `done` edge into `plan_verify`, which carries the same `when` so it is skipped too. OPEN: load takes only the briefs yard ships (`questions`, `diagnose`, `build`, `repair`, `fix`, `fix-ci`), so this config is refused until `plan` and `plan-verify` are briefs yard has; adding them is its own ticket. The `build` node sets `session = "fresh"` and needs nothing else new: a fresh author session already receives the previous handoff (`state`, `traps`; section 3), and the plan, posted on the ticket, reaches it in the ticket's brief. `plan_verify` is an ordinary `job` node: it waits, retries, fails and parks as any job node does (D-1150-1). A repo that wants it to go on when no other family has quota puts a fallback model at the end of its `models` list.
+`plan_verify` sits after `plan`, so an unlabelled ticket passes `plan` along its `done` edge into `plan_verify`, which carries the same `when` so it is skipped too. The `build` node sets `session = "fresh"` and needs nothing else new: a fresh author session already receives the previous handoff (`state`, `traps`; section 3), and the plan, posted on the ticket, reaches it in the ticket's brief. `plan_verify` is an ordinary `job` node: it waits, retries, fails and parks as any job node does (D-1150-1). A repo that wants it to go on when no other family has quota puts a fallback model at the end of its `models` list.
+
+The `plan` brief edits no file: it ends `done` with its plan in the form's `plan` field (event `plan.done`), and yard posts the plan on the ticket as a note and adds it, under `## Plan`, to the briefs of the `plan_verify` and `build` jobs after it. The `plan-verify` brief reads the plan against the ticket and its docs and ends as a verify does: `done` when the plan holds, or `findings` with a list of them (event `plan_verify.done`). Load refuses a `plan_verify` node without a `findings` edge back to a `plan` node (D-1198-1): the planner revises with the findings, listed in its brief under `## Plan verify findings`, and verify runs again. The node's `limit` bounds the loop and parks `round_limit` as any other loop does; load refuses the loop without one, as it refuses any unbounded cycle. Load also refuses a `plan_verify` whose list can pick the planner's family anywhere but its last entry, the fallback, and at run time the job never runs on a family a `plan` job of the ticket ran on unless it reaches that entry (models.md section 3).
 
 Rejected: conditions written in an expression language on each edge. An expression that reads the event log is a second fold beside the first. Rejected: `verify` as a node of its own. Its place in the order depends on whether a fix is unverified, which an outcome-only edge cannot say.
 
@@ -268,7 +272,7 @@ It has three uses, and each field is for one or more of them.
 | `traps`: what the next session would otherwise find out the hard way | every author form; with `state`, all the `merge` form (a merge repair) has | A fresh author session only |
 | `state`: where the work stands, and the next thing to do | every author form | A fresh author session only |
 | `claims`: per finding sent, `fixed`, `not_a_defect` or `cannot`, with one line | `fix` | The verifier, as today's finding lines |
-| `evidence`: per finding that asks for one, at most 20 lines | `fix` | The verifier (review-rounds.md section 3) |
+| `evidence`: per finding that asks for one, at most 20 lines; one text of at most 20 lines when the fix was sent no finding | `fix` | The verifier and the PR body (review-rounds.md section 3) |
 | `not_this_change`: in yardd's own CI fix round, why the failure is not the change's; the ticket parks `ci_failed` with it (repos.md, `rerun_failed_checks`) | `fix` | Reviewers, roles |
 | `question`, `kind`, `checked`; `blocked` | every author form, with that outcome | The role the park goes to |
 | `questions`, `description`; `estimate`, `split` (section 1, "Splitting a big ticket") | `questions` | As today; a split is filed as tickets |
@@ -461,7 +465,7 @@ Some faults raise no event: a job that died on a host leaves its ticket silent, 
 |---|---|---|
 | `stall:<ticket>` | One liveness rule (t-1167): a ticket is stalled only when it has a running job whose own activity (the job dir's last `events.jsonl` write, or the supervisor heartbeat) is older than the window, or an open PR with no running job and no ticket event inside the window. Ticket events alone never decide that a running job is dead. The window is 45 minutes. `yardd` reads a job's activity as the newest of its job dir's `events.jsonl` write, where the dir is on its own disk, and the last session-log event a worker sent it (harness.md section 3), which stands in for the heartbeat of a job on another machine. A running job is judged by that activity alone: a ticket event, however recent, neither keeps it live nor stalls it. Only when no activity of the job can be read is its last ticket event used. A PR is open from an `open_pr.done` with no `merge.done` or `after_merge.pr_closed` after it. A claim row alone is not counted (t-1160, t-1163): a hand-run ticket, a run mark (t-189) or a lapsed claim leaves one with no job behind it. Nor is a ticket with a hold. A stopped ticket is not stalled: its park is with a role already. Nor is one another wait condition holds while that condition is under 45 minutes old: its alert names what it waits on, and past that the ticket is stalled too | `stall` |
 | `churn:<ticket>` | The open ticket is parked and its last two `parked` events have the same `reason` (an `unparked` ends the episode), or 3 or more of `wait_ci.merged_main`, `wait_ci.merged_main_before_rerun` and `merge.repair_started` came after its last `wait_ci.done` | `churn` |
-| `idle:<host>` | The host's worker is connected, its lane cap is above the lanes taken, and a ticket the host may take (its marks, its repo served by the host, a host of its kind, not pinned to another host) has had an open `lane_cap` or `outranked` wait for 10 minutes. A paused launch writes `paused` rows, so it raises none | `idle` |
+| `idle:<host>` | The host's worker is connected, its lane cap has been above the lanes taken for 10 minutes by the reading each tick takes after its launch (a lane a merge freed and the next placement refilled raises nothing, even when it frees and refills between two watch passes; a host dropped from `[hosts]` and added back starts its clock again; t-1235), and a ticket the host may take (its marks, its repo served by the host, a host of its kind, not pinned to another host) has had an open `lane_cap` or `outranked` wait for 10 minutes. A paused launch writes `paused` rows, so it raises none | `idle` |
 
 One alert per condition until it clears. A condition holds no ticket, so a park cannot release it; the watch closes it, with the clearing line on its alert's topic, the first pass it no longer holds: an event on the stalled ticket, a stop or a close, a green head or a different park reason, a lane taken. A watch with nothing holding writes nothing and starts no activation, so it is never an activation that ended badly. Quota pacing is not watched: the spend brake holds a ticket at a cap.
 

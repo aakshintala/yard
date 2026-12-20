@@ -2887,7 +2887,7 @@ fn general_leaves_out_ended_yardd_notices_until_someone_else_posts() {
     let list = || ids(&json_of(&world, "/api/topics?general=1&state=any"));
     // A notice that needs nothing is left out from the start.
     assert_eq!(list(), [open, dismissed]);
-    world.store.dismiss_alerts(&[dismissed]).unwrap();
+    world.store.dismiss_waiting(&[dismissed]).unwrap();
     assert_eq!(list(), [open], "an ended notice is still listed");
     let general = json_of(&world, "/api/topics?general=1&state=any");
     assert_eq!(general["unread"]["count"], 1, "{general}");

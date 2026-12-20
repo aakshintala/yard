@@ -938,7 +938,7 @@ mod tests {
             lease: LEASE,
         };
         store
-            .finish_ticket(held, |_| {
+            .finish_ticket(held, None, |_| {
                 Ok(("after_merge.done".to_string(), serde_json::json!({})))
             })
             .unwrap();

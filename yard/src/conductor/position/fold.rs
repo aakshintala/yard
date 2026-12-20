@@ -174,6 +174,8 @@ impl Facts {
                 Event::Built { .. } => Some("build"),
                 Event::Diagnosed { .. } => Some("diagnose"),
                 Event::QuestionsAsked { .. } => Some("questions"),
+                Event::Planned { .. } => Some("plan"),
+                Event::PlanVerified { .. } => Some("plan-verify"),
                 Event::CommandFailed { node, .. } | Event::CommandPassed { node, .. } => {
                     Some(node.as_str())
                 }
@@ -214,6 +216,7 @@ impl Facts {
                 Event::Verified { .. }
                 | Event::Reviewed { .. }
                 | Event::FindingEvidence { .. }
+                | Event::FixEvidence { .. }
                 | Event::PipelineSmell { .. }
                     if matches!(repeated, Some((Event::Fixed { .. }, _))) => {}
                 _ => match &mut repeated {
@@ -247,6 +250,8 @@ impl Facts {
                 Event::Diagnosed { .. } => Some("diagnose"),
                 Event::Built { .. } => Some("build"),
                 Event::Fixed { .. } => Some("fix"),
+                Event::Planned { .. } => Some("plan"),
+                Event::PlanVerified { .. } => Some("plan_verify"),
                 _ => None,
             };
             if done_node.is_some() && facts.sent_back.as_deref() == done_node {
@@ -270,9 +275,15 @@ impl Facts {
                         Some(Step::Diagnose) => Some("diagnose".to_string()),
                         Some(Step::Build) => Some("build".to_string()),
                         Some(Step::Fix) => Some("fix".to_string()),
+                        Some(Step::Plan) => Some("plan".to_string()),
+                        Some(Step::PlanVerify) => Some("plan_verify".to_string()),
                         _ => None,
                     })
                 }
+                Event::PlanVerified { findings, .. } => {
+                facts.plan_verdicts.push(findings.is_empty());
+                facts.plan_findings = findings.clone();
+            },
                 Event::TierRaised { to, .. } => facts.raised = Some(*to),
                 Event::SecondReviewDue {
                     head,
@@ -498,6 +509,10 @@ impl Facts {
                     facts.placed_built = false;
                     facts.placed_repaired = false;
                     facts.placed_fixed = false;
+                    facts.placed_plan_base = (
+                        facts.node_runs.get("plan").copied().unwrap_or(0),
+                        facts.plan_verdicts.len(),
+                    );
                     facts.last_done = None;
                     // A placement starts the walk afresh: a command it
                     // reaches runs again.
@@ -952,6 +967,9 @@ impl Facts {
                         None => facts.evidence.push((*finding, *job, text.clone())),
                     }
                 }
+                Event::FixEvidence { job, text } => {
+                    facts.free_evidence = Some((*job, text.clone()));
+                }
                 Event::Verified {
                     job,
                     open,
@@ -1386,6 +1404,8 @@ impl Facts {
                         }
                     }
                 }
+                // Counted in `node_runs` above; the build and the verify read the plan.
+                Event::Planned { plan, .. } => facts.plan = Some(plan.clone()),
                 Event::Unknown => {}
             }
             // The losses count in a row on one head: a new head, or a check

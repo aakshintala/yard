@@ -684,7 +684,7 @@ pub fn run(
         Target::ShelfItem(_) => Err(Refusal::new(405, "Method Not Allowed")),
         Target::Dismiss => {
             let Dismiss { topics } = parse(body)?;
-            let dismissed = store.dismiss_alerts(&topics)?;
+            let dismissed = store.dismiss_waiting(&topics)?;
             let text = format!("Dismissed {dismissed} alerts");
             Ok((
                 json!({ "ok": true, "text": text, "dismissed": dismissed }),
@@ -1155,6 +1155,19 @@ fn answer_write(
         error => error,
     })?;
     if !topic.open {
+        // A card its ticket's close or its role withdrew is told apart from
+        // one an answer settled (console-api.md, Errors, 409).
+        let withdrawn = topic
+            .settled_by
+            .as_ref()
+            .is_some_and(|post| crate::store::resolves(post) && post.body.starts_with("Withdrawn"));
+        if withdrawn {
+            return Err(Refusal::coded(
+                409,
+                "withdrawn",
+                &format!("question {} was withdrawn", topic.root.id),
+            ));
+        }
         return Err(StoreError::Settled(topic.root.id).into());
     }
     // `{id}` names a question inside the thread, or any post of a

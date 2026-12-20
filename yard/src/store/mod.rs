@@ -21,7 +21,7 @@ mod builds;
 pub mod cards;
 mod claims;
 mod close_now;
-pub use close_now::CloseDone;
+pub use close_now::{CloseDone, withdrawn_line};
 mod commitments;
 mod conditions;
 mod cpu_readings;

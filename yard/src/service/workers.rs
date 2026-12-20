@@ -798,7 +798,9 @@ impl Listener {
     /// at. A batch with no events only asks for that number. A job the store
     /// records on another host is refused: one worker never writes another
     /// host's log. The review worker's jobs are recorded on the lane's host,
-    /// so it may write the log of a review side job only.
+    /// so it may write the log of a review side job only. An activation and
+    /// its helper jobs have no host in the store: they are the service
+    /// host's.
     fn log_append(
         &self,
         store: &mut Option<Store>,
@@ -821,9 +823,15 @@ impl Listener {
         let theirs = match (host == REVIEW_WORKER, ran_on) {
             (true, _) => review_side,
             (false, Some(ran_on)) => ran_on == host,
-            // An activation runs on `[service] host`; any other job the
-            // store does not know is not this worker's to write.
-            (false, None) => kind == JobKind::Activation && host == self.config.get().service.host,
+            // An activation, and the helper jobs it started (their rows
+            // have no run, t-1220), run on `[service] host`; any other job
+            // the store does not know is not this worker's to write.
+            (false, None) => {
+                host == self.config.get().service.host
+                    && (kind == JobKind::Activation
+                        || (kind == JobKind::Helper
+                            && store.job_is_helper(job).map_err(|e| e.to_string())?))
+            }
         };
         if !theirs {
             return Err(format!("{job} did not run on {host}"));

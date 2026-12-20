@@ -74,6 +74,8 @@ fn job_api_check(config: &Config) -> Check {
 pub fn brief_files() -> Vec<String> {
     let kinds = [
         JobKind::Diagnose,
+        JobKind::Plan,
+        JobKind::PlanVerify,
         JobKind::Build,
         JobKind::Questions,
         JobKind::Review,
