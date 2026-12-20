@@ -247,3 +247,40 @@ fn the_open_parks_are_the_same_across_the_migration() {
     let settled = store.topic(again).unwrap().settled_by.unwrap();
     assert_eq!(settled.at, Timestamp(1006), "settled at its last close");
 }
+
+/// The statements of `no_permissions` that convert old permission posts: the
+/// rest drops tables and columns a store at head no longer has.
+fn permission_conversion() -> String {
+    let (_, sql) = crate::store::MIGRATIONS
+        .iter()
+        .find(|(name, _)| *name == "202612201200_no_permissions")
+        .unwrap();
+    let start = sql.find("INSERT OR IGNORE INTO topic_roots").unwrap();
+    format!("BEGIN; {} COMMIT;", &sql[start..])
+}
+
+#[test]
+fn an_old_permission_post_becomes_a_readable_root_that_keeps_its_replies_and_stays_resolved() {
+    let (store, _) = store();
+    store
+        .conn
+        .execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             INSERT INTO posts (id, at, sender, addressee, kind, reply_to, topic, body, detail)
+             VALUES
+               (1, 5, 'yardd', 'owner', 'permission', NULL, NULL, 'Allow Bash?', NULL),
+               (2, 6, 'owner', 'yardd', 'post', 1, 1, 'Later', NULL),
+               (3, 7, 'yardd', 'all', 'event', 1, 1, 'Not answered', 'card resolved');
+             PRAGMA ignore_check_constraints = OFF;",
+        )
+        .unwrap();
+    store.conn.execute_batch(&permission_conversion()).unwrap();
+    assert_eq!(kind(&store, 1), "post");
+    assert!(store.is_root(&store.post(1).unwrap()).unwrap());
+    let topic = store.topic(1).unwrap();
+    assert_eq!(topic.root.body, "Allow Bash?");
+    let replies: Vec<i64> = topic.replies.iter().map(|post| post.id).collect();
+    assert_eq!(replies, vec![2, 3]);
+    assert!(topic.resolved && !topic.open);
+    assert!(topic.needs("owner").is_none(), "not in Needs you");
+}
