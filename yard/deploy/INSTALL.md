@@ -596,13 +596,13 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
 
    Both start at boot with nobody logged in. To restart one after a change, `sudo launchctl kickstart -k system/dev.yard.worker` (or `dev.yard.runner`); jobs keep running through either. After an edit to a plist, `bootout` and `bootstrap` it again. The runner refuses to start while it can read the token or write the lease (`yard runner --confined`); `/var/lib/yard-lane/log/runner.log` names what it found.
 
-10. Check. The script checks that both daemons run, as their own users, that every running job runs as `yard-lane`, and that `yard-lane` cannot list the owner's home, read or open the owner's login Keychain, read the worker's token or write the lease. With `--app`, it also runs `cargo test --locked --lib` in `app/` as `yard-lane`:
+10. Check. Start a job on the Mac first: the script fails while none runs. It checks that both daemons run, as their own users, that every running job runs as `yard-lane`, and that `yard-lane`, with a job's groups (primary group `yard-worker`), cannot list the owner's home, read or open the owner's login Keychain, read the worker's token or write the lease. A protected path that does not exist is a `FAIL`, not a refusal, and so is a home `dscl` does not name. With `--app`, it also runs `cargo test --locked --lib` in `app/` as `yard-lane`:
 
     ```sh
     sudo sh deploy/macos/check-lane.sh --app /var/lib/yard-lane/clones/owner/name
     ```
 
-    On yardd's host, `yard status` lists `mac` connected, `only_marked false`. It claims unmarked tickets, and a ticket marked with `yard ticket mark <id> host:mac` goes first there.
+    The script does not file tickets. To see the Mac claim, on yardd's host `yard status` lists `mac` connected with `only_marked false`; then file one unmarked ticket and one marked with `yard ticket mark <id> host:mac`, and read each ticket's host once its job starts: the marked one runs on the Mac first, the unmarked one runs on whichever host is free.
 
 Moving a Mac installed as the owner's account: stop the hand-started worker and runner (Ctrl-C), let each job in flight end or relaunch elsewhere, then follow the steps above. The new runner starts from fresh clones; the old `~/yard` is the owner's to remove once nothing runs in it (`docs/design/worker.md`, section 7, Moving an existing host to `yard-lane`). Issue a new token: the old one sat where every job could read it.
 

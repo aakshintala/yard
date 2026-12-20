@@ -6,7 +6,9 @@
 #
 #   sudo sh deploy/macos/check-lane.sh [<owner>] [--app <clone>]
 #
-# <owner> defaults to the user who ran sudo. With --app, it also runs the app's
+# <owner> defaults to the user who ran sudo. It needs a running job (with none
+# it FAILs, so start one first) and the owner's home and Keychain in place (it
+# exits 2 when the home is not a directory). With --app, it also runs the app's
 # library tests as yard-lane in <clone> (a lane clone of yard's repo), which
 # needs the lane user's toolchain. Prints one line per check, `ok` or `FAIL`,
 # and exits 1 on any FAIL.
@@ -29,7 +31,12 @@ if [ -z "$owner" ] || ! id "$owner" >/dev/null 2>&1; then
   echo "check-lane.sh: name the owner's account: sudo sh $0 <owner>" >&2
   exit 2
 fi
-home=$(dscl . -read "/Users/$owner" NFSHomeDirectory | awk '{print $2}')
+# The whole value: a home may hold spaces (`/Volumes/User Homes/owner`).
+home=$(dscl . -read "/Users/$owner" NFSHomeDirectory 2>/dev/null | sed -n '1s/^NFSHomeDirectory: //p')
+if [ -z "$home" ] || [ ! -d "$home" ]; then
+  echo "check-lane.sh: the home of $owner is not a directory (dscl gave: ${home:-nothing}); refusing to probe a path that is not there" >&2
+  exit 2
+fi
 
 failed=0
 pass() { echo "ok    $1"; }
@@ -38,7 +45,17 @@ fail() { echo "FAIL  $1"; failed=1; }
 expect() { what=$1; shift; if "$@" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi; }
 # refuse <what> <command...>: the command must fail.
 refuse() { what=$1; shift; if "$@" >/dev/null 2>&1; then fail "$what"; else pass "$what"; fi; }
-as_lane() { sudo -u yard-lane -H "$@"; }
+# A job's groups: the runner starts jobs as yard-lane with primary group
+# yard-worker (dev.yard.runner.plist), so the probes do too.
+as_lane() { sudo -u yard-lane -g yard-worker -H "$@"; }
+# refuse_at <what> <path> <command...>: the path must exist, as root sees it,
+# and the command must fail. A command that fails on a path that is not there
+# shows nothing about access.
+refuse_at() {
+  what=$1; path=$2; shift 2
+  if [ ! -e "$path" ]; then fail "$what (no such path: $path)"; return; fi
+  refuse "$what" "$@"
+}
 
 # The daemons and the users their processes run as.
 for label in runner worker; do
@@ -49,7 +66,7 @@ user_of() { ps -axo user=,command= | awk -v want="$1" '$2 == "/usr/local/bin/yar
 [ "$(user_of worker)" = yard-worker ] && pass "yard worker runs as yard-worker" || fail "yard worker runs as yard-worker (got: $(user_of worker | tr '\n' ' '))"
 jobs=$(user_of supervise)
 if [ -z "$jobs" ]; then
-  echo "skip  no job is running: run this again while one runs to check its user"
+  fail "a job runs as yard-lane (no job is running: run this again while one runs)"
 elif [ "$jobs" = yard-lane ]; then
   pass "every running job (yard supervise) runs as yard-lane"
 else
@@ -62,14 +79,19 @@ for group in staff admin; do
 done
 
 # The owner's home and Keychain.
-refuse "yard-lane cannot list the owner's home" as_lane ls "$home"
-refuse "yard-lane cannot read the owner's login Keychain file" as_lane cat "$home/Library/Keychains/login.keychain-db"
-refuse "yard-lane cannot open the owner's login Keychain" as_lane security dump-keychain "$home/Library/Keychains/login.keychain-db"
-refuse "yard-lane cannot read the owner's SSH keys" as_lane ls "$home/.ssh"
+keychain=$home/Library/Keychains/login.keychain-db
+refuse_at "yard-lane cannot list the owner's home ($home)" "$home" as_lane ls "$home"
+refuse_at "yard-lane cannot read the owner's login Keychain file" "$keychain" as_lane cat "$keychain"
+refuse_at "yard-lane cannot open the owner's login Keychain" "$keychain" as_lane security dump-keychain "$keychain"
+if [ -e "$home/.ssh" ]; then
+  refuse "yard-lane cannot read the owner's SSH keys" as_lane ls "$home/.ssh"
+else
+  echo "skip  the owner has no ~/.ssh"
+fi
 
 # The worker's files.
-refuse "yard-lane cannot read the worker token" as_lane cat /var/lib/yard-worker/worker.token
-refuse "yard-lane cannot write the worker's directory (the lease)" as_lane touch /var/lib/yard-worker/probe
+refuse_at "yard-lane cannot read the worker token" /var/lib/yard-worker/worker.token as_lane cat /var/lib/yard-worker/worker.token
+refuse_at "yard-lane cannot write the worker's directory (the lease)" /var/lib/yard-worker as_lane touch /var/lib/yard-worker/probe
 expect "yard-worker reads the lanes disk's free space" sudo -u yard-worker df /var/lib/yard-lane/worktrees
 refuse "yard-worker cannot list the lane clones" sudo -u yard-worker ls /var/lib/yard-lane/clones
 
