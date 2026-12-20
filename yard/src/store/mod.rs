@@ -616,7 +616,10 @@ pub struct Store {
     /// from. Empty in a store opened without config.
     pipelines: Option<(
         crate::conductor::pipeline_load::Loaded,
-        std::collections::BTreeMap<String, Option<crate::conductor::pipeline_load::PipelineSetting>>,
+        std::collections::BTreeMap<
+            String,
+            Option<crate::conductor::pipeline_load::PipelineSetting>,
+        >,
     )>,
     /// The redactor every board post's body and headline go through on
     /// write (descriptions.md, section 4): from config in `yardd` and the
