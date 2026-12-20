@@ -293,12 +293,27 @@ pub struct Spec {
     /// Fiber's own. Claude Code takes its window in the environment
     /// instead ([`Driver::compact_window`]). None leaves the harness's own.
     pub compact_tokens: Option<u64>,
+    /// An activation's launch on Claude Code (`docs/design/harness.md`,
+    /// "An activation's launch"): none of the startup material a role does
+    /// not use, and the brief's fixed part in the system prompt, where it
+    /// is cached across sessions. None for every other job, and ignored by
+    /// Fiber and Muse.
+    pub startup: Option<Startup>,
     /// Whether the session `resume` names last ran at this spec's model and
     /// effort, as the job that left it was ordered. A resumed Fiber session
     /// is switched to `effort` with a `model` command before its prompt;
     /// one already at it is sent none, since Fiber refuses a `model` command
     /// naming the session's reviewer model (t-1165). False sends the switch.
     pub resume_same_level: bool,
+}
+
+/// How Claude Code starts an activation ([`Spec::startup`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Startup {
+    /// The file whose text is appended to Claude Code's system prompt: the
+    /// brief's fixed part. None appends nothing, as on a resume, which
+    /// keeps the system prompt the session started with.
+    pub system_file: Option<PathBuf>,
 }
 
 /// A permission prompt tool (harness.md, H12): Claude Code is started with
