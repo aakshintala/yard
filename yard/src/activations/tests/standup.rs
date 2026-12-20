@@ -635,36 +635,128 @@ fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
     assert!(refused(OTHER, &elsewhere).is_some());
 }
 
-/// A chair that starts no activations while two roles move is refused at
-/// config load, so no stand-up closes with no chair's turn.
+/// A chair with `activations = false` is a session (t-1201): config load
+/// takes it beside two moved roles, both moved roles take a turn, and when
+/// they have ended yardd asks the chair in the topic, which reaches its
+/// inbox; no activation of the chair starts. Left open
+/// `standup_wait_minutes` after it was asked, it raises one alert to the
+/// chair, not the owner. The chair's resolve under its own name closes the
+/// stand-up and the alert.
 #[test]
-fn a_chair_that_starts_no_activations_fails_config_load_beside_two_moved_roles() {
-    let dir = crate::testing::TempDir::new("activation-charter", "chair");
-    let charter = dir.join("charter.md");
-    let text = format!(
-        "# Flywheel\n\nLand tickets.\n{}",
-        crate::config::testing::MAY_DECIDE
+fn a_session_chair_is_asked_in_the_topic_and_closes_it_with_no_activation() {
+    const CHIEF: &str = "chief";
+    let mut h = build_chaired(
+        &format!(
+            "max_tokens_per_day = 100000000\n\n[roles.{OTHER}]\ncharter = {{CHARTER}}\n\
+             model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n\
+             max_tokens_per_day = 100000000\n\n[roles.{CHIEF}]\nactivations = false\n"
+        ),
+        CHIEF,
     );
-    std::fs::write(&charter, text).unwrap();
-    let authority = crate::config::testing::authority_file(dir.path());
-    let moved = |name: &str| {
-        format!(
-            "[roles.{name}]\ncharter = {:?}\nmodel = {{ model = \"m\", effort = \"medium\", \
-             family = \"f\" }}\nmax_tokens_per_day = 1000\n",
-            charter.display().to_string()
-        )
+    assert_eq!(h.store.standup_chair(), CHIEF);
+    let (mine, theirs, root) = opened(&mut h);
+    assert!(
+        root.body.contains(&format!("{CHIEF} chairs it")),
+        "{}",
+        root.body
+    );
+    // Each moved role takes a turn: neither is the chair.
+    let turns = |h: &Harness| -> Vec<Activation> {
+        h.rows()
+            .into_iter()
+            .filter(|row| row.subject == format!("topic:{}", root.id))
+            .collect()
     };
-    let text = crate::config::testing::text("yard.db")
-        + &format!(
-            "\n[roles]\nauthority = {authority:?}\nstandup_chair = \"switchyard\"\n\n{}\n{}\n[roles.switchyard]\n\
-             activations = false\n",
-            moved(ROLE),
-            moved(OTHER)
-        );
-    let error = Config::parse(&text, std::path::Path::new("/tmp"))
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("standup_chair \"switchyard\""), "{error}");
+    let mut roles: Vec<String> = turns(&h).into_iter().map(|row| row.role).collect();
+    roles.sort();
+    assert_eq!(roles, [ROLE, OTHER]);
+    let inbox = |h: &Harness| -> Vec<Post> {
+        let filter = PostFilter {
+            addressee: CHIEF,
+            after: root.id,
+            kind: None,
+            open_questions: false,
+        };
+        h.store.read_posts(&filter).unwrap()
+    };
+    // Nothing is asked of the chair while the others run.
+    assert!(inbox(&h).is_empty());
+    h.jobs.hold(false);
+    h.tick();
+    h.tick();
+    // They have ended: yardd asks the chair in the topic.
+    let asked = inbox(&h);
+    let [ask] = asked.as_slice() else {
+        panic!("one post to the chair: {asked:?}")
+    };
+    assert_eq!((ask.sender.as_str(), ask.topic), ("yardd", Some(root.id)));
+    assert!(ask.body.contains("your turn as chair"), "{}", ask.body);
+    assert!(
+        ask.body
+            .contains(&format!("yard resolve P-{} --by {CHIEF}", root.id)),
+        "{}",
+        ask.body
+    );
+    h.tick();
+    assert_eq!(turns(&h).len(), 2);
+    assert!(h.rows().iter().all(|row| row.role != CHIEF));
+    // Left open `standup_wait_minutes` more, it raises one alert to the
+    // chair, and none to the owner.
+    let alerts_to_chief = |h: &Harness| -> Vec<Post> {
+        let filter = PostFilter {
+            addressee: CHIEF,
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        };
+        h.store.read_posts(&filter).unwrap()
+    };
+    assert!(alerts_to_chief(&h).is_empty());
+    h.clock.advance(Duration::from_secs(30 * 60));
+    h.tick();
+    h.clock.advance(Duration::from_secs(30 * 60));
+    h.tick();
+    let alerts = alerts_to_chief(&h);
+    let [alert] = alerts.as_slice() else {
+        panic!("one alert to the chair: {alerts:?}")
+    };
+    assert!(alert.body.contains("is not closed"), "{}", alert.body);
+    // The owner's alerts here are the held runs' timeouts, none the
+    // stand-up's.
+    let owners = h.alerts();
+    assert!(!owners.iter().any(|a| a.contains("Stand-up")), "{owners:?}");
+    assert!(h.store.topic(alert.id).unwrap().open);
+    assert!(h.rows().iter().all(|row| row.role != CHIEF));
+    // The chair's session does step 5 through the CLI: a measure, then
+    // the resolve, which closes the alert too.
+    let entry = h
+        .store
+        .ledger(false, None)
+        .unwrap()
+        .into_iter()
+        .find(|entry| entry.change.starts_with(&format!("LC-{mine}")))
+        .unwrap();
+    yard(
+        &h,
+        &[
+            "ledger",
+            "measure",
+            &format!("{}", entry.id),
+            "--figure",
+            "activations",
+            "--by",
+            CHIEF,
+        ],
+    );
+    assert_eq!(
+        h.store.ledger_entry(entry.id).unwrap().measure.as_deref(),
+        Some("activations")
+    );
+    yard(&h, &["resolve", &root.id.to_string(), "--by", CHIEF]);
+    assert_eq!(h.store.lesson_change(mine).unwrap().state, "applied");
+    assert_eq!(h.store.lesson_change(theirs).unwrap().state, "applied");
+    assert!(!h.store.topic(alert.id).unwrap().open);
+    assert!(h.rows().iter().all(|row| row.role != CHIEF));
 }
 
 /// A change to a figure's wording: the day's figure window covers the UTC
