@@ -193,8 +193,13 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         Some(pass) => format!(" passed post {}: {}", pass.post, pass.why),
         None => String::new(),
     };
+    // `yard activation end --waiting-on`: the ticket its park waits on.
+    let wait = match &row.wait {
+        Some(wait) => format!(" waiting on {}: {}", wait.ticket, wait.why),
+        None => String::new(),
+    };
     format!(
-        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}{pass}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}{pass}{wait}",
         row.id,
         row.role,
         row.subject,
@@ -331,6 +336,14 @@ pub(super) fn activation_command(
                 crate::activations::restored(store, id, &hook, *shown_seq, fixed_hash.as_deref())
                     .map_err(CliError::Usage)?;
             return Output::new(json!({ "recorded": added }), String::new());
+        }
+        ActivationCommand::End { waiting_on, why } => {
+            let wait = store.wait_on_ticket(*waiting_on, why)?;
+            let text = format!(
+                "waiting on {}: {}; ends waiting on a clean exit",
+                wait.ticket, wait.why
+            );
+            return Output::new(wait, text);
         }
         ActivationCommand::Show { id } => {
             let row = store.activation(*id)?;
