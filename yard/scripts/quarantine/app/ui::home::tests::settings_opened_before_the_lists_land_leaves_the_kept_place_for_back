@@ -1,0 +1,2 @@
+t-1172
+Failed in t-1166 check 24772 (\"the read never landed\"); same head passed in check 24790. t-1166 does not touch home.rs.

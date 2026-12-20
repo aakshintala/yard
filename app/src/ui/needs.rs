@@ -9,6 +9,9 @@
 //! fingers, committing as swipe-to-reply does (`post_actions::swipe_commits`, D-1145-1), or
 //! several at once in Select (app.md, Needs you; D-843-1). Each sends one write naming every
 //! topic, so all go or none do; each row it took shows "Dismissed" for a second, then leaves.
+//! On the Mac an alert's row also shows an × at its trailing edge while the pointer is over it or
+//! keyboard focus is in it, as Notification Center does; a click sends the same write (t-1159).
+//! Select draws none: a click on a row there chooses it.
 
 use std::sync::Arc;
 
@@ -464,9 +467,23 @@ fn circle(on: bool, k: &Kit) -> El {
     }
 }
 
-/// One row: as on Home's card, an alert's with its swipe; in Select, an alert's with its circle
-/// and any other dimmed and inert (D-843-1 (4)); "Dismissed" for its second once yardd took it.
-fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
+/// The Mac's × on alert row `id`: drawn only while the row is hovered or holds keyboard focus,
+/// named and tooltipped "Dismiss", and sending the swipe's write (t-1159). It keeps its place
+/// while hidden, so the row does not move when it shows.
+fn dismiss_x(id: u64, d: &Dismissing, k: &Kit) -> El {
+    super::icons::glyph_sized(&super::icons::CLOSE, "Dismiss", 14.0)
+        .side(24.0)
+        .disabled(locked(d))
+        .on_press(move |st: &mut State| dismiss(st, vec![id], false))
+        .build(k)
+        .key(format!("dismiss-x-{id}"))
+        .group_opacity(0.0, 1.0)
+}
+
+/// One row: as on Home's card, an alert's with its swipe, and on the Mac (`mac`) its hover ×; in
+/// Select, an alert's with its circle and any other dimmed and inert (D-843-1 (4)); "Dismissed"
+/// for its second once yardd took it.
+fn entry(t: &Owed, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit) -> Option<El> {
     let id = t.id;
     if d.writes.left.contains(&id) {
         return None;
@@ -530,7 +547,13 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
             // The swipe left dismisses in one motion, as swipe-to-reply replies (D-1145-1); the
             // tray's Dismiss is what the row slides over, and its accessibility action.
             swipe_commit(
-                home::owed_entry(t, nav, line, k),
+                {
+                    let row = home::owed_entry(t, nav, line, k);
+                    match mac {
+                        true => row.child(dismiss_x(id, d, k)).hover_group(),
+                        false => row,
+                    }
+                },
                 id,
                 SwipeSide::Trailing,
                 swipe,
@@ -675,7 +698,7 @@ fn quiet(words: &str, k: &Kit) -> El {
         .py(8.0)
 }
 
-fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, k: &Kit) -> El {
+fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit) -> El {
     let owed = &drawn(owed, &d.writes.held);
     // A list is at most 1000 points wide, centred (console-api.md, "The Mac's shell, from 900px").
     let mut rows = col()
@@ -689,7 +712,7 @@ fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, k: 
     if owed.is_empty() && nav.pending_answers == 0 {
         rows = rows.child(quiet("Nothing needs you", k));
     }
-    rows = rows.children(owed.iter().filter_map(|t| entry(t, nav, d, k)));
+    rows = rows.children(owed.iter().filter_map(|t| entry(t, nav, d, mac, k)));
     rows = rows.child(heading("Unread", "inbox-unread", k));
     let Some(unread) = unread.map(|u| others(&kept(owed, d), u)) else {
         // No read of it has landed: not "All read.", which would claim what is not known.
@@ -862,7 +885,7 @@ fn screen(
         .children(card::on(device).then(|| card::rule(device, k)))
         // The card's clip is inside its hairline: a swipe's Dismiss at the list's edge keeps 1 in.
         .child(card::follow(
-            list(owed, unread, nav, d, k).pr(if card::on(device) { 1.0 } else { 0.0 }),
+            list(owed, unread, nav, d, !device.phone, k).pr(if card::on(device) { 1.0 } else { 0.0 }),
             device,
         ))
         .children((wide && d.selecting).then(|| bar(owed, d, false, k)))
