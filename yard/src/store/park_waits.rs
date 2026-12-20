@@ -80,7 +80,9 @@ impl Store {
             ));
         }
         self.conn.execute(
-            "UPDATE activations SET wait_ticket = ?2, wait_why = ?3 WHERE id = ?1",
+            "UPDATE activations SET wait_ticket = ?2, wait_why = ?3, declared = NULL,
+                 declared_on = NULL, declared_why = NULL, declared_at = NULL, pass_post = NULL
+             WHERE id = ?1",
             params![id, ticket.0, why],
         )?;
         if let Some(tx) = tx {
