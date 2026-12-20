@@ -59,9 +59,10 @@ pub fn keep_args(days: u64) -> Vec<String> {
 
 /// The arguments an activation is started with ([`crate::Startup`]): no
 /// skills listing (`--disable-slash-commands`), no MCP server but those
-/// `--mcp-config` names (`--strict-mcp-config`), and the fixed part of its
+/// `--mcp-config` names (`--strict-mcp-config`), the fixed part of its
 /// brief appended to the system prompt, where Claude Code puts a cache
-/// breakpoint, so the next session on the account reads it from cache.
+/// breakpoint, so the next session on the account reads it from cache, and
+/// its settings file (`--settings`), which holds the owner's auto-mode rules.
 pub fn startup_args(startup: &crate::Startup) -> Vec<String> {
     let mut args = vec![
         "--disable-slash-commands".to_string(),
@@ -69,6 +70,10 @@ pub fn startup_args(startup: &crate::Startup) -> Vec<String> {
     ];
     if let Some(file) = &startup.system_file {
         args.push("--append-system-prompt-file".into());
+        args.push(file.to_string_lossy().into_owned());
+    }
+    if let Some(file) = &startup.settings_file {
+        args.push("--settings".into());
         args.push(file.to_string_lossy().into_owned());
     }
     args
@@ -590,6 +595,7 @@ mod tests {
     fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
         let fresh = crate::Startup {
             system_file: Some("/jobs/A-1/system.md".into()),
+            settings_file: Some("/jobs/A-1/settings.json".into()),
         };
         assert_eq!(
             startup_args(&fresh),
@@ -598,10 +604,27 @@ mod tests {
                 "--strict-mcp-config",
                 "--append-system-prompt-file",
                 "/jobs/A-1/system.md",
+                "--settings",
+                "/jobs/A-1/settings.json",
             ]
             .map(String::from)
         );
-        // A resume keeps the system prompt its session started with.
+        // A resume keeps the system prompt its session started with, and
+        // is given its settings again.
+        let resumed = crate::Startup {
+            system_file: None,
+            settings_file: Some("/jobs/A-2/settings.json".into()),
+        };
+        assert_eq!(
+            startup_args(&resumed),
+            [
+                "--disable-slash-commands",
+                "--strict-mcp-config",
+                "--settings",
+                "/jobs/A-2/settings.json",
+            ]
+            .map(String::from)
+        );
         assert_eq!(
             startup_args(&crate::Startup::default()),
             ["--disable-slash-commands", "--strict-mcp-config"].map(String::from)

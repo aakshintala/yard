@@ -14,6 +14,7 @@ use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
 pub mod authority;
+pub mod auto_mode;
 mod console;
 pub mod glob;
 mod host_checks;
@@ -325,7 +326,7 @@ fn with_role_files(
 
 #[cfg(test)]
 pub(crate) mod testing {
-    pub(crate) use super::authority::files::{MAY_DECIDE, authority, authority_file};
+    pub(crate) use super::authority::files::{MAY_DECIDE, authority, authority_file, rules_file};
     /// The example config, `yard.example.toml`, with `database` as its
     /// database.
     pub(crate) fn text(database: &str) -> String {

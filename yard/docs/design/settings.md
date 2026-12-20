@@ -38,6 +38,8 @@ Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations
 
 `[roles] standup_chair` is kept and has no default name (roles.md section 4, t-1066): a load with one role table and no `standup_chair` makes that role the chair; with two or more and none, the load fails with a message naming the key and the roles, saying to set it; a chair that names no configured role fails the load, at `yardd`'s start and at `yard role add` alike.
 
+`[roles] auto_mode_rules` is kept too (roles.md section 1, t-1207): it names the owner's auto-mode rules file, read against the config file's directory, beside the authority file. The file is the owner's, read-only to every role, and yard never writes it. It is not a setting because it decides what an activation's permission reviewer approves. While any role can activate, config load fails naming the key when it is unset, naming `authority` when that is unset, and naming the file when it is missing, not valid JSON, or has no `autoMode` object. With no activating role neither key is needed. The file is read again at each activation's launch, so an owner's edit to it, or to the authority file, is in the next activation without a reload.
+
 Pipelines are kept although a change to a pipeline rule is the team's to decide: a pipeline says which checks and reviews stand between a change and `main`, and removing a node is loosening a guard. The team decides and ratifies the change; admin applies it with the file and a reload.
 
 Operating settings, the whole list:
