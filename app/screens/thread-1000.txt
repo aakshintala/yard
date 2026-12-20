@@ -64,7 +64,6 @@ thread-more "" 943 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 300 89 692 527 bg=#e0e0e0 ink=#202020
 thread-top "" 316 -1681 660 16 empty
 - "Wed 2 Dec 2026" 602 -1653 88 12 empty
-- "Reply" 301 -1614 29 12 empty
 mark-owner "" 316 -1625 28 28 empty
 - "Y" 326 -1617 8 12 empty
 - "You" 354 -1625 24 20 empty

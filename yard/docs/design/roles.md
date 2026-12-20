@@ -735,13 +735,17 @@ What the guard does not prevent: a decision posted with reach `ticket` that shou
 
 A long session that idles past the cache lifetime writes its whole context to the cache on the next wake. A fresh activation re-reads a brief. The brief is built so its first part is the same bytes every time, and so is read from the cache when another activation of the role ran within the cache lifetime.
 
-UNVERIFIED: each harness's cache lifetime, and that it caches a prompt prefix across separate sessions of one account.
+Claude Code's cache lifetime for an activation is 1 hour, and it caches a prefix across separate sessions of one account only up to a cache breakpoint: the end of the system prompt or the last message (measured, t-1164). Another harness's is unmeasured.
+
+The cached block. On Claude Code the fixed part (parts 1 to 3 and the authority file) is not in the first prompt: it is the session's appended system prompt, so a breakpoint falls at its end and the next activation of the role, on any subject, reads it from the cache. The first prompt is the rest of the brief. Measured on a lane: with the fixed part in the prompt, every activation wrote about 9,100 tokens of it to the cache again; in the system prompt, a second subject wrote 2,732 tokens in all. A resume keeps the system prompt its session started with. Another harness gets the fixed part first in its prompt, as before. The launch, the material it leaves out, and why the cache lifetime stays 1 hour are in harness.md, "An activation's launch".
+
+The store tables. Part 1 lists the tables and columns roles query most, and that a topic is its first post's id, so an activation writes its `yard query` without first reading the schema: in one measured coordinator activation, 4 of 11 calls went to learning it (t-1164). The list is in the cached block, so it costs a cache read, not a write. A column it names that a migration renames or drops is changed there in the same PR.
 
 Brief layout and budgets. Each part is cut to its budget when rendered, whatever the store holds. Config load fails when the budgets sum to more than `brief_max_bytes` (section 1).
 
 | Order | Part | Budget (bytes) | About (tokens) | Stable | Order within the part, and the cut |
 |---|---|---|---|---|---|
-| 1 | `briefs/activation.md` | 7,800, fixed | 1,950 | Yes | Fixed text; a test fails when the file is larger |
+| 1 | `briefs/activation.md` | 8,300, fixed | 2,075 | Yes | Fixed text, its store tables included; a test fails when the file is larger |
 | 2 | Charter | 12,000 (`charter_max_bytes`) | 3,000 | Yes | Config load fails when the charter and its 14 bytes of heading are larger |
 | 3 | `always` lessons | 8,000 (`lessons_always_max_bytes`) | 2,000 | Yes | Section 2c |
 | 4 | Open and fired commitments | 8,000 (`commitments_max_bytes`) | 2,000 | No | Fired first, then those on the subject's ticket or topic, then by id. Whole commitments to the budget, then "<n> commitments left out; `yard commitment list --role <r>`" |
@@ -753,7 +757,7 @@ Brief layout and budgets. Each part is cut to its budget when rendered, whatever
 | 7a | Headlines: what the role's other sessions wrote | 3,000 (`headlines_max_bytes`) | 750 | No | Section 10, Headlines. The `improve` brief has none: its inputs (section 4) already list the period's writes |
 | 7b | The role's journal | 4,000 (`journal_max_bytes`) and 2,000 (`journal_session_max_bytes`) | 1,500 | No | Section 10, The journal. The `improve` brief has none: the period's lines are one of its inputs |
 | | The authority file (section 1), between parts 1 and 2 | 6,000 (`authority_max_bytes`) | 1,500 | Yes | Config load fails when it is larger |
-| | Total | 97,800, within `brief_max_bytes` 98,304 | 24,450 | | |
+| | Total | 98,300, within `brief_max_bytes` 98,304 | 24,575 | | |
 
 Against the evidence. The measured long sessions re-read 116k to 167k tokens on every turn, of every subject at once. A full brief is at most about 24k tokens. A subject takes a median of 1 wake or 3 turns, so most sessions stay near their brief; one that runs long grows to `compact_window_tokens` and is compacted with its state put back (section 10). The budgets are defaults sized to what a first prompt needs, not limits on what a session may read: every part ends with the command that prints the rest.
 
@@ -827,7 +831,7 @@ The long session also watched, every 30 minutes, for what no event reports. With
 
 | Duty | The alert | What the coordinator does |
 |---|---|---|
-| A dead job | `stall:<ticket>`: a claimed ticket or open PR with no event for 45 minutes | Finds where the job died: the host, the worker, the pass. Restarts or unparks the ticket, or files the yard bug |
+| A dead job | `stall:<ticket>`: a running job with no activity of its own for 45 minutes, or an open PR with no running job and no event for 45 minutes (pipeline.md section 8) | Finds where the job died: the host, the worker, the pass. Restarts or unparks the ticket, or files the yard bug |
 | Churn | `churn:<ticket>`: the same park reason twice in a row, or 3 main merges or repairs with no green head | Reads why the loop repeats and breaks it: a ruling, a split, a blocker, or a yard bug filed |
 | Idle capacity | `idle:<host>`: a host with free lanes while tickets it may take have waited on a lane 10 minutes | Finds why placement passes the host over: its caps, its marks, a lane count gone wrong |
 
@@ -911,7 +915,7 @@ Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improv
 
 | Kind | What | Rule |
 |---|---|---|
-| Fixed | The stable part of the brief: `briefs/activation.md`, the authority file, the charter and the `always` lessons (section 6, parts 1 to 3) | The same bytes at every session start and again after every compaction, between the lines `<yard-fixed>` and `</yard-fixed>`. The summary is told to leave out what is between them |
+| Fixed | The stable part of the brief: `briefs/activation.md`, the authority file, the charter and the `always` lessons (section 6, parts 1 to 3) | The same bytes at every session start and again after every compaction, between the lines `<yard-fixed>` and `</yard-fixed>`; on Claude Code, at a session start, as the appended system prompt (section 6, The cached block). The summary is told to leave out what is between them |
 | Changing | Everything else: commitments, matched lessons, decisions, the factory's state, what the role's other sessions wrote | A short index is pushed at a boundary. The session pulls the detail with the command each line names |
 
 When the fixed part changed since the session last saw it (`sessions.fixed_hash`), the next boundary prompt carries only the pieces that changed, as one appended block between the fixed-state lines, marked as replacing the earlier ones (t-1078). Nothing earlier in the session is edited or sent again: what a session holds mid-session only grows.

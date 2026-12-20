@@ -64,6 +64,14 @@ fn name(rt: &Runtime<State>, key: &str) -> Option<String> {
         .and_then(|e| e.accessible_name)
 }
 
+/// The corner radius drawn on the element keyed `key`.
+fn radius(rt: &Runtime<State>, key: &str) -> Option<f32> {
+    crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key))
+        .map(|e| e.radius)
+}
+
 fn keys(rt: &Runtime<State>) -> Vec<String> {
     crate::ui_tests::on_screen(rt)
         .into_iter()
@@ -224,6 +232,19 @@ fn on_the_mac_hovering_a_post_shows_its_bar_each_button_named_with_a_tooltip() {
     assert!(!has(&rt, "acts-91-bar"));
     hover(&mut rt, "acts-91");
     assert!(has(&rt, "acts-91-bar"), "{:?}", keys(&rt));
+    // A pill over the post's top-right corner: 30 points tall or less, its corners half its height.
+    let [bx, by, bw, bh] = rect(&rt, "acts-91-bar");
+    let [px, py, pw, _] = rect(&rt, "acts-91-row");
+    assert!(bh <= 30.0, "the bar is {bh} points tall");
+    assert_eq!(radius(&rt, "acts-91-bar"), Some(bh / 2.0));
+    assert!(
+        by < py && by + bh > py,
+        "the bar does not overlap the post's top"
+    );
+    assert!(
+        bx + bw > px + pw / 2.0 && bx > px,
+        "the bar is not at the right"
+    );
     for (key, named) in [
         ("react-+1", "React with +1"),
         ("react-thumbs up", "React with thumbs up"),
@@ -448,7 +469,7 @@ fn a_swipe_inside_a_block_that_scrolls_sideways_scrolls_it_and_does_not_reply() 
 }
 
 #[test]
-fn on_the_iphone_a_long_press_shows_the_reaction_row_above_the_menu() {
+fn on_the_iphone_a_long_press_shows_the_reaction_pill_above_the_menu() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 90);
     long_press(&mut rt, "acts-91");
@@ -466,10 +487,128 @@ fn on_the_iphone_a_long_press_shows_the_reaction_row_above_the_menu() {
     ] {
         assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
     }
-    assert!(rect(&rt, "post-menu-reactions")[1] < rect(&rt, "menu-reply")[1]);
+    // The pill sits above the post, and no sheet opens. Post 91 sits low, so the menu goes above
+    // the pill, clear of both.
+    let [_, pill_y, _, pill_h] = rect(&rt, "post-menu-reactions");
+    let [_, post_y, _, _] = rect(&rt, "acts-91-row");
+    assert!(pill_h <= 44.0, "the pill is {pill_h} points tall");
+    assert!(pill_y + pill_h <= post_y, "the pill overlaps the post");
+    let [_, menu_y, _, menu_h] = rect(&rt, "post-menu-menu");
+    assert!(
+        menu_y + menu_h <= pill_y,
+        "the menu overlaps the pill or the post"
+    );
+    assert_eq!(radius(&rt, "post-menu-reactions"), Some(pill_h / 2.0));
+    assert!(
+        keys(&rt).iter().all(|k| !k.contains("sheet")),
+        "{:?}",
+        keys(&rt)
+    );
+    for k in [
+        "menu-react-+1",
+        "menu-react-eyes",
+        "menu-react-add",
+        "menu-reply",
+        "menu-share",
+    ] {
+        let [_, _, w, h] = rect(&rt, k);
+        assert!(w >= 44.0 && h >= 44.0, "{k} is {w} by {h}");
+    }
     crate::ui_tests::tap(&mut rt, "menu-react-eyes");
     let sent = wrote(&mut rt, &fake, "/api/posts/91/reactions");
     assert_eq!(sent, vec![(Method::Json, json!({"emoji": "👀"}))]);
+    // Post 90 is too tall for the menu on either side: it sits at the window's foot, clear of
+    // the pill.
+    long_press(&mut rt, "acts-90");
+    let [_, pill_y, _, pill_h] = rect(&rt, "post-menu-reactions");
+    let [_, menu_y, _, menu_h] = rect(&rt, "post-menu-menu");
+    assert!(
+        menu_y >= pill_y + pill_h && menu_y + menu_h <= PHONE.1,
+        "menu at {menu_y}"
+    );
+    // A short root sits high with room under it, and the menu opens there.
+    ordinary(&fake, 700, "Root", "Answer");
+    let mut rt = opened(&fake, PHONE, 700);
+    long_press(&mut rt, "acts-701");
+    let [_, post_y, _, post_h] = rect(&rt, "acts-701-row");
+    assert!(
+        rect(&rt, "post-menu-menu")[1] >= post_y + post_h,
+        "the menu is not under post 701"
+    );
+}
+
+/// On a short iPhone window the menu of a Direct message fits neither under a post nor above its
+/// pill, whatever the post's place: it stays inside the window and clear of the pill, which stays
+/// tappable and inside the window too.
+#[test]
+fn on_a_short_iphone_the_menu_stays_in_the_window_and_clear_of_the_pill() {
+    let fake = Arc::new(Fake::console());
+    let mut tried = 0;
+    for height in (400..=640).step_by(8) {
+        let size = (320.0, height as f32);
+        let mut rt = opened(&fake, size, 90);
+        // The harness takes only its 390 by 844 window for a phone; this one is laid out as on it.
+        rt.update(|st, _| st.device.phone = true);
+        frames(&mut rt, 5);
+        for post in ["acts-90", "acts-91"] {
+            // A post whose middle is under the bar or the box cannot be pressed.
+            let [_, y, _, h] = rect(&rt, &format!("{post}-row"));
+            if y + h / 2.0 < 80.0 || y + h / 2.0 > size.1 - 140.0 {
+                continue;
+            }
+            tried += 1;
+            long_press(&mut rt, post);
+            let at = format!("{post} in a {height} high window");
+            assert!(has(&rt, "post-menu-reactions"), "{at}: {:?}", keys(&rt));
+            let [_, pill_y, _, pill_h] = rect(&rt, "post-menu-reactions");
+            let [_, menu_y, _, menu_h] = rect(&rt, "post-menu-menu");
+            assert!(pill_y >= 0.0 && menu_y >= 0.0, "{at}: off the top");
+            assert!(
+                pill_y + pill_h <= size.1,
+                "{at}: the pill runs off the foot"
+            );
+            assert!(
+                menu_y + menu_h <= size.1,
+                "{at}: the menu runs off the foot"
+            );
+            assert!(
+                menu_y + menu_h <= pill_y || menu_y >= pill_y + pill_h,
+                "{at}: the menu at {menu_y}..{} covers the pill at {pill_y}..{}",
+                menu_y + menu_h,
+                pill_y + pill_h
+            );
+            crate::ui_tests::tap(&mut rt, "menu-react-eyes");
+            frames(&mut rt, 2);
+        }
+    }
+    assert!(tried > 20, "only {tried} posts could be pressed");
+}
+
+#[test]
+fn on_the_iphone_a_tap_outside_closes_the_pill_and_the_menu() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 90);
+    long_press(&mut rt, "acts-91");
+    for k in ["post-menu-reactions", "post-menu-menu", "post-dim-top"] {
+        assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
+    }
+    // A tap on the dim left of the post, clear of the pill and the menu.
+    let (x, y) = (4.0, PHONE.1 / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    frames(&mut rt, 10);
+    for k in ["post-menu-reactions", "post-menu-menu", "post-dim-top"] {
+        assert!(!has(&rt, k), "{k} stays open: {:?}", keys(&rt));
+    }
+    assert!(
+        writes(&fake, "/api/posts/91/reactions").is_empty()
+            && read(&mut rt, |st| st.acts.picking.is_none()),
+        "the tap acted on something"
+    );
+    // The long press works again after it.
+    long_press(&mut rt, "acts-91");
+    assert!(has(&rt, "post-menu-reactions"));
 }
 
 #[test]
@@ -681,6 +820,20 @@ fn an_ordinary_threads_root_has_no_reply_in_its_swipe_bar_or_menu() {
     let fake = Arc::new(Fake::console());
     ordinary(&fake, 700, "Root", "Answer");
     let mut rt = opened(&fake, WIDE, 700);
+    // The root's row has no swipe tray, and a right click still opens its menu.
+    assert!(!has(&rt, "acts-701-leading-tray"), "{:?}", keys(&rt));
+    assert!(has(&rt, "acts-702-leading-tray"), "{:?}", keys(&rt));
+    let [x, y, w, h] = rect(&rt, "acts-701");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    assert!(
+        has(&rt, "menu-copy") && !has(&rt, "menu-reply"),
+        "{:?}",
+        keys(&rt)
+    );
+    press(&mut rt, Key::Escape);
+    frames(&mut rt, 2);
     hover(&mut rt, "acts-701");
     assert!(has(&rt, "acts-701-bar"), "{:?}", keys(&rt));
     assert!(!has(&rt, "acts-701-reply"), "{:?}", keys(&rt));

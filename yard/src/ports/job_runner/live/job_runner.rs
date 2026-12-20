@@ -104,6 +104,8 @@ impl JobRunner for LiveJobRunner {
             order.prompt = Some(prompt.to_string());
         }
         order.resume = Some(from.0.clone());
+        // A resumed session keeps the system prompt it started with.
+        order.system = None;
         self.launch(key, &order)
     }
 

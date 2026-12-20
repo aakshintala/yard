@@ -15,8 +15,8 @@
 //!   you count as the badge, and nothing else: never a title, a post's text
 //!   or a command.
 //! - [`check_key`], [`seal`]: a device that registered a key (app.md,
-//!   Encrypted notifications; D-311-1) is also sent `{title, card_id}`
-//!   encrypted to it by HPKE (RFC 9180, the `hpke` crate), with
+//!   Encrypted notifications; D-311-1) is also sent `{title, card_id,
+//!   origin}` encrypted to it by HPKE (RFC 9180, the `hpke` crate), with
 //!   `mutable-content` so its extension shows the title, and a permission
 //!   card's category. With no key, or when sealing fails, the payload is
 //!   the role-only one alone.
@@ -77,16 +77,19 @@ pub struct Sealed {
     pub ct: String,
 }
 
-/// `{title, card_id}` of `notice` encrypted to `key` (D-311-1). The title
+/// `{title, card_id, origin}` of `notice` encrypted to `key` (D-311-1). The title
 /// is the thread's (a permission card's own is a fixed line, so its
 /// thread's is used) or, with none, the one the console's notification shows; the card id is the
-/// thread's id as a string, or null with no thread.
-pub fn seal(key: &str, notice: &Notice) -> Result<Sealed, String> {
+/// thread's id as a string, or null with no thread; the origin is this console's
+/// `[console] origin` as a browser writes it, or null with none (D-1124-2), so the app's
+/// buttons answer on the console that sent the notification and no other.
+pub fn seal(key: &str, notice: &Notice, origin: Option<&str>) -> Result<Sealed, String> {
     use hpke::Serializable as _;
     let key = check_key(key)?;
     let plain = json!({
         "title": notice.sealed_title.as_deref().unwrap_or(&notice.title),
         "card_id": notice.thread.map(|thread| thread.to_string()),
+        "origin": origin.map(|o| crate::config::canonical_origin(o).map_or_else(|| o.to_owned(), |(origin, _)| origin)),
     })
     .to_string();
     let (enc, ct) = hpke::single_shot_seal::<Aead, Kdf, Kem>(
@@ -326,6 +329,8 @@ pub struct To<'a> {
     pub environment: &'a str,
     /// The device's key, when it registered one: the title is sealed to it.
     pub key: Option<&'a str>,
+    /// `[console] origin`: sealed with the title, so a button answers on this console (D-1124-2).
+    pub origin: Option<&'a str>,
     /// `[console] push_hosts`: the host must be one of them.
     pub hosts: &'a [String],
     pub topic: &'a str,
@@ -368,7 +373,7 @@ pub fn request(to: &To<'_>, notice: &Notice) -> Result<ureq::http::Request<Vec<u
         builder = builder.header("apns-collapse-id", format!("thread-{thread}"));
     }
     let sealed = to.key.and_then(|key| {
-        seal(key, notice)
+        seal(key, notice, to.origin)
             .inspect_err(|why| eprintln!("yardd: notifications: {why}; sent the role-only line"))
             .ok()
     });

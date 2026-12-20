@@ -68,6 +68,7 @@ impl LiveJobRunner {
             format: None,
             ending: None,
             every_job: None,
+            system: None,
             token_limit: spec.token_limit,
             measure_build: false,
         };
@@ -106,7 +107,11 @@ impl LiveJobRunner {
                 .as_ref()
                 .ok_or_else(|| failed("an activation job names no activation".to_string()))?;
             order.model = Some(job.model.clone());
-            order.prompt = Some(spec.brief.clone());
+            // The fixed part leads the brief, between its two lines: it
+            // rides apart, for the system prompt (roles.md section 6).
+            let (system, prompt) = split_fixed(&spec.brief);
+            order.system = system;
+            order.prompt = Some(prompt);
             order.job_timeout_ms = Some(job.timeout_ms);
             order.env = vec![
                 ("YARD_ACTIVATION".to_string(), job.id.to_string()),
@@ -580,5 +585,22 @@ impl LiveJobRunner {
         }
         self.drop_base(key, &base)?;
         Ok(Some(JobState::Failed))
+    }
+}
+
+/// A brief's fixed part, framed, and the rest: `None` and the whole brief
+/// for one that does not open with the fixed part.
+pub(super) fn split_fixed(brief: &str) -> (Option<String>, String) {
+    use crate::brief::{FIXED_CLOSE, FIXED_OPEN};
+    match brief
+        .starts_with(FIXED_OPEN)
+        .then(|| brief.find(FIXED_CLOSE))
+        .flatten()
+    {
+        Some(at) => {
+            let end = at + FIXED_CLOSE.len();
+            (Some(brief[..end].to_string()), brief[end..].to_string())
+        }
+        None => (None, brief.to_string()),
     }
 }

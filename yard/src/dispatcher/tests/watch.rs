@@ -61,6 +61,32 @@ impl Watched {
             .collect()
     }
 
+    /// A model job for `id` takes a job slot on the first host, as a
+    /// running job does.
+    fn run_job(&self, id: TicketId) {
+        let host = self.dispatcher.config.hosts.keys().next().unwrap().clone();
+        let ask = crate::service::gate::JobAsk {
+            ticket: Some(id),
+            repo: self.store.ticket(id).unwrap().repo,
+            fix: false,
+        };
+        let rank = crate::service::gate::Rank {
+            level: self.store.ticket(id).unwrap().priority,
+            not_fix: true,
+            fixes_main_at: None,
+            urgent_at: None,
+            unmarked: true,
+            unclaimed: false,
+            claimed_at: None,
+            ticket: id,
+        };
+        self.dispatcher
+            .shared
+            .slots(&host)
+            .take_job(&format!("job-{id}"), &ask, rank, &Default::default())
+            .unwrap();
+    }
+
     fn open(&self) -> Vec<String> {
         self.store
             .open_conditions()
@@ -141,12 +167,174 @@ fn a_quiet_watch_writes_nothing() {
     assert_eq!(watched.open(), Vec::<String>::new());
 }
 
-/// A job that died during build, before any PR: its claim lapses, and the
-/// ticket, found by its claim row, is alerted once 45 minutes after its last
-/// event, and cleared by the next.
+/// A job that runs with no event for 45 minutes, before any PR: the ticket,
+/// found by its running job, is alerted once, and cleared by its next event.
 #[test]
-fn a_dead_job_with_a_lapsed_claim_and_no_pr_is_alerted_within_the_hour() {
-    let (mut watched, _dir) = Watched::new("watch-dead");
+fn a_running_job_with_no_pr_and_no_event_for_45_minutes_is_alerted_once() {
+    let (mut watched, _dir) = Watched::new("watch-running");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    watched.tick_after(0);
+    watched.tick_after(44);
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+    watched.tick_after(2);
+    let alerts = watched.alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains(&format!("stall:{id}")), "{alerts:?}");
+    watched.tick_after(10);
+    assert_eq!(watched.alerts().len(), 1, "one alert until it clears");
+    watched
+        .store
+        .append_event(id, "build.done", &json!({}))
+        .unwrap();
+    watched.tick_after(2);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+}
+
+/// t-1167: a running job whose job dir's `events.jsonl` was written inside the
+/// window is live, whatever the ticket's own last event says.
+#[test]
+fn a_running_job_still_writing_events_is_not_a_stall() {
+    let (mut watched, dir) = Watched::new("watch-live-job");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    let run = watched.store.start_run(id, "mac").unwrap();
+    let job = watched
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    // The handle is the job's key, as the runner returns it: the dir is
+    // under `[jobs] state`.
+    let jobdir = dir.path().join("jobs").join(&job.key);
+    std::fs::create_dir_all(&jobdir).unwrap();
+    let events = jobdir.join("events.jsonl");
+    std::fs::write(&events, "{\"type\":\"usage\"}\n").unwrap();
+    // Written 10 minutes before the alert, by the fake clock.
+    std::fs::File::options()
+        .write(true)
+        .open(&events)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(1_000 + 36 * 60_000))
+        .unwrap();
+    watched.store.set_job_handle(job.id, &job.key).unwrap();
+    watched.tick_after(0);
+    watched.tick_after(46);
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+}
+
+/// t-1167: a running job whose job dir's `events.jsonl` was last written
+/// past the window, and no ticket event inside it, is stalled.
+#[test]
+fn a_running_job_quiet_past_the_window_is_a_stall() {
+    let (mut watched, dir) = Watched::new("watch-quiet-job");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    let run = watched.store.start_run(id, "mac").unwrap();
+    let job = watched
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let jobdir = dir.path().join("jobs").join(&job.key);
+    std::fs::create_dir_all(&jobdir).unwrap();
+    let events = jobdir.join("events.jsonl");
+    std::fs::write(&events, "{\"type\":\"usage\"}\n").unwrap();
+    // Written at the fake clock's start, so 46 minutes old at the alert.
+    std::fs::File::options()
+        .write(true)
+        .open(&events)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(1_000))
+        .unwrap();
+    watched.store.set_job_handle(job.id, &job.key).unwrap();
+    watched.tick_after(0);
+    watched.tick_after(46);
+    let alerts = watched.alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains(&format!("stall:{id}")), "{alerts:?}");
+    assert!(
+        alerts[0].contains("last wrote 46 minutes ago"),
+        "{alerts:?}"
+    );
+}
+
+/// t-1167: a job on a worker is judged by the last event its session log
+/// stored in `yardd`, inside the window here, so no stall.
+#[test]
+fn a_running_job_whose_stored_session_log_is_fresh_is_not_a_stall() {
+    let (mut watched, _dir) = Watched::new("watch-remote-job");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    let run = watched.store.start_run(id, "mac").unwrap();
+    let job = watched
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Review)
+        .unwrap();
+    watched.tick_after(0);
+    watched.tick_after(40);
+    let at = 1_000 + 40 * 60_000;
+    watched
+        .store
+        .log_append(&job.key, 0, &[json!({"kind": "usage", "at": at})])
+        .unwrap();
+    watched.tick_after(6);
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+}
+
+/// t-1163: a ticket held with a stale claim and its PR open runs no job and
+/// waits on its hold; that is no stall.
+#[test]
+fn a_held_ticket_with_a_stale_claim_is_not_a_stall() {
+    let (mut watched, _dir) = Watched::new("watch-held");
+    let id = ticket(&watched.store, "a", &[]).id;
+    let host = watched
+        .dispatcher
+        .config
+        .hosts
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    watched
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
+    watched
+        .store
+        .claim(id, &holder(&host), Duration::from_secs(60))
+        .unwrap();
+    watched.fake.advance(Duration::from_secs(120));
+    let until = Timestamp(watched.fake.now().0 + 30 * 86_400_000);
+    watched
+        .store
+        .hold(id, &crate::store::Hold::Date { until })
+        .unwrap();
+    watched.tick_after(0);
+    watched.tick_after(60);
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+}
+
+/// t-1160: a hand-run ticket holds a claim but has no running job and no
+/// open PR; that is no dead job, so it is no stall.
+#[test]
+fn a_stale_claim_with_no_running_job_and_no_pr_is_not_a_stall() {
+    let (mut watched, _dir) = Watched::new("watch-hand-run");
     let id = ticket(&watched.store, "a", &[]).id;
     let host = watched
         .dispatcher
@@ -165,19 +353,8 @@ fn a_dead_job_with_a_lapsed_claim_and_no_pr_is_alerted_within_the_hour() {
         .claim(id, &holder(&host), Duration::from_secs(60))
         .unwrap();
     watched.tick_after(0);
-    watched.tick_after(44);
+    watched.tick_after(60);
     assert_eq!(watched.alerts(), Vec::<String>::new());
-    watched.tick_after(2);
-    let alerts = watched.alerts();
-    assert_eq!(alerts.len(), 1, "{alerts:?}");
-    assert!(alerts[0].contains(&format!("stall:{id}")), "{alerts:?}");
-    watched.tick_after(10);
-    assert_eq!(watched.alerts().len(), 1, "one alert until it clears");
-    watched
-        .store
-        .append_event(id, "build.done", &json!({}))
-        .unwrap();
-    watched.tick_after(2);
     assert!(!watched.open().contains(&format!("stall:{id}")));
 }
 

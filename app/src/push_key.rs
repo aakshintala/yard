@@ -54,11 +54,14 @@ pub fn public(store: &dyn Store) -> Option<String> {
     Some(STANDARD.encode(pk.to_bytes()))
 }
 
-/// What `yardd` sealed: the title to show and the card the notification is about.
+/// What `yardd` sealed: the title to show, the card the notification is about and the origin of
+/// the console that sent it (D-1124-2), which the buttons write to and no other.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct Sealed {
     pub title: String,
     pub card_id: Option<String>,
+    #[serde(default)]
+    pub origin: Option<String>,
 }
 
 /// What the extension shows for a notification whose user info holds `ct` and `enc`: what was
@@ -82,21 +85,29 @@ pub trait Content {
     fn info(&self, key: &str) -> Option<String>;
     /// Replaces the body.
     fn set_body(&mut self, body: &str);
-    /// Adds `card_id` to the user info, keeping what else is there.
-    fn set_card_id(&mut self, card: &str);
+    /// Adds `key` to the user info with `value`, keeping what else is there.
+    fn set_info(&mut self, key: &str, value: &str);
+    /// Takes the notification's category away, so the system shows it with no buttons.
+    fn clear_category(&mut self);
 }
 
 /// What the extension does to a notification: when its `ct` opens under the key in `store`, the
-/// body becomes the title and the card id, if it names one, joins the user info, and this gives
-/// `true`. Otherwise the content is not touched and the role-only line shows as it came.
+/// body becomes the title and the card id and console origin, if it names them, join the user
+/// info, and this gives `true`. Otherwise the role-only line shows as it came, but with no
+/// category: `yardd` names the permission category before the text is opened, and buttons that
+/// have no `card_id` to answer with must not show.
 pub fn present(content: &mut dyn Content, store: &dyn Store) -> bool {
     let (ct, enc) = (content.info("ct"), content.info("enc"));
     let Some(sealed) = open(ct.as_deref(), enc.as_deref(), store) else {
+        content.clear_category();
         return false;
     };
     content.set_body(&sealed.title);
     if let Some(card) = &sealed.card_id {
-        content.set_card_id(card);
+        content.set_info("card_id", card);
+    }
+    if let Some(origin) = &sealed.origin {
+        content.set_info("origin", origin);
     }
     true
 }
@@ -205,7 +216,8 @@ mod tests {
             open(Some(&ct), Some(&enc), &store),
             Some(Sealed {
                 title: "Fix the flaky test".into(),
-                card_id: Some("42".into())
+                card_id: Some("42".into()),
+                origin: None
             })
         );
         let (ct, enc) = seal(&key, r#"{"title":"Test notification","card_id":null}"#);
@@ -267,6 +279,8 @@ mod tests {
     struct Fake {
         info: std::collections::HashMap<String, String>,
         body: Option<String>,
+        /// What the notification's category is; `yardd` names `permission` on a permission card.
+        category: Option<String>,
     }
 
     impl Content for Fake {
@@ -276,8 +290,11 @@ mod tests {
         fn set_body(&mut self, body: &str) {
             self.body = Some(body.into());
         }
-        fn set_card_id(&mut self, card: &str) {
-            self.info.insert("card_id".into(), card.into());
+        fn set_info(&mut self, key: &str, value: &str) {
+            self.info.insert(key.into(), value.into());
+        }
+        fn clear_category(&mut self) {
+            self.category = None;
         }
     }
 
@@ -288,6 +305,7 @@ mod tests {
                 .map(|(k, v)| (k.to_owned(), v))
                 .into(),
             body: None,
+            category: Some("permission".into()),
         }
     }
 
@@ -295,10 +313,23 @@ mod tests {
     fn a_notification_that_opens_shows_the_title_and_carries_the_card_id() {
         let store = Memory::default();
         let key = public(&store).unwrap();
-        let mut content = arrived(&key, r#"{"title":"Fix the flaky test","card_id":"42"}"#);
+        let mut content = arrived(
+            &key,
+            r#"{"title":"Fix the flaky test","card_id":"42","origin":"https://box.example"}"#,
+        );
         assert!(present(&mut content, &store));
         assert_eq!(content.body.as_deref(), Some("Fix the flaky test"));
         assert_eq!(content.info("card_id").as_deref(), Some("42"));
+        assert_eq!(
+            content.info("origin").as_deref(),
+            Some("https://box.example"),
+            "the console that sent it (D-1124-2)"
+        );
+        assert_eq!(
+            content.category.as_deref(),
+            Some("permission"),
+            "buttons stay"
+        );
         assert_eq!(
             content.info("thread").as_deref(),
             Some("9"),
@@ -309,10 +340,11 @@ mod tests {
         assert!(present(&mut content, &store));
         assert_eq!(content.body.as_deref(), Some("T"));
         assert_eq!(content.info("card_id"), None);
+        assert_eq!(content.info("origin"), None);
     }
 
     #[test]
-    fn a_notification_that_does_not_open_is_left_as_it_came() {
+    fn a_notification_that_does_not_open_is_left_as_it_came_with_no_buttons() {
         let store = Memory::default();
         let key = public(&store).unwrap();
         let mut sealed = arrived(&key, r#"{"title":"T","card_id":"1"}"#);
@@ -320,11 +352,26 @@ mod tests {
         let other = Memory::default();
         public(&other).unwrap();
         assert!(!present(&mut sealed, &other));
+        assert_eq!(sealed.category, None, "no key that opens it: no buttons");
         // Garbled.
+        sealed.category = Some("permission".into());
         sealed.info.get_mut("ct").unwrap().insert(0, '!');
         assert!(!present(&mut sealed, &store));
         assert_eq!(sealed.body, None);
         assert_eq!(sealed.info.get("card_id"), None);
+        assert_eq!(sealed.category, None, "a failed decryption: no buttons");
+        // No key kept, or one the store can not read.
+        for store in [
+            Memory::default(),
+            Memory {
+                unreadable: true,
+                ..Memory::default()
+            },
+        ] {
+            let mut content = arrived(&key, r#"{"title":"T","card_id":"1"}"#);
+            assert!(!present(&mut content, &store));
+            assert_eq!((content.body, content.category), (None, None));
+        }
         // An old subscription: nothing sealed at all.
         let mut old = Fake::default();
         assert!(!present(&mut old, &store));
