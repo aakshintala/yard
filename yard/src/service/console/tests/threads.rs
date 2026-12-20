@@ -2944,3 +2944,41 @@ fn general_keeps_an_unanswered_yardd_question() {
     assert_eq!(nav["general"]["open"], 1, "{nav}");
     assert_eq!(nav["general"]["needs_you"], 1, "{nav}");
 }
+
+/// t-1194, D-1194-1: each of `ended_notice`'s exceptions keeps a yardd
+/// thread in General alone: a plain root holding yardd's own unanswered
+/// question to the owner is owed though its root is not a waiting kind. (A
+/// yardd root cannot be a park or permission: the store refuses both by
+/// post, so the waiting guard has no yardd case apart from a question.)
+#[test]
+fn general_keeps_a_yardd_thread_owed_by_a_question_inside_it() {
+    let world = world("general-yardd-exceptions", Duration::from_secs(5));
+    let new = |kind: PostKind, body: &str| {
+        let root = world
+            .store
+            .new_post(&post("yardd", "owner", kind, None, body));
+        root.unwrap().id
+    };
+    let plain = new(PostKind::Post, "FYI.");
+    let owed = new(PostKind::Post, "A thread with a question inside.");
+    world
+        .store
+        .insert_old_post(&post(
+            "yardd",
+            "owner",
+            PostKind::Question,
+            Some(owed),
+            &question("Pick one?"),
+        ))
+        .unwrap();
+    let list = || ids(&json_of(&world, "/api/topics?general=1&state=any"));
+    let listed = list();
+    assert!(!listed.contains(&plain), "a plain notice is listed");
+    assert!(
+        listed.contains(&owed),
+        "a thread owed to the owner is left out"
+    );
+    let nav = json_of(&world, "/api/nav");
+    assert_eq!(nav["general"]["open"], 1, "{nav}");
+    assert_eq!(nav["general"]["needs_you"], 1, "{nav}");
+}
