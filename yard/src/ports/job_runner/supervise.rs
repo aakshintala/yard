@@ -25,7 +25,10 @@
 //! - On Linux the supervisor adopts orphans (`PR_SET_CHILD_SUBREAPER`), so
 //!   everything the check leaves behind stays a descendant of the supervisor,
 //!   and it kills every descendant, whatever it did to its group, session or
-//!   environment: the fallback where no cgroup could be made.
+//!   environment: the fallback where no cgroup could be made. While the
+//!   check runs it reaps each adopted orphan that ends, the check itself
+//!   left to its own wait, so none stays a zombie that `kill(pid, 0)` still
+//!   finds (t-1196).
 //! - On every host the command carries [`CHECK_ID`] set to the job dir in its
 //!   environment, and every process of its user whose environment carries
 //!   that mark is killed too. A runner that recovers a dead supervisor's check
@@ -89,6 +92,7 @@ use std::time::{Duration, Instant};
 
 use super::live::{
     CHECK_ID, CheckCgroup, adopt_orphans, kill_descendants, kill_group, kill_marked, process_start,
+    reap_orphans,
 };
 
 /// Test builds only: when set, the supervisor kills itself with SIGKILL right
@@ -710,6 +714,11 @@ fn wait_child(
         }
         if let Some(status) = child.try_wait()? {
             return Ok(ended(status));
+        }
+        // An orphan of the check that ended is reaped now, not at the end:
+        // a zombie still answers `kill(pid, 0)` (t-1196).
+        if owns_tree(args) {
+            reap_orphans(child.id());
         }
         if let Some(lease) = &args.lease
             && lease_read.elapsed() >= args.lease_check

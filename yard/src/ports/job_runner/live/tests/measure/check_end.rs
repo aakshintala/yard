@@ -146,6 +146,48 @@ fn a_check_ends_a_detached_child_with_no_environment() {
     );
 }
 
+/// t-1196: an orphan the supervisor adopts and that ends while the check
+/// still runs is reaped then, not left a zombie until the check ends: a
+/// zombie still answers `kill(pid, 0)`, so a check that waits for its own
+/// orphan to go would wait in vain.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_adopted_orphan_that_ends_leaves_no_zombie_while_the_check_runs() {
+    let setup = Setup::new("check-reaps-orphans");
+    let dir = bare_dir(&setup);
+    let orphan = setup.root.join("orphan");
+    let seen = setup.root.join("seen");
+    // The inner shell exits at once, so its `sleep` is orphaned to the
+    // supervisor and ends 0.2 s later; the check then waits up to 5 s for
+    // its pid to leave the process table.
+    let check = format!(
+        "/bin/sh -c 'sleep 0.2 & echo $! > {orphan}'; p=$(cat {orphan}); i=0; \
+         while [ $i -lt 250 ]; do \
+           [ -e /proc/$p ] || {{ echo gone > {seen}; exit 0; }}; \
+           i=$((i+1)); sleep 0.02; \
+         done; \
+         cut -d' ' -f3 /proc/$p/stat > {seen}; exit 1",
+        orphan = orphan.display(),
+        seen = seen.display(),
+    );
+    let status = crate::testing::command(yard_binary())
+        .arg("supervise")
+        .arg("--dir")
+        .arg(&dir)
+        .arg("--")
+        .args(["/bin/sh", "-c"])
+        .arg(check)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(
+        fs::read_to_string(&seen).unwrap().trim(),
+        "gone",
+        "the adopted orphan stayed in the process table (state shown) while the check ran"
+    );
+    assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "0");
+}
+
 /// A runner that ended before its supervisor began, which finds its parent
 /// is not that runner, never starts the check: it ends `lost`.
 #[test]

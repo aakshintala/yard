@@ -1304,6 +1304,27 @@ class SecondYardd(unittest.TestCase):
         starter.wait()
         self.assert_all_gone([pid], "yardd %d" % pid)
 
+    def test_a_zombie_counts_as_gone_whoever_reaps_it(self):
+        """t-1196: a check's supervisor adopts the killed yardd and reaps it when it likes; until
+        then `kill(pid, 0)` still finds it, so `/proc/<pid>/stat` says it has ended."""
+        stat = lambda state: (lambda path: "42 (odd) name) %s 1 42 42" % state)
+        self.assertTrue(sy.zombie(42, stat("Z")))
+        self.assertFalse(sy.zombie(42, stat("S")))
+
+        def missing(path):
+            raise FileNotFoundError(path)
+        self.assertFalse(sy.zombie(42, missing))
+        if not sys.platform.startswith("linux"):
+            return
+        p = subprocess.Popen(["true"])
+        self.addCleanup(p.wait)
+        for _ in range(100):
+            if sy.zombie(p.pid):
+                break
+            time.sleep(0.05)
+        self.assertTrue(sy.zombie(p.pid), "an ended child not yet reaped reads as a zombie")
+        os.kill(p.pid, 0)  # still found by pid, as by the old test
+
     def test_a_yardd_does_not_outlive_a_starter_killed_before_it_wrote_the_pidfile(self):
         """The window between spawning yardd and writing its pidfile: the watcher is already
         there, and ends the instance by its command line."""
