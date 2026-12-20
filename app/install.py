@@ -207,7 +207,12 @@ def load_settings(path: Path, platform: str, yard_config: Path | None = None) ->
         except Refused as e:
             problems += e.problems
         else:
-            if host and host != rp_id:
+            if not rp_id.strip():
+                problems.append(
+                    f"[console] rp_id in {yard_config} is empty: it is the console's host, "
+                    "which the app's passkeys are bound to"
+                )
+            elif host and host != rp_id:
                 problems.append(
                     f'console_host "{host}" in the settings file differs from [console] rp_id '
                     f'"{rp_id}" in {yard_config}: remove console_host, or make the two the same'

@@ -322,6 +322,30 @@ fn a_console_host_from_nowhere_is_refused() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// A `[console] rp_id = ""` is no host: refused, not built with an empty YardConsoleHost.
+#[test]
+fn an_empty_yard_rp_id_is_refused() {
+    let dir = scratch("empty-rp-id");
+    let file = settings_without_host(&dir);
+    let config = dir.join("yard.toml");
+    std::fs::write(&config, "[console]\nrp_id = \"\"\n").unwrap();
+    let (ok, err) = install(
+        &[
+            "mac",
+            "--check",
+            "--settings",
+            file.to_str().unwrap(),
+            "--yard-config",
+            config.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert!(!ok);
+    assert!(err.contains("rp_id in"), "{err}");
+    assert!(err.contains("is empty"), "{err}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
 #[test]
 fn a_missing_settings_file_says_where_it_looked() {
     let missing = scratch("missing").join("signing.toml");
