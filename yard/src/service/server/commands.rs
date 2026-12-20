@@ -652,6 +652,14 @@ impl Server {
         // section 1): a role's token of no activation that is not the
         // chief's is refused, as `job run` refuses it.
         let role = match helper_caller(caller) {
+            HelperCaller::Named(role)
+                if !crate::activations::may_run_as_caller(&self.config.get(), &role) =>
+            {
+                return Err(CliError::Service(format!(
+                    "{name} may not wait for a helper job outside an activation: use the \
+                     activation's own token"
+                )));
+            }
             HelperCaller::Activation(_, role) | HelperCaller::Named(role) => Some(role),
             HelperCaller::Admin => None,
             HelperCaller::None => {
