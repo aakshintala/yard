@@ -289,7 +289,9 @@ pub fn authorize(
         Command::Events(_)
         | Command::Status(_)
         | Command::Pipeline { .. }
-        | Command::Card(_)
+        | Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Check { .. },
+        })
         | Command::Waits(_)
         | Command::Stats { .. }
         | Command::Flake { .. } => Ok(()),
@@ -673,7 +675,12 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
-        Command::Post(_) | Command::Resolve(_) | Command::React(_) => match who {
+        Command::Post(_)
+        | Command::Resolve(_)
+        | Command::React(_)
+        | Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Withdraw { .. },
+        }) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(_) => refuse(

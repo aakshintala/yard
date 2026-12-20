@@ -308,3 +308,59 @@ fn every_activation_brief_entry_point_names_the_worked_cards() {
         assert!(!built.text().contains("{{cards}}"), "{subject}");
     }
 }
+
+/// t-1188, D-1188-1: the asking role withdraws its own question with
+/// `yard card withdraw`, ticket or none; the card shows "Withdrawn by <role>:
+/// <why>", nothing is recorded as an answer, another role and the owner are
+/// refused, and a second withdraw is refused as settled.
+#[test]
+fn the_asking_role_withdraws_its_own_question_and_no_other_can() {
+    use crate::store::PostKind;
+
+    let world = World::new("card-withdraw");
+    let posted = post_card(&world, None, ("surveyor", "owner", "question"), CARD).unwrap();
+    let id = posted.value["id"].as_i64().unwrap();
+    let id_arg = id.to_string();
+    let withdraw =
+        |by: &str| world.yard(&["card", "withdraw", &id_arg, "--by", by, "--why", "Moot"]);
+
+    // Another role's question is not its to withdraw.
+    let refused = withdraw("flywheel").unwrap_err().to_string();
+    assert!(refused.contains("only its own"), "{refused}");
+    assert!(world.store.topic(id).unwrap().open);
+
+    withdraw("surveyor").unwrap();
+    let topic = world.store.topic(id).unwrap();
+    assert!(!topic.open);
+    assert!(topic.needs("owner").is_none());
+    let last = topic.replies.last().unwrap();
+    assert_eq!(
+        (last.sender.as_str(), last.kind),
+        ("yardd", PostKind::Event)
+    );
+    assert_eq!(last.body, "Withdrawn by surveyor: Moot");
+    assert!(
+        topic
+            .replies
+            .iter()
+            .all(|post| post.kind != PostKind::Answer)
+    );
+
+    // Settled: a second withdraw changes nothing.
+    assert!(withdraw("surveyor").is_err());
+    assert_eq!(
+        world.store.topic(id).unwrap().replies.len(),
+        topic.replies.len()
+    );
+
+    // An empty reason is refused.
+    let again = post_card(&world, None, ("surveyor", "owner", "question"), CARD).unwrap();
+    let again = again.value["id"].as_i64().unwrap().to_string();
+    let error = world
+        .yard(&[
+            "card", "withdraw", &again, "--by", "surveyor", "--why", "  ",
+        ])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("--why"), "{error}");
+}

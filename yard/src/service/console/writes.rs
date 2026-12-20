@@ -705,7 +705,7 @@ pub fn run(
         Target::ShelfItem(_) => Err(Refusal::new(405, "Method Not Allowed")),
         Target::Dismiss => {
             let Dismiss { topics } = parse(body)?;
-            let dismissed = store.dismiss_alerts(&topics)?;
+            let dismissed = store.dismiss_waiting(&topics)?;
             let text = format!("Dismissed {dismissed} alerts");
             Ok((
                 json!({ "ok": true, "text": text, "dismissed": dismissed }),

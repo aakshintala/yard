@@ -12,7 +12,7 @@ use super::tickets::repo_name;
 use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
 use crate::store::{
     DmMarks, OWNER, PermissionRequest, Pickup, Post, PostFilter, PostKind, QuestionBody, Store,
-    StoreError, TicketState, Topic, Work,
+    StoreError, TicketState, Topic, Work, resolves,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -68,6 +68,15 @@ fn without_events(mut topic: Topic) -> Topic {
 /// `yardd`'s event resolving it, which a reader without events still has.
 fn closing(topic: &Topic) -> Option<&Post> {
     topic.settled_by.as_ref()
+}
+
+/// The clearing line of a thread yardd or a role resolved without an answer
+/// ("Withdrawn: t-9 closed", "Dismissed by the owner"); null when an answer
+/// settled it or it is open. The card shows it, so it needs no later post.
+fn resolution(topic: &Topic) -> Option<&str> {
+    closing(topic)
+        .filter(|post| resolves(post))
+        .map(|post| post.body.as_str())
 }
 
 fn last_at(topic: &Topic) -> Timestamp {
@@ -790,6 +799,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "last": last.headline(),
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
+        "resolution": resolution(topic),
         "work": thread.work.as_ref().map(|work| work.slug.clone()),
         "headline": last.headline(),
         "subscribers": topic.subscribers,

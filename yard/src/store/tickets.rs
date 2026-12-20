@@ -1673,7 +1673,9 @@ impl Store {
     /// ticket closed. `claim` must still be the ticket's live claim, matched
     /// on holder and generation, or this fails with [`StoreError::ClaimLost`]
     /// and writes nothing; another holder's claim is never deleted. None of the conductor's close steps run: the issue,
-    /// the PR and the branch stay. Returns the tickets this unblocks.
+    /// the PR and the branch stay. Each question to the owner still waiting
+    /// on the ticket is withdrawn in the same transaction. Returns the
+    /// tickets this unblocks.
     pub fn close_returned(
         &self,
         id: TicketId,
@@ -1707,6 +1709,10 @@ impl Store {
             params![id.0, claim.holder, claim.generation],
         )?;
         let unblocked = self.close(id)?;
+        // A return is a close with no merge: the questions to the owner still
+        // waiting on the ticket are withdrawn with it (console-api.md, Kinds,
+        // `question`).
+        self.withdraw_questions(id, &super::withdrawn_line(id, Some(why)))?;
         self.fire_on_close(id, false)?;
         tx.commit()?;
         Ok(unblocked)

@@ -45,6 +45,20 @@ pub enum CardCommand {
         /// The card file: a JSON object with fields, buttons and values.
         file: PathBuf,
     },
+    /// Withdraw your own question to the owner when it stops mattering
+    /// (console-api.md, Kinds, `question`): it leaves Needs you, nothing is
+    /// recorded as an answer, and an answer to it is refused 409.
+    Withdraw {
+        /// The question, or any post in its thread.
+        id: i64,
+        /// Who withdraws it: the role that asked. Checked against the
+        /// caller's token: it must be the caller's own name.
+        #[arg(long)]
+        by: String,
+        /// The line saying why; the card shows "Withdrawn by <role>: <why>".
+        #[arg(long)]
+        why: String,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]

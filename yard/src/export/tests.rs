@@ -755,3 +755,57 @@ fn a_close_never_deletes_another_holders_claim() {
     assert_eq!(w.store.ticket(one).unwrap().state, TicketState::Closed);
     assert_eq!(w.store.live_holder(one).unwrap(), None);
 }
+
+/// t-1188: a return is a close with no merge, so the questions to the owner
+/// still waiting on the ticket are withdrawn in its transaction with the
+/// return's reason; another ticket's question stays.
+#[test]
+fn a_return_withdraws_the_owners_waiting_questions_on_the_ticket() {
+    use crate::store::{NewPost, PostKind};
+
+    let w = world();
+    let (one, three) = (w.id(1), w.id(3));
+    let ask = |ticket: TicketId| {
+        w.store
+            .new_post(&NewPost {
+                sender: "surveyor".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Question,
+                ticket: Some(ticket),
+                reply_to: None,
+                body: "Test the buttons".to_string(),
+            })
+            .unwrap()
+            .id
+    };
+    let (asked, other) = (ask(one), ask(three));
+    let claim = w
+        .store
+        .claim_for_close(one, "export", Duration::from_secs(60))
+        .unwrap();
+    w.store
+        .close_returned(
+            one,
+            &claim,
+            "flywheel",
+            "Back to the old tools",
+            "ready-for-agent",
+        )
+        .unwrap();
+
+    let topic = w.store.topic(asked).unwrap();
+    assert!(!topic.open);
+    let last = topic.replies.last().unwrap();
+    assert_eq!(last.sender, "yardd");
+    assert_eq!(
+        last.body,
+        format!("Withdrawn: {one} closed: Back to the old tools")
+    );
+    assert!(
+        topic
+            .replies
+            .iter()
+            .all(|post| post.kind != PostKind::Answer)
+    );
+    assert!(w.store.topic(other).unwrap().open);
+}

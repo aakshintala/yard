@@ -1,6 +1,7 @@
 //! Reading, closing, reopening and renaming topics, and the seen checks.
 
 use super::*;
+use crate::store::YARDD;
 
 impl Store {
     /// Every topic, open or closed, whoever its subscribers are, oldest
@@ -75,7 +76,7 @@ impl Store {
         self.insert_post(Post {
             id: 0,
             at: self.now(),
-            sender: super::super::commitments::YARDD.to_string(),
+            sender: YARDD.to_string(),
             addressee: "all".to_string(),
             kind: PostKind::Event,
             ticket: root.ticket,
@@ -91,30 +92,37 @@ impl Store {
         })
     }
 
-    /// The owner dismisses the alerts whose roots are `roots`
-    /// (console-api.md, Needs you, Dismiss): one `event` from `owner` in each
-    /// thread still owed by the owner, which takes it out of Needs you and
-    /// leaves it unresolved. The owner's read mark moves to that event, so
-    /// the thread is not unread by anything before it, opened or not
-    /// (t-1143); a later reply is unread as before. All or nothing: `Board` when `roots` is empty or
-    /// names a post that is not an alert root addressed to `owner`, and then
-    /// nothing is written. One already dismissed, resolved or closed changes
+    /// The owner dismisses the alerts and questions whose roots are `roots`
+    /// (console-api.md, Needs you, Dismiss). An alert gets one `event` from
+    /// `owner` in its thread, which takes it out of Needs you and leaves it
+    /// unresolved. A question is withdrawn: `yardd` resolves its thread with
+    /// the card-resolved event "Dismissed by the owner", so it leaves Needs
+    /// you, an answer to it is refused as settled, nothing is recorded as an
+    /// answer, and the event starts no activation. The owner's read mark
+    /// moves to the event, so the thread is not unread by anything before
+    /// it, opened or not (t-1143); a later reply is unread as before. All or
+    /// nothing: `Board` when `roots` is empty or names a post that is not an
+    /// alert or a question root addressed to `owner`, and then nothing is
+    /// written. One already dismissed, answered, resolved or closed changes
     /// nothing. Returns how many left Needs you.
-    pub fn dismiss_alerts(&self, roots: &[i64]) -> Result<usize, StoreError> {
+    pub fn dismiss_waiting(&self, roots: &[i64]) -> Result<usize, StoreError> {
         if roots.is_empty() {
-            return Err(StoreError::Board("name at least one alert".to_string()));
+            return Err(StoreError::Board(
+                "name at least one alert or question".to_string(),
+            ));
         }
         self.joined(|| {
             let mut topics = Vec::new();
             for &id in roots {
                 let post = match self.post(id) {
                     Ok(post) => post,
-                    Err(StoreError::NoPost(_)) => return Err(not_alert(id)),
+                    Err(StoreError::NoPost(_)) => return Err(not_dismissable(id)),
                     Err(error) => return Err(error),
                 };
-                let alert = post.kind == PostKind::Alert && post.addressee == OWNER;
-                if !alert || !self.is_root(&post)? {
-                    return Err(not_alert(id));
+                let waiting = matches!(post.kind, PostKind::Alert | PostKind::Question)
+                    && post.addressee == OWNER;
+                if !waiting || !self.is_root(&post)? {
+                    return Err(not_dismissable(id));
                 }
                 topics.push(self.topic(id)?);
             }
@@ -129,24 +137,28 @@ impl Store {
                 {
                     continue;
                 }
-                let body = "You dismissed this alert".to_string();
-                let event = self.insert_post(Post {
-                    id: 0,
-                    at: self.now(),
-                    sender: OWNER.to_string(),
-                    addressee: "all".to_string(),
-                    kind: PostKind::Event,
-                    ticket: topic.root.ticket,
-                    reply_to: Some(topic.root.id),
-                    body,
-                    topic: Some(topic.root.id),
-                    tags: Vec::new(),
-                    decision: None,
-                    detail: Some(super::DISMISSED_DETAIL.to_string()),
-                    card: None,
-                    card_text: None,
-                    card_answer: None,
-                })?;
+                let event = if topic.root.kind == PostKind::Question {
+                    self.resolve_topic(topic.root.id, YARDD, Some("Dismissed by the owner"))?
+                } else {
+                    let body = "You dismissed this alert".to_string();
+                    self.insert_post(Post {
+                        id: 0,
+                        at: self.now(),
+                        sender: OWNER.to_string(),
+                        addressee: "all".to_string(),
+                        kind: PostKind::Event,
+                        ticket: topic.root.ticket,
+                        reply_to: Some(topic.root.id),
+                        body,
+                        topic: Some(topic.root.id),
+                        tags: Vec::new(),
+                        decision: None,
+                        detail: Some(super::DISMISSED_DETAIL.to_string()),
+                        card: None,
+                        card_text: None,
+                        card_answer: None,
+                    })?
+                };
                 // Seen: dismissed from the list, it is not unread (t-1143).
                 self.mark_read(topic.root.id, event.id)?;
                 // Count only a thread that left: one still owed through
@@ -307,7 +319,7 @@ impl Store {
         let root = self.topic_root(id)?;
         self.given_seen(root.id, seen)?;
         self.refuse_settled(root.id)?;
-        let yardd = by == super::super::commitments::YARDD;
+        let yardd = by == YARDD;
         let standup = self.standup_of_topic(root.id)?;
         if !yardd {
             match standup {
@@ -328,7 +340,7 @@ impl Store {
         let event = self.insert_post(Post {
             id: 0,
             at: self.now(),
-            sender: super::super::commitments::YARDD.to_string(),
+            sender: YARDD.to_string(),
             addressee: "all".to_string(),
             kind: PostKind::Event,
             ticket: root.ticket,
@@ -361,7 +373,7 @@ impl Store {
     /// does not see the alert's cause ([`Store::check_alert_close`]).
     fn check_may_resolve(&self, root: &Post, by: &str) -> Result<(), StoreError> {
         let own_alert = root.kind == PostKind::Alert
-            && root.sender == super::super::commitments::YARDD
+            && root.sender == YARDD
             && root.addressee == by
             && by != OWNER;
         if !own_alert {
@@ -749,19 +761,47 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let mut withdrawn = Vec::new();
         for root in roots {
-            let topic = self.topic(root)?;
-            let waiting = topic.open
-                && topic.said().any(|post| {
-                    post.kind == PostKind::Question
-                        && post.addressee == OWNER
-                        && !topic.is_answered(post)
-                });
+            let waiting = question_waiting(&self.topic(root)?);
             if waiting {
-                self.resolve_topic(root, super::super::commitments::YARDD, Some(text))?;
+                self.resolve_topic(root, YARDD, Some(text))?;
                 withdrawn.push(root);
             }
         }
         Ok(withdrawn)
+    }
+
+    /// The role `by` withdraws its own question to the owner, which has
+    /// stopped mattering (`yard card withdraw`, console-api.md, Kinds,
+    /// `question`): `yardd` resolves the thread with the card-resolved event
+    /// "Withdrawn by <by>: <why>". It leaves Needs you, an answer to it is
+    /// refused as settled, nothing is recorded as an answer, and the event
+    /// starts no activation. `id` is the question or any post in its thread.
+    /// `Board` when the root is not a question to the owner that `by`
+    /// asked, or `why` is empty; [`StoreError::Settled`] when it is already
+    /// answered or withdrawn.
+    pub fn withdraw_question(&self, id: i64, by: &str, why: &str) -> Result<Post, StoreError> {
+        check_sender(by)?;
+        let why = why.trim();
+        if why.is_empty() {
+            return Err(StoreError::Board(
+                "--why gives the line saying why the question no longer matters".to_string(),
+            ));
+        }
+        self.joined(|| {
+            let topic = self.topic(self.topic_root(id)?.id)?;
+            let root = &topic.root;
+            if root.kind != PostKind::Question || root.addressee != OWNER || root.sender != by {
+                return Err(StoreError::Board(format!(
+                    "post {} is not a question to the owner that {by} asked: a role withdraws \
+                     only its own",
+                    root.id
+                )));
+            }
+            if !question_waiting(&topic) {
+                return Err(StoreError::Settled(root.id));
+            }
+            self.resolve_topic(root.id, YARDD, Some(&format!("Withdrawn by {by}: {why}")))
+        })
     }
 
     /// The posts of the thread of root `root` that quote one, each with the
@@ -800,11 +840,21 @@ fn names_ticket(body: &str, name: &str) -> bool {
     })
 }
 
-/// The refusal of a dismiss that names `id`, which is no alert to the owner.
-fn not_alert(id: i64) -> StoreError {
+/// The refusal of a dismiss that names `id`, which is no alert or question
+/// to the owner.
+fn not_dismissable(id: i64) -> StoreError {
     StoreError::Board(format!(
-        "post {id} is not an alert to the owner: only an alert leaves Needs you by a dismiss"
+        "post {id} is not an alert or a question to the owner: only those leave Needs you by a \
+         dismiss"
     ))
+}
+
+/// Whether `topic` is open and holds a question to the owner with no answer.
+fn question_waiting(topic: &Topic) -> bool {
+    topic.open
+        && topic.said().any(|post| {
+            post.kind == PostKind::Question && post.addressee == OWNER && !topic.is_answered(post)
+        })
 }
 
 /// `by` as a thread's event names it: "The owner", or the role's name

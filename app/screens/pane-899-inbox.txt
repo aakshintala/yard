@@ -7,12 +7,14 @@ needs-select "" 820 40 63 24 bg=#e0e0e0 ink=#202020 label="Select"
 - "Needs you" 0 76 899 28 bg=#e0e0e0 ink=#808080
 needs-recorded "" 0 104 899 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 16 112 867 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 148 759 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 50 170 759 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 819 159 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 198 762 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 50 220 762 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 822 209 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 840 159 41 12 bg=#e0e0e0 ink=#808080
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 148 725 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 50 170 725 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 785 159 64 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 840 209 41 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 198 728 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 50 220 728 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 788 209 61 12 bg=#e0e0e0 ink=#808080
 - "Dismiss" 840 259 41 12 bg=#e0e0e0 ink=#808080
 swipe-215-content "" 0 240 899 50 bg=#e0e0e0 ink=#202020
 - "t-38 parked twice on the same step: merge conflict after updating from main." 50 248 728 20 bg=#e0e0e0 ink=#202020

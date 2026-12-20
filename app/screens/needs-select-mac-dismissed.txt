@@ -51,11 +51,11 @@ needs-done "" 1119 50 57 24 bg=#e0e0e0 ink=#202020 label="Done"
 - "Needs you" 300 89 891 28 bg=#e0e0e0 ink=#808080
 needs-recorded "" 300 117 891 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 316 125 859 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 161 751 20 bg=#e0e0e0 ink=#606060
-- "Switchyard in General" 350 183 751 12 bg=#e0e0e0 ink=#606060
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 382 161 719 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 382 183 719 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 05:40" 1111 172 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 211 754 20 bg=#e0e0e0 ink=#606060
-- "Surveyor in General" 350 233 754 12 bg=#e0e0e0 ink=#606060
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 382 211 722 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 382 233 722 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 1114 222 61 12 bg=#e0e0e0 ink=#808080
 dismissed-215 "" 300 253 891 52 bg=#e0e0e0 ink=#606060
 - "Dismissed" 316 269 63 20 bg=#e0e0e0 ink=#606060

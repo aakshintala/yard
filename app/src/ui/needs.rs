@@ -5,11 +5,11 @@
 //! (D-1019-1). "<n> more" opens it on iPhone, and on the Mac it is the main column until a place
 //! is picked.
 //!
-//! An alert's row is dismissed by a swipe left in one motion, a touch's or the Mac trackpad's two
+//! An alert's or a question's row is dismissed by a swipe left in one motion, a touch's or the Mac trackpad's two
 //! fingers, committing as swipe-to-reply does (`post_actions::swipe_commits`, D-1145-1), or
 //! several at once in Select (app.md, Needs you; D-843-1). Each sends one write naming every
 //! topic, so all go or none do; each row it took shows "Dismissed" for a second, then leaves.
-//! On the Mac an alert's row also shows an × at its trailing edge while the pointer is over it or
+//! On the Mac such a row also shows an × at its trailing edge while the pointer is over it or
 //! keyboard focus is in it, as Notification Center does; a click sends the same write (t-1159).
 //! Select draws none: a click on a row there chooses it.
 
@@ -352,11 +352,11 @@ fn choose(st: &mut State, id: u64) {
     }
 }
 
-/// The rows Select can choose: the alerts that have not left or been dismissed.
+/// The rows Select can choose: the alerts and questions that have not left or been dismissed.
 fn choosable(owed: &[Owed], d: &Dismissing) -> Vec<u64> {
     drawn(owed, &d.writes.held)
         .iter()
-        .filter(|t| t.alert() && !gone(d, t.id))
+        .filter(|t| t.dismissable() && !gone(d, t.id))
         .map(|t| t.id)
         .collect()
 }
@@ -480,8 +480,8 @@ fn dismiss_x(id: u64, d: &Dismissing, k: &Kit) -> El {
         .group_opacity(0.0, 1.0)
 }
 
-/// One row: as on Home's card, an alert's with its swipe, and on the Mac (`mac`) its hover ×; in
-/// Select, an alert's with its circle and any other dimmed and inert (D-843-1 (4)); "Dismissed"
+/// One row: as on Home's card, an alert's or question's with its swipe, and on the Mac (`mac`) its
+/// hover ×; in Select, such a row with its circle and any other (a park) dimmed and inert (D-843-1 (4)); "Dismissed"
 /// for its second once yardd took it.
 fn entry(t: &Owed, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit) -> Option<El> {
     let id = t.id;
@@ -502,7 +502,7 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit) -> Option<El> 
     }
     let plain = || row().w_full().px(16.0).py(8.0).gap(10.0).center_y();
     if d.selecting {
-        if !t.alert() {
+        if !t.dismissable() {
             let parts = home::owed_parts(t, nav, true, true, None, k);
             return Some(plain().key(format!("owed-{id}")).children(parts));
         }
@@ -519,7 +519,7 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit) -> Option<El> 
                 .children(parts),
         );
     }
-    if !t.alert() {
+    if !t.dismissable() {
         return Some(home::owed_entry(t, nav, None, k));
     }
     let line = match () {
