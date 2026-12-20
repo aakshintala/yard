@@ -711,8 +711,10 @@ impl Conductor<'_> {
     }
 
     /// The local check on `commit` failed. A branch that lacks main's head
-    /// is stale: whatever failed, main is merged in and the check runs again
-    /// before any repair or base verdict (D-241-1). When the lane can repair
+    /// is stale: main is merged in and the check runs again before any
+    /// repair or base verdict (D-241-1), unless the failure is a format or
+    /// lint failure, or repeats one that failed on the head the merge of
+    /// main `commit` is was made onto (t-1226): no merge fixes those. When the lane can repair
     /// it (a failed test the base does not share, or no test named), the head
     /// was made by a build or fix job, and that round has not used its
     /// repair, record `check.failed`: the next position sends the job back.
@@ -726,7 +728,32 @@ impl Conductor<'_> {
         result: JobResult,
     ) -> Result<(), Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
-        if self.merge_main_before_rerun(ticket.id, Step::Check, worktree, Vec::new())? {
+        // A format or lint failure, or one that failed again on the merge of
+        // main made for it, is the change's own: no merge of main fixes it,
+        // so it goes on to the repair with none (t-1226).
+        let failures = check_repeat::check_failures(&result.output, &read_report(&result.log));
+        let no_merge = check_repeat::no_merge_fixes(&failures)
+            || !check_repeat::repeated(facts, &commit, &failures).is_empty();
+        let recorded = {
+            let (tests, running) = failure_of(&result.output);
+            Event::CheckFailed {
+                job,
+                commit: commit.clone(),
+                tests,
+                running,
+                log: result.log.clone(),
+            }
+        };
+        if !no_merge
+            && self.merge_main_recording(
+                ticket.id,
+                Step::Check,
+                worktree,
+                Vec::new(),
+                failures,
+                Some(recorded),
+            )?
+        {
             return Ok(());
         }
         // A merge of main (clean or repaired) that fails the check sends the

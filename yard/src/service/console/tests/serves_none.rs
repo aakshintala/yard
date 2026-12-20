@@ -5,7 +5,7 @@ use super::*;
 use crate::store::serves_none_condition;
 
 fn hosts(world: &World) -> Vec<Value> {
-    let value: Value = serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap();
+    let value: Value = serde_json::from_str(body(&owner_get(world, "/api/system"))).unwrap();
     value["hosts"].as_array().unwrap().clone()
 }
 

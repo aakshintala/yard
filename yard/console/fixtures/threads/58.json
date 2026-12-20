@@ -16,6 +16,7 @@
   "last": "Fixed by pinning the time zone. Watching for a week.",
   "closed_at": null,
   "closed_by": null,
+  "resolution": null,
   "work": "flaky-tests",
   "headline": "Fixed by pinning the time zone. Watching for a week.",
   "subscribers": [

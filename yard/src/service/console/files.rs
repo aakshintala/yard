@@ -102,14 +102,17 @@ impl Console {
         }
     }
 
-    /// The file `id` for a session: 401 without one, 404 for an id with
-    /// no row, a removed file or one whose bytes are gone.
+    /// The file `id` for a reader: under `/api/` the one
+    /// [`Console::reader`] let past, on the viewer's page a session (401
+    /// without one); 404 for an id with no row, a removed file or one whose
+    /// bytes are gone.
     fn served(&self, request: &Request<'_>, id: &str) -> Result<FileRow, Box<Answer>> {
         let Ok(id) = id.parse::<i64>() else {
             return Err(Box::new(Answer::error(404, true)));
         };
         let store = Store::open_configured(&self.config.get(), self.clock.clone());
-        let found = store.and_then(|store| match self.signed_in(&store, request)? {
+        let api = request.path.starts_with("/api/");
+        let found = store.and_then(|store| match api || self.signed_in(&store, request)? {
             false => Ok(Err(Box::new(
                 passkey::sign_in("sign in with your passkey").answer(),
             ))),

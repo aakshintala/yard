@@ -1,5 +1,5 @@
 //! `GET /api/needs-you`: the threads the owner owes, oldest first by `last_at`; and
-//! `POST /api/needs-you/dismiss`, which takes alerts out of it (console-api.md, Needs you, Dismiss).
+//! `POST /api/needs-you/dismiss`, which takes alerts and questions out of it (console-api.md, Needs you, Dismiss).
 
 use serde::Deserialize;
 
@@ -39,7 +39,7 @@ pub struct Owed {
     /// Its piece of work or stream; none for General.
     #[serde(default)]
     pub work: Option<String>,
-    /// `question` or `alert`: only an alert may be dismissed.
+    /// `question`, `alert` or `park`: an alert or a question may be dismissed, a park may not.
     #[serde(default)]
     pub kind: String,
     /// The newest post's id; in a standing topic, its newest unread post's.
@@ -63,13 +63,19 @@ impl Owed {
         self.kind == "alert"
     }
 
+    /// A row the owner may dismiss without answering: an alert, or a question, which yardd
+    /// resolves with "Dismissed by the owner" and no answer (console-api.md, Dismiss).
+    pub fn dismissable(&self) -> bool {
+        self.alert() || self.kind == "question"
+    }
+
     /// A park the owner takes, which opens its ticket and no thread.
     pub fn park(&self) -> bool {
         self.kind == "park"
     }
 }
 
-/// `POST <origin>/api/needs-you/dismiss` with the alerts `topics` names, a session write. The
+/// `POST <origin>/api/needs-you/dismiss` with the alerts and questions `topics` names, a session write. The
 /// console's words come back: "Dismissed <n> alerts".
 pub fn dismiss(fetch: &dyn Fetch, origin: &str, topics: &[u64]) -> Result<String, WriteError> {
     let body = serde_json::json!({ "topics": topics });
