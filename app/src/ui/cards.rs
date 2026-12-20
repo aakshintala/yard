@@ -2011,6 +2011,39 @@ mod tests {
     }
 
     #[test]
+    fn a_card_shown_beside_home_opens_a_focused_note_field_and_sends_the_note() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, (1200.0, 1400.0), 10);
+        assert!(
+            has(&rt, "rail") && has(&rt, "home"),
+            "the card is not on Home"
+        );
+        click(&mut rt, "pick-18-B");
+        click(&mut rt, "add-note-18");
+        assert!(has(&rt, "note-18") && !has(&rt, "add-note-18"));
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
+        assert!(
+            focused
+                .as_ref()
+                .is_some_and(|p| p.contains("/note-18/") && p.ends_with("/input")),
+            "focus is not on the note field: {focused:?}"
+        );
+        typed(&mut rt, "note-18", "Only for approvals");
+        click(&mut rt, "send-answer-18");
+        let bodies = sent(&fake, "/api/questions/18/answer");
+        assert_eq!(bodies.len(), 1);
+        assert!(
+            bodies[0].to_string().contains("Only for approvals"),
+            "{:?}",
+            bodies[0]
+        );
+    }
+
+    #[test]
     fn a_note_not_sent_is_there_when_the_app_opens_again_on_the_same_file() {
         let fake = Arc::new(Fake::console());
         let dir = std::env::temp_dir().join(format!("yard-app-note-{}", std::process::id()));
