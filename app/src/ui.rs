@@ -89,6 +89,7 @@ mod emoji;
 pub mod enrol;
 mod hide;
 pub mod icons;
+mod last;
 mod lines;
 pub mod links;
 pub mod mac;
@@ -97,6 +98,7 @@ pub mod mark;
 mod measure;
 mod new_thread;
 mod notify;
+mod notify_buttons;
 mod owner_cards;
 mod pause;
 mod phone_box;
@@ -162,6 +164,9 @@ pub struct Device {
     /// The pane is drawn as a card, with the line under its header (`card`). `None` under 900
     /// points and on the iPhone, and on a screen drawn outside the Mac's shell. Set by `wide`.
     pub card: Option<card::Card>,
+    /// The system asks for reduced motion: the full-size image fades as a drag closes it rather
+    /// than following the finger (t-1168). Set when drawn.
+    pub reduced_motion: bool,
 }
 
 impl Device {
@@ -182,6 +187,7 @@ impl Device {
             formatting: true,
             new_thread: false,
             card: None,
+            reduced_motion: false,
         }
     }
 }
@@ -219,6 +225,9 @@ pub struct State {
     /// Reads whose answer has arrived, stale or not; lets a test wait for one.
     #[cfg(test)]
     pub landed: u32,
+    /// Answers of `run` applied on the UI thread; lets a test wait for the answer it asked for.
+    #[cfg(test)]
+    pub(crate) ran: u32,
     /// The open screens, by id, the one drawn last on top. Rune's stack holds the ids; a screen
     /// it has popped stays here until its slide out is over.
     nav: NavigationStackState<u64>,
@@ -230,6 +239,8 @@ pub struct State {
     due: Option<f64>,
     /// Where pictures are kept between launches, by their hash.
     pictures: Option<PathBuf>,
+    /// Where how the last launch ended is kept, to send once the session is back (`ended`).
+    ended: Option<PathBuf>,
     /// The hashes of the pictures asked for and not failed: each is asked for once.
     asked: HashSet<String>,
     /// Pictures whose load has ended, drawn or not; lets a test wait for one.
@@ -241,6 +252,10 @@ pub struct State {
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
     spare: TextEdit,
+    /// What a date picker's edit lands in when its thread has closed under it.
+    spare_date: rune_kit::DateFieldState,
+    /// The same for a date-and-time picker's edit.
+    spare_moment: rune_kit::DateTimeFieldState,
     /// Replies on their way, by the origin and thread they go to: the number of the send, so a
     /// screen of that thread opened before its answer holds Send (`thread::send`).
     going: HashMap<(String, u64), u64>,
@@ -312,6 +327,8 @@ pub struct State {
     pub(crate) keep_session: bool,
     /// The state `--measure-state` puts the window in (`measure.rs`).
     measure: Option<measure::Run>,
+    /// The last System and Tickets reads that landed, drawn when either opens again (`last`).
+    last: last::Last,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -344,12 +361,14 @@ impl State {
             Credentials::system()
         };
         image::forget(handle.as_ref());
+        attach::thumb::start(attach::dir(prefs.path()));
         State {
             passkey: platform::passkey(handle.as_ref()),
             keychain,
             signin: signin::SignIn::default(),
             enrol: enrol::Enrol::default(),
             pictures: crate::pictures::dir(prefs.path()),
+            ended: crate::ended::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
             notify: notify::Status::default(),
@@ -369,6 +388,7 @@ impl State {
             unsaved: false,
             keep_session: true,
             measure: None,
+            last: last::Last::default(),
             spare_zoom: StageZoom::default(),
             spare_swipe: Default::default(),
             dismissals: Default::default(),
@@ -397,6 +417,8 @@ impl State {
             settings_landed: 0,
             #[cfg(test)]
             landed: 0,
+            #[cfg(test)]
+            ran: 0,
             nav: stack(0),
             screens: vec![(0, screen)],
             next: 1,
@@ -405,6 +427,8 @@ impl State {
             opened: 0,
             thread_due: None,
             spare: TextEdit::default(),
+            spare_date: rune_kit::DateFieldState::empty(),
+            spare_moment: rune_kit::DateTimeFieldState::empty(),
             going: HashMap::new(),
             sends: 0,
             acts: post_actions::Acts::new(),
@@ -636,6 +660,7 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
         mac::shown(st, visible, tx);
     }
     st.hidden = !visible;
+    crate::ended::front(visible);
     if visible {
         notify::refresh(st);
     }
@@ -665,6 +690,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= thread::reveal(st, tx);
     changed |= places::tick(st, tx);
     changed |= thread::fade(st, now);
+    changed |= image::tick(st, now, tx);
     changed |= system::reveal(st, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
@@ -673,7 +699,6 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
     mac::sync(st);
-    changed |= post_actions::sync(st);
     changed |= shelf::sync(st);
     if home::pulled(st) {
         home::refresh(st);
@@ -807,7 +832,13 @@ fn run<T: Send + 'static>(
     let fetch = Arc::clone(&st.fetch);
     rune::task::spawn("read", move || {
         let answer = work(&*fetch);
-        handle.update(move |st, tx| done(st, answer, tx));
+        handle.update(move |st, tx| {
+            done(st, answer, tx);
+            #[cfg(test)]
+            {
+                st.ran += 1;
+            }
+        });
         #[cfg(test)]
         posted::bump();
     })
@@ -927,6 +958,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         },
         band,
         unsaved: st.unsaved,
+        reduced_motion: cx.is_reduced_motion(),
         text_size: st.text_size,
         formatting: st.formatting,
         new_thread: st.new_thread,
@@ -982,6 +1014,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     new_thread::layer(st, &k, &mut layer);
     shelf::layer(st, &k, &mut layer);
     post_actions::layer(st, &k, cx, &mut layer);
+    cards::layer(st, &k, &mut layer);
     thread::menu::layer(st, &k, cx, &mut layer);
     thread::bar::moving::layer(st, &k, &mut layer);
     setting::layer(st, &k, &mut layer);
@@ -1328,8 +1361,16 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     let count = handle.clone();
     // A press on a notification, set before the app runs so the one that launched it comes too.
     let pressed = handle.clone();
-    crate::platform::notify::on_press(move |thread| {
-        pressed.update(move |st, _| notify::pressed(st, thread));
+    crate::platform::notify::on_press(move |press| {
+        use crate::platform::notify::Press;
+        pressed.update(move |st, _| match press {
+            Press::Open(thread) => notify::pressed(st, thread),
+            Press::Answer {
+                allow,
+                card,
+                origin,
+            } => notify_buttons::pressed(st, allow, card, origin),
+        });
     });
     app.init(move || {
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));

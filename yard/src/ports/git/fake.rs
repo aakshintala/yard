@@ -97,6 +97,10 @@ pub struct FakeGit {
     workflows: RefCell<Vec<String>>,
     /// What `workflow_files` returns.
     workflow_files: RefCell<Vec<WorkflowFile>>,
+    /// The workflow paths main changed after the branch forked, which the
+    /// branch never touched: `workflow_files`' `behind`. GitHub refuses a
+    /// first push while any is left; a clean `merge_main` clears them.
+    workflow_behind: RefCell<Vec<String>>,
     /// The remote branch's head `workflow_files` read: `None`, no branch.
     remote_head: RefCell<Option<CommitSha>>,
     /// The commit the next push rebuilds the head as, on the remote head.
@@ -322,6 +326,7 @@ impl FakeGit {
             pushed_paths_of: RefCell::new(HashMap::new()),
             workflows: RefCell::new(Vec::new()),
             workflow_files: RefCell::new(Vec::new()),
+            workflow_behind: RefCell::new(Vec::new()),
             remote_head: RefCell::new(None),
             rebuild: RefCell::new(None),
             closed_workflows: RefCell::new(Vec::new()),
@@ -611,6 +616,12 @@ impl FakeGit {
     /// What `workflow_files` returns from now on.
     pub fn set_workflow_files(&self, files: &[WorkflowFile]) {
         *self.workflow_files.borrow_mut() = files.to_vec();
+    }
+
+    /// The workflow paths main changed after the branch forked and the
+    /// branch never touched, from now on (`WorkflowFiles::behind`).
+    pub fn set_workflow_behind(&self, paths: &[&str]) {
+        *self.workflow_behind.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
     }
 
     /// The remote branch's head `workflow_files` reads from now on; `None`
@@ -1434,6 +1445,7 @@ impl Git for FakeGit {
         Ok(WorkflowFiles {
             remote: self.remote_head.borrow().clone(),
             files: self.workflow_files.borrow().clone(),
+            behind: self.workflow_behind.borrow().clone(),
         })
     }
 
@@ -1648,6 +1660,22 @@ impl Git for FakeGit {
                     .to_string(),
             });
         }
+        // As GitHub: a new branch whose workflow files differ from main's
+        // tip is refused to a token without `workflows`, though its own
+        // commits change none (t-1170).
+        let behind = self.workflow_behind.borrow();
+        if self.remote_head.borrow().is_none()
+            && let Some(path) = behind.first()
+        {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!(
+                    "git push failed: remote: refusing to allow a GitHub App to create or \
+                     update workflow `{path}` without `workflows` permission"
+                ),
+            });
+        }
+        drop(behind);
         let mut head = self.head.borrow().clone().ok_or(PortError::Failed {
             port: "git",
             message: "nothing to push: the branch has no commit".to_string(),
@@ -1698,6 +1726,8 @@ impl Git for FakeGit {
                 let onto = self.branch_head();
                 self.main_merges.borrow_mut().insert(commit.clone(), onto);
                 *self.head.borrow_mut() = Some(commit.clone());
+                // The merge brought main's workflow files.
+                self.workflow_behind.borrow_mut().clear();
             }
             MergeMain::Conflict { main, paths } => {
                 let head = self.branch_head();

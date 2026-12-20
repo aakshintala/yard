@@ -60,6 +60,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         // the access check (`access_tests::check`).
         text_size: 100,
         card: None,
+        reduced_motion: false,
     }
 }
 
@@ -139,11 +140,14 @@ pub(crate) fn read<T: 'static>(rt: &mut Runtime<State>, f: impl FnOnce(&State) -
 }
 
 /// Draws frames until `done` holds: a read runs off the UI thread and lands on a frame.
+#[track_caller]
 pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
     until_within(rt, Duration::from_secs(10), done);
 }
 
 /// `until` with its own limit, for a run of several reads on a host busy with the whole suite.
+/// A read that never lands fails at the caller's line, with how long it waited.
+#[track_caller]
 pub(crate) fn until_within(
     rt: &mut Runtime<State>,
     limit: Duration,
@@ -156,7 +160,12 @@ pub(crate) fn until_within(
             rt.frame(1.0 / 60.0);
             return;
         }
-        assert!(start.elapsed() < limit, "the read never landed");
+        let waited = start.elapsed();
+        assert!(
+            waited < limit,
+            "the read never landed in {waited:?} (waited at {})",
+            std::panic::Location::caller()
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -462,6 +471,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "confirm-state-D-118-2",
         "question-18",
         "question-34",
+        "note-18",
         "form-18",
         "permission-19",
         "owner-card-60",
@@ -783,6 +793,30 @@ fn first_difference(kept: &str, now: &str) -> Option<String> {
             }
         }
     }
+}
+
+#[test]
+fn a_wait_that_times_out_says_how_long_it_waited_and_where() {
+    let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);
+    let line = line!() + 2;
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        until_within(&mut rt, Duration::from_millis(20), |_| false);
+    }));
+    let message = *caught.unwrap_err().downcast::<String>().unwrap();
+    let rest = message
+        .strip_prefix("the read never landed in ")
+        .unwrap_or_else(|| panic!("unexpected message: {message}"));
+    let (waited, at) = rest.split_once(" (waited at ").unwrap();
+    let secs: f64 = waited
+        .strip_suffix("ms")
+        .map(|ms| ms.parse::<f64>().unwrap() / 1000.0)
+        .or_else(|| waited.strip_suffix('s').map(|s| s.parse().unwrap()))
+        .unwrap_or_else(|| panic!("no duration in: {message}"));
+    assert!(secs >= 0.02, "waited {secs}s, less than the limit");
+    assert!(
+        at.starts_with(&format!("{}:{line}:", file!())),
+        "caller location not named: {message}"
+    );
 }
 
 #[test]
@@ -1696,6 +1730,13 @@ fn a_pull_past_the_top_reads_again() {
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
     let before = fake.asked().len();
+    pull_down(&mut rt);
+    until(&mut rt, |st| st.landed == 2);
+    assert_eq!(fake.asked().len(), before + 3, "one pull reads once");
+}
+
+/// A finger dragged down 360 points from near the top of the window, then lifted.
+fn pull_down(rt: &mut Runtime<State>) {
     let t = 1.0;
     rt.touch(1, rune::TouchPhase::Started, 200.0, 200.0, t);
     for i in 1..=12 {
@@ -1709,8 +1750,40 @@ fn a_pull_past_the_top_reads_again() {
         rt.frame(1.0 / 60.0);
     }
     rt.touch(1, rune::TouchPhase::Ended, 200.0, 560.0, t + 0.3);
-    until(&mut rt, |st| st.landed == 2);
-    assert_eq!(fake.asked().len(), before + 3, "one pull reads once");
+}
+
+/// Home with nothing owed and no channel or role listed, so its rows fit the phone.
+fn nearly_empty(path: &str, body: &mut serde_json::Value) {
+    if path.ends_with("/api/nav") {
+        body["works"] = serde_json::json!([]);
+        body["direct"] = serde_json::json!([]);
+    }
+    if path.ends_with("/api/needs-you") {
+        body["alerts"] = serde_json::json!([]);
+        body["topics"] = serde_json::json!([]);
+    }
+}
+
+#[test]
+fn a_list_shorter_than_its_view_can_be_pulled_to_read_again() {
+    let mut rt = home_over(&Console::new(nearly_empty), PHONE);
+    let before = read(&mut rt, |st| st.landed);
+    let max = rt
+        .scroll_max_f64("home-list")
+        .expect("Home's list scrolls")
+        .1;
+    assert_eq!(max, 0.0, "the rows fit, with no extra point to pan");
+    pull_down(&mut rt);
+    // Frames a tenth of a millisecond apart, so the ten-second clock cannot be what reads.
+    let start = Instant::now();
+    while read(&mut rt, |st| st.landed) == before {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the pull read again"
+        );
+        rt.frame(1e-4);
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// A console that serves the fixtures, each edited by `edit(path, body)` first, and answers 500

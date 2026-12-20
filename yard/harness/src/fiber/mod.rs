@@ -132,7 +132,8 @@ pub fn model_reference(model: &str) -> &str {
 /// Fiber has no effort setting, only a thinking level, and its names are
 /// the job's (`low` to `max`; docs/model-routing.md, "Thinking"). A new
 /// session takes it as `-c thinking=<level>`; a resumed one is switched
-/// with a `model` command (see [`hub::HubRequest::thinking`]).
+/// with a `model` command (see [`hub::HubRequest::thinking`]), unless its
+/// last job ran at the same model and level ([`Spec::resume_same_level`]).
 fn thinking_override(effort: Option<&str>) -> Vec<String> {
     effort
         .filter(|e| !e.is_empty())
@@ -246,7 +247,11 @@ pub(crate) fn attempt(
         bounds: hub::Bounds::default(),
         overrides: start_overrides(spec),
         env: session_env(spec),
-        thinking: spec.effort.clone().filter(|e| !e.is_empty()),
+        // A resumed session already at the job's level needs no switch.
+        thinking: spec
+            .effort
+            .clone()
+            .filter(|e| !e.is_empty() && !(spec.resume.is_some() && spec.resume_same_level)),
         add_dirs: Vec::new(),
         resume: spec.resume.clone(),
     };

@@ -327,18 +327,17 @@ fn a_long_list_of_writes_is_whole_under_the_alerts_detail() {
             "{write} not in the detail"
         );
     }
+    crate::store::cards::tests::assert_budget("compacted", &alert.body);
+    // The writes line is past the template's three lines: it leads the
+    // detail, the count true of what it shows.
+    let line = detail
+        .lines()
+        .find(|line| line.starts_with("- A-"))
+        .expect("the writes line in the detail");
+    let shown = line.matches("post P-").count();
     assert!(
-        alert.body.len() <= crate::store::cards::BODY_MAX_BYTES,
-        "{}",
-        alert.body.len()
-    );
-    let shown = alert.body.matches("post P-").count();
-    assert!(
-        alert
-            .body
-            .ends_with(&format!(", and {} more", 3500 - shown)),
-        "{}",
-        alert.body
+        line.ends_with(&format!(", and {} more", 3500 - shown)),
+        "{line}"
     );
 }
 

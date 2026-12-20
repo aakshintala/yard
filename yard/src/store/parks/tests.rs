@@ -75,10 +75,13 @@ fn a_park_moved_to_the_owner_says_who_moved_it_and_why_with_both_controls() {
         "{}",
         root.body
     );
-    for control in crate::store::cards::park_controls() {
-        assert!(root.body.contains(&control), "{}", root.body);
-    }
     let detail = root.detail.as_deref().unwrap();
+    // The controls open the detail fold; the text keeps the template.
+    for control in crate::store::cards::park_controls() {
+        assert!(detail.contains(&control), "{detail}");
+        assert!(!root.body.contains(&control), "{}", root.body);
+    }
+    crate::store::cards::tests::assert_budget("moved park", &root.body);
     assert!(
         detail.contains("ci red") && detail.contains("moved by flywheel"),
         "{detail}"
@@ -140,8 +143,9 @@ fn a_park_moved_with_a_huge_reason_keeps_the_post_size_limit() {
         detail.len()
     );
     for control in crate::store::cards::park_controls() {
-        assert!(root.body.contains(&control), "the controls stay whole");
+        assert!(detail.contains(&control), "the controls stay whole");
     }
+    crate::store::cards::tests::assert_budget("huge park", &root.body);
 }
 
 #[test]
@@ -907,6 +911,9 @@ fn a_host_alert_from_before_cards_had_a_detail_is_found_and_closed() {
     use crate::store::cards::host_legacy_prefix;
 
     let (store, _) = store();
+    let text = "Host lane-host has had no worker for over 600 s (down since 5 ms since \
+                the epoch). If it will not return, `yard host forget lane-host` parks \
+                its tickets.";
     let old = store
         .new_post(&NewPost {
             sender: "yardd".into(),
@@ -914,11 +921,16 @@ fn a_host_alert_from_before_cards_had_a_detail_is_found_and_closed() {
             kind: PostKind::Alert,
             ticket: None,
             reply_to: None,
-            body: "Host lane-host has had no worker for over 600 s (down since 5 ms since \
-                   the epoch). If it will not return, `yard host forget lane-host` parks \
-                   its tickets."
-                .into(),
+            body: text.into(),
         })
+        .unwrap();
+    // Written before the one template: its text whole, and no detail.
+    store
+        .conn
+        .execute(
+            "UPDATE posts SET body = ?2, detail = NULL WHERE id = ?1",
+            rusqlite::params![old.id, text],
+        )
         .unwrap();
     let key = "host lane-host";
     assert_eq!(store.open_card(key).unwrap(), None, "only by its words");

@@ -1472,3 +1472,58 @@ fn the_app_site_association_is_read_on_the_bare_rp_id_host() {
         assert_eq!(status(&answer), "421", "{host}");
     }
 }
+
+/// Every read the System and Tickets screens make answers while another
+/// connection holds the store's write lock, as the conductor does mid-pass:
+/// none waits on the lock (t-1178). The read runs on a thread and the test
+/// waits a bounded time for it, so it asserts completion, not latency.
+#[test]
+fn the_system_and_tickets_reads_answer_while_the_write_lock_is_held() {
+    let world = world("reads-under-write-lock", Duration::from_secs(30));
+    let new = NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: "A ticket".to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let ticket = world.store.new_ticket(&new).unwrap().id;
+    world
+        .store
+        .claim(ticket, &holder("lane-host"), Duration::from_secs(60))
+        .unwrap();
+    let writer = rusqlite::Connection::open(&world.config.database).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for path in ["/api/system", "/api/tickets", "/api/rounds?days=7"] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let addr = world.addr;
+        std::thread::spawn(move || {
+            let _ = tx.send(get(addr, path));
+        });
+        // The lock is still held when the answer arrives; 30 s is far past any
+        // scheduling delay, and only a read stuck on the lock reaches it.
+        let answer = rx
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|_| panic!("{path} waited on the write lock"));
+        assert_eq!(status(&answer), "200", "{path}");
+    }
+    writer.execute_batch("ROLLBACK").unwrap();
+}
+
+#[test]
+fn a_json_answer_marks_its_serialising_apart_from_the_write() {
+    timing::start();
+    let answer = Answer::json(200, &serde_json::json!({ "n": 1 }));
+    assert_eq!(answer.body, br#"{"n":1}"#);
+    assert_eq!(timing::marked(), ["serialize"]);
+    timing::mark("write");
+    let line = timing::finish("GET /api/tickets", Duration::ZERO).unwrap();
+    let parts = line.split_once(": ").unwrap().1;
+    assert!(
+        parts.starts_with("serialize ") && parts.contains(", write "),
+        "{line}"
+    );
+}

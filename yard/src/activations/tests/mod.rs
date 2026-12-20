@@ -9,6 +9,7 @@
 mod attach;
 mod compaction;
 mod cost;
+mod declared;
 mod ends;
 mod failures;
 mod handoff;
@@ -21,6 +22,7 @@ mod sessions;
 mod standing;
 mod standup;
 mod starts;
+mod ticket_wait;
 mod triggers;
 
 use std::path::Path;

@@ -1068,6 +1068,9 @@ pub fn always_applied(command: &Command) -> bool {
                     | ActivationCommand::Restored { .. }
                     // New with permission prompts (harness.md, H12).
                     | ActivationCommand::Permission { .. }
+                    // New with declared ends and a park's wait on a ticket (roles.md
+                    // section 3; D-1156-1, D-1174-1).
+                    | ActivationCommand::End { .. }
             }
     )
 }

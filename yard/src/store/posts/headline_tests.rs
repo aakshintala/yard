@@ -100,10 +100,10 @@ fn a_template_is_fitted_not_refused_and_written_as_the_first_line() {
         made.body,
         format!("{MAIN_RED_HEADLINE}\n\nThe check failed on abc.")
     );
-    // A template longer than 140 bytes is cut, not refused.
+    // A template longer than 70 characters is cut, not refused.
     let long = "w".repeat(200);
     let made = store.new_post_headed(&alert, &[], &long).unwrap();
-    assert_eq!(made.headline(), fit_headline(&long));
+    assert_eq!(made.headline(), fit_template(&long));
     // A body already led by its headline is not led twice.
     let led = NewPost {
         kind: PostKind::Alert,

@@ -11,8 +11,8 @@ use std::sync::Arc;
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::MissingImage;
 use rune_kit::{
-    Button, ButtonVariant, Checkbox, Kit, Markdown, RadioGroup, RadioItem, Slider, TextArea,
-    TextInput,
+    Button, ButtonVariant, Checkbox, DateField, DateFieldState, DateTimeField, DateTimeFieldState,
+    DateTimeValue, DateValue, Kit, Markdown, RadioGroup, RadioItem, Slider, TextArea, TextInput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -57,6 +57,9 @@ pub struct Cards {
     unfolded: HashSet<u64>,
     /// Each live form card's controls, from its starting values.
     forms: HashMap<u64, Form>,
+    /// Each question card's own note, opened with its Add a note, by post: the note its Send
+    /// answer sends with the option (t-1166).
+    notes: HashMap<u64, TextEdit>,
     /// Permission cards whose Deny opened its note.
     deny: HashMap<u64, TextEdit>,
     /// Permission inputs opened with "Show all".
@@ -83,8 +86,10 @@ enum Whole {
     Failed,
 }
 
-/// What an option answer sent besides the option: the reply box's draft as it was, the note
-/// written from it, and the files uploaded for it.
+/// What an option answer sent besides the option: the card's note, and the files uploaded for
+/// it from the reply box. `draft` is the reply box's draft to clear once the answer is shown
+/// taken; an answer no longer sends the draft (t-1166), so it is empty, but a copy kept by an
+/// older build may hold one.
 #[derive(Default, Clone, Serialize, Deserialize)]
 pub struct Submitted {
     pub draft: String,
@@ -130,10 +135,35 @@ impl Cards {
         self.unsure.iter().map(|(p, s)| (*p, s.clone())).collect()
     }
 
-    /// Cards with the answers that got no reply when the thread was last open.
-    pub fn restored(unsure: Vec<(u64, Submitted)>) -> Self {
+    /// The question cards' open notes, to keep with the app's settings: leaving the thread or
+    /// the app must not lose a note not yet sent (t-1166).
+    pub fn kept_notes(&self) -> Vec<(u64, String)> {
+        let mut out: Vec<(u64, String)> = self
+            .notes
+            .iter()
+            .map(|(p, e)| (*p, e.text.clone()))
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// The note `post`'s card sends with its option: empty when none is written.
+    pub fn note(&self, post: u64) -> String {
+        self.notes
+            .get(&post)
+            .map(|e| e.text.trim().to_owned())
+            .unwrap_or_default()
+    }
+
+    /// Cards with the answers that got no reply, and the notes open, when the thread was last
+    /// open.
+    pub fn restored(unsure: Vec<(u64, Submitted)>, notes: Vec<(u64, String)>) -> Self {
         Cards {
             unsure: unsure.into_iter().collect(),
+            notes: notes
+                .into_iter()
+                .map(|(p, n)| (p, TextEdit::new(n)))
+                .collect(),
             ..Cards::default()
         }
     }
@@ -146,7 +176,7 @@ impl Cards {
 
     /// A read landed: what the thread now says settles what the owner had open. A card that is
     /// no longer waiting for the owner (answered here or by another client, expired, or its
-    /// thread closed) loses its pick and its error, and an answer that got no reply is known
+    /// thread closed) loses its pick, its note and its error, and an answer that got no reply is known
     /// not to have been taken when its card still waits. Gives what the answers the read shows
     /// taken had sent besides their option: the reply box is done with it.
     pub fn settle(&mut self, thread: &client::Thread) -> Vec<Submitted> {
@@ -162,6 +192,7 @@ impl Cards {
             self.pick = None;
         }
         self.errors.retain(|post, _| waits(*post));
+        self.notes.retain(|post, _| waits(*post));
         let mut taken = Vec::new();
         for (post, sent) in std::mem::take(&mut self.unsure) {
             if waits(post) {
@@ -182,9 +213,14 @@ impl Cards {
     }
 }
 
-/// A form card's values as the controls hold them: text boxes in `edits`, the rest in `values`.
+/// A form card's values as the controls hold them: text boxes in `edits`, a date with no time in
+/// `dates` and one with a time in `moments` (Rune's date pickers), the rest in `values`.
 struct Form {
     edits: HashMap<String, TextEdit>,
+    dates: HashMap<String, DateFieldState>,
+    moments: HashMap<String, DateTimeFieldState>,
+    /// Each date's label, for its calendar drawn over the window.
+    labels: HashMap<String, String>,
     values: Map<String, Value>,
 }
 
@@ -192,15 +228,30 @@ impl Form {
     fn start(card: &FormCard, values: &Map<String, Value>) -> Form {
         let mut form = Form {
             edits: HashMap::new(),
+            dates: HashMap::new(),
+            moments: HashMap::new(),
+            labels: HashMap::new(),
             values: Map::new(),
         };
         for f in &card.fields {
             let Some((key, _)) = f.named() else { continue };
             let v = values.get(key).cloned().unwrap_or(Value::Null);
-            let boxed = match f {
-                Field::Text { .. } | Field::Date { .. } => {
-                    Some(v.as_str().unwrap_or("").to_owned())
+            if let Field::Date { time, label, .. } = f {
+                form.labels.insert(key.to_owned(), label.clone());
+                // A start that is not a day (and minute) on the calendar starts the picker empty.
+                let start = v.as_str();
+                if *time {
+                    let at = start.and_then(DateTimeValue::parse);
+                    form.moments
+                        .insert(key.to_owned(), DateTimeFieldState::new(at));
+                } else {
+                    let day = start.and_then(DateValue::parse);
+                    form.dates.insert(key.to_owned(), DateFieldState::new(day));
                 }
+                continue;
+            }
+            let boxed = match f {
+                Field::Text { .. } => Some(v.as_str().unwrap_or("").to_owned()),
                 Field::Number {
                     min: Some(_),
                     max: Some(_),
@@ -222,6 +273,21 @@ impl Form {
     }
 
     fn value(&self, key: &str) -> Value {
+        if let Some(d) = self.dates.get(key) {
+            return Value::String(d.value().map(|d| d.to_string()).unwrap_or_default());
+        }
+        if let Some(d) = self.moments.get(key) {
+            // `YYYY-MM-DDTHH:MM`: Rune's own text adds the seconds the card has no field for.
+            let at = d.value().map(|d| {
+                format!(
+                    "{}T{:02}:{:02}",
+                    d.date(),
+                    d.time().hour(),
+                    d.time().minute()
+                )
+            });
+            return Value::String(at.unwrap_or_default());
+        }
         match self.edits.get(key) {
             Some(e) => Value::String(e.text.clone()),
             None => self.values.get(key).cloned().unwrap_or(Value::Null),
@@ -357,6 +423,40 @@ fn edit<'a>(st: &'a mut State, id: u64, post: u64, key: Option<&str>) -> &'a mut
         .unwrap_or(spare)
 }
 
+/// The text box of question card `post`'s note in thread `id`, or a spare one when the thread
+/// or the note has gone under an edit.
+fn note_edit(st: &mut State, id: u64, post: u64) -> &mut TextEdit {
+    let State {
+        screens,
+        spare,
+        nav,
+        ..
+    } = st;
+    screens
+        .iter_mut()
+        .filter(|(i, _)| nav.entries().contains(i))
+        .find_map(|(_, s)| match s {
+            Screen::Thread(t) if t.id == id => t.cards.notes.get_mut(&post),
+            _ => None,
+        })
+        .unwrap_or(spare)
+}
+
+/// [`note_edit`] for a text box, which wants a closure over any borrow of the state.
+fn note_edits(id: u64, post: u64) -> impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static {
+    move |st| note_edit(st, id, post)
+}
+
+/// Add a note on question card `post` of thread `id`: opens the card's note, kept from then
+/// on, and puts the cursor in it (on iPhone the keyboard comes up with it).
+fn open_note(st: &mut State, tx: &mut Tx, id: u64, post: u64) {
+    if let Some(c) = cards(st, id) {
+        c.notes.entry(post).or_default();
+    }
+    super::thread::keep_notes(st, id);
+    tx.focus(format!("note-{post}"), true);
+}
+
 /// [`edit`] for a text box, which wants a closure over any borrow of the state.
 fn edits(
     id: u64,
@@ -364,6 +464,116 @@ fn edits(
     key: Option<String>,
 ) -> impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static {
     move |st| edit(st, id, post, key.as_deref())
+}
+
+/// The date picker of a form field in thread `id`, by its key; a spare one when the thread or
+/// the card has gone under an edit.
+fn date(
+    id: u64,
+    post: u64,
+    key: String,
+) -> impl for<'a> Fn(&'a mut State) -> &'a mut DateFieldState + 'static {
+    move |st| {
+        let State {
+            screens,
+            spare_date,
+            nav,
+            ..
+        } = st;
+        screens
+            .iter_mut()
+            .filter(|(i, _)| nav.entries().contains(i))
+            .find_map(|(_, s)| match s {
+                Screen::Thread(t) if t.id == id => {
+                    t.cards.forms.get_mut(&post)?.dates.get_mut(&key)
+                }
+                _ => None,
+            })
+            .unwrap_or(spare_date)
+    }
+}
+
+/// The date-and-time picker of a form field, as `date` finds a day's.
+fn moment(
+    id: u64,
+    post: u64,
+    key: String,
+) -> impl for<'a> Fn(&'a mut State) -> &'a mut DateTimeFieldState + 'static {
+    move |st| {
+        let State {
+            screens,
+            spare_moment,
+            nav,
+            ..
+        } = st;
+        screens
+            .iter_mut()
+            .filter(|(i, _)| nav.entries().contains(i))
+            .find_map(|(_, s)| match s {
+                Screen::Thread(t) if t.id == id => {
+                    t.cards.forms.get_mut(&post)?.moments.get_mut(&key)
+                }
+                _ => None,
+            })
+            .unwrap_or(spare_moment)
+    }
+}
+
+/// A form card's date picker, as `field` draws it and `layer` draws its open calendar again.
+fn date_field(
+    d: &DateFieldState,
+    label: &str,
+    on: bool,
+    id: u64,
+    post: u64,
+    key: &str,
+) -> DateField {
+    DateField::new(d)
+        .key(format!("date-{post}-{key}"))
+        .label(label)
+        .read_only(!on)
+        .on_edit(date(id, post, key.to_owned()))
+}
+
+/// A form card's date-and-time picker, drawn as `date_field` is; its calendar keeps the time.
+fn moment_field(
+    d: &DateTimeFieldState,
+    label: &str,
+    on: bool,
+    id: u64,
+    post: u64,
+    key: &str,
+) -> DateTimeField {
+    DateTimeField::new(d)
+        .key(format!("date-{post}-{key}"))
+        .label(label)
+        .read_only(!on)
+        .on_edit(moment(id, post, key.to_owned()))
+}
+
+/// The open calendar of a form card's date picker, over the window: the card draws the field in
+/// its thread, and Rune anchors the calendar to it by its key.
+pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
+    let open = st
+        .screens
+        .iter()
+        .filter(|(i, _)| st.nav.entries().contains(i))
+        .filter_map(|(_, s)| match s {
+            Screen::Thread(t) if !t.cards.sending => Some(t),
+            _ => None,
+        });
+    for t in open {
+        for (post, form) in &t.cards.forms {
+            for (key, d) in form.dates.iter().filter(|(_, d)| d.is_picker_open()) {
+                let label = form.labels.get(key).map_or(key.as_str(), String::as_str);
+                drop(date_field(d, label, true, t.id, *post, key).build(k, layer));
+            }
+            for (key, d) in form.moments.iter().filter(|(_, d)| d.is_picker_open()) {
+                let label = form.labels.get(key).map_or(key.as_str(), String::as_str);
+                drop(moment_field(d, label, true, t.id, *post, key).build_with_picker(k, layer));
+            }
+        }
+    }
 }
 
 fn set_value(st: &mut State, id: u64, post: u64, key: &str, v: Value) {
@@ -953,17 +1163,38 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                     )),
             );
         }
-        // The note is the reply box's draft, sent with the option (`answer_of`): Add a note
-        // takes the owner there. With an option picked, the card's own Send answer sends it;
-        // the box's Send never does (console-api.md, The question card).
-        let mut foot = row().w_full().gap(8.0).center_y().flex_wrap().child(
-            Button::new("Add a note")
-                .variant(ButtonVariant::Ghost)
-                .on_press(|_: &mut State, tx: &mut Tx| tx.focus("reply", true))
+        // The note is the card's own field, opened by Add a note under the choices and sent
+        // with the option (`answer_of`); once open, Add a note is gone (t-1166). With an option
+        // picked, the card's own Send answer sends it; the box's Send never does
+        // (console-api.md, The question card).
+        let field = t.cards.notes.get(&p.id).map(|edit| {
+            let post = p.id;
+            TextArea::new(edit)
+                .label(format!("Note for {}", home::name(&p.sender)))
+                .placeholder("Note")
+                .auto_grow(1, 5)
+                .width(None)
+                .return_inserts_newline(true)
+                .on_edit(note_edits(id, post))
+                .on_change(move |st: &mut State, _: &mut Tx| super::thread::keep_notes(st, id))
                 .build(k)
-                .key(format!("add-note-{}", p.id)),
-        );
+                .key(format!("note-{post}"))
+        });
+        let mut foot = row().w_full().gap(8.0).center_y().flex_wrap();
+        let mut bare = true;
+        if field.is_none() {
+            bare = false;
+            let post = p.id;
+            foot = foot.child(
+                Button::new("Add a note")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |st: &mut State, tx: &mut Tx| open_note(st, tx, id, post))
+                    .build(k)
+                    .key(format!("add-note-{post}")),
+            );
+        }
         if t.cards.pick.as_ref().is_some_and(|(post, _)| *post == p.id) {
+            bare = false;
             foot = foot.child(el().grow(1.0)).child(
                 Button::new("Send answer")
                     .disabled(t.sending || t.checking())
@@ -972,7 +1203,13 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                     .key(format!("send-answer-{}", p.id)),
             );
         }
-        out = out.child(picks).child(foot);
+        out = out.child(picks);
+        if let Some(field) = field {
+            out = out.child(field);
+        }
+        if !bare {
+            out = out.child(foot);
+        }
     } else if let Some((a, o)) = a.as_ref().and_then(|a| Some((a, a.opt?))) {
         out = out.child(
             line(format!("{}: {}, {}", whose(a.post), o.key, o.label), k)
@@ -1124,14 +1361,23 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
             s.build(k)
         }
         Field::Number { .. } => boxed(&form.edits.get(key).cloned().unwrap_or_default(), ""),
-        Field::Date { time, .. } => boxed(
-            &form.edits.get(key).cloned().unwrap_or_default(),
-            if *time {
-                "YYYY-MM-DDTHH:MM"
-            } else {
-                "YYYY-MM-DD"
-            },
-        ),
+        Field::Date { time: false, .. } => {
+            let d = form
+                .dates
+                .get(key)
+                .cloned()
+                .unwrap_or_else(DateFieldState::empty);
+            // The calendar opens over the window, drawn by `layer`; the card draws the field.
+            date_field(&d, label, on, id, post, key).build(k, &mut Vec::new())
+        }
+        Field::Date { .. } => {
+            let d = form
+                .moments
+                .get(key)
+                .cloned()
+                .unwrap_or_else(DateTimeFieldState::empty);
+            moment_field(&d, label, on, id, post, key).build_with_picker(k, &mut Vec::new())
+        }
         Field::Check { .. } => {
             let key = key.to_owned();
             let mut c = Checkbox::new(form.value(&key) == Value::Bool(true)).disabled(!on);
@@ -1510,7 +1756,8 @@ mod tests {
     }
 
     /// With an option picked, the box's Send sends the draft as a plain reply and never the
-    /// answer; the card's own Send answer sends the option with the draft as its note.
+    /// answer; the card's own Send answer sends the option with the card's note, and leaves
+    /// the box's draft where it is.
     fn only_the_cards_send_answer_answers(size: (f32, f32)) {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, size, 10);
@@ -1550,13 +1797,17 @@ mod tests {
             Some((18, "B".into())),
             "the pick stays for its card's Send answer"
         );
-        typed(&mut rt, "reply", "Only for approvals");
+        typed(&mut rt, "reply", "Still thinking");
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "Only for approvals");
         click(&mut rt, "send-answer-18");
         assert_eq!(
             sent(&fake, "/api/questions/18/answer"),
             [json!({"option": "B", "text": "Only for approvals"})]
         );
         assert_eq!(sent(&fake, "/api/topics/10/reply").len(), 1);
+        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
+        assert_eq!(draft, "Still thinking", "the box's draft is not the note");
     }
 
     #[test]
@@ -1570,20 +1821,20 @@ mod tests {
     }
 
     #[test]
-    fn a_question_to_the_owner_answers_with_the_option_picked_and_the_reply_as_its_note() {
+    fn a_question_to_the_owner_answers_with_the_option_picked_and_the_cards_note() {
         let fake = Arc::new(Fake::console());
         let rt = opened(&fake, PHONE, 10);
         assert!(has(&rt, "question-18") && has(&rt, "pick-18-A") && has(&rt, "option-18-B"));
         assert!(shows(&rt, "Asks you") && shows(&rt, "Design recommends this."));
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
-        compare(&mut rt, "card-question-picked");
         assert_eq!(
             read(&mut rt, |st| shown(st).unwrap().cards.pick.clone()),
             Some((18, "B".into()))
         );
         // Add a note and Send answer sit at the card's foot, under the choices, inside it. Add
-        // a note takes the owner to the reply box, whose draft goes with the answer as its note.
+        // a note opens the card's own note under the choices, focused, and goes; what it holds
+        // goes with the answer as its note.
         let (picks, note) = (rect(&rt, "pick-18-B"), rect(&rt, "add-note-18"));
         assert!(note[1] >= picks[1] + picks[3], "{picks:?} {note:?}");
         let (card, go) = (rect(&rt, "question-18"), rect(&rt, "send-answer-18"));
@@ -1593,24 +1844,233 @@ mod tests {
             "in the card: {card:?} {go:?}"
         );
         click(&mut rt, "add-note-18");
-        let focused = rt
-            .elements()
-            .into_iter()
-            .find(|e| e.focused)
-            .map(|e| e.path);
-        assert!(focused.is_some_and(|p| p.contains("reply")));
-        typed(&mut rt, "reply", "Only for approvals");
+        assert!(!has(&rt, "add-note-18"), "once open, Add a note is gone");
+        let (picks, card, field) = (
+            rect(&rt, "pick-18-B"),
+            rect(&rt, "question-18"),
+            rect(&rt, "note-18"),
+        );
+        assert!(field[1] >= picks[1] + picks[3], "{picks:?} {field:?}");
+        assert!(
+            field[1] + field[3] <= card[1] + card[3],
+            "in the card: {card:?} {field:?}"
+        );
+        compare(&mut rt, "card-question-picked");
+        typed(&mut rt, "note-18", "Only for approvals");
         click(&mut rt, "send-answer-18");
         assert_eq!(
             sent(&fake, "/api/questions/18/answer"),
             [json!({"option": "B", "text": "Only for approvals"})]
         );
-        // Taken: the pick and the draft are gone, and no plain reply went with it.
+        // Taken: the pick is gone, and no plain reply went with it.
         assert_eq!(
             read(&mut rt, |st| shown(st).unwrap().cards.pick.clone()),
             None
         );
         assert!(sent(&fake, "/api/topics/10/reply").is_empty());
+    }
+
+    #[test]
+    fn a_cleared_note_stays_open_and_sends_no_note() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-B");
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "x");
+        rt.update(|st, _| {
+            if let Some(c) = cards(st, 10) {
+                c.notes.insert(18, TextEdit::default());
+            }
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "note-18") && !has(&rt, "add-note-18"));
+        click(&mut rt, "send-answer-18");
+        assert_eq!(
+            sent(&fake, "/api/questions/18/answer"),
+            [json!({"option": "B"})]
+        );
+    }
+
+    #[test]
+    fn a_note_not_sent_is_kept_after_leaving_the_thread_and_goes_once_the_card_is_answered() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "Only for approvals");
+        assert!(read(&mut rt, |st| {
+            crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &notes_kept())
+                == Some(vec![(18, "Only for approvals".into())])
+        }));
+        rt.update(|st, _| crate::ui::back(st));
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !t.reading && t.idle())
+        });
+        assert_eq!(
+            read(&mut rt, |st| shown(st).unwrap().cards.note(18)),
+            "Only for approvals"
+        );
+        assert!(has(&rt, "note-18") && !has(&rt, "add-note-18"));
+        // Another client answers it: the next read clears the note and its kept copy.
+        fake.serve("/api/topics/10", edited(10, answered_elsewhere));
+        rt.update(|st, _| refresh(st, 10));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !t.reading && t.cards.notes.is_empty())
+        });
+        assert!(read(&mut rt, |st| !st.prefs.contains(&notes_kept())));
+    }
+
+    fn notes_kept() -> String {
+        format!("card-notes:thread:{KEPT}:10")
+    }
+
+    #[test]
+    fn a_long_note_grows_to_five_lines_then_scrolls() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "one");
+        let one = rect(&rt, "note-18")[3];
+        for n in 2..=5 {
+            press(&mut rt, Key::Enter);
+            for c in format!("l{n}").chars() {
+                press(&mut rt, Key::Text(c.to_string()));
+            }
+        }
+        still(&mut rt);
+        let five = rect(&rt, "note-18")[3];
+        assert!(five > one, "grows with its lines: {one} {five}");
+        for n in 6..=9 {
+            press(&mut rt, Key::Enter);
+            for c in format!("l{n}").chars() {
+                press(&mut rt, Key::Text(c.to_string()));
+            }
+        }
+        still(&mut rt);
+        assert_eq!(
+            read(&mut rt, |st| shown(st)
+                .unwrap()
+                .cards
+                .note(18)
+                .lines()
+                .count()),
+            9,
+            "every line is kept, none clipped"
+        );
+        assert_eq!(
+            rect(&rt, "note-18")[3],
+            five,
+            "past five lines it scrolls, not grows"
+        );
+        // The field's own viewport holds the last line, with the caret in it, and the text
+        // above is scrolled out of sight, not cut off.
+        let inside = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.key.as_deref() == Some(key)
+                        && e.path.contains("question-18")
+                        && e.path.contains("note-18")
+                })
+                .unwrap_or_else(|| panic!("no {key} in the note"))
+        };
+        let (view, input) = (inside("scroll"), inside("input"));
+        let caret = input.caret.expect("the note's caret");
+        assert!(
+            caret[1] >= view.rect[1] - 0.5
+                && caret[1] + caret[3] <= view.rect[1] + view.rect[3] + 0.5,
+            "the caret is in view: {caret:?} in {:?}",
+            view.rect
+        );
+        assert!(
+            input.rect[3] > view.rect[3] + 20.0 && input.rect[1] < view.rect[1] - 20.0,
+            "the text is longer than its viewport and scrolled to the end: {:?} in {:?}",
+            input.rect,
+            view.rect
+        );
+    }
+
+    #[test]
+    fn add_a_note_opens_a_focused_field_on_the_card() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "pick-18-B");
+        click(&mut rt, "add-note-18");
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
+        assert!(
+            focused
+                .as_ref()
+                .is_some_and(|p| p.contains("/note-18/") && p.ends_with("/input")),
+            "focus is not on the note field: {focused:?}"
+        );
+    }
+
+    #[test]
+    fn a_card_shown_beside_home_opens_a_focused_note_field_and_sends_the_note() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, (1200.0, 1400.0), 10);
+        assert!(
+            has(&rt, "rail") && has(&rt, "home"),
+            "the card is not on Home"
+        );
+        click(&mut rt, "pick-18-B");
+        click(&mut rt, "add-note-18");
+        assert!(has(&rt, "note-18") && !has(&rt, "add-note-18"));
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
+        assert!(
+            focused
+                .as_ref()
+                .is_some_and(|p| p.contains("/note-18/") && p.ends_with("/input")),
+            "focus is not on the note field: {focused:?}"
+        );
+        typed(&mut rt, "note-18", "Only for approvals");
+        click(&mut rt, "send-answer-18");
+        let bodies = sent(&fake, "/api/questions/18/answer");
+        assert_eq!(bodies.len(), 1);
+        assert!(
+            bodies[0].to_string().contains("Only for approvals"),
+            "{:?}",
+            bodies[0]
+        );
+    }
+
+    #[test]
+    fn a_note_not_sent_is_there_when_the_app_opens_again_on_the_same_file() {
+        let fake = Arc::new(Fake::console());
+        let dir = std::env::temp_dir().join(format!("yard-app-note-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(file.clone());
+        prefs.set("origin", KEPT).unwrap();
+        let mut first = runtime(&fake, prefs, TALL);
+        first.update(|st, _| home::refresh(st));
+        until(&mut first, home_settled);
+        first.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut first, settled);
+        click(&mut first, "add-note-18");
+        typed(&mut first, "note-18", "Only for approvals");
+        drop(first);
+        // Another run, on the file the first one wrote.
+        let mut second = runtime(&fake, rune::prefs::Prefs::at(file), TALL);
+        second.update(|st, _| home::refresh(st));
+        until(&mut second, home_settled);
+        second.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut second, settled);
+        assert!(has(&second, "note-18") && !has(&second, "add-note-18"));
+        assert_eq!(
+            read(&mut second, |st| shown(st).unwrap().cards.note(18)),
+            "Only for approvals"
+        );
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -1785,6 +2245,66 @@ mod tests {
                 "day": "2026-12-10", "warn": true, "host": "mac", "hosts": ["box"]}})
             ]
         );
+    }
+
+    #[test]
+    fn a_date_field_is_rune_s_picker_and_sends_the_day_picked_on_its_calendar() {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, with_card(every_field()));
+        let mut rt = opened(&fake, TALL, 10);
+        assert!(has(&rt, "date-18-day") && !has(&rt, "date-18-day-calendar"));
+        click(&mut rt, "date-18-day-picker");
+        // The calendar opens over the window, at the card's day.
+        assert!(has(&rt, "date-18-day-calendar"));
+        click(&mut rt, "date-18-day-calendar-day-2026-12-17");
+        assert!(!has(&rt, "date-18-day-calendar"));
+        click(&mut rt, "button-18-go");
+        assert_eq!(sent(&fake, "/answer")[0]["values"]["day"], "2026-12-17");
+    }
+
+    /// A form whose day field has a time, starting at `at`.
+    fn with_time(at: &str) -> Value {
+        let mut card = every_field();
+        card["fields"][4] = json!({"key": "day", "type": "date", "label": "Day", "time": true,
+            "min": "2026-12-01", "max": "2026-12-31T12:00"});
+        card["values"]["day"] = json!(at);
+        card
+    }
+
+    #[test]
+    fn a_date_field_with_a_time_is_rune_s_date_and_time_picker_and_keeps_the_time_on_a_new_day() {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 10, with_card(with_time("2026-12-10T09:30")));
+        let mut rt = opened(&fake, TALL, 10);
+        assert!(has(&rt, "date-18-day") && !has(&rt, "date-18-day-calendar"));
+        click(&mut rt, "date-18-day-picker");
+        assert!(has(&rt, "date-18-day-calendar"));
+        click(&mut rt, "date-18-day-calendar-day-2026-12-17");
+        assert!(!has(&rt, "date-18-day-calendar"));
+        click(&mut rt, "button-18-go");
+        assert_eq!(
+            sent(&fake, "/answer")[0]["values"]["day"],
+            "2026-12-17T09:30"
+        );
+    }
+
+    #[test]
+    fn a_day_and_time_outside_min_and_max_or_not_picked_is_not_sent() {
+        for (at, ok) in [
+            ("2026-12-31T12:00", true),
+            ("2026-12-31T12:01", false),
+            ("2026-11-30T23:59", false),
+            ("10 Dec", false),
+        ] {
+            let fake = Arc::new(Fake::console());
+            serve(&fake, 10, with_card(with_time(at)));
+            let mut rt = opened(&fake, TALL, 10);
+            click(&mut rt, "button-18-go");
+            assert_eq!(sent(&fake, "/answer").len(), usize::from(ok), "{at}");
+            if !ok {
+                assert!(shows(&rt, "Day: write "), "{at}: {:?}", texts(&rt));
+            }
+        }
     }
 
     /// Presses the words `words` drawn inside the field `field`, in the middle of the text.
@@ -2546,22 +3066,22 @@ mod tests {
     }
 
     #[test]
-    fn an_option_answer_taken_whose_reply_was_lost_clears_the_note_it_sent_from_the_reply_box() {
+    fn an_option_answer_taken_whose_reply_was_lost_clears_the_note_it_sent_from_the_card() {
         let fake = Arc::new(Fake::console());
         fake.lose_writes(true);
         fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_with_note));
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
-        typed(&mut rt, "reply", "Only for approvals");
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "Only for approvals");
         click(&mut rt, "send-answer-18");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
         });
         assert_eq!(sent(&fake, "/api/questions/18/answer").len(), 1);
-        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
-        assert_eq!(
-            draft, "",
-            "the note was sent with the answer: it is not a reply to send again"
+        assert!(
+            read(&mut rt, |st| shown(st).unwrap().cards.notes.is_empty()),
+            "the note was sent with the answer: it is not a note to send again"
         );
         assert!(!has(&rt, "card-error-18"));
     }
@@ -2573,15 +3093,16 @@ mod tests {
         fake.lose_writes(false);
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
-        typed(&mut rt, "reply", "Only for approvals");
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "Only for approvals");
         click(&mut rt, "send-answer-18");
         assert!(
             shows(&rt, "Not sent: Yard did not answer"),
             "{:?}",
             texts(&rt)
         );
-        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
-        assert_eq!(draft, "Only for approvals");
+        let note = read(&mut rt, |st| shown(st).unwrap().cards.note(18));
+        assert_eq!(note, "Only for approvals");
 
         // Another client answered it, in other words: the owner's note was not sent.
         let fake = Arc::new(Fake::console());
@@ -2594,6 +3115,7 @@ mod tests {
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
         });
+        // The answer sent no draft, so the box keeps it whoever answered.
         let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
         assert_eq!(draft, "Only for approvals");
     }
@@ -2635,7 +3157,8 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
-        typed(&mut rt, "reply", "Only for approvals");
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "Only for approvals");
         // The console stores the answer, but its reply is lost, and the owner leaves first.
         fake.lose_writes(true);
         fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_with_note));
@@ -2665,8 +3188,10 @@ mod tests {
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.cards.unsure.is_empty() && !t.reading)
         });
-        let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
-        assert_eq!(draft, "", "its note went with the answer");
+        assert!(
+            read(&mut rt, |st| shown(st).unwrap().cards.notes.is_empty()),
+            "its note went with the answer"
+        );
     }
 
     /// Each of `typed` in a form with `field` as its lanes field, pressed with Schedule it.

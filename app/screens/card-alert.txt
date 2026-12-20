@@ -8,7 +8,6 @@ thread-more "" 341 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 76 390 1038 bg=#e0e0e0 ink=#202020
 thread-top "" 16 873 358 16 bg=#e0e0e0 ink=#e0e0e0
 - "Wed 2 Dec 2026" 151 901 88 12 bg=#e0e0e0 ink=#606060
-- "Reply" 1 965 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 26 937 8 12 bg=#e0e0e0 ink=#202020
 - "Yard" 54 929 28 20 bg=#e0e0e0 ink=#202020
 - "12:58" 88 933 28 12 bg=#e0e0e0 ink=#808080

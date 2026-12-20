@@ -5,8 +5,8 @@
 //! then waits to see it done. No key press and no Accessibility permission is needed: the app
 //! acts on its own window.
 //!
-//! `hidden` hides the window (Rune's `AppHandle::hide`), not the app as Command-H does: Rune has
-//! no call for that (`app.md`, The toolkit), so the hidden footprint stays OPEN.
+//! `hidden` hides the whole app as Command-H does (Rune's `Tx::hide_app`, `NSApplication hide:`),
+//! not only its window.
 //!
 //! `scrolling` takes the longest channel that scrolls from its foot to its real top (every older
 //! page read) and back, or exits 3 when no list scrolls. The window calls go through the [`Window`]
@@ -36,7 +36,8 @@ const SCROLLS: f32 = 1.0;
 /// What the run does to the world: the window, the line on stderr and the exit. A test stands in
 /// for it, since a headless runtime carries out no window request.
 pub trait Window {
-    fn hide(&self);
+    /// Hides the whole app, as Command-H does.
+    fn hide(&self, tx: &mut Tx);
     fn minimise(&self, tx: &mut Tx);
     /// The window is minimised, as Rune reports it.
     fn minimised(&self) -> bool;
@@ -49,10 +50,8 @@ pub trait Window {
 struct Own(Option<AppHandle<State>>);
 
 impl Window for Own {
-    fn hide(&self) {
-        if let Some(handle) = &self.0 {
-            handle.hide();
-        }
+    fn hide(&self, tx: &mut Tx) {
+        tx.hide_app();
     }
 
     fn minimise(&self, tx: &mut Tx) {
@@ -69,6 +68,8 @@ impl Window for Own {
     }
 
     fn exit(&self, code: i32) {
+        // A `--measure-state` run ends as asked: not an end to report (`ended`).
+        crate::ended::quitting();
         std::process::exit(code);
     }
 }
@@ -124,7 +125,7 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             };
             match state {
                 Measure::Hidden => {
-                    window.hide();
+                    window.hide(tx);
                     set(st, Step::Asked);
                     false
                 }
@@ -327,7 +328,7 @@ mod tests {
     }
 
     impl Window for Rec {
-        fn hide(&self) {
+        fn hide(&self, _: &mut Tx) {
             self.asked.borrow_mut().push("hide");
         }
         fn minimise(&self, _: &mut Tx) {
@@ -501,6 +502,16 @@ mod tests {
             assert_eq!(*rec.asked.borrow(), [op], "{state:?} asked once");
             assert_eq!(step_of(&mut rt), Step::Done);
         }
+    }
+
+    /// `hidden` asks Rune for the whole-app hide Command-H does, not a window hide.
+    #[test]
+    fn hidden_asks_for_the_whole_app_hide() {
+        let fake = std::sync::Arc::new(crate::fixtures::Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.take_app_hide_request();
+        rt.update(|_, tx| Own(None).hide(tx));
+        assert_eq!(rt.take_app_hide_request(), Some(rune::AppHideRequest::Hide));
     }
 
     /// `scrolling` moves the viewport of the open channel's list from its foot to its top and

@@ -86,7 +86,6 @@ thread-top "" 648 -340 528 44 empty
 thread-continues "Continues The box's first week." 648 -328 528 12 empty
 thread-continued-in "Continued in The third worker." 648 -312 528 12 empty
 - "Wed 2 Dec 2026" 868 -284 88 12 empty
-- "Reply" 633 -244 29 12 empty
 mark-owner "" 648 -256 28 28 empty
 - "Y" 658 -248 8 12 empty
 - "You" 686 -256 24 20 empty

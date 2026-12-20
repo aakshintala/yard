@@ -278,6 +278,128 @@ fn a_mac_trackpad_swipe_dismisses_by_the_same_test() {
     assert!(sent(&fake).is_empty());
 }
 
+/// The opacity the hover × of row `id` is drawn at, or None with no × on screen.
+fn x_opacity(rt: &Runtime<State>, id: u64) -> Option<f32> {
+    crate::ui_tests::element(rt, &format!("dismiss-x-{id}")).map(|e| e.opacity)
+}
+
+fn hover(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// t-1159: on the Mac an alert's row draws an × while the pointer is over it; a click on it sends
+/// one dismiss and the row leaves. A question's row draws none, and the iPhone draws none.
+#[test]
+fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, WIDE);
+    rt.pointer_move(1.0, 1.0);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(x_opacity(&rt, 215), Some(0.0), "not drawn at rest");
+    assert_eq!(x_opacity(&rt, 2), None, "a question has no ×");
+    hover(&mut rt, "owed-2");
+    assert_eq!(x_opacity(&rt, 215), Some(0.0), "another row's hover does not draw it");
+    assert_eq!(x_opacity(&rt, 2), None, "a hovered question draws no ×");
+    let before = layout(&rt);
+    hover(&mut rt, "owed-215");
+    assert_eq!(x_opacity(&rt, 215), Some(1.0), "drawn while its row is hovered");
+    assert_eq!(layout(&rt), before, "the × showing moves nothing on screen");
+    let x = crate::ui_tests::element(&rt, "dismiss-x-215").unwrap();
+    hover(&mut rt, "dismiss-x-215");
+    rt.frame(rt.help_delay);
+    rt.frame(0.5);
+    let tip = rt.help_tooltip().map(|(text, _)| text.to_owned());
+    assert_eq!(tip.as_deref(), Some("Dismiss"), "the × has a Dismiss tooltip");
+    assert_eq!(x.accessible_name.as_deref().or(x.label.as_deref()), Some("Dismiss"), "{x:?}");
+    fake.answer_writes(200, OK);
+    let [x, y, w, h] = x.visible;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(cx, cy);
+    rt.pointer_down(cx, cy);
+    rt.pointer_up(cx, cy);
+    rt.frame(1.0 / 60.0);
+    landed(&mut rt, &fake, 1);
+    assert_eq!(sent(&fake), [json!({"topics": [215]})]);
+    assert!(has(&rt, "dismissed-215") && !has(&rt, "owed-215"), "{:?}", texts(&rt));
+    let opened = read(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Thread(_))));
+    assert!(!opened, "the click on the × does not open the row's thread");
+    rt.frame(1.1);
+    until(&mut rt, |st| !sending(st));
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "dismissed-215") && !has(&rt, "owed-215"), "the row leaves");
+
+    let fake = Arc::new(Fake::console());
+    let mut phone = needs(&fake, PHONE);
+    hover(&mut phone, "owed-215");
+    assert_eq!(x_opacity(&phone, 215), None, "the iPhone draws no ×");
+}
+
+/// Every element on screen with the rectangle it shows: what a hover must leave as it was.
+fn layout(rt: &Runtime<State>) -> Vec<(Option<String>, [f32; 4])> {
+    crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .map(|e| (e.key, e.visible))
+        .collect()
+}
+
+/// t-1159: keyboard focus in an alert's row draws its ×, with the pointer far away.
+#[test]
+fn on_the_mac_keyboard_focus_in_an_alert_row_shows_its_x() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, WIDE);
+    rt.pointer_move(1.0, 1.0);
+    rt.frame(1.0 / 60.0);
+    assert_eq!(x_opacity(&rt, 215), Some(0.0));
+    let focused = |rt: &Runtime<State>| {
+        crate::ui_tests::on_screen(rt)
+            .into_iter()
+            .find(|e| e.focused)
+            .and_then(|e| e.key)
+    };
+    for _ in 0..40 {
+        if matches!(focused(&rt).as_deref(), Some("owed-215" | "dismiss-x-215")) {
+            break;
+        }
+        crate::ui_tests::press(&mut rt, rune::Key::Tab);
+    }
+    let at = focused(&rt);
+    assert!(matches!(at.as_deref(), Some("owed-215" | "dismiss-x-215")), "{at:?}");
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(x_opacity(&rt, 215), Some(1.0), "focus in the row draws the ×");
+    assert_eq!(x_opacity(&rt, 216), Some(0.0), "and no other row's");
+}
+
+/// t-1159: a park takes an answer, so hovering it draws no ×; nor does Select's row, where a
+/// click chooses the row.
+#[test]
+fn on_the_mac_a_park_and_a_selecting_row_draw_no_x() {
+    let fake = Arc::new(Fake::console());
+    let mut list = three();
+    let park = list["topics"].as_array_mut().unwrap().iter_mut().find(|t| t["id"] == 216).unwrap();
+    park["kind"] = "park".into();
+    park["ticket"] = "t-61".into();
+    park["reason"] = "waiting".into();
+    let mut rt = needs(&fake, WIDE);
+    fake.serve("/api/needs-you", list.to_string());
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt.frame(1.0 / 60.0);
+    hover(&mut rt, "owed-park-t-61");
+    assert_eq!(x_opacity(&rt, 216), None, "a hovered park draws no ×");
+    assert_eq!(x_opacity(&rt, 215), Some(0.0));
+    click(&mut rt, "needs-select");
+    hover(&mut rt, "select-215");
+    assert_eq!(x_opacity(&rt, 215), None, "a hovered row in Select draws no ×");
+}
+
 /// F-5139: while the finger drags, "Dismiss" shows and the row has moved by the finger's travel.
 #[test]
 fn a_drag_shows_dismiss_and_the_row_follows_the_finger() {
@@ -694,7 +816,7 @@ fn unread_lists_each_unread_thread_with_its_root_and_latest_post() {
     let mut rt = needs(&fake, PHONE);
     assert!(fake.asked().iter().any(|u| u.ends_with("/api/inbox")));
     assert!(has(&rt, "inbox-unread") && !has(&rt, "all-read"));
-    for id in [50, 30, 10] {
+    for id in [50, 30, 10, 80] {
         assert!(has(&rt, &format!("unread-{id}")), "{id}: {:?}", texts(&rt));
     }
     let shown = texts(&rt);
@@ -703,9 +825,110 @@ fn unread_lists_each_unread_thread_with_its_root_and_latest_post() {
     assert!(shown.contains(&"You: Only for the signed writes.".to_owned()));
     assert!(shown.contains(&"#console".to_owned()));
     // Five owed threads and the answer recorded in the owner's name.
-    assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
-    assert!(shown.contains(&"6 need you, 3 unread".to_owned()));
+    assert_eq!(count_line(&mut rt), "6 need you, 4 unread");
+    assert!(shown.contains(&"6 need you, 4 unread".to_owned()));
     compare(&mut rt, "inbox-unread");
+}
+
+#[test]
+fn a_standing_topic_post_shows_direct_and_the_role_never_the_root_post() {
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/inbox",
+        r#"{"needs": [], "unread": [{"id": 77, "kind": "thread",
+          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
+          "place": "General", "work": null, "last_at": 1796219000000,
+          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design with no ticket land here, and a matter that grows gets a topic of its own.",
+          "last": {"by": "design", "line": "Filed t-1166: the Inbox row."}}]}"#,
+    );
+    let rt = needs(&fake, PHONE);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+}
+
+#[test]
+fn an_older_server_names_the_role_and_opens_the_conversation_for_a_reply_inside_a_direct_thread() {
+    // No direct_role, no direct_thread: the root note alone says it is a standing topic (D-1169-2).
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/inbox",
+        r#"{"needs": [], "unread": [{"id": 77, "kind": "note",
+          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
+          "place": "General", "work": null, "last_at": 1796219000000,
+          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design.",
+          "last": {"by": "design", "line": "Filed t-1166: a reply inside a thread."}}]}"#,
+    );
+    let mut rt = needs(&fake, PHONE);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    click(&mut rt, "unread-77");
+    until(&mut rt, |st| {
+        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
+    });
+}
+
+#[test]
+fn a_standing_topic_row_reads_direct_the_role_and_its_newest_post_and_opens_the_conversation() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design: Filed t-1166: the Inbox row.".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    click(&mut rt, "unread-80");
+    until(&mut rt, |st| {
+        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
+    });
+}
+
+#[test]
+fn a_thread_inside_a_direct_conversation_is_titled_by_its_headline_and_opens_it() {
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/inbox",
+        r#"{"needs": [], "unread": [{"id": 80, "kind": "note",
+          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
+          "place": "Design", "work": null, "last_at": 1796219000000, "last_id": 86,
+          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design.",
+          "direct_role": "design", "direct_thread": {"id": 82, "title": "The Inbox row for a Direct reply"},
+          "last": {"by": "design", "line": "Filed t-1166: the Inbox row."}}]}"#,
+    );
+    let mut rt = needs(&fake, PHONE);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"The Inbox row for a Direct reply".to_owned()), "{shown:?}");
+    assert!(!shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    click(&mut rt, "unread-80");
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 82));
+}
+
+#[test]
+fn a_standing_topic_in_needs_you_reads_direct_and_the_role_never_the_root_post() {
+    // Needs you's row for a standing topic, which the server keeps out of Unread (t-1169).
+    let fake = Arc::new(Fake::console());
+    let mut needs_you = three();
+    let root = "The standing topic between the owner and design (roles.md section 10): the owner's notes";
+    needs_you["topics"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": 77, "kind": "question", "title": root, "label": root, "asked_by": "design",
+        "last_at": 1796219000000i64, "work": null, "last_id": 86,
+        "direct_role": "design", "direct_thread": null}));
+    let mut rt = needs(&fake, PHONE);
+    fake.serve("/api/needs-you", needs_you.to_string());
+    reread_home(&mut rt);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design in Direct".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    click(&mut rt, "owed-77");
+    until(&mut rt, |st| {
+        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
+    });
 }
 
 #[test]
@@ -720,7 +943,7 @@ fn pressing_an_unread_thread_opens_that_thread() {
 fn an_opened_unread_thread_is_told_seen_and_leaves_unread_at_the_next_read() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
-    assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
+    assert_eq!(count_line(&mut rt), "6 need you, 4 unread");
     click(&mut rt, "unread-50");
     until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 50));
     until(&mut rt, |_| fake.written().iter().any(|(_, url, _)| url.ends_with("/topics/50/seen")));
@@ -732,7 +955,7 @@ fn an_opened_unread_thread_is_told_seen_and_leaves_unread_at_the_next_read() {
     rt.update(|st, _| super::super::back(st));
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "unread-50") && has(&rt, "unread-30"), "{:?}", texts(&rt));
-    assert_eq!(count_line(&mut rt), "6 need you, 2 unread");
+    assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
 }
 
 #[test]
@@ -747,7 +970,7 @@ fn a_thread_in_both_reads_is_listed_once_in_needs_you_and_not_counted_unread() {
     });
     let mut rt = over_console(&console);
     assert!(has(&rt, "owed-215") && !has(&rt, "unread-215"), "{:?}", texts(&rt));
-    assert_eq!(count_line(&mut rt).split(", ").last(), Some("3 unread"));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
 }
 
 #[test]
@@ -829,7 +1052,7 @@ fn a_dismissed_thread_shows_in_unread_after_a_failed_needs_you_refresh() {
     fake.serve("/api/inbox", inbox.to_string());
     let mut rt = needs(&fake, PHONE);
     assert!(has(&rt, "owed-215") && !has(&rt, "unread-215"), "{:?}", texts(&rt));
-    assert_eq!(count_line(&mut rt).split(", ").last(), Some("3 unread"));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
     fake.answer_writes(200, OK);
     swipe_left(&mut rt, 215);
     landed(&mut rt, &fake, 1);
@@ -838,13 +1061,13 @@ fn a_dismissed_thread_shows_in_unread_after_a_failed_needs_you_refresh() {
     reread_home(&mut rt);
     // While the Dismissed notice shows, the thread is already back in Unread.
     assert!(has(&rt, "dismissed-215") && has(&rt, "unread-215"), "{:?}", texts(&rt));
-    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("5 unread"));
     rt.frame(1.1);
     until(&mut rt, |st| !sending(st));
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "owed-215") && !has(&rt, "dismissed-215"), "{:?}", texts(&rt));
     assert!(has(&rt, "unread-215"), "{:?}", texts(&rt));
-    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("5 unread"));
 }
 
 #[test]
