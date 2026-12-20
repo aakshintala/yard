@@ -2003,7 +2003,9 @@ mod tests {
             .find(|e| e.focused)
             .map(|e| e.path);
         assert!(
-            focused.as_ref().is_some_and(|p| p.contains("note-18")),
+            focused
+                .as_ref()
+                .is_some_and(|p| p.contains("/note-18/") && p.ends_with("/input")),
             "focus is not on the note field: {focused:?}"
         );
     }
