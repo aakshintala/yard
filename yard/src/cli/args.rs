@@ -1162,17 +1162,21 @@ pub enum ActivationCommand {
         #[arg(value_parser = parse_activation)]
         id: i64,
     },
-    /// Declare how your activation ends: `--waiting-on <ticket>` keeps your
-    /// park parked until that ticket merges or closes. A clean exit then
-    /// ends the activation waiting, and that ticket's merge or close wakes
-    /// you on the park again. Runs from a park activation's token. Refused
-    /// when the ticket is already merged or closed: act on the park now.
-    /// Writes no post; `yard activation list` shows the wait and its reason.
+    /// Declare how the caller's activation ends (roles.md section 3): run
+    /// from the activation's token. The last declaration stands; with none,
+    /// the end rules decide. `--settled` is refused while the subject is a
+    /// park still parked, an alert still open or a commitment still open.
+    #[command(group(clap::ArgGroup::new("end").required(true).args(["settled", "waiting_on"])))]
     End {
-        /// The ticket the park waits on, as t-<n>.
-        #[arg(long, value_parser = parse_waited_ticket)]
-        waiting_on: TicketId,
-        /// Why the park waits on it, in one line.
+        /// Nothing more is owed on the subject.
+        #[arg(long)]
+        settled: bool,
+        /// The subject waits on this role or the owner; or, from a park
+        /// activation, `t-<n>`: the park stays parked until that ticket
+        /// merges or closes, which wakes you on it again.
+        #[arg(long)]
+        waiting_on: Option<String>,
+        /// One line: why.
         #[arg(long)]
         why: String,
     },
@@ -1232,13 +1236,6 @@ pub enum ActivationCommand {
         #[command(subcommand)]
         command: permission::PermissionCommand,
     },
-}
-
-/// The ticket `yard activation end --waiting-on` names: `t-<n>` or `<n>`.
-pub(super) fn parse_waited_ticket(text: &str) -> Result<TicketId, String> {
-    parse_ticket(text).map_err(|_| {
-        format!("`{text}` is not a ticket: --waiting-on takes t-<n>, the ticket the park waits on")
-    })
 }
 
 /// An activation id: `A-<n>` or `<n>`.

@@ -10,6 +10,7 @@
 mod attach;
 mod compaction;
 mod cost;
+mod declared;
 mod ends;
 mod failures;
 mod handoff;

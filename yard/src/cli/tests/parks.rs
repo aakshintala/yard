@@ -2846,10 +2846,20 @@ fn activation_end_waiting_on_a_ticket_records_the_wait_and_refuses_a_closed_one(
         )
         .unwrap();
     assert!(out.text.contains("waiting on"), "{}", out.text);
+    // The bare number the command took before still names the ticket.
+    let bare = fix.trim_start_matches("t-");
+    let out = world
+        .yard_in(
+            id,
+            "flywheel",
+            &["activation", "end", "--waiting-on", bare, "--why", "bare"],
+        )
+        .unwrap();
+    assert!(out.text.contains("waiting on"), "{}", out.text);
     let row = store.activation(id).unwrap();
     let wait = row.wait.expect("the wait is stored");
     assert_eq!(wait.ticket.to_string(), fix);
-    assert_eq!(wait.why, "until the fix is live");
+    assert_eq!(wait.why, "bare");
     let ended = store
         .end_activation(
             id,
