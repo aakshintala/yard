@@ -46,7 +46,9 @@
       "reactions": [],
       "activity": [],
       "place": "#identities",
-      "asked_by": "owner"
+      "asked_by": "owner",
+      "direct_role": null,
+      "direct_thread": null
     },
     {
       "id": 1,
@@ -86,7 +88,9 @@
       "reactions": [],
       "activity": [],
       "place": "#eval",
-      "asked_by": "coordinator"
+      "asked_by": "coordinator",
+      "direct_role": null,
+      "direct_thread": null
     },
     {
       "id": 60,
@@ -129,7 +133,9 @@
       "reactions": [],
       "activity": [],
       "place": "General",
-      "asked_by": "yardd"
+      "asked_by": "yardd",
+      "direct_role": null,
+      "direct_thread": null
     }
   ],
   "unread": [
@@ -176,7 +182,9 @@
       "unread": true,
       "reactions": [],
       "activity": [],
-      "place": "General"
+      "place": "General",
+      "direct_role": null,
+      "direct_thread": null
     },
     {
       "id": 90,
@@ -242,7 +250,9 @@
           "since": 1796214240000
         }
       ],
-      "place": "coordinator"
+      "place": "coordinator",
+      "direct_role": null,
+      "direct_thread": null
     }
   ]
 }

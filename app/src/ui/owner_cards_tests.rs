@@ -297,6 +297,17 @@ fn ask_a_role_opens_its_page_with_the_cards_first_line_quoted() {
 }
 
 #[test]
+fn ask_a_role_is_found_in_the_cards_detail() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, |t| {
+        t["posts"][0]["detail"] =
+            "Ask flywheel: starts a thread to flywheel with this card quoted\ncard: k".into();
+    });
+    let rt = opened(&fake, TALL);
+    assert!(has(&rt, "ask-60"), "{:?}", texts(&rt));
+}
+
+#[test]
 fn a_held_push_offers_send_back_with_a_required_ruling() {
     let fake = Arc::new(Fake::console());
     serve(&fake, park("push"));
@@ -314,4 +325,64 @@ fn a_held_push_offers_send_back_with_a_required_ruling() {
         [json!({"note": "edit it by hand"})]
     );
     assert!(shows(&rt, "Sent t-38 back"));
+}
+
+/// t-1177: the owner typed a ruling into the field, sent the move and the app closed. The ruling
+/// is typed through the keyboard here, with a composition still open as the iPhone's keyboard
+/// leaves one, the reply is the one `yardd` gives, and input still arriving for the field after
+/// the sheet has closed is dropped: the thread stays, the card shows the move.
+#[test]
+fn a_move_typed_and_sent_from_a_park_card_lands_with_input_still_arriving() {
+    use rune::{Ime, Key, KeyEvent, Mods};
+    let fake = Arc::new(Fake::console());
+    serve(&fake, park("plain"));
+    let mut rt = opened(&fake, TALL);
+    fake.answer_writes(
+        200,
+        r#"{"ok":true,"text":"t-38's park moved to switchyard"}"#,
+    );
+    click(&mut rt, "hand-60");
+    click(&mut rt, "pick-switchyard");
+    crate::ui_tests::click(&mut rt, "ticket-sheet-words");
+    let key = |rt: &mut Runtime<State>, key: Key| {
+        rt.key(KeyEvent {
+            key,
+            mods: Mods::default(),
+        });
+        rt.frame(1.0 / 60.0);
+    };
+    for c in "Why is it parked?".chars() {
+        key(&mut rt, Key::Text(c.to_string()));
+    }
+    rt.ime(Ime::Preedit("What".into(), Some((4, 4)), Vec::new()));
+    rt.frame(1.0 / 60.0);
+    click(&mut rt, "ticket-sheet-confirm");
+    let sent = sent(&fake, "/api/tickets/t-38/park-move");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["to"], "switchyard");
+    assert!(
+        sent[0]["why"]
+            .as_str()
+            .unwrap()
+            .starts_with("Why is it parked?")
+    );
+    assert_eq!(
+        top_thread(&mut rt),
+        Some(60),
+        "the sheet closes on the thread"
+    );
+
+    // The field's lens, asked for after the sheet has gone: it answers None where it used to
+    // panic.
+    rt.update(|st, _| assert!(super::ticket_sheet::words(st).is_none()));
+    // What the keyboard sends after the sheet has gone: a commit, a key, a delete.
+    rt.ime(Ime::Commit("What".into()));
+    rt.frame(1.0 / 60.0);
+    rt.finish_composition();
+    rt.frame(1.0 / 60.0);
+    key(&mut rt, Key::Text("x".into()));
+    key(&mut rt, Key::Backspace);
+    until(&mut rt, settled);
+    assert_eq!(top_thread(&mut rt), Some(60));
+    assert!(has(&rt, "owner-line-60") && shows(&rt, "t-38's park moved to switchyard"));
 }

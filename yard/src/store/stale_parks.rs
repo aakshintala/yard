@@ -210,27 +210,24 @@ impl Store {
         let means = match there {
             true => format!("{taker} has not acted on it for {quiet}."),
             false => format!(
-                "{taker} has not acted on it for {quiet}, and is not running: no activation \
-                 and no connected `yard wait`."
+                "{taker} has not acted on it for {quiet} and is not running: no activation, \
+                 no `yard wait`."
             ),
         };
         let card = Card {
-            first: format!(
-                "{} ({}) has been stopped for {age} and {} has not acted",
-                ticket.title, park.ticket, park.taker
-            ),
+            first: super::cards::first_line(&[
+                super::cards::words(format!("{} stopped for {age}; ", park.ticket)),
+                super::cards::fill(park.taker.as_str()),
+                super::cards::words(" has not acted"),
+            ]),
             means,
             act: Vec::new(),
-            evidence: vec![
-                format!("Ticket: {} ({})", ticket.title, park.ticket),
-                format!("Reason: {}", park.reason),
-                format!("Taker: {}", park.taker),
-                format!("Parked for: {age}"),
-            ],
+            controls: Vec::new(),
+            evidence: vec![format!("Reason: {}", park.reason)],
             detail: Some(format!(
-                "The park's topic is post {}. `yard park move {} --to <role> --why <text>` \
-                 hands it on; `yard unpark {}` lets it continue.",
-                park.topic, park.ticket, park.ticket
+                "Ticket: {} ({})\n\nThe park's topic is post {}. `yard park move {} --to <role> \
+                 --why <text>` hands it on; `yard unpark {}` lets it continue.",
+                ticket.title, park.ticket, park.topic, park.ticket, park.ticket
             )),
             key: None,
         };
@@ -289,15 +286,22 @@ mod tests {
         assert_eq!(alert.kind, PostKind::Alert);
         assert_eq!(alert.addressee, OWNER);
         assert_eq!(alert.ticket, Some(id));
-        for part in [
-            "Fix the socket path",
-            "t-1",
-            "ci_failed",
-            "flywheel",
-            "4 hours",
-        ] {
+        let detail = alert.detail.clone().unwrap_or_default();
+        for part in ["t-1", "ci_failed", "flywheel", "4 hours"] {
             assert!(alert.body.contains(part), "{part} in {}", alert.body);
         }
+        // The headline names the id; the title waits in the detail.
+        assert!(
+            !alert.body.contains("Fix the socket path"),
+            "{}",
+            alert.body
+        );
+        assert!(
+            detail.contains("Ticket: Fix the socket path (t-1)"),
+            "{detail}"
+        );
+        assert!(detail.contains("yard unpark t-1"), "{detail}");
+        crate::store::cards::tests::assert_budget("stale park", &alert.body);
         clock.advance(HOUR * 4);
         assert!(alerts(&store).is_empty(), "none again at 8 hours");
     }

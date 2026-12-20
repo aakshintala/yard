@@ -203,9 +203,11 @@ mod tests {
                     is not posted.";
         assert!(preamble.contains(said), "{preamble}");
         assert!(!preamble.contains("--quiet"), "{preamble}");
-        // Next to it, the way to end settled with nothing to add (D-1142-1).
-        let pass = "run `yard topic pass <post> --why <line>` to end settled";
+        // Next to it, the way to end settled with nothing to add: one line,
+        // naming `yard activation end` (D-1142-1, D-1156-2).
+        let pass = "`yard activation end --settled --why <line>`; the owner's post to you";
         assert!(preamble.contains(pass), "{preamble}");
+        assert!(!preamble.contains("yard topic pass"), "{preamble}");
     }
 
     /// A briefs directory of any length the host allows still builds the

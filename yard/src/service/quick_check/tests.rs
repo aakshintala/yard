@@ -102,10 +102,11 @@ fn an_earlier_failure_is_posted_once_and_its_marker_kept() {
     assert!(
         posts[0]
             .body
-            .starts_with("The store failed quick_check at 2026-12-13T18:05:00Z; it passes now."),
+            .starts_with("The store failed quick_check at 2026-12-13T18:05:00Z; it passes now\n\n"),
         "{}",
         posts[0].body
     );
+    crate::store::cards::tests::assert_budget("quick_check", &posts[0].body);
     assert!(posts[0].body.contains("Tree 20 page 94638"));
     assert!(!marker(&database).exists());
     let mut kept = marker(&database).into_os_string();
@@ -201,5 +202,22 @@ fn a_marker_that_is_not_utf8_is_read_with_its_bad_bytes_replaced() {
     alert_earlier(&store, &database, Timestamp(1)).unwrap();
     assert_eq!(count(&store, OWNER), 1);
     assert!(!marker(&database).exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_report_that_differs_only_past_the_body_is_posted_again() {
+    let dir = dir("past-body");
+    let database = dir.join("yard.db");
+    let store = Store::open(&database, Arc::new(SystemClock)).unwrap();
+    let rows = |last: &str| {
+        format!("2026-12-13T18:05:00Z\nrow one\nrow two\nrow three\nrow four\n{last}\n")
+    };
+    std::fs::write(marker(&database), rows("page 1")).unwrap();
+    alert_earlier(&store, &database, Timestamp(1)).unwrap();
+    std::fs::write(marker(&database), rows("page 2")).unwrap();
+    alert_earlier(&store, &database, Timestamp(2)).unwrap();
+    assert_eq!(count(&store, OWNER), 2);
+    assert_eq!(count(&store, "coordinator"), 2);
     let _ = std::fs::remove_dir_all(&dir);
 }

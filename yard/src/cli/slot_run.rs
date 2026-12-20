@@ -29,6 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use super::{BuildCommand, CliError, Command, Output, SlotCommand};
+use crate::ports::job_runner::build_tree;
 use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
 use crate::ports::job_runner::peak_mem::Sampler;
 use crate::ports::job_runner::slots::{
@@ -283,13 +284,57 @@ fn slot_env(taken: &Value, top: &Path) -> Result<SlotEnv, CliError> {
         .map_err(|error| CliError::Usage(format!("making the slot's directory: {error}")))?;
     let mut env = fill_check_env(&entries, Some(&paths));
     if taken["job_build_dir"].as_str() != Some("slot_copy") {
+        prepare_tree(top, top, &env)?;
         return Ok((env, None, Some(paths)));
     }
     let copy_back = taken["copy_back"].as_bool().unwrap_or(true);
     let copy = SlotCopy::prepare(top, &paths.slot_dir, copy_back)
         .map_err(|error| CliError::Usage(format!("making the slot's copy: {error}")))?;
     env.push(copy::NO_GIT_LOCKS.to_string());
+    prepare_tree(top, &copy.dir_for(top), &env)?;
     Ok((env, Some(copy), Some(paths)))
+}
+
+/// Before the command, when `env` names a cargo target directory in the
+/// slot's: clean the workspace's crates there if it last built another tree
+/// than the worktree `top` holds (repos.md section 3, D-1171-1). `build_dir`
+/// is where the command builds: the worktree, or the slot's copy of it.
+fn prepare_tree(top: &Path, build_dir: &Path, env: &[String]) -> Result<(), CliError> {
+    let Some(target) = build_tree::target_of(&build_tree::pairs(env)) else {
+        return Ok(());
+    };
+    let prepared =
+        build_tree::prepare(top, build_dir, &target, &build_tree::pairs(env)).map_err(|error| {
+            CliError::Usage(format!(
+                "checking the tree the slot's build directory last built: {error}"
+            ))
+        })?;
+    if let Some(note) = prepared.note() {
+        eprintln!("{note}");
+    }
+    Ok(())
+}
+
+/// The cargo target directory `env` names in the slot's, with where the
+/// command builds (the slot's copy of `top`, or `top`): what [`record_built`]
+/// records the tree of after a build that passed.
+fn tree_to_record(
+    env: &[String],
+    copy: Option<&SlotCopy>,
+    top: &Path,
+) -> Option<(PathBuf, PathBuf)> {
+    let target = build_tree::target_of(&build_tree::pairs(env))?;
+    let build_dir = copy.map_or_else(|| top.to_path_buf(), |copy| copy.dir_for(top));
+    Some((target, build_dir))
+}
+
+/// After a command that passed: record the tree it built (D-1171-1).
+fn record_built(to_record: Option<&(PathBuf, PathBuf)>) {
+    if let Some((target, build_dir)) = to_record
+        && let Err(error) = build_tree::built(build_dir, target)
+    {
+        eprintln!("yard slot-guard: recording the tree built: {error}");
+    }
 }
 
 /// How long the guard waits for the slot's lock to copy back: the slot's
@@ -401,35 +446,36 @@ pub fn guard(
     started: impl FnOnce(libc::pid_t) -> bool,
     free: impl FnOnce(),
 ) -> std::io::Result<Ended> {
-    guard_with(command, timeout, caller_gone, started, || {}, free)
+    guard_with(command, timeout, caller_gone, started, || {}, |_| free())
 }
 
 /// As [`guard`], and calls `over` once the command's run is over, before its
 /// group is killed and waited for, so the guard can publish that it is
 /// copying back while its command still counts as running: a tick that found
 /// the group empty and the guard not yet copying would free the slot under
-/// the copy (t-848).
+/// the copy (t-848). `free` is given how the command ended, `None` when it
+/// never ran.
 pub fn guard_with(
     command: &mut Process,
     timeout: Option<Duration>,
     caller_gone: &Receiver<()>,
     started: impl FnOnce(libc::pid_t) -> bool,
     over: impl FnOnce(),
-    free: impl FnOnce(),
+    free: impl FnOnce(Option<Ended>),
 ) -> std::io::Result<Ended> {
     // Its stdin is the caller's, unless the caller of `guard` set another.
     let mut child = command.process_group(0).spawn();
     let child = match child.as_mut() {
         Ok(child) => child,
         Err(_) => {
-            free();
+            free(None);
             return child.map(|_| Ended::Exited(1));
         }
     };
     let group = libc::pid_t::try_from(child.id()).unwrap_or(0);
     if !started(group) {
         end_group(group, child);
-        free();
+        free(None);
         return Err(std::io::Error::other(
             "the command's process group could not be recorded with yardd: the command was stopped",
         ));
@@ -468,7 +514,7 @@ pub fn guard_with(
         over();
     }
     end_group(group, child);
-    free();
+    free(Some(ended));
     Ok(ended)
 }
 
@@ -790,6 +836,10 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     // group, so a build after one left running past its deadline sets the
     // directory aside (D-848-1).
     let slot_paths = std::cell::RefCell::new(None::<SlotPaths>);
+    // The cargo target directory in the slot's that the command builds in,
+    // once the environment names it: it records the tree after a build that
+    // passed (D-1171-1).
+    let target = std::cell::RefCell::new(None::<(PathBuf, PathBuf)>);
     let job = key
         .split_once(crate::service::slot::MARK)
         .map_or(key.as_str(), |(job, _)| job)
@@ -848,6 +898,9 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 let (env, made, paths) = serde_json::from_str::<Value>(&taken.to_string_lossy())
                     .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
                     .and_then(|taken| slot_env(&taken, &worktree_top()?))?;
+                if paths.is_some() {
+                    target.replace(tree_to_record(&env, made.as_ref(), &worktree_top()?));
+                }
                 slot_copy.set(made);
                 slot_paths.replace(paths);
                 Ok(env)
@@ -905,6 +958,7 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     let _ = mark_guard_copying(worktrees, &key, &[std::process::id(), group]);
                 }
             },
+            built: &|| record_built(target.borrow().as_ref()),
             free: &|| {
                 // Before the slot is freed: another build may take its copy.
                 // The slot's lock is held for it: the slot's expiry waits.
@@ -985,6 +1039,9 @@ struct Steps<'a> {
     /// is copying back, so no tick finds the group empty and the guard not
     /// copying (t-848).
     ended: &'a dyn Fn(),
+    /// The command exited 0: the slot's build directory records the tree
+    /// it built (D-1171-1), before the slot is freed.
+    built: &'a dyn Fn(),
     free: &'a dyn Fn(),
     /// The cap has passed: asked after the environment is made, before the
     /// command starts.
@@ -1056,7 +1113,12 @@ fn run_guarded(
         caller_gone,
         steps.started,
         steps.ended,
-        steps.free,
+        |ended| {
+            if ended == Some(Ended::Exited(0)) {
+                (steps.built)();
+            }
+            (steps.free)()
+        },
     ) {
         Ok(Ended::TimedOut) => {
             eprintln!("yard: the command ran past the repo's check timeout and was killed");
@@ -1329,6 +1391,7 @@ mod tests {
                     true
                 },
                 ended: &|| {},
+                built: &|| {},
                 free: &|| note("free"),
                 late: &|| true,
                 dir: &|| None,
@@ -1608,6 +1671,7 @@ mod tests {
                     true
                 },
                 ended: &|| {},
+                built: &|| {},
                 free: &|| note("free"),
                 late: &|| false,
                 dir: &|| None,
@@ -1723,6 +1787,7 @@ mod tests {
                     true
                 },
                 ended: &|| {},
+                built: &|| {},
                 free: &|| note("free"),
                 late: &|| false,
                 dir: &|| None,
@@ -1784,6 +1849,7 @@ mod tests {
                 dir: &|| hold.dir(&lane.join("sub")),
                 started: &|_| true,
                 ended: &|| {},
+                built: &|| {},
                 free: &|| {
                     hold.copy_back(|| Ok::<_, String>(()));
                     let seen = std::fs::read_to_string(lane.join("sub/f.txt")).unwrap_or_default();
@@ -1793,6 +1859,146 @@ mod tests {
             },
         );
         (hold.code(code), events.into_inner())
+    }
+
+    /// Through the guard's own steps, as `guard_with` wires them: the tree is
+    /// recorded in the slot's target directory only after a command that
+    /// passed, and the next run of another tree cleans first.
+    #[test]
+    fn the_guard_records_the_tree_built_only_after_a_pass() {
+        for slot_copy in [false, true] {
+            let root = crate::testing::TempDir::new("slot", "tree-guard");
+            let lane = copy_lane(&root);
+            let record = root
+                .join("worktrees/.cache/o/r/slot-1/target")
+                .join(build_tree::RECORD);
+            let run = |script: &str| {
+                let taken = serde_json::json!({
+                    "repo": "o/r", "slot": 1,
+                    "job_build_dir": if slot_copy { "slot_copy" } else { "slot" },
+                    "check_env": ["CARGO_TARGET_DIR={slot_dir}/target"],
+                    "copy_back": false,
+                });
+                let to_record = std::cell::RefCell::new(None);
+                let hold = copy::Hold::default();
+                let (_gone, rx) = mpsc::channel::<()>();
+                let mut command = Process::new("sh");
+                command.args(["-c", script]);
+                command.current_dir(&lane);
+                run_guarded(
+                    &mut command,
+                    None,
+                    &rx,
+                    &Steps {
+                        record: &|| true,
+                        claim: &|| Claimed::Taken,
+                        env: &|| {
+                            let (env, made, _) = slot_env(&taken, &lane)?;
+                            to_record.replace(tree_to_record(&env, made.as_ref(), &lane));
+                            hold.set(made);
+                            Ok(env)
+                        },
+                        dir: &|| hold.dir(&lane),
+                        started: &|_| true,
+                        ended: &|| {},
+                        built: &|| record_built(to_record.borrow().as_ref()),
+                        free: &|| {
+                            hold.copy_back(|| Ok::<_, String>(()));
+                        },
+                        late: &|| false,
+                    },
+                )
+            };
+            assert_eq!(run("exit 3"), 3);
+            assert!(
+                !record.exists(),
+                "a failed command records (copy {slot_copy})"
+            );
+            assert_eq!(run("true"), 0);
+            assert!(record.exists(), "a pass records (copy {slot_copy})");
+            let before = std::fs::read_to_string(&record).unwrap();
+            // A command that edits the sources it builds still records the
+            // tree it began with (D-1171-2): the next run at that head keeps
+            // the build.
+            assert_eq!(run("echo x >> sub/f.txt"), 0);
+            assert_eq!(
+                std::fs::read_to_string(&record).unwrap(),
+                before,
+                "the tree recorded is the one the run began with (copy {slot_copy})"
+            );
+        }
+    }
+
+    /// Two lanes whose one workspace crate differs, the second's source older
+    /// than the first's build, built in turn through the guard into the
+    /// slot's one target directory: each links its own source, in `slot` and
+    /// `slot_copy` alike. Without the clean before the build the second
+    /// links the first's crate.
+    #[test]
+    fn two_lanes_built_in_turn_through_the_guard_each_link_their_own_source() {
+        use crate::ports::job_runner::build_tree::tests as trees;
+        for mode in ["slot", "slot_copy"] {
+            let root = crate::testing::TempDir::new("slot", "cross-tree");
+            let (one, two) = (
+                root.join("worktrees/o/r/t-1"),
+                root.join("worktrees/o/r/t-2"),
+            );
+            trees::tree(&one, "A", None);
+            trees::tree(&two, "B", None);
+            trees::age(&two.join("src/main.rs"));
+            let run = |lane: &Path, said: &Path| {
+                let taken = serde_json::json!({
+                    "repo": "o/r", "slot": 1, "job_build_dir": mode,
+                    "check_env": ["CARGO_TARGET_DIR={slot_dir}/target"], "copy_back": false,
+                });
+                let script = format!(
+                    "RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= cargo run -q --offline > '{}'",
+                    said.display()
+                );
+                let to_record = std::cell::RefCell::new(None);
+                let hold = copy::Hold::default();
+                let (_gone, rx) = mpsc::channel::<()>();
+                let mut command = crate::testing::toolchain_command("sh");
+                command.args(["-c", &script]).current_dir(lane);
+                let code = run_guarded(
+                    &mut command,
+                    None,
+                    &rx,
+                    &Steps {
+                        record: &|| true,
+                        claim: &|| Claimed::Taken,
+                        env: &|| {
+                            let (env, made, _) = slot_env(&taken, lane)?;
+                            to_record.replace(tree_to_record(&env, made.as_ref(), lane));
+                            hold.set(made);
+                            Ok(env)
+                        },
+                        dir: &|| hold.dir(lane),
+                        started: &|_| true,
+                        ended: &|| {},
+                        built: &|| record_built(to_record.borrow().as_ref()),
+                        free: &|| {
+                            hold.copy_back(|| Ok::<_, String>(()));
+                        },
+                        late: &|| false,
+                    },
+                );
+                assert_eq!(code, 0, "{mode}");
+                std::fs::read_to_string(said).unwrap().trim().to_string()
+            };
+            assert_eq!(run(&one, &root.join("said-1")), "A", "{mode}");
+            assert_eq!(
+                run(&two, &root.join("said-2")),
+                "B",
+                "{mode}: linked the other tree's crate"
+            );
+            trees::age(&one.join("src/main.rs"));
+            assert_eq!(
+                run(&one, &root.join("said-3")),
+                "A",
+                "{mode}: linked the other tree's crate"
+            );
+        }
     }
 
     #[test]
@@ -1943,7 +2149,7 @@ mod tests {
                         .unwrap()
                         .push(format!("ended, command counted {counts}"));
                 },
-                || at_free.lock().unwrap().push("free".to_string()),
+                |_| at_free.lock().unwrap().push("free".to_string()),
             )
             .unwrap();
             assert_eq!(

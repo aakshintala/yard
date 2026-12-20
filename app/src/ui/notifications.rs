@@ -195,9 +195,10 @@ fn this_device(out: El, n: &Notifications, k: &Kit) -> El {
                         .label("This device's name")
                         .width(None)
                         .read_only(n.busy)
-                        .on_edit(|st: &mut State| match st.top_mut() {
-                            Screen::Notifications(n) => &mut n.label,
-                            _ => unreachable!("the field is drawn only on its screen"),
+                        .on_edit_opt(|st: &mut State| match st.top_mut() {
+                            Screen::Notifications(n) => Some(&mut n.label),
+                            // Rune may ask after the screen has gone (t-1177): the event is dropped.
+                            _ => None,
                         })
                         .build(k)
                         .key("notifications-label"),

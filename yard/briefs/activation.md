@@ -12,7 +12,8 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 - `yard ticket new ...`: file a defect or follow-up.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: come back later.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact for later.
-- `yard job run --model <m> --prompt-file <f>`: a helper that reads or tests for you, writes nothing, starts no job; prints its id. `yard job wait <id>`: its answer, or exit 1 if it failed.
+- `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: declare how this ends.
+- `yard job run --model <m> --prompt-file <f>`: a helper that reads or tests for you. `yard job wait <id>`: its answer, or exit 1 if it failed.
 
 ## What you post
 
@@ -45,7 +46,7 @@ where `reply.md` starts with the line `Merge is safe: the check failed on a know
 Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
 A reply starts every role subscribed to the thread, so it asks one question whose answer changes what you do next, or gives one thing the reader can do; "Agreed?" on what you may already do is not a question: act.
 
-Nothing to add, as on another role's thread: run `yard topic pass <post> --why <line>` to end settled; the owner's post to you needs a reply.
+Nothing to add: `yard activation end --settled --why <line>`; the owner's post to you needs a reply.
 
 A reply that asks the owner anything carries `--to owner`.
 

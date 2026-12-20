@@ -257,6 +257,8 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
         })
         .collect();
     let open = shown(all);
+    let every = threads(store)?;
+    let thread_of = |root: i64| every.iter().find(|thread| thread.topic.root.id == root);
     let mut owed: Vec<&Topic> = open
         .iter()
         .filter(|topic| topic.needs(OWNER).is_some())
@@ -268,6 +270,13 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
             let mut value = summary(store, topic)?;
             value["asked_by"] = json!(asked_by.get(&topic.root.id));
             value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
+            match thread_of(topic.root.id) {
+                Some(thread) => inbox::direct(store, thread, false, &mut value)?,
+                None => {
+                    value["direct_role"] = Value::Null;
+                    value["direct_thread"] = Value::Null;
+                }
+            }
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
@@ -609,6 +618,23 @@ impl Thread {
     }
 
     /// The owner's seen mark where post `id` is, `read` the thread's own.
+    /// The newest post the owner has not seen, by [`Thread::unread_roots`]'s rule for a post: not
+    /// the owner's, after its thread's mark and after any settling. None when only a reaction
+    /// made it unread, or it is read.
+    fn newest_unread(&self) -> Option<&Post> {
+        if !self.subscribed(OWNER) {
+            return None;
+        }
+        let read = self.read.map_or(0, |(post, _)| post);
+        let after = self.topic.settled_by.as_ref().map_or(0, |event| event.id);
+        std::iter::once(&self.topic.root)
+            .chain(&self.topic.replies)
+            .filter(|post| {
+                post.sender != OWNER && post.id > self.seen(post.id, read) && post.id > after
+            })
+            .max_by_key(|post| post.id)
+    }
+
     fn seen(&self, id: i64, read: i64) -> i64 {
         self.dm.as_ref().map_or(read, |dm| dm.seen_for(id, read))
     }

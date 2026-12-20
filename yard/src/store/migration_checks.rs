@@ -45,7 +45,17 @@ const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
     ),
     ("202612161300_post_kinds", "posts", "headline", HEADLINE),
     ("202612181859_channel_keepers", "works", "kind", KEEPERS),
+    (
+        "202612201002_pass_is_a_declaration",
+        "activations",
+        "pass_why",
+        PASS_WHY,
+    ),
 ];
+
+/// Why `activations.pass_why` goes: a pass is a declared end, its line
+/// folded into `declared_why` (t-1156).
+const PASS_WHY: &str = "a recorded pass's line became the declared end's line";
 
 /// Why `works.kind` goes: a stream is a channel with a keeper (t-447).
 const KEEPERS: &str = "a channel's keeper says what its kind said";

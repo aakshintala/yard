@@ -1027,7 +1027,13 @@ mod tests {
             (report.sender.as_str(), report.addressee.as_str()),
             (YARDD, "owner")
         );
-        assert_eq!(report.detail.as_deref(), Some(decision.name().as_str()));
+        // The controls open the detail and the record's name ends it.
+        let detail = report.detail.as_deref().unwrap();
+        assert!(detail.starts_with("Ask surveyor: "), "{detail}");
+        assert!(
+            detail.ends_with(&format!("\n\n{}", decision.name())),
+            "{detail}"
+        );
         assert!(report.body.contains("\"Yes, install it.\""));
         assert_eq!(report.topic, None);
         assert_eq!(report.headline(), "Surveyor recorded an answer as yours");
