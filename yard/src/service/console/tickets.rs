@@ -584,15 +584,17 @@ fn detail(
 /// title and place, which is `#<slug>` for a channel, the role's name for a
 /// Direct thread, else `General` (the topic endpoints' rule, `Thread::place`).
 fn threads(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
-    store
-        .topics_naming(ticket)?
-        .into_iter()
-        .map(|root| {
-            let topic = store.topic(root)?;
-            let place = super::topics::place_of(store, root)?;
-            Ok(json!({ "topic": root, "title": topic.title(), "place": place }))
-        })
-        .collect()
+    let mut threads = Vec::new();
+    for root in store.topics_naming(ticket)? {
+        let topic = store.topic(root)?;
+        // A permission request's thread is shown nowhere (D-1184-1).
+        if topic.root.kind == PostKind::Permission {
+            continue;
+        }
+        let place = super::topics::place_of(store, root)?;
+        threads.push(json!({ "topic": root, "title": topic.title(), "place": place }));
+    }
+    Ok(threads)
 }
 
 /// `owner/name` → `name`.

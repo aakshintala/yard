@@ -636,6 +636,14 @@ fn review_word(kind: ReviewKind) -> &'static str {
 /// its runs reach it, and a `repair`'s is the one repair per head. Any other
 /// node's would be accepted and never applied.
 fn enforced(kind: NodeType, limit: Limit) -> Result<(), String> {
+    if kind != NodeType::Job(Brief::Fix)
+        && (limit.per_unpark.is_some() || limit.max_round.is_some())
+    {
+        return Err(
+            "per_unpark and max_round govern the fix job's rounds only; this node's limit has one"
+                .to_string(),
+        );
+    }
     match kind {
         NodeType::Job(Brief::Fix | Brief::FixCi) => Ok(()),
         NodeType::Job(Brief::Repair) => match limit {
@@ -643,6 +651,7 @@ fn enforced(kind: NodeType, limit: Limit) -> Result<(), String> {
                 alert: None,
                 park: 2,
                 reason: ParkReason::JobFailed,
+                ..
             } => Ok(()),
             _ => Err("a repair job's limit is one repair per head: \
                       { park = 2, reason = \"job_failed\" }"
@@ -687,6 +696,10 @@ fn limit(value: toml::Value) -> Result<Limit, String> {
         alert: Option<u32>,
         park: u32,
         reason: ParkReason,
+        #[serde(default)]
+        per_unpark: Option<u32>,
+        #[serde(default)]
+        max_round: Option<u32>,
     }
     let given: Given = value
         .try_into()
@@ -699,10 +712,20 @@ fn limit(value: toml::Value) -> Result<Limit, String> {
     {
         return Err(format!("park {} is not above alert {alert}", given.park));
     }
+    if given.per_unpark == Some(0) {
+        return Err("per_unpark is a count of rounds, 1 or more".to_string());
+    }
+    if let Some(max) = given.max_round
+        && max < given.park
+    {
+        return Err(format!("max_round {max} is below park {}", given.park));
+    }
     Ok(Limit {
         alert: given.alert,
         park: given.park,
         reason: given.reason,
+        per_unpark: given.per_unpark,
+        max_round: given.max_round,
     })
 }
 
@@ -1103,7 +1126,7 @@ fn unbounded_cycle(pipeline: &Pipeline) -> Option<Vec<String>> {
 mod limits;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// An unparseable event on one ticket does not stop the scan of the
@@ -1122,7 +1145,7 @@ mod tests {
     }
 
     /// The built-in default written as config: the base each test changes.
-    const DEFAULT: &str = r#"
+    pub(crate) const DEFAULT: &str = r#"
 [pipeline.p]
 rounds_node = "fix"
 
@@ -1401,6 +1424,38 @@ fail = "repair"
         has(&refused(&odd), "not a park reason yard has");
         let bare = text.replace("reason = \"environment\"\n", "");
         has(&refused(&bare), "a park node names its reason");
+    }
+
+    /// Fiber's fix limit (D-1199-1): a park before round 3, one round per
+    /// unpark, none past round 4. A zero `per_unpark`, a `max_round` below
+    /// `park`, and either key on another node are refused.
+    #[test]
+    fn a_fix_limit_takes_per_unpark_and_max_round() {
+        let today = "limit = { alert = 4, park = 6, reason = \"round_limit\" }";
+        let fiber = "limit = { park = 3, per_unpark = 1, max_round = 4, reason = \"round_limit\" }";
+        assert!(DEFAULT.contains(today));
+        let text = DEFAULT.replace(today, fiber);
+        let pipeline = load(&text).unwrap().get("p").unwrap();
+        let limit = pipeline.rounds_limit();
+        assert_eq!(
+            (limit.park, limit.per_unpark, limit.max_round),
+            (3, Some(1), Some(4))
+        );
+        let unset = load(DEFAULT).unwrap().get("p").unwrap().rounds_limit();
+        assert_eq!((unset.per_unpark, unset.max_round), (None, None));
+        has(
+            &refused(&text.replace("per_unpark = 1", "per_unpark = 0")),
+            "1 or more",
+        );
+        has(
+            &refused(&text.replace("max_round = 4", "max_round = 2")),
+            "below park 3",
+        );
+        let on_ci = text.replace(
+            "reason = \"ci_failed\" }",
+            "reason = \"ci_failed\", max_round = 9 }",
+        );
+        has(&refused(&on_ci), "the fix job's rounds only");
     }
 
     /// A job node's `models` names a `[models]` step.

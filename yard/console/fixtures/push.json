@@ -5,7 +5,7 @@
   "contact": true,
   "app_off": "Push to the app is off: set apns_key_id, apns_topic in [console]",
   "app_key_refused": false,
-  "settings": { "permission": true, "needs_you": true, "alerts": true, "replies": false },
+  "settings": { "needs_you": true, "alerts": true, "replies": false },
   "devices": [
     { "id": 1, "kind": "web", "label": "iPhone, Safari", "added_at": 1796198400000, "last_sent_at": 1796213400000, "failing": false },
     { "id": 2, "kind": "web", "label": "Mac, Safari", "added_at": 1796200000000, "last_sent_at": null, "failing": true }

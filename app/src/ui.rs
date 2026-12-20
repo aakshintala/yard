@@ -45,6 +45,13 @@ macro_rules! screens {
                 $(Screen::$variant(s) => $module::view(s, k, back, device),)*
             }
         }
+
+        /// The screen's name, as the report on how the app last ended names the one in front.
+        fn name(screen: &Screen) -> &'static str {
+            match screen {
+                $(Screen::$variant(_) => stringify!($variant),)*
+            }
+        }
     };
 }
 
@@ -98,7 +105,6 @@ pub mod mark;
 mod measure;
 mod new_thread;
 mod notify;
-mod notify_buttons;
 mod owner_cards;
 mod pause;
 mod phone_box;
@@ -698,6 +704,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= channel::seek(st, tx);
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
+    crate::ended::tick(name(st.top()));
     mac::sync(st);
     changed |= shelf::sync(st);
     if home::pulled(st) {
@@ -1361,16 +1368,8 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     let count = handle.clone();
     // A press on a notification, set before the app runs so the one that launched it comes too.
     let pressed = handle.clone();
-    crate::platform::notify::on_press(move |press| {
-        use crate::platform::notify::Press;
-        pressed.update(move |st, _| match press {
-            Press::Open(thread) => notify::pressed(st, thread),
-            Press::Answer {
-                allow,
-                card,
-                origin,
-            } => notify_buttons::pressed(st, allow, card, origin),
-        });
+    crate::platform::notify::on_press(move |thread| {
+        pressed.update(move |st, _| notify::pressed(st, thread));
     });
     app.init(move || {
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));

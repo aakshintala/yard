@@ -417,34 +417,6 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
     };
     assert_eq!(top(&paths_of([&channel])), top(&theirs), "a channel's read");
 
-    // A permission request, so a thread with its card is among the reads.
-    let activation =
-        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
-    let crate::store::Asked::Waiting(request) = world
-        .store
-        .ask_permission(
-            &crate::store::PermissionAsk {
-                activation,
-                tool: "Bash".to_string(),
-                input: "git push origin v1.2".to_string(),
-                removed: 1,
-                reason: "The release needs the tag pushed.".to_string(),
-                session: None,
-                input_hash: "h".to_string(),
-            },
-            600_000,
-            5,
-        )
-        .unwrap()
-    else {
-        panic!("over the limit");
-    };
-    let list = json_of(&world, "/api/topics?all=1&state=any");
-    assert!(
-        ids(&list).contains(&request.post.unwrap()),
-        "the card's thread is listed"
-    );
-
     let threads: Vec<Value> = ids(&list)
         .iter()
         .map(|id| json_of(&world, &format!("/api/topics/{id}")))
@@ -2722,6 +2694,23 @@ fn a_ticket_read_lists_the_threads_that_name_it() {
         ))
         .unwrap()
         .id;
+    // A permission request's thread is shown nowhere (D-1184-1), even when
+    // its reason names the ticket.
+    let activation =
+        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
+    let ask = crate::store::PermissionAsk {
+        activation,
+        tool: "Bash".to_string(),
+        input: "git push".to_string(),
+        removed: 0,
+        reason: "t-45 needs the push".to_string(),
+        session: None,
+        input_hash: "h".to_string(),
+    };
+    assert!(matches!(
+        world.store.ask_permission(&ask, 600_000, 5).unwrap(),
+        crate::store::Asked::Waiting(_)
+    ));
     let read = json_of(&world, &format!("/api/tickets/{ticket}"));
     assert_eq!(
         read["threads"],
@@ -2850,4 +2839,146 @@ fn a_thread_read_carries_refs_for_the_tickets_it_names() {
     let refs = read["refs"].as_array().expect("refs[] is sent");
     assert_eq!(refs.len(), 1, "{read}");
     assert_eq!(refs[0]["made_here"], json!(false));
+}
+
+/// t-1194: General leaves out a thread rooted by yardd that holds no post by
+/// the owner or a role once its alert is resolved (events do not count).
+#[test]
+fn general_leaves_out_a_resolved_yardd_alert_nobody_else_posted_in() {
+    let world = world("general-ended-alert", Duration::from_secs(5));
+    let alert = world
+        .store
+        .new_post(&post(
+            "yardd",
+            "owner",
+            PostKind::Alert,
+            None,
+            "Coordinator failed twice on t-1.",
+        ))
+        .unwrap()
+        .id;
+    let list = || ids(&json_of(&world, "/api/topics?general=1&state=any"));
+    assert_eq!(list(), [alert]);
+    settle(&world, alert);
+    assert!(list().is_empty(), "a resolved yardd alert is still listed");
+    assert_eq!(json_of(&world, "/api/nav")["general"]["open"], 0);
+}
+
+/// t-1194, D-1194-1: a dismissed yardd alert leaves General too (the
+/// dismissal is an event, which does not count as a post), and so does a
+/// yardd notice to the owner nobody answered; a later post by the owner
+/// brings a thread back, with its unread count. An open alert and an
+/// unanswered question from yardd stay.
+#[test]
+fn general_leaves_out_ended_yardd_notices_until_someone_else_posts() {
+    let world = world("general-ended-notices", Duration::from_secs(5));
+    let new = |kind: PostKind, body: &str| {
+        let root = world
+            .store
+            .new_post(&post("yardd", "owner", kind, None, body));
+        root.unwrap().id
+    };
+    let dismissed = new(PostKind::Alert, "Coordinator failed twice on t-2.");
+    let notice = new(
+        PostKind::Post,
+        "The GitHub outage cleared after 47 minutes.",
+    );
+    let open = new(PostKind::Alert, "GitHub has not answered for o/r.");
+    let list = || ids(&json_of(&world, "/api/topics?general=1&state=any"));
+    // A notice that needs nothing is left out from the start.
+    assert_eq!(list(), [open, dismissed]);
+    world.store.dismiss_alerts(&[dismissed]).unwrap();
+    assert_eq!(list(), [open], "an ended notice is still listed");
+    let general = json_of(&world, "/api/topics?general=1&state=any");
+    assert_eq!(general["unread"]["count"], 1, "{general}");
+    assert_eq!(json_of(&world, "/api/nav")["general"]["unread"], 1);
+
+    // The thread itself is still read by its link.
+    let read = json_of(&world, &format!("/api/topics/{notice}"));
+    assert_eq!(read["id"], notice, "{read}");
+
+    // A role subscribed with no post of its own changes nothing. (A thread
+    // with the owner and one role only is Direct, so each keeps a second.)
+    world.store.subscribe_topic(dismissed, "flywheel").unwrap();
+    world.store.subscribe_topic(notice, "surveyor").unwrap();
+    assert_eq!(list(), [open]);
+    // The owner's reply brings it back.
+    reply(&world, "owner", dismissed, "Why twice?");
+    assert_eq!(list(), [dismissed, open]);
+    // A role's reply too.
+    reply(&world, "flywheel", notice, "It is back.");
+    assert_eq!(list(), [notice, dismissed, open]);
+    let general = json_of(&world, "/api/topics?general=1&state=any");
+    assert_eq!(general["unread"]["count"], 2, "{general}");
+    assert_eq!(json_of(&world, "/api/nav")["general"]["open"], 3);
+}
+
+/// t-1194, D-1194-1: a yardd question nobody answered stays in General and
+/// is counted in its nav numbers, with Needs you; an answered one leaves.
+#[test]
+fn general_keeps_an_unanswered_yardd_question() {
+    let world = world("general-yardd-question", Duration::from_secs(5));
+    let asked = world
+        .store
+        .new_post(&post(
+            "yardd",
+            "owner",
+            PostKind::Question,
+            None,
+            &question("Pick one?"),
+        ))
+        .unwrap()
+        .id;
+    let notice = world
+        .store
+        .new_post(&post("yardd", "owner", PostKind::Post, None, "FYI."))
+        .unwrap()
+        .id;
+    let list = || ids(&json_of(&world, "/api/topics?general=1&state=any"));
+    assert_eq!(
+        list(),
+        [asked],
+        "notice {notice} is listed or the question is not"
+    );
+    let nav = json_of(&world, "/api/nav");
+    assert_eq!(nav["general"]["open"], 1, "{nav}");
+    assert_eq!(nav["general"]["needs_you"], 1, "{nav}");
+}
+
+/// t-1194, D-1194-1: each of `ended_notice`'s exceptions keeps a yardd
+/// thread in General alone: a plain root holding yardd's own unanswered
+/// question to the owner is owed though its root is not a waiting kind. (A
+/// yardd root cannot be a park or permission: the store refuses both by
+/// post, so the waiting guard has no yardd case apart from a question.)
+#[test]
+fn general_keeps_a_yardd_thread_owed_by_a_question_inside_it() {
+    let world = world("general-yardd-exceptions", Duration::from_secs(5));
+    let new = |kind: PostKind, body: &str| {
+        let root = world
+            .store
+            .new_post(&post("yardd", "owner", kind, None, body));
+        root.unwrap().id
+    };
+    let plain = new(PostKind::Post, "FYI.");
+    let owed = new(PostKind::Post, "A thread with a question inside.");
+    world
+        .store
+        .insert_old_post(&post(
+            "yardd",
+            "owner",
+            PostKind::Question,
+            Some(owed),
+            &question("Pick one?"),
+        ))
+        .unwrap();
+    let list = || ids(&json_of(&world, "/api/topics?general=1&state=any"));
+    let listed = list();
+    assert!(!listed.contains(&plain), "a plain notice is listed");
+    assert!(
+        listed.contains(&owed),
+        "a thread owed to the owner is left out"
+    );
+    let nav = json_of(&world, "/api/nav");
+    assert_eq!(nav["general"]["open"], 1, "{nav}");
+    assert_eq!(nav["general"]["needs_you"], 1, "{nav}");
 }

@@ -254,6 +254,8 @@ API, for the console: `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}
 
 A role's session runs with nobody at its terminal. When its harness asks "may I run this", nobody there can answer. Yard starts the harness (section 1), so it takes the question and puts it to the owner on the console.
 
+Being removed (t-1183). The console and the app no longer show or answer a permission card, and `POST /api/permissions/{id}` is gone (t-1184): a request waits until it expires, and its post is hidden and kept out of Needs you (D-1184-1). The prompt tool and the store table stay until t-1185 removes them.
+
 ### What is routed
 
 | Case | Rule |
@@ -325,6 +327,10 @@ The strip flags took about 1,300 tokens off the lane's own startup (24.2k to 22.
 Before, on the coordinator (12-19): 120 activations cost $48.39, about $0.40 each, with about 35.7k cache-write tokens each (43.2M read, 4.29M written, 275k out at $0.20, $8 and $20 a million). The after numbers are the 24-hour sample t-1164 names. UNVERIFIED: that call-1 cache writes average under 15k tokens and a coordinator activation under $0.25; nobody has taken the sample, which needs a day of activations after deploy, and its numbers go in the PR.
 
 The cache lifetime stays 1 hour (D-1164-1, 2c). The 5-minute and 1-hour entries are kept apart: switching one session's lifetime rewrote all 29,860 tokens. With the fixed part in the system prompt, it is one 1-hour entry the role's activations share, read at $0.20 a million. A 5-minute activation would write that prefix again, about 25k tokens or $0.12 more, whenever no activation of the role ran in the last 5 minutes. All it saves is on the subject, about 8k tokens at $3 a million less: $0.024 an activation, under the $0.03 D-1164-1 set. Only ticketless commitment and wake firings are never resumed (roles.md section 10), and they cost $3.59 of the coordinator's day.
+
+## A daily canary
+
+The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12.
 
 ## Cost
 
