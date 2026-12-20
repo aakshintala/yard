@@ -66,6 +66,7 @@ fn spec(dir: &Path) -> Spec {
         prompt_tool: None,
         keep_days: None,
         compact_tokens: None,
+        resume_same_level: false,
         status: true,
     }
 }

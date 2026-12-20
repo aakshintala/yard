@@ -5,7 +5,9 @@
 //! the error and Retry.
 //!
 //! The copies are kept in `attached/` beside the settings, with the draft. Where a drop goes is
-//! here too.
+//! here too. An image's chip is its thumbnail (`thumb`); any other file's is its name.
+
+pub mod thumb;
 
 use super::icons::{CLOSE, PLUS, RETRY, glyph};
 use crate::ui::Fit as _;
@@ -499,15 +501,47 @@ pub fn size(n: u64) -> String {
     }
 }
 
-/// The chips of the files attached to `to`: each its name and its size, its upload's progress,
-/// or the error with Retry; and a button that takes it off.
+/// The chips of the files attached to `to`: each its name and its size, or an image's thumbnail;
+/// its upload's progress, or the error with Retry; and a button that takes it off.
 pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El> {
     if list.is_empty() {
         return None;
     }
-    let mut out = row().key("attached").w_full().flex_wrap().gap(6.0);
+    let mut out = row()
+        .key("attached")
+        .w_full()
+        .flex_wrap()
+        .items_end()
+        .gap(6.0);
     for (i, a) in list.iter().enumerate() {
         let up = a.up();
+        let pixels = match thumb::of(a) {
+            thumb::Thumb::Not => None,
+            thumb::Thumb::Reading => Some(None),
+            thumb::Thumb::Ready(p) => Some(Some(p)),
+        };
+        if let Some(pixels) = pixels {
+            let (status, failed) = match &up {
+                Up::Failed(why) => (Some(why.clone()), true),
+                Up::Going(n) if sending => (
+                    Some(format!("Uploading {}%", n * 100 / a.size.max(1))),
+                    false,
+                ),
+                _ if a.id.is_some() && sending => (Some("Uploaded".into()), false),
+                _ => (None, false),
+            };
+            out = out.child(thumb::chip(
+                a,
+                i,
+                to,
+                pixels.as_ref(),
+                status,
+                failed,
+                sending,
+                k,
+            ));
+            continue;
+        }
         let (status, failed) = match &up {
             Up::Failed(why) => (why.clone(), true),
             Up::Going(n) if sending => {

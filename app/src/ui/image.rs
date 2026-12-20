@@ -82,6 +82,11 @@ pub fn forget(handle: Option<&AppHandle<State>>) {
     drop_full();
 }
 
+/// Runs `f` on the cache; `None` with no cache, when nothing is read.
+pub(super) fn with_cache<R>(f: impl FnOnce(&ImageCache) -> R) -> Option<R> {
+    CACHE.with(|c| c.borrow().as_ref().map(f))
+}
+
 /// Lets go of the full-size image, as its screen closes.
 pub fn drop_full() {
     FULL.with(|f| *f.borrow_mut() = None);

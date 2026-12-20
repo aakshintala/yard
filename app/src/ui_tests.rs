@@ -1700,6 +1700,13 @@ fn a_pull_past_the_top_reads_again() {
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
     let before = fake.asked().len();
+    pull_down(&mut rt);
+    until(&mut rt, |st| st.landed == 2);
+    assert_eq!(fake.asked().len(), before + 3, "one pull reads once");
+}
+
+/// A finger dragged down 360 points from near the top of the window, then lifted.
+fn pull_down(rt: &mut Runtime<State>) {
     let t = 1.0;
     rt.touch(1, rune::TouchPhase::Started, 200.0, 200.0, t);
     for i in 1..=12 {
@@ -1713,8 +1720,40 @@ fn a_pull_past_the_top_reads_again() {
         rt.frame(1.0 / 60.0);
     }
     rt.touch(1, rune::TouchPhase::Ended, 200.0, 560.0, t + 0.3);
-    until(&mut rt, |st| st.landed == 2);
-    assert_eq!(fake.asked().len(), before + 3, "one pull reads once");
+}
+
+/// Home with nothing owed and no channel or role listed, so its rows fit the phone.
+fn nearly_empty(path: &str, body: &mut serde_json::Value) {
+    if path.ends_with("/api/nav") {
+        body["works"] = serde_json::json!([]);
+        body["direct"] = serde_json::json!([]);
+    }
+    if path.ends_with("/api/needs-you") {
+        body["alerts"] = serde_json::json!([]);
+        body["topics"] = serde_json::json!([]);
+    }
+}
+
+#[test]
+fn a_list_shorter_than_its_view_can_be_pulled_to_read_again() {
+    let mut rt = home_over(&Console::new(nearly_empty), PHONE);
+    let before = read(&mut rt, |st| st.landed);
+    let max = rt
+        .scroll_max_f64("home-list")
+        .expect("Home's list scrolls")
+        .1;
+    assert_eq!(max, 0.0, "the rows fit, with no extra point to pan");
+    pull_down(&mut rt);
+    // Frames a tenth of a millisecond apart, so the ten-second clock cannot be what reads.
+    let start = Instant::now();
+    while read(&mut rt, |st| st.landed) == before {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the pull read again"
+        );
+        rt.frame(1e-4);
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// A console that serves the fixtures, each edited by `edit(path, body)` first, and answers 500
