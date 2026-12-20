@@ -4,7 +4,7 @@
 //!
 //! | Condition | Holds while |
 //! |---|---|
-//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition and with no hold, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) and last ticket event are both [`STALL_MINUTES`] old, or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
+//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition and with no hold, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events, or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
 //! | `idle:<host>` | the connected host has a lane free while a ticket it may take has waited on a lane [`IDLE_MINUTES`] |
 //!
@@ -61,9 +61,10 @@ pub(super) fn pr_open(events: &[EventRow]) -> bool {
 /// The stall's detail when the ticket has been quiet [`STALL_MINUTES`] at
 /// `now`, by the one liveness rule (pipeline.md, "The watch"; t-1167): with
 /// `job`, the newest activity of its running job (its job dir's last
-/// `events.jsonl` write or its stored session log), the newest of that and
-/// `events`' last decides; with none, `events`' last alone. `wait` is the
-/// ticket's open wait.
+/// `events.jsonl` write or its stored session log), that alone decides, and
+/// ticket events never do; with none (an open PR with no running job, or a
+/// running job whose activity cannot be read), `events`' last alone. `wait` is
+/// the ticket's open wait.
 pub(super) fn stall(
     events: &[EventRow],
     job: Option<Timestamp>,
@@ -71,11 +72,9 @@ pub(super) fn stall(
     wait: Option<&OpenWait>,
 ) -> Option<String> {
     let last = events.last()?;
-    if job.is_some_and(|job| (now.0 - job.0) / 60_000 < STALL_MINUTES) {
-        return None;
-    }
     let minutes = (now.0 - last.at.0) / 60_000;
-    if minutes < STALL_MINUTES {
+    let quiet = job.map_or(minutes, |job| (now.0 - job.0) / 60_000);
+    if quiet < STALL_MINUTES {
         return None;
     }
     let job = job.map_or(String::new(), |job| {
@@ -99,10 +98,12 @@ pub(super) fn stall(
 
 /// The newest activity of `ticket`'s jobs still running in the store: the
 /// time its job dir's `events.jsonl` was last written, for a job whose
-/// handle is a dir this process can read, or of the last event its session
+/// handle (a key under `state`, the `[jobs] state` dir, as the runner returns
+/// it) names a dir this process can read, or of the last event its session
 /// log stored, for a job on a worker. `None` when none can be read.
 pub(super) fn job_activity(
     store: &Store,
+    state: &std::path::Path,
     ticket: TicketId,
 ) -> Result<Option<Timestamp>, StoreError> {
     let mut newest: Option<Timestamp> = None;
@@ -112,7 +113,7 @@ pub(super) fn job_activity(
         .filter(|job| job.state.is_none())
     {
         let written = job.handle.as_deref().and_then(|handle| {
-            let modified = std::fs::metadata(std::path::Path::new(handle).join("events.jsonl"))
+            let modified = std::fs::metadata(state.join(handle).join("events.jsonl"))
                 .and_then(|meta| meta.modified())
                 .ok()?;
             let ms = modified
@@ -259,7 +260,7 @@ impl Dispatcher {
             // The one liveness rule (t-1167): a running job is judged by its
             // own activity as well, never by the ticket's events alone.
             let job = match running.contains(&id) {
-                true => job_activity(&self.store, id)?,
+                true => job_activity(&self.store, &self.config.jobs.state, id)?,
                 false => None,
             };
             let wait = waits.iter().find(|wait| wait.ticket == id);
@@ -349,6 +350,9 @@ mod tests {
         let events = vec![event(1, "job.model_picked", json!({}), 0)];
         let live = Some(Timestamp(10 * MIN));
         assert_eq!(stall(&events, live, Timestamp(54 * MIN), None), None);
+        // A recent ticket event does not keep a quiet running job live.
+        let busy = vec![event(1, "job.model_picked", json!({}), 50 * MIN)];
+        assert!(stall(&busy, live, Timestamp(55 * MIN), None).is_some());
         let detail = stall(&events, live, Timestamp(55 * MIN), None).unwrap();
         assert!(detail.contains("last wrote 45 minutes ago"), "{detail}");
     }

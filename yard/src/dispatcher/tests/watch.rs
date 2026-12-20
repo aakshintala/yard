@@ -211,13 +211,20 @@ fn a_running_job_still_writing_events_is_not_a_stall() {
         .store
         .new_job(run, id, crate::ports::job_runner::JobKind::Build)
         .unwrap();
-    let jobdir = dir.path().join("job-live");
+    // The handle is the job's key, as the runner returns it: the dir is
+    // under `[jobs] state`.
+    let jobdir = dir.path().join("jobs").join(&job.key);
     std::fs::create_dir_all(&jobdir).unwrap();
-    std::fs::write(jobdir.join("events.jsonl"), "{\"type\":\"usage\"}\n").unwrap();
-    watched
-        .store
-        .set_job_handle(job.id, jobdir.to_str().unwrap())
+    let events = jobdir.join("events.jsonl");
+    std::fs::write(&events, "{\"type\":\"usage\"}\n").unwrap();
+    // Written 10 minutes before the alert, by the fake clock.
+    std::fs::File::options()
+        .write(true)
+        .open(&events)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(1_000 + 36 * 60_000))
         .unwrap();
+    watched.store.set_job_handle(job.id, &job.key).unwrap();
     watched.tick_after(0);
     watched.tick_after(46);
     assert_eq!(watched.alerts(), Vec::<String>::new());
@@ -239,7 +246,7 @@ fn a_running_job_quiet_past_the_window_is_a_stall() {
         .store
         .new_job(run, id, crate::ports::job_runner::JobKind::Build)
         .unwrap();
-    let jobdir = dir.path().join("job-quiet");
+    let jobdir = dir.path().join("jobs").join(&job.key);
     std::fs::create_dir_all(&jobdir).unwrap();
     let events = jobdir.join("events.jsonl");
     std::fs::write(&events, "{\"type\":\"usage\"}\n").unwrap();
@@ -250,10 +257,7 @@ fn a_running_job_quiet_past_the_window_is_a_stall() {
         .unwrap()
         .set_modified(std::time::UNIX_EPOCH + Duration::from_millis(1_000))
         .unwrap();
-    watched
-        .store
-        .set_job_handle(job.id, jobdir.to_str().unwrap())
-        .unwrap();
+    watched.store.set_job_handle(job.id, &job.key).unwrap();
     watched.tick_after(0);
     watched.tick_after(46);
     let alerts = watched.alerts();
