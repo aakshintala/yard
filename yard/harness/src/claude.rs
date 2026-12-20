@@ -57,6 +57,30 @@ pub fn keep_args(days: u64) -> Vec<String> {
     ]
 }
 
+/// The arguments an activation is started with ([`crate::Startup`]): no
+/// skills listing (`--disable-slash-commands`), no MCP server but those
+/// `--mcp-config` names (`--strict-mcp-config`), and the fixed part of its
+/// brief appended to the system prompt, where Claude Code puts a cache
+/// breakpoint, so the next session on the account reads it from cache.
+pub fn startup_args(startup: &crate::Startup) -> Vec<String> {
+    let mut args = vec![
+        "--disable-slash-commands".to_string(),
+        "--strict-mcp-config".to_string(),
+    ];
+    if let Some(file) = &startup.system_file {
+        args.push("--append-system-prompt-file".into());
+        args.push(file.to_string_lossy().into_owned());
+    }
+    args
+}
+
+/// The environment an activation is started with ([`crate::Startup`]): no
+/// `CLAUDE.md` file, the user's own included, and no claude.ai connector.
+pub const STARTUP_ENV: [(&str, &str); 2] = [
+    ("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1"),
+    ("ENABLE_CLAUDEAI_MCP_SERVERS", "false"),
+];
+
 /// The directory Claude Code keeps the session files of the sessions run in
 /// `cwd` in: `projects/<cwd>` under its config directory
 /// (`$CLAUDE_CONFIG_DIR`, else `$HOME/.claude`), each character of the path
@@ -560,6 +584,30 @@ mod tests {
         assert!(is_limit("You've hit your limit · resets 5pm"));
         assert!(is_limit("Claude AI usage limit reached|1765000000"));
         assert!(!is_limit("There's an issue with the selected model"));
+    }
+
+    #[test]
+    fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
+        let fresh = crate::Startup {
+            system_file: Some("/jobs/A-1/system.md".into()),
+        };
+        assert_eq!(
+            startup_args(&fresh),
+            [
+                "--disable-slash-commands",
+                "--strict-mcp-config",
+                "--append-system-prompt-file",
+                "/jobs/A-1/system.md",
+            ]
+            .map(String::from)
+        );
+        // A resume keeps the system prompt its session started with.
+        assert_eq!(
+            startup_args(&crate::Startup::default()),
+            ["--disable-slash-commands", "--strict-mcp-config"].map(String::from)
+        );
+        assert!(STARTUP_ENV.contains(&("CLAUDE_CODE_DISABLE_CLAUDE_MDS", "1")));
+        assert!(STARTUP_ENV.contains(&("ENABLE_CLAUDEAI_MCP_SERVERS", "false")));
     }
 
     #[test]
