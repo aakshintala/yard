@@ -78,6 +78,7 @@ pub fn second_review_card(ask: &SecondReviewAsk<'_>) -> Card {
             "Read the diff, then approve it: `yard approve {} --head {}`",
             ask.ticket, ask.head
         )],
+        controls: Vec::new(),
         evidence,
         detail: None,
         key: None,
