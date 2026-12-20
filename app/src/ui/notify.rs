@@ -416,14 +416,14 @@ mod tests {
         click(&mut rt, "notifications-turn-on");
         until_within(&mut rt, LIMIT, |st| st.notify.allowed == Some(Allowed::Yes));
         rt.update(|st, _| token(st, Ok(vec![0x0a])));
-        until_within(&mut rt, LIMIT, |_| fake.written().len() == 1);
-        // The address changes: the subscription is sent again.
+        until_within(&mut rt, LIMIT, |_| subscriptions(&fake).len() == 1);
+        // The address changes: the subscription is sent again. The first answer may land after
+        // it and take the first device back, a write of its own, so count subscriptions only.
         rt.update(|st, _| token(st, Ok(vec![0x0b])));
-        until_within(&mut rt, LIMIT, |_| fake.written().len() == 2);
-        let keys: Vec<serde_json::Value> = fake
-            .written()
+        until_within(&mut rt, LIMIT, |_| subscriptions(&fake).len() == 2);
+        let keys: Vec<serde_json::Value> = subscriptions(&fake)
             .iter()
-            .map(|w| serde_json::from_slice::<serde_json::Value>(&w.2).unwrap()["key"].clone())
+            .map(|body| serde_json::from_slice::<serde_json::Value>(body).unwrap()["key"].clone())
             .collect();
         let raw = base64_decode(
             keys[0]
@@ -432,6 +432,15 @@ mod tests {
         );
         assert_eq!((raw.len(), raw[0]), (65, 4), "a raw P-256 point: {keys:?}");
         assert_eq!(keys[0], keys[1], "the same key both times");
+    }
+
+    /// The bodies of the subscriptions written so far.
+    fn subscriptions(fake: &Fake) -> Vec<Vec<u8>> {
+        fake.written()
+            .into_iter()
+            .filter(|w| w.1.ends_with("/api/push/subscriptions") && matches!(w.0, Method::Json))
+            .map(|w| w.2)
+            .collect()
     }
 
     fn base64_decode(s: &str) -> Vec<u8> {
