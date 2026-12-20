@@ -561,7 +561,8 @@ impl Conductor<'_> {
     }
 
     /// [`Self::close_if_on_main`] for a ticket whose `position` is a wait on
-    /// CI. Its own frame, so the loop that calls it stays small.
+    /// CI, unless it was just moved to this host and its worktree is not yet
+    /// made here. Its own frame, so the loop that calls it stays small.
     #[inline(never)]
     pub(super) fn closed_on_main_while_waiting(
         &self,
@@ -578,6 +579,11 @@ impl Conductor<'_> {
         else {
             return Ok(false);
         };
+        // A ticket just moved here has its worktree made by the step first:
+        // the recorded path is the old host's, and git refuses it (t-1192).
+        if crate::dispatcher::unrooted_move(&self.store.events(ticket)?).is_some() {
+            return Ok(false);
+        }
         match self.close_if_on_main(ticket, worktree) {
             Ok(closed) => Ok(closed),
             Err(Halt::Error(error)) => Err(error),
