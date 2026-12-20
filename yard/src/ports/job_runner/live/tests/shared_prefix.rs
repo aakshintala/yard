@@ -85,7 +85,12 @@ fn two_jobs_of_one_kind_for_different_tickets_share_every_static_instruction() {
         (MERGE_REVIEW_BRIEF, merge_review),
     ];
     for (name, spec) in jobs {
-        let template = briefs.read(name).unwrap();
+        let mut template = briefs.read(name).unwrap();
+        // A first review leads with the code-review method (t-1210).
+        if name == "review.md" {
+            let method = briefs.read(CODE_REVIEW_BRIEF).unwrap();
+            template = format!("{}\n\n{template}", method.trim_end());
+        }
         let at = template
             .find("{{docs}}")
             .unwrap_or_else(|| panic!("{name}"));

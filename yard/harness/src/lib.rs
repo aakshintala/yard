@@ -15,6 +15,7 @@
 //! Edit it for: A new harness driver (`docs/design/harness.md`).
 
 pub mod claude;
+pub mod cursor;
 pub mod fiber;
 mod inbox;
 pub mod muse;
@@ -169,6 +170,9 @@ pub enum Driver {
     /// Muse's own CLI, `muse exec`: it bills the Muse subscription. Its
     /// runs take no message mid-run, so a send is `held`.
     Muse,
+    /// Cursor's CLI, `cursor-agent`: it bills the Cursor plan. Its runs
+    /// take no message mid-run, so a send is `held`.
+    Cursor,
 }
 
 impl Driver {
@@ -178,38 +182,41 @@ impl Driver {
             "claude" => Some(Driver::Claude),
             "fiber" => Some(Driver::Fiber),
             "muse" => Some(Driver::Muse),
+            "cursor" => Some(Driver::Cursor),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 3] = ["claude", "fiber", "muse"];
+    pub const NAMES: [&str; 4] = ["claude", "fiber", "muse", "cursor"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
     /// harness that takes none: a Fiber session gets no environment, and Muse
-    /// has no such variable.
+    /// has no such variable, nor has Cursor.
     pub fn compact_window(self, tokens: u64) -> Option<(String, String)> {
         match self {
             Driver::Claude => Some((claude::COMPACT_WINDOW_VAR.to_string(), tokens.to_string())),
-            Driver::Fiber | Driver::Muse => None,
+            Driver::Fiber | Driver::Muse | Driver::Cursor => None,
         }
     }
 
     /// How long the model's prompt cache keeps a session's context after
     /// its last turn, in seconds: Claude Code's `-p` writes an hour's
-    /// cache. A Fiber session (codex among its models) and a Muse one are
-    /// taken at half an hour, codex's (`docs/design/roles.md`, section 4).
+    /// cache. A Fiber session (codex among its models), a Muse one and a
+    /// Cursor one are taken at half an hour, codex's
+    /// (`docs/design/roles.md`, section 4).
     pub fn cache_ttl_secs(self) -> u64 {
         match self {
             Driver::Claude => 60 * 60,
-            Driver::Fiber | Driver::Muse => 30 * 60,
+            Driver::Fiber | Driver::Muse | Driver::Cursor => 30 * 60,
         }
     }
 
     /// The directory this harness keeps the files of the sessions run in
     /// `cwd` in, on this host, as the user `var` reads the environment of.
     /// `None` for a harness whose sessions are kept elsewhere: Fiber's are
-    /// in its hub, and Muse's are found by session id (`muse::session_log`).
+    /// in its hub, Muse's are found by session id (`muse::session_log`), and
+    /// Cursor's stay in Cursor's own store.
     pub fn sessions_dir(
         self,
         cwd: &std::path::Path,
@@ -217,7 +224,7 @@ impl Driver {
     ) -> Option<PathBuf> {
         match self {
             Driver::Claude => claude::sessions_dir(cwd, var),
-            Driver::Fiber | Driver::Muse => None,
+            Driver::Fiber | Driver::Muse | Driver::Cursor => None,
         }
     }
 
@@ -368,7 +375,7 @@ impl Handle {
     /// once the stream shows the model was given it, `held` when the
     /// attempt ends first. Fiber takes it as the hub's steer request while
     /// its turn runs: `sent` once the hub applies it, else `held`. A Muse
-    /// run takes none mid-run, so its answer is always `held`. A held
+    /// or a Cursor run takes none mid-run, so its answer is always `held`. A held
     /// message is given in one more turn before the run's end. `ended` once the run was found with nothing waiting, or is over.
     pub fn send(&self, message: &str) -> Sent {
         self.inbox.send(message)

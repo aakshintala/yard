@@ -44,6 +44,7 @@ mod archive;
 mod backup;
 pub mod check_perms;
 pub mod doctor;
+mod entry;
 pub(crate) mod file;
 mod form_path;
 mod journal;
@@ -53,6 +54,7 @@ mod search;
 mod shelf;
 pub mod slot_run;
 pub use archive::ArchiveCommand;
+pub use entry::{EntryCommand, repo_role as entry_repo_role};
 pub use journal::JournalCommand;
 pub use ledger::LedgerCommand;
 pub use lessons::{LessonCommand, SessionCommand};
@@ -92,6 +94,8 @@ pub use variant_args::*;
 /// The refusal for `read --by` with a selector it does not take; the socket
 /// skips clap's conflicts.
 const BY_USAGE: &str = "--by takes no --for, --ticket, --repo or --topic";
+const OWNER_USAGE: &str =
+    "--owner goes with --decisions and takes no --for, --ticket, --repo, --topic or --by";
 
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
@@ -406,6 +410,12 @@ pub enum Command {
     Journal {
         #[command(subcommand)]
         command: JournalCommand,
+    },
+    /// Set, show, list, trace and end a long-lived entry: text a role
+    /// keeps current in place, every version kept (roles.md, section 2d).
+    Entry {
+        #[command(subcommand)]
+        command: EntryCommand,
     },
     /// Read a channel's shelf, and put, pin, unpin or remove its items
     /// (console-api.md, The channel's shelf).
@@ -772,6 +782,7 @@ fn reads_only(command: &Command) -> bool {
         ),
         Command::Ledger { command } => matches!(command, LedgerCommand::List { .. }),
         Command::Shelf { command } => matches!(command, ShelfCommand::Ls { .. }),
+        Command::Entry { command } => command.reads(),
         Command::Owner { command } => matches!(command, OwnerCommand::List),
         Command::Token { command } => matches!(command, TokenCommand::List),
         _ => false,
@@ -1350,6 +1361,9 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         } => Some(body_file),
         Command::Answer(AnswerArgs { text_file, .. })
         | Command::Post(PostArgs { text_file, .. }) => Some(text_file),
+        Command::Entry {
+            command: EntryCommand::Set { file, .. },
+        } => Some(file),
         Command::Job {
             command: JobCommand::End { form, .. },
         } => form_path::checked(form)?,
@@ -1662,6 +1676,7 @@ pub fn execute_store_on(
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
         Command::Shelf { command } => shelf::shelf_command(command, store),
+        Command::Entry { command } => entry::entry_command(command, store, config, stdin),
         Command::Ledger { command } => ledger::ledger_command(command, store),
         Command::Search(SearchArgs {
             words,
@@ -2101,9 +2116,12 @@ pub fn execute_store_on(
         }
         Command::Ack(AckArgs { ticket, by }) => {
             let by = named(by)?.to_string();
-            let event = Event::RoundsAcknowledged { by };
-            let (name, payload) = event.to_row()?;
-            let row = store.append_event(*ticket, &name, &payload)?;
+            let event = Event::RoundsAcknowledged { by }.to_row()?;
+            let current = Some(store.ticket(*ticket)?)
+                .map(|row| config.shape(&row).pipeline.rounds_limit().max_round);
+            let check =
+                |rows: &[EventRow]| crate::store::past_max_round_refusal(*ticket, rows, current);
+            let row = store.append_events_if(*ticket, check, &[event])?.remove(0);
             let text = event_line(&row);
             Output::new(row, text)
         }

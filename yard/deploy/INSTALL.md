@@ -707,7 +707,7 @@ Waits on the owner's answer to the question in the last ruling.
 
 `for:` is a role's name or `owner` (default the scheduler role), `round:` the fix rounds the ticket used, and `branch:` the branch its work is on. A run with a file for an issue it does not import prints a warning and goes on.
 
-To back out within 14 days, follow `move.md` section 8: `yard pause`, then `yard export github <owner>/<name>`, then remove the old tools' marker.
+To back out while the old tools are still installed (`move.md` section 8 names when they go), follow `move.md` section 8: `yard pause`, then `yard export github <owner>/<name>`, then remove the old tools' marker.
 
 ### The import tables, as rehearsed
 
