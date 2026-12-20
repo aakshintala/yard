@@ -25,7 +25,7 @@ ticket-facts "" 16 244 358 156 bg=#e0e0e0 ink=#202020
 - "☐" 16 457 9 45 bg=#e0e0e0 ink=#606060 label="Not done"
 - "A ticket with an expired lease is back on the ready list within one minute" 33 457 341 45 bg=#e0e0e0 ink=#202020
 - "☐" 16 510 9 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "The old \u{2066}lane's\u{2069} events stay in the log" 33 510 341 22 bg=#e0e0e0 ink=#202020
+- "The old lane's events stay in the log" 33 510 341 22 bg=#e0e0e0 ink=#202020
 - "Activity" 16 560 51 21 bg=#e0e0e0 ink=#202020
 - "4 steps, 1 failure" 75 565 299 12 bg=#e0e0e0 ink=#606060
 - "Expand all" 28 591 64 20 bg=#e0e0e0 ink=#202020
@@ -53,7 +53,7 @@ ticket-facts "" 16 244 358 156 bg=#e0e0e0 ink=#202020
 - "Decisions" 16 829 65 21 under the bar
 - "1" 89 834 285 12 under the bar
 - "D-38-1" 16 858 358 20 empty
-- "An expired lease frees the ticket; the old \u{2066}lane's\u{2069} worktree is kept until the next claim." 16 880 358 40 empty
+- "An expired lease frees the ticket; the old lane's worktree is kept until the next claim." 16 880 358 40 empty
 - "Decided by Flywheel, ratified by Surveyor" 16 922 358 12 empty
 - "Sessions" 16 962 60 21 empty
 - "0" 84 967 290 12 empty
