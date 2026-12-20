@@ -465,6 +465,8 @@ Ending retires an entry; its history stays. `yard entry set` on an ended entry r
 | `yard entry history <scope> <name>` | Every row, oldest first: each version's number, author, time and `--why`, and each end's author, time and `--why` |
 | `yard entry end <scope> <name> --by <role> --why <s>` | Retires it. Refused for an entry never set or already ended |
 
+`yard --backup <path>` runs `entry show`, `entry list` and `entry history` over a backup copy of the store, opened read-only (t-1232; `docs/contracts.md`, "Reading a copy").
+
 Entries are not in `yard search` or `yard query` yet.
 
 ### What the owner sees

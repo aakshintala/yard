@@ -4,7 +4,8 @@
 //! "Reading a copy").
 //!
 //! Holds: which commands run over a copy (`read`, `ticket show`, `ticket
-//! list`, `journal list`, `journal show`) and the refusal of every other
+//! list`, `journal list`, `journal show`, `entry show`, `entry list`,
+//! `entry history`) and the refusal of every other
 //! before anything is opened; picking the copy (a file, or a directory's
 //! newest by the time it was taken); gunzipping a `.db.gz` into a private
 //! temporary file removed when the command ends; resolving the caller's
@@ -23,8 +24,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::json;
 
 use super::{
-    Cli, CliError, Command, JournalCommand, Output, TicketCommand, TicketListArgs, TicketShowArgs,
-    board, journal, tickets, token,
+    Cli, CliError, Command, EntryCommand, JournalCommand, Output, TicketCommand, TicketListArgs,
+    TicketShowArgs, board, entry, journal, tickets, token,
 };
 use crate::config::{Config, DEFAULT_ROLES};
 use crate::ports::clock::SystemClock;
@@ -33,7 +34,8 @@ use crate::store::{Store, format_at, hourly_copy_time, pre_migration_copy_time};
 use crate::types::Timestamp;
 
 /// The reads that run over a copy. Every other command is refused.
-const READS: &str = "read, ticket show, ticket list, journal list, journal show";
+const READS: &str = "read, ticket show, ticket list, journal list, journal show, \
+                     entry show, entry list, entry history";
 
 /// Whether `command` runs over a copy: a read that writes nothing to a
 /// store with no activation and no routing.
@@ -47,6 +49,14 @@ fn over_a_copy(command: &Command) -> bool {
             matches!(
                 command,
                 JournalCommand::List { .. } | JournalCommand::Show { .. }
+            )
+        }
+        Command::Entry { command } => {
+            matches!(
+                command,
+                EntryCommand::Show { .. }
+                    | EntryCommand::List { .. }
+                    | EntryCommand::History { .. }
             )
         }
         _ => false,
@@ -261,6 +271,7 @@ pub(super) fn run(
     let output = match &cli.command {
         Command::Read(_) => board::read_command(&cli.command, &store)?,
         Command::Journal { command } => journal::journal_command(command, &store)?,
+        Command::Entry { command } if command.reads() => entry::read(command, &store)?,
         Command::Ticket {
             command: TicketCommand::Show(TicketShowArgs { ticket }),
         } => tickets::show(&store, *ticket)?,

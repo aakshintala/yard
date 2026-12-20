@@ -160,3 +160,81 @@ fn the_write_rule_names_who_may_write_each_scope() {
     let unknown = set("stranger", "owner").unwrap_err().to_string();
     assert!(unknown.contains("names no repo or role"), "{unknown}");
 }
+
+#[test]
+fn entry_reads_run_over_a_backup_copy_and_see_only_what_it_held() {
+    let world = World::new("entry-backup");
+    let set = |name: &str, text: &str| {
+        world
+            .yard(&[
+                "entry", "set", "all", name, "--by", "surveyor", "--text", text,
+            ])
+            .unwrap()
+    };
+    set("first", "one");
+    let token = crate::service::actor::generate(crate::service::actor::Kind::Role).unwrap();
+    let new = crate::store::NewToken {
+        identity: "role:surveyor".to_string(),
+        hash: crate::service::actor::hash(&token),
+        scope: serde_json::json!({}),
+        bind_uid: None,
+        ticket: None,
+        claim_gen: None,
+        expires_at: None,
+    };
+    world.store.issue_token(&new, "admin").unwrap();
+    let copy = world.dir.join("yard-1000.db");
+    world.store.backup_into(&copy).unwrap();
+    let before = std::fs::read(&copy).unwrap();
+    set("second", "two");
+
+    let config = world.dir.join("yard.toml");
+    let over = |args: &[&str]| {
+        let all = [
+            &[
+                "yard",
+                "--config",
+                config.to_str().unwrap(),
+                "--backup",
+                copy.to_str().unwrap(),
+            ][..],
+            args,
+        ]
+        .concat();
+        let cli = Cli::try_parse_from(all).unwrap();
+        crate::cli::run_in(&cli, &|name| (name == "YARD_TOKEN").then(|| token.clone()))
+    };
+    let body = |out: Output| out.text.split_once('\n').unwrap().1.to_string();
+
+    // The copy holds only the first entry.
+    let listed = over(&["entry", "list"]).unwrap();
+    assert!(listed.text.starts_with("backup: "), "{}", listed.text);
+    assert!(body(listed).starts_with("all first v1 by surveyor"));
+    let every = body(over(&["entry", "list", "--all"]).unwrap());
+    assert_eq!(every.lines().count(), 1, "{every}");
+    assert!(every.starts_with("all first v1"), "{every}");
+    assert!(body(over(&["entry", "show", "all", "first"]).unwrap()).ends_with("\n\none"));
+    assert!(over(&["entry", "show", "all", "second"]).is_err());
+    let history = body(over(&["entry", "history", "all", "first"]).unwrap());
+    assert!(history.starts_with("v1 surveyor"), "{history}");
+    assert!(
+        over(&["entry", "history", "all", "second"])
+            .map(|out| !out.text.contains("v1"))
+            .unwrap_or(true)
+    );
+    // A write over the copy is refused, and the copy is never written.
+    let refused = over(&[
+        "entry", "set", "all", "third", "--by", "surveyor", "--text", "x",
+    ])
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("--backup runs only"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
+
+    // The live store holds both.
+    let live = world.yard(&["entry", "list"]).unwrap().text;
+    assert_eq!(live.lines().count(), 2, "{live}");
+    assert!(live.contains("all second v1"), "{live}");
+}
