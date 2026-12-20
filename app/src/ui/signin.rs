@@ -41,6 +41,9 @@ pub struct SignIn {
     /// Counts the sheets' sign-ins: Cancel ends the one in flight, and its answer, when it
     /// comes, belongs to a sheet that is gone.
     epoch: u64,
+    /// How many sign-ins have given a session: a read refused with a session older than this went
+    /// without the one the owner has since signed in with, and opens no sheet.
+    signed: u64,
     /// How many sign-ins have come back, whether their sheet was still there or not.
     #[cfg(test)]
     landed: u32,
@@ -69,11 +72,19 @@ pub fn refused(st: &mut State, again: Again) {
     }
 }
 
+/// How many sign-ins have given a session: taken when a read starts, and given to `read_refused`.
+pub fn signed(st: &State) -> u64 {
+    st.signin.signed
+}
+
 /// A read answered 401 `sign_in` (console-api.md, "Every read wants a reader"): the sheet opens
 /// as it does for a write, and Home reads again once the owner has signed in. Reads on a
 /// schedule retry by themselves, so nothing else waits. A read refused while the kept session is
 /// still being read back opens none: it went without the token.
-pub fn read_refused(st: &mut State) {
+pub fn read_refused(st: &mut State, since: u64) {
+    if since != st.signin.signed {
+        return;
+    }
     if st.signin.restoring {
         st.signin.reread = true;
         return;
@@ -139,10 +150,13 @@ impl Fetch for Watch<'_> {
         answer
     }
 
-    /// The session reads say "Sign in" on their own screen (`session.rs`), so they open no
-    /// sheet here.
+    /// The session reads are watched as every read is: their 401 opens the sheet.
     fn get_session(&self, url: &str) -> Result<Answer, NoAnswer> {
-        self.fetch.get_session(url)
+        let answer = self.fetch.get_session(url);
+        if signs_in(&answer) {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+        answer
     }
 
     fn get_bytes(&self, url: &str) -> Result<Bytes, NoAnswer> {
@@ -283,6 +297,9 @@ fn landed(st: &mut State, epoch: u64, answer: Result<(), Failed>, tx: &mut Tx) {
     #[cfg(test)]
     {
         st.signin.landed += 1;
+    }
+    if answer.is_ok() {
+        st.signin.signed += 1;
     }
     if epoch != st.signin.epoch {
         return;
@@ -568,6 +585,31 @@ mod tests {
         rt.update(|st, _| super::super::home::refresh(st));
         until(&mut rt, |st| st.landed > 0);
         assert!(!read(&mut rt, open));
+    }
+
+    #[test]
+    fn a_session_read_refused_for_want_of_a_reader_is_watched_like_any_read() {
+        let fake = console();
+        fake.require_reader();
+        let watch = Watch::new(&*fake);
+        let _ = watch.get_session(&format!("{KEPT}/api/tickets/38/sessions"));
+        assert!(watch.refused());
+    }
+
+    #[test]
+    fn a_read_refused_before_the_owner_signed_in_opens_no_second_sheet() {
+        let fake = console();
+        let mut rt = app(&fake, &Arc::new(Passkeys::signing()));
+        // The read started with no session; a sign-in has since given one.
+        let since = read(&mut rt, |st| st.signin.signed);
+        rt.update(|st, _| st.signin.signed += 1);
+        rt.update(move |st, _| read_refused(st, since));
+        assert!(!read(&mut rt, open));
+        rt.update(|st, _| {
+            let now = st.signin.signed;
+            read_refused(st, now)
+        });
+        assert!(read(&mut rt, open));
     }
 
     fn draft_empty(st: &State) -> bool {

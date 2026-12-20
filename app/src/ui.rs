@@ -820,6 +820,7 @@ fn run<T: Send + 'static>(
         return false;
     };
     let fetch = Arc::clone(&st.fetch);
+    let signed = signin::signed(st);
     rune::task::spawn("read", move || {
         let watch = signin::Watch::new(&*fetch);
         let answer = work(&watch);
@@ -827,7 +828,7 @@ fn run<T: Send + 'static>(
         handle.update(move |st, tx| {
             done(st, answer, tx);
             if refused {
-                signin::read_refused(st);
+                signin::read_refused(st, signed);
             }
         });
         #[cfg(test)]
@@ -858,6 +859,7 @@ fn read<T: Send + 'static>(
     };
     let fetch = Arc::clone(&st.fetch);
     let work_origin = origin.clone();
+    let signed = signin::signed(st);
     let spawned = rune::task::spawn("read", move || {
         let watch = signin::Watch::new(&*fetch);
         let answer = get(&watch, &work_origin);
@@ -867,11 +869,12 @@ fn read<T: Send + 'static>(
             {
                 st.landed += 1;
             }
+            // A read another has superseded lands nothing and asks nothing.
             if st.attempt == attempt {
                 done(st, work_origin, answer);
-            }
-            if refused {
-                signin::read_refused(st);
+                if refused {
+                    signin::read_refused(st, signed);
+                }
             }
         });
         #[cfg(test)]

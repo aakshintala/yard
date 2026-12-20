@@ -11,6 +11,52 @@ const LANE: &str = "yard_lane_testtokenforareaderlane";
 const WORKER: &str = "yard_worker_testtokenforareader";
 const ROLE: &str = "yard_role_testtokenforareader";
 
+/// The session log's reads: they resolve their own reader, and a job's
+/// token reaches them.
+const SESSION_READS: [&str; 3] = [
+    "/api/tickets/t-1/sessions",
+    "/api/sessions/1/events",
+    "/api/sessions/search",
+];
+
+/// Every `"/api/..."` literal the console's source names is a route, or a
+/// prefix of one, that the sweep covers: a read route added to
+/// `Console::route` with no path here fails this, so none is added unswept.
+#[test]
+fn the_sweep_covers_every_api_path_the_console_source_names() {
+    let sources = [
+        include_str!("../../console.rs"),
+        include_str!("../sessions.rs"),
+        include_str!("../files.rs"),
+        include_str!("../push.rs"),
+    ];
+    let swept: Vec<String> = read_routes()
+        .into_iter()
+        .chain(SESSION_READS.iter().map(|p| p.to_string()))
+        .collect();
+    let mut missing = Vec::new();
+    for source in sources {
+        // Test code names paths the sweep need not.
+        let source = source.split("#[cfg(test)]\nmod").next().unwrap_or(source);
+        let mut rest = source;
+        while let Some(at) = rest.find("\"/api/") {
+            rest = &rest[at + 1..];
+            let literal = &rest[..rest.find('"').unwrap_or(rest.len())];
+            let literal = literal.trim_end_matches('/');
+            // `/api/tickets/{id}/sessions`-style prose and formats are not paths.
+            if literal.contains(['{', ' ', '<']) || literal == "/api/test/write" {
+                continue;
+            }
+            if !swept.iter().any(|path| path.starts_with(literal)) {
+                missing.push(literal.to_string());
+            }
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    assert!(missing.is_empty(), "paths the sweep misses: {missing:?}");
+}
+
 /// Every read route: [`READS`], and one path of each pattern route
 /// [`Console::route`] reads at, with paths no route has.
 fn read_routes() -> Vec<String> {
@@ -29,6 +75,9 @@ fn read_routes() -> Vec<String> {
         "/api/files/one",
         "/api/push",
         "/api/push/subscriptions",
+        "/api/push/settings",
+        "/api/push/test",
+        "/api/files/blocked",
         "/api/actions/pause",
         "/api/nope",
         "/api/",
@@ -59,7 +108,10 @@ fn every_read_route_with_no_credential_is_401_sign_in() {
     let world = world_with("readers-none", Duration::from_secs(5), Some(ORIGIN));
     let loopback = world.addr.to_string();
     let tailnet = "box.example.ts.net".to_string();
-    for path in read_routes() {
+    let all = read_routes()
+        .into_iter()
+        .chain(SESSION_READS.iter().map(|p| p.to_string()));
+    for path in all {
         for host in [&loopback, &tailnet] {
             for method in ["GET", "HEAD"] {
                 let answer = send(
@@ -125,7 +177,10 @@ fn the_owner_and_a_role_read_everything_and_a_job_only_its_session_log() {
     let role = format!("Authorization: Bearer {ROLE}\r\n");
     let owner_bearer = format!("Authorization: Bearer {}\r\n", reader(&world));
     let host = world.addr.to_string();
-    for path in read_routes() {
+    let all = read_routes()
+        .into_iter()
+        .chain(SESSION_READS.iter().map(|p| p.to_string()));
+    for path in all {
         // The owner's session, as a cookie or a bearer, and a running
         // activation's token pass the reader; what the route answers then
         // is its own (a 404 for a path no route has).
@@ -137,6 +192,9 @@ fn the_owner_and_a_role_read_everything_and_a_job_only_its_session_log() {
             );
         }
         // A job's token is refused for its scope, not asked to sign in.
+        if SESSION_READS.contains(&path.as_str()) {
+            continue;
+        }
         for token in [LANE, WORKER] {
             let head = format!("Authorization: Bearer {token}\r\n");
             refused(&get_as(&world, &host, &path, &head), "403", "forbidden");
