@@ -1162,6 +1162,20 @@ pub enum ActivationCommand {
         #[arg(value_parser = parse_activation)]
         id: i64,
     },
+    /// Declare how your activation ends: `--waiting-on <ticket>` keeps your
+    /// park parked until that ticket merges or closes. A clean exit then
+    /// ends the activation waiting, and that ticket's merge or close wakes
+    /// you on the park again. Runs from a park activation's token. Refused
+    /// when the ticket is already merged or closed: act on the park now.
+    /// Writes no post; `yard activation list` shows the wait and its reason.
+    End {
+        /// The ticket the park waits on, as t-<n>.
+        #[arg(long, value_parser = parse_waited_ticket)]
+        waiting_on: TicketId,
+        /// Why the park waits on it, in one line.
+        #[arg(long)]
+        why: String,
+    },
     /// Print the instruction the harness's summary follows at a compaction
     /// (roles.md, section 10). Run by the `PreCompact` hook yardd writes.
     CompactNote,
@@ -1218,6 +1232,13 @@ pub enum ActivationCommand {
         #[command(subcommand)]
         command: permission::PermissionCommand,
     },
+}
+
+/// The ticket `yard activation end --waiting-on` names: `t-<n>` or `<n>`.
+pub(super) fn parse_waited_ticket(text: &str) -> Result<TicketId, String> {
+    parse_ticket(text).map_err(|_| {
+        format!("`{text}` is not a ticket: --waiting-on takes t-<n>, the ticket the park waits on")
+    })
 }
 
 /// An activation id: `A-<n>` or `<n>`.

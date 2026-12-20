@@ -82,6 +82,7 @@ mod pause;
 mod permissions;
 pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
 mod fuel;
+mod park_waits;
 mod passes;
 mod pickups;
 mod pictures;
@@ -227,6 +228,7 @@ pub use owner::{Challenge, Consumed, MAX_CHALLENGES, OwnerAnswer, OwnerCredentia
 pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
+pub use park_waits::TicketWait;
 pub use parks::{
     BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED, Park, ParkMoves,
     ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record,
