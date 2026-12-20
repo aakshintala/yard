@@ -298,11 +298,11 @@ Preconditions:
 
 At Fiber's switch the switchyard repo, which holds the old tools, is archived on GitHub. Archiving is recoverable: a back-out unarchives it first. After the switch delegate, the flywheel scripts and the skills stay installed and untouched until all of these hold (owner ruling, 2026-12-20):
 
-- yard has run 3 days with no back-out;
+- yard has run 3 days since the cutover with no back-out. A back-out restarts the 3 days from the next cutover;
 - one nightly backup push has succeeded at every destination;
 - one daily restore check has passed. The chief of staff runs that check, outside yard; this doc names it only as a condition.
 
-Until then a back-out takes the steps below.
+Once all three hold, the old tools are removed even before 14 days have passed; the 14 days no longer apply. Until then a back-out takes the steps below.
 
 | Step | Detail |
 |---|---|
