@@ -368,9 +368,11 @@ pub(super) fn activation_command(
             let id = store.caller_activation().ok_or_else(|| {
                 CliError::Usage("yard activation end runs from an activation's token".to_string())
             })?;
-            // `--waiting-on t-<n>` is a park's wait on that ticket (D-1174-1).
-            if let Some(ticket) = waiting_on.as_deref().filter(|name| name.starts_with("t-"))
-                && let Ok(ticket) = parse_ticket(ticket)
+            // `--waiting-on t-<n>` (or a bare `<n>`) is a park's wait on that
+            // ticket (D-1174-1); any other name is a declared end.
+            if let Some(ticket) = waiting_on
+                .as_deref()
+                .and_then(|name| parse_ticket(name).ok())
             {
                 let wait = store.wait_on_ticket(ticket, why)?;
                 let text = format!(
