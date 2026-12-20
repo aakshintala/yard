@@ -534,7 +534,8 @@ mod tests {
         rt.update(closed);
         let asked = fake.asked().len();
         rt.update(|st, _| assert!(tick_closed(st)));
-        until(&mut rt, home_settled);
+        // Home is already settled, so wait for the nav read itself to be asked (t-1193).
+        until(&mut rt, |_| fake.asked().len() > asked);
         let more = fake.asked()[asked..].to_vec();
         assert!(
             !more.is_empty() && more.iter().all(|u| u.ends_with("/api/nav")),

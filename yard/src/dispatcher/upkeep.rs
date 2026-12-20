@@ -1,5 +1,6 @@
-//! Chores the tick does besides launching: triage, activations, summaries,
-//! session logs, deleting old spans and saves, and syncing issues.
+//! Chores the tick does besides launching: triage, grouping CI failures,
+//! activations, summaries, session logs, deleting old spans and saves, and
+//! syncing issues.
 
 use super::*;
 
@@ -11,6 +12,21 @@ impl Dispatcher {
     pub(super) fn ask_triage(&self) {
         if let Err(error) = self.store.ask_triage() {
             eprintln!("yardd: asking triage about bugs with no milestone: {error}");
+        }
+    }
+
+    /// Alert each repo's role once per window about a test failing on two
+    /// or more of its tickets (`docs/design/pipeline.md`, "One failure on
+    /// many tickets").
+    pub(super) fn group_failures(&self) {
+        let config = self.live.get();
+        for (name, repo) in &config.repos {
+            let window = i64::try_from(repo.failure_group_hours)
+                .unwrap_or(i64::MAX / 3_600_000)
+                .saturating_mul(3_600_000);
+            if let Err(error) = self.store.group_failures(name, window) {
+                eprintln!("yardd: grouping {name}'s CI failures: {error}");
+            }
         }
     }
 

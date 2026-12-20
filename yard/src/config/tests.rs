@@ -531,6 +531,10 @@ fn flake_keys_load_and_default_to_pass_on_rerun_and_filing() {
     let repo = &config.repos["example/widgets"];
     assert_eq!(repo.flake, FlakePolicy::PassOnRerun);
     assert!(!repo.file_flake_tickets);
+    assert_eq!(repo.failure_group_hours, 24);
+
+    let config = Config::parse(&set("failure_group_hours = 6\n"), Path::new("")).unwrap();
+    assert_eq!(config.repos["example/widgets"].failure_group_hours, 6);
 
     let unknown = set("flake = \"retry\"\n");
     assert!(Config::parse(&unknown, Path::new("")).is_err());
@@ -1204,6 +1208,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
         file_flake_tickets: true,
+        failure_group_hours: 24,
         ci_verdict: None,
         ci_test_jobs: Vec::new(),
         close_issue: Default::default(),
