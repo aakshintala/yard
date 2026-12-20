@@ -117,17 +117,23 @@ impl Store {
     }
 
     /// `ticket` merged or closed: queue the park activation of each role
-    /// whose newest activation on a park recorded a wait on it, while that
-    /// park is still parked. Once queued, that activation is the newest on
-    /// the park, so the close after a merge wakes nothing more. For the
-    /// caller's transaction: the merge's event append and the close call it.
+    /// whose newest recorded wait on a park names it, while that park is
+    /// still parked. A later activation on the park that recorded no wait
+    /// (an unrelated post woke the role) leaves the wait standing; only a
+    /// newer wait replaces it. The close after a merge wakes nothing more.
+    /// For the caller's transaction: the merge's event append and the close
+    /// call it.
     pub(super) fn wake_ticket_waits(&self, ticket: TicketId) -> Result<(), StoreError> {
+        // A close after the merge wakes nothing more: the merge woke it.
+        if self.ticket(ticket)?.state == TicketState::Closed && self.ticket_merged(ticket)? {
+            return Ok(());
+        }
         let mut statement = self.conn.prepare(
             "SELECT a.role, a.subject_id, a.ticket FROM activations a
              WHERE a.wait_ticket = ?1 AND a.subject_kind = 'park' AND a.ticket IS NOT NULL
                AND a.id = (SELECT MAX(b.id) FROM activations b
                            WHERE b.role = a.role AND b.subject_kind = 'park'
-                             AND b.subject_id = a.subject_id)
+                             AND b.subject_id = a.subject_id AND b.wait_ticket IS NOT NULL)
              ORDER BY a.id",
         )?;
         let waits = statement

@@ -91,6 +91,35 @@ fn a_park_kept_parked_behind_a_ticket_wakes_when_it_closes_unmerged() {
     assert_eq!(rows[1].subject, format!("park:{seq}"));
 }
 
+/// An unrelated post in the park's thread starts a newer activation that
+/// records no wait; the recorded wait still wakes the role when the fix
+/// merges.
+#[test]
+fn a_newer_running_activation_on_the_park_without_a_wait_keeps_the_wait() {
+    let mut h = harness("");
+    let (_, seq, id, fix) = parked_behind(&mut h);
+    h.writing(Some(id));
+    h.store.wait_on_ticket(fix, "waits on the fix").unwrap();
+    h.writing(None);
+    h.jobs.hold(false);
+    h.tick();
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+    // A newer activation on the same park, with no wait of its own.
+    let subject = Subject::of(SubjectKind::Park, Some(seq));
+    let newer = h
+        .store
+        .start_activation("flywheel", subject, "owner")
+        .unwrap();
+    h.tick();
+    assert_eq!(h.row(newer.id).wait, None);
+    // The newer activation is still running: the merge marks it to go
+    // again on the park rather than cancelling the promised wake.
+    assert!(!h.row(newer.id).again);
+    h.store.append_event(fix, "merge.done", &json!({})).unwrap();
+    assert!(h.row(newer.id).again);
+    assert_eq!(h.rows().len(), 2);
+}
+
 /// The park unparked before the fix lands: the merge wakes nothing.
 #[test]
 fn a_wait_on_a_park_that_was_unparked_wakes_nothing() {
