@@ -264,7 +264,12 @@ fn top(st: &State) -> Option<&Tickets> {
 fn make(st: &mut State) -> Option<Tickets> {
     let origin = st.kept()?;
     st.opened += 1;
-    Some(Tickets::new(origin, st.opened))
+    let mut t = Tickets::new(origin, st.opened);
+    // The last list read draws at once while this read is under way.
+    if let Some(list) = st.last.tickets(&t.origin) {
+        t.read = Read::Ready(list);
+    }
+    Some(t)
 }
 
 /// Opens the list as a place: the phone bar's Tickets tab and the Mac's left column.
@@ -301,6 +306,10 @@ fn load(st: &mut State, uid: u64) {
 }
 
 fn landed(st: &mut State, uid: u64, list: Option<Vec<Ticket>>) {
+    if let (Some(list), Some(t)) = (&list, find(st, uid)) {
+        let origin = t.origin.clone();
+        st.last.keep_tickets(&origin, list);
+    }
     let Some(t) = find(st, uid) else { return };
     match list {
         Some(list) => t.read = Read::Ready(list),

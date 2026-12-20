@@ -7,7 +7,7 @@ use super::{Fetch, ReadError};
 
 /// `GET <origin>/api/tickets`.
 pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Vec<Ticket>, ReadError> {
-    let read: Tickets = super::read(fetch, &format!("{origin}/api/tickets"))?;
+    let read: Tickets = super::read_slow(fetch, &format!("{origin}/api/tickets"))?;
     Ok(read.tickets)
 }
 
