@@ -292,3 +292,19 @@ fn a_resumed_cursor_job_names_its_session() {
     assert!(argv.ends_with(&format!("--resume\n{PLAIN}\n")), "{argv}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_cursor_job_on_a_priced_model_gets_an_estimated_cost() {
+    let _serial = serial();
+    let dir = stand_in("cursor-plain-answer.stdout");
+    let mut s = spec(&dir);
+    s.model = "claude-sonnet-5-5".into();
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.usage, usage(9451, 72, 3872));
+    // 9451 input at $2, 72 output at $10, 3872 cache reads at $0.2 per million.
+    let want = (9451.0 * 2.0 + 72.0 * 10.0 + 3872.0 * 0.2) / 1e6;
+    let got = done.cost_usd.expect("a priced model has a cost");
+    assert!((got - want).abs() < 1e-12, "{got} vs {want}");
+    assert!(done.cost_estimated);
+    let _ = std::fs::remove_dir_all(&dir);
+}
