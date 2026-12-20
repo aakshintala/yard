@@ -20,6 +20,11 @@ pub struct StaleQuarantine {
     pub since: Timestamp,
 }
 
+/// The ticket an entry file's first line names, if it names one.
+pub fn entry_ticket(text: &str) -> Option<TicketId> {
+    text.lines().next()?.trim().parse().ok()
+}
+
 impl Store {
     /// Replace `repo`'s stale entries with `entries` (path, ticket), as main
     /// was just read. An entry still listed keeps its `since`; one main no

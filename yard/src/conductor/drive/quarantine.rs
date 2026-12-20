@@ -5,12 +5,9 @@
 //! `yard status`.
 
 use super::*;
-use crate::config::QUARANTINE_DIR;
+use crate::config::{QUARANTINE_DIR, QUARANTINE_FOLDERS};
 use crate::ports::git::DirFile;
-
-/// The folders of the quarantine directory an entry file sits in: the
-/// workspace folders, and the directory itself (the old place).
-const QUARANTINE_FOLDERS: [&str; 3] = ["", "yard", "app"];
+use crate::store::entry_ticket;
 
 impl Conductor<'_> {
     /// Refuse the merge when the pushed head adds or changes a quarantine
@@ -68,7 +65,7 @@ impl Conductor<'_> {
         // lists those whose ticket is closed when it is read.
         let stale: Vec<_> = main
             .iter()
-            .filter_map(|(path, text)| Some((path.clone(), first_ticket(text)?)))
+            .filter_map(|(path, text)| Some((path.clone(), entry_ticket(text)?)))
             .collect();
         self.store.set_stale_quarantine(&ticket.repo, &stale)?;
         let mut refused = Vec::new();
@@ -79,7 +76,7 @@ impl Conductor<'_> {
             {
                 continue;
             }
-            let Some(named) = first_ticket(text) else {
+            let Some(named) = entry_ticket(text) else {
                 continue;
             };
             if named == ticket.id {
@@ -105,9 +102,4 @@ impl Conductor<'_> {
             logs: Vec::new(),
         }))
     }
-}
-
-/// The ticket an entry file's first line names, if it names one.
-fn first_ticket(text: &str) -> Option<TicketId> {
-    text.lines().next()?.trim().parse().ok()
 }
