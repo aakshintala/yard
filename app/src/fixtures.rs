@@ -105,6 +105,9 @@ pub struct Fake {
     /// The token of the console's live session: with one, a write under `/api/` that does not
     /// carry it is 401 `sign_in`.
     session: Mutex<Option<String>>,
+    /// While set, a read under `/api/` that does not carry the live session's token is 401
+    /// `sign_in`, as every read is on a console (console-api.md, "Every read wants a reader").
+    readers: Mutex<bool>,
     /// While set, a write is recorded but its answer is held back.
     writes_held: (Mutex<bool>, Condvar),
     /// While set, a read of this path is recorded but its answer is held back.
@@ -147,6 +150,7 @@ impl Fake {
             heads: Mutex::default(),
             auth: Mutex::default(),
             session: Mutex::default(),
+            readers: Mutex::default(),
             writes_held: (Mutex::new(false), Condvar::new()),
             reads_held: (Mutex::new(None), Condvar::new()),
             failing: Mutex::new(None),
@@ -185,6 +189,12 @@ impl Fake {
     /// other with 401 `sign_in`.
     pub fn require_session(&self, token: &str) {
         *self.session.lock().unwrap() = Some(token.to_owned());
+    }
+
+    /// From now on, answer a read under `/api/` 401 `sign_in` unless it carries the token
+    /// [`Fake::require_session`] named.
+    pub fn require_reader(&self) {
+        *self.readers.lock().unwrap() = true;
     }
 
     /// Each write's headers.
@@ -487,16 +497,19 @@ impl Fake {
 }
 
 impl Fetch for Fake {
+    /// A console's reads that want a signed-in session are 401 without its token, which every
+    /// read sends, as `Http` does.
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        if owner_only(url) {
-            return self.refused(url);
-        }
-        self.answer_read(url)
+        self.get_session(url)
     }
-    /// A console's reads that want a signed-in session are 401 without its token, which only
-    /// `get_session` sends, as `Http` does.
     fn get_session(&self, url: &str) -> Result<Answer, NoAnswer> {
         if owner_only(url) && self.token(crate::client::origin_of(url)).is_none() {
+            return self.refused(url);
+        }
+        if *self.readers.lock().unwrap()
+            && path(url).starts_with("/api/")
+            && self.token(crate::client::origin_of(url)) != *self.session.lock().unwrap()
+        {
             return self.refused(url);
         }
         self.answer_read(url)

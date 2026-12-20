@@ -171,7 +171,7 @@ fn a_hundred_and_twenty_threads_come_in_three_pages_none_twice() {
 #[test]
 fn between_takes_only_roles() {
     let world = world("between-bad", Duration::from_secs(5));
-    let answer = get(world.addr, "/api/topics?between=owner");
+    let answer = owner_get(&world, "/api/topics?between=owner");
     assert_eq!(status(&answer), "400", "{answer}");
 }
 

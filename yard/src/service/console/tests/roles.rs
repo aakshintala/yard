@@ -476,7 +476,7 @@ fn a_role_with_no_status_has_nulls_and_an_unknown_role_is_404() {
         "/api/roles/",
         "/api/roles/flywheel/x",
     ] {
-        let answer = get(world.addr, path);
+        let answer = owner_get(&world, path);
         assert_eq!(status(&answer), "404", "{path}");
         assert_eq!(header(&answer, "cache-control"), Some("no-store"));
     }
@@ -504,8 +504,8 @@ fn the_roles_are_the_built_ins_and_the_configs_roles_tables() {
             json!("switchyard")
         ]
     );
-    assert_eq!(status(&get(world.addr, "/api/roles/coordinator")), "200");
-    assert_eq!(status(&get(world.addr, "/api/roles/surveyor")), "200");
+    assert_eq!(status(&owner_get(&world, "/api/roles/coordinator")), "200");
+    assert_eq!(status(&owner_get(&world, "/api/roles/surveyor")), "200");
 }
 
 #[test]
@@ -719,11 +719,11 @@ fn a_roles_activations_rebuild_the_fixture() {
     assert_eq!(rows[1]["stable_hash"], "4c1f9a7e");
     assert_eq!(json_of(&world, "/api/roles/flywheel/activations"), table);
 
-    let answer = get(world.addr, "/api/roles/nobody/activations");
+    let answer = owner_get(&world, "/api/roles/nobody/activations");
     assert_eq!(status(&answer), "404", "{answer}");
     for bad in ["0", "91", "x"] {
-        let answer = get(
-            world.addr,
+        let answer = owner_get(
+            &world,
             &format!("/api/roles/flywheel/activations?days={bad}"),
         );
         assert_eq!(status(&answer), "400", "{bad}: {answer}");
