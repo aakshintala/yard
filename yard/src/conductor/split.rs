@@ -72,13 +72,15 @@ pub fn size(files: &[FileLines], moved: &[MovedLines], generated: &[Generated]) 
         .iter()
         .fold(0u32, |total, (_, lines)| total.saturating_add(*lines));
     // A moved line comes off only when a counted file's removal and a
-    // counted file's addition are the same text: the pairs are matched
-    // after the uncounted paths are left out, not by totals.
+    // counted file's addition are the same text, leading whitespace
+    // trimmed: the pairs are matched after the uncounted paths are left out,
+    // not by totals.
     let mut removed: HashMap<&str, u32> = HashMap::new();
     for line in moved
         .iter()
         .filter(|file| !uncounted(&file.path, generated))
         .flat_map(|file| &file.removed)
+        .filter_map(|line| move_key(line))
     {
         *removed.entry(line).or_default() += 1;
     }
@@ -87,8 +89,9 @@ pub fn size(files: &[FileLines], moved: &[MovedLines], generated: &[Generated]) 
         .iter()
         .filter(|file| !uncounted(&file.path, generated))
         .flat_map(|file| &file.added)
+        .filter_map(|line| move_key(line))
     {
-        if let Some(left) = removed.get_mut(line.as_str()).filter(|left| **left > 0) {
+        if let Some(left) = removed.get_mut(line).filter(|left| **left > 0) {
             *left -= 1;
             matched = matched.saturating_add(1);
         }
@@ -99,6 +102,14 @@ pub fn size(files: &[FileLines], moved: &[MovedLines], generated: &[Generated]) 
         moved,
         paths,
     }
+}
+
+/// The text a moved line is matched by: its leading whitespace trimmed, so a
+/// move that changes its indent still matches; `None` for a blank line,
+/// which is never matched.
+fn move_key(line: &str) -> Option<&str> {
+    let key = line.trim_start();
+    (!key.trim_end().is_empty()).then_some(key)
 }
 
 #[cfg(test)]
@@ -183,6 +194,25 @@ mod tests {
                 ("src/old.rs".to_string(), 1_000)
             ]
         );
+    }
+
+    /// t-1195: a block moved out of a nested module loses indent levels;
+    /// it still counts once.
+    #[test]
+    fn a_de_indented_move_counts_once() {
+        let files = [file("src/a.rs", 0, 100), file("src/a/tests.rs", 100, 0)];
+        let old = MovedLines {
+            path: "src/a.rs".to_string(),
+            removed: (0..100).map(|n| format!("        let x{n} = 1;")).collect(),
+            added: Vec::new(),
+        };
+        let new = MovedLines {
+            path: "src/a/tests.rs".to_string(),
+            removed: Vec::new(),
+            added: (0..100).map(|n| format!("    let x{n} = 1;")).collect(),
+        };
+        let size = size(&files, &[old, new], &[]);
+        assert_eq!((size.lines, size.moved), (100, 100));
     }
 
     /// New lines are not moves: 1000 of them count 1000.
