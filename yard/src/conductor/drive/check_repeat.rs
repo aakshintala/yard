@@ -17,13 +17,22 @@ use super::*;
 /// What failed in a local check: each failed test and test still running
 /// at a timeout, `format:<file>` for each file the formatter's check
 /// (rustfmt's `Diff in <file>`) says differs, and `lint:<lint>` for each
-/// lint denied as an error (clippy's, or rustc's under `-D warnings`). A
-/// check that names none of those is `timeout` when killed at its timeout,
-/// else `check`.
+/// lint denied as an error (clippy's, or rustc's under `-D warnings`), and
+/// `error:<message>` for each compiler error. A check that names none of
+/// those is `timeout` when killed at its timeout, else `check`; those two
+/// name nothing, so they never make a repeat.
 pub(super) fn check_failures(output: &JobOutput, log: &str) -> Vec<String> {
     let mut failures = suspects(output);
     for line in log.lines() {
         for failure in format_failure(line).into_iter().chain(lint_failure(line)) {
+            if !failures.contains(&failure) {
+                failures.push(failure);
+            }
+        }
+    }
+    // Compiler errors name a failure only when nothing else does.
+    if failures.is_empty() {
+        for failure in log.lines().filter_map(error_failure) {
             if !failures.contains(&failure) {
                 failures.push(failure);
             }
@@ -52,6 +61,7 @@ pub(super) fn repeated(facts: &Facts, commit: &CommitSha, now: &[String]) -> Vec
     match &facts.check_merged_failure {
         Some((merge, before)) if merge == commit => now
             .iter()
+            .filter(|failure| !matches!(failure.as_str(), "check" | "timeout"))
             .filter(|failure| before.contains(failure))
             .cloned()
             .collect(),
@@ -75,6 +85,25 @@ fn format_failure(line: &str) -> Option<String> {
         },
     };
     (!file.is_empty()).then(|| format!("format:{file}"))
+}
+
+/// `error:<message>` for a compiler error line (`error[E0425]: cannot find
+/// ...`), so a different compile error after a merge is a different failure.
+/// The summary lines cargo adds to every failure name nothing.
+fn error_failure(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("error")?;
+    let rest = match rest.strip_prefix('[') {
+        Some(code) => code.split_once("]: ")?.1,
+        None => rest.strip_prefix(": ")?,
+    };
+    let summary = [
+        "could not compile",
+        "aborting due to",
+        "test failed",
+        "process didn't exit",
+    ];
+    (!rest.is_empty() && !summary.iter().any(|s| rest.starts_with(s)))
+        .then(|| format!("error:{}", rest.trim()))
 }
 
 /// `lint:<lint>` for a lint denied as an error: clippy's link to its lint
@@ -179,8 +208,25 @@ mod tests {
         assert_eq!(tests, ["a::one", "b::two"]);
         assert!(!no_merge_fixes(&tests));
         let bare = check_failures(&failed_check(&[], "exit 1"), "error[E0425]: not found\n");
-        assert_eq!(bare, ["check"]);
+        assert_eq!(bare, ["error:not found"]);
         assert!(!no_merge_fixes(&bare));
+        let unnamed = check_failures(&failed_check(&[], "exit 1"), "boom\n");
+        assert_eq!(unnamed, ["check"]);
+        let merge = CommitSha("m1".to_string());
+        let facts = Facts {
+            check_merged_failure: Some((merge.clone(), unnamed.clone())),
+            ..Facts::default()
+        };
+        assert!(repeated(&facts, &merge, &unnamed).is_empty());
+        // A different compile error after the merge is not a repeat.
+        let first = check_failures(&failed_check(&[], "exit 101"), "error[E0425]: a\n");
+        let second = check_failures(&failed_check(&[], "exit 101"), "error[E0308]: b\n");
+        let facts = Facts {
+            check_merged_failure: Some((merge.clone(), first.clone())),
+            ..Facts::default()
+        };
+        assert!(repeated(&facts, &merge, &second).is_empty());
+        assert_eq!(repeated(&facts, &merge, &first), first);
         assert_eq!(
             check_failures(&failed_check(&[], "timeout"), ""),
             ["timeout"]

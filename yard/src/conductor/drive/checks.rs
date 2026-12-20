@@ -734,13 +734,24 @@ impl Conductor<'_> {
         let failures = check_repeat::check_failures(&result.output, &read_report(&result.log));
         let no_merge = check_repeat::no_merge_fixes(&failures)
             || !check_repeat::repeated(facts, &commit, &failures).is_empty();
+        let recorded = {
+            let (tests, running) = failure_of(&result.output);
+            Event::CheckFailed {
+                job,
+                commit: commit.clone(),
+                tests,
+                running,
+                log: result.log.clone(),
+            }
+        };
         if !no_merge
-            && self.merge_main_before_rerun(
+            && self.merge_main_recording(
                 ticket.id,
                 Step::Check,
                 worktree,
                 Vec::new(),
                 failures,
+                Some(recorded),
             )?
         {
             return Ok(());

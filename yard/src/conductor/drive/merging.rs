@@ -132,9 +132,29 @@ impl Conductor<'_> {
         failed: Vec<String>,
         check_failed: Vec<String>,
     ) -> Result<bool, Halt> {
+        self.merge_main_recording(ticket, step, worktree, failed, check_failed, None)
+    }
+
+    /// As [`Conductor::merge_main_before_rerun`], with `failure` (the
+    /// `check.failed` of the local check that made the merge needed)
+    /// appended just before the merge's own event, only when a merge or a
+    /// merge repair starts: a check exiting 1 always records its failure
+    /// (t-1226), and a branch already up to date records nothing here.
+    pub(super) fn merge_main_recording(
+        &self,
+        ticket: TicketId,
+        step: Step,
+        worktree: &Worktree,
+        failed: Vec<String>,
+        check_failed: Vec<String>,
+        failure: Option<Event>,
+    ) -> Result<bool, Halt> {
         self.settle_overlap(ticket)?;
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
+                if let Some(event) = &failure {
+                    self.append(ticket, event)?;
+                }
                 self.append_new_merge(ticket, worktree, &commit, |commit| {
                     Event::MainMergedBeforeRerun {
                         commit,
@@ -145,6 +165,9 @@ impl Conductor<'_> {
                 Ok(true)
             }
             MergeMain::Conflict { main, paths } => {
+                if let Some(event) = &failure {
+                    self.append(ticket, event)?;
+                }
                 self.start_merge_repair(ticket, step, worktree, main, paths, failed)?;
                 Ok(true)
             }

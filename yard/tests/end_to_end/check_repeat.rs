@@ -6,7 +6,7 @@ use super::*;
 
 /// The record's names before its first `check.failed`.
 fn before_failure(record: &[String]) -> &[String] {
-    let at = record.iter().position(|name| name == "check.failed");
+    let at = record.iter().rposition(|name| name == "check.failed");
     &record[..at.expect("a check.failed")]
 }
 
@@ -159,7 +159,13 @@ fn a_failure_naming_no_format_or_lint_still_merges_main_first() {
     assert_eq!(world.run(ticket), done());
 
     let record = world.record(ticket);
-    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    // The failed check is on the record before the merge it made needed.
+    let failed = record.iter().position(|name| name == "check.failed");
+    let merged = record
+        .iter()
+        .position(|name| name == "wait_ci.merged_main_before_rerun");
+    assert_eq!(failed.map(|at| at + 1), merged, "{record:?}");
+    assert_eq!(record.iter().filter(|n| *n == "check.failed").count(), 1);
     assert_eq!(
         from_ci_merge(&record, 2),
         ["wait_ci.merged_main_before_rerun", "check.done"]
