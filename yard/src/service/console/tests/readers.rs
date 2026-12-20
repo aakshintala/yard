@@ -19,42 +19,69 @@ const SESSION_READS: [&str; 3] = [
     "/api/sessions/search",
 ];
 
-/// Every `"/api/..."` literal the console's source names is a route, or a
-/// prefix of one, that the sweep covers: a read route added to
-/// `Console::route` with no path here fails this, so none is added unswept.
-#[test]
-fn the_sweep_covers_every_api_path_the_console_source_names() {
+/// Every path the console's source builds a route from, with no list kept
+/// by hand: each `"/api/..."` literal, and each `strip_prefix` literal
+/// under `/api/` with a segment, and with a segment and each `strip_suffix`
+/// literal, after it. A pattern route added to `Console::route` or a
+/// module's own reads names its literals, so its path is derived here and
+/// swept with no credential, whatever list it is on.
+fn derived_routes() -> Vec<String> {
     let sources = [
         include_str!("../../console.rs"),
         include_str!("../sessions.rs"),
         include_str!("../files.rs"),
         include_str!("../push.rs"),
     ];
-    let swept: Vec<String> = read_routes()
-        .into_iter()
-        .chain(SESSION_READS.iter().map(|p| p.to_string()))
-        .collect();
-    let mut missing = Vec::new();
+    let (mut prefixes, mut suffixes) = (Vec::new(), Vec::new());
     for source in sources {
         // Test code names paths the sweep need not.
         let source = source.split("#[cfg(test)]\nmod").next().unwrap_or(source);
-        let mut rest = source;
-        while let Some(at) = rest.find("\"/api/") {
-            rest = &rest[at + 1..];
-            let literal = &rest[..rest.find('"').unwrap_or(rest.len())];
-            let literal = literal.trim_end_matches('/');
-            // `/api/tickets/{id}/sessions`-style prose and formats are not paths.
-            if literal.contains(['{', ' ', '<']) || literal == "/api/test/write" {
-                continue;
+        let literals = |marker: &str| -> Vec<String> {
+            source
+                .split(marker)
+                .skip(1)
+                .filter_map(|rest| rest.split('"').next().map(str::to_string))
+                .collect()
+        };
+        for literal in literals("\"/api/") {
+            // Prose and formats (`/api/tickets/{id}`) are not paths.
+            if !literal.contains(['{', ' ', '<', '(']) && literal != "test/write" {
+                prefixes.push(format!("/api/{}", literal.trim_end_matches('/')));
             }
-            if !swept.iter().any(|path| path.starts_with(literal)) {
-                missing.push(literal.to_string());
+        }
+        suffixes.extend(
+            literals("strip_suffix(\"")
+                .into_iter()
+                .filter(|s| s.starts_with('/')),
+        );
+    }
+    let mut paths = Vec::new();
+    for prefix in &prefixes {
+        paths.push(prefix.clone());
+        for segment in ["t-1", "1", "x"] {
+            paths.push(format!("{prefix}/{segment}"));
+            for suffix in &suffixes {
+                paths.push(format!("{prefix}/{segment}{suffix}"));
             }
         }
     }
-    missing.sort();
-    missing.dedup();
-    assert!(missing.is_empty(), "paths the sweep misses: {missing:?}");
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+#[test]
+fn the_derived_sweep_names_the_pattern_routes_of_the_dispatch() {
+    let derived = derived_routes();
+    for path in [
+        "/api/roles/x/activations",
+        "/api/works/x/shelf",
+        "/api/tickets/t-1/sessions",
+        "/api/direct/x",
+        "/api/inbox",
+    ] {
+        assert!(derived.iter().any(|d| d == path), "{path} not derived");
+    }
 }
 
 /// Every read route: [`READS`], and one path of each pattern route
@@ -82,11 +109,15 @@ fn read_routes() -> Vec<String> {
         "/api/nope",
         "/api/",
     ];
-    READS
+    let mut all: Vec<String> = READS
         .iter()
         .chain(patterns.iter())
         .map(|path| path.to_string())
-        .collect()
+        .chain(derived_routes())
+        .collect();
+    all.sort();
+    all.dedup();
+    all
 }
 
 fn get_as(world: &World, host: &str, path: &str, head: &str) -> String {
@@ -192,7 +223,9 @@ fn the_owner_and_a_role_read_everything_and_a_job_only_its_session_log() {
             );
         }
         // A job's token is refused for its scope, not asked to sign in.
-        if SESSION_READS.contains(&path.as_str()) {
+        if SESSION_READS.contains(&path.as_str())
+            || crate::service::console::sessions::Route::of(&path).is_some()
+        {
             continue;
         }
         for token in [LANE, WORKER] {
