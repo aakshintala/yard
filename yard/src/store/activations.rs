@@ -1663,7 +1663,17 @@ impl Store {
                 !topic.open
             }
             // A post nobody can reply to (no topic, not a root: a notice)
-            // settles on the clean exit; any other, on the role's reply.
+            // settles on the clean exit; any other, on the role's reply, or
+            // once its thread is resolved: an alert whose cause ended, as a
+            // second review's on the head's approval (t-1158).
+            SubjectKind::Post
+                if matches!(
+                    self.refuse_settled(self.post(id)?.topic.unwrap_or(id)),
+                    Err(StoreError::Settled(_))
+                ) =>
+            {
+                true
+            }
             SubjectKind::Post => self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
                                 AND (reply_to = ?2 OR topic = ?2))

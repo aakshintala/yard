@@ -299,6 +299,12 @@ pub struct Spec {
     /// is cached across sessions. None for every other job, and ignored by
     /// Fiber and Muse.
     pub startup: Option<Startup>,
+    /// Whether the session `resume` names last ran at this spec's model and
+    /// effort, as the job that left it was ordered. A resumed Fiber session
+    /// is switched to `effort` with a `model` command before its prompt;
+    /// one already at it is sent none, since Fiber refuses a `model` command
+    /// naming the session's reviewer model (t-1165). False sends the switch.
+    pub resume_same_level: bool,
 }
 
 /// How Claude Code starts an activation ([`Spec::startup`]).

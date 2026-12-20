@@ -242,6 +242,7 @@ fn a_message_sent_during_a_tool_call_is_held_and_read() {
         keep_days: None,
         compact_tokens: None,
         startup: None,
+        resume_same_level: false,
         status: true,
     };
     let handle = Handle::default();

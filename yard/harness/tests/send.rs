@@ -87,6 +87,7 @@ fn spec(dir: &Path) -> Spec {
         keep_days: None,
         compact_tokens: None,
         startup: None,
+        resume_same_level: false,
         status: true,
     }
 }

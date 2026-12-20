@@ -231,6 +231,7 @@ fn spec(hub: &Hub) -> Spec {
         keep_days: None,
         compact_tokens: None,
         startup: None,
+        resume_same_level: false,
         status: true,
     }
 }
@@ -609,6 +610,19 @@ fn the_effort_is_the_thinking_level() {
         json!({"model":"opencode-go/muse-spark-1.3-contributor","thinking":"low"})
     );
 
+    // A resumed session already at the job's model and level is sent no
+    // switch: Fiber refuses one naming its reviewer model (t-1165).
+    let h = hub(vec![Turn::Play(stream("fiber-resumed"))]);
+    let mut s = spec(&h);
+    s.effort = Some("xhigh".into());
+    s.resume = Some(SESSION.into());
+    s.resume_same_level = true;
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.status, "DONE", "{:?}", done.last);
+    let cmds = commands(&h);
+    assert!(named(&cmds, "model").is_empty(), "{cmds:?}");
+    assert_eq!(named(&cmds, "prompt").len(), 1);
+
     // No effort: the model's own default, nothing sent.
     let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
     harness::run(&spec(&h), &Handle::default(), &mut |_| {});
@@ -766,6 +780,7 @@ fn live_fiber_takes_a_steer_during_a_tool_call() {
         keep_days: None,
         compact_tokens: None,
         startup: None,
+        resume_same_level: false,
         status: true,
     };
     let handle = Handle::default();

@@ -1,0 +1,317 @@
+//! Starting activations: the subjects that start one, what a brief records,
+//! the stable part, parallel limits and the start's key and token.
+
+use super::*;
+
+#[test]
+fn a_triage_note_from_the_owner_starts_the_role_on_the_triage_brief() {
+    let h = harness("");
+    let note = h.store.joined(|| {
+        let id = h.post("owner", ROLE, PostKind::Post, None);
+        h.store.mark_triage(id).map(|()| id)
+    });
+    let note = note.unwrap();
+    let [row] = h.rows().try_into().unwrap();
+    assert_eq!(row.subject, format!("post:{note}"));
+    assert_eq!(h.tick(), vec![row.id]);
+    let [spec] = h.jobs.started().try_into().unwrap();
+    for said in [
+        "### Triage",
+        "Do not answer for them.",
+        // The role's own charter line, read from its file.
+        "- flywheel: Land tickets.",
+        &format!("Triage the owner's new thread P-{note}"),
+    ] {
+        assert!(spec.brief.contains(said), "{said}\n{}", spec.brief);
+    }
+}
+
+#[test]
+fn a_topic_opened_to_the_role_starts_one_its_reply_and_close_settle() {
+    let h = harness("");
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    let [row] = h.rows().try_into().unwrap();
+    assert_eq!(
+        (row.subject.as_str(), row.state),
+        (format!("topic:{root}").as_str(), ActivationState::Queued)
+    );
+    assert_eq!(h.tick(), vec![row.id]);
+    let [spec] = h.jobs.started().try_into().unwrap();
+    assert_eq!(spec.kind, JobKind::Activation);
+    let job = spec.activation.unwrap();
+    assert_eq!((job.id, job.model.as_str()), (row.id, "model-a:medium"));
+    assert!(spec.brief.contains(&format!("Settle topic P-{root}")));
+    let running = h.row(row.id);
+    assert_eq!(running.state, ActivationState::Running);
+    assert_eq!(running.key.as_deref(), Some(row.job_key().as_str()));
+    // The job's session replies and closes the topic.
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    h.store.resolve_topic(root, "yardd", Some("done")).unwrap();
+    assert!(h.tick().is_empty());
+    let ended = h.row(row.id);
+    assert_eq!(ended.end_reason, Some(EndReason::Settled));
+    assert_eq!(h.rows().len(), 1, "a settled activation starts nothing");
+}
+
+#[test]
+fn an_owners_note_starts_a_post_activation_its_reply_settles() {
+    let h = harness("");
+    let note = h.post("owner", ROLE, PostKind::Post, None);
+    let [row] = h.rows().try_into().unwrap();
+    assert_eq!(row.subject, format!("post:{note}"));
+    assert!(row.uncapped);
+    h.tick();
+    h.post(ROLE, "", PostKind::Post, Some(note));
+    h.tick();
+    assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
+    assert_eq!(h.rows().len(), 1);
+}
+
+#[test]
+fn a_brief_records_the_roles_first_pick_up_of_the_posts_it_shows() {
+    let h = harness("");
+    let note = h.post("owner", ROLE, PostKind::Post, None);
+    h.tick();
+    let [spec] = h.jobs.started().try_into().unwrap();
+    assert!(spec.brief.contains(&format!("### P-{note} ")));
+    let first = h.store.pickups_in(note).unwrap();
+    assert_eq!(
+        first[&note],
+        [crate::store::Pickup {
+            role: ROLE.to_string(),
+            at: crate::types::Timestamp(1_000)
+        }]
+    );
+    // A later pick-up of the same post changes nothing.
+    h.clock.advance(Duration::from_secs(60));
+    h.store.pick_up(ROLE, &[note]).unwrap();
+    assert_eq!(h.store.pickups_in(note).unwrap(), first);
+}
+
+#[test]
+fn starting_records_the_brief_and_marks_its_lessons_applied() {
+    let h = harness("");
+    let evidence = h.post("owner", "surveyor", PostKind::Post, None);
+    let new = NewLesson {
+        role: ROLE.to_string(),
+        kind: LessonKind::Fact,
+        scopes: vec!["always".to_string()],
+        evidence: format!("P-{evidence}"),
+        text: "quote every URL in zsh".to_string(),
+        replaces: None,
+    };
+    let lesson = h.store.add_lesson(&new, 8000).unwrap().id;
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [id] = h.tick().try_into().unwrap();
+    let row = h.row(id);
+    assert_eq!(row.lessons_applied, vec![lesson]);
+    let lesson = h.store.lesson(lesson).unwrap();
+    assert_eq!(lesson.last_applied_activation, Some(id));
+    assert_eq!(lesson.last_applied_at, row.started_at);
+    assert!(row.brief_bytes.unwrap() > row.stable_bytes.unwrap());
+    assert_eq!(row.stable_hash.as_ref().map(String::len), Some(64));
+}
+
+#[test]
+fn two_activations_on_different_subjects_share_the_stable_part() {
+    let h = harness("");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.post("owner", ROLE, PostKind::Post, None);
+    let [one, two] = h.tick().try_into().unwrap();
+    let (one, two) = (h.row(one), h.row(two));
+    assert_ne!(one.subject, two.subject);
+    assert_eq!(one.stable_bytes, two.stable_bytes);
+    assert_eq!(one.stable_hash, two.stable_hash);
+}
+
+#[test]
+fn two_parks_on_one_ticket_run_in_turn_and_two_tickets_run_together() {
+    let h = harness("");
+    let (t1, t2) = (
+        ticket(&h.store, "one", &[]).id,
+        ticket(&h.store, "two", &[]).id,
+    );
+    h.park(t1);
+    h.store.append_event(t1, "unparked", &json!({})).unwrap();
+    h.park(t1);
+    h.park(t2);
+    let [a, b, c] = h.rows().try_into().unwrap();
+    assert_eq!(
+        (a.ticket, b.ticket, c.ticket),
+        (Some(t1), Some(t1), Some(t2))
+    );
+    assert_eq!(h.tick(), vec![a.id, c.id]);
+    assert_eq!(h.row(b.id).state, ActivationState::Queued);
+    // The first ends (its park was released), then the second starts;
+    // the park on the other ticket is still there, so it restarts.
+    let next = h.tick();
+    assert_eq!(next[0], b.id);
+    assert_eq!(h.row(a.id).end_reason, Some(EndReason::Settled));
+    assert_eq!(h.row(next[1]).retry_of, Some(c.id));
+}
+
+#[test]
+fn max_parallel_holds_the_rest_queued() {
+    let h = harness("max_parallel = 1");
+    h.jobs.hold(true);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.post("switchyard", ROLE, PostKind::Post, None);
+    assert_eq!(h.tick().len(), 1);
+    assert!(h.tick().is_empty());
+    h.jobs.hold(false);
+    assert_eq!(h.tick().len(), 1);
+}
+
+#[test]
+fn an_unsettled_end_starts_once_more_then_alerts_the_owner() {
+    let h = harness("");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    // The job exits without posting: the role still owes.
+    let [second] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Unsettled));
+    assert_eq!(h.row(second).retry_of, Some(first));
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(second).end_reason, Some(EndReason::Unsettled));
+    let [alert] = h.alerts().try_into().unwrap();
+    assert!(alert.contains(&format!("A-{second}")) && alert.contains("twice"));
+    assert!(h.tick().is_empty());
+    assert_eq!(h.rows().len(), 2);
+}
+
+#[test]
+fn an_activation_key_is_one_a_worker_takes_and_names_its_kind() {
+    let h = harness("");
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [row] = h.rows().try_into().unwrap();
+    let key = row.job_key();
+    assert_eq!(crate::worker::key_ticket(&key), Some("t-0"));
+    assert_eq!(crate::worker::key_kind(&key), Some(JobKind::Activation));
+    h.tick();
+    assert_eq!(h.jobs.started()[0].ticket, TicketId(0));
+}
+
+#[test]
+fn an_activation_gets_a_role_token_that_works_only_while_it_runs() {
+    let h = harness("");
+    h.jobs.hold(true);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [id] = h.tick().try_into().unwrap();
+    let token = h.jobs.started()[0].activation.clone().unwrap().token;
+    let hash = crate::service::actor::hash(&token);
+    let row = h.store.token_by_hash(&hash).unwrap().unwrap();
+    assert_eq!(row.identity, format!("role:{ROLE}"));
+    assert_eq!(row.activation_id, Some(id));
+    assert!(h.store.token_used(row.id, "test").unwrap());
+    h.store.stop_activation(id).unwrap();
+    h.tick();
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Stopped));
+    assert!(!h.store.token_used(row.id, "test").unwrap());
+    let row = h.store.token_by_hash(&hash).unwrap().unwrap();
+    assert!(row.revoked_at.is_some());
+}
+
+#[test]
+fn a_start_whose_reply_was_lost_is_found_by_its_key_and_not_started_twice() {
+    let h = harness("");
+    h.jobs.hold(true);
+    h.jobs.fail_next_start(true);
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    assert!(h.tick().is_empty(), "the start reported an error");
+    let [row] = h.rows().try_into().unwrap();
+    assert_eq!(h.row(row.id).state, ActivationState::Running);
+    assert_eq!(h.jobs.started().len(), 1, "the job launched");
+    h.tick();
+    assert_eq!(h.row(row.id).state, ActivationState::Running);
+    assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
+    assert!(h.jobs.stopped().is_empty());
+    h.jobs.hold(false);
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    h.store.resolve_topic(root, "yardd", Some("done")).unwrap();
+    h.tick();
+    assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
+    assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
+}
+
+#[test]
+fn a_start_that_launched_nothing_stops_its_key_before_it_ends_failed_and_restarts() {
+    let h = harness("");
+    h.jobs.fail_next_start(false);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    assert!(h.tick().is_empty());
+    let [row] = h.rows().try_into().unwrap();
+    assert_eq!(h.row(row.id).state, ActivationState::Running);
+    assert!(h.jobs.stopped().is_empty());
+    let [retry] = h.tick().try_into().unwrap();
+    assert_eq!(h.jobs.stopped(), vec![row.job_key()]);
+    assert_eq!(h.row(row.id).end_reason, Some(EndReason::Failed));
+    assert_eq!(h.row(retry).retry_of, Some(row.id));
+}
+
+#[test]
+fn a_repeated_park_of_one_reason_finds_the_topic_the_first_opened() {
+    let h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    let topic = h.store.old_park_root(t1).unwrap();
+    h.clock.advance(Duration::from_secs(60));
+    let second = h.park(t1);
+    assert_eq!(h.store.parks().unwrap().len(), 1, "the topic is kept");
+    let event = h
+        .store
+        .events(t1)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.seq == second)
+        .unwrap();
+    assert_eq!(h.store.park_topic(&event).unwrap(), Some(topic));
+    // A reason that differs opens a new topic, and the first's event
+    // still finds the first.
+    h.clock.advance(Duration::from_secs(60));
+    let payload = json!({"step": "build", "reason": "ci_failed"});
+    let third = h.store.append_event(t1, "parked", &payload).unwrap();
+    let newest = h.store.old_park_root(t1).unwrap();
+    assert_ne!(newest, topic);
+    assert_eq!(h.store.park_topic(&third).unwrap(), Some(newest));
+}
+
+#[test]
+fn a_note_tagging_another_role_starts_it_too_and_the_addressee_only_once() {
+    let other_dir = crate::testing::TempDir::new("activation-charter", "other");
+    let other = other_dir.join("charter.md");
+    let text = format!(
+        "# Switchyard\n\nLand tickets.\n{}",
+        crate::config::testing::MAY_DECIDE
+    );
+    std::fs::write(&other, text).unwrap();
+    let h = build(&format!(
+        "max_tokens_per_day = 100\n[roles.switchyard]\ncharter = {:?}\n\
+         model = {{ model = \"model-b\", family = \"family-b\" }}\n",
+        other.display().to_string()
+    ));
+    let new = NewPost {
+        sender: "owner".to_string(),
+        addressee: Some(ROLE.to_string()),
+        kind: PostKind::Post,
+        ticket: None,
+        reply_to: None,
+        body: "both of you".to_string(),
+    };
+    let note = h
+        .store
+        .new_post_tagged(&new, &["switchyard".to_string()])
+        .unwrap()
+        .id;
+    let rows: Vec<(String, String)> = h
+        .rows()
+        .into_iter()
+        .map(|row| (row.role, row.subject))
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            (ROLE.to_string(), format!("post:{note}")),
+            ("switchyard".to_string(), format!("topic:{note}")),
+        ]
+    );
+}

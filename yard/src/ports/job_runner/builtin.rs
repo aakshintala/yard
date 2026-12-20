@@ -123,6 +123,13 @@ pub fn run(
         }
         None => None,
     };
+    // The resumed session runs at the model and effort its job was ordered
+    // with: each resume switches it to its own order's, or skips the switch
+    // when that is the same (t-1165).
+    let resume_same_level = order.resume.as_ref().is_some_and(|from| {
+        ordered(&dir.with_file_name(from))
+            .is_some_and(|was| same_level(was.harness.as_ref(), picked))
+    });
     let key = dir
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -155,6 +162,7 @@ pub fn run(
         prompt_tool: None,
         keep_days: order.session_keep_days,
         compact_tokens: order.compact_window_tokens,
+        resume_same_level,
         status: reports_status(order.kind, &|name| std::env::var(name).ok()),
         startup: None,
     };
@@ -424,6 +432,22 @@ pub fn run(
 }
 
 /// The note a job stopped at its order's token limit ends with.
+/// The order in a job's dir, when it is there and reads.
+fn ordered(dir: &Path) -> Option<Order> {
+    let text = fs::read_to_string(dir.join(ORDER)).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+/// Whether a session last run as `was` is already at `now`'s model and
+/// effort, so resuming it as `now` needs no switch. An order that names no
+/// harness is not known to be.
+fn same_level(was: Option<&super::live::HarnessOrder>, now: &super::live::HarnessOrder) -> bool {
+    let effort = |e: &Option<String>| e.clone().filter(|e| !e.is_empty());
+    was.is_some_and(|was| {
+        was.name == now.name && was.model == now.model && effort(&was.effort) == effort(&now.effort)
+    })
+}
+
 pub fn limit_note(used: u64, limit: u64) -> String {
     format!("yard: the job used {used} tokens, reaching its limit of {limit}, and was stopped")
 }
@@ -1169,5 +1193,39 @@ mod tests {
         // A key and no brief in the order is an error, not a silent gap.
         let error = ending(&dir, &env, yard, None).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    /// t-1165: a resume at its session's last model and effort sends Fiber
+    /// no `model` switch, which Fiber refuses for a reviewer's own model; any
+    /// other change, or a session whose order is not known, is switched.
+    #[test]
+    fn a_resume_at_the_sessions_model_and_effort_needs_no_switch() {
+        let order = |model: &str, effort: Option<&str>| super::super::live::HarnessOrder {
+            name: "fiber".into(),
+            program: "fiber".into(),
+            model: model.into(),
+            effort: effort.map(String::from),
+            idle_secs: 60,
+            tool_idle_secs: 60,
+            session_log: Default::default(),
+            carries_env: false,
+        };
+        let now = order("codex/gpt-6-luna", Some("xhigh"));
+        assert!(same_level(Some(&now.clone()), &now));
+        assert!(!same_level(
+            Some(&order("codex/gpt-6-luna", Some("high"))),
+            &now
+        ));
+        assert!(!same_level(Some(&order("codex/gpt-6-luna", None)), &now));
+        assert!(!same_level(
+            Some(&order("codex/other", Some("xhigh"))),
+            &now
+        ));
+        assert!(!same_level(None, &now));
+        let plain = order("codex/gpt-6-luna", None);
+        assert!(same_level(
+            Some(&order("codex/gpt-6-luna", Some(""))),
+            &plain
+        ));
     }
 }

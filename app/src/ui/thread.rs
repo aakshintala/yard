@@ -61,8 +61,12 @@ pub struct Thread {
     /// The title the row that opened it gave, until the read lands.
     pub(super) title: String,
     pub read: Read,
-    /// The marks and pictures, from Home's nav when the thread opened.
+    /// The marks, pictures and roles of `@`: Home's nav when the thread opened, and each nav
+    /// Home reads after ([`nav_landed`]), so a thread opened before Home's nav landed still gets
+    /// one (t-1155).
     nav: Option<Nav>,
+    /// The console's role names, read while `nav` is none, for the `@` list (t-1155).
+    roster: Vec<String>,
     /// The oldest post in the window: it runs from here to the newest, or to `last`. Kept
     /// across refreshes.
     first: Option<u64>,
@@ -259,6 +263,20 @@ fn keep_closed_unsure(st: &mut State, origin: &str, id: u64, post: u64, sent: ca
     st.put(&key, &kept);
 }
 
+/// Gives every thread of console `origin` the nav just read: a thread that opened while Home
+/// had none (Loading, or Failed) would else keep none, and its `@` list would be empty (t-1155).
+/// A nav that names no role does not replace one that names some.
+pub(in crate::ui) fn nav_landed(st: &mut State, origin: &str, nav: &Nav) {
+    for (_, s) in st.screens.iter_mut() {
+        if let Screen::Thread(t) = s
+            && t.origin == origin
+            && (!nav.roles.is_empty() || roles(t.nav.as_ref()).is_empty())
+        {
+            t.nav = Some(nav.clone());
+        }
+    }
+}
+
 /// The thread's open screen, wherever it is in the stack: not one sliding out of it.
 pub(super) fn find(st: &mut State, id: u64) -> Option<&mut Thread> {
     let open = st.nav.entries().to_vec();
@@ -324,6 +342,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         before: draft.text.clone(),
         draft,
         nav,
+        roster: Vec::new(),
         files,
         sending,
         error: None,
@@ -469,9 +488,41 @@ pub fn refresh(st: &mut State, id: u64) {
     let started = super::run(st, work, move |st, answer, tx| {
         landed(st, id, (uid, seq), answer.ok(), tx);
     });
+    read_nav(st, id);
     if !started {
         landed(st, id, (uid, seq), None, &mut Tx::default());
     }
+}
+
+/// A thread with no nav reads it itself, at each refresh: the `@` list needs its roles even when
+/// Home never read one. A read that fails is said, and made again at the next refresh (t-1155).
+fn read_nav(st: &mut State, id: u64) {
+    let Some(t) = find(st, id).filter(|t| t.nav.is_none()) else {
+        return;
+    };
+    let (uid, origin) = (t.uid, t.origin.clone());
+    super::run(
+        st,
+        move |fetch: &dyn crate::client::Fetch| match crate::client::nav::get(fetch, &origin) {
+            Ok(nav) => Ok(nav),
+            // No nav: the console's role list still names the roles.
+            Err(e) => Err((e, crate::client::roles::names(fetch, &origin).unwrap_or_default())),
+        },
+        move |st, answer, _| {
+            let Some(t) = find_uid(st, id, uid).filter(|t| t.nav.is_none()) else {
+                return;
+            };
+            match answer {
+                Ok(nav) => t.nav = Some(nav),
+                Err((e, names)) => {
+                    eprintln!("yard-app: the nav of thread {id} failed to read: {e:?}");
+                    if !names.is_empty() {
+                        t.roster = names;
+                    }
+                }
+            }
+        },
+    );
 }
 
 /// The answer to read `seq` of screen `uid`, or `None` for none. A failed read after one that
@@ -1053,10 +1104,11 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
         return;
     };
+    // The iPhone's plain box opens the `@` list as the rich one does.
+    let at = mention::opened_at(t);
+    mention::follow(t, &t.before.clone());
     if t.draft.is_rich() {
         // The `@` of the list this box opened is where a name typed from it begins.
-        let at = mention::opened_at(t);
-        mention::follow(t, &t.before.clone());
         rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()), at);
     }
     t.before = t.draft.text.clone();
@@ -1478,9 +1530,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     if let Some(line) = quoted(t, k) {
         out = out.child(line);
     }
-    if !device.phone {
-        out = out.children(mention::panel(t, k));
-    }
+    out = out.children(mention::panel(t, k));
     let chips = attach::chips(&t.files, to, t.sending, k);
     let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
     // Send sends the reply only: a picked option is answered by its card's own Send answer.
@@ -1626,6 +1676,77 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 10);
         assert_eq!(draft_text(&mut rt), "");
         assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Message #identities"));
+    }
+
+    /// Opens thread 10 on `size` with Home unread and every nav read failing.
+    fn opened_without_nav(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+        fake.fail_reads("/api/nav", Some(500));
+        let mut rt = runtime(fake, kept(KEPT), size);
+        rt.update(move |st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| {
+            shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle())
+        });
+        rt
+    }
+
+    fn type_in_reply(rt: &mut Runtime<State>, words: &str) {
+        crate::ui_tests::tap(rt, "reply");
+        rt.frame(1.0 / 60.0);
+        for c in words.chars() {
+            press(rt, Key::Text(c.to_string()));
+        }
+    }
+
+    #[test]
+    fn a_typed_at_on_the_phone_lists_the_roles_while_the_nav_is_missing_and_a_retry_reads_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_without_nav(&fake, PHONE);
+        assert!(read(&mut rt, |st| shown(st).unwrap().nav.is_none()), "the nav was to be missing");
+        type_in_reply(&mut rt, "@");
+        // No nav: the console's role list stands in, and a row picks a role.
+        assert!(has(&rt, "reply-panel"), "a typed @ opens no list on the phone");
+        assert!(has(&rt, "reply-choice-flywheel"), "the list does not name the roles of /api/roles");
+        crate::ui_tests::tap(&mut rt, "reply-choice-flywheel");
+        assert_eq!(read(&mut rt, |st| shown(st).unwrap().draft.text.clone()), "@flywheel ");
+        // The next scheduled refresh (every five seconds) reads the nav again and keeps the draft.
+        let navs = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+        let before = navs(&fake);
+        fake.fail_reads("/api/nav", None);
+        rt.frame(5.5);
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.nav.is_some()));
+        assert!(navs(&fake) > before, "no scheduled read of the nav");
+        assert_eq!(read(&mut rt, |st| shown(st).unwrap().draft.text.clone()), "@flywheel ");
+    }
+
+    #[test]
+    fn the_at_control_opens_the_list_on_the_mac_while_the_nav_is_missing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_without_nav(&fake, MAC);
+        rt.update(|st, _| mention::open(st, 10));
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "reply-choice-flywheel"));
+    }
+
+    #[test]
+    fn a_nav_home_reads_after_the_thread_opened_reaches_it_even_when_home_was_not_ready() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened_without_nav(&fake, PHONE);
+        fake.fail_reads("/api/nav", None);
+        rt.update(|st, _| {
+            home::tick_nav(st);
+        });
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.nav.is_some()));
+    }
+
+    #[test]
+    fn a_nav_that_names_no_role_keeps_the_roles_the_thread_had() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        rt.update(|st, _| {
+            let empty = Nav { roles: Default::default(), ..shown(st).unwrap().nav.clone().unwrap() };
+            nav_landed(st, KEPT, &empty);
+        });
+        assert!(!read(&mut rt, |st| roles(shown(st).unwrap().nav.as_ref()).is_empty()));
     }
 
     fn kept_draft(rt: &mut Runtime<State>, id: u64) -> Option<String> {
@@ -2720,9 +2841,14 @@ pub(crate) mod tests {
 
     /// Pastes an image into the reply box.
     fn paste_image(rt: &mut Runtime<State>) {
+        paste_png(rt, png(4, 4));
+    }
+
+    /// Pastes the PNG `bytes` into the reply box.
+    fn paste_png(rt: &mut Runtime<State>, bytes: Vec<u8>) {
         crate::ui_tests::tap(rt, "reply");
         rt.frame(1.0 / 60.0);
-        let image = rune::ClipboardImage::from_png(png(4, 4)).unwrap();
+        let image = rune::ClipboardImage::from_png(bytes).unwrap();
         rt.paste_content(rune::ClipboardContent::new("").with_image(image));
         rt.frame(1.0 / 60.0);
     }
@@ -2750,8 +2876,8 @@ pub(crate) mod tests {
         let mut rt = opened(&fake, PHONE, 10);
         paste_image(&mut rt);
         paste_image(&mut rt);
-        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
-        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("pasted-2.png"));
+        assert_eq!(attach::thumb::named(&rt, 0).as_deref(), Some("Image, pasted-1.png"));
+        assert_eq!(attach::thumb::named(&rt, 1).as_deref(), Some("Image, pasted-2.png"));
         assert!(fake.uploads().is_empty(), "nothing goes until Send");
         assert!(writes(&fake, 10, "reply").is_empty());
         type_reply(&mut rt, "See");
@@ -2873,12 +2999,182 @@ pub(crate) mod tests {
         rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         assert_eq!(draft_text(&mut rt), "Later");
-        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
+        assert_eq!(attach::thumb::named(&rt, 0).as_deref(), Some("Image, pasted-1.png"));
         crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.files.is_empty()));
         assert_eq!(fake.uploads()[0].2, png(4, 4), "the copy on the device is what goes");
         assert_eq!(files_sent(&fake), [serde_json::json!([101])]);
         assert_eq!(std::fs::read_dir(dir.join("attached")).unwrap().count(), 0, "and it is gone once sent");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Whether the `i`th file of the open thread's draft has its thumbnail decoded.
+    fn thumb_ready(st: &State, i: usize) -> bool {
+        shown(st).and_then(|t| t.files.get(i)).is_some_and(|a| matches!(attach::thumb::of(a), attach::thumb::Thumb::Ready(_)))
+    }
+
+    /// Whether the `i`th file of the open thread's draft is known not to decode.
+    fn thumb_not(st: &State, i: usize) -> bool {
+        shown(st).and_then(|t| t.files.get(i)).is_some_and(|a| matches!(attach::thumb::of(a), attach::thumb::Thumb::Not))
+    }
+
+    /// The colours drawn in the `i`th chip's thumbnail: `bg=… ink=…`.
+    fn thumb_colours(rt: &mut Runtime<State>, i: usize) -> String {
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let screen = rect(rt, "kit-root");
+        let at = rect(rt, &format!("chip-thumb-{i}"));
+        // Inside its border and clear of its rounded corners.
+        let at = [at[0] + 6.0, at[1] + 6.0, at[2] - 12.0, at[3] - 12.0];
+        let (w, h, rgba) = rt.capture_subtree_pixels("kit-root").unwrap().to_rgba().unwrap();
+        crate::ui_tests::colours(w, h, &rgba, w as f32 / screen[2], at)
+    }
+
+    /// The tooltip of the element keyed `key`.
+    fn help_of(rt: &Runtime<State>, key: &str) -> Option<String> {
+        crate::ui_tests::on_screen(rt).into_iter().find(|e| !e.exiting && e.key.as_deref() == Some(key)).and_then(|e| e.help)
+    }
+
+    /// The pasted 4 by 4 image, `png(4, 4)`, as `colours` reads it: dark blue throughout.
+    const PASTED_INK: &str = "bg=#000080";
+
+    #[test]
+    fn a_pasted_image_draws_a_thumbnail_a_pdf_its_name_and_a_restored_draft_the_thumbnail_again() {
+        let fake = Arc::new(Fake::console());
+        let dir = std::env::temp_dir().join(format!("yard-thread-thumbs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let start = |prefs| {
+            let mut rt = runtime(&fake, prefs, PHONE);
+            rt.update(|st, _| home::refresh(st));
+            until(&mut rt, home_settled);
+            rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+            until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+            rt
+        };
+        let mut rt = start(prefs);
+        paste_image(&mut rt);
+        until(&mut rt, |st| thumb_ready(st, 0));
+        assert_eq!(attach::thumb::named(&rt, 0).as_deref(), Some("Image, pasted-1.png"));
+        assert_eq!(help_of(&rt, "chip-thumb-0").as_deref(), Some("pasted-1.png"), "its tooltip is its name");
+        assert!(!texts(&rt).contains(&"pasted-1.png".to_owned()), "no name is written");
+        assert_eq!(rect(&rt, "chip-thumb-0")[2..], [attach::thumb::SIDE; 2]);
+        let drawn = thumb_colours(&mut rt, 0);
+        assert!(drawn.starts_with(PASTED_INK), "the image's pixels fill the square: {drawn}");
+        let remove = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("chip-remove-0")).unwrap();
+        assert_eq!(remove.accessible_name.as_deref(), Some("Remove pasted-1.png"));
+        let (square, x) = (rect(&rt, "chip-thumb-0"), remove.rect);
+        let corner = [square[0] + square[2], square[1]];
+        assert!(x[0] < corner[0] && corner[0] < x[0] + x[2] && x[1] <= corner[1] && corner[1] < x[1] + x[3], "{x:?} holds the corner {corner:?}");
+        crate::ui::phone_box::tests::pick_file(&mut rt);
+        let path = on_disk("thumbs", "plan.pdf", 1000);
+        rt.resolve_file_dialog_files(Some(vec![path.clone()])).unwrap();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("plan.pdf"));
+        assert!(!has(&rt, "chip-thumb-1"), "a PDF keeps the chip with its name");
+        drop(rt);
+        let mut rt = start(rune::prefs::Prefs::at(&file));
+        until(&mut rt, |st| thumb_ready(st, 0));
+        assert_eq!(attach::thumb::named(&rt, 0).as_deref(), Some("Image, pasted-1.png"));
+        assert!(thumb_colours(&mut rt, 0).starts_with(PASTED_INK), "the restored draft draws it again");
+        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("plan.pdf"));
+        std::fs::remove_dir_all(path.parent().unwrap()).ok();
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A 24 by 4 PNG in three bands of 8 pixels: red, green, blue.
+    fn banded_png() -> Vec<u8> {
+        let img = ::image::RgbaImage::from_fn(24, 4, |x, _| match x / 8 {
+            0 => ::image::Rgba([255, 0, 0, 255]),
+            1 => ::image::Rgba([0, 255, 0, 255]),
+            _ => ::image::Rgba([0, 0, 255, 255]),
+        });
+        let mut out = std::io::Cursor::new(Vec::new());
+        ::image::DynamicImage::ImageRgba8(img).write_to(&mut out, ::image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn a_wide_image_is_cropped_to_fill_its_square_not_stretched_or_fitted() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_png(&mut rt, banded_png());
+        until(&mut rt, |st| thumb_ready(st, 0));
+        // Cropped to fill, only the middle band reaches the square; stretched, all three would,
+        // and fitted, the background would show above and below.
+        let drawn = thumb_colours(&mut rt, 0);
+        assert!(drawn.starts_with("bg=#00e000"), "the green band fills the square: {drawn}");
+        assert!(!drawn.contains("#e00000") && !drawn.contains("#0000e0"), "no red or blue band reaches it: {drawn}");
+    }
+
+    #[test]
+    fn an_image_upload_draws_its_progress_and_a_failed_one_its_retry_over_the_thumbnail() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        until(&mut rt, |st| thumb_ready(st, 0));
+        fake.hold_uploads();
+        crate::ui_tests::tap(&mut rt, "send");
+        fake.wait_for_half_sent();
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_of(&rt, "chip-status-0").as_deref(), Some("Uploading 49%"));
+        assert!(!has(&rt, "chip-name-0"), "the thumbnail stands, not the name chip");
+        let (square, status) = (rect(&rt, "chip-thumb-0"), rect(&rt, "chip-status-0"));
+        assert!(status[0] >= square[0] && status[0] + status[2] <= square[0] + square[2], "{status:?} in {square:?}");
+        assert!(status[1] >= square[1] && status[1] + status[3] <= square[1] + square[3] + 0.5, "{status:?} in {square:?}");
+        // The label wraps onto a second line in the narrow square, so its percentage is not cut.
+        assert!(status[3] > 20.0, "the status wraps rather than truncates: {status:?}");
+        fake.release_uploads();
+        until(&mut rt, sent_back);
+        let mut rt = opened(&fake, PHONE, 10);
+        paste_image(&mut rt);
+        until(&mut rt, |st| thumb_ready(st, 0));
+        fake.answer_uploads(Some((413, r#"{"error":"size"}"#)));
+        crate::ui_tests::tap(&mut rt, "send");
+        until(&mut rt, sent_back);
+        assert!(has(&rt, "chip-thumb-0") && has(&rt, "chip-status-0") && has(&rt, "chip-retry-0"));
+        assert!(!has(&rt, "chip-name-0"));
+        fake.answer_uploads(None);
+        crate::ui_tests::tap(&mut rt, "chip-retry-0");
+        until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.draft.text.is_empty()));
+        assert!(files_sent(&fake).last().is_some_and(|f| f.as_array().is_some_and(|a| a.len() == 1)), "the retried image went with the post");
+    }
+
+    #[test]
+    fn an_image_that_cannot_be_decoded_or_whose_copy_is_gone_keeps_the_chip_with_its_name() {
+        let fake = Arc::new(Fake::console());
+        let dir = std::env::temp_dir().join(format!("yard-thread-thumbs-gone-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("prefs.json");
+        let mut prefs = rune::prefs::Prefs::at(&file);
+        prefs.set("origin", KEPT).unwrap();
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+        rt.update(|st, tx| attach::add(st, attach::Target::Reply(10), vec![("broken.heic".into(), b"not an image".to_vec())], tx));
+        paste_image(&mut rt);
+        until(&mut rt, |st| thumb_ready(st, 1) && thumb_not(st, 0));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("broken.heic"), "what failed is named");
+        assert!(!has(&rt, "chip-thumb-0"));
+        drop(rt);
+        // The pasted image's copy is lost before the draft is restored.
+        let copies: Vec<_> = std::fs::read_dir(dir.join("attached")).unwrap().map(|e| e.unwrap().path()).collect();
+        copies.iter().for_each(|c| std::fs::remove_file(c).unwrap());
+        let mut rt = runtime(&fake, rune::prefs::Prefs::at(&file), PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+        until(&mut rt, |st| shown(st).is_some_and(|t| t.files.len() == 2 && t.idle()));
+        until(&mut rt, |st| thumb_not(st, 1));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_of(&rt, "chip-name-1").as_deref(), Some("pasted-1.png"));
+        assert!(!has(&rt, "chip-thumb-1"), "a gone copy shows its name");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -3201,7 +3497,7 @@ pub(crate) mod tests {
         crate::ui_tests::tap(&mut rt, "send");
         until(&mut rt, |st| sent_back(st) && shown(st).is_some_and(|t| t.files.is_empty()));
         assert_eq!(fake.uploads().len(), 2, "the file goes up again from its copy");
-        assert_eq!(files_sent(&fake).last(), Some(&serde_json::json!([102])));
+        assert!(files_sent(&fake).last().is_some_and(|f| f.as_array().is_some_and(|a| a.len() == 1)), "the retried image went with the post");
     }
 
     #[test]

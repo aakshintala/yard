@@ -40,8 +40,6 @@ pub struct Home {
     pill: bool,
     /// A pull reads once, and again only after the list is back at the top.
     armed: bool,
-    /// The list's height, as last laid out.
-    height: f32,
     /// The last read got no answer from `yardd`: set by a failed read, cleared by one that lands.
     /// It outlives a read that kept the last lists, and the Loading of a retry.
     down: bool,
@@ -88,7 +86,6 @@ impl Home {
             pull: Rc::default(),
             pill: false,
             armed: true,
-            height: 0.0,
             down: false,
             want_inbox: false,
             opened: false,
@@ -249,19 +246,24 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
     }
     let origin = home.origin.clone();
     home.reading = Some(attempt + 1);
-    super::read(st, origin, nav::get, |st, _, answer| {
+    super::read(st, origin, nav::get, |st, origin, answer| {
         let Some(home) = find(st) else {
             return;
         };
         home.reading = None;
-        if let Ok(nav) = answer {
-            let count = super::mac::count(&nav);
-            if let Read::Ready(lists) = &mut home.read {
-                lists.tickets = nav.open_tickets.or(lists.tickets);
-                lists.nav = nav;
+        match answer {
+            Ok(nav) => {
+                let count = super::mac::count(&nav);
+                let landed = nav.clone();
+                if let Read::Ready(lists) = &mut home.read {
+                    lists.tickets = nav.open_tickets.or(lists.tickets);
+                    lists.nav = nav;
+                }
+                channel::nav_landed(st);
+                super::thread::nav_landed(st, &origin, &landed);
+                super::mac::badge(st, count);
             }
-            channel::nav_landed(st);
-            super::mac::badge(st, count);
+            Err(e) => eprintln!("yard-app: the nav failed to read: {e:?}"),
         }
     });
     true
@@ -307,6 +309,7 @@ fn reread(st: &mut State) {
                     lists.unread = lists.unread.or_else(|| last.unread.clone());
                 }
                 let count = super::mac::count(&lists.nav);
+                let landed = lists.nav.clone();
                 if let Some(n) = &lists.needs {
                     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
                     let unread = lists.unread.clone();
@@ -320,11 +323,17 @@ fn reread(st: &mut State) {
                     home.want_inbox = false;
                 }
                 channel::nav_landed(st);
+                super::thread::nav_landed(st, &origin, &landed);
                 super::mac::badge(st, count);
             }
-            // A read that fails after one that landed keeps what is drawn.
-            Err(_) if matches!(home.read, Read::Ready(_)) => {}
-            Err(_) => home.read = Read::Failed,
+            // A read that fails after one that landed keeps what is drawn; either way it is said,
+            // and read again at the next tick (`due` is already set).
+            Err(e) => {
+                eprintln!("yard-app: the nav failed to read, read again in {EVERY} s: {e:?}");
+                if !matches!(home.read, Read::Ready(_)) {
+                    home.read = Read::Failed;
+                }
+            }
         }
         if let Some(home) = find(st)
             && home.down
@@ -976,14 +985,10 @@ fn list(home: &Home, body: El, least: f32) -> El {
         .grow(1.0)
         .min_h(least)
         .scroll(ScrollSpec::default())
+        // A list whose rows fit still pans on a pull, so a short list can be pulled.
+        .always_bounce_y(true)
         .on_scroll_offset(move |at: ScrollPos| pull.set(at.offset[1]))
-        .on_layout(|st: &mut State, r: [f32; 4]| {
-            if let Some(home) = find(st) {
-                home.height = r[3];
-            }
-        })
-        // Rune pans no list whose rows fit; one point more lets a short list be pulled.
-        .child(body.min_h(home.height + 1.0))
+        .child(body)
 }
 
 /// Yard paused or not answering: what the health dot shows beside Home's tab and the System row
