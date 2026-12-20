@@ -71,6 +71,22 @@ fn the_check_finds_an_asserted_lookup_and_passes_a_total_one() {
     let braces = "#[cfg(test)]\nmod tests {\n    fn b() { panic!(\"no {k\"); let c = '}'; }\n    \
                   fn c() { find(st).unwrap(); }\n}\nfn d() { find(st).unwrap(); }\n";
     assert_eq!(asserted(braces), vec![6]);
+    // A `//` in a string is not a comment: the lookup after it is still seen.
+    let url = "let u = items.iter().find(|x| x.url == \"https://example.com\").unwrap();";
+    assert_eq!(asserted(url), vec![1]);
+    // Nor does one hide the end of a test module that holds a URL.
+    let in_tests = "#[cfg(test)]\nmod tests {\n    const U: &str = \"https://x\"; // }\n}\n\
+                    fn d() { find(st).unwrap(); }\n";
+    assert_eq!(asserted(in_tests), vec![5]);
+    // A comment between the name and its `(`, or inside the chain, does not hide the assert.
+    let spaced = "let a = find /* c */ (st).expect(\"screen open\");\n\
+                  let b = find(st) /* c */ .unwrap /* c */ ();\n\
+                  let c = find\n    (st)\n    .unwrap();\n";
+    assert_eq!(asserted(spaced), vec![1, 2, 3]);
+    // Text in a comment is not code, a raw string is whole, and a nested block comment ends.
+    let quiet = "// find(st).unwrap()\n/* a /* find(st).unwrap() */ find(st).unwrap() */\n\
+                 let r = r#\"a \" // b\"#; let t = find(st).map(|s| s.n);\n";
+    assert_eq!(asserted(quiet), Vec::<usize>::new());
 }
 
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -89,34 +105,147 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
+/// `source` with every comment turned into spaces (newlines stay, so lines keep their numbers)
+/// and every string, raw string and char literal left whole, so a `//` inside a string is not
+/// taken for a comment.
+fn strip_comments(source: &str) -> String {
+    let c: Vec<char> = source.chars().collect();
+    let ident = |ch: char| ch.is_alphanumeric() || ch == '_';
+    let mut out = String::with_capacity(source.len());
+    let mut i = 0;
+    while i < c.len() {
+        let next = c.get(i + 1).copied();
+        match c[i] {
+            '/' if next == Some('/') => {
+                while i < c.len() && c[i] != '\n' {
+                    out.push(' ');
+                    i += 1;
+                }
+            }
+            '/' if next == Some('*') => {
+                let mut depth = 0;
+                while i < c.len() {
+                    let pair = (c[i], c.get(i + 1).copied());
+                    if pair == ('/', Some('*')) {
+                        depth += 1;
+                        out.push_str("  ");
+                        i += 2;
+                    } else if pair == ('*', Some('/')) {
+                        depth -= 1;
+                        out.push_str("  ");
+                        i += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        out.push(if c[i] == '\n' { '\n' } else { ' ' });
+                        i += 1;
+                    }
+                }
+            }
+            '"' => i = copy_string(&c, i, &mut out),
+            'r' if raw_string_at(&c, i).is_some()
+                && (i == 0
+                    || !ident(c[i - 1])
+                    || (c[i - 1] == 'b' && (i == 1 || !ident(c[i - 2])))) =>
+            {
+                let (hashes, quote) = raw_string_at(&c, i).unwrap_or_default();
+                out.extend(&c[i..=quote]);
+                i = quote + 1;
+                while i < c.len() {
+                    let closes = c[i] == '"' && (1..=hashes).all(|k| c.get(i + k) == Some(&'#'));
+                    out.push(c[i]);
+                    i += 1;
+                    if closes {
+                        out.extend(std::iter::repeat_n('#', hashes));
+                        i += hashes;
+                        break;
+                    }
+                }
+            }
+            '\'' if next == Some('\\') => {
+                // An escaped char literal: copy to its closing quote.
+                out.extend(&c[i..(i + 3).min(c.len())]);
+                i += 3;
+                while i < c.len() && c[i] != '\'' {
+                    out.push(c[i]);
+                    i += 1;
+                }
+                if i < c.len() {
+                    out.push('\'');
+                    i += 1;
+                }
+            }
+            '\'' if c.get(i + 2) == Some(&'\'') => {
+                out.extend(&c[i..i + 3]);
+                i += 3;
+            }
+            ch => {
+                out.push(ch);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// For an `r` that may open a raw string: its `#` count and the index of its opening quote.
+fn raw_string_at(c: &[char], r: usize) -> Option<(usize, usize)> {
+    let hashes = c[r + 1..].iter().take_while(|&&ch| ch == '#').count();
+    (c.get(r + 1 + hashes) == Some(&'"')).then_some((hashes, r + 1 + hashes))
+}
+
+/// Copies the string literal that opens at `c[start]` into `out`; returns the index after it.
+fn copy_string(c: &[char], start: usize, out: &mut String) -> usize {
+    out.push('"');
+    let mut i = start + 1;
+    while i < c.len() {
+        let ch = c[i];
+        out.push(ch);
+        i += 1;
+        if ch == '\\' && i < c.len() {
+            out.push(c[i]);
+            i += 1;
+        } else if ch == '"' {
+            break;
+        }
+    }
+    i
+}
+
 /// The 1-based lines of `source`, outside `#[cfg(test)]` items, where a `find(` or `find_map(`
 /// chain reaches `.expect(` or `.unwrap()` with no `find-ok` reason.
 fn asserted(source: &str) -> Vec<usize> {
     let lines: Vec<&str> = source.lines().collect();
-    let kept = without_tests(&lines);
-    // The kept text, joined, with each byte's line.
+    let stripped = strip_comments(source);
+    let code_lines: Vec<&str> = stripped.lines().collect();
+    let kept = without_tests(&code_lines);
+    // The kept code, joined, with each byte's line.
     let mut text = String::new();
     let mut line_of = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
+    for (i, code) in code_lines.iter().enumerate() {
         if !kept[i] {
             continue;
         }
-        let code = line.split("//").next().unwrap_or_default();
         text.push_str(code);
         text.push('\n');
         line_of.extend(std::iter::repeat_n(i, code.len() + 1));
     }
     let bytes = text.as_bytes();
     let mut out = Vec::new();
-    for needle in ["find(", "find_map("] {
-        let mut from = 0;
-        while let Some(at) = text[from..].find(needle).map(|i| from + i) {
-            from = at + needle.len();
-            let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-            if at > 0 && ident(bytes[at - 1]) {
+    for name in ["find", "find_map"] {
+        for (at, _) in text.match_indices(name) {
+            if at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_') {
                 continue;
             }
-            if !chain_asserts(&text[at + needle.len() - 1..]) {
+            // Space between the name and its `(` is allowed: rustfmt keeps a comment there.
+            let after = &text[at + name.len()..];
+            let call = after.trim_start();
+            if !call.starts_with('(') {
+                continue;
+            }
+            let paren = at + name.len() + (after.len() - call.len());
+            if !chain_asserts(&text[paren..]) {
                 continue;
             }
             let line = line_of[at];
@@ -129,6 +258,17 @@ fn asserted(source: &str) -> Vec<usize> {
     }
     out.sort_unstable();
     out
+}
+
+/// Whether `tail` starts with a call of `name`, spaces allowed; `empty` wants no arguments.
+fn calls(tail: &str, name: &str, empty: bool) -> bool {
+    let Some(t) = tail.trim_start().strip_prefix(name) else {
+        return false;
+    };
+    let Some(t) = t.trim_start().strip_prefix('(') else {
+        return false;
+    };
+    !empty || t.trim_start().starts_with(')')
 }
 
 /// Whether the chain that starts at a lookup's `(` reaches `.expect(` or `.unwrap()` before
@@ -157,8 +297,8 @@ fn chain_asserts(rest: &str) -> bool {
             // At depth 0 a block, a statement's end or an argument's end ends the chain.
             '{' | ';' | ',' if depth == 0 => return false,
             '.' if depth == 0 => {
-                let tail = rest[i..].trim_start_matches(|ch: char| ch == '.' || ch.is_whitespace());
-                if tail.starts_with("expect(") || tail.starts_with("unwrap()") {
+                let tail = &rest[i + 1..];
+                if calls(tail, "expect", false) || calls(tail, "unwrap", true) {
                     return true;
                 }
             }
@@ -169,7 +309,8 @@ fn chain_asserts(rest: &str) -> bool {
     false
 }
 
-/// Which lines are kept: every line but those of an item marked `#[cfg(test)]`.
+/// Which lines are kept: every line but those of an item marked `#[cfg(test)]`. `lines` have
+/// their comments blanked.
 fn without_tests(lines: &[&str]) -> Vec<bool> {
     let mut kept = vec![true; lines.len()];
     let mut i = 0;
@@ -183,7 +324,7 @@ fn without_tests(lines: &[&str]) -> Vec<bool> {
         let mut in_str = false;
         while i < lines.len() {
             kept[i] = false;
-            let code = lines[i].split("//").next().unwrap_or_default();
+            let code = lines[i];
             let mut chars = code.chars().peekable();
             while let Some(c) = chars.next() {
                 match c {
