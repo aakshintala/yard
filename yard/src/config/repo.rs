@@ -246,6 +246,12 @@ pub struct Repo {
     /// Default `true`.
     #[serde(default = "default_file_flake_tickets")]
     pub file_flake_tickets: bool,
+    /// The window, in hours, in which one test failing on two or more of
+    /// the repo's tickets raises one alert to the repo's role, and within
+    /// which that group alerts no more (pipeline.md, "One failure on many
+    /// tickets"). Default 24.
+    #[serde(default = "default_failure_group_hours")]
+    pub failure_group_hours: u64,
     /// Whether yardd decides the repo's CI and posts it as `yard/ci`
     /// (ci-throughput.md section 1): unset, the checks decide as before;
     /// `known_failing`, failures main has now are forgiven; `strict`, any
@@ -459,6 +465,10 @@ fn default_red_main_holds_merges() -> bool {
 
 fn default_file_flake_tickets() -> bool {
     true
+}
+
+fn default_failure_group_hours() -> u64 {
+    24
 }
 
 /// A host's kind, as its worker reports its OS (`capacity.os`), and as

@@ -171,9 +171,7 @@ pub enum Driver {
     /// runs take no message mid-run, so a send is `held`.
     Muse,
     /// Cursor's CLI, `cursor-agent`: it bills the Cursor plan. Its runs
-    /// take no message mid-run, so a send is `held`. Not yet a configured
-    /// name ([`Driver::named`]): the contract suite and harness.md take it
-    /// in first (t-1217).
+    /// take no message mid-run, so a send is `held`.
     Cursor,
 }
 
@@ -184,11 +182,12 @@ impl Driver {
             "claude" => Some(Driver::Claude),
             "fiber" => Some(Driver::Fiber),
             "muse" => Some(Driver::Muse),
+            "cursor" => Some(Driver::Cursor),
             _ => None,
         }
     }
 
-    pub const NAMES: [&str; 3] = ["claude", "fiber", "muse"];
+    pub const NAMES: [&str; 4] = ["claude", "fiber", "muse", "cursor"];
 
     /// The variable and value that make this harness compact a session at
     /// `tokens` of context, set in the job's environment. `None` for a
@@ -322,6 +321,12 @@ pub struct Startup {
     /// brief's fixed part. None appends nothing, as on a resume, which
     /// keeps the system prompt the session started with.
     pub system_file: Option<PathBuf>,
+    /// The settings file passed with `--settings`: the owner's auto-mode
+    /// rules with the authority file, and any other setting of this run
+    /// (`cleanupPeriodDays`) merged in, since Claude Code takes only the
+    /// last `--settings` it is given. A run with this set gets no
+    /// [`Spec::keep_days`] argument of its own. None passes none.
+    pub settings_file: Option<PathBuf>,
 }
 
 /// A permission prompt tool (harness.md, H12): Claude Code is started with
@@ -411,7 +416,7 @@ impl Handle {
     /// once the stream shows the model was given it, `held` when the
     /// attempt ends first. Fiber takes it as the hub's steer request while
     /// its turn runs: `sent` once the hub applies it, else `held`. A Muse
-    /// run takes none mid-run, so its answer is always `held`. A held
+    /// or a Cursor run takes none mid-run, so its answer is always `held`. A held
     /// message is given in one more turn before the run's end. `ended` once the run was found with nothing waiting, or is over.
     pub fn send(&self, message: &str) -> Sent {
         self.inbox.send(message)

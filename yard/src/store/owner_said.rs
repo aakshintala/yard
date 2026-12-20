@@ -674,15 +674,18 @@ impl Store {
     /// The decisions of `ticket` that count: settled, and an owner answer
     /// recorded in session only while it holds. With them, the console
     /// answers that replaced a session answer, so what a reader sees names
-    /// the answer that holds.
+    /// the answer that holds. An id minted for a decision post is left out:
+    /// the post is the line that carries it.
     pub fn holding_decisions(
         &self,
         ticket: TicketId,
     ) -> Result<(Vec<Decision>, Vec<Post>), StoreError> {
         let mut holding = Vec::new();
         let mut console: Vec<Post> = Vec::new();
+        // A decision post's minted id is carried by the post (t-1231).
+        let posted = self.posted_decisions(ticket)?;
         for decision in self.decisions(ticket)? {
-            if !decision.settled() {
+            if !decision.settled() || posted.contains(&decision.n) {
                 continue;
             }
             if decision.kind == DecisionKind::OwnerSession {

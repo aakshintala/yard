@@ -455,7 +455,9 @@ pub struct Service {
     pub backup_keep: usize,
     /// Where a copy is pushed each night, in order: `<host>:<dir>` (rsync
     /// over SSH; a path with no `:` is a local directory) or
-    /// `rclone:<remote>:<dir>`. Empty, nothing is pushed.
+    /// `rclone:<remote>:<dir>`. Empty, nothing is pushed. The load refuses
+    /// a path starting with `~`, local or after `<host>:`, since nothing
+    /// expands it: over SSH a relative path is from the login's home.
     #[serde(default)]
     pub backup_push: Vec<String>,
     /// How many nightly copies each destination's `daily/` keeps.

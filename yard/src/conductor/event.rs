@@ -143,12 +143,16 @@ pub enum Event {
     /// merge closes no issue (`docs/design/move.md`, section 4a).
     #[serde(rename = "capture.filed")]
     CaptureFiled { capture: TicketId, by: String },
-    /// A sighting comment on the issue of a ticket closed `quiet` opened the
-    /// ticket again: the close and its after-merge steps stand no more. The
-    /// record continues, the position goes to `diagnose` with no hold and no
-    /// park, and the diagnose brief carries the earlier `ruled_out`. Nothing
-    /// earlier is cleared. No other close is reopened: a sighting after any
-    /// other close files a new flake ticket that names the closed one
+    /// A sighting opened a closed flake ticket again: a sighting comment on
+    /// the issue of a ticket closed `quiet`, or yard recording the test fail
+    /// again, as a pass or a failure of its rerun, after the flake ticket of
+    /// the same repo closed for any reason (D-1213-1).
+    /// The close, any merged fix and its after-merge steps stand no more.
+    /// The record continues, the position goes to `diagnose` with no hold
+    /// and no park, and the diagnose brief carries the earlier `ruled_out`.
+    /// Nothing earlier is cleared. Yard's own reopening also carries `test`,
+    /// `on` (the ticket it failed on), the close's `reason` and `fix` (the
+    /// PR merged before the close, or `null`); the fold reads only `by`
     /// (`docs/design/move.md`, 4a).
     #[serde(rename = "ticket.reopened")]
     TicketReopened { by: String },
@@ -165,6 +169,34 @@ pub enum Event {
         /// before job nodes were named, and when it is the default
         /// pipeline's node of its brief, which is what a record with none
         /// reads as.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
+    /// The plan job `job` ended done: its form's `plan` is the ticket's plan,
+    /// posted on the ticket, and the plan verify and the build read the
+    /// newest (`docs/design/pipeline.md`, section 1).
+    #[serde(rename = "plan.done")]
+    Planned {
+        job: JobId,
+        /// The plan, as its form gave it.
+        #[serde(default)]
+        plan: String,
+        /// The `job` node this was the result of. Absent when it is the
+        /// `plan` node, which is what a record with none reads as.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
+    /// The plan verify job `job` read the newest plan against the ticket and
+    /// the docs, on a family other than the planner's: no `findings` passes
+    /// it (outcome `done`), any sends it back to the plan node (outcome
+    /// `findings`), whose next job revises the plan with them.
+    #[serde(rename = "plan_verify.done")]
+    PlanVerified {
+        job: JobId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        findings: Vec<String>,
+        /// The `job` node this was the result of. Absent when it is the
+        /// `plan_verify` node, which is what a record with none reads as.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
     },
@@ -431,6 +463,12 @@ pub enum Event {
         /// not forgive, by full identity.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         new: Vec<String>,
+        /// For a repo without `ci_verdict`: each test the logs of the failed
+        /// `checks` name, and `job:<workflow>/<job>` for a check whose log
+        /// names none. Only the failure groups read it (t-1213); `new` is
+        /// what the fix brief tells the job.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tests: Vec<String>,
     },
     /// The `fix_ci` job `job` ended `blocked` with kind `flake` on `commit`,
     /// saying `what`: it could not make the failure happen locally and the
@@ -769,6 +807,13 @@ pub enum Event {
         finding: FindingId,
         text: String,
     },
+    /// The free `evidence` a fix job's form gives as one text, keyed by no
+    /// finding: a fix a placement sent with no open finding has no `F-<id>`
+    /// to key it by (t-1237). At most 20 lines. Appended in one transaction
+    /// with the job's `fix.done`, commit or none. The latest is listed in the
+    /// PR body under `## Evidence` and shown in the next verify brief.
+    #[serde(rename = "fix.evidence")]
+    FixEvidence { job: JobId, text: String },
     /// A sign the pipeline is going round in a circle, recorded for a reader
     /// and read by no step. `smell` `why_not_quoted` (t-292, D-292-1): fix job
     /// `job` was sent `finding` with the latest verify's quote under it (the
@@ -1416,6 +1461,8 @@ impl Event {
             Event::Built { .. } => Some("build"),
             Event::CheckRepaired { .. } => Some("repair"),
             Event::Fixed { .. } => Some("fix"),
+            Event::Planned { .. } => Some("plan"),
+            Event::PlanVerified { .. } => Some("plan_verify"),
             _ => None,
         }
     }
@@ -1436,10 +1483,19 @@ impl Event {
             | Event::Diagnosed { node, .. }
             | Event::Built { node, .. }
             | Event::CheckRepaired { node, .. }
-            | Event::Fixed { node, .. } => mark(
+            | Event::Fixed { node, .. }
+            | Event::Planned { node, .. } => mark(
                 node.as_deref()
                     .unwrap_or_else(|| self.default_job_node().unwrap_or_default()),
                 "done",
+            ),
+            Event::PlanVerified { findings, node, .. } => mark(
+                node.as_deref().unwrap_or("plan_verify"),
+                if findings.is_empty() {
+                    "done"
+                } else {
+                    "findings"
+                },
             ),
             Event::Checked { .. } => mark("check", "pass"),
             Event::CheckFailed { .. } => mark("check", "fail"),
@@ -1517,6 +1573,8 @@ impl Event {
                         | "build.done"
                         | "check.repaired"
                         | "fix.done"
+                        | "plan.done"
+                        | "plan_verify.done"
                         | "review.done"
                         | "verify.done"
                         | "command.done"
@@ -1556,7 +1614,9 @@ impl Event {
                 | Event::Diagnosed { node, .. }
                 | Event::Built { node, .. }
                 | Event::CheckRepaired { node, .. }
-                | Event::Fixed { node, .. } = &mut event
+                | Event::Fixed { node, .. }
+                | Event::Planned { node, .. }
+                | Event::PlanVerified { node, .. } = &mut event
                     && node.as_deref() == default
                 {
                     *node = None;
@@ -1660,6 +1720,7 @@ mod tests {
             checks: vec!["test".to_string()],
             rerun_failed: true,
             new: vec!["t::a".to_string()],
+            tests: Vec::new(),
         };
         let (name, payload) = failed.to_row().unwrap();
         assert_eq!(name, "wait_ci.failed");
@@ -1668,6 +1729,16 @@ mod tests {
             json!({"commit": "c1", "checks": ["test"], "rerun_failed": true, "new": ["t::a"]})
         );
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), failed);
+        let logged = Event::CiFailed {
+            commit: CommitSha("c1".to_string()),
+            checks: vec!["test".to_string()],
+            rerun_failed: false,
+            new: Vec::new(),
+            tests: vec!["t::a".to_string(), "job:ci/lint".to_string()],
+        };
+        let (_, payload) = logged.to_row().unwrap();
+        assert_eq!(payload["tests"], json!(["t::a", "job:ci/lint"]));
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), logged);
         let first = row("wait_ci.failed", json!({"commit": "c1", "checks": []}));
         assert!(matches!(
             Event::from_row(&first).unwrap(),

@@ -9,7 +9,8 @@
 //! `cancel-mid-tool` was stopped during its `sleep 40` and has no result
 //! line; `error-bad-model` named a model Cursor does not have and printed
 //! only stderr. `contract.rs`'s leak scan covers these streams with the
-//! rest. Cursor's driver is not yet in that file's shared suite (t-1217).
+//! rest, and its shared suite holds Cursor beside Claude Code; the sends
+//! are tested in `send.rs`.
 
 use harness::claude::NO_RESULT;
 use harness::cursor::Parser;
@@ -306,5 +307,98 @@ fn a_cursor_job_on_a_priced_model_gets_an_estimated_cost() {
     let got = done.cost_usd.expect("a priced model has a cost");
     assert!((got - want).abs() < 1e-12, "{got} vs {want}");
     assert!(done.cost_estimated);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A stand-in that prints the recorded stream stopped mid-tool, starts a
+/// long command of its own as the model's tool would, writes its pid to
+/// `child` and waits.
+fn stuck_in_a_tool() -> PathBuf {
+    let dir = stand_in("cursor-cancel-mid-tool.stdout");
+    std::fs::write(
+        dir.join("cursor-agent"),
+        r#"#!/bin/sh
+d="$(dirname "$0")"
+if [ "$1" = "--version" ]; then echo "2026.12.01-stub"; exit 0; fi
+printf '%s\n' "$@" > "$d/argv"
+cat > "$d/stdin"
+cat "$d/stdout"
+sleep 600 &
+echo $! > "$d/child"
+wait
+"#,
+    )
+    .unwrap();
+    dir
+}
+
+fn wait_for(path: &Path) {
+    for _ in 0..3000 {
+        if path.exists() && !std::fs::read_to_string(path).unwrap().is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{} never appeared", path.display());
+}
+
+/// Whether a process of this id is alive, waiting up to 10 s for it to go.
+fn gone(pid: &str) -> bool {
+    for _ in 0..100 {
+        let alive = hermetic::command("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if !alive {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+#[test]
+fn a_cancelled_cursor_job_stops_its_group_and_keeps_its_session() {
+    let _serial = serial();
+    let dir = stuck_in_a_tool();
+    let handle = Handle::default();
+    let (s, h) = (spec(&dir), handle.clone());
+    let run = std::thread::spawn(move || {
+        let mut events = Vec::new();
+        let done = harness::run(&s, &h, &mut |e| events.push(e.clone()));
+        (done, events)
+    });
+    wait_for(&dir.join("child"));
+    handle.stop();
+    let (done, events) = run.join().unwrap();
+    assert_eq!(done.last.ended, harness::Ended::Stopped);
+    assert_eq!(done.status, "ERROR");
+    assert_eq!(done.retries, 0);
+    assert_eq!(done.last.error.as_deref(), Some(NO_RESULT));
+    assert_eq!(
+        done.last.session_id.as_deref(),
+        Some("2a2056ae-a4c8-48ba-aaf1-e493a08074a5")
+    );
+    // The call that was running is given with an empty result.
+    assert_eq!(tools(&events).pop(), Some(("shell", false, "")));
+    let child = std::fs::read_to_string(dir.join("child")).unwrap();
+    assert!(gone(child.trim()), "the tool's command outlived the stop");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_silent_cursor_tool_call_ends_on_the_tool_idle_window() {
+    let _serial = serial();
+    let dir = stuck_in_a_tool();
+    let mut s = spec(&dir);
+    s.idle = Duration::from_secs(600);
+    s.tool_idle = Duration::from_secs(1);
+    s.grace = Duration::from_millis(200);
+    let done = harness::run(&s, &Handle::default(), &mut |_| {});
+    assert_eq!(done.last.ended, harness::Ended::ToolIdle);
+    assert_eq!(done.status, "ERROR");
+    let child = std::fs::read_to_string(dir.join("child")).unwrap();
+    assert!(gone(child.trim()), "the tool's command outlived the window");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -24,11 +24,13 @@ use crate::testing::wait::{self, wait_until};
 use crate::testing::yard_binary;
 use crate::types::{CommitSha, FindingId, ReviewId, TicketId, Tier};
 
+mod auto_mode;
 mod base_runs;
 mod briefs;
 mod browser_to_ci;
 mod builtin_jobs;
 mod checks;
+mod code_review;
 mod every_job;
 mod format;
 mod jobs;

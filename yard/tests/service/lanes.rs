@@ -282,6 +282,8 @@ fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "asks",
         "--by",

@@ -194,6 +194,248 @@ fn yardd_stores_a_hosts_own_session_log_and_no_other() {
     assert_eq!(run.ticket, Some(ticket.id));
 }
 
+/// A running activation of `flywheel` in `config`'s store and a helper job
+/// of it: the helper's row has no run, so the store knows no host for it.
+fn a_helper(config: &Config) -> String {
+    use crate::store::{Activating, ParkRouting, Started, Subject};
+    let mut routing = ParkRouting::default();
+    routing.activating.insert(
+        "flywheel".to_string(),
+        Activating {
+            wake_on: Vec::new(),
+            max_parallel: 3,
+            max_minutes: 30,
+            max_tokens_per_day: None,
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        },
+    );
+    let store = Store::open_configured(config, Arc::new(SystemClock))
+        .unwrap()
+        .with_routing(routing);
+    let id = store
+        .start_activation("flywheel", Subject::parse("improve").unwrap(), "owner")
+        .unwrap()
+        .id;
+    let row = store.activation(id).unwrap();
+    let started = Started {
+        key: row.job_key(),
+        ..Started::default()
+    };
+    store.mark_running(id, &started).unwrap();
+    store
+        .with_activation(id, "flywheel")
+        .new_helper("model-a")
+        .unwrap()
+        .key
+}
+
+/// t-1220: a helper job runs on the service host and its row has no run, so
+/// yardd knew no host for it, refused its `log.append` with no answer, and the
+/// worker sent the same batch at every log look for ever. yardd stores the
+/// log of a helper of an activation when the service host sends it, and
+/// answers; a key with no helper row, or the log of another host's, is still
+/// refused.
+#[test]
+fn yardd_stores_the_log_of_a_helper_job_from_the_service_host() {
+    let dir = temp_dir("log-append-helper");
+    let (config, addr) = listen(&dir, Arc::new(Shared::new(1)));
+    let helper = a_helper(&config);
+    let (mut stream, registered) = register(&dir, &addr);
+    assert!(
+        matches!(registered, Message::Registered { .. }),
+        "{registered:?}"
+    );
+    stream.set_read_timeout(Some(wait::bound())).unwrap();
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let event = |n: u64| serde_json::from_str::<serde_json::Value>(&said(n)).unwrap();
+    // A helper key yardd has no row for, as after a restore of an older
+    // database: refused, so the worker keeps the only copy.
+    let unknown = Message::LogAppend {
+        job: "t-0-helper-1000-99".to_string(),
+        from: 0,
+        events: vec![event(0)],
+    };
+    stream.write_all(unknown.line().as_bytes()).unwrap();
+    for (from, events, next) in [
+        (0, Vec::new(), 0),
+        (0, vec![event(0), event(1)], 2),
+        (0, vec![event(0)], 2),
+    ] {
+        let ask = Message::LogAppend {
+            job: helper.clone(),
+            from,
+            events,
+        };
+        stream.write_all(ask.line().as_bytes()).unwrap();
+        loop {
+            match read(&mut reader).unwrap().unwrap() {
+                // The unknown key's batch got no answer: the first answer is
+                // this helper's.
+                Message::LogNext { job, next: got, .. } => {
+                    assert_eq!((job, got), (helper.clone(), next));
+                    break;
+                }
+                _ => continue,
+            }
+        }
+    }
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let run = store.session_run(&helper).unwrap().unwrap();
+    assert_eq!(run.events, 2);
+    assert_eq!(store.session_run("t-0-helper-1000-99").unwrap(), None);
+}
+
+/// A TCP hop between a worker and yardd that counts the worker's
+/// `log.append` lines: `batches` carry events, `asks` carry none. Its
+/// `backend` is the yardd it forwards to, changed for a restart, and `cut`
+/// ends every connection through it.
+struct Hop {
+    addr: String,
+    backend: Arc<Mutex<String>>,
+    batches: Arc<std::sync::atomic::AtomicUsize>,
+    asks: Arc<std::sync::atomic::AtomicUsize>,
+    open: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl Hop {
+    fn new(backend: &str) -> Hop {
+        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let hop = Hop {
+            addr: tcp.local_addr().unwrap().to_string(),
+            backend: Arc::new(Mutex::new(backend.to_string())),
+            batches: Arc::default(),
+            asks: Arc::default(),
+            open: Arc::default(),
+        };
+        let (backend, batches, asks, open) = (
+            hop.backend.clone(),
+            hop.batches.clone(),
+            hop.asks.clone(),
+            hop.open.clone(),
+        );
+        std::thread::spawn(move || {
+            for front in tcp.incoming().flatten() {
+                let to = backend.lock().unwrap().clone();
+                let Ok(back) = TcpStream::connect(&to) else {
+                    continue;
+                };
+                open.lock()
+                    .unwrap()
+                    .extend([front.try_clone().unwrap(), back.try_clone().unwrap()]);
+                let (mut out, mut back_in) = (back.try_clone().unwrap(), back);
+                let mut front_out = front.try_clone().unwrap();
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut back_in, &mut front_out);
+                });
+                let (batches, asks) = (batches.clone(), asks.clone());
+                std::thread::spawn(move || {
+                    use std::io::BufRead;
+                    for line in BufReader::new(front).lines().map_while(Result::ok) {
+                        if let Ok(Message::LogAppend { events, .. }) = serde_json::from_str(&line) {
+                            let counter = if events.is_empty() { &asks } else { &batches };
+                            counter.fetch_add(1, Ordering::SeqCst);
+                        }
+                        if out.write_all(format!("{line}\n").as_bytes()).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        hop
+    }
+
+    fn batches(&self) -> usize {
+        self.batches.load(Ordering::SeqCst)
+    }
+
+    fn asks(&self) -> usize {
+        self.asks.load(Ordering::SeqCst)
+    }
+
+    fn cut(&self) {
+        for stream in self.open.lock().unwrap().drain(..) {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// t-1220: a helper job that ended has its log shipped once. The worker
+/// sends the whole log in one batch and marks it done; it sends no more
+/// batch at the log looks that follow, nor after yardd restarts and the
+/// worker connects again: it asks for the number, is answered with the end of
+/// the stored log, and finds nothing to send.
+#[test]
+fn a_helper_jobs_log_is_sent_once_and_not_again_after_yardd_restarts() {
+    let dir = temp_dir("log-helper-restart");
+    let (config, addr) = listen(&dir, Arc::new(Shared::new(1)));
+    let helper = a_helper(&config);
+    let hop = Hop::new(&addr);
+    let mut worker = Worker::new(worker_config(&dir, &hop.addr, RIGHT)).unwrap();
+    worker.log_every = Duration::from_millis(20);
+    let worker = Arc::new(worker);
+    let job = dir.join("worker-jobs").join(&helper);
+    fs::create_dir_all(&job).unwrap();
+    fs::write(job.join("kind"), "helper").unwrap();
+    fs::write(
+        job.join("events.jsonl"),
+        said(0)
+            + &said(1)
+            + &format!(
+                "{}\n",
+                serde_json::json!({"kind": "end", "at": 2, "status": "FAILED"})
+            ),
+    )
+    .unwrap();
+    fs::write(job.join("exit"), "1").unwrap();
+    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    let connect = |worker: &Arc<Worker>| {
+        let worker = worker.clone();
+        std::thread::spawn(move || {
+            let _ = worker.connect_once();
+        })
+    };
+    let first = connect(&worker);
+    let done = |worker: &Worker| {
+        worker
+            .lock_logs()
+            .get(&helper)
+            .is_some_and(|cursor| cursor.done)
+    };
+    wait::wait_until("the helper's log to be stored whole", || {
+        store.log_next(&helper).unwrap() == 3 && done(&worker)
+    });
+    // Many log looks (every 20 ms) pass: no second batch.
+    let asked = hop.asks();
+    wait::wait_until("more log looks", || hop.asks() >= asked + 3);
+    assert_eq!(hop.batches(), 1);
+
+    // yardd restarts, reading the same store; the worker connects again.
+    let (_, restarted) = listen(&dir, Arc::new(Shared::new(1)));
+    *hop.backend.lock().unwrap() = restarted;
+    hop.cut();
+    first.join().unwrap();
+    let asked = hop.asks();
+    let second = connect(&worker);
+    wait::wait_until("the worker to ask yardd again", || {
+        hop.asks() > asked && done(&worker)
+    });
+    let asked = hop.asks();
+    wait::wait_until("more log looks", || hop.asks() >= asked + 3);
+    assert_eq!(hop.batches(), 1, "the worker sent the log again");
+    let run = store.session_run(&helper).unwrap().unwrap();
+    let numbers: Vec<i64> = store
+        .session_events(run.id)
+        .unwrap()
+        .iter()
+        .map(|e| e.n)
+        .collect();
+    assert_eq!(numbers, [0, 1, 2]);
+    hop.cut();
+    second.join().unwrap();
+}
+
 /// A stand-in supervisor on `socket`: it reads each connection's line, in the
 /// order they were accepted, records it and answers `held`.
 fn listening_for_sends(socket: &Path) -> Arc<Mutex<Vec<String>>> {
