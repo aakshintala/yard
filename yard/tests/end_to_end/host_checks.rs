@@ -940,3 +940,58 @@ fn a_close_removes_a_real_check_worktree_from_the_disk_and_the_clones_worktree_l
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// t-1221: a job of a merged ticket that runs on another host is stopped on
+/// that host, through its job runner, and not through the pass's own: the
+/// check there is cancelled and its build slot freed.
+#[test]
+fn a_merge_stops_a_job_still_open_on_the_mac_through_the_mac() {
+    let world = World::new();
+    let mac = Mac::new();
+    let ticket = world.published(false);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+    );
+    let run = world.store.start_run(ticket, "mac").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Diagnose).unwrap();
+
+    let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
+
+    assert_eq!(outcome, Outcome::Done);
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap(), []);
+    assert_eq!(mac.jobs.stopped(), [job.key]);
+    assert_eq!(world.jobs.stopped(), Vec::<String>::new());
+}
+
+/// t-1221: a host that does not answer leaves the job open and the close
+/// waiting, so the next pass stops it when the host is back.
+#[test]
+fn a_merge_waits_to_stop_a_job_on_a_mac_that_does_not_answer() {
+    let world = World::new();
+    let mac = Mac::new();
+    mac.down.set(true);
+    let ticket = world.published(false);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+    );
+    let run = world.store.start_run(ticket, "mac").unwrap();
+    world.store.new_job(run, ticket, JobKind::Diagnose).unwrap();
+    let conductor = checked_on(&world, &mac, "test-host");
+
+    assert!(
+        conductor.run(ticket).is_err() || world.store.unfinished_jobs(ticket).unwrap().len() == 1
+    );
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
+
+    mac.down.set(false);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap(), []);
+}

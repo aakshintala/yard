@@ -265,6 +265,9 @@ pub fn run_outcome(result: &Result<Report, ConductorError>) -> &'static str {
 pub const CLOSE_STOP: &str = "ticket closed";
 /// The `why` of a `job.stopped` for a job still open when its ticket merged.
 pub const MERGE_STOP: &str = "ticket merged";
+/// The `why` of a `job.stopped` for a check job still open when the merge
+/// call was about to be made.
+pub const MERGE_CHECK_STOP: &str = "check still running at merge";
 
 /// The whole of what yard posts to GitHub for a ticket closed with no merge:
 /// the PR-close comment and the resolution note (descriptions.md, amendment 2).

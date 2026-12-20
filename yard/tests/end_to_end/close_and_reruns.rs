@@ -1473,8 +1473,8 @@ fn a_ci_failure_after_main_moved_pushes_a_merged_tree_that_passes_and_asks_no_re
     assert_eq!(world.github.reruns(), [sha("m1")]);
 }
 
-/// t-1221: a job still open when its ticket merges is ended with the close
-/// (a check job included: it keeps showing running and holds its slot).
+/// t-1221: a job still open when its ticket merges is stopped and ended
+/// with the merge, and the stop says why and by whom.
 #[test]
 fn a_merge_ends_a_job_of_the_ticket_still_open() {
     let world = World::new();
@@ -1487,7 +1487,7 @@ fn a_merge_ends_a_job_of_the_ticket_still_open() {
         },
     );
     let run = world.store.start_run(ticket, "test-host").unwrap();
-    world.store.new_job(run, ticket, JobKind::Diagnose).unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Diagnose).unwrap();
 
     assert_eq!(world.run(ticket), done());
 
@@ -1496,5 +1496,56 @@ fn a_merge_ends_a_job_of_the_ticket_still_open() {
         world.store.unfinished_jobs(ticket).unwrap(),
         [],
         "a job of the merged ticket is still open"
+    );
+    // The runner was told to stop it, so its slot is freed.
+    assert_eq!(world.jobs.stopped(), [job.key]);
+    let events = world.store.events(ticket).unwrap();
+    let stopped: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "job.stopped")
+        .collect();
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0].payload["job"], job.id.0);
+    assert_eq!(stopped[0].payload["why"], "ticket merged");
+    assert_eq!(stopped[0].payload["by"], "yardd");
+}
+
+/// t-1221: a check job still open when the merge call is about to be made
+/// (one no pass waits on) is stopped and ended first, so the PR does not
+/// land over a running check; a job of another kind is left to the close.
+#[test]
+fn the_merge_call_is_not_made_over_a_check_job_still_open() {
+    let world = World::new();
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.run(ticket);
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let check = world.store.new_job(run, ticket, JobKind::Check).unwrap();
+    let pushed = world.git.pushed().last().unwrap().clone();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+        )
+        .unwrap();
+
+    assert_eq!(
+        drive_with(&world, &world.conductor("lane-a"), ticket),
+        Outcome::Done
+    );
+
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap(), []);
+    assert_eq!(world.jobs.stopped(), [check.key]);
+    let events = world.store.events(ticket).unwrap();
+    let at = |name: &str| events.iter().position(|event| event.name == name).unwrap();
+    assert!(
+        at("job.stopped") < at("merge.done"),
+        "stopped after the merge"
+    );
+    assert_eq!(events[at("job.stopped")].payload["job"], check.id.0);
+    assert_eq!(
+        events[at("job.stopped")].payload["why"],
+        "check still running at merge"
     );
 }
