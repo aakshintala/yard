@@ -1,0 +1,198 @@
+[
+ {
+  "call": "to_utf16",
+  "args": [
+   ""
+  ],
+  "want": []
+ },
+ {
+  "call": "from_utf16",
+  "args": [
+   []
+  ],
+  "want": ""
+ },
+ {
+  "call": "to_utf16",
+  "args": [
+   "abc"
+  ],
+  "want": [
+   97,
+   98,
+   99
+  ]
+ },
+ {
+  "call": "from_utf16",
+  "args": [
+   [
+    97,
+    98,
+    99
+   ]
+  ],
+  "want": "abc"
+ },
+ {
+  "call": "to_utf16",
+  "args": [
+   "\u00e9"
+  ],
+  "want": [
+   233
+  ]
+ },
+ {
+  "call": "from_utf16",
+  "args": [
+   [
+    233
+   ]
+  ],
+  "want": "\u00e9"
+ },
+ {
+  "call": "to_utf16",
+  "args": [
+   "\u20ac"
+  ],
+  "want": [
+   8364
+  ]
+ },
+ {
+  "call": "from_utf16",
+  "args": [
+   [
+    8364
+   ]
+  ],
+  "want": "\u20ac"
+ },
+ {
+  "call": "to_utf16",
+  "args": [
+   "\ud83d\ude00"
+  ],
+  "want": [
+   55357,
+   56832
+  ]
+ },
+ {
+  "call": "from_utf16",
+  "args": [
+   [
+    55357,
+    56832
+   ]
+  ],
+  "want": "\ud83d\ude00"
+ },
+ {
+  "call": "to_utf16",
+  "args": [
+   "a\ud83d\ude00b"
+  ],
+  "want": [
+   97,
+   55357,
+   56832,
+   98
+  ]
+ },
+ {
+  "call": "from_utf16",
+  "args": [
+   [
+    97,
+    55357,
+    56832,
+    98
+   ]
+  ],
+  "want": "a\ud83d\ude00b"
+ },
+ {
+  "call": "to_utf16",
+  "args": [
+   "\udbff\udfff"
+  ],
+  "want": [
+   56319,
+   57343
+  ]
+ },
+ {
+  "call": "from_utf16",
+  "args": [
+   [
+    56319,
+    57343
+   ]
+  ],
+  "want": "\udbff\udfff"
+ },
+ {
+  "call": "to_utf16",
+  "args": [
+   "\ud7ff\ue000"
+  ],
+  "want": [
+   55295,
+   57344
+  ]
+ },
+ {
+  "call": "from_utf16",
+  "args": [
+   [
+    55295,
+    57344
+   ]
+  ],
+  "want": "\ud7ff\ue000"
+ },
+ {
+  "call": "from_utf16",
+  "args": [
+   [
+    55296
+   ]
+  ],
+  "raises": "ValueError"
+ },
+ {
+  "call": "from_utf16",
+  "args": [
+   [
+    56320,
+    65
+   ]
+  ],
+  "raises": "ValueError"
+ },
+ {
+  "call": "from_utf16",
+  "args": [
+   [
+    65,
+    55357
+   ]
+  ],
+  "raises": "ValueError"
+ },
+ {
+  "call": "from_utf16",
+  "args": [
+   [
+    55357,
+    55357,
+    56832
+   ]
+  ],
+  "raises": "ValueError"
+ }
+]
