@@ -61,6 +61,12 @@ pub const DENY: &str = "deny";
 /// system's response at once, before either is done; a backgrounded app can then be suspended
 /// before it answers or says "Not sent". Foreground holds it awake for the whole press.
 pub const BUTTON_OPTIONS: usize = 1 | 4;
+/// The category's buttons in order: id, title, options. The registration reads this table, so
+/// no button can be registered without [`BUTTON_OPTIONS`].
+pub const BUTTONS: [(&str, &str, usize); 2] = [
+    (ALLOW, "Allow once", BUTTON_OPTIONS),
+    (DENY, "Deny", BUTTON_OPTIONS),
+];
 
 /// A press on a notification.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -352,14 +358,14 @@ mod system {
         // SAFETY: each call is the documented class method with its documented argument types;
         // the app is bundled (`available`), so `currentNotificationCenter` does not throw.
         unsafe {
-            let button = |id: &str, title: &str| -> Option<Retained<AnyObject>> {
-                msg_send![action, actionWithIdentifier: &*NSString::from_str(id),
-                    title: &*NSString::from_str(title), options: super::BUTTON_OPTIONS]
-            };
-            let (Some(allow), Some(deny)) = (
-                button(super::ALLOW, "Allow once"),
-                button(super::DENY, "Deny"),
-            ) else {
+            let button =
+                |&(id, title, options): &(&str, &str, usize)| -> Option<Retained<AnyObject>> {
+                    msg_send![action, actionWithIdentifier: &*NSString::from_str(id),
+                    title: &*NSString::from_str(title), options: options]
+                };
+            let (Some(allow), Some(deny)) =
+                (button(&super::BUTTONS[0]), button(&super::BUTTONS[1]))
+            else {
                 return;
             };
             let buttons = NSArray::from_retained_slice(&[allow, deny]);
@@ -624,9 +630,15 @@ mod tests {
 
     #[test]
     fn the_buttons_need_the_device_unlocked_and_keep_the_app_awake() {
-        assert_eq!(BUTTON_OPTIONS & 1, 1, "AuthenticationRequired");
-        assert_eq!(BUTTON_OPTIONS & 4, 4, "Foreground");
-        assert_eq!(BUTTON_OPTIONS & 2, 0, "not Destructive");
+        assert_eq!(
+            BUTTONS.map(|(id, title, _)| (id, title)),
+            [(ALLOW, "Allow once"), (DENY, "Deny")]
+        );
+        for (id, _, options) in BUTTONS {
+            assert_eq!(options & 1, 1, "{id}: AuthenticationRequired");
+            assert_eq!(options & 4, 4, "{id}: Foreground");
+            assert_eq!(options & 2, 0, "{id}: not Destructive");
+        }
     }
 
     #[test]
