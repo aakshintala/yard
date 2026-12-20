@@ -552,7 +552,7 @@ mod tests {
         let landed = read(&mut rt, |st| st.landed);
         rt.update(|st, _| super::super::home::refresh(st));
         until(&mut rt, |st| st.landed > landed);
-        assert!(!read(&mut rt, |st| open(st)));
+        assert!(!read(&mut rt, open));
         rt.update(|st, _| forward(st));
         rt.update(|st, _| super::super::home::refresh(st));
         until(&mut rt, open);
@@ -567,7 +567,7 @@ mod tests {
         let mut rt = runtime(&fake, kept(KEPT), PHONE);
         rt.update(|st, _| super::super::home::refresh(st));
         until(&mut rt, |st| st.landed > 0);
-        assert!(!read(&mut rt, |st| open(st)));
+        assert!(!read(&mut rt, open));
     }
 
     fn draft_empty(st: &State) -> bool {
