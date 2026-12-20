@@ -2785,3 +2785,89 @@ fn a_failed_build_stores_why_through_the_conductor() {
         assert_eq!(reasons(&world)[0], failure);
     }
 }
+
+/// t-1174, D-1174-1: the advertised `yard activation end --waiting-on
+/// t-<n> --why <line>` runs from a park activation's token, records the
+/// wait, and the clean end is `waiting`; a ticket already closed is
+/// refused through the same command.
+#[test]
+fn activation_end_waiting_on_a_ticket_records_the_wait_and_refuses_a_closed_one() {
+    let mut world = World::new("end-waiting-on-ticket");
+    world.activate_flywheel();
+    let store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing());
+    let parked = world.new_ticket("Parked", &[])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let fix = world.new_ticket("Fix", &[])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let done = world.new_ticket("Done", &[])["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let parked_id: crate::types::TicketId = parked.parse().unwrap();
+    let payload = serde_json::json!({"step": "build", "reason": "job_failed"});
+    let seq = store
+        .append_event(parked_id, "parked", &payload)
+        .unwrap()
+        .seq;
+    // The park queued the role's activation on it.
+    let id = 1;
+    assert_eq!(store.activation(id).unwrap().subject, format!("park:{seq}"));
+    let started = crate::store::Started {
+        key: format!("A-{id}"),
+        ..crate::store::Started::default()
+    };
+    store.mark_running(id, &started).unwrap();
+    store.close_ticket(done.parse().unwrap()).unwrap();
+    let refused = world
+        .yard_in(
+            id,
+            "flywheel",
+            &["activation", "end", "--waiting-on", &done, "--why", "x"],
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("already merged or closed"), "{refused}");
+    let out = world
+        .yard_in(
+            id,
+            "flywheel",
+            &[
+                "activation",
+                "end",
+                "--waiting-on",
+                &fix,
+                "--why",
+                "until the fix is live",
+            ],
+        )
+        .unwrap();
+    assert!(out.text.contains("waiting on"), "{}", out.text);
+    // The bare number the command took before still names the ticket.
+    let bare = fix.trim_start_matches("t-");
+    let out = world
+        .yard_in(
+            id,
+            "flywheel",
+            &["activation", "end", "--waiting-on", bare, "--why", "bare"],
+        )
+        .unwrap();
+    assert!(out.text.contains("waiting on"), "{}", out.text);
+    let row = store.activation(id).unwrap();
+    let wait = row.wait.expect("the wait is stored");
+    assert_eq!(wait.ticket.to_string(), fix);
+    assert_eq!(wait.why, "bare");
+    let ended = store
+        .end_activation(
+            id,
+            crate::store::Exit::Job { succeeded: true },
+            &crate::store::Ended::default(),
+        )
+        .unwrap();
+    assert_eq!(ended.end_reason, Some(crate::store::EndReason::Waiting));
+}

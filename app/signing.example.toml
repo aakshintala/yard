@@ -19,6 +19,9 @@ console_host = "yard.example.ts.net"
 [mac]
 # The Mac's development profile; a relative path is read from this file's directory.
 profile = "example-mac.provisionprofile"
+# The Mac notification extension's development profile, for the identifier <bundle_id>.notify.
+# Without it the app is installed with no extension and notifications show the role only.
+notify_profile = "example-mac-notify.provisionprofile"
 
 [iphone]
 # The iPhone's development profile; a relative path is read from this file's directory.

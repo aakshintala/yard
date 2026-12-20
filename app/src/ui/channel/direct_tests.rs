@@ -1138,3 +1138,32 @@ fn old_unsure_send_reads() {
         .expect("the kept send reads");
     assert_eq!((u.text.as_str(), u.files.clone(), u.since), ("Sent once", vec![101], 1765900000));
 }
+
+#[test]
+fn opening_at_a_message_scrolls_the_conversation_to_it_not_to_its_foot() {
+    // Forty messages overflow the phone: opened plain, the conversation sits at its foot and the
+    // first message is off screen; opened at a message, that message is on screen (t-1169).
+    let long: Vec<(u64, i64, &str, &str)> = (0..40u64)
+        .map(|n| (200 + n, 1 + n as i64, "coordinator", "A line of the conversation."))
+        .collect();
+    let on_screen = |rt: &Runtime<State>, id: u64| {
+        let [_, y, _, h] = rect(rt, &format!("message-{id}"));
+        y >= 0.0 && y + h <= PHONE.1
+    };
+    let fake = Arc::new(Fake::console());
+    serve(&fake, &long);
+    let mut rt = opened(&fake, PHONE);
+    assert!(!on_screen(&rt, 205), "plain opens at the foot");
+    rt.update(|st, _| crate::ui::back(st));
+    rt.frame(1.0 / 60.0);
+    rt.update(|st, _| {
+        super::super::open_at(st, super::super::Place::Role("coordinator".into()), 205);
+    });
+    until(&mut rt, |st| {
+        matches!(st.top(), Screen::Channel(c) if matches!(c.read, Read::Ready) && c.goto.is_none())
+    });
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(on_screen(&rt, 205), "{:?}", rect(&rt, "message-205"));
+}

@@ -961,7 +961,7 @@ impl Store {
                     &taker,
                     PostKind::Park,
                     None,
-                    (&card.body(), card.detail),
+                    (&card.body(), card.parked_detail()),
                     &card.first,
                 )?;
             }
@@ -991,7 +991,7 @@ impl Store {
             kind,
             ticket,
             reply_to: topic,
-            body: super::headed(headline, body),
+            body: super::headed(&self.redacted(headline), body),
             topic,
             tags: Vec::new(),
             decision: None,
@@ -1174,7 +1174,7 @@ impl Store {
             to,
             PostKind::Park,
             None,
-            (&card.body(), card.detail),
+            (&card.body(), card.parked_detail()),
             &card.first,
         )?;
         if let Some(tx) = tx {
