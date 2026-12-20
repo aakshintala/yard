@@ -483,10 +483,13 @@ fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
     )
     .unwrap();
     let system = dir.join("system.md");
+    let settings = dir.join("settings.json");
     let stripped = Spec {
         startup: Some(harness::Startup {
             system_file: Some(system.clone()),
+            settings_file: Some(settings.clone()),
         }),
+        keep_days: Some(60),
         ..spec(&dir)
     };
     let done = harness::run(&stripped, &Handle::default(), &mut |_| {});
@@ -496,6 +499,12 @@ fn an_activation_starts_stripped_with_its_fixed_part_in_the_system_prompt() {
     assert!(argv.contains("--strict-mcp-config\n"), "{argv}");
     let file = format!("--append-system-prompt-file\n{}\n", system.display());
     assert!(argv.contains(&file), "{argv}");
+    // Its settings file is the one `--settings`: Claude Code takes the last
+    // only, so the retention setting is in the file, not an argument.
+    let file = format!("--settings\n{}\n", settings.display());
+    assert!(argv.contains(&file), "{argv}");
+    assert_eq!(argv.matches("--settings\n").count(), 1, "{argv}");
+    assert!(!argv.contains("cleanupPeriodDays"), "{argv}");
     assert_eq!(
         std::fs::read_to_string(dir.join("1.strip")).unwrap(),
         "1 false"

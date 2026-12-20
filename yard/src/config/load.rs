@@ -932,6 +932,11 @@ impl Config {
             }
         }
         config.authority.path.iter_mut().for_each(resolve);
+        config
+            .authority
+            .auto_mode_rules
+            .iter_mut()
+            .for_each(resolve);
         for (name, role) in config.roles.iter_mut().flatten() {
             if let Some(path) = &mut role.charter {
                 resolve(path);
@@ -940,6 +945,12 @@ impl Config {
             role.check(name).map_err(serde::de::Error::custom)?;
         }
         (config.authority.check_roles(&config.roles)).map_err(serde::de::Error::custom)?;
+        let activating = config
+            .activating_roles()
+            .first()
+            .map(|(name, _)| name.to_string());
+        super::auto_mode::check(&config.authority, activating.as_deref())
+            .map_err(serde::de::Error::custom)?;
         config
             .models
             .check_families()

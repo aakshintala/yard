@@ -318,6 +318,12 @@ pub struct Startup {
     /// brief's fixed part. None appends nothing, as on a resume, which
     /// keeps the system prompt the session started with.
     pub system_file: Option<PathBuf>,
+    /// The settings file passed with `--settings`: the owner's auto-mode
+    /// rules with the authority file, and any other setting of this run
+    /// (`cleanupPeriodDays`) merged in, since Claude Code takes only the
+    /// last `--settings` it is given. A run with this set gets no
+    /// [`Spec::keep_days`] argument of its own. None passes none.
+    pub settings_file: Option<PathBuf>,
 }
 
 /// Steers a run from another thread: stop it, or give it a message.

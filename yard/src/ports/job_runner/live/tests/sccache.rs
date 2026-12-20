@@ -531,6 +531,7 @@ fn an_activations_plain_yard_is_the_running_build() {
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 120_000,
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
     };

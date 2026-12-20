@@ -26,6 +26,7 @@ fn an_activation_gets_no_prompt_tool() {
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 0,
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
     };

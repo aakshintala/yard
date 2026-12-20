@@ -53,8 +53,13 @@ pub(crate) fn attempt(
     let spawned = Command::new(&spec.program)
         .args(claude::argv(&spec.model, spec.effort.as_deref(), session))
         .args(
+            // A settings file holds the run's other settings: Claude Code
+            // takes the last `--settings` only.
             spec.keep_days
                 .iter()
+                .filter(|_| {
+                    (spec.startup.as_ref()).is_none_or(|startup| startup.settings_file.is_none())
+                })
                 .flat_map(|days| claude::keep_args(*days)),
         )
         .args(spec.startup.iter().flat_map(claude::startup_args))

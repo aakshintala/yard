@@ -68,6 +68,7 @@ impl LiveJobRunner {
             ending: None,
             every_job: None,
             system: None,
+            auto_mode_settings: None,
             token_limit: spec.token_limit,
             measure_build: false,
         };
@@ -111,6 +112,7 @@ impl LiveJobRunner {
             let (system, prompt) = split_fixed(&spec.brief);
             order.system = system;
             order.prompt = Some(prompt);
+            order.auto_mode_settings = job.auto_mode_settings.clone();
             order.job_timeout_ms = Some(job.timeout_ms);
             order.env = vec![
                 ("YARD_ACTIVATION".to_string(), job.id.to_string()),
