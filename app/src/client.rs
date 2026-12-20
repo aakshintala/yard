@@ -2,7 +2,7 @@
 //! `yardd` and shares no crate with it. Each read is a file of its own under `src/client/`,
 //! holding its `get` and the types of the fields the app draws.
 //!
-//! The real client, [`Http`], gives a read [`LIMIT`] (10 seconds) to answer; `src/client.rs` lists
+//! The real client, [`Http`], gives a read [`LIMIT`] (10 seconds) to answer, and System's and Tickets' [`SLOW_LIMIT`] (30); `src/client.rs` lists
 //! the reads, one `pub mod` each.
 
 // The reads. A new read adds one line here.
@@ -39,6 +39,10 @@ use serde::de::DeserializeOwned;
 /// Every read gives up after this long.
 pub const LIMIT: Duration = Duration::from_secs(10);
 
+/// The System and Tickets reads give up after this long: the server's heavy reads were measured
+/// at 9.4 s, and a cache does not help a first open (t-1178, D-1178-2).
+pub const SLOW_LIMIT: Duration = Duration::from_secs(30);
+
 /// An HTTP answer: its status and body (empty when the body could not be read).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Answer {
@@ -70,6 +74,11 @@ pub enum Method {
 /// The seam every read and write goes through. [`Http`] in the app; a fake in tests.
 pub trait Fetch: Send + Sync {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer>;
+
+    /// As `get`, for a read the server is slow to answer: [`SLOW_LIMIT`] in place of [`LIMIT`].
+    fn get_slow(&self, url: &str) -> Result<Answer, NoAnswer> {
+        self.get(url)
+    }
 
     /// `GET <url>` as the signed-in owner, for a ticket's sessions. [`Http`] sends the session
     /// token of `url`'s origin with every read, so it goes as `get` does; it is apart because
@@ -160,7 +169,7 @@ pub(crate) fn origin_of(url: &str) -> &str {
 
 /// The real client: `GET` with a [`LIMIT`] on the whole request, and each console's session
 /// token, by origin, for the requests to it that need a signed-in session.
-pub struct Http(ureq::Agent, RwLock<HashMap<String, String>>);
+pub struct Http(ureq::Agent, RwLock<HashMap<String, String>>, Duration);
 
 impl Http {
     /// A client with no session: sign-in gives it one, or the one kept in the Keychain
@@ -181,15 +190,24 @@ impl Http {
     }
 
     fn unsigned() -> Http {
-        let config = ureq::Agent::config_builder()
-            .timeout_global(Some(LIMIT))
-            // The origin asked is the origin read: a redirect is an answer that is not Yard.
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .http_status_as_error(false)
-            .build();
-        Http(config.into(), RwLock::default())
+        Http::with_limits(LIMIT, SLOW_LIMIT)
     }
+
+    /// A client whose reads give up after `limit`, and the slow ones after `slow`.
+    fn with_limits(limit: Duration, slow: Duration) -> Http {
+        Http(agent_config(limit).into(), RwLock::default(), slow)
+    }
+}
+
+/// The agent's settings: every read gives up after `limit`.
+fn agent_config(limit: Duration) -> ureq::config::Config {
+    ureq::Agent::config_builder()
+        .timeout_global(Some(limit))
+        // The origin asked is the origin read: a redirect is an answer that is not Yard.
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .http_status_as_error(false)
+        .build()
 }
 
 impl Default for Http {
@@ -210,6 +228,18 @@ impl Fetch for Http {
         // read of the nav: it comes back empty.
         let body = res.body_mut().read_to_string().unwrap_or_default();
         Ok(Answer { status, body })
+    }
+
+    fn get_slow(&self, url: &str) -> Result<Answer, NoAnswer> {
+        answer(
+            self.0
+                .get(url)
+                .config()
+                .timeout_global(Some(self.2))
+                .build()
+                .header("Accept", "application/json")
+                .call(),
+        )
     }
 
     fn get_session(&self, url: &str) -> Result<Answer, NoAnswer> {
@@ -337,7 +367,19 @@ pub enum ReadError {
 
 /// `GET <url>`, read as JSON into `T`.
 pub(crate) fn read<T: DeserializeOwned>(fetch: &dyn Fetch, url: &str) -> Result<T, ReadError> {
-    let answer = fetch.get(url).map_err(|NoAnswer| ReadError::NoAnswer)?;
+    read_with(fetch.get(url), url)
+}
+
+/// As [`read`], with [`SLOW_LIMIT`] to answer.
+pub(crate) fn read_slow<T: DeserializeOwned>(fetch: &dyn Fetch, url: &str) -> Result<T, ReadError> {
+    read_with(fetch.get_slow(url), url)
+}
+
+fn read_with<T: DeserializeOwned>(
+    answer: Result<Answer, NoAnswer>,
+    url: &str,
+) -> Result<T, ReadError> {
+    let answer = answer.map_err(|NoAnswer| ReadError::NoAnswer)?;
     if answer.status != 200 {
         return Err(ReadError::NotYard);
     }
@@ -367,6 +409,96 @@ fn path_of(url: &str) -> &str {
 mod tests {
     use super::*;
     use crate::fixtures::{self, Fake};
+
+    /// Records which kind of read each URL got.
+    struct Kinds(std::sync::Mutex<Vec<(String, bool)>>);
+
+    impl Fetch for Kinds {
+        fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+            self.0.lock().unwrap().push((url.to_owned(), false));
+            Err(NoAnswer)
+        }
+        fn get_slow(&self, url: &str) -> Result<Answer, NoAnswer> {
+            self.0.lock().unwrap().push((url.to_owned(), true));
+            Err(NoAnswer)
+        }
+    }
+
+    #[test]
+    fn the_system_and_tickets_reads_get_the_slow_limit_and_others_the_short_one() {
+        assert_eq!(SLOW_LIMIT, Duration::from_secs(30));
+        let kinds = Kinds(Default::default());
+        let _ = system::get(&kinds, "https://y");
+        let _ = tickets::get(&kinds, "https://y");
+        let _ = inbox::get(&kinds, "https://y");
+        let seen = kinds.0.lock().unwrap().clone();
+        assert_eq!(seen[0], ("https://y/api/system".to_owned(), true));
+        assert_eq!(seen[1], ("https://y/api/tickets".to_owned(), true));
+        assert!(!seen[2].1, "{seen:?}");
+    }
+
+    /// A local console that answers each request 400 ms after it is sent.
+    fn late_console() -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/system", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                std::thread::spawn(move || {
+                    let mut seen = Vec::new();
+                    let mut buf = [0u8; 512];
+                    while !seen.ends_with(b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => seen.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(400));
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                });
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn the_real_client_gives_a_slow_read_its_own_limit_and_an_ordinary_read_the_short_one() {
+        // The ordinary limit is below the console's 400 ms and the slow one far above it: the
+        // ordinary read gives up, the slow read is answered.
+        let http = Http::with_limits(Duration::from_millis(100), Duration::from_secs(20));
+        let url = late_console();
+        assert!(
+            http.get(&url).is_err(),
+            "an ordinary read waited past its limit"
+        );
+        let answer = http.get_slow(&url).expect("the slow read gave up early");
+        assert_eq!((answer.status, answer.body.as_str()), (200, "{}"));
+    }
+
+    #[test]
+    fn the_app_s_client_is_built_with_the_ten_and_thirty_second_limits() {
+        assert_eq!(Http::unsigned().2, SLOW_LIMIT);
+        assert_eq!(
+            (LIMIT, SLOW_LIMIT),
+            (Duration::from_secs(10), Duration::from_secs(30))
+        );
+    }
+
+    #[test]
+    fn the_requests_of_the_app_s_client_carry_ten_seconds_and_a_slow_read_thirty() {
+        let (http, limits) = in_process::limits();
+        let _ = http.get("http://yard.test/api/home");
+        let _ = http.get_slow("http://yard.test/api/system");
+        let _ = http.get_session("http://yard.test/api/files");
+        assert_eq!(
+            *limits.lock().unwrap(),
+            [Some(LIMIT), Some(SLOW_LIMIT), Some(LIMIT)],
+            "ordinary, slow, ordinary"
+        );
+    }
 
     #[test]
     fn a_log_line_names_the_path_of_a_read_and_no_host() {
@@ -558,6 +690,46 @@ mod tests {
             }
         }
 
+        /// The limit each request was sent with, one per connection tried.
+        pub type Limits = Arc<Mutex<Vec<Option<std::time::Duration>>>>;
+
+        /// Notes the limit the request's own settings give, the agent's or the request's, and
+        /// refuses the connection: nothing is sent and no clock runs.
+        #[derive(Debug)]
+        struct Probe(Limits);
+
+        impl Connector for Probe {
+            type Out = Wire;
+
+            fn connect(
+                &self,
+                d: &ConnectionDetails,
+                _: Option<()>,
+            ) -> Result<Option<Wire>, ureq::Error> {
+                self.0.lock().unwrap().push(d.config.timeouts().global);
+                Err(ureq::Error::ConnectionFailed)
+            }
+        }
+
+        /// The app's own client, as `Http::unsigned` builds it, over a connector that records the
+        /// limit of each request.
+        pub fn limits() -> (super::Http, Limits) {
+            let seen = Limits::default();
+            let agent = ureq::Agent::with_parts(
+                super::super::agent_config(super::super::LIMIT),
+                Probe(seen.clone()),
+                Lookup,
+            );
+            (
+                super::Http(
+                    agent,
+                    std::sync::RwLock::default(),
+                    super::super::SLOW_LIMIT,
+                ),
+                seen,
+            )
+        }
+
         /// A client, and the bytes its requests wrote.
         pub fn http(response: Vec<u8>) -> (super::Http, Seen) {
             let seen = Seen::default();
@@ -565,7 +737,10 @@ mod tests {
                 .http_status_as_error(false)
                 .build();
             let agent = ureq::Agent::with_parts(config, Pipe(seen.clone(), response), Lookup);
-            (super::Http(agent, std::sync::RwLock::default()), seen)
+            (
+                super::Http(agent, std::sync::RwLock::default(), super::SLOW_LIMIT),
+                seen,
+            )
         }
     }
 

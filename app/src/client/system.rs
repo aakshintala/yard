@@ -12,7 +12,7 @@ use crate::platform::Passkey as Signer;
 
 /// `GET <origin>/api/system`.
 pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<System, ReadError> {
-    super::read(fetch, &format!("{origin}/api/system"))
+    super::read_slow(fetch, &format!("{origin}/api/system"))
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

@@ -208,7 +208,10 @@ impl Answer {
     }
 
     fn json(status: u16, value: &Value) -> Answer {
-        Answer::new(status, "application/json", value.to_string())
+        let body = value.to_string();
+        // Serialising ends here, so the "write" part is the socket's alone.
+        timing::mark("serialize");
+        Answer::new(status, "application/json", body)
     }
 
     fn error(status: u16, api: bool) -> Answer {
@@ -339,6 +342,7 @@ impl Console {
     fn connection(&self, stream: &TcpStream, names: &Names, waits: &AtomicUsize) {
         let peer = tcp_peer(stream);
         let dropped = |reason: &str| self.shared.drops.note(&peer, reason);
+        timing::start();
         let mut request = Timed::new(stream, self.timeout);
         let (
             method,
@@ -423,6 +427,7 @@ impl Console {
             return;
         }
         let path = target.split(['?', '#']).next().unwrap_or("");
+        timing::mark("request");
         // The network API takes a bearer token, never the session: the
         // console's Host, Origin and session checks guard cookies, so they
         // do not apply to it.
@@ -476,7 +481,11 @@ impl Console {
             // the bearer themselves (harness.md section 3); every other read
             // under `/api/` is judged just below.
             .filter(|_| sessions::Route::of(path).is_none() && !api_read)
-            .map(|token| self.live(token))
+            .map(|token| {
+                let live = self.live(token);
+                timing::mark("session");
+                live
+            })
         {
             dropped(&format!("{}: {}", refusal.status, refusal.error));
             refusal.answer()
@@ -519,6 +528,12 @@ impl Console {
             // As above: logged through the limiter `drops::tests` tests.
             dropped(&format!("its answer could not be written: {error}"));
         }
+        timing::mark("write");
+        if path.starts_with("/api/")
+            && let Some(line) = timing::finish(&format!("{method} {path}"), timing::SLOW)
+        {
+            eprintln!("yardd: {line}");
+        }
     }
 
     fn route(&self, request: &Request<'_>) -> Answer {
@@ -534,6 +549,7 @@ impl Console {
         let read = method == "GET" || method == "HEAD";
         if api && read {
             self.in_view(request);
+            timing::mark("in view");
         }
         // A report needs no session: the sealed page that sends it has none.
         if path == FILES_BLOCKED {
@@ -669,7 +685,10 @@ impl Console {
             "/viewer.js" => Answer::asset("text/javascript; charset=utf-8", VIEWER_JS),
             "/pause" | "/pause.js" => self.pause_page(request),
             "/api/system" => match self.system() {
-                Ok(value) => Answer::json(200, &value),
+                Ok(value) => {
+                    timing::mark("totals");
+                    Answer::json(200, &value)
+                }
                 Err(error) => {
                     eprintln!("yardd: console /api/system: {error}");
                     Answer::error(500, true)
@@ -1075,8 +1094,11 @@ impl Console {
         what: &str,
         read: impl FnOnce(&Store) -> Result<Option<Value>, crate::store::StoreError>,
     ) -> Answer {
-        let value =
-            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|s| read(&s));
+        let value = Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|s| {
+            timing::mark("store open");
+            read(&s)
+        });
+        timing::mark("read");
         match value {
             Ok(Some(value)) => Answer::json(200, &value),
             Ok(None) => Answer::error(404, true),
@@ -1103,7 +1125,9 @@ impl Console {
     pub fn system(&self) -> Result<Value, crate::store::StoreError> {
         let config = self.config.get();
         let store = Store::open_configured(&config, self.clock.clone())?;
+        timing::mark("store open");
         let state = self.shared.lock().clone();
+        timing::mark("state lock");
         let run = store.yardd_run_now()?;
         let up_since = run.as_ref().map(|run| run.started_at.0);
         // A running job that started longer ago than `console.stuck_minutes`
@@ -1133,6 +1157,7 @@ impl Console {
         };
         let workers = &self.shared.workers;
         let open = store.open_conditions()?;
+        timing::mark("settings and waits");
         let mut hosts = Vec::new();
         let mut running = Vec::new();
         // Each host's build slots and slot directories, for `repo_hosts`.
@@ -1271,6 +1296,7 @@ impl Console {
                 }));
             }
         }
+        timing::mark("hosts");
         let roles = config.role_names();
         let silent: Vec<Value> = store
             .silent(&roles, config.silent_minutes())?
@@ -1866,6 +1892,7 @@ pub(crate) mod shelf;
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;
 mod tickets;
+mod timing;
 /// A ticket event's activity line, for the CLI's tests of what a command
 /// records (t-1036).
 #[cfg(test)]

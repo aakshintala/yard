@@ -480,6 +480,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "confirm-state-D-118-2",
         "question-18",
         "question-34",
+        "note-18",
         "form-18",
         "permission-19",
         "owner-card-60",
