@@ -300,6 +300,9 @@ impl Dispatcher {
                     && serves(&self.config, &self.shared, host, &ticket.repo)
                     && kinds::kind_rule(&self.config, ticket).admits(kind)
                     && pin.is_none_or(|pin| pin == *host)
+                    && !(self.next_needs_build_slot(ticket, host)?
+                        && self.shared.slots(host).in_use()
+                            >= self.shared.slots(host).cap() as usize)
                 {
                     placeable.push((wait.ticket, wait.since));
                 }
@@ -309,6 +312,30 @@ impl Dispatcher {
             }
         }
         Ok(holds)
+    }
+}
+
+impl Dispatcher {
+    /// Whether the step `ticket` runs next takes a build slot on `host`: the
+    /// check, a command node, or a merge that waits on one of the repo's host
+    /// checks there. A job node (build, fix, review, verify...) needs only a
+    /// lane and a job slot (t-1251).
+    fn next_needs_build_slot(&self, ticket: &Ticket, host: &str) -> Result<bool, StoreError> {
+        use crate::conductor::{Facts, Position, Step, place};
+        let events = crate::conductor::event_read::lenient(&self.store.events(ticket.id)?);
+        let step = match place(self.config.shape(ticket), &Facts::fold(&events), None).position {
+            Position::Run(step) | Position::Wait { step, .. } => step,
+            _ => return Ok(false),
+        };
+        Ok(match step {
+            Step::Check | Step::Command => true,
+            Step::Merge => self
+                .config
+                .repos
+                .get(&ticket.repo)
+                .is_some_and(|repo| repo.host_checks.iter().any(|check| check.host == host)),
+            _ => false,
+        })
     }
 }
 
