@@ -151,7 +151,12 @@ impl Authority {
         let charters: Vec<_> = (roles.iter().flatten())
             .filter_map(|(name, role)| Some((name, role.charter.as_deref()?)))
             .collect();
-        self.check(charters.first().map(|(name, _)| name.as_str()))?;
+        // A role that cannot activate does not need the file set (D-1207-1):
+        // only a chartered role that activates does.
+        let activating = (roles.iter().flatten())
+            .find(|(_, role)| role.activations && role.charter.is_some())
+            .map(|(name, _)| name.as_str());
+        self.check(activating)?;
         match charters
             .iter()
             .find_map(|(name, path)| self.clash(name, path))

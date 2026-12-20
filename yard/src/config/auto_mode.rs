@@ -179,6 +179,8 @@ mod tests {
         load(dir.path(), &gone, false).unwrap();
         // No role table at all: neither key.
         Config::parse(&testing::text("yard.db"), dir.path()).unwrap();
+        // A chartered role with activations off, both keys absent.
+        load(dir.path(), "", false).unwrap();
         assert_eq!(check(&Authority::default(), None), Ok(()));
     }
 
