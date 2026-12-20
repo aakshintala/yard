@@ -332,6 +332,116 @@ fn a_held_ticket_with_a_stale_claim_is_not_a_stall() {
     assert!(!watched.open().contains(&format!("stall:{id}")));
 }
 
+/// t-1227: a green ticket with its PR open that waits at merge under a
+/// merge-only hold runs no job and waits on the hold; that is no stall.
+#[test]
+fn a_merge_held_ticket_is_not_a_stall() {
+    let (mut watched, _dir) = Watched::new("watch-merge-held");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
+    watched
+        .store
+        .set_merge_hold(id, true, "admin", Some("ship order: behind t-1"))
+        .unwrap();
+    watched.tick_after(0);
+    watched.tick_after(60);
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+}
+
+/// t-1227 (P-9492): a green ticket held at merge behind a blocker raises no
+/// alert past 12 hours, while the blocker, quiet as long, is stalled.
+#[test]
+fn a_merge_held_waiter_stays_quiet_and_its_blocker_stalls() {
+    let (mut watched, _dir) = Watched::new("watch-merge-held-blocker");
+    let blocker = ticket(&watched.store, "blocker", &[]).id;
+    let waiter = ticket(&watched.store, "waiter", &[]).id;
+    for id in [blocker, waiter] {
+        watched
+            .store
+            .append_event(id, "open_pr.done", &json!({"pr": 1}))
+            .unwrap();
+    }
+    watched
+        .store
+        .set_merge_hold(
+            waiter,
+            true,
+            "admin",
+            Some(&format!("ship order: behind {blocker}")),
+        )
+        .unwrap();
+    watched.tick_after(0);
+    watched.tick_after(12 * 60 + 1);
+    let open = watched.open();
+    assert!(open.contains(&format!("stall:{blocker}")), "{open:?}");
+    assert!(!open.contains(&format!("stall:{waiter}")), "{open:?}");
+    let alerts = watched.alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+}
+
+/// t-1227: a ticket waiting at merge on an overlapping ticket ahead, or on
+/// its merge hold, waits on a merge-only hold; one waiting on CI does not.
+/// (A tick's own pass replaces the wait row here, so this reads it direct.)
+#[test]
+fn a_merge_wait_on_an_overlap_or_a_hold_is_merge_held() {
+    let (mut watched, _dir) = Watched::new("watch-overlap");
+    let id = ticket(&watched.store, "a", &[]).id;
+    // A wait row is written only once the run has ticked.
+    watched.tick_after(0);
+    let wait = |reason, cause: Option<&str>| {
+        let mut waiting = crate::store::Waiting::new(reason);
+        if let Some(cause) = cause {
+            waiting = waiting.cause(cause);
+        }
+        watched.store.wait_set(id, &waiting).unwrap();
+        let open = watched.store.open_wait(id).unwrap();
+        crate::dispatcher::watch::merge_held(&watched.store, id, open.as_ref()).unwrap()
+    };
+    use crate::store::Reason;
+    assert!(wait(Reason::Merge, Some(crate::dispatcher::OVERLAP)));
+    assert!(wait(Reason::Merge, Some("merge_hold")));
+    assert!(!wait(Reason::Merge, None));
+    assert!(!wait(Reason::Ci, None));
+}
+
+/// t-1227 (P-9492): a stall already open closes when a merge hold is
+/// recorded, and the clock starts again from the hold's clear.
+#[test]
+fn a_merge_hold_closes_a_stall_and_its_clear_restarts_the_clock() {
+    let (mut watched, _dir) = Watched::new("watch-merge-hold-clear");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
+    watched.tick_after(0);
+    watched.tick_after(50);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+    watched
+        .store
+        .set_merge_hold(id, true, "admin", Some("ship order: behind t-1"))
+        .unwrap();
+    watched.tick_after(2);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched.tick_after(120);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched
+        .store
+        .set_merge_hold(id, false, "admin", None)
+        .unwrap();
+    watched.tick_after(30);
+    assert!(
+        !watched.open().contains(&format!("stall:{id}")),
+        "the clock counts from the clear"
+    );
+    watched.tick_after(20);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
 /// t-1160: a hand-run ticket holds a claim but has no running job and no
 /// open PR; that is no dead job, so it is no stall.
 #[test]

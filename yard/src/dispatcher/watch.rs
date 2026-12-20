@@ -4,7 +4,7 @@
 //!
 //! | Condition | Holds while |
 //! |---|---|
-//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition and with no hold, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events, or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
+//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job on a merge-only hold or an overlap at its merge, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events, or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
 //! | `idle:<host>` | the connected host has a lane free while a ticket it may take has waited on a lane [`IDLE_MINUTES`] |
 //!
@@ -126,6 +126,21 @@ pub(super) fn job_activity(
         newest = newest.max(written).max(stored);
     }
     Ok(newest)
+}
+
+/// Whether `ticket` waits at its merge on a merge-only hold (t-1227): a
+/// merge hold set on it, or its open `wait`, of reason `merge`, caused by a
+/// merge hold or an overlapping ticket ahead.
+pub(super) fn merge_held(
+    store: &Store,
+    ticket: TicketId,
+    wait: Option<&OpenWait>,
+) -> Result<bool, StoreError> {
+    let waits_on_hold = wait.is_some_and(|wait| {
+        wait.reason == "merge"
+            && matches!(wait.cause.as_deref(), Some("merge_hold" | waits::OVERLAP))
+    });
+    Ok(waits_on_hold || store.merge_hold(ticket)?.is_some())
 }
 
 /// The churn's detail when `events` churn: the last two parks share a
@@ -257,13 +272,19 @@ impl Dispatcher {
             {
                 continue;
             }
+            let wait = waits.iter().find(|wait| wait.ticket == id);
+            // A ticket waiting only on a merge hold (ship order, an overlap
+            // ahead) runs no job and waits on that hold: no stall (t-1227).
+            // The hold's clear is a ticket event, so the clock restarts there.
+            if !running.contains(&id) && merge_held(&self.store, id, wait)? {
+                continue;
+            }
             // The one liveness rule (t-1167): a running job is judged by its
             // own activity as well, never by the ticket's events alone.
             let job = match running.contains(&id) {
                 true => job_activity(&self.store, &self.config.jobs.state, id)?,
                 false => None,
             };
-            let wait = waits.iter().find(|wait| wait.ticket == id);
             if let Some(detail) = stall(&events, job, now, wait) {
                 holds.insert(format!("stall:{id}"), detail);
             }
