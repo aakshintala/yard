@@ -308,8 +308,8 @@ fn adopting_a_ticket_placed_on_a_remote_host_reads_its_worktree_through_that_hos
 /// D-857-1: `yard job stop` on a job of a host whose worker is not
 /// connected, by the lease, at a given time. Past the lease the job ends in
 /// the store as lost; within it the stop is refused naming when the lease
-/// ends; a host taking only marked tickets (the Mac) is refused until it
-/// registers.
+/// ends; a host whose jobs run as the worker's own user is refused until it
+/// registers (D-1254-1).
 #[test]
 fn a_job_stop_on_a_host_with_no_worker_ends_the_job_only_past_its_lease() {
     use crate::cli::{JobStop, stop_jobs};
@@ -319,8 +319,9 @@ fn a_job_stop_on_a_host_with_no_worker_ends_the_job_only_past_its_lease() {
     let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
     let shared = Shared::new(1);
     let host = "lane-host";
-    // Its worker said it takes any ticket, then went; its last ack is fixed.
-    shared.workers.note_capacity(host, None, false);
+    // Its worker said its jobs run as another user, then went; its last ack
+    // is fixed.
+    shared.workers.note_capacity(host, None, true);
     shared.workers.acked_at(host, 1_000_000);
     let end = lease_end(&config, &shared, host);
     let by = Some("owner".to_string());
@@ -369,14 +370,17 @@ fn a_job_stop_on_a_host_with_no_worker_ends_the_job_only_past_its_lease() {
     assert_eq!(job.state, Some(crate::ports::job_runner::JobState::Failed));
     assert_eq!(job.log, Some(format!("lost: {said}")));
 
-    // The Mac: its jobs can outlive the lease, so even long past it the stop
-    // is refused until its worker registers.
-    shared.workers.note_capacity(host, None, true);
+    // A one-user host: its jobs can outlive the lease, so even long past it
+    // the stop is refused until its worker registers.
+    shared.workers.note_capacity(host, None, false);
     let (refused, job) = stop_at(end + 86_400_000);
     let refused = refused.unwrap_err().to_string();
     assert!(refused.contains("not connected"), "{refused}");
     assert!(refused.contains("when it registers"), "{refused}");
-    assert_eq!(job.state, None, "the Mac's job was ended while it may run");
+    assert_eq!(
+        job.state, None,
+        "a one-user host's job was ended while it may run"
+    );
     // What the runner said is kept for any other outcome.
     assert_eq!(
         stop_or_lease(Ok(JobStop::Stopped), &config, &shared, end).unwrap(),

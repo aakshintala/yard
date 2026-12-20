@@ -2936,6 +2936,7 @@ mod tests {
             check_env: Vec::new(),
             test_threads: None,
             os: None,
+            split: false,
         };
         stream.write_all(capacity.line().as_bytes()).unwrap();
         wait_until(

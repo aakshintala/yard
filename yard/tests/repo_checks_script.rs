@@ -61,6 +61,8 @@ const READ: &[&str] = &[
     "deploy/systemd/yard-lanes.slice",
     "deploy/systemd/yard-review-worker.service",
     "deploy/systemd/yard-review-runner.service",
+    "deploy/launchd/dev.yard.runner.plist",
+    "deploy/launchd/dev.yard.worker.plist",
     "briefs/activation.md",
     "briefs/build.md",
     "briefs/fix.md",
@@ -139,7 +141,7 @@ fn seed(
 }
 
 /// A break for each ported test: each `tests/unit_file.rs` test but the
-/// Mac's TOML one (its plist part is here), `tests/service.rs`'s KillMode
+/// Mac's install one, `tests/service.rs`'s KillMode
 /// one, the brief phrase tests of `ports::job_runner::live::tests`, the
 /// activation preamble's and `every_fixture_is_replayed`.
 fn seeds() -> Vec<Seed> {
@@ -262,12 +264,27 @@ fn seeds() -> Vec<Seed> {
             "User=root",
             Some("[Service]"),
         ),
-        // the_mac_is_started_by_hand_..._and_no_plist_ships: its plist part
+        // The Mac's runner runs as the lane user and its plist names no
+        // secret (t-1254); a missing line fails at line 1.
         seed(
             "deploy",
-            "deploy/launchd/yard.worker.plist",
-            "",
-            "<plist/>\n",
+            "deploy/launchd/dev.yard.runner.plist",
+            "<string>yard-lane</string>",
+            "<string>root</string>",
+            None,
+        ),
+        seed(
+            "deploy",
+            "deploy/launchd/dev.yard.runner.plist",
+            "<key>EnvironmentVariables</key>",
+            "<key>YARD_TOKEN</key><string>x</string><key>EnvironmentVariables</key>",
+            Some("YARD_TOKEN"),
+        ),
+        seed(
+            "deploy",
+            "deploy/launchd/dev.yard.worker.plist",
+            "<string>/etc/yard/worker.toml</string>",
+            "<string>/tmp/worker.toml</string>",
             None,
         ),
         // the_fix_and_verify_briefs_treat_a_spec_gap_finding_as_undecided

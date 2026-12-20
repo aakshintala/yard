@@ -95,6 +95,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
         check_env: vec!["A=1".to_string()],
         test_threads: None,
         os: None,
+        split: false,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));

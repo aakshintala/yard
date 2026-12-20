@@ -1,0 +1,110 @@
+//! `deploy/macos/check-lane.sh` (t-1254): the Mac's isolation check. The Mac
+//! tools it calls are stand-ins in a directory ahead of `PATH`; a `sudo` that
+//! refuses everything makes each negative probe pass, so what these tests
+//! read is which path the script probes, and that it stops when the owner's
+//! home is not a directory. The live run, on a Mac, is the owner's.
+
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
+/// A stand-in tool: `body` as a shell script.
+fn tool(bin: &Path, name: &str, body: &str) {
+    let path = bin.join(name);
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// The script run as "root" for the owner `owner`, whose `dscl` answer is
+/// `dscl_body`: its exit code and its output.
+fn run(name: &str, dscl_body: &str) -> (Option<i32>, String) {
+    let dir = hermetic::TempDir::new("check-lane", name);
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    tool(&bin, "id", "[ \"$1\" = -u ] && echo 0; exit 0");
+    tool(&bin, "dscl", dscl_body);
+    tool(&bin, "sudo", "exit 1");
+    for name in ["launchctl", "dseditgroup", "ps", "stat"] {
+        tool(&bin, name, "exit 1");
+    }
+    let path = format!("{}:{}", bin.display(), hermetic::SYSTEM_PATH);
+    let output = hermetic::command("sh")
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/macos/check-lane.sh"))
+        .arg("owner")
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.code(), text)
+}
+
+/// A home whose path holds a space is probed whole, not cut at the space.
+#[test]
+fn a_home_with_a_space_is_probed_whole() {
+    let dir = hermetic::TempDir::new("check-lane", "space-home");
+    let home = dir.path().join("User Homes/owner");
+    std::fs::create_dir_all(home.join("Library/Keychains")).unwrap();
+    std::fs::write(home.join("Library/Keychains/login.keychain-db"), "").unwrap();
+    let (_, text) = run(
+        "space-run",
+        &format!("echo 'NFSHomeDirectory: {}'", home.display()),
+    );
+    assert!(
+        text.contains(&format!(
+            "ok    yard-lane cannot list the owner's home ({})",
+            home.display()
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("ok    yard-lane cannot read the owner's login Keychain file"),
+        "{text}"
+    );
+    // No job is running in the stand-in: the check fails rather than skips.
+    assert!(text.contains("FAIL  a job runs as yard-lane"), "{text}");
+}
+
+/// A failed lookup, and a home that is not there, stop the script before any
+/// negative probe: a probe of a missing path "passes" and shows nothing.
+#[test]
+fn a_failed_lookup_or_a_missing_home_stops_before_probing() {
+    for (name, body) in [
+        ("lookup-fails", "exit 1".to_string()),
+        (
+            "home-missing",
+            "echo 'NFSHomeDirectory: /nonexistent/User Homes/owner'".to_string(),
+        ),
+    ] {
+        let (code, text) = run(name, &body);
+        assert_eq!(code, Some(2), "{name}: {text}");
+        assert!(text.contains("is not a directory"), "{name}: {text}");
+        assert!(!text.contains("cannot list"), "{name}: {text}");
+    }
+}
+
+/// A protected path that is not there is a FAIL, not a refusal: the Keychain
+/// file missing from a home that exists.
+#[test]
+fn a_missing_keychain_is_not_an_isolation_pass() {
+    let dir = hermetic::TempDir::new("check-lane", "no-keychain");
+    let home = dir.path().join("owner");
+    std::fs::create_dir_all(&home).unwrap();
+    let (_, text) = run(
+        "no-keychain-run",
+        &format!("echo 'NFSHomeDirectory: {}'", home.display()),
+    );
+    assert!(
+        text.contains("FAIL  yard-lane cannot read the owner's login Keychain file (no such path"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("ok    yard-lane cannot read the owner's login Keychain"),
+        "{text}"
+    );
+}
