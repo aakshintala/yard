@@ -205,7 +205,10 @@ impl Answer {
     }
 
     fn json(status: u16, value: &Value) -> Answer {
-        Answer::new(status, "application/json", value.to_string())
+        let body = value.to_string();
+        // Serialising ends here, so the "write" part is the socket's alone.
+        timing::mark("serialize");
+        Answer::new(status, "application/json", body)
     }
 
     fn error(status: u16, api: bool) -> Answer {

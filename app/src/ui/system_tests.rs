@@ -472,6 +472,69 @@ fn a_late_answer_to_a_pause_does_not_close_the_sheet_opened_since() {
 }
 
 #[test]
+fn a_late_read_of_an_earlier_system_screen_is_not_the_new_screens_read_nor_its_last_copy() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/system", SYSTEM);
+    let mut rt = home_on(&fake, WIDE);
+    let system_reads = |f: &Fake| {
+        f.answered()
+            .iter()
+            .filter(|u| u.contains("/api/system"))
+            .count()
+    };
+    // The first screen's read is held; its rounds read lands.
+    fake.hold_reads("/api/system");
+    rt.update(|st, _| super::system::open(st));
+    until(&mut rt, |st| {
+        find_ref(st).is_some_and(|s| s.rounds_landed())
+    });
+    // Left, and the held read answered, with no frame after it: its callback is still to run.
+    rt.update(|st, _| crate::ui::back(st));
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        read(&mut rt, |st| find_ref(st).is_none()),
+        "System was left"
+    );
+    let before = read(&mut rt, |st| st.ran);
+    fake.release_reads();
+    let start = std::time::Instant::now();
+    while system_reads(&fake) < 1 {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "the read was not answered"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // System opened again, as another screen whose own read is held: it counts reads from the
+    // same seq 1 as the first did.
+    fake.hold_reads("/api/system");
+    rt.update(|st, _| super::system::open(st));
+    // The old read's callback and the new screen's rounds read both land.
+    until(&mut rt, |st| st.ran >= before + 2);
+    assert!(
+        read(&mut rt, |st| find_ref(st)
+            .is_some_and(|s| matches!(s.read, Read::Loading))),
+        "the old screen's read became the new screen's"
+    );
+    assert!(
+        read(&mut rt, |st| {
+            let origin = find_ref(st).map(|s| s.origin.clone()).unwrap_or_default();
+            st.last.system(&origin).is_none()
+        }),
+        "the old screen's read was kept as the last good copy"
+    );
+    // Its own read lands and is kept.
+    fake.release_reads();
+    until(&mut rt, settled);
+    assert!(read(&mut rt, |st| {
+        let origin = find_ref(st).map(|s| s.origin.clone()).unwrap_or_default();
+        st.last.system(&origin).is_some()
+    }));
+}
+
+#[test]
 fn work_switches_between_running_parked_and_waiting() {
     let (_, mut rt) = system(SYSTEM, WIDE);
     let rows = |rt: &Runtime<State>, lead: &str| {

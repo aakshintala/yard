@@ -1512,3 +1512,18 @@ fn the_system_and_tickets_reads_answer_while_the_write_lock_is_held() {
     }
     writer.execute_batch("ROLLBACK").unwrap();
 }
+
+#[test]
+fn a_json_answer_marks_its_serialising_apart_from_the_write() {
+    timing::start();
+    let answer = Answer::json(200, &serde_json::json!({ "n": 1 }));
+    assert_eq!(answer.body, br#"{"n":1}"#);
+    assert_eq!(timing::marked(), ["serialize"]);
+    timing::mark("write");
+    let line = timing::finish("GET /api/tickets", Duration::ZERO).unwrap();
+    let parts = line.split_once(": ").unwrap().1;
+    assert!(
+        parts.starts_with("serialize ") && parts.contains(", write "),
+        "{line}"
+    );
+}

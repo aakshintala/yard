@@ -168,7 +168,7 @@ pub(crate) fn origin_of(url: &str) -> &str {
 
 /// The real client: `GET` with a [`LIMIT`] on the whole request, and each console's session
 /// token, by origin, for the requests to it that need a signed-in session.
-pub struct Http(ureq::Agent, RwLock<HashMap<String, String>>);
+pub struct Http(ureq::Agent, RwLock<HashMap<String, String>>, Duration);
 
 impl Http {
     /// A client with no session: sign-in gives it one, or the one kept in the Keychain
@@ -189,14 +189,19 @@ impl Http {
     }
 
     fn unsigned() -> Http {
+        Http::with_limits(LIMIT, SLOW_LIMIT)
+    }
+
+    /// A client whose reads give up after `limit`, and the slow ones after `slow`.
+    fn with_limits(limit: Duration, slow: Duration) -> Http {
         let config = ureq::Agent::config_builder()
-            .timeout_global(Some(LIMIT))
+            .timeout_global(Some(limit))
             // The origin asked is the origin read: a redirect is an answer that is not Yard.
             .max_redirects(0)
             .max_redirects_will_error(false)
             .http_status_as_error(false)
             .build();
-        Http(config.into(), RwLock::default())
+        Http(config.into(), RwLock::default(), slow)
     }
 }
 
@@ -226,7 +231,7 @@ impl Fetch for Http {
             self.0
                 .get(url)
                 .config()
-                .timeout_global(Some(SLOW_LIMIT))
+                .timeout_global(Some(self.2))
                 .build()
                 .header("Accept", "application/json")
                 .call(),
@@ -428,6 +433,56 @@ mod tests {
         assert!(!seen[2].1, "{seen:?}");
     }
 
+    /// A local console that answers each request 400 ms after it is sent.
+    fn late_console() -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/api/system", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(2) {
+                let mut stream = stream.unwrap();
+                std::thread::spawn(move || {
+                    let mut seen = Vec::new();
+                    let mut buf = [0u8; 512];
+                    while !seen.ends_with(b"\r\n\r\n") {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => seen.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    std::thread::sleep(Duration::from_millis(400));
+                    let _ = stream.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    );
+                });
+            }
+        });
+        url
+    }
+
+    #[test]
+    fn the_real_client_gives_a_slow_read_its_own_limit_and_an_ordinary_read_the_short_one() {
+        // The ordinary limit is below the console's 400 ms and the slow one far above it: the
+        // ordinary read gives up, the slow read is answered.
+        let http = Http::with_limits(Duration::from_millis(100), Duration::from_secs(20));
+        let url = late_console();
+        assert!(
+            http.get(&url).is_err(),
+            "an ordinary read waited past its limit"
+        );
+        let answer = http.get_slow(&url).expect("the slow read gave up early");
+        assert_eq!((answer.status, answer.body.as_str()), (200, "{}"));
+    }
+
+    #[test]
+    fn the_app_s_client_is_built_with_the_ten_and_thirty_second_limits() {
+        assert_eq!(Http::unsigned().2, SLOW_LIMIT);
+        assert_eq!(
+            (LIMIT, SLOW_LIMIT),
+            (Duration::from_secs(10), Duration::from_secs(30))
+        );
+    }
+
     #[test]
     fn a_log_line_names_the_path_of_a_read_and_no_host() {
         assert_eq!(path_of("http://box.example:7070/api/nav?x=1"), "/api/nav");
@@ -625,7 +680,10 @@ mod tests {
                 .http_status_as_error(false)
                 .build();
             let agent = ureq::Agent::with_parts(config, Pipe(seen.clone(), response), Lookup);
-            (super::Http(agent, std::sync::RwLock::default()), seen)
+            (
+                super::Http(agent, std::sync::RwLock::default(), super::SLOW_LIMIT),
+                seen,
+            )
         }
     }
 
