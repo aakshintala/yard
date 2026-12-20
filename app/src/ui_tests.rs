@@ -160,7 +160,11 @@ pub(crate) fn until_within(
             return;
         }
         let waited = start.elapsed();
-        assert!(waited < limit, "the read never landed in {waited:?}");
+        assert!(
+            waited < limit,
+            "the read never landed in {waited:?} (waited at {})",
+            std::panic::Location::caller()
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -790,10 +794,27 @@ fn first_difference(kept: &str, now: &str) -> Option<String> {
 }
 
 #[test]
-#[should_panic(expected = "the read never landed in")]
-fn a_wait_that_times_out_says_how_long_it_waited() {
+fn a_wait_that_times_out_says_how_long_it_waited_and_where() {
     let mut rt = runtime(&Arc::new(Fake::console()), Prefs::memory(), PHONE);
-    until_within(&mut rt, Duration::from_millis(20), |_| false);
+    let line = line!() + 2;
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        until_within(&mut rt, Duration::from_millis(20), |_| false);
+    }));
+    let message = *caught.unwrap_err().downcast::<String>().unwrap();
+    let rest = message
+        .strip_prefix("the read never landed in ")
+        .unwrap_or_else(|| panic!("unexpected message: {message}"));
+    let (waited, at) = rest.split_once(" (waited at ").unwrap();
+    let secs: f64 = waited
+        .strip_suffix("ms")
+        .map(|ms| ms.parse::<f64>().unwrap() / 1000.0)
+        .or_else(|| waited.strip_suffix('s').map(|s| s.parse().unwrap()))
+        .unwrap_or_else(|| panic!("no duration in: {message}"));
+    assert!(secs >= 0.02, "waited {secs}s, less than the limit");
+    assert!(
+        at.starts_with(&format!("{}:{line}:", file!())),
+        "caller location not named: {message}"
+    );
 }
 
 #[test]
