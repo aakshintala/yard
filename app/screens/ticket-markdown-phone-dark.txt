@@ -26,7 +26,7 @@ ticket-facts "" 16 141 358 72 bg=#202020 ink=#e0e0e0
 - "☐" 16 536 9 22 bg=#202020 ink=#a0a0a0 label="Not done"
 - "The \u{2066}\u{202f}\u{202f}\u{2066}lease\u{2069}\u{202f}\u{202f}\u{2069} is renewed" 33 536 341 22 bg=#202020 ink=#e0e0e0
 - "☐" 16 566 9 22 bg=#202020 ink=#a0a0a0 label="Not done"
-- "\u{2066}t-39\u{2069} says so" 33 566 341 22 bg=#202020 ink=#e0e0e0
+- "t-39 says so" 33 566 341 22 bg=#202020 ink=#e0e0e0
 - "Activity" 16 617 51 21 bg=#202020 ink=#e0e0e0
 - "1 step, 0 failures" 75 621 299 12 bg=#202020 ink=#a0a0a0
 - "◉" 16 650 9 20 bg=#202020 ink=#e0e0e0 label="now"

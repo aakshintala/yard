@@ -1368,3 +1368,60 @@ fn standup_chair_unset_or_naming_no_role_follows_one_rule() {
         "{error}"
     );
 }
+
+/// t-1223: a `~` in a `backup_push` entry is never expanded, so a local push
+/// makes a directory named `~` and an SSH push's `mkdir` and rsync disagree.
+/// The load refuses the entry, or the destination it parses to has no `~`.
+#[test]
+fn a_tilde_in_a_backup_push_entry_is_refused_or_expanded() {
+    let text = testing::text("yard.db");
+    for entry in ["~/yard-backups", "host:~/yard-backups"] {
+        let with = text.replacen(
+            "backup_keep = 6\n",
+            &format!("backup_keep = 6\nbackup_push = [\"{entry}\"]\n"),
+            1,
+        );
+        assert_ne!(with, text);
+        let Ok(config) = Config::parse(&with, Path::new("")) else {
+            continue;
+        };
+        let kept = &config.service.backup_push[0];
+        let dir = match crate::service::backup_push::Destination::parse(kept) {
+            crate::service::backup_push::Destination::Ssh { dir, .. } => dir,
+            crate::service::backup_push::Destination::Local(dir) => {
+                dir.to_string_lossy().into_owned()
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(!dir.starts_with('~'), "{entry} kept its ~: {dir}");
+    }
+}
+
+/// t-1223: the load refuses a `backup_push` entry whose path starts with
+/// `~`, local or after `host:`, naming the entry; an `rclone:` entry and a
+/// relative SSH path load.
+#[test]
+fn a_backup_push_entry_starting_with_a_tilde_is_refused_by_name() {
+    let text = testing::text("yard.db");
+    let with = |entry: &str| {
+        text.replacen(
+            "backup_keep = 6\n",
+            &format!("backup_keep = 6\nbackup_push = [\"{entry}\"]\n"),
+            1,
+        )
+    };
+    for entry in ["~/yard-backups", "host:~/yard-backups"] {
+        let Err(error) = Config::parse(&with(entry), Path::new("")) else {
+            panic!("{entry} loaded");
+        };
+        let error = error.to_string();
+        assert!(error.contains(entry), "{error}");
+        assert!(
+            error.contains("relative") && error.contains("absolute"),
+            "{error}"
+        );
+    }
+    for entry in ["host:yard-backups", "/srv/yard-backups", "rclone:remote:~x"] {
+        Config::parse(&with(entry), Path::new("")).unwrap_or_else(|e| panic!("{entry}: {e}"));
+    }
+}

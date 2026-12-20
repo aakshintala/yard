@@ -2128,8 +2128,13 @@ fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entr
                 Some(answer),
             )
         }));
+        // A decision post's minted id is carried by the post (t-1231).
+        let posted = store.posted_decisions(ticket)?;
         for decision in store.decisions(ticket)? {
-            if decision.settled() && decision.kind != DecisionKind::OwnerSession {
+            if decision.settled()
+                && decision.kind != DecisionKind::OwnerSession
+                && !posted.contains(&decision.n)
+            {
                 entries.push(decision_entry(&decision, ticket, recorded(&decision), None));
             }
         }
