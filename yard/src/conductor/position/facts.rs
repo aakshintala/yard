@@ -399,6 +399,10 @@ pub struct Facts {
     /// visit of a `plan_verify` node is the k-th (`docs/design/pipeline.md`,
     /// section 1).
     pub plan_verdicts: Vec<bool>,
+    /// The plans and plan verifies on record at the last placement: a walk
+    /// placed at a `plan` or `plan_verify` node counts results after them,
+    /// so an old plan or verdict does not answer the new visit.
+    pub placed_plan_base: (u32, usize),
     /// The newest plan a `plan.done` gave, which the plan verify and the
     /// build read.
     pub plan: Option<String>,

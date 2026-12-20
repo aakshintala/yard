@@ -64,6 +64,14 @@ fn a_ticket_runs_plan_then_plan_verify_then_build() {
     world
         .jobs
         .script(JobKind::PlanVerify, JobState::Succeeded, back);
+    for plan in ["PLAN-ORIGINAL", "PLAN-REVISED"] {
+        let output = JobOutput::Plan {
+            plan: plan.to_string(),
+        };
+        world
+            .jobs
+            .script(JobKind::Plan, JobState::Succeeded, output);
+    }
     drive(&world);
     let kinds: Vec<JobKind> = world.jobs.started().iter().map(|spec| spec.kind).collect();
     assert_eq!(
@@ -83,8 +91,32 @@ fn a_ticket_runs_plan_then_plan_verify_then_build() {
         "{}",
         specs[2].brief
     );
-    assert!(specs[3].brief.contains("## Plan"), "{}", specs[3].brief);
-    assert!(specs[4].brief.contains("## Plan"), "{}", specs[4].brief);
+    // The first verify reads the original plan; the second and the build the
+    // revision, never the original.
+    for (at, plan, other) in [
+        (1, "PLAN-ORIGINAL", "PLAN-REVISED"),
+        (3, "PLAN-REVISED", "PLAN-ORIGINAL"),
+        (4, "PLAN-REVISED", "PLAN-ORIGINAL"),
+    ] {
+        let brief = &specs[at].brief;
+        assert!(
+            brief.contains(&format!("## Plan\n\n{plan}")),
+            "{at}: {brief}"
+        );
+        assert!(!brief.contains(other), "{at}: {brief}");
+    }
+    // Each plan is posted on the ticket.
+    let posts = world.store.posts_since(Timestamp(0)).unwrap();
+    for plan in ["PLAN-ORIGINAL", "PLAN-REVISED"] {
+        assert_eq!(
+            posts
+                .iter()
+                .filter(|post| post.ticket == Some(TicketId(1)) && post.body.contains(plan))
+                .count(),
+            1,
+            "{plan}: {posts:?}"
+        );
+    }
     let names: Vec<String> = world
         .store
         .events(TicketId(1))

@@ -186,12 +186,23 @@ pub fn pick_refused(
     spec: &JobSpec,
     refuses: impl Fn(&Model) -> Option<String>,
 ) -> Pick {
+    let fallback = list.last().map(Model::name);
+    pick_refused_with(list, spec, fallback, refuses)
+}
+
+/// [`pick_refused`] with the list's fallback named: the last entry of the
+/// list as configured, which a role's pin (a one-entry `list`) does not move.
+pub fn pick_refused_with(
+    list: &[Model],
+    spec: &JobSpec,
+    fallback: Option<String>,
+    refuses: impl Fn(&Model) -> Option<String>,
+) -> Pick {
     let usable: Vec<Model> = list
         .iter()
         .filter(|entry| refuses(entry).is_none())
         .cloned()
         .collect();
-    let fallback = list.last().map(Model::name);
     let mut pick = pick_with_fallback(&usable, spec, fallback.as_deref());
     pick.harness_gap = pick.chosen.is_none()
         && !list.is_empty()

@@ -507,6 +507,10 @@ impl Facts {
                     facts.placed_built = false;
                     facts.placed_repaired = false;
                     facts.placed_fixed = false;
+                    facts.placed_plan_base = (
+                        facts.node_runs.get("plan").copied().unwrap_or(0),
+                        facts.plan_verdicts.len(),
+                    );
                     facts.last_done = None;
                     // A placement starts the walk afresh: a command it
                     // reaches runs again.

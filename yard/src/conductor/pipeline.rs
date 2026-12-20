@@ -799,13 +799,17 @@ impl Pipeline {
             // The k-th visit needs the k-th plan: a revisit came by the plan
             // verify's findings, and the plan revises with them.
             NodeType::Job(Brief::Plan) => {
-                match facts.node_runs.get("plan").copied().unwrap_or(0) >= visit {
+                let base = self.plan_base(facts).0;
+                match facts.node_runs.get("plan").copied().unwrap_or(0) >= base + visit {
                     true => State::Done("done"),
                     false => State::Run(Step::Plan),
                 }
             }
             // The k-th visit is done by the k-th verify of a plan.
-            NodeType::Job(Brief::PlanVerify) => match facts.plan_verdicts.get(visit as usize - 1) {
+            NodeType::Job(Brief::PlanVerify) => match facts
+                .plan_verdicts
+                .get(self.plan_base(facts).1 + visit as usize - 1)
+            {
                 Some(true) => State::Done("done"),
                 Some(false) => State::Done("findings"),
                 None => State::Run(Step::PlanVerify),
@@ -889,6 +893,23 @@ impl Pipeline {
             // Released: the walk checked the unparks before it asked.
             NodeType::Park => State::Done("released"),
             NodeType::Merge => State::Run(self.guard(facts)),
+        }
+    }
+
+    /// The plans and verdicts a visit of the plan nodes does not count: those
+    /// before a placement at a plan or plan-verify node (t-1198).
+    fn plan_base(&self, facts: &Facts) -> (u32, usize) {
+        let at_plan = facts
+            .placed
+            .as_deref()
+            .and_then(|name| self.node(name))
+            .is_some_and(|node| {
+                matches!(node.kind, NodeType::Job(Brief::Plan | Brief::PlanVerify))
+            });
+        if at_plan {
+            facts.placed_plan_base
+        } else {
+            (0, 0)
         }
     }
 
