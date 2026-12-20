@@ -55,24 +55,46 @@ pub const ALLOW: &str = "allow";
 /// The id of the "Deny" button.
 pub const DENY: &str = "deny";
 
+/// What each button asks of the system, as `UNNotificationActionOptions`: the device unlocked
+/// (`AuthenticationRequired`, 1) and the app brought forward (`Foreground`, 4). The app's work
+/// after a press is a read and a write on a worker, and the pinned `rune-notify` answers the
+/// system's response at once, before either is done; a backgrounded app can then be suspended
+/// before it answers or says "Not sent". Foreground holds it awake for the whole press.
+pub const BUTTON_OPTIONS: usize = 1 | 4;
+
 /// A press on a notification.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Press {
     /// On the notification itself: the thread it opens, or Home for `None`.
     Open(Option<u64>),
     /// "Allow once" (`allow`) or "Deny" on a permission card's notification, with the card's
-    /// post as the extension put it in the user info (`card_id`), if it did.
-    Answer { allow: bool, card: Option<u64> },
+    /// post and the console's origin as the extension put them in the user info (`card_id`,
+    /// `origin`), if it did (D-1124-2).
+    Answer {
+        allow: bool,
+        card: Option<u64>,
+        origin: Option<String>,
+    },
 }
 
 /// What a press is: a button by its id (`action`), with the card in `card`, else a press that
 /// opens [`thread_of`] of the notification's id and `thread`. A button the app does not know
-/// opens as the notification would.
-pub fn press_of(id: &str, thread: Option<&str>, action: Option<&str>, card: Option<&str>) -> Press {
-    let card = card.and_then(|c| c.trim().parse().ok());
+/// opens as the notification would. `info` is the notification's user info: its `card_id` and
+/// `origin` go with a button, an empty `origin` as none.
+pub fn press_of(
+    id: &str,
+    thread: Option<&str>,
+    action: Option<&str>,
+    info: impl Fn(&str) -> Option<String>,
+) -> Press {
+    let answer = |allow| Press::Answer {
+        allow,
+        card: info("card_id").and_then(|c| c.trim().parse().ok()),
+        origin: info("origin").filter(|o| !o.trim().is_empty()),
+    };
     match action {
-        Some(ALLOW) => Press::Answer { allow: true, card },
-        Some(DENY) => Press::Answer { allow: false, card },
+        Some(ALLOW) => answer(true),
+        Some(DENY) => answer(false),
         _ => Press::Open(thread_of(id, thread)),
     }
 }
@@ -86,7 +108,9 @@ pub fn thread_of_click(c: &rune_notify::Click) -> Option<u64> {
 /// What a press on a notification is: [`press_of`] of the system's click.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn press_of_click(c: &rune_notify::Click) -> Press {
-    press_of(&c.id, c.get("thread"), c.action(), c.get("card_id"))
+    press_of(&c.id, c.get("thread"), c.action(), |key| {
+        c.get(key).map(str::to_owned)
+    })
 }
 
 /// Reads the permission through `read`, `rune_notify::permission` or `request_permission`, and
@@ -305,7 +329,7 @@ mod system {
     }
 
     /// Registers [`super::CATEGORY`] with "Allow once" and "Deny", each needing the device
-    /// unlocked (`UNNotificationActionOptionAuthenticationRequired`) and neither opening the app.
+    /// unlocked and bringing the app forward ([`super::BUTTON_OPTIONS`]).
     /// Rune names no category and gives its buttons no options, so the app registers this one
     /// itself. It replaces the app's categories: the app posts nothing with Rune's buttons.
     #[cfg(target_os = "ios")]
@@ -314,8 +338,6 @@ mod system {
         use objc2::rc::Retained;
         use objc2::runtime::{AnyClass, AnyObject};
         use objc2_foundation::{NSArray, NSString};
-        /// `UNNotificationActionOptionAuthenticationRequired`.
-        const UNLOCKED: usize = 1;
         if !rune_notify::available() {
             return;
         }
@@ -332,7 +354,7 @@ mod system {
         unsafe {
             let button = |id: &str, title: &str| -> Option<Retained<AnyObject>> {
                 msg_send![action, actionWithIdentifier: &*NSString::from_str(id),
-                    title: &*NSString::from_str(title), options: UNLOCKED]
+                    title: &*NSString::from_str(title), options: super::BUTTON_OPTIONS]
             };
             let (Some(allow), Some(deny)) = (
                 button(super::ALLOW, "Allow once"),
@@ -529,6 +551,7 @@ mod tests {
             info: vec![
                 ("thread".into(), "10".into()),
                 ("card_id".into(), "19".into()),
+                ("origin".into(), "https://box.example".into()),
                 ("rune.action".into(), DENY.into()),
             ],
         });
@@ -540,7 +563,8 @@ mod tests {
                 Press::Open(None),
                 Press::Answer {
                     allow: false,
-                    card: Some(19)
+                    card: Some(19),
+                    origin: Some("https://box.example".into()),
                 },
             ]
         );
@@ -548,37 +572,61 @@ mod tests {
 
     #[test]
     fn a_button_answers_its_card_and_anything_else_opens() {
+        let info = |pairs: &'static [(&'static str, &'static str)]| {
+            move |key: &str| {
+                pairs
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map(|(_, v)| (*v).to_owned())
+            }
+        };
         assert_eq!(
-            press_of("A1B2", Some("10"), Some(ALLOW), Some("19")),
+            press_of(
+                "A1B2",
+                Some("10"),
+                Some(ALLOW),
+                info(&[("card_id", "19"), ("origin", "https://box.example")])
+            ),
             Press::Answer {
                 allow: true,
-                card: Some(19)
+                card: Some(19),
+                origin: Some("https://box.example".into()),
             }
         );
         assert_eq!(
-            press_of("A1B2", None, Some(DENY), Some(" 19 ")),
+            press_of("A1B2", None, Some(DENY), info(&[("card_id", " 19 ")])),
             Press::Answer {
                 allow: false,
-                card: Some(19)
-            }
+                card: Some(19),
+                origin: None,
+            },
+            "no origin: the answer can not be sent, which the app says"
         );
         assert_eq!(
-            press_of("A1B2", None, Some(ALLOW), None),
+            press_of("A1B2", None, Some(ALLOW), info(&[("origin", " ")])),
             Press::Answer {
                 allow: true,
-                card: None
+                card: None,
+                origin: None,
             },
-            "no card: the answer can not be sent, which the app says"
+            "no card, and a blank origin is none"
         );
         assert_eq!(
-            press_of("thread-9", None, Some("other"), Some("19")),
+            press_of("thread-9", None, Some("other"), info(&[("card_id", "19")])),
             Press::Open(Some(9)),
             "a button the app does not know opens as the notification would"
         );
         assert_eq!(
-            press_of("A1B2", Some("10"), None, None),
+            press_of("A1B2", Some("10"), None, info(&[])),
             Press::Open(Some(10))
         );
+    }
+
+    #[test]
+    fn the_buttons_need_the_device_unlocked_and_keep_the_app_awake() {
+        assert_eq!(BUTTON_OPTIONS & 1, 1, "AuthenticationRequired");
+        assert_eq!(BUTTON_OPTIONS & 4, 4, "Foreground");
+        assert_eq!(BUTTON_OPTIONS & 2, 0, "not Destructive");
     }
 
     #[test]

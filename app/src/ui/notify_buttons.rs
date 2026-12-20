@@ -1,7 +1,8 @@
 //! "Allow once" and "Deny" on a permission card's notification (app.md, Encrypted
-//! notifications; D-1124-1). A press reads the card's thread for its request, writes the answer
-//! as the card does, and on a failed write posts one notification with a fixed line. The card in
-//! the app is not touched: it shows its real state when the owner opens it.
+//! notifications; D-1124-1, D-1124-2). A press goes to the console the notification came from,
+//! when that one is still remembered: it reads the card's thread for its request, writes the
+//! answer as the card does, and on a failed write posts one notification with a fixed line. The
+//! card in the app is not touched: it shows its real state when the owner opens it.
 
 use rune::credentials::Credentials;
 
@@ -20,7 +21,7 @@ pub(crate) enum Failed {
     /// No answer, a timeout or a 5xx.
     Unreachable,
     /// Anything else: 404, 400, 403, a session the locked device can not read, a card the
-    /// notification does not name, or another console's device still remembered.
+    /// notification does not name, or a console it does not name or that is not remembered.
     OpenYard,
 }
 
@@ -113,17 +114,32 @@ pub(crate) fn answer(
     }
 }
 
-/// A press on "Allow once" (`allow`) or "Deny" for the card the notification names. A card's id
-/// means something only to the console that sent it, and a notification does not say which:
-/// while another console's device is still remembered, nothing is written (D-1124-1).
-pub(super) fn pressed(st: &mut State, allow: bool, card: Option<u64>) {
-    let Some(origin) = st.kept() else {
-        post_line(Failed::SignIn.line());
-        return;
-    };
-    let one_console = super::notify::kept_origins(st).all(|o| o == origin);
-    let Some(card) = card.filter(|_| one_console) else {
+/// The origin as one console's address is compared: the scheme and host in lower case, no
+/// trailing slash, and no `:443` on an https one, so the sealed origin and the remembered one
+/// match whichever way the owner typed the address.
+fn canonical(origin: &str) -> String {
+    let lower = origin.trim().trim_end_matches('/').to_ascii_lowercase();
+    match lower.strip_suffix(":443") {
+        Some(rest) if rest.starts_with("https://") => rest.to_owned(),
+        _ => lower,
+    }
+}
+
+/// The remembered console `named` is, as it was remembered. A card's id means something only
+/// to the console that sent the notification (D-1124-2), so nothing else is looked up.
+fn remembered(st: &State, named: &str) -> Option<String> {
+    let named = canonical(named);
+    super::notify::kept_origins(st).find(|o| canonical(o) == named)
+}
+
+/// A press on "Allow once" (`allow`) or "Deny" for the card the notification names, at the
+/// console the notification came from (`origin`, sealed with its title). Nothing is sent, and
+/// the fourth line shows, when the notification names no card or no console, or its console is
+/// no longer remembered (D-1124-2).
+pub(super) fn pressed(st: &mut State, allow: bool, card: Option<u64>, origin: Option<String>) {
+    let (Some(card), Some(origin)) = (card, origin.and_then(|o| remembered(st, &o))) else {
         post_line(Failed::OpenYard.line());
+        finished();
         return;
     };
     let (keychain, keep) = (st.keychain.clone(), st.keep_session);
@@ -142,11 +158,25 @@ pub(super) fn pressed(st: &mut State, allow: bool, card: Option<u64>) {
             if let Err(failed) = got {
                 post_line(failed.line());
             }
+            finished();
         },
     );
     if !started {
         post_line(Failed::OpenYard.line());
+        finished();
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Presses that have ended, here or in a line posted: what a test waits on.
+    static ENDED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a press that has ended, for the tests to wait on; no-op in the app.
+fn finished() {
+    #[cfg(test)]
+    ENDED.with(|n| n.set(n.get() + 1));
 }
 
 #[cfg(test)]
@@ -161,9 +191,12 @@ mod tests {
     use crate::fixtures::thread::THREADS;
     use crate::platform::notify::posted;
     use crate::ui::settings::tests::sent;
-    use crate::ui_tests::{KEPT, PHONE, kept, runtime, until};
+    use crate::ui_tests::{KEPT, PHONE, has, texts, until};
 
-    /// Thread 10 with post 19, a permission card whose request is 7.
+    const OTHER: &str = "https://other.example";
+
+    /// Thread 10 with post 19, a permission card whose request is 7, served as the thread the app
+    /// shows and, at `/api/topics/19`, as the one a press reads for post 19.
     fn card(fake: &Fake) {
         let body = THREADS.iter().find(|(t, _)| *t == 10).unwrap().1;
         let mut thread: Value = serde_json::from_str(body).unwrap();
@@ -175,33 +208,47 @@ mod tests {
             "asked_at": 1796213200000_i64, "state": "waiting"
         });
         thread["posts"].as_array_mut().unwrap().push(p);
+        fake.serve("/api/topics/10", thread.to_string());
         fake.serve("/api/topics/19", thread.to_string());
     }
 
+    /// The app with the card's thread open, `KEPT` remembered as a console the device is kept
+    /// on, and `token` as its saved session.
     fn app(fake: &Arc<Fake>, token: Option<&str>) -> Runtime<State> {
-        let mut rt = runtime(fake, kept(KEPT), PHONE);
-        if let Some(token) = token {
-            rt.update(|st, _| {
+        let mut rt = crate::ui::thread::tests::opened(fake, PHONE, 10);
+        assert!(waiting(&rt), "the card shows waiting");
+        rt.update(|st, _| {
+            super::super::notify::remember_device(st, KEPT, 5);
+            if let Some(token) = token {
                 st.keychain
                     .write(&crate::ui::signin::service(KEPT), KEPT, token.as_bytes())
                     .unwrap();
-            });
-        }
+            }
+        });
         rt
     }
 
-    /// Presses a button and waits for what it ends in: a write recorded and landed, or a line.
-    fn press(rt: &mut Runtime<State>, fake: &Fake, allow: bool, card: Option<u64>) -> Vec<String> {
-        let (lines, writes) = (posted().len(), fake.written().len());
-        rt.update(|st, _| pressed(st, allow, card));
-        until(rt, |_| {
-            posted().len() > lines || fake.written().len() > writes
-        });
-        // A write that went lands its answer on a later frame: let it, so a line it posts shows.
-        for _ in 0..20 {
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
+    /// The card in the app is still unanswered: its buttons show and no answer is written on it.
+    fn waiting(rt: &Runtime<State>) -> bool {
+        has(rt, "allow-19")
+            && has(rt, "deny-19")
+            && !texts(rt)
+                .iter()
+                .any(|t| t.starts_with("Allowed") || t.starts_with("Denied"))
+    }
+
+    /// Presses a button as a notification names it, and waits until the press has ended: its
+    /// line posted, or its answer landed.
+    fn press(
+        rt: &mut Runtime<State>,
+        allow: bool,
+        card: Option<u64>,
+        origin: Option<&str>,
+    ) -> Vec<String> {
+        let (lines, ended) = (posted().len(), ENDED.with(|n| n.get()));
+        let origin = origin.map(str::to_owned);
+        rt.update(move |st, _| pressed(st, allow, card, origin));
+        until(rt, |_| ENDED.with(|n| n.get()) > ended);
         posted()[lines..].to_vec()
     }
 
@@ -212,13 +259,26 @@ mod tests {
             .collect()
     }
 
+    fn reads_of_19(fake: &Fake) -> usize {
+        fake.asked()
+            .iter()
+            .filter(|url| url.ends_with("/api/topics/19"))
+            .count()
+    }
+
     #[test]
     fn allow_once_and_deny_write_the_answer_as_the_card_does() {
         let fake = Arc::new(Fake::console());
         card(&fake);
         let mut rt = app(&fake, Some("tok"));
-        assert_eq!(press(&mut rt, &fake, true, Some(19)), Vec::<String>::new());
-        assert_eq!(press(&mut rt, &fake, false, Some(19)), Vec::<String>::new());
+        assert_eq!(
+            press(&mut rt, true, Some(19), Some(KEPT)),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            press(&mut rt, false, Some(19), Some(KEPT)),
+            Vec::<String>::new()
+        );
         let url = format!("{KEPT}/api/permissions/7");
         assert_eq!(
             permission_writes(&fake),
@@ -235,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn each_failed_write_posts_its_line_and_leaves_the_card() {
+    fn each_failed_write_posts_its_line_and_leaves_the_card_unanswered() {
         for (status, line) in [
             (409, "Not sent: already answered"),
             (401, "Not sent: sign in to Yard"),
@@ -249,8 +309,13 @@ mod tests {
             card(&fake);
             fake.answer_writes(status, r#"{"error":"boom"}"#);
             let mut rt = app(&fake, Some("tok"));
-            assert_eq!(press(&mut rt, &fake, true, Some(19)), [line], "{status}");
+            assert_eq!(
+                press(&mut rt, true, Some(19), Some(KEPT)),
+                [line],
+                "{status}"
+            );
             assert_eq!(permission_writes(&fake).len(), 1, "one try: {status}");
+            assert!(waiting(&rt), "the card stays unanswered: {status}");
         }
         // A write that never arrives, and one whose answer is lost.
         for stored in [false, true] {
@@ -258,10 +323,12 @@ mod tests {
             card(&fake);
             fake.lose_writes(stored);
             let mut rt = app(&fake, Some("tok"));
-            let lines = posted().len();
-            rt.update(|st, _| pressed(st, false, Some(19)));
-            until(&mut rt, |_| posted().len() > lines);
-            assert_eq!(posted()[lines..], ["Not sent: Yard unreachable"]);
+            assert_eq!(
+                press(&mut rt, false, Some(19), Some(KEPT)),
+                ["Not sent: Yard unreachable"],
+                "stored: {stored}"
+            );
+            assert!(waiting(&rt), "the card stays unanswered: {stored}");
         }
     }
 
@@ -277,14 +344,20 @@ mod tests {
             card(&fake);
             fake.fail_reads("/api/topics/19", Some(status));
             let mut rt = app(&fake, Some("tok"));
-            assert_eq!(press(&mut rt, &fake, true, Some(19)), [line], "{status}");
+            assert_eq!(
+                press(&mut rt, true, Some(19), Some(KEPT)),
+                [line],
+                "{status}"
+            );
             assert!(permission_writes(&fake).is_empty(), "{status}");
+            assert!(waiting(&rt), "{status}");
         }
         // A post that is not a permission card, or no thread holds.
         let fake = Arc::new(Fake::console());
+        card(&fake);
         let mut rt = app(&fake, Some("tok"));
         assert_eq!(
-            press(&mut rt, &fake, true, Some(424242)),
+            press(&mut rt, true, Some(424242), Some(KEPT)),
             ["Not sent: open Yard to answer"]
         );
         assert!(permission_writes(&fake).is_empty());
@@ -296,10 +369,10 @@ mod tests {
         card(&fake);
         let mut rt = app(&fake, None);
         assert_eq!(
-            press(&mut rt, &fake, true, Some(19)),
+            press(&mut rt, true, Some(19), Some(KEPT)),
             ["Not sent: sign in to Yard"]
         );
-        assert!(fake.written().is_empty());
+        assert!(permission_writes(&fake).is_empty());
     }
 
     #[test]
@@ -321,22 +394,84 @@ mod tests {
         assert_eq!(fake.token(KEPT), None);
     }
 
+    /// Finding 5235: a notification from console B, delivered, and B taken back since (so A is
+    /// the one console remembered), with a waiting permission on A under the same card id.
     #[test]
-    fn another_consoles_device_still_remembered_writes_nothing() {
+    fn a_notification_from_a_console_no_longer_remembered_sends_nothing() {
         let fake = Arc::new(Fake::console());
         card(&fake);
         let mut rt = app(&fake, Some("tok"));
-        rt.update(|st, _| super::super::notify::remember_device(st, "https://other.example", 7));
+        let reads = reads_of_19(&fake);
         assert_eq!(
-            press(&mut rt, &fake, true, Some(19)),
+            press(&mut rt, true, Some(19), Some(OTHER)),
             ["Not sent: open Yard to answer"]
         );
-        assert!(fake.written().is_empty());
-        // A notification that names no card can not be answered.
-        let mut rt = app(&fake, Some("tok"));
         assert_eq!(
-            press(&mut rt, &fake, false, None),
+            press(&mut rt, false, Some(19), Some(OTHER)),
             ["Not sent: open Yard to answer"]
+        );
+        assert!(permission_writes(&fake).is_empty(), "nothing is written");
+        assert_eq!(reads_of_19(&fake), reads, "the card is not looked up on A");
+        assert!(waiting(&rt));
+    }
+
+    #[test]
+    fn a_notification_that_names_no_console_or_no_card_sends_nothing() {
+        let fake = Arc::new(Fake::console());
+        card(&fake);
+        let mut rt = app(&fake, Some("tok"));
+        let reads = reads_of_19(&fake);
+        for (card, origin) in [(Some(19), None), (None, Some(KEPT)), (None, None)] {
+            assert_eq!(
+                press(&mut rt, true, card, origin),
+                ["Not sent: open Yard to answer"],
+                "{card:?} {origin:?}"
+            );
+        }
+        assert!(permission_writes(&fake).is_empty());
+        assert_eq!(reads_of_19(&fake), reads);
+    }
+
+    #[test]
+    fn with_two_consoles_remembered_the_button_goes_to_the_one_that_sent_it() {
+        let fake = Arc::new(Fake::console());
+        card(&fake);
+        let mut rt = app(&fake, Some("tok"));
+        rt.update(|st, _| super::super::notify::remember_device(st, OTHER, 7));
+        // However the console's address was spelled when its payload was sealed.
+        for spelled in [
+            KEPT.to_owned(),
+            KEPT.to_uppercase(),
+            format!("{KEPT}/"),
+            format!("{KEPT}:443"),
+        ] {
+            assert_eq!(
+                press(&mut rt, true, Some(19), Some(&spelled)),
+                Vec::<String>::new(),
+                "{spelled}"
+            );
+        }
+        let url = format!("{KEPT}/api/permissions/7");
+        assert_eq!(permission_writes(&fake).len(), 4);
+        assert!(permission_writes(&fake).iter().all(|(u, _)| *u == url));
+        assert!(fake.asked().iter().all(|u| !u.starts_with(OTHER)));
+    }
+
+    #[test]
+    fn a_console_is_compared_by_its_canonical_origin() {
+        assert_eq!(canonical("HTTPS://Box.Example:443/"), "https://box.example");
+        assert_eq!(canonical(" https://box.example "), "https://box.example");
+        assert_eq!(
+            canonical("https://box.example:8443"),
+            "https://box.example:8443"
+        );
+        assert_eq!(
+            canonical("http://box.example:443"),
+            "http://box.example:443"
+        );
+        assert_ne!(
+            canonical("https://box.example"),
+            canonical("https://boxx.example")
         );
     }
 }

@@ -979,6 +979,7 @@ impl Pusher {
             device: &device.endpoint,
             environment: device.environment.as_deref().unwrap_or(""),
             key: device.device_key.as_deref(),
+            origin: console.origin.as_deref(),
             hosts: &console.push_hosts,
             topic: &settings.topic,
             token: &token,

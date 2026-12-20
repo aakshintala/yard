@@ -1333,7 +1333,11 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
         use crate::platform::notify::Press;
         pressed.update(move |st, _| match press {
             Press::Open(thread) => notify::pressed(st, thread),
-            Press::Answer { allow, card } => notify_buttons::pressed(st, allow, card),
+            Press::Answer {
+                allow,
+                card,
+                origin,
+            } => notify_buttons::pressed(st, allow, card, origin),
         });
     });
     app.init(move || {
