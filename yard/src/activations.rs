@@ -1176,6 +1176,7 @@ mod inline_tests {
                 first: first.to_string(),
                 means: "One ticket waits.".to_string(),
                 act: vec!["Nothing is needed from you: switchyard has it.".to_string()],
+                controls: Vec::new(),
                 evidence: vec!["Since 10:00".to_string()],
                 detail: None,
                 key: None,
@@ -1240,7 +1241,9 @@ mod inline_tests {
             );
             let [alert] = to(&h, "switchyard").try_into().unwrap();
             assert!(
-                alert.body.starts_with("CI has been queued for "),
+                alert
+                    .body
+                    .starts_with(&format!("{t}: CI has been queued for ")),
                 "{}",
                 alert.body
             );
@@ -1524,7 +1527,7 @@ mod inline_tests {
             );
             assert!(
                 card.body
-                    .contains("Flywheel: the box needs hands One ticket waits."),
+                    .contains("Flywheel: the box needs hands\n\nOne ticket waits."),
                 "{}",
                 card.body
             );

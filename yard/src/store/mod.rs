@@ -246,8 +246,9 @@ pub use pictures::{
 pub use posts::{
     BETWEEN_PAGE, BetweenPage, DmMarks, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE,
     NewPost, OWNER, Post, PostActivation, PostFilter, PostKind, QuestionBody, QuestionDiff,
-    QuestionOption, Silent, Topic, Unstarted, check_headline, check_title, first_line,
-    fit_headline, headed, outside_comments_headline, post_activations, red_main_title,
+    QuestionOption, Silent, TEMPLATE_HEADLINE_CHARS, TEMPLATE_LINE_CHARS, TEMPLATE_LINES,
+    TEMPLATE_TEXT_BYTES, Topic, Unstarted, check_headline, check_title, first_line, fit_headline,
+    fit_template, fit_text, headed, outside_comments_headline, post_activations, red_main_title,
     replaced_text_headline, resolves,
 };
 pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};

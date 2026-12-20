@@ -3,14 +3,17 @@
 //! to `owner`, and for a park whose taker is the owner.
 //!
 //! A card's text is its first line (the headline), one sentence on what it
-//! means, its controls or the "Nothing is needed" line, and the evidence.
-//! A park's `seen`, commands, log names and ids go to the post's `detail`,
+//! means, what is needed or the "Nothing is needed" line, and the evidence,
+//! fitted to the one template of console-api.md ("One template for every
+//! post `yardd` writes"). Its controls and their meanings, what did not fit,
+//! a park's `seen`, commands, log names and ids go to the post's `detail`,
 //! which the console draws closed under "Show the detail".
 
 use rusqlite::{OptionalExtension, params};
 
 use super::posts::{
-    CLOSES, HEADLINE_MAX, NewPost, OWNER, Post, PostKind, RESOLVED_DETAIL, RESOLVES,
+    CLOSES, NewPost, OWNER, Post, PostKind, RESOLVED_DETAIL, RESOLVES, TEMPLATE_HEADLINE_CHARS,
+    fit_text,
 };
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
@@ -42,8 +45,8 @@ pub fn fill(text: impl Into<String>) -> Part {
     Part::Fill(text.replace(['\r', '\n'], " ").trim().to_string())
 }
 
-/// The shortest a cut part gets: one character and "…".
-const CUT_MIN: usize = 4;
+/// The shortest a cut part gets, in characters: one character and "…".
+const CUT_MIN: usize = 2;
 
 /// `text` cut at a character boundary to at most `max` bytes, ending "…".
 pub(crate) fn cut(text: &str, max: usize) -> String {
@@ -61,10 +64,19 @@ pub(crate) fn cut(text: &str, max: usize) -> String {
     format!("{}…", text[..end].trim_end())
 }
 
+/// `text` cut to at most `max` characters, ending "…".
+fn cut_chars(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_string();
+    }
+    let kept: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
+
 /// The first line of a card: its parts joined, and where that passes the
-/// headline's 140 bytes, the filled-in parts cut, the longest first, each at
-/// a character and ending with "…", until it fits. The template's words and
-/// a ticket's id are never cut.
+/// headline's 70 characters, the filled-in parts cut, the longest first,
+/// each ending with "…", until it fits. The template's words and a ticket's
+/// id are never cut.
 pub fn first_line(parts: &[Part]) -> String {
     let mut fills: Vec<String> = parts
         .iter()
@@ -72,34 +84,29 @@ pub fn first_line(parts: &[Part]) -> String {
             Part::Words(text) | Part::Fill(text) => text.clone(),
         })
         .collect();
+    let chars = |text: &String| text.chars().count();
     loop {
-        let total: usize = fills.iter().map(String::len).sum();
-        if total <= HEADLINE_MAX {
+        let total: usize = fills.iter().map(chars).sum();
+        if total <= TEMPLATE_HEADLINE_CHARS {
             break;
         }
         let longest = parts
             .iter()
             .enumerate()
-            .filter(|(i, part)| matches!(part, Part::Fill(_)) && fills[*i].len() > CUT_MIN)
-            .max_by_key(|(i, _)| (fills[*i].len(), std::cmp::Reverse(*i)))
+            .filter(|(i, part)| matches!(part, Part::Fill(_)) && chars(&fills[*i]) > CUT_MIN)
+            .max_by_key(|(i, _)| (chars(&fills[*i]), std::cmp::Reverse(*i)))
             .map(|(i, _)| i);
         let Some(i) = longest else {
             // Only the template's words are left: no template is that long,
             // and this keeps the line a headline whatever it holds.
-            return super::posts::fit_headline(&fills.concat());
+            return super::posts::fit_template(&fills.concat());
         };
-        let target = fills[i]
-            .len()
-            .saturating_sub(total - HEADLINE_MAX)
+        let target = chars(&fills[i])
+            .saturating_sub(total - TEMPLATE_HEADLINE_CHARS)
             .max(CUT_MIN);
-        fills[i] = cut(&fills[i], target);
+        fills[i] = cut_chars(&fills[i], target);
     }
     fills.concat()
-}
-
-/// A ticket named as the rule names one: its title, with its id after.
-pub fn ticket_parts(title: &str, id: TicketId) -> [Part; 2] {
-    [fill(title), words(format!(" ({id})"))]
 }
 
 /// A duration in words: minutes, hours or days, never seconds.
@@ -239,8 +246,12 @@ pub struct Card {
     pub first: String,
     /// One sentence on what is stopped or at risk.
     pub means: String,
-    /// Each control with its effect, or the "Nothing is needed" line.
+    /// What is needed and who does it, or the "Nothing is needed" line.
     pub act: Vec<String>,
+    /// Each control with its effect: the card's buttons, which the detail
+    /// names and the text does not.
+    #[serde(default)]
+    pub controls: Vec<String>,
     /// The facts the lines above rest on.
     pub evidence: Vec<String>,
     /// What goes under "Show the detail": `seen`, commands, logs, ids.
@@ -251,41 +262,22 @@ pub struct Card {
 }
 
 impl Card {
-    /// The post's text: the first line, what it means, the controls or the
+    /// The post's text: the first line, what it means, what is needed or the
     /// "Nothing is needed" line, then the evidence as a list, each part its
-    /// own paragraph.
-    ///
-    /// The text keeps [`BODY_MAX_BYTES`], so the detail and the key keep
-    /// room: where a filled-in part (a reason, an owner's words) is too
-    /// long, the longest of the means and the evidence lines is cut first.
-    /// The first line and the controls are never cut.
+    /// own paragraph, fitted to the one template: at most three lines below
+    /// the headline, each at most 100 characters, at most 300 bytes in all
+    /// ([`fit_text`]). What does not fit opens the stored detail.
     pub fn body(&self) -> String {
-        let mut means = self.means.clone();
-        let mut evidence = self.evidence.clone();
-        loop {
-            let body = self.compose(&means, &evidence);
-            let excess = body.len().saturating_sub(BODY_MAX_BYTES);
-            if excess == 0 {
-                return body;
-            }
-            let longest = evidence
-                .iter_mut()
-                .chain(std::iter::once(&mut means))
-                .max_by_key(|text| text.len())
-                .filter(|text| !text.is_empty());
-            let Some(text) = longest else {
-                // Only the first line and the controls are left.
-                return cut(&body, BODY_MAX_BYTES);
-            };
-            *text = cut(text, text.len().saturating_sub(excess));
-        }
+        fit_text(&self.compose()).0
     }
 
-    fn compose(&self, means: &str, evidence: &[String]) -> String {
+    /// The text before it is fitted.
+    fn compose(&self) -> String {
         let mut parts = vec![self.first.clone()];
-        parts.extend((!means.is_empty()).then(|| means.to_string()));
+        parts.extend((!self.means.is_empty()).then(|| self.means.clone()));
         parts.extend(self.act.iter().cloned());
-        let lines: Vec<String> = evidence
+        let lines: Vec<String> = self
+            .evidence
             .iter()
             .filter(|line| !line.is_empty())
             .map(|line| format!("- {line}"))
@@ -296,6 +288,25 @@ impl Card {
         parts.join("\n\n")
     }
 
+    /// What the stored detail holds before the card's own detail and key:
+    /// the controls, then what of the text did not fit.
+    fn spilled(&self) -> String {
+        let over = fit_text(&self.compose()).1;
+        [self.controls.join("\n"), over]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// The bytes the post holds before the card's own detail: its text, the
+    /// controls and what did not fit. What a writer gives the detail keeps
+    /// [`POST_MAX_BYTES`] less this.
+    pub fn held_len(&self) -> usize {
+        let spilled = self.spilled();
+        self.body().len() + spilled.len() + if spilled.is_empty() { 0 } else { 2 }
+    }
+
     /// The card found again by `key`: the stored detail ends with the line
     /// `card: <key>`.
     pub fn keyed(mut self, key: &str) -> Card {
@@ -303,16 +314,34 @@ impl Card {
         self
     }
 
-    /// What the post stores as its detail: the detail cut so that it and
-    /// the text keep [`POST_MAX_BYTES`], then the key line, which is never
-    /// cut. Empty for a card with neither; a post from `yardd` that is a
-    /// card is the one with a stored detail.
+    /// [`Card::stored_detail`] for a card with no key, `None` when empty: a
+    /// park's notice.
+    pub fn parked_detail(&self) -> Option<String> {
+        Some(self.stored_detail()).filter(|detail| !detail.is_empty())
+    }
+
+    /// What the post stores as its detail: the controls, what of the text
+    /// did not fit, then the detail, cut so that it and the text keep
+    /// [`POST_MAX_BYTES`], then the key line, which is never cut. Empty for
+    /// a card with none of them; a post from `yardd` that is a card is the
+    /// one with a stored detail.
     pub fn stored_detail(&self) -> String {
-        fit_detail(
-            &self.body(),
-            self.detail.as_deref().unwrap_or(""),
-            self.key.as_deref(),
-        )
+        // What spilled is cut so that the card's own detail keeps up to
+        // half of the room: a long line cannot push the detail out.
+        let own = self.detail.clone().unwrap_or_default();
+        let room = POST_MAX_BYTES
+            .saturating_sub(self.body().len())
+            .saturating_sub(self.key.as_deref().map_or(0, |key| key_line(key).len() + 1));
+        let spilled = cut(
+            &self.spilled(),
+            room.saturating_sub(own.len().min(room / 2) + 2),
+        );
+        let detail = [spilled, own]
+            .into_iter()
+            .filter(|part| !part.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        fit_detail(&self.body(), &detail, self.key.as_deref())
     }
 }
 
@@ -383,6 +412,14 @@ impl Store {
     ) -> Result<Post, StoreError> {
         let Some(detail) = detail else {
             return Ok(post);
+        };
+        // What did not fit the text was moved to the detail as it was
+        // written: it stays first, and the key line last.
+        let detail = match post.detail.as_deref().map(str::trim) {
+            Some(over) if !over.is_empty() && !detail.starts_with(over) => {
+                format!("{over}\n\n{detail}")
+            }
+            _ => detail,
         };
         let detail = self.redacted(&detail);
         self.conn.execute(
@@ -625,7 +662,7 @@ pub fn park_controls() -> [String; 2] {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stop {
     pub id: TicketId,
-    /// The ticket's full title, the body's last line.
+    /// The ticket's full title, the detail's first line.
     pub title: String,
     /// The park's step as recorded; `None` for a park with none.
     pub step: Option<String>,
@@ -640,7 +677,7 @@ pub struct Stop {
 
 /// A stop's headline: `<id> stopped in <step>: <cause>`, `stopped before
 /// merge` for a park at merge and `stopped` for one with no step. Cut to the
-/// headline's 140 bytes in the cause only.
+/// headline's 70 characters in the cause only.
 pub fn stop_headline(stop: &Stop) -> String {
     let at = match stop.step.as_deref().map(str::trim) {
         None | Some("") => "stopped".to_string(),
@@ -653,13 +690,27 @@ pub fn stop_headline(stop: &Stop) -> String {
     ])
 }
 
+/// `next` without its trailing command: `Next: unpark it (yard unpark t-5).`
+/// becomes `Next: unpark it.`.
+fn without_command(next: &str) -> String {
+    // Every parenthesis that opens with a command goes, `finding_stuck`'s two.
+    let mut text = next.trim_end().to_string();
+    while let Some(at) = text.find(" (yard ") {
+        let Some(close) = text[at..].find(')').map(|close| at + close) else {
+            break;
+        };
+        text.replace_range(at..=close, "");
+    }
+    text
+}
+
 /// A stop's notice to its taker. The headline; what happened, with who
 /// handed it over and why when it was moved; the `Next:` line; to the owner
 /// as taker, `controls` (the two of the park card unless the park offers
-/// others); and `Ticket: <full title>` last, never cut. It names no one it
-/// waits on: it goes to the taker only. `detail` is the park's fields in the
-/// form they have always had: reason, step, `seen`, logs, the count and the
-/// commands that end it.
+/// others), kept in the detail fold. It names no one it waits on: it goes to
+/// the taker only. The detail opens `Ticket: <full title>`, then `detail`,
+/// the park's fields in the form they have always had: reason, step, `seen`,
+/// logs, the count and the commands that end it.
 pub fn park_card(
     stop: &Stop,
     taker: &str,
@@ -687,20 +738,30 @@ pub fn park_card(
         }
         means.push(line);
     }
-    let mut act = vec![stop.next.clone()];
-    if taker == super::posts::OWNER {
-        act.extend(controls.unwrap_or_else(|| park_controls().to_vec()));
+    let controls = match taker {
+        super::posts::OWNER => controls.unwrap_or_else(|| park_controls().to_vec()),
+        _ => Vec::new(),
+    };
+    let mut ticket = format!("Ticket: {}", stop.title.replace(['\r', '\n'], " ").trim());
+    // The owner's body holds no command (console-api.md): the `Next:` line
+    // without its command, and the line whole in the detail.
+    let next = match taker {
+        super::posts::OWNER => without_command(&stop.next),
+        _ => stop.next.clone(),
+    };
+    if next != stop.next {
+        ticket = format!("{ticket}\n\n{}", stop.next);
     }
-    act.push(format!(
-        "Ticket: {}",
-        stop.title.replace(['\r', '\n'], " ").trim()
-    ));
     Card {
         first: stop_headline(stop),
         means: means.join("\n\n"),
-        act,
+        act: vec![next],
+        controls,
         evidence: Vec::new(),
-        detail: Some(detail),
+        detail: Some(match detail.trim().is_empty() {
+            true => ticket,
+            false => format!("{ticket}\n\n{detail}"),
+        }),
         key: None,
     }
 }
@@ -724,6 +785,7 @@ pub fn host_card(
             ]),
             means: "Reviews and verifies wait until it connects.".to_string(),
             act: vec![nothing_needed("Yard carries on when it connects.")],
+            controls: Vec::new(),
             evidence: vec![format!("Down since {}", when_words(since, now))],
             detail: None,
             key: None,
@@ -736,13 +798,14 @@ pub fn host_card(
             words(when),
         ]),
         means: format!("{} on it.", tickets_wait(waiting)),
-        act: vec![
-            "Nothing is needed while it may return.".to_string(),
-            format!(
-                "If it is gone for good, {forgetter} forgets it: its tickets stop and go to \
-                 roles, and work on it that was not pushed is lost."
-            ),
+        act: vec![format!(
+            "Nothing is needed while it may return. If it is gone, {forgetter} forgets it."
+        )],
+        controls: vec![
             ask(forgetter),
+            "Forgetting a host stops its tickets and hands them to roles; work on it that was \
+             not pushed is lost."
+                .to_string(),
         ],
         evidence: vec![format!("Down since {}", when_words(since, now))],
         detail: Some(format!("yard host forget {host}")),
@@ -786,6 +849,7 @@ pub fn github_card(repo: &str, open_ms: i64, waiting: usize, detail: Option<&str
         ]),
         means: format!("{}.", tickets_wait(waiting)),
         act: vec![nothing_needed("Yard carries on when it answers.")],
+        controls: Vec::new(),
         evidence: Vec::new(),
         detail: detail.map(str::to_string),
         key: None,
@@ -793,24 +857,15 @@ pub fn github_card(repo: &str, open_ms: i64, waiting: usize, detail: Option<&str
 }
 
 /// A required check has been queued past the limit on a ticket's head.
-pub fn queued_card(
-    title: &str,
-    id: TicketId,
-    open_ms: i64,
-    waiting: usize,
-    detail: Option<&str>,
-) -> Card {
-    let [name, id_part] = ticket_parts(title, id);
+pub fn queued_card(id: TicketId, open_ms: i64, waiting: usize, detail: Option<&str>) -> Card {
     Card {
         first: first_line(&[
-            words("CI has been queued for "),
+            words(format!("{id}: CI has been queued for ")),
             words(duration_words(open_ms)),
-            words(" on "),
-            name,
-            id_part,
         ]),
         means: format!("{}.", tickets_wait(waiting)),
         act: vec![nothing_needed("Yard carries on when it starts.")],
+        controls: Vec::new(),
         evidence: Vec::new(),
         detail: detail.map(str::to_string),
         key: None,
@@ -879,7 +934,8 @@ pub fn token_cap_card(role: &str, used: u64, cap: u64, turns: Timestamp, now: Ti
             words(" has used its tokens for today"),
         ]),
         means: format!("Its work waits until {}.", clock_words(turns, now)),
-        act: vec![ask(role)],
+        act: Vec::new(),
+        controls: vec![ask(role)],
         evidence: vec![
             format!("Used {} tokens", tokens_words(used, cap)),
             "The cap is [max_tokens_per_day](#settings)".to_string(),
@@ -910,12 +966,13 @@ pub fn ended_words(reason: &str) -> &'static str {
 pub fn failed_twice_card(role: &str, doing: Vec<Part>, reason: &str, looker: &str) -> Card {
     let mut parts = vec![fill(cap(role)), words(" failed twice on ")];
     parts.extend(doing);
-    parts.push(words(" and was not restarted"));
+    parts.push(words(", not restarted"));
     Card {
         first: first_line(&parts),
-        means: "Yard will not start it again by itself.".to_string(),
-        act: vec![format!("{} looks at why.", cap(looker)), ask(looker)],
-        evidence: vec![format!("It ended {} both times", ended_words(reason))],
+        means: format!("It ended {} both times.", ended_words(reason)),
+        act: vec![format!("{} looks at why.", cap(looker))],
+        controls: vec![ask(looker)],
+        evidence: Vec::new(),
         detail: None,
         key: None,
     }
@@ -926,10 +983,10 @@ pub fn recorded_answer_card(role: &str, text: &str, said: Timestamp, now: Timest
     Card {
         first: first_line(&[fill(cap(role)), words(" recorded an answer as yours")]),
         means: "It counts as your answer from when you said it.".to_string(),
-        act: vec![
-            "If you did not say this, retract it under Settings, Answers recorded for you."
-                .to_string(),
+        act: vec!["If you did not say this, retract it under Settings.".to_string()],
+        controls: vec![
             ask(role),
+            "Retract: under Settings, Answers recorded for you".to_string(),
         ],
         evidence: vec![
             format!("\"{}\"", text.trim()),
@@ -941,9 +998,45 @@ pub fn recorded_answer_card(role: &str, text: &str, said: Timestamp, now: Timest
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    use crate::store::OWNER;
+    use crate::store::{
+        OWNER, TEMPLATE_HEADLINE_CHARS, TEMPLATE_LINE_CHARS, TEMPLATE_LINES, TEMPLATE_TEXT_BYTES,
+    };
+
+    /// `text` keeps the one template: a headline of at most 70 characters,
+    /// then at most three lines, each at most 100 characters, at most 300
+    /// bytes in all.
+    pub(crate) fn assert_budget(name: &str, text: &str) {
+        let first = text.lines().next().unwrap_or_default();
+        assert!(
+            first.chars().count() <= TEMPLATE_HEADLINE_CHARS,
+            "{name}: headline of {} characters: {first}",
+            first.chars().count()
+        );
+        let lines: Vec<&str> = text
+            .lines()
+            .skip(1)
+            .filter(|l| !l.trim().is_empty())
+            .collect();
+        assert!(
+            lines.len() <= TEMPLATE_LINES,
+            "{name}: {} lines: {text}",
+            lines.len()
+        );
+        for line in &lines {
+            assert!(
+                line.chars().count() <= TEMPLATE_LINE_CHARS,
+                "{name}: a line of {} characters: {line}",
+                line.chars().count()
+            );
+        }
+        assert!(
+            text.len() <= TEMPLATE_TEXT_BYTES,
+            "{name}: {} bytes: {text}",
+            text.len()
+        );
+    }
 
     #[test]
     fn a_line_that_fits_is_left_whole() {
@@ -952,16 +1045,19 @@ mod tests {
     }
 
     #[test]
-    fn a_long_title_is_cut_and_the_id_and_words_are_kept() {
-        let title = "A very long title ".repeat(12);
-        let [name, id] = ticket_parts(&title, TicketId(329));
-        let line = first_line(&[name, id, words(" can merge only past a failing check")]);
-        assert!(line.len() <= HEADLINE_MAX, "{} bytes: {line}", line.len());
+    fn a_long_name_is_cut_and_the_id_and_words_are_kept() {
+        let name = "A very long host name ".repeat(12);
+        let line = first_line(&[
+            words("t-329: "),
+            fill(&name),
+            words(" can merge only past a failing check"),
+        ]);
+        assert_eq!(line.chars().count(), TEMPLATE_HEADLINE_CHARS, "{line}");
+        assert!(line.starts_with("t-329: A very long"), "{line}");
         assert!(
-            line.ends_with("… (t-329) can merge only past a failing check"),
+            line.ends_with("… can merge only past a failing check"),
             "{line}"
         );
-        assert!(line.starts_with("A very long title"), "{line}");
     }
 
     #[test]
@@ -974,7 +1070,7 @@ mod tests {
             fill(check.trim()),
             words(" failed"),
         ]);
-        assert!(line.len() <= HEADLINE_MAX, "{line}");
+        assert!(line.chars().count() <= TEMPLATE_HEADLINE_CHARS, "{line}");
         assert!(
             line.starts_with("Main is red on yard: integration-tests"),
             "{line}"
@@ -987,18 +1083,17 @@ mod tests {
         let a = "a".repeat(120);
         let b = "b".repeat(100);
         let line = first_line(&[fill(&a), words(" and "), fill(&b)]);
-        assert!(line.len() <= HEADLINE_MAX, "{line}");
+        assert!(line.chars().count() <= TEMPLATE_HEADLINE_CHARS, "{line}");
         assert!(line.contains(" and "), "{line}");
-        assert!(line.matches('…').count() >= 1, "{line}");
+        assert_eq!(line.matches('…').count(), 2, "{line}");
     }
 
     #[test]
-    fn a_cut_lands_on_a_character_boundary() {
-        let title = "é".repeat(100);
-        let [name, id] = ticket_parts(&title, TicketId(1));
-        let line = first_line(&[name, id, words(" is stopped: The build job failed")]);
-        assert!(line.len() <= HEADLINE_MAX);
-        assert!(line.contains("… (t-1) is stopped"), "{line}");
+    fn a_cut_counts_characters_not_bytes() {
+        let name = "é".repeat(100);
+        let line = first_line(&[fill(&name), words(" (t-1) is stopped")]);
+        assert_eq!(line.chars().count(), TEMPLATE_HEADLINE_CHARS, "{line}");
+        assert!(line.ends_with("é… (t-1) is stopped"), "{line}");
     }
 
     #[test]
@@ -1007,16 +1102,22 @@ mod tests {
             first: "First".into(),
             means: "It means".into(),
             act: vec![nothing_needed("flywheel has it.")],
+            controls: vec![ask("flywheel")],
             evidence: vec!["one".into(), "two".into()],
             detail: Some("seen".into()),
             key: None,
         };
+        // The fourth line goes to the detail, after the controls.
         assert_eq!(
             card.body(),
-            "First\n\nIt means\n\nNothing is needed from you: flywheel has it.\n\n- one\n- two"
+            "First\n\nIt means\n\nNothing is needed from you: flywheel has it.\n\n- one"
         );
-        assert_eq!(card.stored_detail(), "seen");
-        assert_eq!(card.keyed("k").stored_detail(), "seen\ncard: k");
+        let controls = ask("flywheel");
+        assert_eq!(card.stored_detail(), format!("{controls}\n\n- two\n\nseen"));
+        assert_eq!(
+            card.keyed("k").stored_detail(),
+            format!("{controls}\n\n- two\n\nseen\ncard: k")
+        );
     }
 
     const NOW: Timestamp = Timestamp(1_796_216_400_000);
@@ -1088,7 +1189,7 @@ mod tests {
             ("github", github_card("o/r", 45 * 60_000, 2, Some(SEEN))),
             (
                 "queued",
-                queued_card("Fix it", TicketId(5), 45 * 60_000, 1, Some(SEEN)),
+                queued_card(TicketId(5), 45 * 60_000, 1, Some(SEEN)),
             ),
             (
                 "token cap",
@@ -1106,12 +1207,7 @@ mod tests {
             ),
             (
                 "failed twice on a ticket",
-                failed_twice_card(
-                    "builder",
-                    ticket_parts("Fix it", TicketId(5)).into(),
-                    "timeout",
-                    "flywheel",
-                ),
+                failed_twice_card("builder", vec![words("t-5")], "timeout", "flywheel"),
             ),
             (
                 "recorded answer",
@@ -1144,7 +1240,7 @@ mod tests {
             assert!(!seconds.is_match(&text), "{name}: seconds in {text}");
             assert!(!sha.is_match(&text), "{name}: a commit id in {text}");
             assert!(!text.contains("seen_marker"), "{name}: seen in {text}");
-            assert!(card.first.len() <= HEADLINE_MAX, "{name}: {}", card.first);
+            assert_budget(name, &card.body());
             assert!(
                 text.starts_with(&card.first),
                 "{name}: the text starts with its first line"
@@ -1170,14 +1266,23 @@ mod tests {
         );
         assert_eq!(
             card.act,
-            vec![
-                "Next: read the failing check, then unpark with a ruling (yard unpark t-5 --ruling <text>).".to_string(),
-                "Let it continue: the ticket runs again from where it stopped, with your note if you give one".to_string(),
-                "Hand to a role: the stop and this thread go to the role you pick, with your reason".to_string(),
-                "Ticket: Fix it".to_string(),
-            ]
+            vec!["Next: read the failing check, then unpark with a ruling.".to_string()]
         );
-        assert_eq!(card.detail.as_deref(), Some("reason: ci_failed"));
+        assert_eq!(card.controls, park_controls().to_vec());
+        assert_eq!(
+            card.detail.as_deref(),
+            Some(
+                "Ticket: Fix it\n\nNext: read the failing check, then unpark with a ruling \
+                 (yard unpark t-5 --ruling <text>).\n\nreason: ci_failed"
+            )
+        );
+        // The controls and the title are in the detail, not the text.
+        let body = card.body();
+        assert!(
+            !body.contains("Let it continue") && !body.contains("Ticket:"),
+            "{body}"
+        );
+        assert!(card.stored_detail().starts_with("Let it continue: "));
     }
 
     #[test]
@@ -1209,13 +1314,11 @@ mod tests {
             )
         );
         assert_eq!(card.means, "3 tickets wait on it.");
-        assert_eq!(card.act[0], "Nothing is needed while it may return.");
-        assert!(
-            card.act[1].starts_with("If it is gone for good, switchyard forgets it"),
-            "{:?}",
-            card.act
+        assert_eq!(
+            card.act,
+            vec!["Nothing is needed while it may return. If it is gone, switchyard forgets it."]
         );
-        assert_eq!(card.act[2], ask("switchyard"));
+        assert_eq!(card.controls[0], ask("switchyard"));
         assert_eq!(card.detail.as_deref(), Some("yard host forget lane-host"));
         let review = host_card("review", true, since, NOW, 0, "switchyard");
         assert_eq!(
@@ -1244,11 +1347,8 @@ mod tests {
             github.act,
             vec![nothing_needed("Yard carries on when it answers.")]
         );
-        let queued = queued_card("Fix it", TicketId(5), 45 * 60_000, 1, None);
-        assert_eq!(
-            queued.first,
-            "CI has been queued for 45 minutes on Fix it (t-5)"
-        );
+        let queued = queued_card(TicketId(5), 45 * 60_000, 1, None);
+        assert_eq!(queued.first, "t-5: CI has been queued for 45 minutes");
         assert_eq!(queued.means, "1 ticket waits.");
         assert_eq!(
             queued.act,
@@ -1265,7 +1365,8 @@ mod tests {
             card.means,
             format!("Its work waits until {}.", clock_words(turns, NOW))
         );
-        assert_eq!(card.act, vec![ask("builder")]);
+        assert!(card.act.is_empty());
+        assert_eq!(card.controls, vec![ask("builder")]);
         assert_eq!(
             card.evidence,
             vec![
@@ -1278,30 +1379,19 @@ mod tests {
 
     #[test]
     fn the_failed_twice_card_names_the_role_and_carries_ask() {
-        let long = "A ticket title far too long for one line of a headline ".repeat(4);
-        let card = failed_twice_card(
-            "builder",
-            ticket_parts(&long, TicketId(5)).into(),
-            "unsettled",
-            "flywheel",
-        );
-        assert!(
-            card.first
-                .starts_with("Builder failed twice on A ticket title"),
-            "{}",
-            card.first
-        );
-        assert!(
-            card.first.ends_with("… (t-5) and was not restarted"),
-            "{}",
-            card.first
-        );
-        assert_eq!(card.means, "Yard will not start it again by itself.");
+        let card = failed_twice_card("coordinator", vec![words("t-924")], "unsettled", "flywheel");
         assert_eq!(
-            card.act,
-            vec!["Flywheel looks at why.".to_string(), ask("flywheel")]
+            card.first,
+            "Coordinator failed twice on t-924, not restarted"
         );
-        assert!(card.act[1].starts_with("Ask flywheel: "));
+        assert_eq!(
+            card.means,
+            "It ended without settling what it was started for both times."
+        );
+        assert_eq!(card.act, vec!["Flywheel looks at why.".to_string()]);
+        assert_eq!(card.controls, vec![ask("flywheel")]);
+        assert!(!card.body().contains("Ask flywheel"));
+        assert!(card.stored_detail().starts_with("Ask flywheel: "));
     }
 
     #[test]
@@ -1315,12 +1405,9 @@ mod tests {
         );
         assert_eq!(
             card.act,
-            vec![
-                "If you did not say this, retract it under Settings, Answers recorded for you."
-                    .to_string(),
-                ask("surveyor"),
-            ]
+            vec!["If you did not say this, retract it under Settings.".to_string()]
         );
+        assert_eq!(card.controls[0], ask("surveyor"));
         assert_eq!(
             card.evidence,
             vec![
@@ -1352,7 +1439,7 @@ mod tests {
     }
 
     #[test]
-    fn a_long_body_is_cut_so_that_body_detail_and_key_keep_the_limit() {
+    fn a_long_body_is_fitted_and_body_detail_and_key_keep_the_limit() {
         let long = "w".repeat(POST_MAX_BYTES * 2);
         let key = "recorded t-5";
         let cards = [
@@ -1376,6 +1463,7 @@ mod tests {
             let card = card.keyed(key);
             let body = card.body();
             let stored = card.stored_detail();
+            assert_budget("long", &body);
             assert!(
                 body.len() + stored.len() <= POST_MAX_BYTES,
                 "{} + {}",
@@ -1386,12 +1474,75 @@ mod tests {
                 stored.ends_with(&format!("card: {key}")),
                 "the key is whole"
             );
-            assert!(!stored.contains('…') || stored.len() > key.len() + 7);
-            // The first line and the controls stay whole.
-            assert!(body.starts_with(&card.first), "{}", &body[..80]);
-            for control in &card.act {
-                assert!(body.contains(control.as_str()), "{control}");
+            // The first line stays whole, and the controls open the detail.
+            assert!(body.starts_with(&card.first), "{body}");
+            for control in &card.controls {
+                assert!(stored.contains(control.as_str()), "{control}");
             }
+        }
+    }
+
+    /// The opening line the owner's copy of an alert gets keeps its own
+    /// line: with it, the failed-twice card of #8960 keeps the template.
+    #[test]
+    fn the_failed_twice_card_with_its_opening_keeps_the_template() {
+        let mut card = failed_twice_card(
+            "coordinator",
+            vec![words("t-924")],
+            "unsettled",
+            "coordinator",
+        );
+        card.means = format!(
+            "This is about coordinator, which would have had it.\n\n{}",
+            card.means
+        );
+        let body = card.body();
+        assert_budget("failed twice", &body);
+        assert_eq!(
+            body,
+            "Coordinator failed twice on t-924, not restarted\n\n\
+             This is about coordinator, which would have had it.\n\n\
+             It ended without settling what it was started for both times.\n\n\
+             Coordinator looks at why."
+        );
+    }
+
+    /// Every card, fed the longest names and words it takes, keeps the one
+    /// template.
+    #[test]
+    fn every_card_fed_long_words_keeps_the_template() {
+        let long = "word ".repeat(80);
+        let at = Timestamp(NOW.0 - 30 * HOUR);
+        let stop = Stop {
+            title: long.clone(),
+            cause: long.clone(),
+            happened: long.clone(),
+            step: Some(long.clone()),
+            ..stop()
+        };
+        let moved = Moved {
+            why: long.clone(),
+            ..moved()
+        };
+        let cards = [
+            park_card(&stop, OWNER, Some(&moved), None, NOW, long.clone()),
+            park_card(&stop, "switchyard", Some(&moved), None, NOW, long.clone()),
+            host_refused(host_card(&long, false, at, NOW, 300, &long), &long),
+            host_card("review", true, at, NOW, 0, "switchyard"),
+            github_card(&long, 300 * HOUR, 300, Some(&long)),
+            queued_card(TicketId(123_456), 300 * HOUR, 300, Some(&long)),
+            token_cap_card(&long, u64::MAX, u64::MAX, at, NOW),
+            failed_twice_card(&long, vec![words("t-123456")], "compacted", &long),
+            failed_twice_card(
+                "builder",
+                vec![words("the thread "), fill(&long)],
+                "x",
+                "flywheel",
+            ),
+            recorded_answer_card(&long, &long, at, NOW),
+        ];
+        for card in cards {
+            assert_budget(&card.first, &card.body());
         }
     }
 

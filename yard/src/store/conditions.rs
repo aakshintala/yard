@@ -116,7 +116,6 @@ fn minutes(since: i64, now: i64) -> i64 {
     (now - since).max(0) / 60_000
 }
 
-/// The alert for condition `name`, open `minutes` with `tickets` waiting.
 /// Whether quota reason `why` says `provider` is out: as
 /// [`crate::store::quota`] writes it, `<provider> depleted`, with or without
 /// ` until <reset>`, whatever the reset.
@@ -126,8 +125,30 @@ fn names_out(why: &str, provider: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(" until "))
 }
 
+/// The alert for condition `name`, open `minutes` with `tickets` waiting,
+/// in the one template (console-api.md, "One template for every post
+/// `yardd` writes"): `Wait <name>: <what is wrong>`, then the sentence that
+/// says it whole, then `detail`. What passes the template's three lines is
+/// kept in the post's detail.
 fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) -> String {
     let (kind, what) = name.split_once(':').unwrap_or((name, ""));
+    let short = match kind {
+        "github" => "GitHub does not answer".to_string(),
+        "host" => match what.rsplit_once(':') {
+            Some((_, "harness")) => "no harness entry for the step".to_string(),
+            Some((_, limit)) => format!("past its {limit} floor"),
+            None => "its worker is not connected".to_string(),
+        },
+        "main" => "main is red".to_string(),
+        "release" => "the nightly release is red".to_string(),
+        "ci" => "checks wait past the limit".to_string(),
+        "quota" => "no model entry has quota".to_string(),
+        "fit" => "no host can run the pipeline".to_string(),
+        "stall" => "no event for 45 minutes".to_string(),
+        "churn" => "goes round without moving on".to_string(),
+        "idle" => "lanes free while tickets wait".to_string(),
+        _ => format!("open {minutes} minutes"),
+    };
     let head = match kind {
         "github" if what.is_empty() => {
             format!("GitHub has not answered for {minutes} minutes; {tickets} tickets wait on it.")
@@ -180,10 +201,13 @@ fn alert_body(name: &str, minutes: i64, tickets: usize, detail: Option<&str>) ->
     let body = match (head.is_empty(), detail) {
         (true, Some(detail)) => detail.to_string(),
         (true, None) => format!("{name} has been open {minutes} minutes."),
-        (false, Some(detail)) => format!("{head} {detail}"),
+        (false, Some(detail)) => format!("{head}\n\n{detail}"),
         (false, None) => head,
     };
-    format!("Wait {name}: {body}")
+    format!(
+        "{}\n\n{body}",
+        super::fit_template(&format!("Wait {name}: {short}"))
+    )
 }
 
 /// The headline of the alert that `repo`'s release run is red (order.md,
@@ -1161,7 +1185,7 @@ impl Store {
                     )
                     .optional()?;
                 match first.map(|id| self.ticket(TicketId(id))).transpose()? {
-                    Some(ticket) => queued_card(&ticket.title, ticket.id, open_ms, waiting, detail),
+                    Some(ticket) => queued_card(ticket.id, open_ms, waiting, detail),
                     None => return Ok(None),
                 }
             }
@@ -1215,6 +1239,16 @@ mod tests {
 
     /// The posts sent to `addressee`, and each later post in a thread one of
     /// them started: a close is addressed to `all`, its thread's subscribers.
+    /// A post's text and its detail: what passes the template's three
+    /// lines is kept in the detail.
+    fn whole(post: &Post) -> String {
+        format!(
+            "{}\n{}",
+            post.body,
+            post.detail.as_deref().unwrap_or_default()
+        )
+    }
+
     fn posts_to(store: &Store, addressee: &str) -> Vec<Post> {
         let posts = store.posts_since(crate::types::Timestamp(0)).unwrap();
         let roots: Vec<i64> = posts
@@ -1327,6 +1361,7 @@ mod tests {
                 first: "Box is down".to_string(),
                 means: "One ticket waits.".to_string(),
                 act: Vec::new(),
+                controls: Vec::new(),
                 evidence: Vec::new(),
                 detail: None,
                 key: None,
@@ -1401,7 +1436,7 @@ mod tests {
         );
         let alerts = posts_to(&store, "switchyard");
         assert_eq!(alerts.len(), 1, "{alerts:?}");
-        assert!(alerts[0].body.contains(detail), "{}", alerts[0].body);
+        assert!(whole(&alerts[0]).contains(detail), "{}", whole(&alerts[0]));
 
         // Any other post still has the host masked, including the next
         // one the alert's own write made.
@@ -1503,8 +1538,8 @@ mod tests {
         assert_eq!(store.alert_due_conditions(30).unwrap(), 1);
         assert_eq!(store.alert_due_conditions(30).unwrap(), 0);
         let alert = &posts_to(&store, "flywheel")[0];
-        assert!(alert.body.contains("2 tickets"), "{}", alert.body);
-        assert!(alert.body.contains("ci (run 7)"), "{}", alert.body);
+        assert!(whole(alert).contains("2 tickets"), "{}", whole(alert));
+        assert!(whole(alert).contains("ci (run 7)"), "{}", whole(alert));
         assert!(store.condition_close("main:r").unwrap());
         assert!(!store.condition_close("main:r").unwrap());
         let posts = posts_to(&store, "flywheel");
@@ -1549,11 +1584,12 @@ mod tests {
         assert_eq!(store.alert_due_conditions(30).unwrap(), 0);
         let alert = &posts_to(&store, "switchyard")[0];
         for part in [
-            "Wait host:mac:harness: mac can run no harness entry",
+            "Wait host:mac:harness: no harness entry for the step",
+            "mac can run no harness entry",
             "2 tickets wait on it",
             &format!("{a} at build; {b} at review"),
         ] {
-            assert!(alert.body.contains(part), "{part}: {}", alert.body);
+            assert!(whole(alert).contains(part), "{part}: {}", whole(alert));
         }
         // One lets go: its line goes, and the condition stays open.
         assert!(!store.condition_release(&name, a).unwrap());
@@ -1706,7 +1742,7 @@ mod tests {
         clock.advance(std::time::Duration::from_secs(40 * 60));
         assert!(store.condition_alert(name, 30, None).unwrap());
         let alerts = posts_to(&store, "flywheel");
-        let body = &alerts.last().unwrap().body;
+        let body = &whole(alerts.last().unwrap());
         for named in [&x, &y, "until", &small.to_string(), &deep.to_string()] {
             assert!(body.contains(named), "{body}");
         }
@@ -1739,7 +1775,7 @@ mod tests {
         assert!(store.condition_alert(name, 30, None).unwrap());
 
         let alerts = posts_to(&store, "flywheel");
-        let body = &alerts.last().unwrap().body;
+        let body = &whole(alerts.last().unwrap());
         assert!(body.contains(&format!("{now} ({small})")), "{body}");
         assert!(!body.contains(&old), "{body}");
     }

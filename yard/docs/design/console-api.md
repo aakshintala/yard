@@ -795,7 +795,7 @@ A post's first line is its headline: at most 140 bytes, and a role's or a lane's
 
 `yardd` cannot check that a headline is plain. The activation preamble, `briefs/activation.md`, states the rule, with one good and one bad example: a verb, and what the reader should now know or do; and in a thread the owner is subscribed to, no ticket or post ids and no names of yard's parts. Between roles an id is often the plainest word. The preamble's lines on posting also say, in one sentence, that a body is Markdown and that a diagram, a table aligned by spaces or a command goes inside a ``` fence; `yard post --help` says the same, and `yard post` warns on a body laid out as plain text (contracts.md, Board). The self-improvement run reads the owner's "Summarise" presses per role as a signal that headlines did not do their job.
 
-`yardd`'s templates write the headline as the first line. A post `yardd` addresses to `owner` takes the first line of its card (What `yardd` posts), and a stop's notice the line "A stop's notice" gives. A post that records an answer the owner gave (`yard answer --owner-said`, `yard decision record --owner-said`) takes its first line from `yardd`'s template, the option's key and label, not from the recording role's words. The other templates: plain words; no ticket id, post id, reason code or name of a part of yard, since the thread carries the ticket; a full sentence with no final full stop; `{role}` is the role's name as configured. A template is never refused: newlines become spaces, and one over 140 bytes is cut at a character boundary to at most 137 bytes with "…" appended.
+`yardd`'s templates write the headline as the first line. A post `yardd` addresses to `owner` takes the first line of its card (What `yardd` posts), and a stop's notice the line "A stop's notice" gives. A post that records an answer the owner gave (`yard answer --owner-said`, `yard decision record --owner-said`) takes its first line from `yardd`'s template, the option's key and label, not from the recording role's words. The other templates: plain words; no ticket id, post id, reason code or name of a part of yard, since the thread carries the ticket; a full sentence with no final full stop; `{role}` is the role's name as configured. A template is never refused: newlines become spaces, and one over the template headline's 70 characters is cut at a character boundary to 69 characters with "…" appended ("One template for every post `yardd` writes" below).
 
 | Post | First line |
 |---|---|
@@ -973,9 +973,9 @@ One rule holds for every post `yardd` addresses to `owner`, and for a park whose
 
 | Part | Rule |
 |---|---|
-| The first line | What happened, as a sentence a person outside the factory can read. A host and a repo are named by name. This line is the headline and the row in Inbox. Where it would pass the headline's 140 bytes, the parts filled in from data (a title, a check's name, a repo, a host, what a role was doing) are cut, the longest first, each at a character and ending with "…", until it fits; the template's own words and a ticket's id are never cut, and no template's fixed words with an id pass 100 bytes |
+| The first line | What happened, as a sentence a person outside the factory can read. A host and a repo are named by name. This line is the headline and the row in Inbox. It names a ticket by its id, never its title. Where it would pass the template headline's 70 characters, the parts filled in from data (a check's name, a repo, a host, what a role was doing) are cut, the longest first, each at a character and ending with "…", until it fits; the template's own words and a ticket's id are never cut, and no template's fixed words with an id pass 70 characters |
 | What it means | One sentence on what is stopped or at risk: "<n> tickets on it wait", "Yard will not merge it", "Its work waits until tomorrow" |
-| What you can do | Each way out as a control on the card with one line on its effect: a line that starts "Ask <role>: " is drawn as that button. A card with no control says "Nothing is needed from you" and who has it. Where that is always so, it is not a post: it is an Activity entry or a line on System. A card that names a role carries "Ask <role>", which starts a thread to that role with the card's first line quoted. Every alert card carries "Dismiss" last, with the line "Takes it out of Needs you. Yard still resolves it when its cause ends." (Needs you, Dismiss). Dismiss is not a way out: a card whose only control is Dismiss still says "Nothing is needed from you" |
+| What you can do | Each way out as a control on the card with one line on its effect: a line that starts "Ask <role>: " is drawn as that button. Controls are kept in the detail, first, never in the body. A card with no control says "Nothing is needed from you" and who has it. Where that is always so, it is not a post: it is an Activity entry or a line on System. A card that names a role carries "Ask <role>", which starts a thread to that role with the card's first line quoted. Every alert card carries "Dismiss" last, with the line "Takes it out of Needs you. Yard still resolves it when its cause ends." (Needs you, Dismiss). Dismiss is not a way out: a card whose only control is Dismiss still says "Nothing is needed from you" |
 | The evidence | The facts the first lines rest on, set out: check names, paths, counts. A time is the owner's local time (the zone of `[console] time_zone`, by default the host's) and how long ago; a duration is in minutes, hours or days. Never a count of seconds or milliseconds, never a full commit id (seven characters, linked when the commit is on GitHub) |
 | The detail | A park's `seen` text, a command, a job's log names, a working directory and JSON go under "Show the detail", closed. Nothing above it depends on reading it. The post carries its detail apart from its text |
 | Commands | A `yard` command is never the owner's way out. Where only a command does it, the card names the role that runs it, and the owner's reply reaches that role ("A reply to `yardd`" below) |
@@ -989,14 +989,14 @@ The cards, by that rule:
 | Card | First line | What it means, and what you can do |
 |---|---|---|
 | A park whose taker is the owner | The stop's headline ("A stop's notice" below) | Who handed it over and why, when it was moved. Controls: "Let it continue" and "Hand to a role", the two console writes parks.md gives the owner, each with its effect. The fields `reason`, `step`, `seen`, `logs` and the count are the detail |
-| The `permissions:` question | "<Ticket title> (<id>): a workflow's permissions change" | "The `permissions:` question" below |
+| The `permissions:` question | "<id>: a workflow's permissions change" | "The `permissions:` question" below |
 | A host is down | "<Host> has been unreachable since <time>" | "<n> tickets on it wait." It stays an alert: only the owner may know the machine is gone for good. Nothing is needed while it may return; the card names the role that forgets a host, and says what forgetting does: its tickets stop and go to roles, and work on it that was not pushed is lost |
-| GitHub does not answer for a repo; a check has been queued too long | "GitHub has not answered for <repo> for <duration>", "CI has been queued for <duration> on <title> (<id>)" | How many tickets wait. "Nothing is needed from you: Yard carries on when it answers." |
-| A taker has left a park unanswered (parks.md, the stale alert) | "<Role> has not answered <title> (<id>) for <duration>" | "The ticket is stopped until someone takes it." Why it stopped, by the reason's headline. Control: "Hand to a role", with its effect |
+| GitHub does not answer for a repo; a check has been queued too long | "GitHub has not answered for <repo> for <duration>", "<id>: CI has been queued for <duration>" | How many tickets wait. "Nothing is needed from you: Yard carries on when it answers." |
+| A taker has left a park unanswered (parks.md, the stale alert) | "<id> stopped for <duration>; <taker> has not acted" | "The ticket is stopped until someone takes it." Why it stopped, by the reason's headline. Control: "Hand to a role", with its effect |
 | Main is red | "Main is red on <repo>: <check> failed" | "Merges are held until it is green." The check, linked, and the commit that turned it red. "Nothing is needed from you: <role> has it." It is resolved with "Main is green again; <n> merges were held" |
 | A role asks to merge past a failing check | None of `yardd`'s: the role's question is the card. A `ci_failed` park goes to the role that takes it and to nobody else: the owner gets no card, no Inbox entry and no notification for it, and the park shows on the ticket and in System as any park does. Only a role that judges a merge past the check warranted asks the owner, with an ordinary question (`yard post --from <role> --to owner --kind question --ticket <id>`) | The role's reasons and the checks, linked: why the failure is not the change's fault, why waiting for a fix is worse, and the pull request. Under any question to the owner whose ticket's last record is a `ci_failed` park, the console adds "Yard will not merge it. Merging past it is yours alone, on GitHub", with the pull request's link (`GET /api/topics/{id}` gives `ci_failed`: `{pr, pr_url}` while that is so, else null; the words are the console's). The owner answers by replying in the thread; there is no merge control, since yard never merges past red CI |
 | A role reached its day's token cap | "<Role> has used its tokens for today" | Used and cap in words ("12.4 of 12 million"). "Its work waits until <local time>." The evidence names the cap as the link `[max_tokens_per_day](#settings)`. "Ask <role>" is carried for the capped role |
-| An activation ended badly twice | "<Role> failed twice on <what it was doing> and was not restarted" | How it ended, in words. "Yard will not start it again by itself." No control: restarting a role acts only on one that is running, and this one is not. The card names the role `console.yardd_replies_to` gives, which looks at why, with "Ask <role>" |
+| An activation ended badly twice | "<Role> failed twice on <what it was doing>, not restarted", such as "Coordinator failed twice on t-924, not restarted" | How it ended, in words. "Yard will not start it again by itself." No control: restarting a role acts only on one that is running, and this one is not. The card names the role `console.yardd_replies_to` gives, which looks at why, with "Ask <role>" |
 | Recorded as your answer | "<Role> recorded an answer as yours" | The words, quoted, and when. "If you did not say this, retract it under Settings, Answers recorded for you." and "Ask <role>" for the role that recorded it |
 
 The host, GitHub, queued-check, token-cap and failed-activation cards go first to a role ("Alerts a role acts on" below); this table is what the owner reads when one reaches the owner.
@@ -1086,15 +1086,15 @@ A park opens no thread. It is an entry in the ticket page's Activity and a notic
 
 | Part | Rule |
 |---|---|
-| Headline | `<id> stopped in <step>: <cause>`, such as `t-596 stopped in diagnose: the box was overloaded`. `<step>` is the park's step as recorded; a park at merge reads `stopped before merge`, one with no step `stopped`. Cut to 140 bytes in the cause only, at a character boundary with "…" |
+| Headline | `<id> stopped in <step>: <cause>`, such as `t-596 stopped in diagnose: the box was overloaded`. `<step>` is the park's step as recorded; a park at merge reads `stopped before merge`, one with no step `stopped`. Cut to 70 characters in the cause only: 69 and "…" |
 | Cause | The `summary` of the job's form when the job that stopped wrote one; otherwise the per-reason cause below, which names the thing yard holds; otherwise the reason's headline in the Headlines table |
 | Body, first paragraph | What happened, in at most three sentences: the job's `details` (or `question`, cut to 400 bytes at a sentence end), or for a park no job wrote, the facts the per-reason cause is built from |
-| Body, next step | One line starting `Next:` with what ends the stop for this reason and the command, such as `Next: unpark when yardd's host is quieter (yard unpark t-596).` Fixed per reason, in the per-reason table |
-| Body, last line | `Ticket: <full title>`, never cut |
-| To the owner | The same headline and body, and when the owner is the taker, the two controls of the park card after the next step |
+| Body, next step | One line starting `Next:` with what ends the stop for this reason, such as `Next: unpark when yardd's host is quieter.` Fixed per reason, in the per-reason table. To a role the line keeps its command, `(yard unpark t-596)`; to the owner the body drops it and the detail holds the whole line, command included |
+| Title | `Ticket: <full title>`, never cut, opens the detail: the body names the ticket by its id only |
+| To the owner | The same headline and body, and when the owner is the taker, the two controls of the park card, kept in the detail |
 | Detail | As for every card: under "Show the detail" |
 
-The notice goes to the taker only, so it carries no line naming whom it waits on. It names the id in the headline: it is the one handle a reader types into a command, and the title follows in the body.
+The notice goes to the taker only, so it carries no line naming whom it waits on. It names the id in the headline: it is the one handle a reader types into a command, and the title opens the detail.
 
 The form of `yard job end` (pipeline.md, section 2) takes `summary` on the `blocked` and `question` outcomes: one line of at most 80 bytes saying what stopped the job, in words a reader with no context follows, such as "the box was overloaded", "the test needs a GitHub state the fake can't give", "two findings still open in drive.rs". Required on both. A form whose `summary` is blank, over 80 bytes or holds a newline is refused with the rule, and the job corrects it in the same session, as with any refused form.
 
@@ -1126,9 +1126,41 @@ Parks no job wrote:
 
 A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and these next steps: questions and question `Next: answer it (yard answer <id> --text <text>).`; spec_gap `Next: decide it (yard unpark <id> --ruling <text>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
 
-The same rules hold for `yardd`'s `alert` posts to a role: the news first, with the ticket id where there is one; no line telling the addressee what it already is; a ticket's title, when given, on the body's last line in full and never cut in the headline.
+The same rules hold for `yardd`'s `alert` posts to a role: the news first, with the ticket id where there is one; no line telling the addressee what it already is; a ticket's title, when given, in the detail in full and never in the headline.
 
 A model does not write these headlines: they come from templates.
+
+### One template for every post `yardd` writes
+
+Every post `yardd` writes itself (an alert, a park, a due, a stop's notice), to the owner or to a role, is held to one budget (t-1157, D-1157-1). It replaces the 140-byte cut for `yardd`'s templates; roles' own posts keep the 140-byte headline above.
+
+| Part | Budget |
+|---|---|
+| Headline | At most 70 characters: what happened and the ticket's id, never its title. A longer one is cut to 69 characters and "…". It is redacted before it is cut, so a cut never leaves part of a host name |
+| Body | At most 3 lines below the headline, each at most 100 characters, the whole text at most 300 bytes: why, and what happens next. Nothing that repeats the headline |
+| Detail | Controls and what they do, "Ask <role>" lines, commands, paths, `Ticket: <title>`, evidence lists and a park's fields. The CLI prints it; the console keeps it under "Show the detail" |
+
+One fitter enforces the budget where a post is stored (`fit_text`, `src/store/posts.rs`), for every `alert`, `park` and `due` from `yardd` in no thread: what passes the budget is moved, whole, to the front of the detail, with a cut headline kept whole there first. A body line past 100 characters is shown cut and kept whole in the detail. A lookup that finds an earlier post by its text (an alert raised once, a red main to resolve, a quick_check report already made) matches the detail too, since a long name may now sit there.
+
+The templates, each fixed by a test to the budget:
+
+| Template | Headline |
+|---|---|
+| A host is down | "<Host> has been unreachable since <time>"; the review worker's "The review worker has been unreachable since <time>" |
+| GitHub does not answer | "GitHub has not answered for <repo> for <duration>" |
+| CI queued too long | "<id>: CI has been queued for <duration>" |
+| Main is red | "Main is red on <repo>: <check> failed" |
+| Token cap | "<Role> has used its tokens for today" |
+| Activation failed twice | "<Role> failed twice on <id or what it was doing>, not restarted" |
+| Answer recorded as the owner's | "<Role> recorded an answer as yours" |
+| Activation compacted | "<Role> was compacted on <id or what it was doing>, started again fresh" |
+| Stale park | "<id> stopped for <duration>; <taker> has not acted" |
+| A park, a stop's notice | "<id> stopped in <step>: <cause>" ("A stop's notice") |
+| A condition (wait) fired | "Wait <name>: <short>" |
+| The `permissions:` question | "<id>: a workflow's permissions change" |
+| A job moved to tools | "<actor> moved job <job> to tools <tools>" |
+| quick_check | "The store failed quick_check at <time>; it passes now", "yardd cannot read the quick_check marker" |
+| A due | Its commitment's headline; the trigger and what matched go in the detail |
 
 ## Tickets
 

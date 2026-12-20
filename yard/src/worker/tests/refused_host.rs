@@ -45,7 +45,8 @@ fn the_host_down_alert_names_why_the_worker_was_refused() {
     let now = shared.workers.started() + config.service.host_alert_secs as i64 * 1000;
     alert_down(&store, &config, &shared, now);
     let root = store.open_card("host lane-host").unwrap().expect("a card");
-    let body = store.post(root).unwrap().body;
+    let post = store.post(root).unwrap();
+    let body = format!("{}\n{}", post.body, post.detail.unwrap_or_default());
     assert!(body.contains(&format!("Refused: {why}")), "{body}");
     assert!(
         body.contains("Its worker was refused: worker build"),
