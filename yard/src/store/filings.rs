@@ -361,7 +361,9 @@ impl Store {
             let repo = self.ticket(held.ticket)?.repo;
             for (test, ticket) in file {
                 if let Some(listed) = self.quarantined_on(quarantine.listed, test)? {
-                    let payload = json!({ "test": test, "on": held.ticket });
+                    // `quarantine` marks this note, among the sightings noted
+                    // on a ticket, as main's quarantine at this sighting.
+                    let payload = json!({ "test": test, "on": held.ticket, "quarantine": true });
                     self.append_event(listed, super::flakes::FLAKE_SIGHTED, &payload)?;
                     continue;
                 }

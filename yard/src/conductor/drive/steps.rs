@@ -500,10 +500,11 @@ impl Conductor<'_> {
     /// job, record `wait_ci.failed` with the failed checks main's own red
     /// does not name, and say so; the next pass starts the job
     /// (ci-throughput.md, section 3). `false`: the caller parks as before.
+    /// On a pipeline with no such edge the failed tests are still recorded
+    /// (`ci.tests_failed`) for the failure groups, and a closed flake ticket
+    /// of one reopens.
     fn ci_failed(&self, ticket: &Ticket, facts: &Facts, pr: Option<&PrRead>) -> Result<bool, Halt> {
-        if !self.shape(ticket).pipeline.fixes_ci() {
-            return Ok(false);
-        }
+        let fixes_ci = self.shape(ticket).pipeline.fixes_ci();
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
         let failed = failed_names(pr);
         // A repo with `ci_verdict` has had each test judged against main's
@@ -546,6 +547,13 @@ impl Conductor<'_> {
         // included: that ticket opens again, not a new one.
         let failed: Vec<String> = new.iter().chain(&tests).cloned().collect();
         self.store.reopen_failed_flakes(ticket.id, &failed)?;
+        // No `fix_ci` job to start: the failure is recorded for the failure
+        // groups only, and the caller parks or fixes as before.
+        if !fixes_ci {
+            self.store
+                .note_failed_tests(ticket.id, &commit.0, &failed)?;
+            return Ok(false);
+        }
         self.append(
             ticket.id,
             &Event::CiFailed {

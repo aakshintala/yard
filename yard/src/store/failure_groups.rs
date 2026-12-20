@@ -21,15 +21,39 @@ use crate::types::{TicketId, Timestamp};
 /// event.
 pub const FAILURE_GROUPED: &str = "ci.failure_grouped";
 
+/// `{commit, tests}`: on a ticket whose pipeline has no `fix_ci` job, the
+/// tests (or `job:<workflow>/<job>` names) of a CI failure that stood after
+/// the rerun and that main's own red does not forgive, where a `fix_ci`
+/// pipeline writes `wait_ci.failed`. The failure groups count it as that
+/// event's `new` and `tests`; the conductor reads it as no event.
+pub const CI_TESTS_FAILED: &str = "ci.tests_failed";
+
 /// The fewest tickets a test must fail on to group.
 const GROUP_TICKETS: usize = 2;
 
 impl Store {
+    /// Record on `ticket` that `tests` failed on `commit` and stood
+    /// ([`CI_TESTS_FAILED`]); nothing when `tests` is empty.
+    pub fn note_failed_tests(
+        &self,
+        ticket: TicketId,
+        commit: &str,
+        tests: &[String],
+    ) -> Result<(), StoreError> {
+        if tests.is_empty() {
+            return Ok(());
+        }
+        let payload = json!({ "commit": commit, "tests": tests });
+        self.append_event(ticket, CI_TESTS_FAILED, &payload)?;
+        Ok(())
+    }
+
     /// Alert `repo`'s role once about each test that failed on two or more
     /// of the repo's tickets since `window_ms` ago and has had no alert in
     /// that time. A failure is a `flake.seen` (a pass on rerun included) or
-    /// a test of a `wait_ci.failed`'s `new`, so one main's own red forgave
-    /// does not count; a failed job whose log named no test is its
+    /// a test of a `wait_ci.failed`'s `new` or `tests` (a `ci.tests_failed`'s
+    /// `tests`, on a pipeline with no `fix_ci` job), so one main's own red
+    /// forgave does not count; a failed job whose log named no test is its
     /// `job:<workflow>/<job>` name. Returns the posts written.
     pub fn group_failures(&self, repo: &str, window_ms: i64) -> Result<Vec<Post>, StoreError> {
         let since = Timestamp(self.now().0 - window_ms);
@@ -73,7 +97,8 @@ impl Store {
              SELECT n.value, e.ticket_id
              FROM events e JOIN tickets t ON t.id = e.ticket_id,
                   json_each(e.payload, '$.tests') n
-             WHERE e.name = 'wait_ci.failed' AND e.at >= ?1 AND t.repo = ?2",
+             WHERE e.name IN ('wait_ci.failed', 'ci.tests_failed')
+               AND e.at >= ?1 AND t.repo = ?2",
         )?;
         let rows = statement
             .query_map(params![since.0, repo], |row| {
@@ -164,11 +189,56 @@ impl Store {
         }
     }
 
+    /// The open ticket of `repo` that main's quarantine listed `test` under
+    /// at the repo's newest sighting of `test` since `since`: the quarantine
+    /// note (`flake.sighted` with `quarantine`) written in that sighting's
+    /// own transaction, naming the ticket it was seen on. A sighting with no
+    /// such note found the test unlisted, so an entry since removed covers
+    /// nothing; a note of another kind (`--into`, a close under way) is no
+    /// quarantine, and an older sighting's note is not this one's.
+    fn quarantine_ticket(
+        &self,
+        repo: &str,
+        test: &str,
+        since: Timestamp,
+    ) -> Result<Option<TicketId>, StoreError> {
+        let open = super::text(&TicketState::Open)?;
+        let listed: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT n.ticket_id
+                 FROM events s
+                 JOIN tickets st ON st.id = s.ticket_id AND st.repo = ?3
+                 JOIN events n ON n.name = ?1 AND n.seq < s.seq
+                  AND json_extract(n.payload, '$.test') = ?2
+                  AND json_extract(n.payload, '$.quarantine') = 1
+                  AND json_extract(n.payload, '$.on') = 't-' || s.ticket_id
+                 JOIN tickets nt ON nt.id = n.ticket_id AND nt.repo = ?3
+                  AND nt.state = ?4
+                 WHERE s.name = 'flake.seen' AND s.at >= ?5
+                   AND json_extract(s.payload, '$.test') = ?2
+                   AND s.seq = (
+                       SELECT MAX(s2.seq) FROM events s2
+                       JOIN tickets t2 ON t2.id = s2.ticket_id AND t2.repo = ?3
+                       WHERE s2.name = 'flake.seen'
+                         AND json_extract(s2.payload, '$.test') = ?2)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM events m
+                       WHERE m.name = 'flake.seen' AND m.ticket_id = s.ticket_id
+                         AND json_extract(m.payload, '$.test') = ?2
+                         AND m.seq > n.seq AND m.seq < s.seq)
+                 ORDER BY n.seq DESC LIMIT 1",
+                params![super::flakes::FLAKE_SIGHTED, test, repo, open, since.0],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(listed.map(TicketId))
+    }
+
     /// The open ticket of `repo` that covers `test`, and how: its flake
-    /// (or host) ticket, else the ticket main's quarantine lists it under (a
-    /// `flake.sighted` naming it since `since`, so an entry since removed or
-    /// moved is not taken for current), else the oldest open fix for red
-    /// main whose failing names include it.
+    /// (or host) ticket, else the ticket main's quarantine lists it under
+    /// ([`Store::quarantine_ticket`]), else the oldest open fix for red main
+    /// whose failing names include it.
     fn covering(
         &self,
         repo: &str,
@@ -178,23 +248,8 @@ impl Store {
         if let Some(ticket) = self.open_flake_ticket_in(repo, test)? {
             return Ok(Some((ticket, "it is the test's flake ticket")));
         }
-        let open = super::text(&TicketState::Open)?;
-        let quarantined: Option<i64> = self
-            .conn
-            .query_row(
-                "SELECT t.id FROM events e JOIN tickets t ON t.id = e.ticket_id
-                 WHERE e.name = ?1 AND json_extract(e.payload, '$.test') = ?2
-                   AND t.repo = ?3 AND t.state = ?4 AND e.at >= ?5
-                 ORDER BY e.seq DESC LIMIT 1",
-                params![super::flakes::FLAKE_SIGHTED, test, repo, open, since.0],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(ticket) = quarantined {
-            return Ok(Some((
-                TicketId(ticket),
-                "main's quarantine lists the test under it",
-            )));
+        if let Some(ticket) = self.quarantine_ticket(repo, test, since)? {
+            return Ok(Some((ticket, "main's quarantine lists the test under it")));
         }
         Ok(self
             .main_fixes(repo)?
@@ -425,48 +480,93 @@ mod tests {
         );
     }
 
-    /// A quarantine sighting names its ticket only inside the window, and an
-    /// open flake ticket of another repo covers nothing here (F-5403,
-    /// F-5400).
+    /// A sighting of `test` on `ticket` as yard writes it when main's
+    /// quarantine lists the test under `listed`, or does not.
+    fn sighted(store: &Store, ticket: TicketId, test: &str, listed: Option<TicketId>) {
+        let held = store_held(store, ticket);
+        let file = [(test.to_string(), new_ticket("Flaky test", &[]))];
+        let listed: Vec<(String, TicketId)> = listed
+            .map(|listed| (test.to_string(), listed))
+            .into_iter()
+            .collect();
+        let then = [("flake.seen".to_string(), json!({ "test": test }))];
+        store
+            .file_seen_unless_quarantined(
+                held,
+                "flake.seen",
+                "flake.filed",
+                &file,
+                crate::store::Quarantine {
+                    listed: &listed,
+                    filing: false,
+                },
+                &then,
+            )
+            .unwrap();
+    }
+
+    fn store_held(store: &Store, ticket: TicketId) -> crate::store::Held<'static> {
+        let lease = Duration::from_secs(600);
+        store.claim(ticket, "lane", lease).unwrap();
+        crate::store::Held {
+            ticket,
+            holder: "lane",
+            lease,
+        }
+    }
+
+    /// Only the quarantine note of the repo's newest sighting names the
+    /// ticket: a note of another kind, a note of an older sighting (the
+    /// entry since removed) and another repo's flake ticket cover nothing
+    /// (F-5403, F-5400).
     #[test]
-    fn a_stale_quarantine_note_and_another_repos_flake_ticket_cover_nothing() {
+    fn only_the_newest_sightings_quarantine_note_covers_the_test() {
         let (store, clock) = store();
         let quarantine = ticket(&store, "Quarantined", &[]).id;
         let mut elsewhere = new_ticket("Flaky test: t::flaky", &[]);
         elsewhere.repo = "example/other".to_string();
         store.new_ticket(&elsewhere).unwrap();
-        store
-            .append_event(quarantine, "flake.sighted", &json!({"test": "t::flaky"}))
-            .unwrap();
-        clock.advance(Duration::from_secs(25 * 60 * 60));
         let a = ticket(&store, "a", &[]).id;
         let b = ticket(&store, "b", &[]).id;
+        let c = ticket(&store, "c", &[]).id;
+        let covered = |store: &Store| {
+            let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+            assert_eq!(posts.len(), 1, "{posts:?}");
+            posts[0].body.clone()
+        };
+
+        // A note that only tracks the test (`--into`, a close under way)
+        // is no quarantine, whatever its age.
+        store
+            .append_event(
+                quarantine,
+                "flake.sighted",
+                &json!({"test": "t::flaky", "on": a}),
+            )
+            .unwrap();
         seen(&store, a, "t::flaky");
         seen(&store, b, "t::flaky");
-        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
-        assert_eq!(posts.len(), 1);
-        assert!(
-            posts[0].body.ends_with("No open ticket covers it."),
-            "{}",
-            posts[0].body
-        );
+        assert!(covered(&store).ends_with("No open ticket covers it."));
 
-        // A sighting inside the window is current.
-        let c = ticket(&store, "c", &[]).id;
+        // Main lists the test under `quarantine` at both sightings.
         clock.advance(Duration::from_secs(25 * 60 * 60));
-        store
-            .append_event(quarantine, "flake.sighted", &json!({"test": "t::flaky"}))
-            .unwrap();
-        seen(&store, b, "t::flaky");
-        seen(&store, c, "t::flaky");
-        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
-        assert_eq!(posts.len(), 1);
+        sighted(&store, b, "t::flaky", Some(quarantine));
+        sighted(&store, c, "t::flaky", Some(quarantine));
+        let body = covered(&store);
         assert!(
-            posts[0].body.ends_with(&format!(
+            body.ends_with(&format!(
                 "{quarantine} covers it: main's quarantine lists the test under it."
             )),
-            "{}",
-            posts[0].body
+            "{body}"
         );
+
+        // The entry is removed: the newest sighting finds the test
+        // unlisted, so the earlier notes, still inside the window, cover
+        // nothing.
+        clock.advance(Duration::from_secs(25 * 60 * 60));
+        sighted(&store, b, "t::flaky", Some(quarantine));
+        sighted(&store, c, "t::flaky", None);
+        let body = covered(&store);
+        assert!(body.ends_with("No open ticket covers it."), "{body}");
     }
 }
