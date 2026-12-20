@@ -185,6 +185,84 @@ fn every_read_route_with_no_credential_is_401_sign_in() {
     }
 }
 
+/// Every path segment the console's source names: each part of a literal
+/// that starts with `/`, with no placeholder or prose in it.
+fn vocabulary() -> Vec<String> {
+    let mut words = Vec::new();
+    for source in console_sources() {
+        let source = source.split("#[cfg(test)]\nmod").next().unwrap_or(&source);
+        for rest in source.split("\"/").skip(1) {
+            let literal = rest.split('"').next().unwrap_or("");
+            for word in literal.split('/') {
+                let plain = word
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+                if plain && !word.is_empty() && word.len() < 40 {
+                    words.push(word.to_string());
+                }
+            }
+        }
+    }
+    words.sort();
+    words.dedup();
+    words
+}
+
+/// The read gate stands before the router, so it cannot depend on a route
+/// existing: any `/api/` path, however a future route shapes it, is 401
+/// with no credential. This sweeps shapes, not a list: every word the
+/// console's source names, alone and crossed with every other and with a
+/// ticket id, a number and a name, up to two dynamic segments and a
+/// literal between them. A new read in any module is one such shape; a
+/// route that opened itself before the gate would answer something else.
+#[test]
+fn every_api_path_shape_with_no_credential_is_401_sign_in() {
+    let world = world_with("readers-shapes", Duration::from_secs(5), Some(ORIGIN));
+    let words = vocabulary();
+    assert!(
+        [
+            "inbox",
+            "tickets",
+            "roles",
+            "activations",
+            "shelf",
+            "sessions"
+        ]
+        .iter()
+        .all(|w| words.iter().any(|v| v == w)),
+        "{words:?}"
+    );
+    let dynamic = ["t-1", "1", "x"];
+    let mut paths: Vec<String> = vec!["/api/".into(), "/api/zz-new-read".into()];
+    let all: Vec<&str> = words
+        .iter()
+        .map(String::as_str)
+        .chain(dynamic.iter().copied())
+        .collect();
+    for a in &all {
+        paths.push(format!("/api/{a}"));
+        for b in &all {
+            paths.push(format!("/api/{a}/{b}"));
+        }
+    }
+    for a in &words {
+        for d in dynamic {
+            for c in &words {
+                paths.push(format!("/api/{a}/{d}/{c}"));
+                // A literal between two dynamic segments.
+                paths.push(format!("/api/{a}/{d}/{c}/x"));
+            }
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    assert!(paths.len() > 1000, "{}", paths.len());
+    for path in &paths {
+        let answer = get_as(&world, &world.addr.to_string(), path, "");
+        refused(&answer, "401", "sign_in");
+    }
+}
+
 #[test]
 fn the_owner_and_a_role_read_everything_and_a_job_only_its_session_log() {
     let world = world_with("readers-scope", Duration::from_secs(5), Some(ORIGIN));
