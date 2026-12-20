@@ -1226,6 +1226,10 @@ fn main_reading_waits_for_the_backup_it_started() {
                 source: std::io::Error::other("never released"),
             })
     });
+    // Sent as the helper starts its last tick, so the test knows the helper
+    // is past the first two and has only that tick and its end left.
+    let (last_tx, last) = std::sync::mpsc::channel::<()>();
+    let last_tx = Mutex::new(last_tx);
     let reading = {
         let config = config.clone();
         std::thread::spawn(move || {
@@ -1238,13 +1242,24 @@ fn main_reading_waits_for_the_backup_it_started() {
                 Arc::new(Shared::new(1)),
                 &repo,
                 Some(write),
-                |_, _| {},
+                |_, index| {
+                    if index == 2 {
+                        last_tx.lock().unwrap().send(()).unwrap();
+                    }
+                },
             )
         })
     };
     started.recv_timeout(Duration::from_secs(30)).unwrap();
-    // Three fake-clock ticks take milliseconds; this is long past them.
-    std::thread::sleep(Duration::from_millis(500));
+    last.recv_timeout(Duration::from_secs(30)).unwrap();
+    // The helper has one tick left, which takes milliseconds: given up to
+    // 2 s it returns well within them unless it waits for the backup, which
+    // only this test lets go. It is polled, not slept on, so a delayed
+    // thread is waited for and the test ends as soon as the helper does.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !reading.is_finished() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let returned_early = reading.is_finished();
     release.send(()).unwrap();
     reading.join().unwrap();
