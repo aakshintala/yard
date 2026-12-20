@@ -1434,9 +1434,18 @@ mod tests {
     fn settings_opened_before_the_lists_land_leaves_the_kept_place_for_back() {
         let mut prefs = kept(KEPT);
         prefs.set(PLACE, "system").unwrap();
-        let mut rt = runtime(&Arc::new(Fake::console()), prefs, MAC);
+        let fake = Arc::new(Fake::console());
+        // The nav waits until Settings is open: a read that landed before the tap would open
+        // the kept place first, and Settings would replace it (t-1172).
+        fake.hold_reads("/api/nav");
+        let mut rt = runtime(&fake, prefs, MAC);
         rt.update(|st, _| refresh(st));
         crate::ui_tests::tap(&mut rt, "side-settings");
+        assert!(
+            read(&mut rt, |st| matches!(st.top(), Screen::Settings(_))),
+            "Settings is open before the lists land"
+        );
+        fake.release_reads();
         until(&mut rt, home_settled);
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);

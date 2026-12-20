@@ -139,11 +139,14 @@ pub(crate) fn read<T: 'static>(rt: &mut Runtime<State>, f: impl FnOnce(&State) -
 }
 
 /// Draws frames until `done` holds: a read runs off the UI thread and lands on a frame.
+#[track_caller]
 pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
     until_within(rt, Duration::from_secs(10), done);
 }
 
 /// `until` with its own limit, for a run of several reads on a host busy with the whole suite.
+/// A read that never lands fails at the caller's line, with how long it waited.
+#[track_caller]
 pub(crate) fn until_within(
     rt: &mut Runtime<State>,
     limit: Duration,
@@ -156,7 +159,8 @@ pub(crate) fn until_within(
             rt.frame(1.0 / 60.0);
             return;
         }
-        assert!(start.elapsed() < limit, "the read never landed");
+        let waited = start.elapsed();
+        assert!(waited < limit, "the read never landed in {waited:?}");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
