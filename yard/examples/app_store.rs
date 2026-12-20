@@ -26,8 +26,8 @@ fn main() {
         eprintln!("usage: app_store <dir> <port>");
         std::process::exit(2);
     };
-    let (session, role, activation) = seed(Path::new(dir), port);
-    println!("{session}\n{role}\n{activation}");
+    let (session, role) = seed(Path::new(dir), port);
+    println!("{session}\n{role}");
 }
 
 /// The config `yardd` runs on: the example's, on one host with no worker, its console on
@@ -55,7 +55,7 @@ fn open(dir: &Path) -> Store {
 
 /// Writes the config and the store, signs the owner in and issues flywheel a token: the
 /// session token and the role token.
-fn seed(dir: &Path, port: &str) -> (String, String, String) {
+fn seed(dir: &Path, port: &str) -> (String, String) {
     for sub in ["clones", "worktrees", "jobs", "tmp", "backups"] {
         std::fs::create_dir_all(dir.join(sub)).expect("the store's directories");
     }
@@ -87,28 +87,5 @@ fn seed(dir: &Path, port: &str) -> (String, String, String) {
         expires_at: None,
     };
     store.issue_token(&new, "admin").expect("a role token");
-    (session, role, activation_token(dir, &store))
-}
-
-/// The token of a running activation of flywheel, as a lane holds one: `yard activation
-/// permission ask` with it puts a request to the owner, which `yardd` takes only while it runs
-/// (a request seeded here would be expired when `yardd` starts).
-fn activation_token(dir: &Path, store: &Store) -> String {
-    let text = std::fs::read_to_string(dir.join("yard.toml")).expect("the config");
-    let config = Config::parse(&text, dir).expect("the config parses");
-    let conn = rusqlite::Connection::open(&config.database).expect("the database");
-    let id: i64 = conn
-        .query_row(
-            "INSERT INTO activations (role, subject_kind, subject_id, state, queued_at, started_at)
-             VALUES ('flywheel', 'topic', '1', 'running', 0, 0) RETURNING id",
-            [],
-            |row| row.get(0),
-        )
-        .expect("a running activation");
-    let token = actor::generate(Kind::Role).expect("random bytes");
-    let expires = Timestamp(store.now().0 + DAY_MS);
-    store
-        .issue_activation_token(id, "flywheel", &actor::hash(&token), expires)
-        .expect("an activation token");
-    token
+    (session, role)
 }

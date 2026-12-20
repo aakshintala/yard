@@ -112,7 +112,7 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 | `alerts[].text` | string | One line | posts.body |
 | `alerts[].ticket` | string or null | Ticket the alert names; the row opens it | posts.ticket |
 
-`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it, an alert until its cause ends or the owner dismisses it (Needs you, Dismiss), and a park until it is released. An expired permission request's thread stays until the owner's read mark reaches its last post: its row has `state` `closed` and `owes` `owner`, `GET /api/topics?state=open` lists it with `owes` `["owner"]`, and `nav.needs_you` counts it. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
+`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it, an alert until its cause ends or the owner dismisses it (Needs you, Dismiss), and a park until it is released. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
 
 The question body. A question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question`. Every other post is plain text. Parsing headings out of free text breaks on the first role that writes them differently.
 
@@ -883,7 +883,7 @@ The owner can take an alert out of Needs you without its cause ending: the owner
 
 | Item | Rule |
 |---|---|
-| What can be dismissed | An alert in Needs you: a topic whose root is an `alert` addressed to `owner`, `yardd`'s or a role's. A question, a park the owner takes and a permission card cannot be dismissed: each ends only by the owner's answer or the park's end |
+| What can be dismissed | An alert in Needs you: a topic whose root is an `alert` addressed to `owner`, `yardd`'s or a role's. A question and a park the owner takes cannot be dismissed: each ends only by the owner's answer or the park's end |
 | What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, subscribers and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
 | What the thread shows | An `event` from `owner`: "You dismissed this alert". It is not unread and adds to no count |
 | Read | Dismissing marks the thread read up to its event, whether or not the owner opened it, so a dismissed alert is in no unread list or count on the page, the iPhone or the Mac. A reply after it is unread as any reply is (t-1143) |
@@ -1487,9 +1487,6 @@ Sheets are for move, pause, resume when it warns, unpark and park-move.
 | Card | Rule |
 |---|---|
 | Confirm what you said | The card for a `pending` record of identities.md section 4a, from `recorded_answers[]`, with five facts and no separate title: what was asked (`asked`), which leads the card; the owner's words as recorded (`text`); what it covers (`covers`); how long it lasts (`life`, with `until` or `ends_when`); and the role that recorded it (`role`). When the record has `keep_list`, the covers line ends with it: "<covers>. Keep list: <item>."; with none, nothing is drawn for it. "Confirm" and "Not what I said", which retracts the record |
-| Permission | The card for a `permission` post (harness.md, permission requests): "<Role> wants to run a command", the role's `reason` as plain text under "<Role> says", the harness tool and its input, cut at 2,000 bytes with "Show all", and how long it has waited. The input is text a model wrote: it is drawn as plain text in a code block, escaped, and never passes through the Markdown renderer, so nothing in it can show as bold, a link or a control. When secret removal took values out, the card says "<n> values hidden: Allow runs the full command". "Allow once" and "Deny"; Deny opens a one-line note, which may be empty. When the same tool and input was asked before in the last 7 days the card says "Asked <n> times this week. A standing rule is yours to add in the harness's settings", and offers no control for it |
-| A permission answered or expired | The card stays in the thread without its buttons, reading "Allowed <time>", "Denied <time>" with the note, or "Not answered <time>", which is not shown as a deny. A thread with an expired card stays in Needs you until the owner opens it |
-| Where they show | In the thread, and the thread is in Needs you while the card waits. A permission card sorts first in Needs you |
 
 ### A post's actions
 
@@ -1733,18 +1730,18 @@ The console is installed on the owner's phone from the browser, and an installed
 
 | Sent | Not sent |
 |---|---|
-| A permission card starts waiting | A post that adds nothing to Needs you |
-| A thread enters Needs you (a question to the owner, a record to confirm), or a post tags the owner | Anything in a thread the owner has unsubscribed from, except a permission card |
+| A thread enters Needs you (a question to the owner, a record to confirm), or a post tags the owner | A post that adds nothing to Needs you |
+| | Anything in a thread the owner has unsubscribed from |
 | A post of kind `alert` to the owner or to all | An `event` line |
 | | A post the owner wrote |
 
-Each of the three kinds has a switch in the console, under Settings, "Notifications". All three start on. A fourth, "Every reply in my threads", starts off.
+Each of the two kinds has a switch in the console, under Settings, "Notifications". Both start on. A third, "Every reply in my threads", starts off.
 
 | Item | Rule |
 |---|---|
-| Words | The title is the role's name. The body is the thread's title, cut at 120 bytes; for a permission card it is "wants to run a command". The post's text, the command and a card's fields are never in a notification: a lock screen is read by whoever holds the phone |
-| Opening | A press opens the thread. A notification has no buttons: Allow and Deny are pressed on the card |
-| One per thread | A newer notification for a thread replaces the older one on the device. At most one is sent per thread in 60 seconds, a permission card excepted |
+| Words | The title is the role's name. The body is the thread's title, cut at 120 bytes. The post's text and a card's fields are never in a notification: a lock screen is read by whoever holds the phone |
+| Opening | A press opens the thread. A notification has no buttons |
+| One per thread | A newer notification for a thread replaces the older one on the device. At most one is sent per thread in 60 seconds |
 | Console in view | A device whose installed console has been in view in the last 15 seconds is sent nothing: the page already shows it. Only that device is skipped; a tab open on a laptop does not silence the phone |
 | Count on the icon | The installed console sets its icon's badge to the Needs you count (`nav.needs_you`), and clears it at zero |
 | After the fact | A notification is not taken back when the owner answers on another device |
@@ -1760,7 +1757,7 @@ Each of the three kinds has a switch in the console, under Settings, "Notificati
 - `yard push rotate` (admin) makes a new pair and removes every subscription; each device turns notifications on again. It is the answer to a leaked key.
 - Sends run on a task of their own with a 10-second limit on each request. A push service that is slow or never answers delays no pass, no post and no read.
 - An endpoint is accepted only when it is `https` on port 443 and its host equals, exactly and not by suffix, one in `[console] push_hosts`, default `web.push.apple.com`, `fcm.googleapis.com` and `updates.push.services.mozilla.com`. A send follows no redirect. `yardd` therefore calls no address a page hands it.
-- Each send sets `Urgency` and `TTL`: `high` and the time left before it expires for a permission card, so a phone that comes online late is not shown a dead card; `normal` and four hours otherwise. A 429 is retried after the time its `Retry-After` gives. A 404 or 410 is "gone".
+- Each send sets `Urgency` `normal` and `TTL` four hours. A 429 is retried after the time its `Retry-After` gives. A 404 or 410 is "gone".
 - The encryption and the request signing use an existing implementation of the two standards (RFC 8291 and RFC 8292), not one written here.
 - Every push that reaches a device shows a notification. A browser withdraws a subscription whose pushes are handled silently, so everything that holds a notification back happens in `yardd` and the service worker never drops one.
 - A subscription belongs to the console's origin and to the key pair it was made with. A change to the console's host name or port, or a new key pair, ends every subscription, and each device turns notifications on again. System shows the public key's fingerprint and when the pair was made, so a change is seen.
@@ -1769,7 +1766,7 @@ Each of the three kinds has a switch in the console, under Settings, "Notificati
 
 ### The sheet
 
-"Notifications", in Settings. In the console added to the Home Screen: a label field and "Turn on", or "Turn off" for the device this browser turned on; in a browser tab, how to add Yard to the Home Screen in its place. Then where the contact goes (to Apple, Google and Mozilla, whose services carry the notifications), the four switches, each device with Remove, and "Send a test".
+"Notifications", in Settings. In the console added to the Home Screen: a label field and "Turn on", or "Turn off" for the device this browser turned on; in a browser tab, how to add Yard to the Home Screen in its place. Then where the contact goes (to Apple, Google and Mozilla, whose services carry the notifications), the three switches, each device with Remove, and "Send a test".
 
 The service worker (`/sw.js`) shows a notification for every push: the role's name as its title, the thread's title as its body, the thread's id as its tag, and a press opens `#needs/topic/<id>`; a push it cannot read shows "Something new in Yard" and opens Inbox.
 
@@ -1783,7 +1780,7 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 | `key_fingerprint` | string | The SHA-256 of the raw public key: its first 16 hex digits in four groups of 4, separated by spaces (`3f9a 0c41 d27e 88b5`), as `yardd` and `yard push rotate` print it. System shows it, so a new pair is seen | the key file |
 | `key_made_at` | string | When the pair was made, RFC 3339 in UTC (`2026-12-11T14:20:05Z`) | the key file's time |
 | `contact` | boolean | Whether `[console] push_contact` is set: the contact a Web Push send carries. No write is refused for it since the Web Push form went (t-1129) | config |
-| `settings.permission`, `settings.needs_you`, `settings.alerts`, `settings.replies` | boolean | The four switches | `push_switches` |
+| `settings.needs_you`, `settings.alerts`, `settings.replies` | boolean | The three switches | `push_switches` |
 | `app_off` | string or null | Why nothing goes to the Yard app (app.md, Notifications): "Push to the app is off: set <names> in [console]", naming each unset `apns_key_file`, `apns_key_id`, `apns_team_id` and `apns_topic`, or why the key file was refused. Null while push to the app is set up. Never the key's path or contents | config, the key file's mode |
 | `app_key_refused` | boolean | `app_off` is the key file refused, which System shows too | as above |
 | `devices[].id` | integer | The device; `DELETE /api/push/subscriptions/{id}` removes it, and a console it belongs to sends it in `X-Yard-Visible` | `push_subscriptions` |
@@ -1797,10 +1794,10 @@ The notification sheet and System's notifications card. Fixture: `fixtures/push.
 
 | Where | Rule |
 |---|---|
-| Writes | `POST /api/push/subscriptions`, `{"kind": "apns", "token", "environment", "label", "key"}` (app.md, Server): any other form or kind is 400 `kind`; the Web Push form, `{"endpoint", "keys", "label"}`, is no longer taken (t-1129). `key` is optional, the device's P-256 public key as a raw X9.63 point in standard base64, to which `yardd` encrypts the thread's title, card id and the console's origin (app.md, Encrypted notifications); a malformed one is 400 `key`. `DELETE /api/push/subscriptions/{id}`. `POST /api/push/test`. `POST /api/push/settings`, `{"permission", "needs_you", "alerts", "replies"}` |
+| Writes | `POST /api/push/subscriptions`, `{"kind": "apns", "token", "environment", "label", "key"}` (app.md, Server): any other form or kind is 400 `kind`; the Web Push form, `{"endpoint", "keys", "label"}`, is no longer taken (t-1129). `key` is optional, the device's P-256 public key as a raw X9.63 point in standard base64, to which `yardd` encrypts the thread's title, card id and the console's origin (app.md, Encrypted notifications); a malformed one is 400 `key`. `DELETE /api/push/subscriptions/{id}`. `POST /api/push/test`. `POST /api/push/settings`, `{"needs_you", "alerts", "replies"}`; a `permission` field from an older client is ignored (D-1184-1) |
 | Requests | A client may send `X-Yard-Visible: <subscription id>` on a poll while it is in view; the deleted page did, and no client sends it now |
 | Config | `[console] push_hosts`, `[console] push_contact`: kept settings |
-| Store | `push_subscriptions` and the four switches. The key pair is a file, not a row |
+| Store | `push_subscriptions` and the three switches (the old `permission` column is unread until t-1185 drops it). The key pair is a file, not a row |
 | `yard push` | `rotate` |
 | Events | `push.subscribed`, `push.removed`, `push.failed` (device, status) |
 | `system` | `trouble[].kind` includes `push` |

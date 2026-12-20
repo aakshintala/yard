@@ -238,3 +238,131 @@ fn the_cost_table_counts_stamped_unprompted_notes_splits_misses_and_shows_the_se
     let session = today.session.unwrap();
     assert_eq!((session.turns, session.cost_usd), (6, Some(1.5)));
 }
+
+#[test]
+fn the_cost_table_gives_compactions_per_session_and_counts_a_session_on_the_day_it_compacted() {
+    let h = harness("activation_max_minutes = 2000");
+    // One session compacts twice, another once, on one day.
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.jobs.hold(true);
+    let [one] = h.tick().try_into().unwrap();
+    h.restore(one, "m1");
+    h.restore(one, "m2");
+    // It ends the next day: its compactions still count on the first.
+    h.clock.advance(DAY);
+    h.jobs.hold(false);
+    h.tick();
+    // The self-improvement run that day is another session.
+    let [two] = h
+        .rows()
+        .iter()
+        .filter(|row| row.subject == "improve" && row.state == ActivationState::Running)
+        .map(|row| row.id)
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    h.restore(two, "m3");
+    let (s1, s2) = (h.row(one).session_id, h.row(two).session_id);
+    assert_ne!(s1, s2);
+    let days = h.store.cost_days(&[ROLE], 2).unwrap();
+    let [today, yesterday] = days.try_into().unwrap();
+    assert_eq!(yesterday.compactions, 2);
+    assert_eq!(yesterday.sessions, 1);
+    assert_eq!(
+        yesterday.compactions_by_session,
+        vec![crate::store::SessionCompactions {
+            session: s1,
+            compactions: 2
+        }]
+    );
+    assert_eq!(today.compactions, 1);
+    assert_eq!(today.sessions, 2);
+    let line = crate::cli::cost_line(&today);
+    assert!(
+        line.contains(&format!(
+            "compactions 1 in 2 sessions (session {}: 1)",
+            s2.unwrap()
+        )),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_park_answered_with_yard_answer_counts_in_the_median_wait() {
+    let h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    h.clock.advance(Duration::from_secs(120));
+    // What `yard answer` writes: the answer, then `unparked` by the role.
+    h.store
+        .append_event(t1, "questions.answered", &json!({"by": ROLE}))
+        .unwrap();
+    h.store
+        .append_event(t1, "unparked", &json!({"by": ROLE}))
+        .unwrap();
+    let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+    assert_eq!(day.park_answer_median_ms, Some(120_000.0));
+}
+
+/// F-1807: an `unparked` that a settle, a diagnose again, an adoption or
+/// a filed capture wrote is no answer, so its time is not in the median.
+#[test]
+fn an_unpark_a_settle_or_a_diagnose_again_wrote_is_not_in_the_median_wait() {
+    let h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.park(t1);
+    h.clock.advance(Duration::from_secs(60));
+    h.store
+        .append_event(t1, "unparked", &json!({"by": ROLE}))
+        .unwrap();
+    for record in [
+        "findings.settled",
+        "diagnose.again",
+        "head.adopted",
+        "capture.filed",
+    ] {
+        h.park(t1);
+        h.clock.advance(Duration::from_secs(3600));
+        h.store
+            .append_event(t1, record, &json!({"by": ROLE}))
+            .unwrap();
+        h.store
+            .append_event(t1, "unparked", &json!({"by": ROLE}))
+            .unwrap();
+    }
+    let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+    assert_eq!(day.park_answer_median_ms, Some(60_000.0));
+}
+
+#[test]
+fn the_cost_table_lists_a_wake_after_the_cache_lifetime_and_the_park_to_answer_time() {
+    let h = harness("");
+    h.jobs.resumable();
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.settled_park(t1);
+    h.clock.advance(Duration::from_secs(2 * 60 * 60));
+    h.jobs.use_usage(Usage {
+        cache_write_tokens: Some(30_000),
+        cost_usd: Some(2.0),
+        ..Usage::default()
+    });
+    let late = h.settled_park(t1);
+    h.jobs.use_usage(Usage::default());
+    assert!(h.row(late).resumed);
+    h.park(t1);
+    h.clock.advance(Duration::from_secs(90));
+    h.store
+        .append_event(t1, "unparked", &json!({"by": ROLE}))
+        .unwrap();
+    let [day] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
+    assert_eq!(
+        day.late_wakes,
+        vec![crate::store::LateWake {
+            activation: late,
+            cache_write: Some(30_000)
+        }]
+    );
+    assert_eq!(day.park_answer_median_ms, Some(90_000.0));
+    // The priced figure of section 6, summed per kind of session.
+    assert_eq!(day.cost_by_kind.get("ticket"), Some(&2.0));
+}

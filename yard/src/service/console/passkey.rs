@@ -369,11 +369,7 @@ impl Console {
                 // The owner's settings and passkeys: session writes
                 // (console-api.md, Amendment 13).
                 | Target::Settings
-                | Target::Passkey(_)
-                // Session-only: the owner answers a waiting permission
-                // request from Needs you, and a request waits on no
-                // challenge (D-283-1, 3).
-                | Target::Permission(_),
+                | Target::Passkey(_),
             ) => return Ok(false),
             // A body that does not parse is left to the write to refuse.
             Some(Target::Works) => {

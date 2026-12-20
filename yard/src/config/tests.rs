@@ -49,8 +49,10 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
         error.contains("standup_chair \"nobody\" is not a configured role"),
         "{error}"
     );
-    // Two moved roles and a chair that is not one of them: a stand-up
-    // would close with no chair's turn, so the load fails.
+    // Two moved roles and a chair that is not one of them, with
+    // activations on but no charter or model: a stand-up would close with
+    // no chair's turn, so the load fails. A chair with activations off is
+    // a session and takes its turn through the CLI (t-1201).
     let charters = crate::testing::TempDir::new("config-chair", "charter");
     let charter = charters.join("c.md");
     std::fs::write(&charter, format!("# C\n{}", testing::MAY_DECIDE)).unwrap();
@@ -62,10 +64,13 @@ fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
         )
     };
     let two = testing::authority(charters.path()) + &moved("surveyor") + &moved("switchyard");
-    let wrong = two.replacen("[roles]\n", "[roles]\nstandup_chair = \"flywheel\"\n", 1)
-        + "[roles.flywheel]\nactivations = false\n";
+    let named = two.replacen("[roles]\n", "[roles]\nstandup_chair = \"flywheel\"\n", 1);
+    let wrong = named.clone() + "[roles.flywheel]\nmax_tokens_per_day = 1000\n";
     let error = Config::parse(&with(&wrong), dir).unwrap_err().to_string();
     assert!(error.contains("standup_chair \"flywheel\""), "{error}");
+    let session = named + "[roles.flywheel]\nactivations = false\n";
+    let config = Config::parse(&with(&session), dir).unwrap();
+    assert_eq!(config.standup.chair, "flywheel");
     let chaired = two.replacen("[roles]\n", "[roles]\nstandup_chair = \"surveyor\"\n", 1);
     Config::parse(&with(&chaired), dir).unwrap();
     let error = Config::parse(&with("[roles]\nstandup_wait_minutes = 0\n"), dir)

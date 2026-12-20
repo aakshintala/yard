@@ -11,14 +11,13 @@
 //!   often than every 20 minutes and one older than an hour.
 //! - [`request`]: the request to the push host the device's `environment`
 //!   names. Apple's servers carry its payload unencrypted, so it holds the
-//!   role's name, one of three fixed lines, the thread's id and the Needs
+//!   role's name, one of two fixed lines, the thread's id and the Needs
 //!   you count as the badge, and nothing else: never a title, a post's text
 //!   or a command.
 //! - [`check_key`], [`seal`]: a device that registered a key (app.md,
 //!   Encrypted notifications; D-311-1) is also sent `{title, card_id,
 //!   origin}` encrypted to it by HPKE (RFC 9180, the `hpke` crate), with
-//!   `mutable-content` so its extension shows the title, and a permission
-//!   card's category. With no key, or when sealing fails, the payload is
+//!   `mutable-content` so its extension shows the title. With no key, or when sealing fails, the payload is
 //!   the role-only one alone.
 
 use std::path::Path;
@@ -29,7 +28,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
 use serde_json::json;
 
-use super::{Notice, PERMISSION_BODY, TEST_TITLE, Why};
+use super::{Notice, TEST_TITLE, Why};
 use crate::config::Config;
 use crate::types::Timestamp;
 
@@ -37,8 +36,7 @@ use crate::types::Timestamp;
 pub const PRODUCTION_HOST: &str = "api.push.apple.com";
 /// Apple's push host for an app signed for development.
 pub const SANDBOX_HOST: &str = "api.sandbox.push.apple.com";
-/// The words of every notification to the app but a permission card's and
-/// the test's (D-301-1).
+/// The words of every notification to the app but the test's (D-301-1).
 pub const NEEDS_YOU_LINE: &str = "needs you";
 /// How long a signed token is used before a new one is made: inside the 20
 /// to 60 minutes Apple takes.
@@ -47,9 +45,6 @@ pub const TOKEN_RENEW: Duration = Duration::from_secs(40 * 60);
 pub const SETTINGS: [&str; 4] = ["apns_key_file", "apns_key_id", "apns_team_id", "apns_topic"];
 /// The longest device token taken, in hex digits.
 const TOKEN_MAX_HEX: usize = 200;
-/// The category a permission card's notification names, so the app shows
-/// Allow once and Deny on it; no other notification has one (D-311-1).
-pub const PERMISSION_CATEGORY: &str = "permission";
 /// HPKE's info string for a notification's plaintext (D-311-1).
 pub const HPKE_INFO: &[u8] = b"yard notification v1";
 
@@ -78,16 +73,15 @@ pub struct Sealed {
 }
 
 /// `{title, card_id, origin}` of `notice` encrypted to `key` (D-311-1). The title
-/// is the thread's (a permission card's own is a fixed line, so its
-/// thread's is used) or, with none, the one the console's notification shows; the card id is the
+/// is the thread's or, with none, the one the console's notification shows; the card id is the
 /// thread's id as a string, or null with no thread; the origin is this console's
-/// `[console] origin` as a browser writes it, or null with none (D-1124-2), so the app's
-/// buttons answer on the console that sent the notification and no other.
+/// `[console] origin` as a browser writes it, or null with none (D-1124-2), naming the
+/// console that sent the notification.
 pub fn seal(key: &str, notice: &Notice, origin: Option<&str>) -> Result<Sealed, String> {
     use hpke::Serializable as _;
     let key = check_key(key)?;
     let plain = json!({
-        "title": notice.sealed_title.as_deref().unwrap_or(&notice.title),
+        "title": notice.title,
         "card_id": notice.thread.map(|thread| thread.to_string()),
         "origin": origin.map(|o| crate::config::canonical_origin(o).map_or_else(|| o.to_owned(), |(origin, _)| origin)),
     })
@@ -286,11 +280,9 @@ impl Tokens {
     }
 }
 
-/// The fixed line `notice` says in the app: a permission card's, the
-/// test's, or "needs you" (D-301-1). Never a title.
+/// The fixed line `notice` says in the app: the test's or "needs you" (D-301-1). Never a title.
 pub fn line(notice: &Notice) -> &'static str {
     match notice.why {
-        Why::Permission => PERMISSION_BODY,
         Why::Test => TEST_TITLE,
         Why::NeedsYou | Why::Alert | Why::Reply => NEEDS_YOU_LINE,
     }
@@ -302,7 +294,7 @@ pub fn line(notice: &Notice) -> &'static str {
 /// home. The id is a string: the app reads a press through `rune-notify`,
 /// which keeps only the string values of a notification's user info.
 /// With `sealed`, the encrypted title and card id ride along as `ct` and
-/// `enc` with `mutable-content`, and a permission card names its category.
+/// `enc` with `mutable-content`.
 pub fn payload(notice: &Notice, badge: usize, sealed: Option<&Sealed>) -> Vec<u8> {
     let mut payload = json!({
         "aps": { "alert": { "title": notice.role, "body": line(notice) }, "badge": badge },
@@ -312,9 +304,6 @@ pub fn payload(notice: &Notice, badge: usize, sealed: Option<&Sealed>) -> Vec<u8
     }
     if let Some(sealed) = sealed {
         payload["aps"]["mutable-content"] = json!(1);
-        if notice.why == Why::Permission {
-            payload["aps"]["category"] = json!(PERMISSION_CATEGORY);
-        }
         payload["ct"] = json!(sealed.ct);
         payload["enc"] = json!(sealed.enc);
     }
@@ -329,7 +318,7 @@ pub struct To<'a> {
     pub environment: &'a str,
     /// The device's key, when it registered one: the title is sealed to it.
     pub key: Option<&'a str>,
-    /// `[console] origin`: sealed with the title, so a button answers on this console (D-1124-2).
+    /// `[console] origin`: sealed with the title, naming this console (D-1124-2).
     pub origin: Option<&'a str>,
     /// `[console] push_hosts`: the host must be one of them.
     pub hosts: &'a [String],
@@ -358,7 +347,7 @@ pub fn request(to: &To<'_>, notice: &Notice) -> Result<ureq::http::Request<Vec<u
     }
     let expires = to.now.0.div_euclid(1000) + i64::try_from(to.ttl).unwrap_or(0);
     let priority = match notice.why {
-        Why::Permission | Why::Test => "10",
+        Why::Test => "10",
         _ => "5",
     };
     let mut builder = ureq::http::Request::post(format!("https://{host}/3/device/{}", to.device))

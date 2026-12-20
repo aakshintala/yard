@@ -98,7 +98,6 @@ pub mod mark;
 mod measure;
 mod new_thread;
 mod notify;
-mod notify_buttons;
 mod owner_cards;
 mod pause;
 mod phone_box;
@@ -1378,16 +1377,8 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     let count = handle.clone();
     // A press on a notification, set before the app runs so the one that launched it comes too.
     let pressed = handle.clone();
-    crate::platform::notify::on_press(move |press| {
-        use crate::platform::notify::Press;
-        pressed.update(move |st, _| match press {
-            Press::Open(thread) => notify::pressed(st, thread),
-            Press::Answer {
-                allow,
-                card,
-                origin,
-            } => notify_buttons::pressed(st, allow, card, origin),
-        });
+    crate::platform::notify::on_press(move |thread| {
+        pressed.update(move |st, _| notify::pressed(st, thread));
     });
     app.init(move || {
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));
