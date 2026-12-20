@@ -116,7 +116,9 @@ fn a_ticket_with_its_pr_open_and_no_event_for_45_minutes_is_alerted_once() {
     let alerts = watched.alerts();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert!(
-        alerts[0].starts_with(&format!("Wait {stall}: {id} has had no event")),
+        alerts[0].starts_with(&format!(
+            "Wait {stall}: no event for 45 minutes\n\n{id} has had no event"
+        )),
         "{alerts:?}"
     );
     assert!(alerts[0].contains("open_pr.done"), "{alerts:?}");

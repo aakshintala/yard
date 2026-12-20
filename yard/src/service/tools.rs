@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use crate::config::Config;
 use crate::ports::job_runner::remote::Workers;
 use crate::store::{
-    NewPost, PostKind, Store, StoreError, ToolsMove, ToolsWanted, YARDD, fit_headline,
+    NewPost, PostKind, Store, StoreError, ToolsMove, ToolsWanted, YARDD, fit_template,
 };
 use crate::worker::protocol::Message;
 
@@ -539,10 +539,10 @@ fn record_move(
     let payload = serde_json::json!({
         "job": job.0, "from": from, "to": to, "by": by, "why": why,
     });
-    // The report's headline is one line of at most 140 bytes whatever the
+    // The report's headline is one line of at most 70 characters whatever the
     // explanation holds: a post the store refuses would undo the move's
     // record after the link moved.
-    let headline = fit_headline(&format!("{by} moved job {} to tools {to}", job.0));
+    let headline = fit_template(&format!("{by} moved job {} to tools {to}", job.0));
     store.atomically(|| {
         // The event `tools.changed` {`job`, `from`, `to`, `by`, `why`}: `yard job retool` moved
         // the running job `job` from tools version `from` to `to` on its host
@@ -1518,7 +1518,13 @@ mod tests {
             .iter()
             .find(|post| post.kind == PostKind::Alert)
             .unwrap();
-        assert!(alert.body.contains("forbidden string"), "{}", alert.body);
+        let whole = format!(
+            "{}\n{}",
+            alert.body,
+            alert.detail.clone().unwrap_or_default()
+        );
+        assert!(whole.contains("forbidden string"), "{whole}");
+        crate::store::cards::tests::assert_budget("tools failed", &alert.body);
     }
 
     #[test]

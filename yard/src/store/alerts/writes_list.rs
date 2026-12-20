@@ -247,7 +247,7 @@ pub fn compacted_card(
         words(" was compacted on "),
     ];
     parts.extend(doing);
-    parts.push(words(" and was started again fresh"));
+    parts.push(words(", started again fresh"));
     let mut card = Card {
         first: first_line(&parts),
         means: "What it wrote after the compaction may rest on context it had lost.".to_string(),
@@ -256,10 +256,11 @@ pub fn compacted_card(
             "The harness compacted its session and yard activation restore did not run".to_string(),
             writes_evidence(id, writes),
         ],
+        controls: Vec::new(),
         detail: None,
         key: None,
     };
-    let list = writes_detail(id, writes, POST_MAX_BYTES.saturating_sub(card.body().len()));
+    let list = writes_detail(id, writes, POST_MAX_BYTES.saturating_sub(card.held_len()));
     let more = list
         .as_ref()
         .map(|list| list.more.clone())
@@ -321,10 +322,21 @@ mod tests {
     fn named(lines: &str) -> HashSet<String> {
         let mut out = HashSet::new();
         for line in lines.lines() {
-            // The list's own lines: its head, its last line, a part's first.
-            if ["A-", "Part ", "Continued ", "card: ", "activation A-"]
-                .iter()
-                .any(|own| line.starts_with(own))
+            // The list's own lines: its head, its last line, a part's first;
+            // and the card's controls, evidence and a hand-off reason too
+            // long for its line, kept in the detail.
+            if [
+                "A-",
+                "Part ",
+                "Continued ",
+                "card: ",
+                "activation A-",
+                "- ",
+                "Ask ",
+                "Switchyard: ",
+            ]
+            .iter()
+            .any(|own| line.starts_with(own))
             {
                 continue;
             }

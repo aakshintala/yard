@@ -119,7 +119,8 @@ fn the_host_card_closes_when_a_worker_for_the_host_registers() {
         "{}",
         card.body
     );
-    assert!(card.body.contains("Ask switchyard: "), "{}", card.body);
+    let all = format!("{}\n{}", card.body, card.detail.clone().unwrap_or_default());
+    assert!(all.contains("Ask switchyard: "), "{all}");
     assert!(!card.body.contains("yard host forget"), "{}", card.body);
 
     let (_stream, reply) = register(&dir, &addr);
@@ -473,9 +474,7 @@ fn a_host_alert_from_before_cards_had_a_detail_stands_and_closes_when_the_worker
             kind: PostKind::Alert,
             ticket: None,
             reply_to: None,
-            body: "Host lane-host has had no worker for over 300 s (down since 1 ms since the \
-                   epoch). If it will not return, `yard host forget lane-host` parks its tickets."
-                .to_string(),
+            body: "Host lane-host has had no worker for over 300 s (down since 1 ms).".to_string(),
         })
         .unwrap();
     assert_eq!(old.detail, None);

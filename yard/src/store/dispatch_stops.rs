@@ -401,7 +401,8 @@ mod tests {
             .unwrap()
             .into_iter()
             .filter(|post| post.sender == "yardd" && post.kind == PostKind::Alert)
-            .map(|post| post.body)
+            // What passes the template's three lines is in the detail.
+            .map(|post| format!("{}\n{}", post.body, post.detail.unwrap_or_default()))
             .collect()
     }
 

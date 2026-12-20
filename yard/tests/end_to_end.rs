@@ -337,7 +337,7 @@ mod workflow_edit {
         // job's new block, the scope in words, and the diff.
         assert!(
             body.title
-                .ends_with(&format!("({ticket}): a workflow's permissions change")),
+                .ends_with(&format!("{ticket}: a workflow's permissions change")),
             "{}",
             body.title
         );

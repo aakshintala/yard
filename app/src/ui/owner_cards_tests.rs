@@ -297,6 +297,17 @@ fn ask_a_role_opens_its_page_with_the_cards_first_line_quoted() {
 }
 
 #[test]
+fn ask_a_role_is_found_in_the_cards_detail() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, |t| {
+        t["posts"][0]["detail"] =
+            "Ask flywheel: starts a thread to flywheel with this card quoted\ncard: k".into();
+    });
+    let rt = opened(&fake, TALL);
+    assert!(has(&rt, "ask-60"), "{:?}", texts(&rt));
+}
+
+#[test]
 fn a_held_push_offers_send_back_with_a_required_ruling() {
     let fake = Arc::new(Fake::console());
     serve(&fake, park("push"));

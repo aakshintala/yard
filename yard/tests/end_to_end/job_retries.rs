@@ -362,7 +362,7 @@ fn host_alerts(world: &World) -> Vec<String> {
         .unwrap()
         .into_iter()
         .filter(|post| post.sender == "yardd")
-        .map(|post| post.body)
+        .map(|post| format!("{}\n{}", post.body, post.detail.unwrap_or_default()))
         .collect()
 }
 
