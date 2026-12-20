@@ -131,16 +131,22 @@ impl Conductor<'_> {
         let about = facts.ci_fix_note(&all).unwrap_or_default();
         let shape = self.shape(ticket);
         let mut rounds = shape.starting(facts);
-        rounds.stop &= facts.fix_owed.is_none();
+        let limit = shape.pipeline.rounds_limit();
+        let past_max = limit.past_max(rounds.round);
+        rounds.stop &= facts.fix_owed.is_none() || past_max;
         if rounds.stop {
             record()?;
-            return Err(Halt::Park(ParkReport {
-                step: Step::RerunCi,
-                reason: shape.pipeline.rounds_limit().reason,
-                seen: format!(
-                    "round {} would start and no role has acknowledged {about}",
+            let why = match past_max {
+                true => limit.past_max_seen(rounds.round),
+                false => format!(
+                    "round {} would start and no role has acknowledged",
                     rounds.round
                 ),
+            };
+            return Err(Halt::Park(ParkReport {
+                step: Step::RerunCi,
+                reason: limit.reason,
+                seen: format!("{why} {about}"),
                 logs: Vec::new(),
             }));
         }

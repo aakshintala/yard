@@ -265,6 +265,7 @@ pub fn restored_after(cli: &Cli, output: &Output) -> Option<Cli> {
         config: cli.config.clone(),
         json: cli.json,
         direct: cli.direct,
+        backup: cli.backup.clone(),
         command: Command::Activation {
             command: ActivationCommand::Restored {
                 before: output.value["before"].as_u64(),

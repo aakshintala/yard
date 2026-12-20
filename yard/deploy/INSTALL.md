@@ -707,7 +707,7 @@ Waits on the owner's answer to the question in the last ruling.
 
 `for:` is a role's name or `owner` (default the scheduler role), `round:` the fix rounds the ticket used, and `branch:` the branch its work is on. A run with a file for an issue it does not import prints a warning and goes on.
 
-To back out within 14 days, follow `move.md` section 8: `yard pause`, then `yard export github <owner>/<name>`, then remove the old tools' marker.
+To back out while the old tools are still installed (`move.md` section 8 names when they go), follow `move.md` section 8: `yard pause`, then `yard export github <owner>/<name>`, then remove the old tools' marker.
 
 ### The import tables, as rehearsed
 
@@ -845,6 +845,21 @@ sudo systemctl start yardd
 ```
 
 Use the `database` path from `yard.toml` in place of `/var/lib/yard/yard.db`. Remove the `-wal` and `-shm` files: they belong to the database that was replaced, and SQLite would apply them to the restored one. Whatever the service recorded after the backup is lost. To go back to an older build, install its binaries before the start.
+
+### Reading a backup
+
+A role reads the store from a backup copy while `yardd` is stopped, or from anywhere `yardd` cannot be reached, with `--backup` before a read:
+
+```sh
+yard --backup <copy or directory> ticket show <ticket>
+yard --backup <copy or directory> ticket list
+yard --backup <copy or directory> read --decisions --ticket <ticket>
+yard --backup <copy or directory> journal list
+```
+
+It runs `read`, `ticket show`, `ticket list`, `journal list` and `journal show`, and refuses every other command before it opens anything. A `.db` copy is opened read-only where it is; a `.db.gz` copy is unpacked into a private temporary file, removed when the command ends. A directory means its newest copy, hourly or `yard-before-*`. The first line of the output names the file read and when it was taken; with `--json` the read's value is under `value`, beside `backup`.
+
+The caller's token is found as for any command (`YARD_TOKEN`, `YARD_TOKEN_FILE` or `[client] token_file`) and must be a live role token in the copy itself: a token issued after the copy was taken is refused. The role sees what it sees through `yardd`, its own journal lines and no other's. The copy must be readable by the user running the command: `backup_dir` is `yard`'s own, mode 0700, so a role reads a pushed copy (`daily/` or `weekly/` at a `backup_push` destination) or one copied to it. The rules are in contracts.md (Migrations, "Reading a copy").
 
 ## Uninstall
 

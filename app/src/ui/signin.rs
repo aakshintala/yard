@@ -59,6 +59,18 @@ pub fn refused(st: &mut State, again: Again) {
     }
 }
 
+/// Opens the sheet with no write waiting on it: the moved-console notice's "Use new address"
+/// goes to sign-in (`moved`). With no window to show it on, nothing opens.
+pub fn open(st: &mut State) {
+    if st.handle.is_none() || st.signin.open {
+        return;
+    }
+    st.signin.open = true;
+    st.signin.busy = false;
+    st.signin.failed = None;
+    st.signin.added = false;
+}
+
 /// A passkey was enrolled from this sheet: it says so and offers "Sign in" again. Enrolling did
 /// not sign in, so no device prompt comes until the owner presses it (app.md, Sign-in).
 pub fn added(st: &mut State) {

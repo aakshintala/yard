@@ -1,2 +1,0 @@
-t-1179
-Layout regenerated for the image-pixels key (PR 2362); still failed once at the layout comparison in 7 full cargo test --lib runs on t-1179, alone 5 of 5 pass.

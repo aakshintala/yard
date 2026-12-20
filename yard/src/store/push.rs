@@ -52,11 +52,11 @@ impl PushDevice {
     }
 }
 
-/// The four switches, under More, "Notifications".
+/// The three switches, under More, "Notifications". `push_settings` still
+/// has a `permission` column, read by nothing (t-1185 drops it).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PushSwitches {
-    pub permission: bool,
     pub needs_you: bool,
     pub alerts: bool,
     pub replies: bool,
@@ -65,7 +65,6 @@ pub struct PushSwitches {
 impl Default for PushSwitches {
     fn default() -> Self {
         PushSwitches {
-            permission: true,
             needs_you: true,
             alerts: true,
             replies: false,
@@ -227,33 +226,26 @@ impl Store {
         )
     }
 
-    /// The owner's four switches.
+    /// The owner's three switches.
     pub fn push_switches(&self) -> Result<PushSwitches, StoreError> {
         Ok(self.conn.query_row(
-            "SELECT permission, needs_you, alerts, replies FROM push_settings WHERE id = 1",
+            "SELECT needs_you, alerts, replies FROM push_settings WHERE id = 1",
             [],
             |row| {
                 Ok(PushSwitches {
-                    permission: row.get(0)?,
-                    needs_you: row.get(1)?,
-                    alerts: row.get(2)?,
-                    replies: row.get(3)?,
+                    needs_you: row.get(0)?,
+                    alerts: row.get(1)?,
+                    replies: row.get(2)?,
                 })
             },
         )?)
     }
 
-    /// Set the four switches.
+    /// Set the three switches.
     pub fn set_push_switches(&self, switches: PushSwitches) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE push_settings SET permission = ?1, needs_you = ?2, alerts = ?3, replies = ?4
-             WHERE id = 1",
-            params![
-                switches.permission,
-                switches.needs_you,
-                switches.alerts,
-                switches.replies
-            ],
+            "UPDATE push_settings SET needs_you = ?1, alerts = ?2, replies = ?3 WHERE id = 1",
+            params![switches.needs_you, switches.alerts, switches.replies],
         )?;
         Ok(())
     }
