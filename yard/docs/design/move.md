@@ -308,6 +308,8 @@ After 14 days with no back-out the old tools are removed by their own PRs (spec 
 
 Roles. Each role needs a charter file for yard (roles.md section 1). A role drafts its own from its current role document: what it is responsible for and what it may decide stay; every command of the old tools is replaced by yard's or dropped. Another role ratifies the draft, and the owner approves its section `## May decide` (roles.md section 1). The roles that move are each repo's role (roles.md section 1, Areas); the chief of staff stays a long session by design. Before the owner's ruling of 2026-12-19 (one role per repo) five roles were to move, each with its own area. The coordinator's draft is due before the roles trial (section 5a) and the others' before section 6's trial ends, because each trial is where they are tested. After the switch each repo keeps its one role and the chief of staff stays outside yard (the Order section), by charter edits under roles.md section 1.
 
+A role outside yard, as the chief of staff is, reads the store from a backup copy when `yardd` is down, with `yard --backup` (contracts.md, Migrations, "Reading a copy").
+
 Not every duty has a yard command, and none is needed: deploying the tools, administering a host, keeping guards and allowlists, and reviewing yard's own PRs are done with the role's own tools, and the charter says so. A role's own repo becomes one more configured repo when its tickets move, by this same document.
 
 Briefs. A build or review job must read the repo's rules. `briefs/build.md` says "read the repo's own docs first", which is too loose for a repo with thirty documents. A repo's config names them:
