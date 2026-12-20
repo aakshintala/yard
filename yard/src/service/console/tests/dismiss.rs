@@ -322,3 +322,48 @@ fn a_reply_after_a_dismissal_is_unread_again() {
     let read = json_of(&world, &format!("/api/topics/{one}"));
     assert_eq!(read["unread"], json!(true), "{read}");
 }
+
+/// t-1188: a question withdrawn because its ticket closed leaves Needs you
+/// with no answer recorded, and the owner's answer to it after is 409.
+#[test]
+fn a_withdrawn_question_leaves_needs_you_and_refuses_an_answer() {
+    let (world, phone) = enrolled_with("withdrawn-question", false);
+    let id = ticket(&world, "o/r", "Lock-screen buttons", "", None);
+    let post = world
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Question,
+            ticket: Some(id),
+            reply_to: None,
+            body: "Test the buttons".to_string(),
+        })
+        .unwrap();
+    let card = super::writes::example_card().to_string();
+    let question = world.store.put_card(post, &card).unwrap().id;
+    assert!(needs_you(&world).contains(&question));
+
+    let line = crate::store::withdrawn_line(id, Some("buttons removed"));
+    let withdrawn = world.store.withdraw_questions(id, &line).unwrap();
+
+    assert_eq!(withdrawn, vec![question]);
+    assert!(!needs_you(&world).contains(&question));
+    let path = format!("/api/questions/{question}/answer");
+    let body = json!({"source": "skip", "values": {
+        "day": "2026-12-10", "hosts": ["box"], "note": ""}})
+    .to_string();
+    let answer = request(world.addr, Some(&phone.session), "POST", &path, &body, None);
+    assert_eq!(status(&answer), "409", "{}", self::body(&answer));
+    let topic = world.store.topic(question).unwrap();
+    assert!(
+        topic
+            .replies
+            .iter()
+            .all(|post| post.kind != PostKind::Answer)
+    );
+    assert_eq!(
+        topic.replies.last().unwrap().body,
+        format!("Withdrawn: {id} closed: buttons removed")
+    );
+}

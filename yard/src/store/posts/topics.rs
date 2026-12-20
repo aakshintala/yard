@@ -731,6 +731,39 @@ impl Store {
         Ok(())
     }
 
+    /// Withdraw, as `yardd`, every question to the owner on `ticket` that is
+    /// still waiting for an answer, `keep_list` ones included: its thread is
+    /// resolved with `yardd`'s card-resolved event, `text` its line, so it
+    /// leaves Needs you, an answer to it is refused as settled, and nothing
+    /// is recorded as an answer (console-api.md, Kinds, `question`). An
+    /// `event` starts no activation. Returns the roots withdrawn.
+    pub fn withdraw_questions(&self, ticket: TicketId, text: &str) -> Result<Vec<i64>, StoreError> {
+        let roots: Vec<i64> = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT COALESCE(topic, id) FROM posts
+                 WHERE kind = 'question' AND addressee = ?1 AND ticket = ?2
+                 ORDER BY 1",
+            )?
+            .query_map(params![OWNER, ticket.0], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut withdrawn = Vec::new();
+        for root in roots {
+            let topic = self.topic(root)?;
+            let waiting = topic.open
+                && topic.said().any(|post| {
+                    post.kind == PostKind::Question
+                        && post.addressee == OWNER
+                        && !topic.is_answered(post)
+                });
+            if waiting {
+                self.resolve_topic(root, super::super::commitments::YARDD, Some(text))?;
+                withdrawn.push(root);
+            }
+        }
+        Ok(withdrawn)
+    }
+
     /// The posts of the thread of root `root` that quote one, each with the
     /// post it quotes.
     pub fn quotes_in(&self, root: i64) -> Result<HashMap<i64, i64>, StoreError> {

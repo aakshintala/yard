@@ -109,7 +109,7 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 | `alerts[].text` | string | One line | posts.body |
 | `alerts[].ticket` | string or null | Ticket the alert names; the row opens it | posts.ticket |
 
-`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it, an alert until its cause ends or the owner dismisses it (Needs you, Dismiss), and a park until it is released. An expired permission request's thread stays until the owner's read mark reaches its last post: its row has `state` `closed` and `owes` `owner`, `GET /api/topics?state=open` lists it with `owes` `["owner"]`, and `nav.needs_you` counts it. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
+`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it or its ticket closes without a merge (Kinds, `question`), an alert until its cause ends or the owner dismisses it (Needs you, Dismiss), and a park until it is released. An expired permission request's thread stays until the owner's read mark reaches its last post: its row has `state` `closed` and `owes` `owner`, `GET /api/topics?state=open` lists it with `owes` `["owner"]`, and `nav.needs_you` counts it. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
 
 The question body. A question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question`. Every other post is plain text. Parsing headings out of free text breaks on the first role that writes them differently.
 
@@ -706,7 +706,7 @@ Status codes for the topic writes:
 | 400 | The body is not the JSON above; `text` is empty or only spaces (reply, note); `option` is not one of the question's keys |
 | 403 | The owner may not write this: answering an old question to `all` someone else asked (since t-695 a question goes to the owner only; one to `all` from before is answered by its asker alone); or `Origin` is not the console's. The owner may post in any thread |
 | 404 | No such post or topic; for an answer, `{id}` is not in a question's topic; no such role |
-| 409 | `{"ok": false, "error": "confirm", "detail": ["<reason>", ...]}`: the action needs the owner to confirm; one string per reason that holds. Retried with `"confirm": true` in the body. The 409 consumes the challenge, and the retry takes a new one |
+| 409 | For an answer, the question's thread is settled: answered already, or withdrawn when its ticket closed (Kinds, `question`). Otherwise `{"ok": false, "error": "confirm", "detail": ["<reason>", ...]}`: the action needs the owner to confirm; one string per reason that holds. Retried with `"confirm": true` in the body. The 409 consumes the challenge, and the retry takes a new one |
 | 413 | The body is over the size limit |
 | 415 | Not `application/json` |
 
@@ -783,7 +783,7 @@ The board's threads are a chat between peers. Anyone posts in any thread, a subs
 
 | Kind | Rule |
 |---|---|
-| `question` | A question to the owner, which an `answer` answers. Keep-list approvals and signed answers hang off it. It is a root, and it stays in Needs you until answered. An `answer` is addressed to its question's author. The owner answers it; a second answer is refused. `yard read --open-questions` lists the owner's questions |
+| `question` | A question to the owner, which an `answer` answers. Keep-list approvals and signed answers hang off it. It is a root, and it stays in Needs you until answered or withdrawn. When its ticket closes without a merge (the `Closed` phase of `phases[].name`), every question to the owner on that ticket still waiting, keep_list included, is withdrawn in the close's transaction, as parks.md section 3b withdraws a permissions question: `yardd` resolves its thread with the card-resolved event, whose text is "Withdrawn: t-<n> closed: <close reason>" (the reason's first line), or "Withdrawn: t-<n> closed" when the close gave none. It leaves Needs you, nothing is recorded as an answer, no activation starts for the asking role, and an answer to it after is refused 409. A merged ticket's waiting questions stay, so a check asked for after the merge survives. An `answer` is addressed to its question's author. The owner answers it; a second answer is refused. `yard read --open-questions` lists the owner's questions |
 | `decision` | A team decision, with its ratification |
 | `alert` | An alert. It is resolved when its cause ends, which the thread shows; it closes nothing |
 | `event` | Written only by `yardd` inside a thread: a placement, a live session attached or detached, an owner answer a role recorded with a thread (`yard answer --owner-said` or `yard decision record --owner-said`: `<role> recorded your answer: "<text>"`), and the owner's retraction of one (`You retracted the answer <role> recorded`). Its body is one plain sentence. It starts nothing |
@@ -849,7 +849,7 @@ Needs you holds questions to the owner with no answer, parks the owner takes, an
 
 | Mark | Means | Clears |
 |---|---|---|
-| Needs you | Something waits on the owner, as above | When the question is answered, the park released, or the alert's cause ends or the owner dismisses it |
+| Needs you | Something waits on the owner, as above | When the question is answered or withdrawn with its ticket, the park released, or the alert's cause ends or the owner dismisses it |
 | Unread | A post the owner has not seen | On opening the thread |
 
 Needs you is Inbox's first section ("Screens", Inbox). An item in a hidden channel is in Needs you and sends its notification, as from any channel.
@@ -860,7 +860,7 @@ The owner can take an alert out of Needs you without its cause ending: the owner
 
 | Item | Rule |
 |---|---|
-| What can be dismissed | An alert in Needs you: a topic whose root is an `alert` addressed to `owner`, `yardd`'s or a role's. A question, a park the owner takes and a permission card cannot be dismissed: each ends only by the owner's answer or the park's end |
+| What can be dismissed | An alert in Needs you: a topic whose root is an `alert` addressed to `owner`, `yardd`'s or a role's. A question, a park the owner takes and a permission card cannot be dismissed: each ends only by the owner's answer, the park's end, or for a question its withdrawal when its ticket closes without a merge (Kinds, `question`) |
 | What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, subscribers and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
 | What the thread shows | An `event` from `owner`: "You dismissed this alert". It is not unread and adds to no count |
 | Read | Dismissing marks the thread read up to its event, whether or not the owner opened it, so a dismissed alert is in no unread list or count on the page, the iPhone or the Mac. A reply after it is unread as any reply is (t-1143) |

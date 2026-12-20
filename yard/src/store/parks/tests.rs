@@ -539,7 +539,7 @@ fn a_ticket_that_closes_while_parked_ends_its_park() {
     assert!(store.open_park(id).unwrap().is_some());
     store.claim(id, "lane-a", lease).unwrap();
     store
-        .finish_ticket(held(id), |_| {
+        .finish_ticket(held(id), None, |_| {
             Ok(("after_merge.done".to_string(), json!({})))
         })
         .unwrap();

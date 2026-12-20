@@ -1276,7 +1276,7 @@ mod tests {
             lease,
         };
         store
-            .finish_ticket(held, |_| {
+            .finish_ticket(held, None, |_| {
                 Ok(("after_merge.done".to_string(), json!({"unblocked": []})))
             })
             .unwrap();
@@ -1299,7 +1299,7 @@ mod tests {
             lease,
         };
         store
-            .finish_ticket(held, |_| Ok(("other.done".to_string(), json!({}))))
+            .finish_ticket(held, None, |_| Ok(("other.done".to_string(), json!({}))))
             .unwrap();
         let posts = due(&store, "flywheel");
         assert_eq!(posts.len(), 1);
