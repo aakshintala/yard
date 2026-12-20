@@ -120,7 +120,9 @@ impl Conductor<'_> {
     /// goes to the merge repair, the merge left in progress for its job, or
     /// waits at `step` for an overlapping ticket ahead. `failed` is what
     /// failed in CI on the head when CI's failure is the reason, recorded
-    /// with the merge (t-1104); empty otherwise.
+    /// with the merge (t-1104); empty otherwise. `check_failed` is what
+    /// failed in the local check on the head when that is the reason
+    /// (t-1226), recorded with a clean merge; empty otherwise.
     /// `false` when the branch already holds main's head.
     pub(super) fn merge_main_before_rerun(
         &self,
@@ -128,12 +130,17 @@ impl Conductor<'_> {
         step: Step,
         worktree: &Worktree,
         failed: Vec<String>,
+        check_failed: Vec<String>,
     ) -> Result<bool, Halt> {
         self.settle_overlap(ticket)?;
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
                 self.append_new_merge(ticket, worktree, &commit, |commit| {
-                    Event::MainMergedBeforeRerun { commit, failed }
+                    Event::MainMergedBeforeRerun {
+                        commit,
+                        failed,
+                        check_failed,
+                    }
                 })?;
                 Ok(true)
             }
@@ -300,6 +307,7 @@ impl Conductor<'_> {
             rows.push(row(&Event::MainMergedBeforeRerun {
                 commit: commit.clone(),
                 failed: Vec::new(),
+                check_failed: Vec::new(),
             })?);
             if let Some(resolved) = self.merge_resolved(worktree, &commit)? {
                 rows.push(row(&resolved)?);

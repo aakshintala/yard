@@ -627,11 +627,18 @@ pub enum Event {
     /// or `job:<check>` for a failed check whose log names no test, when CI's
     /// failure was the reason: a failure on `commit` that names one of them
     /// again goes to the fix, with no second merge of main (t-1104).
+    /// `check_failed` names what failed in the local check on the head
+    /// merged onto, when that check's failure was the reason: each failed
+    /// test, `format:<file>` or `lint:<lint>`, else `check` or `timeout`. A
+    /// local check on `commit` that fails on one of them again goes to the
+    /// repair, with no second merge of main (t-1226).
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
     MainMergedBeforeRerun {
         commit: CommitSha,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         failed: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        check_failed: Vec<String>,
     },
     /// `test` failed on `commit` and passed when rerun: in CI (`source` and
     /// `host` both `ci`) or in the local check on the conductor's `host`
