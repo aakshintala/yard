@@ -164,6 +164,25 @@ The surfaces are Rune's. Rune makes the window's `CAMetalLayer` and sets its `ma
 
 Rune has an option, `App::release_gpu_when_closed`, that drops the surface, the renderer and the GPU device when the window closes or hides. A trial build with it set reached 25 MB hidden, with no IOSurface. It is not taken. It does nothing on a minimise, it rebuilds the window and the device on every reopen, and no person has checked whether that return flickers. The fix that meets the target for both states is Rune's (below).
 
+### With Rune's release (t-924)
+
+Taken by step 4 on the owner's Mac with release builds of t-924's branch, signed ad hoc, each a scratch copy beside the owner's copy. Footprint read every 15 seconds for 2 minutes from the `measuring` line; CPU the mean of 30 `top` samples of 2 seconds. The window is the copy's restored size, so it differs between runs; the drawable size is in each row.
+
+At Rune `61ddc2e` (main at `ec5456795`, 2026-12-20), which holds Rune's #9624 and its rework in #9693 and #9842:
+
+| State | Footprint, flat from | Drawables kept | CPU |
+|---|---|---|---|
+| Hidden, a window hide, run 1 | 120 MB from 75 s (185 to 216 MB before) | three, 3024 × 1944, 22.8 MB each (68 MB) | 6.85% |
+| Hidden, a window hide, run 2 | 50 MB from 15 s | one, 2596 × 1944, 19.7 MB | 0.09% |
+| Hidden, a window hide, run 3 | 53 MB from 15 s | one, 2596 × 1944, 19.7 MB | 0.07% |
+| Minimised | 50 MB from 15 s | one, 2596 × 1944, 19.7 MB | 0.10% |
+
+The release now works in part: a hide or minimise usually drops all but one drawable, the last one presented, shared with WindowServer. That one alone keeps both states over the 40 MB target; without it they would hold about 30 MB. Run 1 kept all three and kept drawing while hidden (6.85% CPU, against the 0.5% line in `app.md`), which matches t-1012's hide during a redraw: `--measure-state hidden` hides on the frame Home's first read lands, so whether a redraw is in flight is down to timing, and one run in three caught it. UNVERIFIED that run 1 is that case; no run timed the hide on purpose.
+
+At Rune `72bba9d` (main at `dfc7c8cca`, 2026-12-19), before #9693, no state dropped a drawable: hidden 93 MB with two of 30.6 MB (3520 × 2228) and 180 MB with three, minimised 95 MB with two.
+
+So the fix is still Rune's: release the last presented drawable too, and every drawable when the hide lands mid-redraw. The app holds no surface code.
+
 ## Step 4 on the owner's Mac
 
 Taken on 2026-12-18 by step 4 on the owner's Mac (t-826, raw numbers on issue #1684), with the installed app, build 1033 (main at `a091fe22e`), signed in to its console. Window 3600 × 2260 pixels, maximised, scale 2. Each state ran as a scratch copy (`--data-dir` seeded with `prefs.json` and `pictures/`) beside the owner's copy. Footprint read every 15 seconds for 1 minute, starting 60 seconds after the `measuring` line; CPU and power are the means of 30 `top` samples of 2 seconds.
@@ -195,7 +214,7 @@ Each is step 4 above, taken by the owner or by a job once a script may press key
 
 | Cause | At rest | Target | Ticket |
 |---|---|---|---|
-| Triple-buffered swap chain sized to the window | 88 MB of 121 MB; 32 MB hidden, 63 MB minimised | Release the drawable surfaces while the window is hidden or minimised; footprint hidden and minimised ≤ 40 MB | Measured in t-739: the swap chain is Rune's. The fix is the Rune issue below; t-924 meets the target once Rune ships it |
+| Triple-buffered swap chain sized to the window | 88 MB of 121 MB; 32 MB hidden, 63 MB minimised | Release the drawable surfaces while the window is hidden or minimised; footprint hidden and minimised ≤ 40 MB | Measured in t-739: the swap chain is Rune's. The fix is Rune's, issue #9606 below, shipped and in the app's pin; measured in t-924, one drawable still stays (50 MB hidden and minimised): still open |
 | malloc fragmentation | 8 MB | None yet: below the budget's margin | |
 
-Rune issue for the owner to read before it goes out (not filed; design shows it to the owner and files it, and t-924 links it). Title: "Release a hidden or minimised macOS window's drawables". Body: "A window's `CAMetalLayer` holds three drawables at its full pixel size (`maximumDrawableCount` 3, set in `rune-gpu` `metal/surface.rs`). For a window of 3600 × 2260 pixels that is 95 MB of a 127 MB app. When the window hides, Rune shrinks `drawableSize` to 1 × 1 (`HiddenDrawable`), and Core Animation drops two of them, but the last one presented stays, shared with WindowServer: 32 MB, and the app holds 67 MB hidden. When the window is minimised, Rune keeps the layer as it is and two drawables stay: 63 MB, 99 MB in all, unchanged after 4 minutes. Measured with `footprint -p` and `vmmap`, which names each one `CAMetalLayer Display Drawable`, 3600x2260. Without them the app would hold about 35 MB in either state. `App::release_gpu_when_closed` reaches 25 MB hidden, but it rebuilds the window and the GPU device on every reopen and does nothing on a minimise. Ask: while a window is hidden or minimised, let the layer hold no window-sized drawable (on hide and on minimise; for example by also clearing the layer's `contents`, or unconfiguring the surface while keeping the window and the device), and restore the size before the next show so the first frame back is drawn at full size with no flicker. On by default or an `App` option, either serves." OPEN until filed.
+Rune issue: [anomalyco/rune#9606](https://github.com/anomalyco/rune/issues/9606), "Release a hidden or minimised macOS window's drawables", filed by design on 2026-12-18. It covers a window hide, a hide during a redraw (t-1012) and a minimise. Rune shipped it in its pull request #9624 (commit `ed6bccd2ac`), on by default with no `App` option: while a window is hidden or minimised it shrinks `drawableSize` to 1 × 1, clears the layer's `contents`, lowers `maximumDrawableCount` to 2, and drops a frame whose hide lands mid-redraw; it restores the size and count before the next show. Rune reworked the release in #9693 and #9842; the app's pin (`app/Cargo.toml`, `61ddc2e`) holds both. The app holds no surface code of its own. Measured at that pin (Hidden and minimised, With Rune's release): one drawable stays, and in one hidden run of three all three stayed, likely a hide during a redraw, so both states stay over 40 MB (t-924).
