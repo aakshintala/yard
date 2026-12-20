@@ -12,8 +12,8 @@
 #                then scripts/merge-check.sh's clippy on the merged tree when
 #                main has moved (its header has the rule; CARGO names its cargo)
 #   leak-scan    `leak_scan`, below, on harness/tests/streams
-#   deploy       the systemd units and deploy/INSTALL.md say what yardd and
-#                the workers need, and no launchd plist ships
+#   deploy       the systemd units, the Mac's launchd plists and
+#                deploy/INSTALL.md say what yardd and the workers need
 #   briefs       the briefs carry the phrases their jobs depend on
 #   fixtures     each GitHub fixture is replayed by a test in replay.rs
 #   hermetic     scripts/hermetic.sh, the hermetic-test lint (its header owns
@@ -443,11 +443,6 @@ check_leak_scan() {
 
 check_deploy() {
   deploy_status=0
-  # The Mac's worker and runner are started by hand (INSTALL.md section 11,
-  # worker.md W7): no launchd plist ships.
-  if grep '^yard/deploy/.*\.plist$' "$list" | sed 's/$/:1: a launchd plist ships; the Mac is started by hand (INSTALL.md section 11)/' | grep .; then
-    deploy_status=1
-  fi
   run_rules <<'EOF' || deploy_status=1
 = yard/deploy/systemd/yardd.service
 # systemd stops the whole unit when the kernel kills one process of it for
@@ -500,6 +495,26 @@ check_deploy() {
 [Service];;line;;SupplementaryGroups=yard-clients
 [Service];;lacks;;TOKEN
 [Service];;lacks;;token
+
+= yard/deploy/launchd/dev.yard.runner.plist
+# The Mac's runner, as yard-lane in the worker's group, outlives no job
+# (t-1254): the launchd form of yard-runner.service, with no secret in a file
+# every user reads; the harness credentials come from yard-lane's own file.
+*;;has;;<string>yard-lane</string>
+*;;has;;<key>GroupName</key>
+*;;has;;<key>AbandonProcessGroup</key>
+*;;has;;exec /usr/local/bin/yard runner --confined
+*;;has;;/var/lib/yard-lane/.config/yard/harness.env
+*;;has;;/var/lib/yard-lane/.cargo/bin
+*;;lacks;;TOKEN
+*;;lacks;;token
+
+= yard/deploy/launchd/dev.yard.worker.plist
+*;;has;;<key>UserName</key>
+*;;has;;<string>yard-worker</string>
+*;;has;;<string>/etc/yard/worker.toml</string>
+*;;has;;<string>worker</string>
+*;;lacks;;yard-lane</string>
 
 = yard/deploy/systemd/yard-lanes.slice
 [Slice];;exactly;;MemoryHigh=70%|MemoryMax=80%|CPUWeight=50

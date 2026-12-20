@@ -488,7 +488,12 @@ fn a_brief_names_mains_known_failing_tests_and_a_run_failing_only_on_them_goes_o
         assert!(brief.contains(phrase), "{phrase}: {brief}");
     }
     let record = world.record(listed);
-    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    // The failed check is recorded, just before the merge it made needed.
+    let failed = record.iter().position(|name| name == "check.failed");
+    let merged = record
+        .iter()
+        .position(|name| name == "wait_ci.merged_main_before_rerun");
+    assert_eq!(failed.map(|at| at + 1), merged, "{record:?}");
     assert!(record.contains(&"check.done".to_string()), "{record:?}");
     let tickets = world.store.list_tickets().unwrap();
     assert_eq!(
@@ -748,7 +753,12 @@ fn a_timed_out_check_on_a_stale_branch_merges_main_and_runs_again() {
     assert_eq!(world.run(ticket), done());
 
     let record = world.record(ticket);
-    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    // The failed check is recorded, just before the merge it made needed.
+    let failed = record.iter().position(|name| name == "check.failed");
+    let merged = record
+        .iter()
+        .position(|name| name == "wait_ci.merged_main_before_rerun");
+    assert_eq!(failed.map(|at| at + 1), merged, "{record:?}");
     assert_eq!(
         from_ci_merge(&record, 2),
         ["wait_ci.merged_main_before_rerun", "check.done"]
@@ -842,7 +852,12 @@ fn a_timed_out_check_that_times_out_on_main_too_is_a_base_failure() {
         assert_eq!(world.run(ticket), done());
 
         let record = world.record(ticket);
-        assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+        // The failed check is recorded, just before the merge it made needed.
+        let failed = record.iter().position(|name| name == "check.failed");
+        let merged = record
+            .iter()
+            .position(|name| name == "wait_ci.merged_main_before_rerun");
+        assert_eq!(failed.map(|at| at + 1), merged, "{record:?}");
         assert!(record.contains(&"host.filed".to_string()), "{record:?}");
         let tickets = world.store.list_tickets().unwrap();
         let filed: Vec<_> = tickets

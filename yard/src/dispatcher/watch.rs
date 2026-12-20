@@ -4,7 +4,7 @@
 //!
 //! | Condition | Holds while |
 //! |---|---|
-//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition and with no hold, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events, or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
+//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events, or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
 //!
@@ -128,6 +128,20 @@ pub(super) fn job_activity(
     Ok(newest)
 }
 
+/// Whether a ticket's open `wait` is a deliberate wait at its merge (t-1227):
+/// reason `merge`, caused by a merge hold, an overlapping ticket ahead or a
+/// second review's approval. A merge hold set on a ticket still before its
+/// merge, at CI or review, does not count: that wait is not the hold's.
+pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
+    wait.is_some_and(|wait| {
+        wait.reason == "merge"
+            && matches!(
+                wait.cause.as_deref(),
+                Some("merge_hold" | waits::OVERLAP | "second_review")
+            )
+    })
+}
+
 /// The churn's detail when `events` churn: the last two parks share a
 /// reason, or [`CHURN_MERGES`] merges of main or repairs came since the last
 /// `wait_ci.done`.
@@ -212,6 +226,7 @@ impl Dispatcher {
 
     pub(super) fn watch_now(&mut self) -> Result<(), StoreError> {
         let now = self.clock.now();
+        self.second_review_late(now)?;
         let holds = self.watch_holds(now)?;
         let open = self.store.open_conditions()?;
         for (name, detail) in &holds {
@@ -225,6 +240,69 @@ impl Dispatcher {
             if !holds.contains_key(&open.name) {
                 self.store.condition_close(&open.name)?;
             }
+        }
+        Ok(())
+    }
+
+    /// A head that has waited [`LATE_HOURS`] on its second review's approval
+    /// reminds the second-review role, never the lane or the coordinator
+    /// (t-1227, P-9609). Posted once per head; an approval or a new head
+    /// resolves it.
+    fn second_review_late(&self, now: Timestamp) -> Result<(), StoreError> {
+        use crate::store::second_review::{LATE_HOURS, SecondReviewAsk};
+        for wait in self.store.open_waits()? {
+            if wait.reason != "merge" || wait.cause.as_deref() != Some("second_review") {
+                continue;
+            }
+            let ticket = self.store.ticket(wait.ticket)?;
+            if ticket.state != TicketState::Open {
+                continue;
+            }
+            let events = self.store.events(wait.ticket)?;
+            let Some(due) = events
+                .iter()
+                .rev()
+                .find(|event| event.name == "second_review.due")
+            else {
+                continue;
+            };
+            let list = |key: &str| -> Vec<String> {
+                due.payload[key]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            // Timed from the head's `second_review.due`, written once per
+            // head: a pass that rechecks the wait replaces its row, so the
+            // row's `since` never reaches [`LATE_HOURS`].
+            if (now.0 - due.at.0) / 3_600_000 < LATE_HOURS {
+                continue;
+            }
+            let (Some(head), Some(role)) = (
+                due.payload["head"].as_str(),
+                due.payload["role"].as_str().filter(|role| !role.is_empty()),
+            ) else {
+                continue;
+            };
+            let pr = events.iter().rev().find_map(|event| {
+                (event.name == "open_pr.done")
+                    .then(|| event.payload["pr"].as_i64())
+                    .flatten()
+            });
+            self.store.second_review_late_alert(&SecondReviewAsk {
+                ticket: wait.ticket,
+                title: &ticket.title,
+                pr: pr.map(crate::types::PrNumber),
+                head,
+                paths: &list("paths"),
+                check: &list("check"),
+                role,
+            })?;
         }
         Ok(())
     }
@@ -308,13 +386,19 @@ impl Dispatcher {
             {
                 continue;
             }
+            let wait = waits.iter().find(|wait| wait.ticket == id);
+            // A ticket waiting only on a merge hold (ship order, an overlap
+            // ahead) runs no job and waits on that hold: no stall (t-1227).
+            // The hold's clear is a ticket event, so the clock restarts there.
+            if !running.contains(&id) && merge_held(wait) {
+                continue;
+            }
             // The one liveness rule (t-1167): a running job is judged by its
             // own activity as well, never by the ticket's events alone.
             let job = match running.contains(&id) {
                 true => job_activity(&self.store, &self.config.jobs.state, id)?,
                 false => None,
             };
-            let wait = waits.iter().find(|wait| wait.ticket == id);
             if let Some(detail) = stall(&events, job, now, wait) {
                 holds.insert(format!("stall:{id}"), detail);
             }

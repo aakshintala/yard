@@ -492,6 +492,7 @@ fn status_shows_each_hosts_test_threads() {
         check_env: Vec::new(),
         test_threads: Some(2),
         os: None,
+        split: false,
     });
     let (shown, text) = far(&world);
     assert_eq!(shown, json!(2));
@@ -547,6 +548,7 @@ fn settings_prints_each_hosts_worker_version_ceilings_and_test_threads() {
         check_env: Vec::new(),
         test_threads: Some(3),
         os: None,
+        split: false,
     });
     let (far, text) = host(&world, "far-host");
     assert_eq!(far["version"], json!("9.8.7"));
@@ -647,6 +649,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     yard::dispatcher::apply_review_job_cap(&world.shared);
     assert!(take(2, "new").is_ok());
@@ -662,6 +665,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     yard::dispatcher::apply_review_job_cap(&world.shared);
     assert!(take(3, "third").is_ok());
@@ -693,6 +697,7 @@ fn an_older_review_cap_reading_does_not_overwrite_a_newer_one() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     };
     let take = |ticket: i64, key: &str| {
         world.shared.slots(review).take_job(

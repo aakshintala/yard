@@ -1886,6 +1886,9 @@ mod timing;
 /// records (t-1036).
 #[cfg(test)]
 pub(crate) use tickets::step_text;
+/// A body's text before `## Done when` and under a `## <name>` heading, for
+/// the store's split, which copies a parent's problem onto its slices (t-1250).
+pub(crate) use tickets::{intro, section};
 pub(crate) mod topics;
 mod writes;
 

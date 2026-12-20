@@ -596,11 +596,7 @@ impl Thread {
             .chain(&topic.replies)
             .all(|post| post.sender == "yardd");
         let open_alert = topic.root.kind == PostKind::Alert && !topic.resolved && !topic.dismissed;
-        let waiting = topic.open
-            && matches!(
-                topic.root.kind,
-                PostKind::Question | PostKind::Park | PostKind::Permission
-            );
+        let waiting = topic.open && matches!(topic.root.kind, PostKind::Question | PostKind::Park);
         only_yardd && !open_alert && !waiting && !self.owed()
     }
 
@@ -705,13 +701,11 @@ fn started_page(mut listed: Vec<Thread>, before: Option<i64>) -> (Vec<Thread>, O
     (listed, next)
 }
 
-/// Every thread but a permission request's, which no reader shows until
-/// t-1185 removes the request path (D-1184-1).
+/// Every thread.
 fn threads(store: &Store) -> Result<Vec<Thread>, StoreError> {
     store
         .all_topics()?
         .into_iter()
-        .filter(|topic| topic.root.kind != PostKind::Permission)
         .map(|topic| Thread::read(store, topic))
         .collect()
 }
@@ -1037,10 +1031,6 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
-    // A permission request's thread is shown nowhere (D-1184-1).
-    if topic.root.kind == PostKind::Permission {
-        return Ok(None);
-    }
     let thread = Thread::read(store, topic.clone())?;
     let mut value = thread_summary(store, roles, &thread)?;
     // In a standing topic, each post's thread (D-998-1).
@@ -1930,45 +1920,5 @@ mod tests {
         assert_eq!(by_all(&store, root), [(root, false), (reply, false)]);
         store.pick_up("switchyard", &[root, reply]).unwrap();
         assert_eq!(by_all(&store, root), [(root, true), (reply, true)]);
-    }
-
-    #[test]
-    fn a_permission_request_is_shown_in_no_read_and_not_in_needs_you() {
-        use crate::store::PermissionAsk;
-        let (store, _clock) = store();
-        let activation = crate::store::journal_tests::running(&store, "flywheel", "topic:1", None);
-        let ask = PermissionAsk {
-            activation,
-            tool: "Bash".to_string(),
-            input: "git push".to_string(),
-            removed: 0,
-            reason: "I need to push the fix".to_string(),
-            session: None,
-            input_hash: "h".to_string(),
-        };
-        let request = match store.ask_permission(&ask, 600_000, 5).unwrap() {
-            crate::store::Asked::Waiting(request) => *request,
-            crate::store::Asked::OverLimit => panic!("over the limit"),
-        };
-        let root = request.post.unwrap();
-        assert!(one(&store, &ROLES, root).unwrap().is_none());
-        let query = Query::parse("state=any&all=1").unwrap();
-        let listed = list(&store, &ROLES, &query).unwrap();
-        assert_eq!(listed["topics"], json!([]));
-        assert_eq!(needs_you(&store).unwrap()["topics"], json!([]));
-        assert_eq!(needs_you_count(&store).unwrap(), 0);
-        // A question to the owner inside it does not bring it back. The
-        // board refuses to write one there, so the thread is built by hand.
-        let mut topic = store.topic(root).unwrap();
-        let mut asked = topic.root.clone();
-        asked.id += 1;
-        asked.kind = PostKind::Question;
-        asked.sender = "flywheel".to_string();
-        asked.addressee = OWNER.to_string();
-        topic.replies.push(asked);
-        assert!(topic.needs(OWNER).is_none());
-        // Its words, in the title or a post, find nothing.
-        let found = search::answer(&store, &ROLES, "q=push").unwrap().unwrap();
-        assert_eq!(found["results"], json!([]));
     }
 }

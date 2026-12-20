@@ -265,6 +265,7 @@ fn a_connected_worker_that_has_sent_no_capacity_has_no_caps_until_it_does() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     assert_eq!(
         caps(),
@@ -295,6 +296,7 @@ fn a_cap_over_a_workers_capacity_takes_effect_at_the_capacity() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     assert!(world.shared.workers.insert(connection));
 
@@ -392,6 +394,7 @@ fn a_close_runs_though_its_hosts_lane_ceiling_fell_to_zero() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     assert!(world.shared.workers.insert(connection));
     let a = world.ticket("a", TicketKind::Task);
@@ -503,6 +506,7 @@ fn worker_with_ceiling(
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     assert!(shared.workers.insert(connection.clone()));
     (connection, peer)
@@ -566,6 +570,7 @@ fn a_build_ceiling_lowered_between_ticks_holds_for_the_next_build_a_running_pass
                 check_env: Vec::new(),
                 test_threads: None,
                 os: None,
+                split: false,
             });
         },
     );
@@ -692,6 +697,7 @@ fn a_hosts_caps_are_the_lower_of_yardds_and_its_workers_ceiling() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     };
     connection.receive(ceiling(Some(0), None));
     assert_eq!(

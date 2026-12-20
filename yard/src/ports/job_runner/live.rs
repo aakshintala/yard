@@ -572,10 +572,6 @@ pub struct Order {
     /// The commit a check checks: its slot's checkout is checked out there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<crate::types::CommitSha>,
-    /// An activation's permission prompts (harness.md, H12). `None` for
-    /// every other job: a lane is never given a prompt tool.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission: Option<Box<super::permission::PermissionOrder>>,
     /// A build or fix job's repo `format` command: its supervisor runs it
     /// with `/bin/sh -c` in the worktree once the model's session ends, and
     /// before yard commits the job's change, so the change is committed

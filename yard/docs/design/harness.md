@@ -205,7 +205,7 @@ Each delivery appends `message.delivered` {`job`, `post` or `decision`, `how`: `
 
 Who may write to `ctl`. A message that arrives this way has the standing of a decision, so the socket must not take one from a job. Jobs, their supervisors and the runner are one Unix user on a lane host; the worker is another (worker.md section 7). So the supervisor does what the confined runner does: it reads the peer's uid at `accept` (`SO_PEERCRED`) and takes a `send` only from a uid that is not its own. A `send` from its own uid is closed and counted on the job's row. `stop` is taken from either, since a job can already signal a process of its own user. The socket's directory lets the worker's group reach it and nothing more. This is the one thing the worker opens in a job directory, and it only writes to it.
 
-Where the worker and the jobs are one user, a single-host install or a Mac lane host, that check cannot tell them apart. There the worker starts each supervisor told to take a `send` from its own uid, and a job on that host could give another job a message that looks like yard's. This is accepted, on the ground identities.md section 3 already gives for such a host: its lanes can write each other's worktrees and session files and act as each other, so a forged message adds no reach. A host with `only_marked` set, as a Mac lane host has, also takes only tickets a role marked for it and none with outside text. A one-user host without it, such as a single-host install, has no such rule: there a job steered by outside text in its own ticket could mislead another lane this way, as it already could through that lane's worktree. An install that takes outside text on such a host sets `only_marked`, or `send_mid_run` false. Separate users or machines per lane end the limit. `[hosts.<name>] send_mid_run` (default true) turns mid-run sending off for a host; with it false the worker answers `ended` and a decision or a note reaches the next brief.
+Where the worker and the jobs are one user, such as a single-host install, that check cannot tell them apart; the worker's `capacity` says which a host is (`split`, worker.md section 2). The Mac runs its jobs as `yard-lane`, as a box does (t-1254), so it is not such a host. There the worker starts each supervisor told to take a `send` from its own uid, and a job on that host could give another job a message that looks like yard's. This is accepted, on the ground identities.md section 3 already gives for such a host: its lanes can write each other's worktrees and session files and act as each other, so a forged message adds no reach. A host with `only_marked` set also takes only tickets a role marked for it and none with outside text. A one-user host without it, such as a single-host install, has no such rule: there a job steered by outside text in its own ticket could mislead another lane this way, as it already could through that lane's worktree. An install that takes outside text on such a host sets `only_marked`, or `send_mid_run` false. Separate users or machines per lane end the limit. `[hosts.<name>] send_mid_run` (default true) turns mid-run sending off for a host; with it false the worker answers `ended` and a decision or a note reaches the next brief.
 
 ## 3. The session log
 
@@ -282,53 +282,16 @@ API, for the console: `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}
 - Nothing is copied. The events are a by-product of the parser yard now runs, cut to a tenth before they are stored.
 - Who can read is narrower than a file on a shared host, and is checked by identity.
 
-## 4. A permission prompt reaches the owner
+## 4. Permission prompts: removed
 
-A role's session runs with nobody at its terminal. When its harness asks "may I run this", nobody there can answer. Yard starts the harness (section 1), so it takes the question and puts it to the owner on the console.
+Removed by t-1183. A role's session used to be started with a permission prompt tool, so that a call its harness would have asked a person about became a card for the owner. Nothing answers such a call now. The cards and their console endpoint went first (t-1184), and the service path went next (t-1185).
 
-Being removed (t-1183). The console and the app no longer show or answer a permission card, and `POST /api/permissions/{id}` is gone (t-1184): a request waits until it expires, and its post is hidden and kept out of Needs you (D-1184-1). The prompt tool and the store table stay until t-1185 removes them.
-
-### What is routed
-
-| Case | Rule |
-|---|---|
-| A role's activation, on a `builtin` harness that can hand a prompt to a tool | The prompt goes to the owner as a card (console-api.md (Other cards)). The session waits for the answer |
-| A ticket job on a lane | Started with no prompt tool, so the harness itself refuses a call that would prompt. A lane never holds a worker on a person. The refusal is in the session log; yard stores no request |
-| A harness with no such hook | Yard is not asked |
-| A call the harness decides without asking: its deny rules, its allow rules, its permission mode, a hook that runs before a tool, or its safety classifier | Never reaches yard. Yard sees the outcome only in the session log. The flags and settings a session is started with therefore decide how often the owner is asked at all, and this design changes none of them |
-| A prompt from a subagent of the session | It reaches the tool (below), and is a request like any other. The call does not say which subagent made it; the session's stream does, by the `parent_tool_use_id` of its lines |
-
-Yard does not change the harness's own settings or rules. It only answers what the harness would have asked a person.
-
-### How
-
-For Claude Code the hook is its permission prompt tool, an MCP tool. In print mode the harness is started with `--permission-prompt-tool mcp__<server>__<tool>` and an MCP config that holds that server; where a session is started with a strict MCP config, yard's server is in it. The harness calls the tool with the tool name and input it wants to use and takes back one text block of JSON: `{"behavior":"allow","updatedInput":{...}}`, where yard returns the input it was given, unchanged, or `{"behavior":"deny","message":"..."}`. Tested on Claude Code 2.1.340, which behaves as stated:
-- The flag is left out of `--help` and works. The call's arguments are `{tool_name, input, tool_use_id}`; the answer is one text block holding the JSON above.
-- A deny ends the call as a tool error with the message, and the result's `permission_denials` lists it. A JSON-RPC error, a result with `isError`, or a call past the MCP client's timeout is a tool error the model may retry, which is why the timeout is set above the wait.
-- Calls the model makes in one turn come as separate `tools/call` requests, each answered on its own.
-- A subagent's prompt reaches the tool too.
-- The deny and allow rules, the permission mode (yard starts a session with `--permission-mode auto`, whose classifier allows most calls) and hooks decide first; only what is left reaches the tool.
-
-- `yard supervise` serves that MCP server to the session it started. The tool sends the request to `yardd` with the activation's token: the harness tool's name, its input, the session's id, and a `reason`: the last text the model wrote before the call, cut at 300 bytes. The reason is the role's own words and is shown as such; yard writes no explanation of its own.
-- `yardd` stores a `permission` request and writes a post of kind `permission` from the role, in the role's direct thread with the owner, which is in the owner's Needs you. The input shown has passed the secret removal of section 3, and the request stores how many values were removed. `allow` runs the input as the session asked it, so the card says when the owner is not seeing all of it.
-- The owner answers `allow` or `deny`, with a note on a deny. The message a deny returns to the model is: "Denied by the owner<: note>. Do not retry this action in another form or in parts. Say what you could not do." No answer and a limit are not the owner's refusal and are worded apart from one, below. Only the owner's console session may answer. No role, admin token or CLI command can.
-- `allow` lets that one call run, with the input exactly as asked. Nothing is stored as a rule, and the next identical call asks again. There is no "always": a standing rule is a widening of permission and is not made by a tap on a phone.
-- With no answer in `[owner] permission_wait_secs`, default 600, the request is `expired` with `why` `timeout`. A request also expires when its activation ends (`session_ended`), when its worker goes (`worker_gone`), and every waiting request expires when `yardd` starts (`restart`). Its card then reads "Not answered", and an answer to it is refused with 409 `answered`, as a second answer is. The harness has to be told `deny` to carry on, and the message says what happened: "The owner has not answered in 10 minutes. This is not a refusal. Do not retry it in this session, in this form or another; say what you could not do. It may be asked again in a later session." An expired request is never recorded or counted as the owner's deny, so a rule about a second refusal being final does not apply to it. A request denied for a limit is worded the same way.
-- The deadline is enforced by `yardd`, not by the session's client. An owner's answer that arrives after `expires_at` is refused with 409 `answered` and the request is kept as `expired` with `why` `timeout`, whether or not anything has polled it; and `yardd` expires every request past its wait on each tick, so a card for a call that was already denied does not stay open when the client's polling has failed. The client gives up on an unreachable `yardd` a few seconds after the wait, and the supervisor ends an ask command that has not returned 30 seconds after it, each answering the session the expiry message, both well inside the 60 seconds by which the MCP timeout exceeds the wait.
-- An activation that is to put its prompts to the owner and cannot bind the supervisor's prompt socket (a job directory path past the platform's limit for a socket, for one) does not start; it fails and the harness never runs.
-- The wait is not idleness: the `tool_idle_secs` watchdog does not count it. It does count toward the activation's timeout, so `permission_wait_secs` above the activation's timeout is refused at config load.
-- A session may have several requests open, since a harness can ask for several calls in one turn; each is its own card. At most `[owner] permission_open` requests, default 5, are open across all sessions. Past that, nothing is stored or posted and no card is made: the session is told the expired message with its first sentence replaced by "Too many requests are waiting for the owner; try again later.", and the activation counts the refusal, shown in its log line as "<n> permission requests refused".
-- An MCP tool call has a client timeout of its own. The session is started with that timeout set above `permission_wait_secs`, so the wait ends by yard's deny and never by the call failing, which the harness would treat as an error.
-
-The owner learns of a waiting card from Needs you. The console has no way to reach a phone that is not open on it, so a request made while the owner is away expires, and that is the expected outcome: a role told "no answer" says what it could not do and the owner sees it later. A notification for a waiting permission card belongs to the console's notifications, which are not designed.
-
-### Where permission prompts show elsewhere
-
-| Where | Change |
-|---|---|
-| Events | `permission.asked` (activation, role, tool, a hash of the input), `permission.answered` (answer, by, waited ms), `permission.expired` (`why`), each a record in `audit` |
-| Config | `[owner] permission_wait_secs`, `[owner] permission_open`: kept settings in the sense of settings.md, read from the file only. A role cannot change how long or how many requests may wait on the owner |
-| Store | `permission_requests`: id, activation, role, tool, input as shown, values removed, reason, session, post, asked at, expires at, state, note, `why`, answered at |
+- No session is started with `--permission-prompt-tool`, an MCP config for it, or `MCP_TOOL_TIMEOUT`. An activation and a lane job start alike in this respect. A call the harness would have prompted for is refused by the harness itself, and that refusal shows only in the session log. Whether a call is allowed is decided by the harness's own deny and allow rules, its permission mode (`--permission-mode auto`) and its hooks.
+- `yard supervise` serves no MCP server, and `yard activation permission` is gone.
+- Config: `[owner] permission_wait_secs` and `[owner] permission_open` are gone. The file and `yard set` refuse each by name, with a message naming t-1183, rather than as an unknown key.
+- Store: migration `202612201301_no_permissions` drops `permission_requests`, `activations.permissions_refused` and the unread `push_settings.permission`. No request stays to be answered: every one had expired, since nothing could answer after t-1184.
+- An old `permission` post stays on the board as a plain `post`. The migration rewrites its kind and makes it a topic root. Deleting it would mean deleting through every table that references a post, and its thread already ends in the "Not answered" resolution line, so it reads as resolved history. The `posts.kind` CHECK still allows the word `permission`, because SQLite cannot change a CHECK without rebuilding the table. No code writes or reads that kind.
+- The `permission.asked`, `permission.answered` and `permission.expired` records already in `audit` stay as history. Nothing writes new ones.
 
 ## An activation's launch
 
@@ -337,7 +300,7 @@ An activation runs on Claude Code with a stripped launch, whatever the role (t-1
 | Launch | Takes out |
 |---|---|
 | `--disable-slash-commands` | The skill listing |
-| `--strict-mcp-config` | Every MCP server but the ones `--mcp-config` names: the permission prompt tool stays (section 4) |
+| `--strict-mcp-config` | Every MCP server: none is named, since the permission prompt tool is gone (section 4) |
 | `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` | The owner's global CLAUDE.md and any other CLAUDE.md |
 | `ENABLE_CLAUDEAI_MCP_SERVERS=false` | The claude.ai connectors and their deferred-tool lists |
 | `--append-system-prompt-file <job dir>/system.md` | Nothing: it adds the brief's fixed part to the system prompt (roles.md section 6, "The cached block") |
@@ -399,4 +362,4 @@ The harness crate's drivers are checked once a day with one real session each by
 
 | Old amendment | Now in |
 |---|---|
-| Amendment 2026-12-05: a permission prompt reaches the owner | Section 4, "A permission prompt reaches the owner" |
+| Amendment 2026-12-05: a permission prompt reaches the owner | Section 4, "Permission prompts: removed" |

@@ -82,6 +82,7 @@ pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
 pub use model_pins::ModelPin;
 mod milestones;
 pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
+mod fuel;
 #[cfg(test)]
 mod migration_checks;
 mod overrides;
@@ -90,13 +91,10 @@ mod owner_rulings;
 pub use owner_rulings::OwnerRuling;
 mod owner_said;
 mod park_offers;
-mod parks;
-mod pause;
-mod permissions;
-pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
-mod fuel;
 mod park_waits;
+mod parks;
 mod passes;
+mod pause;
 mod pickups;
 mod pictures;
 pub mod pipeline_stats;
@@ -124,6 +122,7 @@ mod service;
 mod session_log;
 mod session_read;
 mod shelf;
+mod stale_quarantine;
 pub use shelf::{ShelfItem, ShelfKind, ShelfPut};
 mod severity;
 mod supersede;
@@ -292,6 +291,7 @@ pub use service::{
 };
 pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold};
+pub use stale_quarantine::{StaleQuarantine, entry_ticket};
 pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
     Effective, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX,

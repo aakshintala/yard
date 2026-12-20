@@ -120,7 +120,9 @@ impl Conductor<'_> {
     /// goes to the merge repair, the merge left in progress for its job, or
     /// waits at `step` for an overlapping ticket ahead. `failed` is what
     /// failed in CI on the head when CI's failure is the reason, recorded
-    /// with the merge (t-1104); empty otherwise.
+    /// with the merge (t-1104); empty otherwise. `check_failed` is what
+    /// failed in the local check on the head when that is the reason
+    /// (t-1226), recorded with a clean merge; empty otherwise.
     /// `false` when the branch already holds main's head.
     pub(super) fn merge_main_before_rerun(
         &self,
@@ -128,16 +130,44 @@ impl Conductor<'_> {
         step: Step,
         worktree: &Worktree,
         failed: Vec<String>,
+        check_failed: Vec<String>,
+    ) -> Result<bool, Halt> {
+        self.merge_main_recording(ticket, step, worktree, failed, check_failed, None)
+    }
+
+    /// As [`Conductor::merge_main_before_rerun`], with `failure` (the
+    /// `check.failed` of the local check that made the merge needed)
+    /// appended just before the merge's own event, only when a merge or a
+    /// merge repair starts: a check exiting 1 always records its failure
+    /// (t-1226), and a branch already up to date records nothing here.
+    pub(super) fn merge_main_recording(
+        &self,
+        ticket: TicketId,
+        step: Step,
+        worktree: &Worktree,
+        failed: Vec<String>,
+        check_failed: Vec<String>,
+        failure: Option<Event>,
     ) -> Result<bool, Halt> {
         self.settle_overlap(ticket)?;
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
+                if let Some(event) = &failure {
+                    self.append(ticket, event)?;
+                }
                 self.append_new_merge(ticket, worktree, &commit, |commit| {
-                    Event::MainMergedBeforeRerun { commit, failed }
+                    Event::MainMergedBeforeRerun {
+                        commit,
+                        failed,
+                        check_failed,
+                    }
                 })?;
                 Ok(true)
             }
             MergeMain::Conflict { main, paths } => {
+                if let Some(event) = &failure {
+                    self.append(ticket, event)?;
+                }
                 self.start_merge_repair(ticket, step, worktree, main, paths, failed)?;
                 Ok(true)
             }
@@ -177,6 +207,9 @@ impl Conductor<'_> {
             }
             self.git.reset(worktree, pushed)?;
         }
+        // A quarantine entry the branch adds or changes names an open
+        // ticket other than this one (t-1228), before any merge is made.
+        self.quarantine_gate(ticket, worktree, pushed)?;
         self.settle_overlap(ticket.id)?;
         let (commit, base) = match self.git.merge_main(worktree)? {
             MergeMain::UpToDate => (pushed.clone(), None),
@@ -300,6 +333,7 @@ impl Conductor<'_> {
             rows.push(row(&Event::MainMergedBeforeRerun {
                 commit: commit.clone(),
                 failed: Vec::new(),
+                check_failed: Vec::new(),
             })?);
             if let Some(resolved) = self.merge_resolved(worktree, &commit)? {
                 rows.push(row(&resolved)?);

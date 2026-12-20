@@ -785,6 +785,18 @@ pub trait Git {
     /// ticket's change (review-rounds.md, section 1f).
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError>;
 
+    /// Each regular file directly in directory `dir` at the repo's base
+    /// branch, read in yardd's own clone after a fetch, as `main_dir` gives
+    /// them. The dispatcher reads the quarantine directory here, with no
+    /// ticket's worktree (t-1228).
+    fn base_dir(&self, repo: &str, dir: &str) -> Result<Vec<DirFile>, PortError> {
+        let _ = dir;
+        Err(PortError::Failed {
+            port: "git",
+            message: format!("{repo}: the base branch is read in yardd's own clone"),
+        })
+    }
+
     /// Whether `commit` is on the repo's base branch: fetches the base into
     /// the repo's clone first (`yard tools deploy`).
     fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {

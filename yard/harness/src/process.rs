@@ -52,7 +52,6 @@ pub(crate) fn attempt(
     let mut parser = Parser::new(spec.resume.is_some());
     let spawned = Command::new(&spec.program)
         .args(claude::argv(&spec.model, spec.effort.as_deref(), session))
-        .args(spec.prompt_tool.iter().flat_map(|tool| tool.args()))
         .args(
             // A settings file holds the run's other settings: Claude Code
             // takes the last `--settings` only.
@@ -71,7 +70,6 @@ pub(crate) fn attempt(
                 .iter()
                 .flat_map(|_| claude::STARTUP_ENV.iter().copied()),
         )
-        .envs(spec.prompt_tool.iter().map(|tool| tool.env()))
         // The prompt goes in on stdin: a brief can be longer than the
         // operating system lets one argument be.
         .stdin(Stdio::piped())

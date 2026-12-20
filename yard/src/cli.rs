@@ -50,7 +50,6 @@ mod form_path;
 mod journal;
 mod ledger;
 mod lessons;
-mod permission;
 mod search;
 mod shelf;
 pub mod slot_run;
@@ -124,7 +123,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub direct: bool,
     /// Run a read (`read`, `ticket show`, `ticket list`, `journal list`,
-    /// `journal show`) against a backup copy of the store, opened read-only,
+    /// `journal show`, `entry show`, `entry list`, `entry history`) against a backup copy of the store, opened read-only,
     /// with yardd up or down: a `.db` or `.db.gz` copy, or a backup
     /// directory, whose newest copy is read. Any other command is refused
     /// (`docs/contracts.md`, Migrations, "Reading a copy").
@@ -921,18 +920,6 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
-        Command::Activation {
-            command:
-                ActivationCommand::Permission {
-                    command: permission::PermissionCommand::Ask,
-                },
-        } => {
-            let mut stdin = String::new();
-            std::io::stdin()
-                .read_to_string(&mut stdin)
-                .map_err(CliError::Body)?;
-            return permission::ask(stdin, &mut ask);
-        }
         Command::Post(PostArgs {
             files,
             file_ids,
@@ -1718,7 +1705,7 @@ pub fn execute_store_on(
         Command::Activation {
             command: ActivationCommand::Restore,
         } => restore_command(store, config, stdin),
-        Command::Activation { command } => activation_command(command, store, config, stdin),
+        Command::Activation { command } => activation_command(command, store, config),
         Command::Improve {
             command: ImproveCommand::Inputs { role, input },
         } => {

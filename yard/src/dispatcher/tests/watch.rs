@@ -332,6 +332,201 @@ fn a_held_ticket_with_a_stale_claim_is_not_a_stall() {
     assert!(!watched.open().contains(&format!("stall:{id}")));
 }
 
+/// The wait of a pass that ended at merge on `wait`, as the pass records it.
+fn at_merge(watched: &Watched, id: TicketId, wait: &Wait) {
+    let waiting = crate::dispatcher::wait_waiting(wait, false, None);
+    watched.store.wait_set(id, &waiting).unwrap();
+}
+
+/// A green ticket with its PR open.
+fn green(watched: &mut Watched) -> TicketId {
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
+    // A wait row is written only once the run has ticked.
+    watched.tick_after(0);
+    id
+}
+
+/// A watch pass `minutes` on, with no tick: the passes of a tick would
+/// replace the wait rows these tests set.
+fn watch_after(watched: &mut Watched, minutes: u64) {
+    watched.fake.advance(Duration::from_secs(minutes * 60));
+    watched.dispatcher.watch_now().unwrap();
+}
+
+/// t-1227: a green ticket with its PR open that waits at merge on a merge
+/// hold, an overlap or a second review's approval runs no job and waits on
+/// that: no stall past 12 hours. One whose merge hold was set while it still
+/// waits on CI is stalled as before, as that wait is not the hold's.
+#[test]
+fn a_merge_held_ticket_is_not_a_stall() {
+    let waits = [
+        Wait::MergeHeld("held by admin: ship order".into()),
+        Wait::Overlap("t-1 is ahead".into()),
+        Wait::SecondReview("surveyor has not approved".into()),
+    ];
+    for (at, wait) in waits.iter().enumerate() {
+        let (mut watched, _dir) = Watched::new(&format!("watch-held-{at}"));
+        let id = green(&mut watched);
+        at_merge(&watched, id, wait);
+        watch_after(&mut watched, 12 * 60 + 1);
+        assert!(!watched.open().contains(&format!("stall:{id}")), "{at}");
+        assert_eq!(watched.alerts(), Vec::<String>::new(), "{at}");
+    }
+    let (mut watched, _dir) = Watched::new("watch-hold-at-ci");
+    let id = green(&mut watched);
+    watched
+        .store
+        .set_merge_hold(id, true, "admin", Some("ship order: behind t-1"))
+        .unwrap();
+    at_merge(&watched, id, &Wait::ChecksPending);
+    watch_after(&mut watched, 46);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
+/// t-1227 (P-9609): a green ticket waiting only on a second review's
+/// approval is no stall; after 12 hours the second-review role is reminded
+/// once, the lane and the coordinator never, and an approval resolves it.
+#[test]
+fn a_second_review_wait_reminds_its_role_after_12_hours_only() {
+    let (mut watched, _dir) = Watched::new("watch-second-review");
+    let id = green(&mut watched);
+    watched
+        .store
+        .append_event(
+            id,
+            "second_review.due",
+            &json!({"head": "abc123", "paths": ["src/x"], "role": "surveyor"}),
+        )
+        .unwrap();
+    at_merge(
+        &watched,
+        id,
+        &Wait::SecondReview("surveyor's approval".into()),
+    );
+    let reminders = |watched: &Watched| {
+        watched
+            .store
+            .open_cards_to(Some("surveyor"), "second-review-late ")
+            .unwrap()
+            .len()
+    };
+    watch_after(&mut watched, 11 * 60);
+    assert_eq!(reminders(&watched), 0, "not yet 12 hours");
+    // A pass that rechecks the wait writes a fresh row: the 12 hours count
+    // from the head's due event, not from the row.
+    at_merge(
+        &watched,
+        id,
+        &Wait::SecondReview("surveyor's approval".into()),
+    );
+    watch_after(&mut watched, 61);
+    assert_eq!(reminders(&watched), 1);
+    watch_after(&mut watched, 60);
+    assert_eq!(reminders(&watched), 1, "once per head");
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched
+        .store
+        .resolve_second_review_of(id, "abc123", "surveyor approved")
+        .unwrap();
+    assert_eq!(reminders(&watched), 0, "an approval resolves it");
+}
+
+/// t-1227 (P-9492, P-9604): a green ticket held at merge, by a hold or an
+/// overlap, behind a blocker raises no alert past 12 hours, while the
+/// blocker, quiet as long, is stalled.
+#[test]
+fn a_merge_held_waiter_stays_quiet_and_its_blocker_stalls() {
+    let waits = [
+        Wait::MergeHeld("held by admin: ship order".into()),
+        Wait::Overlap("the blocker is ahead".into()),
+    ];
+    for (at, wait) in waits.iter().enumerate() {
+        let (mut watched, _dir) = Watched::new(&format!("watch-blocker-{at}"));
+        let blocker = green(&mut watched);
+        let waiter = green(&mut watched);
+        at_merge(&watched, blocker, &Wait::ChecksPending);
+        at_merge(&watched, waiter, wait);
+        watch_after(&mut watched, 12 * 60 + 1);
+        let open = watched.open();
+        assert!(open.contains(&format!("stall:{blocker}")), "{at}: {open:?}");
+        assert!(!open.contains(&format!("stall:{waiter}")), "{at}: {open:?}");
+        let alerts = watched.alerts();
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert!(
+            alerts[0].contains(&format!("stall:{blocker}")),
+            "{alerts:?}"
+        );
+    }
+}
+
+/// t-1227: a wait at merge on an overlapping ticket ahead, a merge hold or
+/// a second review is a deliberate merge wait; one on CI, or at merge on
+/// nothing deliberate, is not.
+#[test]
+fn a_merge_wait_on_an_overlap_or_a_hold_is_merge_held() {
+    use crate::dispatcher::watch::merge_held;
+    use crate::store::{Reason, Waiting};
+    let (mut watched, _dir) = Watched::new("watch-overlap");
+    let id = ticket(&watched.store, "a", &[]).id;
+    // A wait row is written only once the run has ticked.
+    watched.tick_after(0);
+    let wait = |reason, cause: Option<&str>| {
+        let mut waiting = Waiting::new(reason);
+        if let Some(cause) = cause {
+            waiting = waiting.cause(cause);
+        }
+        watched.store.wait_set(id, &waiting).unwrap();
+        merge_held(watched.store.open_wait(id).unwrap().as_ref())
+    };
+    assert!(wait(Reason::Merge, Some(crate::dispatcher::OVERLAP)));
+    assert!(wait(Reason::Merge, Some("merge_hold")));
+    assert!(wait(Reason::Merge, Some("second_review")));
+    assert!(!wait(Reason::Merge, None));
+    assert!(!wait(Reason::Ci, None));
+    assert!(!merge_held(None));
+}
+
+/// t-1227 (P-9492): a stall already open closes when the ticket's pass
+/// waits on a merge hold, and the clock starts again from the hold's clear.
+#[test]
+fn a_merge_hold_closes_a_stall_and_its_clear_restarts_the_clock() {
+    let (mut watched, _dir) = Watched::new("watch-merge-hold-clear");
+    let id = green(&mut watched);
+    at_merge(&watched, id, &Wait::ChecksPending);
+    watch_after(&mut watched, 50);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+    at_merge(
+        &watched,
+        id,
+        &Wait::MergeHeld("held by admin: ship order".into()),
+    );
+    watched
+        .store
+        .set_merge_hold(id, true, "admin", Some("ship order: behind t-1"))
+        .unwrap();
+    watch_after(&mut watched, 2);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watch_after(&mut watched, 120);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched
+        .store
+        .set_merge_hold(id, false, "admin", None)
+        .unwrap();
+    at_merge(&watched, id, &Wait::ChecksPending);
+    watch_after(&mut watched, 30);
+    assert!(
+        !watched.open().contains(&format!("stall:{id}")),
+        "the clock counts from the clear"
+    );
+    watch_after(&mut watched, 20);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
 /// t-1160: a hand-run ticket holds a claim but has no running job and no
 /// open PR; that is no dead job, so it is no stall.
 #[test]

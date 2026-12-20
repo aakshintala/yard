@@ -191,11 +191,6 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         (None, Some(tokens)) => format!(" {tokens} tokens"),
         (None, None) => String::new(),
     };
-    // Requests refused past `[owner] permission_open` (D-283-1, 2).
-    let refused = match row.permissions_refused {
-        0 => String::new(),
-        n => format!(" {n} permission requests refused"),
-    };
     // Its helper jobs (harness.md section 1), when it started any.
     let delegated = match row.delegated.jobs {
         0 => String::new(),
@@ -213,7 +208,7 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         None => String::new(),
     };
     format!(
-        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}{declared}{wait}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}{declared}{wait}",
         row.id,
         row.role,
         row.subject,
@@ -282,12 +277,8 @@ pub(super) fn activation_command(
     command: &ActivationCommand,
     store: &Store,
     config: &Config,
-    stdin: &mut dyn Read,
 ) -> Result<Output, CliError> {
     let (role, subject) = match command {
-        ActivationCommand::Permission { command } => {
-            return permission::permission_command(command, store, config, stdin);
-        }
         ActivationCommand::Brief { role, subject } => (role, subject),
         ActivationCommand::List { role, days } => {
             let since = days.map(|days| {
