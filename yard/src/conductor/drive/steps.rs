@@ -419,7 +419,7 @@ impl Conductor<'_> {
         // again on one of the same tests: the merge and rerun were tried once
         // for this failure, so it goes to the fix, with no second merge of
         // main and no rerun (t-1104).
-        let failures = self.ci_failures(ticket, facts, pr)?;
+        let failures = self.ci_failures(ticket, facts, pr, None)?;
         if let Some((before, both)) = ci_repeat::repeated(facts, &failures) {
             let short = |commit: &CommitSha| commit.0.chars().take(7).collect::<String>();
             let seen = format!(
@@ -500,10 +500,11 @@ impl Conductor<'_> {
     /// job, record `wait_ci.failed` with the failed checks main's own red
     /// does not name, and say so; the next pass starts the job
     /// (ci-throughput.md, section 3). `false`: the caller parks as before.
+    /// On a pipeline with no such edge the failed tests are still recorded
+    /// (`ci.tests_failed`) for the failure groups, and a closed flake ticket
+    /// of one reopens.
     fn ci_failed(&self, ticket: &Ticket, facts: &Facts, pr: Option<&PrRead>) -> Result<bool, Halt> {
-        if !self.shape(ticket).pipeline.fixes_ci() {
-            return Ok(false);
-        }
+        let fixes_ci = self.shape(ticket).pipeline.fixes_ci();
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
         let failed = failed_names(pr);
         // A repo with `ci_verdict` has had each test judged against main's
@@ -536,6 +537,23 @@ impl Conductor<'_> {
             return Ok(false);
         }
         let rerun_failed = facts.flake_rerun.as_ref() == Some(&commit);
+        // The failure groups need each failed test (t-1213); a repo with
+        // `ci_verdict` has them in `new`.
+        let tests = match verdict {
+            true => Vec::new(),
+            false => self.ci_failures(ticket, facts, pr, Some(&checks))?,
+        };
+        // A test whose flake ticket is closed has failed again, its rerun
+        // included: that ticket opens again, not a new one.
+        let failed: Vec<String> = new.iter().chain(&tests).cloned().collect();
+        self.store.reopen_failed_flakes(ticket.id, &failed)?;
+        // No `fix_ci` job to start: the failure is recorded for the failure
+        // groups only, and the caller parks or fixes as before.
+        if !fixes_ci {
+            self.store
+                .note_failed_tests(ticket.id, &commit.0, &failed)?;
+            return Ok(false);
+        }
         self.append(
             ticket.id,
             &Event::CiFailed {
@@ -543,6 +561,7 @@ impl Conductor<'_> {
                 checks,
                 rerun_failed,
                 new,
+                tests,
             },
         )?;
         Ok(true)

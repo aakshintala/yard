@@ -1,0 +1,22 @@
+home "" 0 0 390 778 bg=#c0c0c0 ink=#202020
+home-list "" 0 0 390 778 bg=#c0c0c0 ink=#202020
+home-title "Yard" 16 7 61 34 bg=#c0c0c0 ink=#202020
+home-settings "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Settings"
+home-loading "Loading" 16 62 358 20 bg=#c0c0c0 ink=#404040
+home-new "" 322 718 52 52 bg=#c0c0c0 ink=#202020 label="New thread"
+- "+" 343 734 9 21 bg=#c0c0c0 ink=#202020
+home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#404040
+bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
+- "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
+bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#404040 label="Inbox"
+- "Inbox" 136 813 29 12 bg=#c0c0c0 ink=#404040
+bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040
+bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
+- "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
+- "Console moved" 32 368 326 16 bg=#e0e0e0 ink=#202020
+moved-line "The console moved to yard.tail0.ts.net. Use the new address?" 32 400 326 40 bg=#e0e0e0 ink=#202020
+moved-accept "" 32 452 131 24 bg=#e0e0e0 ink=#202020 label="Use new address"
+- "Use new address" 44 454 107 20 bg=#e0e0e0 ink=#202020
+moved-decline "" 171 452 132 24 bg=#e0e0e0 ink=#202020 label="Keep old address"
+- "Keep old address" 183 454 108 20 bg=#e0e0e0 ink=#202020
