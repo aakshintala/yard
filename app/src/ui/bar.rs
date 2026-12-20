@@ -385,7 +385,7 @@ mod tests {
             // Inbox's name carries its count (`inbox_carries_the_needs_you_count`).
             assert_eq!(
                 names,
-                ["Home", "Inbox, 5 need you", "Tickets", "Search"],
+                ["Home", "Inbox, 4 need you", "Tickets", "Search"],
                 "{screen}"
             );
             for (name, r) in &tabs {
@@ -431,7 +431,7 @@ mod tests {
         assert!(
             shown
                 .iter()
-                .any(|t| t.starts_with("5 need you, ") && t.ends_with(" unread")),
+                .any(|t| t.starts_with("4 need you, ") && t.ends_with(" unread")),
             "{shown:?}"
         );
         assert!(shown.contains(&"Needs you".to_owned()) && shown.contains(&"Unread".to_owned()));
@@ -470,8 +470,8 @@ mod tests {
             .filter(|e| !e.exiting && e.path.starts_with(&bar))
             .filter_map(|e| e.text)
             .collect();
-        // The 5 is Inbox's count, drawn as a number beside its icon.
-        assert_eq!(shown, ["Home", "5", "Inbox", "Tickets", "Search"]);
+        // The 4 is Inbox's count, drawn as a number beside its icon.
+        assert_eq!(shown, ["Home", "4", "Inbox", "Tickets", "Search"]);
         for g in ["⌂", "✉", "◇", "⌕"] {
             assert!(!shown.contains(&g.to_owned()), "{g} is drawn as text");
         }

@@ -1,5 +1,5 @@
 //! `GET /api/push`: what the notification sheet draws, whether push to the app is off and why,
-//! the four switches and the devices (app.md, Notifications; console-api.md, GET /api/push).
+//! the three switches and the devices (app.md, Notifications; console-api.md, GET /api/push).
 //! `POST /api/push/subscriptions` sends this device's push address, with its notification key
 //! where it has one, and `DELETE /api/push/subscriptions/{id}` takes any device away.
 //! `POST /api/push/settings` saves the switches and `POST /api/push/test` sends a test.
@@ -55,10 +55,10 @@ pub fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<(), WriteError
     }
 }
 
-/// Saves the four switches, `POST /api/push/settings`.
+/// Saves the three switches, `POST /api/push/settings`.
 pub fn save(fetch: &dyn Fetch, origin: &str, switches: &Switches) -> Result<String, WriteError> {
     let url = format!("{origin}/api/push/settings");
-    let body = serde_json::to_vec(switches).expect("four booleans");
+    let body = serde_json::to_vec(switches).expect("three booleans");
     write(fetch, Method::Json, &url, &body).map(|w| w.text)
 }
 
@@ -82,7 +82,7 @@ pub struct Push {
     /// `app_off` is the key file refused.
     #[serde(default)]
     pub app_key_refused: bool,
-    /// The four switches.
+    /// The three switches.
     #[serde(default)]
     pub settings: Switches,
     /// Every device notifications go to, the installed console's and the app's.
@@ -90,11 +90,10 @@ pub struct Push {
     pub devices: Vec<Device>,
 }
 
-/// What sends a notification: a permission card, a thread entering Needs you, an alert, and
-/// every reply in the owner's threads. The first three start on.
+/// What sends a notification: a thread entering Needs you, an alert, and every reply in the
+/// owner's threads. The first two start on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 pub struct Switches {
-    pub permission: bool,
     pub needs_you: bool,
     pub alerts: bool,
     pub replies: bool,
@@ -103,7 +102,6 @@ pub struct Switches {
 impl Default for Switches {
     fn default() -> Switches {
         Switches {
-            permission: true,
             needs_you: true,
             alerts: true,
             replies: false,
@@ -157,7 +155,6 @@ mod tests {
         assert_eq!(
             p.settings,
             Switches {
-                permission: true,
                 needs_you: true,
                 alerts: true,
                 replies: false
@@ -177,7 +174,6 @@ mod tests {
             r#"{"ok":true,"text":"A test is on its way to every device"}"#,
         );
         let on = Switches {
-            permission: false,
             needs_you: true,
             alerts: true,
             replies: true,
@@ -190,10 +186,7 @@ mod tests {
         let written = fake.written();
         assert_eq!(written[0].1, "http://yard/api/push/settings");
         let body: serde_json::Value = serde_json::from_slice(&written[0].2).unwrap();
-        assert_eq!(
-            body,
-            json!({"permission":false,"needs_you":true,"alerts":true,"replies":true})
-        );
+        assert_eq!(body, json!({"needs_you":true,"alerts":true,"replies":true}));
         assert!(matches!(written[1].0, Method::Json));
         assert_eq!(written[1].1, "http://yard/api/push/test");
     }

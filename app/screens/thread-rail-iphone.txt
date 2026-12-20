@@ -34,7 +34,7 @@ attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#e0e0e0 label="Attach"
 reply "" 68 728 302 34 bg=#e0e0e0 ink=#e0e0e0
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#e0e0e0
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Home"
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Inbox, 5 need you"
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Inbox, 4 need you"
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Tickets"
 bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#e0e0e0 label="Search"
 - "Thread details" 16 96 358 18 bg=#e0e0e0 ink=#202020

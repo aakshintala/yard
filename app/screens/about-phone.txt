@@ -40,8 +40,8 @@ settings-address "" 16 746 126 24 bg=#c0c0c0 ink=#202020 label="Change address"
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
 bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
 - "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
-bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#604000 label="Inbox, 5 need you"
-- "5" 166 787 7 12 bg=#c0a0a0 ink=#604000
+bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#604000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#c0a0a0 ink=#604000
 - "Inbox" 136 813 29 12 bg=#c0c0c0 ink=#404040
 bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040

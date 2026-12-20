@@ -4,27 +4,25 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 notifications-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 notifications-off "Push to the app is off: set apns_key_id, apns_topic in [console]" 0 48 390 56 bg=#e0e0e0 ink=#606060
 - "Send a notification when" 0 104 390 32 bg=#e0e0e0 ink=#808080
-- "A role asks to run a command" 16 142 310 20 bg=#e0e0e0 ink=#202020
-notifications-switch-permission "" 338 144 36 16 bg=#e0e0e0 ink=#4080c0 label="A role asks to run a command"
-- "A thread needs you: a question, a post that tags you, a record to confirm" 16 174 310 40 bg=#e0e0e0 ink=#202020
-notifications-switch-needs_you "" 338 186 36 16 bg=#e0e0e0 ink=#4080c0 label="A thread needs you: a question, a post that tags you, a record to confirm"
-- "An alert" 16 226 310 20 bg=#e0e0e0 ink=#202020
-notifications-switch-alerts "" 338 228 36 16 bg=#e0e0e0 ink=#4080c0 label="An alert"
-- "Every reply in my threads" 16 258 310 20 bg=#e0e0e0 ink=#202020
-notifications-switch-replies "" 338 260 36 16 bg=#e0e0e0 ink=#e0e0e0 label="Every reply in my threads"
-- "Devices" 0 284 390 32 bg=#e0e0e0 ink=#808080
-notifications-device-1 "" 0 316 390 50 bg=#e0e0e0 ink=#202020
-- "iPhone, Safari" 16 324 276 20 bg=#e0e0e0 ink=#202020
-- "Home Screen page · Last sent to 2 Dec 12:10" 16 346 276 12 bg=#e0e0e0 ink=#606060
-notifications-remove-1 "" 300 324 74 24 bg=#e0e0e0 ink=#a04040 label="Remove iPhone, Safari"
-- "Remove" 312 326 50 20 bg=#e0e0e0 ink=#a04040
-notifications-test "" 16 378 94 24 bg=#e0e0e0 ink=#202020 label="Send a test"
-- "Send a test" 28 380 70 20 bg=#e0e0e0 ink=#202020
+- "A thread needs you: a question, a post that tags you, a record to confirm" 16 142 310 40 bg=#e0e0e0 ink=#202020
+notifications-switch-needs_you "" 338 154 36 16 bg=#e0e0e0 ink=#4080c0 label="A thread needs you: a question, a post that tags you, a record to confirm"
+- "An alert" 16 194 310 20 bg=#e0e0e0 ink=#202020
+notifications-switch-alerts "" 338 196 36 16 bg=#e0e0e0 ink=#4080c0 label="An alert"
+- "Every reply in my threads" 16 226 310 20 bg=#e0e0e0 ink=#202020
+notifications-switch-replies "" 338 228 36 16 bg=#e0e0e0 ink=#e0e0e0 label="Every reply in my threads"
+- "Devices" 0 252 390 32 bg=#e0e0e0 ink=#808080
+notifications-device-1 "" 0 284 390 50 bg=#e0e0e0 ink=#202020
+- "iPhone, Safari" 16 292 276 20 bg=#e0e0e0 ink=#202020
+- "Home Screen page · Last sent to 2 Dec 12:10" 16 314 276 12 bg=#e0e0e0 ink=#606060
+notifications-remove-1 "" 300 292 74 24 bg=#e0e0e0 ink=#a04040 label="Remove iPhone, Safari"
+- "Remove" 312 294 50 20 bg=#e0e0e0 ink=#a04040
+notifications-test "" 16 346 94 24 bg=#e0e0e0 ink=#202020 label="Send a test"
+- "Send a test" 28 348 70 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
-- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060

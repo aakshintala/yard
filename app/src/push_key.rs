@@ -38,8 +38,8 @@ pub trait Store {
 /// first time and kept, so each later call gives the same key. `None` when the store cannot be
 /// read, or the new pair cannot be kept: a key whose private half is lost could never be opened,
 /// so none is sent and the device gets the role-only line. A kept key that does not parse is
-/// replaced. One at a time: the subscription is sent from more than one place (the permission
-/// answer and the push address each send it, on a worker apiece), and two that both found the
+/// replaced. One at a time: the subscription is sent from more than one place (the system's
+/// permission answer and the push address each send it, on a worker apiece), and two that both found the
 /// store empty would each make a pair, the later replacing the first's private half after the
 /// first's public half was sent.
 pub fn public(store: &dyn Store) -> Option<String> {
@@ -275,7 +275,7 @@ mod tests {
     struct Fake {
         info: std::collections::HashMap<String, String>,
         body: Option<String>,
-        /// What the notification's category is; `yardd` names `permission` on a permission card.
+        /// What the notification's category is; the extension leaves it as it came.
         category: Option<String>,
     }
 
@@ -298,7 +298,7 @@ mod tests {
                 .map(|(k, v)| (k.to_owned(), v))
                 .into(),
             body: None,
-            category: Some("permission".into()),
+            category: Some("other".into()),
         }
     }
 
@@ -320,8 +320,8 @@ mod tests {
         );
         assert_eq!(
             content.category.as_deref(),
-            Some("permission"),
-            "buttons stay"
+            Some("other"),
+            "left as it came"
         );
         assert_eq!(
             content.info("thread").as_deref(),
@@ -345,22 +345,14 @@ mod tests {
         let other = Memory::default();
         public(&other).unwrap();
         assert!(!present(&mut sealed, &other));
-        assert_eq!(sealed.body, None);
-        assert_eq!(
-            sealed.category.as_deref(),
-            Some("permission"),
-            "left as it came"
-        );
+        assert_eq!(sealed.body, None, "no key that opens it");
+        assert_eq!(sealed.category.as_deref(), Some("other"), "left as it came");
         // Garbled.
         sealed.info.get_mut("ct").unwrap().insert(0, '!');
         assert!(!present(&mut sealed, &store));
         assert_eq!(sealed.body, None);
         assert_eq!(sealed.info.get("card_id"), None);
-        assert_eq!(
-            sealed.category.as_deref(),
-            Some("permission"),
-            "left as it came"
-        );
+        assert_eq!(sealed.category.as_deref(), Some("other"), "left as it came");
         // No key kept, or one the store can not read.
         for store in [
             Memory::default(),
@@ -372,7 +364,7 @@ mod tests {
             let mut content = arrived(&key, r#"{"title":"T","card_id":"1"}"#);
             assert!(!present(&mut content, &store));
             assert_eq!(content.body, None);
-            assert_eq!(content.category.as_deref(), Some("permission"));
+            assert_eq!(content.category.as_deref(), Some("other"));
         }
         // An old subscription: nothing sealed at all.
         let mut old = Fake::default();
