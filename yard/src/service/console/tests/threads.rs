@@ -2935,7 +2935,11 @@ fn general_keeps_an_unanswered_yardd_question() {
         .unwrap()
         .id;
     let list = || ids(&json_of(&world, "/api/topics?general=1&state=any"));
-    assert_eq!(list(), [asked], "notice {notice} is listed or the question is not");
+    assert_eq!(
+        list(),
+        [asked],
+        "notice {notice} is listed or the question is not"
+    );
     let nav = json_of(&world, "/api/nav");
     assert_eq!(nav["general"]["open"], 1, "{nav}");
     assert_eq!(nav["general"]["needs_you"], 1, "{nav}");
