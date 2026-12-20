@@ -552,8 +552,8 @@ fn reap_adopted(pgid: i32) {
 /// a zombie until the check ends: `kill(pid, 0)` still finds it, so whoever
 /// waits for it to go waits in vain (t-1196). Its own children are left to
 /// whoever waits for them: `keep`, the check, whose status the caller reads,
-/// and those in this process's own group (the `ps` and `kill` it runs),
-/// which an orphan of the check never joins. Cheap when nothing ended: one
+/// and those in this process's own group (the `ps` and `kill` it runs) until
+/// seen on two passes. Cheap when nothing ended: one
 /// `waitid` that takes no status, and the process table only after it.
 pub(in crate::ports::job_runner) fn reap_orphans(keep: u32) {
     #[cfg(target_os = "linux")]
@@ -577,6 +577,13 @@ pub(in crate::ports::job_runner) fn reap_orphans(keep: u32) {
         let me = std::process::id() as i32;
         // SAFETY: getpgrp takes nothing and touches no memory.
         let own_group = unsafe { libc::getpgrp() };
+        // A zombie in this process's own group may be a `ps` or `kill` whose
+        // `Command` wait is about to reap it, or an orphan that joined the
+        // group with setpgid: it is reaped once seen on a pass before, since
+        // a wait reaps within a pass.
+        static SEEN: std::sync::Mutex<Vec<i32>> = std::sync::Mutex::new(Vec::new());
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let before = std::mem::take(&mut *seen);
         for (pid, _, _) in table
             .iter()
             .filter(|(pid, ppid, zombie)| *zombie && *ppid == me && *pid != keep as i32)
@@ -585,8 +592,10 @@ pub(in crate::ports::job_runner) fn reap_orphans(keep: u32) {
             // pointer is null. The pid is an ended child of this process, so
             // nobody else can reap it and it cannot be reused meanwhile.
             unsafe {
-                if libc::getpgid(*pid) != own_group {
+                if libc::getpgid(*pid) != own_group || before.contains(pid) {
                     libc::waitpid(*pid, std::ptr::null_mut(), libc::WNOHANG);
+                } else {
+                    seen.push(*pid);
                 }
             }
         }

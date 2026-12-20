@@ -1325,6 +1325,18 @@ class SecondYardd(unittest.TestCase):
         self.assertTrue(sy.zombie(p.pid), "an ended child not yet reaped reads as a zombie")
         os.kill(p.pid, 0)  # still found by pid, as by the old test
 
+    def test_alive_treats_a_zombie_it_cannot_reap_as_gone(self):
+        """t-1196: through alive(), a zombie owned by another parent is gone; a running one is not."""
+        def no_child(pid, flags):
+            raise ChildProcessError
+        real = sy.zombie
+        mock = unittest.mock.patch
+        for state, expect in (("Z", False), ("S", True)):
+            read = lambda path, state=state: "42 (x) %s 1" % state
+            with mock.object(os, "waitpid", no_child), \
+                    mock.object(sy, "zombie", lambda pid, read=read: real(pid, read)):
+                self.assertEqual(sy.alive(os.getpid(), kill=lambda pid, sig: None), expect)
+
     def test_a_yardd_does_not_outlive_a_starter_killed_before_it_wrote_the_pidfile(self):
         """The window between spawning yardd and writing its pidfile: the watcher is already
         there, and ends the instance by its command line."""

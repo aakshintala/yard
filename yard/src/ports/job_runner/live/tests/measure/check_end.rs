@@ -188,6 +188,50 @@ fn an_adopted_orphan_that_ends_leaves_no_zombie_while_the_check_runs() {
     assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "0");
 }
 
+/// t-1196: an adopted orphan that joined the supervisor's own process group
+/// and then ended is reaped too, not skipped for ever as one of the
+/// supervisor's own `ps` or `kill` children.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_adopted_orphan_in_the_supervisors_group_leaves_no_zombie_either() {
+    let setup = Setup::new("check-reaps-grouped-orphans");
+    let dir = bare_dir(&setup);
+    let orphan = setup.root.join("orphan");
+    let seen = setup.root.join("seen");
+    let script = setup.root.join("orphan.py");
+    fs::write(
+        &script,
+        "import os, sys, time\n\
+         open(sys.argv[1], 'w').write(str(os.getpid()))\n\
+         time.sleep(0.3)\n\
+         try:\n    os.setpgid(0, os.getpgid(os.getppid()))\nexcept OSError:\n    pass\n\
+         time.sleep(0.2)\n",
+    )
+    .unwrap();
+    let check = format!(
+        "/bin/sh -c 'python3 {script} {orphan} &'; sleep 0.1; p=$(cat {orphan}); i=0; \
+         while [ $i -lt 250 ]; do \
+           [ -e /proc/$p ] || {{ echo gone > {seen}; exit 0; }}; \
+           i=$((i+1)); sleep 0.02; \
+         done; \
+         cut -d' ' -f3 /proc/$p/stat > {seen}; exit 1",
+        script = script.display(),
+        orphan = orphan.display(),
+        seen = seen.display(),
+    );
+    let status = crate::testing::command(yard_binary())
+        .arg("supervise")
+        .arg("--dir")
+        .arg(&dir)
+        .arg("--")
+        .args(["/bin/sh", "-c"])
+        .arg(check)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert_eq!(fs::read_to_string(&seen).unwrap().trim(), "gone");
+}
+
 /// A runner that ended before its supervisor began, which finds its parent
 /// is not that runner, never starts the check: it ends `lost`.
 #[test]
