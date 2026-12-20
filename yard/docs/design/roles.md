@@ -647,6 +647,7 @@ Commands:
 | `yard activation cost [--role <r>] [--days <n>]` | The per-day table of section 6 |
 | `yard read --decisions --ticket <id>` | Every live decision on the ticket, with every owner answer on it (a console answer, or one recorded in session, shown as "owner, in session, recorded by <role>" at the time the owner said it) marked `holds` or `replaced`, newest first, then every live decision on the tickets joined to it by a blocker edge, newest first, one line each: the list a brief's "decisions left out" line names, so the count that line gives can be read back whole |
 | `yard read --decisions --repo <owner/name>` | Every live `repo` decision of the repo, newest first, one line each: the list a brief's "repo decisions left out" line names |
+| `yard read --decisions --owner [--all]` | The owner's rulings as one list (t-1205): every owner answer recorded in session (`owner_session`) and every console answer that holds, newest said first, one line each: its id (`D-...` or `P-<post>`), when the owner said it, its subject (`ticket <id>`, `topic <post>` or `-`), where it came from (on the console, or in session and the role that recorded it) and the owner's words whole, never cut. Pending, used, expired, ended, replaced and retracted ones drop out; `--all` adds them, each marked with its state, a replaced one with the later answer that holds over it and an ended one with the role that ended it and why. `--json` gives the same as records. Takes no `--for`, `--ticket`, `--repo`, `--topic` or `--by` |
 
 ## 4. The self-improvement run
 

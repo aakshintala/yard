@@ -95,6 +95,8 @@ pub use variant_args::*;
 /// The refusal for `read --by` with a selector it does not take; the socket
 /// skips clap's conflicts.
 const BY_USAGE: &str = "--by takes no --for, --ticket, --repo or --topic";
+const OWNER_USAGE: &str =
+    "--owner goes with --decisions and takes no --for, --ticket, --repo, --topic or --by";
 
 pub const EXIT_DONE: u8 = 0;
 pub const EXIT_WAIT: u8 = 10;
