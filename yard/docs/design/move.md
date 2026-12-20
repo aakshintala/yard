@@ -475,7 +475,7 @@ The details:
 
 - A ticket that needs a provider's credentials for a live-model test.
 - A second fix PR on a ticket whose first PR is still open. The old tools split such a fix into a new ticket. Yard does the same until it is shown to be common.
-- The old tools' removal for Fiber. That is section 8's, 14 days after the switch.
+- The old tools' removal for Fiber. That is section 8's, once its conditions hold.
 
 ## Open
 
