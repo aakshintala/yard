@@ -454,6 +454,8 @@ fn every_row_of_the_table_for_every_column() {
             "t-1",
             "--title",
             "T",
+            "--summary",
+            "S",
             "--body-file",
             "-",
         ],

@@ -5,7 +5,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 ## Commands
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
-- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: write a post, its first line the headline; a reply takes `--reply-to <id>` and no `--to`, and reaches everyone subscribed to the thread. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
+- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: write a post, its first line the headline; a reply takes `--reply-to <id>` and no `--to`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
 - `yard topic subscribe <id> --by <role>`, `unsubscribe <id> --by <role>`: follow or unfollow a thread. Posting or a tag subscribes you.
 - `yard resolve <id> --by <role> [--text <s>]`: resolve an alert `yardd` raised to you whose cause you ended. Threads never close.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: act on a parked ticket.
@@ -46,7 +46,7 @@ where `reply.md` starts with the line `Merge is safe: the check failed on a know
 Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
 A reply starts every role subscribed to the thread, so it asks one question whose answer changes what you do next, or gives one thing the reader can do; "Agreed?" on what you may already do is not a question: act.
 
-Nothing to add: `yard activation end --settled --why <line>`; an owner's post needs a reply.
+Nothing to add: `yard activation end --settled --why <line>`; the owner's post to you needs a reply.
 
 A reply that asks the owner anything carries `--to owner`.
 
