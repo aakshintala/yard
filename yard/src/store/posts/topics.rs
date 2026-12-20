@@ -764,11 +764,14 @@ impl Store {
     }
 
     /// Withdraw, as `yardd`, every question to the owner on `ticket`, itself a
-    /// thread root, that is still waiting for an answer, `keep_list` ones included: its thread is
-    /// resolved with `yardd`'s card-resolved event, `text` its line, so it
-    /// leaves Needs you, an answer to it is refused as settled, and nothing
-    /// is recorded as an answer (console-api.md, Kinds, `question`). An
-    /// `event` starts no activation. Returns the roots withdrawn.
+    /// thread root, that is still waiting for an answer, `keep_list` ones
+    /// included: its thread is resolved with `yardd`'s card-resolved event,
+    /// `text` its line, so it leaves Needs you, an answer to it is refused as
+    /// settled, and nothing is recorded as an answer (console-api.md, Kinds,
+    /// `question`). An `event` starts no activation. A thread that also
+    /// holds a waiting question from another ticket or none is left as it is,
+    /// as one event would settle that question too. Returns the roots
+    /// withdrawn.
     pub fn withdraw_questions(&self, ticket: TicketId, text: &str) -> Result<Vec<i64>, StoreError> {
         let roots: Vec<i64> = self
             .conn
@@ -782,8 +785,17 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let mut withdrawn = Vec::new();
         for root in roots {
-            let waiting = question_waiting(&self.topic(root)?);
-            if waiting {
+            let topic = self.topic(root)?;
+            // The event settles the whole thread: a waiting question in it
+            // from another ticket (an older shape, a reply inside this
+            // thread) keeps the thread, so the root stays in Needs you.
+            let shared = topic.said().any(|post| {
+                post.kind == PostKind::Question
+                    && post.addressee == OWNER
+                    && post.ticket != Some(ticket)
+                    && !topic.is_answered(post)
+            });
+            if question_waiting(&topic) && !shared {
                 self.resolve_topic_waking(root, YARDD, Some(text), None, false)?;
                 withdrawn.push(root);
             }

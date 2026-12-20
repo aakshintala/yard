@@ -1503,6 +1503,30 @@ mod tests {
         );
         let events = store.topic(answered.id).unwrap().replies;
         assert!(events.iter().all(|post| post.kind != PostKind::Event));
+
+        // A waiting root on t-1 whose thread also holds a waiting question
+        // on t-2, or on no ticket, is left whole: one event would settle both.
+        let shared = ask(one);
+        let inner = reply_question(&shared, two);
+        let bare = ask(one);
+        let untied = reply_question(&bare, one);
+        store
+            .conn
+            .execute("UPDATE posts SET ticket = NULL WHERE id = ?1", [untied.id])
+            .unwrap();
+        assert!(
+            store
+                .withdraw_questions(one, "Withdrawn: t-1 closed")
+                .unwrap()
+                .is_empty()
+        );
+        for (root, question) in [(&shared, &inner), (&bare, &untied)] {
+            let topic = store.topic(root.id).unwrap();
+            assert!(topic.open, "the thread was settled");
+            assert!(!topic.resolved);
+            assert!(!topic.is_answered(question));
+            assert!(topic.needs("owner").is_some(), "it left Needs you");
+        }
     }
 
     #[test]
