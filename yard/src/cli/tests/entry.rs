@@ -172,6 +172,12 @@ fn entry_reads_run_over_a_backup_copy_and_see_only_what_it_held() {
             .unwrap()
     };
     set("first", "one");
+    set("gone", "old");
+    world
+        .yard(&[
+            "entry", "end", "all", "gone", "--by", "surveyor", "--why", "done",
+        ])
+        .unwrap();
     let token = crate::service::actor::generate(crate::service::actor::Kind::Role).unwrap();
     let new = crate::store::NewToken {
         identity: "role:surveyor".to_string(),
@@ -209,10 +215,18 @@ fn entry_reads_run_over_a_backup_copy_and_see_only_what_it_held() {
     // The copy holds only the first entry.
     let listed = over(&["entry", "list"]).unwrap();
     assert!(listed.text.starts_with("backup: "), "{}", listed.text);
-    assert!(body(listed).starts_with("all first v1 by surveyor"));
+    let plain = body(listed);
+    assert_eq!(plain.lines().count(), 1, "{plain}");
+    assert!(plain.starts_with("all first v1 by surveyor"), "{plain}");
+    assert!(
+        !plain.contains("second") && !plain.contains("gone"),
+        "{plain}"
+    );
     let every = body(over(&["entry", "list", "--all"]).unwrap());
-    assert_eq!(every.lines().count(), 1, "{every}");
-    assert!(every.starts_with("all first v1"), "{every}");
+    assert_eq!(every.lines().count(), 2, "{every}");
+    assert!(every.contains("all first v1"), "{every}");
+    assert!(every.contains("all gone"), "{every}");
+    assert!(!every.contains("second"), "{every}");
     assert!(body(over(&["entry", "show", "all", "first"]).unwrap()).ends_with("\n\none"));
     assert!(over(&["entry", "show", "all", "second"]).is_err());
     let history = body(over(&["entry", "history", "all", "first"]).unwrap());
@@ -231,7 +245,36 @@ fn entry_reads_run_over_a_backup_copy_and_see_only_what_it_held() {
         refused.to_string().contains("--backup runs only"),
         "{refused}"
     );
+    let refused = over(&[
+        "entry", "end", "all", "first", "--by", "surveyor", "--why", "done",
+    ])
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("--backup runs only"),
+        "{refused}"
+    );
     assert_eq!(std::fs::read(&copy).unwrap(), before);
+    // With no token and no copy, the guard still refuses first.
+    let missing = world.dir.join("none.db");
+    let cli = Cli::try_parse_from([
+        "yard",
+        "--backup",
+        missing.to_str().unwrap(),
+        "entry",
+        "end",
+        "all",
+        "name",
+        "--by",
+        "surveyor",
+        "--why",
+        "done",
+    ])
+    .unwrap();
+    let refused = crate::cli::run_in(&cli, &|_| None).unwrap_err();
+    assert!(
+        refused.to_string().contains("--backup runs only"),
+        "{refused}"
+    );
 
     // The live store holds both.
     let live = world.yard(&["entry", "list"]).unwrap().text;
