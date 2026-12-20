@@ -646,7 +646,9 @@ fn a_moved_ticket_at_the_ci_wait_is_not_looked_at_on_the_old_path_for_main() {
         commit: sha("c1"),
     });
     // Main carries the change: a look on the old path closes the ticket.
-    world.git.set_already_on_main(Some(yard::ports::git::OnMain { commit: None }));
+    world
+        .git
+        .set_already_on_main(Some(yard::ports::git::OnMain { commit: None }));
 
     let _ = checked_on(&world, &mac, "test-host").run(ticket);
 
