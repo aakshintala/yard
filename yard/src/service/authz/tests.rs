@@ -158,6 +158,8 @@ fn ticket_new_with_a_host_holds_under_every_enforce_and_refuses_worker_and_owner
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "T",
         "--host",
@@ -169,6 +171,8 @@ fn ticket_new_with_a_host_holds_under_every_enforce_and_refuses_worker_and_owner
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "T"
     ])));
@@ -396,14 +400,32 @@ fn every_row_of_the_table_for_every_column() {
         "yyyyyyyy-",
     );
     row(
-        &["ticket", "new", "--repo", "o/r", "--title", "T"],
+        &[
+            "ticket",
+            "new",
+            "--repo",
+            "o/r",
+            "--summary",
+            "S",
+            "--title",
+            "T",
+        ],
         &facts,
         "-yyyyy---",
     );
     // A worker files none, whatever its shape.
     row(
         &[
-            "ticket", "new", "--repo", "o/r", "--title", "T", "--kind", "bug",
+            "ticket",
+            "new",
+            "--repo",
+            "o/r",
+            "--summary",
+            "S",
+            "--title",
+            "T",
+            "--kind",
+            "bug",
         ],
         &facts,
         "-yyyyy---",
@@ -426,6 +448,8 @@ fn every_row_of_the_table_for_every_column() {
             "new",
             "--repo",
             "o/r",
+            "--summary",
+            "S",
             "--title",
             "T",
             "--priority",
@@ -451,6 +475,8 @@ fn every_row_of_the_table_for_every_column() {
             "new",
             "--repo",
             "o/r",
+            "--summary",
+            "S",
             "--title",
             "T",
             "--fixes-main",
@@ -485,6 +511,8 @@ fn every_row_of_the_table_for_every_column() {
             "t-1",
             "--title",
             "T",
+            "--summary",
+            "S",
             "--body-file",
             "-",
         ],
@@ -1180,7 +1208,16 @@ fn a_worker_acts_only_on_tickets_its_host_holds() {
 #[test]
 fn a_worker_files_no_ticket_through_the_command() {
     let worker = Actor::Identity("worker:mac".to_string());
-    let new = ["ticket", "new", "--repo", "o/r", "--title", "T"];
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "o/r",
+        "--summary",
+        "S",
+        "--title",
+        "T",
+    ];
     for extra in [
         &[][..],
         &["--kind", "bug"],

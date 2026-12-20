@@ -48,6 +48,12 @@ pub enum Step {
     Merge,
     /// Close the ticket and list what it unblocks.
     AfterMerge,
+    /// A `plan` node: the plan of the change, posted on the ticket
+    /// (`docs/design/pipeline.md`, section 1).
+    Plan,
+    /// A `plan_verify` node: the plan read against the ticket and the docs,
+    /// on a family other than the planner's.
+    PlanVerify,
 }
 
 impl fmt::Display for Step {

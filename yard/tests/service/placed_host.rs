@@ -604,6 +604,8 @@ fn an_improve_token_runs_only_the_runs_writes_and_its_refusals_are_recorded() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "A defect",
     ]);

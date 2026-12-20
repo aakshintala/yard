@@ -61,6 +61,8 @@
     ]
   },
   "title": "Keep pane focus after closing a split",
+  "summary": null,
+  "visible": false,
   "tone": "good",
   "rounds": 0,
   "findings": [],

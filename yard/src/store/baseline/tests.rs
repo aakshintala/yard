@@ -108,6 +108,26 @@ fn baseline_rows(conn: &Connection) -> String {
     out
 }
 
+/// `rows`, a [`baseline_rows`] text of a store before the fold, with the
+/// columns later migrations add to a baseline table filled as they fill them
+/// in a kept row: `202612201201_ticket_summary` gives each ticket a NULL
+/// summary and visible 0 (t-1180).
+fn with_later_columns(rows: &str) -> String {
+    let mut out = String::new();
+    let mut in_tickets = false;
+    for line in rows.split_inclusive('\n') {
+        if line.ends_with(":\n") && !line.contains('|') {
+            in_tickets = line == "tickets:\n";
+        } else if in_tickets && line != "\n" {
+            out += line.trim_end_matches('\n');
+            out += "Null|Integer(0)|\n";
+            continue;
+        }
+        out += line;
+    }
+    out
+}
+
 /// `rows`, a [`baseline_rows`] text, without the tables of the baseline that
 /// `conn` no longer has: a later migration dropped them (t-696 drops
 /// `topic_members`), so their rows cannot be compared.
@@ -211,7 +231,7 @@ fn a_table_a_later_migration_adds_changes_neither_row_comparison() {
     assert_eq!(
         baseline_rows(&opened.conn),
         without_dropped(
-            &before.replace("condition_spans_cut:\n\n", spans_added),
+            &with_later_columns(&before).replace("condition_spans_cut:\n\n", spans_added),
             &opened.conn
         )
     );
@@ -248,7 +268,7 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
     assert_eq!(schema(&store.conn), chain_schema());
     // Every row is kept; the waits report's start moves into the cut.
     let spans_added = "condition_spans_cut:\nInteger(1)|Integer(1000)|\n";
-    let expected = before.replace("condition_spans_cut:\n\n", spans_added);
+    let expected = with_later_columns(&before).replace("condition_spans_cut:\n\n", spans_added);
     assert_ne!(expected, before);
     assert_eq!(
         baseline_rows(&store.conn),

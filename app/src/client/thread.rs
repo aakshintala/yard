@@ -161,6 +161,11 @@ pub struct Thread {
     /// On a standing topic or a thread inside one, its role: the `to` of a reply in it (t-1147).
     #[serde(default)]
     pub direct_role: Option<String>,
+    /// The clearing line when a withdrawal or dismissal, not an answer, settled the thread
+    /// (console-api.md, `resolution`): the card shows it, though the event is outside the loaded
+    /// posts.
+    #[serde(default)]
+    pub resolution: Option<String>,
     /// The ticket it is about.
     #[serde(default)]
     pub ticket: Option<String>,

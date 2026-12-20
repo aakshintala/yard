@@ -133,8 +133,10 @@
       }
     ]
   },
+  "summary": null,
   "threads": [],
   "title": "Renamed panes",
   "tone": "warn",
+  "visible": false,
   "waiting": null
 }

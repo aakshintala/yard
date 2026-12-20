@@ -16,6 +16,8 @@ fn a_lane_token_sets_no_priority_whatever_by_it_names() {
             "new",
             "--repo",
             "example/widgets",
+            "--summary",
+            "S",
             "--title",
             "t",
             "--priority",
@@ -490,6 +492,8 @@ fn the_socket_refuses_a_ticket_new_priority_by_owner() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "t",
         "--priority",
@@ -710,7 +714,16 @@ fn under_on_a_worker_creates_no_ticket_through_the_command() {
         own(),
         None,
     ));
-    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--summary",
+        "S",
+        "--title",
+        "T",
+    ];
     for kind in ["bug", "task", "sweep"] {
         let args: Vec<&str> = new.iter().copied().chain(["--kind", kind]).collect();
         let error = refusal(ask_as(&world, &args, own() + 4, Some(&worker)));
@@ -734,7 +747,16 @@ fn under_on_a_worker_creates_no_ticket_through_the_command() {
 fn a_ticket_is_filed_by_its_caller_and_never_by_yardd() {
     let world = enforcing("warn-filer", "warn");
     let flywheel = role_token(&world, "flywheel");
-    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--summary",
+        "S",
+        "--title",
+        "T",
+    ];
     let with = |by: &str| -> Vec<String> {
         new.iter()
             .map(|word| word.to_string())
@@ -775,6 +797,8 @@ fn the_socket_refuses_a_ticket_filed_by_yardd_and_yardd_still_files_its_own() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "T",
         "--by",

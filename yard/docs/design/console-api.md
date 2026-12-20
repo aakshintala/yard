@@ -111,7 +111,7 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 | `alerts[].text` | string | One line | posts.body |
 | `alerts[].ticket` | string or null | Ticket the alert names; the row opens it | posts.ticket |
 
-`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers it, an alert until its cause ends or the owner dismisses it (Needs you, Dismiss), and a park until it is released. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
+`topics` holds every question to the owner with no answer and every alert to the owner whose cause is open (The board, Needs you). A park the owner takes is in Needs you too; it opens no thread, so its entry is `{kind: "park", ticket, title, reason, since}` and opens the ticket's page. The other rows are topic summaries, the shape `GET /api/topics` lists, oldest first by `last_at`, so the one that has waited longest on the owner is on top. A question stays until the owner answers or dismisses it, its asking role withdraws it, or its ticket closes without a merge (Kinds, `question`), an alert until its cause ends or the owner dismisses it (Needs you, Dismiss), and a park until it is released. Alerts are alert posts addressed to `owner` or `all` from the last 24 hours that are not a topic's root, plus yardd's own: a ticket whose next round is round 4 or later (the round `position` says is starting, so a ticket stopped before its round shows too). An alert to the owner is a topic root: it is listed in `topics` and not again in `alerts`, so `nav.needs_you` counts it once.
 
 The question body. A question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question`. Every other post is plain text. Parsing headings out of free text breaks on the first role that writes them differently.
 
@@ -307,6 +307,8 @@ Every ticket, open or closed, blocked and held ones included (D-713-1). No pagin
 | `tickets[].fixes_main` | boolean | Marked as the fix for its repo's red main (order.md section 4); the mark makes it urgent only while main or the release run is red | tickets.fixes_main_at not NULL |
 | `tickets[].fixes_main_by` | string or null | Who marked it; `null` when unmarked | tickets.fixes_main_by |
 | `tickets[].fixes_main_why` | string or null | Why, in one line; `null` when unmarked | tickets.fixes_main_why |
+| `tickets[].summary` | string or null | One plain line, at most 140 bytes, on what the change does for the owner (descriptions.md section 2); `null` for a ticket filed with none: one filed before t-1180, imported, or filed by yard itself. A `null` draws no summary line, never the title again or a placeholder | tickets.summary |
+| `tickets[].visible` | boolean | Whether the owner will notice the change; `false` when nobody said, and for every ticket with no summary | tickets.visible |
 
 An open ticket that is blocked or held and unclaimed is in none of the groups: it is listed with `group` `null`.
 
@@ -320,7 +322,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
-| `id`, `repo`, `title`, `group`, `position`, `tone`, `labels`, `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from`, `fixes_main`, `fixes_main_by`, `fixes_main_why` | | As in the list | As in the list |
+| `id`, `repo`, `title`, `group`, `position`, `tone`, `labels`, `priority`, `priority_effective`, `priority_by`, `priority_why`, `priority_from`, `fixes_main`, `fixes_main_by`, `fixes_main_why`, `summary`, `visible` | | As in the list | As in the list |
 | `host` | string or null | Host running it | runs.host of the newest run |
 | `pr` | integer or null | PR number | `open_pr.done`.pr |
 | `pr_url` | string or null | PR link | built from tickets.repo and `pr` |
@@ -689,7 +691,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/decisions/{id}/retract` | `{}` | A session write. `{id}` is the name of an owner answer a role recorded in session (`D-<ticket>-<n>`, or `D-P<topic>-<n>`): it stops counting, `decision.retracted` is appended, a ticket it unparked that has not merged is parked again on `questions`, and the recording role gets an `alert` (identities.md, section 4a). Replies `{"ok": true, "text": ..., "reparked": <ticket> or null}`; 404 for no such decision, 409 for one that is not such a record or is already retracted |
 | `POST /api/decisions/{id}/confirm` | `{}` | A signed write, of the tier of an answer to a keep-list question (identities.md section 4). `{id}` names a `pending` owner answer a role recorded in session: `decision.confirmed` is appended, it approves its keep-list item from then, and each `--for` role gets its `alert` (identities.md section 4a). Replies `{"ok": true, "text": ..., "state": ...}`; 404 for no such decision, 409 for one that is not such a record or is not `pending` |
 | `POST /api/decisions/{id}/end` | `{}`, or `{"why": "..."}` | A session write. `{id}` names an owner answer a role recorded in session that holds: `decision.ended` is appended with the owner as actor and `why` (by default "the owner ended it", true from the console or the app), and it stops holding; nothing is parked (identities.md section 4a). Replies `{"ok": true, "text": ..., "state": "ended"}`; 404 for no such decision, 409 for one that is not such a record or does not hold (a `replaced` record included, which `yard decision end` takes) |
-| `POST /api/needs-you/dismiss` | `{"topics": [<topic id>, ...]}` | A session write. Dismisses each alert named (Needs you, Dismiss): one `event` from `owner` in each thread. 400 when `topics` is empty, or names a topic that is not an alert root addressed to `owner`, and then nothing is written. An alert already dismissed or resolved is accepted and changes nothing. Replies `{"ok": true, "text": "Dismissed <n> alerts", "dismissed": <n>}`, `<n>` counting those that left Needs you. Writes no button post: the events record it |
+| `POST /api/needs-you/dismiss` | `{"topics": [<topic id>, ...]}` | A session write. Dismisses each alert or question named (Needs you, Dismiss): for an alert one `event` from `owner` in its thread, for a question `yardd`'s card-resolved event "Dismissed by the owner" and no answer. 400 when `topics` is empty, or names a topic that is not an alert or question root addressed to `owner`, and then nothing is written. A topic already dismissed, answered or resolved is accepted and changes nothing. Replies `{"ok": true, "text": "Dismissed <n> alerts", "dismissed": <n>}`, `<n>` counting those that left Needs you (a question counts as an alert in the text). Writes no button post: the events record it |
 | `POST /api/actions/pause` | `{}` or `{"reason": "..."}` | Pauses launching (memory), holding the reason when given: one line, at most 200 bytes, else 400 |
 | `POST /api/actions/resume` | `{}` or `{"confirm": true}` | Resumes launching. Answers 409 `confirm` while the pause holds a reason or a base branch is red, unless the body confirms; checked against the state at the press, not what the page last loaded |
 | `POST /api/actions/restart-role` | `{"role": "..."}` | Cancels the role's running activation through the job runner; the next tag, note or commitment starts a fresh one. 404 for an unknown role, 409 `<role> has nothing running` otherwise. Until activations run through `yardd` (roles.md section 3), it answers 409. Confirm sheet: "Stops <role>'s current session. It starts again the next time something is addressed to it." |
@@ -711,7 +713,7 @@ Status codes for the topic writes:
 | 400 | The body is not the JSON above; `text` is empty or only spaces (reply, note); `option` is not one of the question's keys |
 | 403 | The owner may not write this: answering an old question to `all` someone else asked (since t-695 a question goes to the owner only; one to `all` from before is answered by its asker alone); or `Origin` is not the console's. The owner may post in any thread |
 | 404 | No such post or topic; for an answer, `{id}` is not in a question's topic; no such role |
-| 409 | `{"ok": false, "error": "confirm", "detail": ["<reason>", ...]}`: the action needs the owner to confirm; one string per reason that holds. Retried with `"confirm": true` in the body. The 409 consumes the challenge, and the retry takes a new one |
+| 409 | For an answer, the question's thread is settled: `{"ok": false, "error": "withdrawn", ...}` when it was withdrawn (its ticket closed, or its role withdrew it; Kinds, `question`), the generic settled error when it was answered already or dismissed. Otherwise `{"ok": false, "error": "confirm", "detail": ["<reason>", ...]}`: the action needs the owner to confirm; one string per reason that holds. Retried with `"confirm": true` in the body. The 409 consumes the challenge, and the retry takes a new one |
 | 413 | The body is over the size limit |
 | 415 | Not `application/json` |
 
@@ -790,7 +792,7 @@ The board's threads are a chat between peers. Anyone posts in any thread, a subs
 
 | Kind | Rule |
 |---|---|
-| `question` | A question to the owner, which an `answer` answers. Keep-list approvals and signed answers hang off it. It is a root, and it stays in Needs you until answered. An `answer` is addressed to its question's author. The owner answers it; a second answer is refused. `yard read --open-questions` lists the owner's questions |
+| `question` | A question to the owner, which an `answer` answers. Keep-list approvals and signed answers hang off it. It is a root, and it stays in Needs you until answered, dismissed or withdrawn. The owner dismisses it without answering (Needs you, Dismiss): `yardd` resolves its thread with the card-resolved event "Dismissed by the owner", and the event is in the asking role's thread, which is how that role is told. Its asking role withdraws it with `yard card withdraw <id> --why <line>` when it stops mattering, for one with no ticket as for any: the event reads "Withdrawn by <role>: <why>", and the command is refused for a question the role did not ask or one already settled. When its ticket closes without a merge (the `Closed` phase of `phases[].name`), every question to the owner on that ticket still waiting, keep_list included, is withdrawn in the close's transaction, as parks.md section 3b withdraws a permissions question: `yardd` resolves its thread with the card-resolved event, whose text is "Withdrawn: t-<n> closed: <close reason>" (the reason's first line), or "Withdrawn: t-<n> closed" when the close gave none. It leaves Needs you, nothing is recorded as an answer, no activation starts for the asking role, and an answer to it after is refused 409. The thread read's `resolution` holds the event's text for a thread so settled (null when an answer settled it or it is open), so a card shows "Withdrawn: ..." or "Dismissed by the owner" in place of its answer controls without that event among the posts it loaded. A merged ticket's waiting questions stay, so a check asked for after the merge survives. An `answer` is addressed to its question's author. The owner answers it; a second answer is refused. `yard read --open-questions` lists the owner's questions |
 | `decision` | A team decision, with its ratification |
 | `alert` | An alert. It is resolved when its cause ends, which the thread shows; it closes nothing |
 | `event` | Written only by `yardd` inside a thread: a placement, a live session attached or detached, an owner answer a role recorded with a thread (`yard answer --owner-said` or `yard decision record --owner-said`: `<role> recorded your answer: "<text>"`), and the owner's retraction of one (`You retracted the answer <role> recorded`). Its body is one plain sentence. It starts nothing |
@@ -852,28 +854,28 @@ A role that wants the owner to see a thread names the owner in `--to`.
 
 ### Needs you
 
-Needs you holds questions to the owner with no answer, parks the owner takes, and alerts to the owner whose cause is open and that the owner has not dismissed. Every other post is unread in its thread, and the thread list marks it.
+Needs you holds questions to the owner with no answer (and not dismissed or withdrawn), parks the owner takes, and alerts to the owner whose cause is open and that the owner has not dismissed. Every other post is unread in its thread, and the thread list marks it.
 
 | Mark | Means | Clears |
 |---|---|---|
-| Needs you | Something waits on the owner, as above | When the question is answered, the park released, or the alert's cause ends or the owner dismisses it |
+| Needs you | Something waits on the owner, as above | When the question is answered, dismissed, or withdrawn by its role or with its ticket, the park released, or the alert's cause ends or the owner dismisses it |
 | Unread | A post the owner has not seen | On opening the thread |
 
 Needs you is Inbox's first section ("Screens", Inbox). An item in a hidden channel is in Needs you and sends its notification, as from any channel.
 
 #### Dismiss
 
-The owner can take an alert out of Needs you without its cause ending: the owner has seen it and does not want it counted.
+The owner can take an alert out of Needs you without its cause ending, and a question without answering it: the owner has seen it and does not want it counted.
 
 | Item | Rule |
 |---|---|
-| What can be dismissed | An alert in Needs you: a topic whose root is an `alert` addressed to `owner`, `yardd`'s or a role's. A question and a park the owner takes cannot be dismissed: each ends only by the owner's answer or the park's end |
+| What can be dismissed | An alert or a question in Needs you: a topic whose root is an `alert` or a `question` addressed to `owner`, `yardd`'s or a role's. A park the owner takes cannot be dismissed: it ends only by the park's end |
 | What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, subscribers and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
-| What the thread shows | An `event` from `owner`: "You dismissed this alert". It is not unread and adds to no count |
+| What the thread shows | For an alert, an `event` from `owner`: "You dismissed this alert". For a question, `yardd`'s card-resolved event "Dismissed by the owner", which settles the thread: the question is not answered and an answer to it is refused 409. Neither is unread or adds to a count |
 | Read | Dismissing marks the thread read up to its event, whether or not the owner opened it, so a dismissed alert is in no unread list or count on the page, the iPhone or the Mac. A reply after it is unread as any reply is (t-1143) |
 | A role's alert handed to the owner | Dismissing the owner's card leaves the role's alert as it was: the role still has the fault |
 | What comes back | Nothing comes back by itself. A new alert is a new topic, and it is in Needs you until it is dismissed too: a park that stops again, or moves to a new taker, raises its own alert (parks.md section 4) |
-| Who dismisses | Only the owner. A role cannot dismiss an alert to the owner |
+| Who dismisses | Only the owner. A role cannot dismiss an alert to the owner; it withdraws its own question with `yard card withdraw` (Kinds, `question`) |
 | Undo | None. The thread is still in its channel, and replying in it reaches the role as before |
 
 ### Unread
@@ -1181,6 +1183,7 @@ Every fact on a ticket is one of three sorts, by who sets it and what reads it.
 |---|---|---|
 | Kept by yard | State (queued, running, parked, waiting, done); what it waits on (a ticket, a hold's date, a park's role); who owes the next step; who filed it and when; jobs, rounds and spend; its issue, PR and thread | Never set by hand and never a label |
 | Set at filing, read by code | Repo; kind (bug, task); tier; milestone, one or none; priority | Fields, checked on entry, one value each |
+| Set at filing, read by the owner | Summary, one plain line; visible, yes or no (descriptions.md section 2) | Fields, checked on entry; `yard ticket edit` changes them |
 | Added to find things | Labels: free text, any number. An area is a label, `area:<name>`, since it never finishes and a ticket can touch two | No code acts on a label |
 
 Yard keeps state itself, so labels never carry it, and a field the dispatcher reads cannot be misspelled.
@@ -1221,7 +1224,7 @@ The look: `mocks/mac/mock-tickets.html`.
 |---|---|
 | Order | Newest first by ticket number, every ticket open or done, so any ticket is found here. A sort menu also offers oldest, recently updated (the time of the ticket's latest event), milestone order (milestone rank, then priority, then number) and "By milestone" |
 | By milestone | The list is grouped under each milestone in milestone order, then "No milestone". A group's header holds a chevron, the name, "<n> of <m> done" and a thin bar of that share, and folds; the first two open groups start open. Inside a group: parked, running, ready, blocked, held, then by priority, then by number. It is a sort, not the standing view: a count of tickets says nothing of what is working or failing, which is what a report is for |
-| A row | A state mark; the title on the first line, wrapping in full; and a quiet second line: `t-<n>`, its age (since `created_at`), the pull request while it has one open, the milestone or "no milestone", then its chips. Chips sit on the second line after the facts and wrap with it, never on a line of their own. At the right, across both lines, what it is doing or waits on, from the list's `park`, `host`, `position`, `hold_until` and `blocked_by`: a running ticket's step and host; a hold's date; "waits on t-<n>" for the first open blocker; a park, drawn in the warning ink with its role, cause and age |
+| A row | A state mark; the title on the first line, wrapping in full; under it the summary in the small muted ink, wrapping in full, when the ticket has one (none is drawn for a `null`); and a quiet line: `t-<n>`, its age (since `created_at`), the pull request while it has one open, the milestone or "no milestone", then its chips. Chips sit on the second line after the facts and wrap with it, never on a line of their own. At the right, across both lines, what it is doing or waits on, from the list's `park`, `host`, `position`, `hold_until` and `blocked_by`: a running ticket's step and host; a hold's date; "waits on t-<n>" for the first open blocker; a park, drawn in the warning ink with its role, cause and age |
 | Chips | "urgent" first, then labels, then "bug", each 18px tall |
 | States | Ready: nothing holds it, drawn as a grey ring. Running: a ring with a centre dot. Parked: a filled disc in the warning colour. Blocked: a ring holding a bar, for a ticket that waits on another. Held: a dashed ring, for a hold with a date. Done: a disc holding a check. Each mark has its state as its accessible name |
 | Above the list | The tabs Open, Running, Parked and Done with counts; the text filter; then the State, Labels, Milestone, Kind and Repo menus and the sort menu. The State menu lists "All states" and each state with its mark and count, so it is also the legend, and no other legend is drawn. The Labels menu shows each label's open and done counts. A menu with a choice made shows the choice and an accent border |
@@ -1237,7 +1240,7 @@ The look: `mocks/mac/mock-ticket.html`.
 | Part | Rule |
 |---|---|
 | Two zones | Where the page's own width is 900px or more: a main column of at most 680px and beside it a rail 240px wide that stays in view while the main column scrolls. Narrower, as in the second card: one column, with the facts as a tinted panel between the head and the body, in two columns of label and value. A rail in a narrow card squeezes the text |
-| The head | "← Tickets" on a page and nothing in the second card; the title; then the status block |
+| The head | "← Tickets" on a page and nothing in the second card; the title; the summary under it in the muted ink when the ticket has one, and nothing for a `null`; then the status block |
 | The status block | The state's mark, one sentence of what the ticket is doing, and where it helps a quiet second line. Running: the step and host, then "Started <time>". Merged: "Merged <date> after <n> review rounds." Ready, blocked and held: what it waits on. Parked: the block is filled in the soft warning colour with a bar at its left; the sentence is "Parked for <role>: <cause>.", the second line gives the park's reason and since when, and Unpark and Answer are at the right. They are the page's only buttons; Move to a role is in ⋯ |
 | Answer | Always drawn on a parked ticket and never disabled: a park always waits on someone, and Answer is how the owner speaks to it. With `question` set it opens that question; else it opens the ticket's newest linked thread with the box focused; with no linked thread it opens the Direct conversation with the park's taker, the box focused and starting "t-<n>: ". A job-failed park takes the second or third case |
 | The facts | In the rail, each a quiet label over its value, in this order: State, Milestone, PR, Review, Cost, Labels, Threads, Filed. Then links to Changes and the issue. A fact with no value is left out, and Cost with no recorded cost reads "<n> jobs, not recorded". The milestone and each label open Tickets filtered to it ("A filtered arrival" under "The Tickets place"); a thread opens the thread |
@@ -2010,6 +2013,7 @@ One topic: its root, every post after it, and who owes the next. Fixture: `fixtu
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `id`, `kind`, `at`, `last_at`, `from`, `to`, `ticket`, `label`, `keep_list`, `title`, `state`, `owes`, `closed_at`, `closed_by` | | As in a topic summary | As in a topic summary |
+| `resolution` | string or null | The text of the event that settled the thread without an answer: "Withdrawn: t-<n> closed: <reason>", "Withdrawn by <role>: <why>", "Dismissed by the owner", or an alert's clearing line; null while it is open or when an answer settled it | the settling card-resolved event |
 | `question` | object or null | The structured body of a question's root; `null` for a note | the root's body |
 | `question.context` | string[] | Facts the owner needs | question body |
 | `question.options[].key` | string | `A`, `B`, … | question body |

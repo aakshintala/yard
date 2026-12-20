@@ -148,6 +148,8 @@ fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "Widget",
         "--body-file",
@@ -184,6 +186,7 @@ fn a_request_naming_a_path_is_refused_and_the_file_is_not_read() {
         "command": {"ticket": {"command": {"new": {
             "repo": "example/widgets",
             "title": "Leak",
+            "summary": "S",
             "body_file": secret,
             "kind": "task",
             "internal": false,

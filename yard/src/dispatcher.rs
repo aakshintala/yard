@@ -202,6 +202,10 @@ pub struct Dispatcher {
     last_span_delete: Option<Duration>,
     /// When the watch last read, on the same clock (`watch`).
     last_watch: Option<Duration>,
+    /// When each connected host's free-lane count last rose from 0, as the
+    /// end of a tick or the watch saw it; no entry while the host is full or
+    /// out of `[hosts]` (t-1235).
+    lanes_free_since: HashMap<String, Timestamp>,
     /// When each repo's issues were last polled, on the same clock.
     last_poll: HashMap<String, Duration>,
     /// The release hold's reads (order.md, Amendment 2026-12-09).
@@ -267,6 +271,7 @@ impl Dispatcher {
             next_backup: None,
             last_span_delete: None,
             last_watch: None,
+            lanes_free_since: HashMap::new(),
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
             hand_reads: hand_ci::HandReads::default(),
@@ -447,6 +452,7 @@ impl Dispatcher {
                     eprintln!("yardd: taking the set alert routing: {error}");
                 }
                 self.config = config;
+                self.forget_removed_hosts();
             }
             Err(error) => {
                 eprintln!("yardd: reading the set values: {error}; the last tick's are in force")
@@ -586,6 +592,11 @@ impl Dispatcher {
             eprintln!("yardd: evicting for a red main's fix: {error}");
         }
         let launched = self.launch();
+        // After the launch: a lane a merge freed and this launch refilled
+        // is full here, so it never starts the idle clock (t-1235).
+        if let Err(error) = self.note_lanes(self.clock.now()) {
+            eprintln!("yardd: reading the free lanes: {error}");
+        }
         self.read_guards();
         backup?;
         Ok(launched?)

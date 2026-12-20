@@ -52,6 +52,8 @@
     ]
   },
   "title": "Show a version skew between the box and a Mac lane host",
+  "summary": null,
+  "visible": false,
   "tone": "normal",
   "rounds": 0,
   "findings": [],
