@@ -940,3 +940,147 @@ fn a_close_removes_a_real_check_worktree_from_the_disk_and_the_clones_worktree_l
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The mac as the service reaches it: its jobs behind the gate and its own
+/// build slots, kept from one pass to the next.
+struct GatedMac<'a> {
+    mac: &'a Mac,
+    store: &'a Store,
+    slots: yard::service::gate::BuildSlots,
+    starts: yard::service::gate::Starts,
+}
+
+impl OtherHosts for GatedMac<'_> {
+    fn on_host(
+        &self,
+        host: &str,
+        check: &str,
+        run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+    ) -> Result<(), PortError> {
+        self.mac.on_host(host, check, &mut |git, jobs| {
+            let gate = yard::service::gate::Gated {
+                jobs,
+                slots: &self.slots,
+                review_slots: None,
+                starts: &self.starts,
+                apply_caps: &|| Ok(()),
+                clear: &|| {},
+                store: self.store,
+                holder: "lane-a",
+                lease: LEASE,
+                queue: LEASE / 2,
+                retry: LEASE,
+                spend_factor: yard::config::Limits::DEFAULT.spend_factor,
+                paused: &|| None,
+                host_check: Some((check, host)),
+                need: &|_| yard::service::gate::Need::default(),
+            };
+            run(git, &gate);
+        })
+    }
+}
+
+/// A host check started on the mac and left running by an interrupted pass,
+/// its ticket then merged by hand: the unfinished check and the mac's
+/// build slot it holds.
+fn check_left_running_on_the_mac<'a>(
+    world: &'a World,
+    gated: &'a GatedMac<'a>,
+) -> (TicketId, yard::store::Job) {
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    gated.mac.jobs.fail_next_wait(|| {});
+    let mut conductor = checked_on(world, gated.mac, "test-host");
+    conductor.others = Some(gated);
+    assert!(conductor.run(ticket).is_err());
+
+    let check = world
+        .store
+        .unfinished_job(ticket, JobKind::Check)
+        .unwrap()
+        .expect("the interrupted check");
+    assert_eq!(gated.slots.in_use(), 1, "the check holds the mac's slot");
+    // The job's own run is the lane's, and its host is the mac's.
+    let (_, _, host) = world.store.job_placed(check.id).unwrap().unwrap();
+    assert_eq!(host, "mac");
+    // Someone merges the PR as it stands.
+    let pushed = world.git.pushed().last().unwrap().clone();
+    let mut merged = FakeGitHub::snapshot(&pushed, CheckState::Passed);
+    merged.state = PrState::Merged;
+    merged.merge_commit = Some(sha("m1"));
+    world.github.set_pr(PrNumber(1), merged).unwrap();
+    (ticket, check)
+}
+
+/// t-1221: a host check still running on the mac when its ticket merges is
+/// stopped there, through the mac's runner behind the mac's gate, and its
+/// slot on the mac is freed; the lane's own runner is never asked.
+#[test]
+fn a_merge_stops_a_running_host_check_on_the_mac_and_frees_its_slot() {
+    let world = World::new();
+    let mac = Mac::new();
+    let gated = GatedMac {
+        mac: &mac,
+        store: &world.store,
+        slots: yard::service::gate::BuildSlots::new(1),
+        starts: Default::default(),
+    };
+    let (ticket, check) = check_left_running_on_the_mac(&world, &gated);
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.others = Some(&gated);
+
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap(), []);
+    assert_eq!(mac.jobs.stopped(), [check.key]);
+    assert_eq!(gated.slots.in_use(), 0, "the mac's slot is still held");
+    assert_eq!(world.jobs.stopped(), Vec::<String>::new());
+    let stopped: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "job.stopped")
+        .collect();
+    assert_eq!(stopped.len(), 1);
+    assert_eq!(stopped[0].payload["job"], check.id.0);
+}
+
+/// t-1221: a mac that does not answer leaves the check running and the
+/// close waiting on the host; the next pass, once it answers, stops the
+/// check and frees its slot.
+#[test]
+fn a_merge_waits_to_stop_a_running_host_check_on_a_mac_that_does_not_answer() {
+    let world = World::new();
+    let mac = Mac::new();
+    let gated = GatedMac {
+        mac: &mac,
+        store: &world.store,
+        slots: yard::service::gate::BuildSlots::new(1),
+        starts: Default::default(),
+    };
+    let (ticket, check) = check_left_running_on_the_mac(&world, &gated);
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.others = Some(&gated);
+    mac.down.set(true);
+
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert_eq!(
+        outcome,
+        Outcome::Wait {
+            step: Step::AfterMerge,
+            on: Wait::HostDown("mac".to_string()),
+        }
+    );
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
+    assert_eq!(gated.slots.in_use(), 1);
+    assert_eq!(mac.jobs.stopped(), Vec::<String>::new());
+    assert_eq!(world.jobs.stopped(), Vec::<String>::new());
+
+    mac.down.set(false);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert_eq!(world.store.unfinished_jobs(ticket).unwrap(), []);
+    assert_eq!(mac.jobs.stopped(), [check.key]);
+    assert_eq!(gated.slots.in_use(), 0);
+}

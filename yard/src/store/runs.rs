@@ -451,6 +451,16 @@ impl Store {
         Ok(())
     }
 
+    /// Record the host a job is started on, before the runner is asked to
+    /// start it (t-1221).
+    pub fn set_job_host(&self, job: JobId, host: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET host = ?2 WHERE id = ?1",
+            params![job.0, host],
+        )?;
+        Ok(())
+    }
+
     /// Record the runner's name for a job it has started.
     pub fn set_job_handle(&self, job: JobId, handle: &str) -> Result<(), StoreError> {
         self.conn.execute(
@@ -523,13 +533,14 @@ impl Store {
         Ok(job)
     }
 
-    /// Job `id`, its ticket and the host its run is on.
+    /// Job `id`, its ticket and the host it runs on: the host recorded when
+    /// it was started, else its run's (a host check keeps its lane's run).
     pub fn job_placed(&self, id: JobId) -> Result<Option<(Job, TicketId, String)>, StoreError> {
         let placed = self
             .conn
             .query_row(
                 &format!(
-                    "SELECT {JOB_COLUMNS}, runs.ticket_id, runs.host FROM jobs
+                    "SELECT {JOB_COLUMNS}, runs.ticket_id, COALESCE(jobs.host, runs.host) FROM jobs
                      JOIN runs ON runs.id = jobs.run_id WHERE jobs.id = ?1"
                 ),
                 [id.0],

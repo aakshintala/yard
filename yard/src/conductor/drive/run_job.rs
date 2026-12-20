@@ -123,6 +123,9 @@ impl Conductor<'_> {
                     _ => break (job, left_behind),
                 }
             };
+            // The host the job runs on: a host check keeps its lane's run,
+            // and a close stops the job where it runs (t-1221).
+            self.store.set_job_host(job.id, &self.host)?;
             // A check or merge repair runs as a build or fix job: its node
             // tells `yard job end` which form it ends with. A job node that
             // names a form: a shipped form's node, or a `[forms.<name>]`,

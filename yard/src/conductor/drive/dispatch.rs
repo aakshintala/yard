@@ -531,9 +531,7 @@ impl Conductor<'_> {
                 // is under way are one transaction, and a hold set after it
                 // is refused until the call ends (however long it takes), so
                 // no hold that was set is passed by the merge.
-                if let Some(hold) = self.store.begin_merge(self.held(ticket.id))? {
-                    return Err(Halt::Wait(Step::Merge, merge_held(&hold)));
-                }
+                self.begin_merge(ticket, facts)?;
                 // The keeper marks the lock lost when it cannot keep it, and
                 // the call, which can sleep and retry, does not send then,
                 // nor with no more than a request's timeout left on the lease:
