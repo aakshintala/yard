@@ -437,6 +437,55 @@ fn idle_counts_only_a_ticket_the_host_could_take() {
     assert_eq!(alerts.len(), 1, "{alerts:?}");
 }
 
+/// t-1251: a host with a lane free but every job slot taken cannot take the
+/// waiting ticket, so it is not idle.
+#[test]
+fn idle_does_not_count_a_lane_when_the_job_cap_is_full() {
+    let dir = TempDir::new("disp", "watch-idle-jobs-full");
+    let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let a = config.hosts.keys().next().unwrap().clone();
+    let mut watched = Watched::with(config, "watch-idle-jobs-full");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched.tick_after(0);
+    watched.store.set_job_cap(&a, 1).unwrap();
+    let ask = crate::service::gate::JobAsk {
+        ticket: None,
+        repo: "other".to_string(),
+        fix: false,
+    };
+    watched.dispatcher.shared.slots(&a).reserve_job("held", None, ask);
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(a.clone());
+    watched.store.wait_set(id, &wait).unwrap();
+    watched.fake.advance(Duration::from_secs(11 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    let names = watched.open();
+    assert!(!names.contains(&format!("idle:{a}")), "{names:?}");
+}
+
+/// t-1251: the same host with a job slot still free is idle.
+#[test]
+fn idle_counts_a_lane_while_a_job_slot_is_free() {
+    let dir = TempDir::new("disp", "watch-idle-jobs-free");
+    let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let a = config.hosts.keys().next().unwrap().clone();
+    let mut watched = Watched::with(config, "watch-idle-jobs-free");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched.tick_after(0);
+    watched.store.set_job_cap(&a, 2).unwrap();
+    let ask = crate::service::gate::JobAsk {
+        ticket: None,
+        repo: "other".to_string(),
+        fix: false,
+    };
+    watched.dispatcher.shared.slots(&a).reserve_job("held", None, ask);
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(a.clone());
+    watched.store.wait_set(id, &wait).unwrap();
+    watched.fake.advance(Duration::from_secs(11 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    let names = watched.open();
+    assert!(names.contains(&format!("idle:{a}")), "{names:?}");
+}
+
 /// Three merges of main or repairs with no green head, in the store, reach
 /// the route through a tick; a green head clears them.
 #[test]

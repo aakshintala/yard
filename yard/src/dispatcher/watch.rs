@@ -272,10 +272,18 @@ impl Dispatcher {
             if !connected(&self.config, &self.shared, host) {
                 continue;
             }
-            let lanes = caps(&self.store, &self.config, &self.shared, host)?.lanes as usize;
+            let lanes = caps(&self.store, &self.config, &self.shared, host)?.lanes;
             let taking = host_lanes(&self.store, &self.config, &self.shared, host)?
                 .taking
                 .len();
+            // A free lane counts only up to the free job slots (t-1251):
+            // admission skips a host whose job cap is full.
+            let mut free = (lanes as usize).saturating_sub(taking);
+            if let Some(cap) = job_caps(&self.store, &self.config, &self.shared, host, lanes)?.cap
+            {
+                let used = self.shared.slots(host).jobs_in_use();
+                free = free.min((cap as usize).saturating_sub(used));
+            }
             let only = only_marked(&self.config, &self.shared, host);
             let kind = kinds::host_kind(&self.config, &self.shared, host);
             let mut placeable: Vec<(TicketId, Timestamp)> = Vec::new();
@@ -297,7 +305,7 @@ impl Dispatcher {
                     placeable.push((wait.ticket, wait.since));
                 }
             }
-            if let Some(detail) = idle(lanes.saturating_sub(taking), &placeable, now) {
+            if let Some(detail) = idle(free, &placeable, now) {
                 holds.insert(format!("idle:{host}"), detail);
             }
         }
