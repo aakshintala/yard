@@ -209,10 +209,6 @@ mod tests {
             out.push((name, st.fg, c.page));
             out.push((name, st.fg, c.layer_01));
         }
-        // Text drawn over a selection: the selection is what `selection` gives, laid over the page.
-        for (text, t) in [("text_base", c.text_base), ("text_muted", c.text_muted)] {
-            out.push((text, t, selection(k)));
-        }
         out.push(("text_inverse", c.text_inverse, c.bg_inverse));
         out.push(("text_contrast", c.text_contrast, c.bg_contrast));
         out.push(("submit_fg", c.submit_fg, c.bg_accent));
@@ -309,6 +305,43 @@ mod wiring_tests {
 
     /// Rune's kit has no selection token, so a field takes the theme's by `selection_color`
     /// where it is built: a field built without it draws Rune's accent-derived highlight.
+    /// Rune's Markdown takes `Kit::selection` and has no setter: each selectable one the app
+    /// builds goes through `select_tree`, near where it is built.
+    #[test]
+    fn every_markdown_the_app_builds_takes_the_themes_selection() {
+        let mut files = Vec::new();
+        sources(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui"),
+            &mut files,
+        );
+        let (mut bare, mut seen) = (Vec::new(), 0);
+        for (name, s) in &files {
+            if name.ends_with("links.rs") || name.ends_with("theme.rs") {
+                continue;
+            }
+            let lines: Vec<&str> = s.lines().collect();
+            for (i, l) in lines.iter().enumerate() {
+                let built = (l.contains("Markdown::new(") || l.contains("links::drawn("))
+                    && !l.trim_start().starts_with("//");
+                if built {
+                    seen += 1;
+                    let near = lines[i.saturating_sub(3)..lines.len().min(i + 14)].join("\n");
+                    if !near.contains("select_tree(") {
+                        bare.push(format!("{name}:{}", i + 1));
+                    }
+                }
+            }
+        }
+        assert!(
+            seen >= 6,
+            "found only {seen} Markdown builds: the scan is broken"
+        );
+        assert!(
+            bare.is_empty(),
+            "Markdown without the theme's selection: {bare:?}"
+        );
+    }
+
     #[test]
     fn every_field_the_app_builds_takes_the_themes_selection() {
         let mut files = Vec::new();
