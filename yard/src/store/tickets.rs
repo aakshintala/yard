@@ -105,6 +105,15 @@ pub struct Ticket {
     /// also carries the label `improve`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activation: Option<i64>,
+    /// One plain line of at most [`SUMMARY_MAX`] bytes saying what the
+    /// change does for the owner or the team (descriptions.md, section 3).
+    /// `yard ticket new` requires it; `None` for a ticket filed before the
+    /// column, one yardd filed or one the move import brought over, until
+    /// the one-off pass fills it. Never stands in for the title.
+    pub summary: Option<String>,
+    /// The owner will notice the change: app behaviour, cost, alerts they
+    /// get, what they must do. `false` unless the filer said so.
+    pub visible: bool,
 }
 
 /// What a ticket moved onto yard carries beside a [`NewTicket`]'s fields.
@@ -136,6 +145,26 @@ pub enum Hold {
 /// milestones` lists them for the one read that seeds the table.
 pub type Milestones = BTreeMap<String, Vec<String>>;
 
+/// The longest summary a ticket takes, in bytes (descriptions.md, section 3).
+pub const SUMMARY_MAX: usize = 140;
+
+/// Why `summary` is not a ticket's summary: blank, more than one line, or
+/// over [`SUMMARY_MAX`] bytes.
+pub fn bad_summary(summary: &str) -> Option<String> {
+    if summary.trim().is_empty() {
+        return Some("--summary is blank".to_string());
+    }
+    if summary.contains(['\n', '\r']) {
+        return Some("--summary is one line".to_string());
+    }
+    (summary.len() > SUMMARY_MAX).then(|| {
+        format!(
+            "--summary is at most {SUMMARY_MAX} bytes, not {}",
+            summary.len()
+        )
+    })
+}
+
 /// The longest `why` a priority takes, in bytes.
 pub const PRIORITY_WHY_MAX: usize = 200;
 
@@ -165,6 +194,15 @@ pub struct Effective {
 /// transaction. Not a conductor event; like `park.moved`, it annotates the
 /// record and is never its last record.
 pub const TICKET_EDITED: &str = "ticket.edited";
+
+/// The event that changes a ticket's summary or visible mark: `by`, and the
+/// `summary` and `visible` it replaced. `yard ticket new --summary` and
+/// `yard ticket edit --summary`/`--visible` write the new values on the
+/// ticket in the same transaction (descriptions.md, section 3). Not a
+/// conductor event; like `ticket.edited`, it annotates the record and is
+/// never its last record. The summary is not brief text, so it raises no
+/// revision.
+pub const TICKET_SUMMARY: &str = "ticket.summary";
 
 /// The close reason of a ticket sent back to the old tools (move.md
 /// section 6, D-166-1).
@@ -292,7 +330,7 @@ pub struct NewTicket {
 const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
      tier, filed_by, priority, priority_by, priority_why, priority_at, labels, milestone, branch, \
      rounds_before, diagnose_first, revision, imported_label, fixes_main_by, fixes_main_why, \
-     fixes_main_at, outside, host_mark, not_harness, activation, run_mark";
+     fixes_main_at, outside, host_mark, not_harness, activation, run_mark, summary, visible";
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
 /// row that is not a date already reached.
@@ -338,6 +376,8 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         })?,
         activation: row.get(28)?,
         run_mark: row.get(29)?,
+        summary: row.get(30)?,
+        visible: row.get(31)?,
     })
 }
 
@@ -789,6 +829,64 @@ impl Store {
         let ticket = self.ticket(id)?;
         tx.commit()?;
         Ok((ticket, row))
+    }
+
+    /// Give a ticket just filed its summary and visible mark, with no event:
+    /// they are part of the filing, as its title is, so the ticket's record
+    /// still starts where any filing's does. A summary [`bad_summary`] names
+    /// is refused. Later changes go through [`Store::set_summary`].
+    pub fn file_summary(
+        &self,
+        id: TicketId,
+        summary: &str,
+        visible: bool,
+    ) -> Result<(), StoreError> {
+        if let Some(reason) = bad_summary(summary) {
+            return Err(StoreError::Refused { ticket: id, reason });
+        }
+        self.conn.execute(
+            "UPDATE tickets SET summary = ?2, visible = ?3 WHERE id = ?1",
+            params![id.0, summary, visible],
+        )?;
+        Ok(())
+    }
+
+    /// Set a ticket's summary, its visible mark, or both, and append
+    /// [`TICKET_SUMMARY`] with the values replaced, in one transaction (or
+    /// the caller's). `None` keeps that value. A summary
+    /// [`bad_summary`] names is refused; so is a closed ticket.
+    pub fn set_summary(
+        &self,
+        id: TicketId,
+        summary: Option<&str>,
+        visible: Option<bool>,
+        by: &str,
+    ) -> Result<Ticket, StoreError> {
+        let tx = self.join()?;
+        let before = self.open_ticket(id)?;
+        if let Some(reason) = summary.and_then(bad_summary) {
+            return Err(StoreError::Refused { ticket: id, reason });
+        }
+        let after_summary = summary.map(str::to_string).or(before.summary.clone());
+        let after_visible = visible.unwrap_or(before.visible);
+        self.conn.execute(
+            "UPDATE tickets SET summary = ?2, visible = ?3 WHERE id = ?1",
+            params![id.0, after_summary, after_visible],
+        )?;
+        self.append_event(
+            id,
+            TICKET_SUMMARY,
+            &serde_json::json!({
+                "by": by,
+                "summary": before.summary,
+                "visible": before.visible,
+            }),
+        )?;
+        let ticket = self.ticket(id)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(ticket)
     }
 
     /// The title and body `id` had at `revision`: the ticket's own at its
@@ -2036,6 +2134,41 @@ mod tests {
             Err(StoreError::Closed(_))
         ));
         assert_eq!(store.ticket(id).unwrap().tier, Tier::Deep);
+    }
+
+    /// A ticket starts with no summary and not visible; `set_summary`
+    /// changes either alone, keeps the other, records what it replaced and
+    /// refuses a bad summary or a closed ticket.
+    #[test]
+    fn a_summary_and_visible_mark_are_set_one_at_a_time_and_keep_the_other() {
+        let (store, _) = store();
+        let id = ticket(&store, "t", &[]).id;
+        let fresh = store.ticket(id).unwrap();
+        assert_eq!((fresh.summary, fresh.visible), (None, false));
+        store
+            .set_summary(id, Some("Alerts come sooner"), None, "design")
+            .unwrap();
+        let marked = store.set_summary(id, None, Some(true), "design").unwrap();
+        assert_eq!(marked.summary.as_deref(), Some("Alerts come sooner"));
+        assert!(marked.visible);
+        assert_eq!(marked.revision, 1);
+        let rows = store.events(id).unwrap();
+        let last = rows.last().unwrap();
+        assert_eq!(last.name, TICKET_SUMMARY);
+        assert_eq!(
+            last.payload,
+            serde_json::json!({"by": "design", "summary": "Alerts come sooner", "visible": false})
+        );
+        assert!(matches!(
+            store.set_summary(id, Some(&"x".repeat(SUMMARY_MAX + 1)), None, "design"),
+            Err(StoreError::Refused { .. })
+        ));
+        store.close_ticket(id).unwrap();
+        assert!(matches!(
+            store.set_summary(id, None, Some(false), "design"),
+            Err(StoreError::Closed(_))
+        ));
+        assert!(store.ticket(id).unwrap().visible);
     }
 
     fn edit<'a>(at: i64, by: &'a str) -> TicketEdit<'a> {

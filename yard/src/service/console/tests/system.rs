@@ -625,6 +625,8 @@ fn ticket_file_and_edit_take_work_and_refuse_an_unknown_slug() {
                 "example/widgets",
                 "--title",
                 title,
+                "--summary",
+                "S",
                 "--work",
                 work,
             ],

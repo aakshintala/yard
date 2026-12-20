@@ -198,8 +198,10 @@
       }
     ]
   },
+  "summary": "The notice that an extension stopped working fades on its own after ten seconds",
   "threads": [],
   "title": "Fade the notice",
   "tone": "normal",
+  "visible": true,
   "waiting": null
 }
