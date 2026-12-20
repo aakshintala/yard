@@ -238,14 +238,20 @@ impl Dispatcher {
         Ok(lanes.saturating_sub(taking))
     }
 
-    /// Read each host's free lanes into `lanes_free_since`: a connected host
-    /// with a free lane keeps its entry or gets `now`; a full or
-    /// disconnected host, or one no longer in `[hosts]`, loses it. The tick
-    /// calls this after it launches, so a lane that frees and refills
-    /// between two watch passes still clears the entry (t-1235).
-    pub(super) fn note_lanes(&mut self, now: Timestamp) -> Result<(), StoreError> {
+    /// Drop the free-since entry of each host a reload took out of `[hosts]`,
+    /// at the reload itself and not at some later reading, so a host added
+    /// back under the same name starts its clock again (t-1235).
+    pub(super) fn forget_removed_hosts(&mut self) {
         self.lanes_free_since
             .retain(|host, _| self.config.hosts.contains_key(host));
+    }
+
+    /// Read each host's free lanes into `lanes_free_since`: a connected host
+    /// with a free lane keeps its entry or gets `now`; a full or
+    /// disconnected host loses it. The tick calls this after it launches, so a
+    /// lane that frees and refills between two watch passes still clears the
+    /// entry (t-1235).
+    pub(super) fn note_lanes(&mut self, now: Timestamp) -> Result<(), StoreError> {
         let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
         for host in hosts {
             let free = match connected(&self.config, &self.shared, &host) {

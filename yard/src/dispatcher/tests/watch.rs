@@ -499,29 +499,55 @@ fn idle_rig(name: &str) -> (Watched, TempDir, String, TicketId) {
     (watched, dir, host, filler)
 }
 
-/// t-1235: a lane free for 30 minutes that fills and frees again between two
-/// watch passes starts its clock again: the tick's reading sees it full.
+/// t-1235: a lane free for 30 minutes that a tick's launch fills and a merge
+/// frees again before any watch pass starts its clock again: the tick reads
+/// the host full after it launches.
 #[test]
 fn a_lane_that_fills_and_frees_between_two_watch_passes_starts_its_clock_again() {
     let (mut watched, _dir, host, filler) = idle_rig("watch-idle-cycle");
-    let free = |watched: &mut Watched| {
-        watched.store.release_claim(filler, &holder(&host)).unwrap();
-        watched.dispatcher.shared.lock().running.remove(&filler);
-        let now = watched.fake.now();
-        watched.dispatcher.note_lanes(now).unwrap();
+    let taking = |watched: &Watched| {
+        let (store, dispatcher) = (&watched.store, &watched.dispatcher);
+        host_lanes(store, &dispatcher.config, &dispatcher.shared, &host)
+            .unwrap()
+            .taking
     };
-    free(&mut watched);
-    watched.fake.advance(Duration::from_secs(30 * 60));
-    // The scheduler places the filler again; the tick that did it reads the
-    // host full. No watch pass has run since the lane first freed.
-    watched
-        .store
-        .claim(filler, &holder(&host), Duration::from_secs(3600))
-        .unwrap();
+    let free_one = |watched: &mut Watched| {
+        let one = taking(watched)[0];
+        watched.store.release_claim(one, &holder(&host)).unwrap();
+        watched.dispatcher.shared.lock().running.remove(&one);
+    };
+    // A claim's lease runs out over 30 minutes; the test's tickets keep theirs.
+    let keep = |watched: &Watched, ids: &[TicketId]| {
+        for id in ids {
+            let lease = Duration::from_secs(2 * 3600);
+            let _ = watched.store.claim(*id, &holder(&host), lease);
+        }
+    };
+    // One lane frees at T0 and is read so; no watch pass runs in this test
+    // until the end.
+    free_one(&mut watched);
+    let kept = taking(&watched);
+    assert_eq!(kept.len(), 1);
     let now = watched.fake.now();
     watched.dispatcher.note_lanes(now).unwrap();
-    // A merge frees the lane again, and the next watch pass sees it.
-    free(&mut watched);
+    assert!(watched.dispatcher.lanes_free_since.contains_key(&host));
+    watched.fake.advance(Duration::from_secs(30 * 60));
+    keep(&watched, &kept);
+    // The next tick places a ticket in it: the host is full when it ends.
+    watched.tick_after(0);
+    assert_eq!(taking(&watched).len(), 2, "the tick filled the lane");
+    assert!(
+        !watched.dispatcher.lanes_free_since.contains_key(&host),
+        "a full host has no free-since entry"
+    );
+    // A ticket waits on a lane for 30 minutes of the host being full, then a
+    // merge frees a lane and the next watch pass sees it.
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(host.clone());
+    watched.store.wait_set(filler, &wait).unwrap();
+    watched.fake.advance(Duration::from_secs(30 * 60));
+    let full = taking(&watched);
+    keep(&watched, &full);
+    free_one(&mut watched);
     watched.fake.advance(Duration::from_secs(20));
     watched.dispatcher.watch_now().unwrap();
     assert_eq!(watched.open(), Vec::<String>::new(), "freed 20 s ago");
@@ -530,20 +556,27 @@ fn a_lane_that_fills_and_frees_between_two_watch_passes_starts_its_clock_again()
     assert!(watched.open().contains(&format!("idle:{host}")));
 }
 
-/// t-1235: a host dropped from `[hosts]` and added back under the same name
-/// starts its free-lane clock again.
+/// t-1235: a host a config reload drops from `[hosts]` and a later reload
+/// adds back under the same name starts its free-lane clock again, though no
+/// reading of it ran while it was gone.
 #[test]
-fn a_host_dropped_from_config_and_added_back_starts_its_clock_again() {
-    let (mut watched, _dir, host, filler) = idle_rig("watch-idle-readd");
+fn a_host_dropped_by_a_reload_and_added_back_starts_its_clock_again() {
+    let (mut watched, dir, host, filler) = idle_rig("watch-idle-readd");
     watched.store.release_claim(filler, &holder(&host)).unwrap();
     watched.dispatcher.shared.lock().running.remove(&filler);
     let now = watched.fake.now();
     watched.dispatcher.note_lanes(now).unwrap();
+    assert!(watched.dispatcher.lanes_free_since.contains_key(&host));
     watched.fake.advance(Duration::from_secs(30 * 60));
-    let kept = watched.dispatcher.config.hosts.remove(&host).unwrap();
-    let now = watched.fake.now();
-    watched.dispatcher.note_lanes(now).unwrap();
-    watched.dispatcher.config.hosts.insert(host.clone(), kept);
+    let full = watched.dispatcher.config.clone();
+    let mut without = full.clone();
+    without.hosts.remove(&host);
+    watched.dispatcher.live.replace(without, toml::Table::new());
+    watched.dispatcher.take_config().unwrap();
+    assert!(!watched.dispatcher.lanes_free_since.contains_key(&host));
+    watched.dispatcher.live.replace(full, toml::Table::new());
+    watched.dispatcher.take_config().unwrap();
+    let _ = &dir;
     watched.fake.advance(Duration::from_secs(20));
     watched.dispatcher.watch_now().unwrap();
     assert_eq!(watched.open(), Vec::<String>::new(), "back 20 s ago");

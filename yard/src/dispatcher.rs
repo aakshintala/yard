@@ -447,6 +447,7 @@ impl Dispatcher {
                     eprintln!("yardd: taking the set alert routing: {error}");
                 }
                 self.config = config;
+                self.forget_removed_hosts();
             }
             Err(error) => {
                 eprintln!("yardd: reading the set values: {error}; the last tick's are in force")
