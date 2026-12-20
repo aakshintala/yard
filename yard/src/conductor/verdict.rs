@@ -271,7 +271,7 @@ pub fn judge(
     }
     for test in failed {
         if is_target(targets, &test.test) {
-            new.push(format!("{test} (fixes_main target)"));
+            new.push(format!("{test}{FIXES_MAIN_TARGET}"));
         } else if mode == CiVerdict::KnownFailing && main.contains(test) {
             forgiven.push(test.clone());
         } else {
@@ -282,6 +282,25 @@ pub fn judge(
         Verdict::Success { forgiven }
     } else {
         Verdict::Failure { new, forgiven }
+    }
+}
+
+/// What [`judge`] adds after a test that is one of a `fixes_main` ticket's
+/// targets.
+pub const FIXES_MAIN_TARGET: &str = " (fixes_main target)";
+
+/// The test a `new` entry of a verdict names, as `flake.seen` and a flake
+/// ticket name it: the entry without [`FIXES_MAIN_TARGET`], and of a full
+/// identity (`<workflow>/<job>: <binary> <test>`, [`TestId`]'s display) its
+/// test. Any other entry (a `job:` name, a failed check with no test) is its
+/// own identity.
+pub fn identity(entry: &str) -> &str {
+    let entry = entry.strip_suffix(FIXES_MAIN_TARGET).unwrap_or(entry);
+    match entry.split_once(": ") {
+        Some((head, rest)) if head.contains('/') => {
+            rest.split_once(' ').map_or(entry, |(_, test)| test)
+        }
+        _ => entry,
     }
 }
 

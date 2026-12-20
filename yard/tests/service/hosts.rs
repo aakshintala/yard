@@ -641,7 +641,16 @@ fn ticket_mark_refuses_a_mark_no_host_would_take_and_replaces_or_clears() {
 fn ticket_new_with_a_host_files_it_marked_or_files_nothing() {
     let world = two_hosts("new-host", |text| text);
     fn new(host: &str) -> Vec<&str> {
-        let args = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+        let args = [
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--summary",
+            "S",
+            "--title",
+            "T",
+        ];
         [&args[..], &["--internal", "--host", host]].concat()
     }
     let filed = || world.store.list_tickets().unwrap().len();
@@ -724,6 +733,8 @@ fn ticket_new_with_a_host_leaves_no_unmarked_ticket_when_the_mark_fails() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "T",
         "--internal",

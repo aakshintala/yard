@@ -468,6 +468,10 @@ fn summary(read: &Read, effective: &BTreeMap<TicketId, Effective>) -> Value {
         "id": read.ticket.id.to_string(),
         "repo": repo_name(&read.ticket.repo),
         "title": read.ticket.title,
+        // The owner-facing line under the title (descriptions.md, section
+        // 3), or null for a ticket not given one yet: then no line shows.
+        "summary": read.ticket.summary,
+        "visible": read.ticket.visible,
         "group": read.group.map(Group::word),
         "position": position,
         "tone": tone,

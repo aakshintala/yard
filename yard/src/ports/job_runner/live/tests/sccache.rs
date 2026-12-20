@@ -532,6 +532,7 @@ fn an_activations_plain_yard_is_the_running_build() {
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 120_000,
             permission_wait_secs: None,
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
     };
