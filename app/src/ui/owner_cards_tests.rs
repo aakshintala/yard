@@ -361,6 +361,9 @@ fn a_move_typed_and_sent_from_a_park_card_lands_with_input_still_arriving() {
         "the sheet closes on the thread"
     );
 
+    // The field's lens, asked for after the sheet has gone: it answers None where it used to
+    // panic.
+    rt.update(|st, _| assert!(super::ticket_sheet::words(st).is_none()));
     // What the keyboard sends after the sheet has gone: a commit, a key, a delete.
     rt.ime(Ime::Commit("What".into()));
     rt.frame(1.0 / 60.0);

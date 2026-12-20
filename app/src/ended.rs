@@ -18,12 +18,14 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::client::Fetch;
+use crate::client::picture::WriteError;
 use crate::client::topics::{self, NewThread};
 
 const PANIC: &str = "panic";
 const EXIT: &str = "exit";
 const RUNNING: &str = "running";
 const REPORT: &str = "report";
+const MAYBE: &str = "(An earlier send of this report got no answer and may have arrived: this may be its twin.)\n\n";
 /// The longest report sent, in bytes: under the 64 KB `yardd` takes as a write's body, with
 /// room for the JSON around it.
 pub const MAX_REPORT: usize = 32 * 1024;
@@ -51,30 +53,35 @@ pub fn install(dir: PathBuf, version: &str) {
     let _ = MARK.set(format!("{version}, launched {}", now_ms()));
     front(true);
     let previous = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        if let Some(dir) = DIR.get() {
-            let message = payload(info.payload());
-            let place = info
-                .location()
-                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-                .unwrap_or_else(|| "an unknown place".into());
-            let thread = std::thread::current();
-            let backtrace = std::backtrace::Backtrace::force_capture();
-            let text = format!(
-                "A panic on thread {} at {}, {} ms: {message}\nAt {place}\n\n{backtrace}",
-                thread.name().unwrap_or("unnamed"),
-                MARK.get().map_or("", String::as_str),
-                now_ms(),
-            );
-            let _ = std::fs::write(dir.join(PANIC), text);
-        }
-        previous(info);
-    }));
+    std::panic::set_hook(panic_hook(DIR.get().cloned().unwrap_or_default(), previous));
     // SAFETY: `atexit` takes a function with C linkage and no arguments, which `exited` is; it is
     // registered once, as `DIR` is set once.
     unsafe {
         atexit(exited);
     }
+}
+
+type Hook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+
+/// The panic hook: writes the panic to `dir`, then calls `previous`.
+fn panic_hook(dir: PathBuf, previous: Hook) -> Hook {
+    Box::new(move |info| {
+        let message = payload(info.payload());
+        let place = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "an unknown place".into());
+        let thread = std::thread::current();
+        let backtrace = std::backtrace::Backtrace::force_capture();
+        let text = format!(
+            "A panic on thread {} at {}, {} ms: {message}\nAt {place}\n\n{backtrace}",
+            thread.name().unwrap_or("unnamed"),
+            MARK.get().map_or("", String::as_str),
+            now_ms(),
+        );
+        let _ = std::fs::write(dir.join(PANIC), text);
+        previous(info);
+    })
 }
 
 /// The build and launch time `running` holds.
@@ -85,10 +92,14 @@ unsafe extern "C" {
 }
 
 extern "C" fn exited() {
-    let Some(dir) = DIR.get() else {
-        return;
-    };
-    if QUITTING.load(Ordering::SeqCst) {
+    if let Some(dir) = DIR.get() {
+        record_exit(dir, QUITTING.load(Ordering::SeqCst));
+    }
+}
+
+/// What `exit()` leaves: nothing but the marker's removal after a quit, else the `exit` file.
+fn record_exit(dir: &Path, quit: bool) {
+    if quit {
         let _ = std::fs::remove_file(dir.join(RUNNING));
         return;
     }
@@ -117,12 +128,15 @@ pub fn returned() {
 /// The app came to the front or went behind. An iPhone app is ended in the background as a
 /// matter of course, so only an end while in front is reported: `running` is kept only then.
 pub fn front(shown: bool) {
-    let Some(dir) = DIR.get() else {
-        return;
-    };
+    if let Some(dir) = DIR.get() {
+        set_front(dir, MARK.get().map_or("", String::as_str), shown);
+    }
+}
+
+fn set_front(dir: &Path, mark: &str, shown: bool) {
     let running = dir.join(RUNNING);
     if shown {
-        let _ = std::fs::write(&running, MARK.get().map_or("", String::as_str));
+        let _ = std::fs::write(&running, mark);
     } else {
         let _ = std::fs::remove_file(&running);
     }
@@ -152,12 +166,20 @@ pub fn collect(dir: &Path) {
     let Some(text) = describe(panic.as_deref(), exit.as_deref(), running.as_deref()) else {
         return;
     };
-    let mut report = read(REPORT).unwrap_or_default();
-    if !report.is_empty() {
-        report.push_str("\n\n");
-    }
-    report.push_str(&text);
-    if std::fs::write(dir.join(REPORT), fit(&report)).is_ok() {
+    // The new end is kept whole first; what is already waiting gets the room left.
+    let text = fit(&text, MAX_REPORT);
+    let old = read(REPORT).unwrap_or_default();
+    let report = if old.is_empty() {
+        text
+    } else {
+        let room = MAX_REPORT.saturating_sub(text.len() + 2);
+        if room < 64 {
+            text
+        } else {
+            format!("{}\n\n{text}", fit(&old, room))
+        }
+    };
+    if std::fs::write(dir.join(REPORT), report).is_ok() {
         for name in [PANIC, EXIT, RUNNING] {
             let _ = std::fs::remove_file(dir.join(name));
         }
@@ -191,12 +213,12 @@ pub fn describe(panic: Option<&str>, exit: Option<&str>, running: Option<&str>) 
     Some(text)
 }
 
-/// `text` cut to [`MAX_REPORT`] bytes at a character's edge, a closing fence added when cut.
-fn fit(text: &str) -> String {
-    if text.len() <= MAX_REPORT {
+/// `text` cut to `max` bytes at a character's edge, a closing fence added when cut.
+fn fit(text: &str, max: usize) -> String {
+    if text.len() <= max {
         return text.to_string();
     }
-    let mut end = MAX_REPORT - 32;
+    let mut end = max.saturating_sub(32);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
@@ -217,11 +239,20 @@ pub fn send(fetch: &dyn Fetch, origin: &str, dir: &Path) -> bool {
         text,
         ..NewThread::default()
     };
-    if topics::start(fetch, origin, &new).is_ok() {
-        let _ = std::fs::remove_file(&path);
-        true
-    } else {
-        false
+    match topics::start(fetch, origin, &new) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&path);
+            true
+        }
+        Err(WriteError::NoAnswer) => {
+            // The write may have arrived with only its reply lost: the retry says so, so a
+            // second thread reads as that one's twin.
+            if !new.text.starts_with(MAYBE) {
+                let _ = std::fs::write(&path, format!("{MAYBE}{}", new.text));
+            }
+            false
+        }
+        Err(_) => false,
     }
 }
 
@@ -287,9 +318,81 @@ mod tests {
     #[test]
     fn a_long_report_is_cut_to_what_yardd_takes() {
         let long = "é".repeat(MAX_REPORT);
-        let cut = fit(&long);
+        let cut = fit(&long, MAX_REPORT);
         assert!(cut.len() <= MAX_REPORT);
         assert!(cut.ends_with("(cut short)"));
+    }
+
+    #[test]
+    fn a_new_end_is_kept_whole_when_the_waiting_report_fills_the_cap() {
+        let dir = scratch("full");
+        std::fs::write(dir.join(REPORT), "o".repeat(MAX_REPORT)).unwrap();
+        std::fs::write(dir.join(EXIT), "exit() was called by:\n\n0: newest_frame").unwrap();
+        collect(&dir);
+        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        assert!(report.len() <= MAX_REPORT);
+        assert!(report.contains("0: newest_frame"));
+        assert!(!dir.join(EXIT).exists());
+    }
+
+    #[test]
+    fn a_real_panic_through_the_hook_is_written_with_its_backtrace() {
+        let dir = scratch("hook");
+        let before = std::panic::take_hook();
+        std::panic::set_hook(panic_hook(dir.clone(), Box::new(|_| {})));
+        let caught = std::panic::catch_unwind(|| panic!("boom from the test"));
+        let _ = std::panic::take_hook();
+        std::panic::set_hook(before);
+        assert!(caught.is_err());
+        let text = std::fs::read_to_string(dir.join(PANIC)).unwrap();
+        assert!(text.contains("boom from the test") && text.contains("src/ended.rs"));
+        assert!(text.contains("Backtrace") || text.contains("a_real_panic_through_the_hook"));
+        collect(&dir);
+        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        assert!(report.starts_with("The app panicked."));
+    }
+
+    #[test]
+    fn exit_without_a_quit_is_recorded_and_a_quit_is_not() {
+        let dir = scratch("exit-hook");
+        set_front(&dir, "0.1.0", true);
+        record_exit(&dir, true);
+        assert!(!dir.join(RUNNING).exists() && !dir.join(EXIT).exists());
+        set_front(&dir, "0.1.0", true);
+        record_exit(&dir, false);
+        assert!(dir.join(EXIT).exists());
+        collect(&dir);
+        let report = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        assert!(report.contains("called exit() without a quit"));
+    }
+
+    #[test]
+    fn the_marker_is_kept_in_front_and_dropped_behind() {
+        let dir = scratch("front");
+        set_front(&dir, "0.1.0", true);
+        assert!(dir.join(RUNNING).exists());
+        set_front(&dir, "0.1.0", false);
+        assert!(!dir.join(RUNNING).exists());
+        collect(&dir);
+        assert!(
+            !dir.join(REPORT).exists(),
+            "an end in the background is not reported"
+        );
+    }
+
+    #[test]
+    fn a_send_with_no_answer_marks_the_retry_as_a_possible_twin() {
+        let dir = scratch("twin");
+        std::fs::write(dir.join(REPORT), "The app panicked.").unwrap();
+        let fake = Fake::console();
+        fake.lose_writes(true);
+        assert!(!send(&fake, ORIGIN, &dir));
+        let kept = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        assert!(kept.starts_with("(An earlier send"));
+        assert!(kept.ends_with("The app panicked."));
+        assert!(!send(&fake, ORIGIN, &dir));
+        let again = std::fs::read_to_string(dir.join(REPORT)).unwrap();
+        assert_eq!(again, kept, "the note is added once");
     }
 
     #[test]

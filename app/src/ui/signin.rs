@@ -173,6 +173,8 @@ fn landed(st: &mut State, epoch: u64, answer: Result<(), Failed>, tx: &mut Tx) {
         Ok(()) => {
             st.signin.open = false;
             st.signin.failed = None;
+            // A launch whose session had lapsed sends how the last one ended once it is back.
+            send_ended(st);
             for again in std::mem::take(&mut st.signin.waiting) {
                 again(st, true);
             }
@@ -448,6 +450,22 @@ mod tests {
         assert_eq!(sent.len(), 1);
         let body: serde_json::Value = serde_json::from_slice(&sent[0].2).unwrap();
         assert_eq!(body["text"], "The app panicked.");
+    }
+
+    /// A launch with no usable token sends the report once the owner signs in.
+    #[test]
+    fn the_report_is_sent_when_a_later_sign_in_lands() {
+        let fake = console();
+        let passkey = Arc::new(Passkeys::signing());
+        let mut rt = app(&fake, &passkey);
+        let dir = std::env::temp_dir().join(format!("yard-ended-late-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("report"), "The app panicked.").unwrap();
+        let kept_dir = dir.clone();
+        rt.update(move |st, _| st.ended = Some(kept_dir));
+        rt.update(|st, tx| sign_in(st, tx));
+        until(&mut rt, |_| !dir.join("report").exists());
     }
 
     #[test]

@@ -71,6 +71,15 @@ fn find(st: &mut State, id: u64) -> Option<&mut TicketSheet> {
     }
 }
 
+/// The sheet's field, or `None` once its screen has gone: Rune may ask for the field after the
+/// move has landed and the sheet closed (t-1177), and that input is dropped.
+pub(super) fn words(st: &mut State) -> Option<&mut TextEdit> {
+    match st.top_mut() {
+        Screen::TicketSheet(s) => Some(&mut s.words),
+        _ => None,
+    }
+}
+
 /// What a write came back with: Unpark's answer, or Move's words.
 enum Sent {
     Unpark(Unparked),
@@ -212,11 +221,7 @@ pub fn view(s: &TicketSheet, k: &Kit, back: bool, _device: &Device) -> El {
                 .label(label)
                 .width(None)
                 .read_only(s.busy)
-                .on_edit_opt(|st: &mut State| match st.top_mut() {
-                    Screen::TicketSheet(s) => Some(&mut s.words),
-                    // Rune may ask after the screen has gone (t-1177): the event is dropped.
-                    _ => None,
-                })
+                .on_edit_opt(words)
                 .build(k)
                 .key("ticket-sheet-words"),
         ),
