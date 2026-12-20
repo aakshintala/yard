@@ -19,9 +19,11 @@ impl Conductor<'_> {
     /// closer with git's error and nothing else happens: a second close runs
     /// it again, and an unpark ends the request (the ticket's step runs).
     pub(super) fn after_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
-        if facts.close_reason.is_some() {
-            self.stop_jobs(ticket, facts)?;
-        }
+        // Every job of the ticket still open is stopped and ended, a merge's
+        // as well as a close's: a job a pass left running (a check started
+        // just before the merge) would otherwise stay running and hold its
+        // slot after the ticket closes (t-1221).
+        self.stop_jobs(ticket, facts)?;
         let github = self.github.for_ticket(ticket.id);
         // The record names the PR once its open is recorded. A crash between
         // the open and that event leaves no number, so a close looks the lane
@@ -290,8 +292,17 @@ impl Conductor<'_> {
             if !facts.stopped.iter().any(|(stopped, _)| *stopped == job.id) {
                 let stopped = Event::JobStopped {
                     job: job.id,
-                    by: facts.closed_by.clone().unwrap_or_default(),
-                    why: Some(CLOSE_STOP.to_string()),
+                    by: facts
+                        .closed_by
+                        .clone()
+                        .unwrap_or_else(|| "yardd".to_string()),
+                    why: Some(
+                        match facts.close_reason {
+                            Some(_) => CLOSE_STOP,
+                            None => MERGE_STOP,
+                        }
+                        .to_string(),
+                    ),
                     head: state.as_ref().map(|state| state.head.clone()),
                     uncommitted: state
                         .as_ref()

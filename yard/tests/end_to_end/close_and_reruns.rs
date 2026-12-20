@@ -1472,3 +1472,29 @@ fn a_ci_failure_after_main_moved_pushes_a_merged_tree_that_passes_and_asks_no_re
     assert_eq!(world.run(ticket).outcome, rerun);
     assert_eq!(world.github.reruns(), [sha("m1")]);
 }
+
+/// t-1221: a job still open when its ticket merges is ended with the close
+/// (a check job included: it keeps showing running and holds its slot).
+#[test]
+fn a_merge_ends_a_job_of_the_ticket_still_open() {
+    let world = World::new();
+    let ticket = world.published(false);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+    );
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    world.store.new_job(run, ticket, JobKind::Diagnose).unwrap();
+
+    assert_eq!(world.run(ticket), done());
+
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+    assert_eq!(
+        world.store.unfinished_jobs(ticket).unwrap(),
+        [],
+        "a job of the merged ticket is still open"
+    );
+}
