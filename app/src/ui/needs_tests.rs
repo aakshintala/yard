@@ -849,6 +849,29 @@ fn a_standing_topic_post_shows_direct_and_the_role_never_the_root_post() {
 }
 
 #[test]
+fn an_older_server_names_the_role_and_opens_the_conversation_for_a_reply_inside_a_direct_thread() {
+    // No direct_role, no direct_thread: the root note alone says it is a standing topic (D-1169-2).
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/inbox",
+        r#"{"needs": [], "unread": [{"id": 77, "kind": "note",
+          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
+          "place": "General", "work": null, "last_at": 1796219000000,
+          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design.",
+          "last": {"by": "design", "line": "Filed t-1166: a reply inside a thread."}}]}"#,
+    );
+    let mut rt = needs(&fake, PHONE);
+    let shown = texts(&rt);
+    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
+    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    click(&mut rt, "unread-77");
+    until(&mut rt, |st| {
+        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
+    });
+}
+
+#[test]
 fn a_standing_topic_row_reads_direct_the_role_and_its_newest_post_and_opens_the_conversation() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
