@@ -30,6 +30,7 @@ fn a_gap_is_read_on_the_lane_hosts_refusals_whatever_review_trust_routes() {
             check_env: Vec::new(),
             test_threads: None,
             os: None,
+            split: false,
         });
     lane.store.trust_reviews("owner").unwrap();
     let lanes = LiveLanes {
