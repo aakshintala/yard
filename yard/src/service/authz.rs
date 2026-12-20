@@ -1046,6 +1046,12 @@ pub fn always_applied(command: &Command) -> bool {
                     | WorkCommand::Hide { .. }
                     | WorkCommand::Show { .. }
             }
+            // New with t-1188: a role withdraws only its own question, so a
+            // forged `--by` is refused whatever `enforce`, as an owner's
+            // card is not another role's to remove.
+            | Command::Card(crate::cli::CardArgs {
+                command: crate::cli::CardCommand::Withdraw { .. }
+            })
             // New with marks: its row holds under every `enforce` value.
             | Command::Role { .. }
             | Command::File { .. }

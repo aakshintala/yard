@@ -711,7 +711,7 @@ Status codes for the topic writes:
 | 400 | The body is not the JSON above; `text` is empty or only spaces (reply, note); `option` is not one of the question's keys |
 | 403 | The owner may not write this: answering an old question to `all` someone else asked (since t-695 a question goes to the owner only; one to `all` from before is answered by its asker alone); or `Origin` is not the console's. The owner may post in any thread |
 | 404 | No such post or topic; for an answer, `{id}` is not in a question's topic; no such role |
-| 409 | For an answer, the question's thread is settled: answered already, or withdrawn when its ticket closed (Kinds, `question`). Otherwise `{"ok": false, "error": "confirm", "detail": ["<reason>", ...]}`: the action needs the owner to confirm; one string per reason that holds. Retried with `"confirm": true` in the body. The 409 consumes the challenge, and the retry takes a new one |
+| 409 | For an answer, the question's thread is settled: `{"ok": false, "error": "withdrawn", ...}` when it was withdrawn (its ticket closed, or its role withdrew it; Kinds, `question`), the generic settled error when it was answered already or dismissed. Otherwise `{"ok": false, "error": "confirm", "detail": ["<reason>", ...]}`: the action needs the owner to confirm; one string per reason that holds. Retried with `"confirm": true` in the body. The 409 consumes the challenge, and the retry takes a new one |
 | 413 | The body is over the size limit |
 | 415 | Not `application/json` |
 

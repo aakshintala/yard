@@ -654,3 +654,58 @@ fn a_lane_files_no_ticket_with_a_host_mark_under_any_enforce() {
         );
     }
 }
+
+/// t-1188: `card withdraw` is held to the caller's own name under every
+/// `enforce` value. Another role naming the asker with `--by` is refused and
+/// the question stays; the asker's own call, with or without `--by`, works.
+#[test]
+fn a_forged_by_on_card_withdraw_is_refused_under_every_enforce() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("withdraw-forged-{enforce}"), enforce);
+        let ask_question = || {
+            world
+                .store
+                .new_post(&yard::store::NewPost {
+                    sender: "surveyor".to_string(),
+                    addressee: Some("owner".to_string()),
+                    kind: yard::store::PostKind::Question,
+                    ticket: None,
+                    reply_to: None,
+                    body: question("Keep it?"),
+                })
+                .unwrap()
+                .id
+        };
+        let question = ask_question();
+        let id = question.to_string();
+        let flywheel = role_token(&world, "flywheel");
+        let surveyor = role_token(&world, "surveyor");
+
+        let forged = ["card", "withdraw", &id, "--why", "Moot", "--by", "surveyor"];
+        let error = refusal(ask_as(&world, &forged, role_uid(), Some(&flywheel)));
+        assert!(
+            error.contains("names surveyor but the caller is flywheel"),
+            "{enforce}: {error}"
+        );
+        assert!(world.store.topic(question).unwrap().open, "{enforce}");
+
+        let own_name = ["card", "withdraw", &id, "--why", "Moot", "--by", "surveyor"];
+        let response = ask_as(&world, &own_name, role_uid(), Some(&surveyor));
+        assert!(
+            matches!(response, Response::Ok(_)),
+            "{enforce}: {response:?}"
+        );
+        assert!(!world.store.topic(question).unwrap().open, "{enforce}");
+
+        // With no `--by`, the caller is the asker.
+        let second = ask_question();
+        let id = second.to_string();
+        let bare = ["card", "withdraw", &id, "--why", "Moot"];
+        let response = ask_as(&world, &bare, role_uid(), Some(&surveyor));
+        assert!(
+            matches!(response, Response::Ok(_)),
+            "{enforce}: {response:?}"
+        );
+        assert!(!world.store.topic(second).unwrap().open, "{enforce}");
+    }
+}

@@ -882,6 +882,12 @@ impl Store {
     /// matches. For the caller's transaction: [`Store::new_post`] and
     /// [`Store::close_topic`] call it after the insert.
     pub(super) fn fire_on_post(&self, post: &Post) -> Result<(), StoreError> {
+        self.fire_on_post_waking(post, true)
+    }
+
+    /// [`Store::fire_on_post`]; with `wake` false a fired commitment starts
+    /// no activation for its role (a withdrawn card starts none).
+    pub(super) fn fire_on_post_waking(&self, post: &Post, wake: bool) -> Result<(), StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM commitments
              WHERE state = ?1 AND (trigger LIKE 'post:%' OR trigger LIKE 'topic:%')
@@ -907,7 +913,12 @@ impl Store {
                 continue;
             }
             if trigger.matches_post(&commitment.role, post) {
-                self.fire(&commitment, &format!("post: {}", post.id), post.ticket)?;
+                self.fire_waking(
+                    &commitment,
+                    &format!("post: {}", post.id),
+                    post.ticket,
+                    wake,
+                )?;
             }
         }
         // A post sent to a running activation of its subject is read there
@@ -983,6 +994,18 @@ impl Store {
         matched: &str,
         about: Option<TicketId>,
     ) -> Result<Option<Post>, StoreError> {
+        self.fire_waking(commitment, matched, about, true)
+    }
+
+    /// [`Store::fire`]; with `wake` false the role's activation is not
+    /// queued.
+    fn fire_waking(
+        &self,
+        commitment: &Commitment,
+        matched: &str,
+        about: Option<TicketId>,
+        wake: bool,
+    ) -> Result<Option<Post>, StoreError> {
         if self.commitment(commitment.id)?.state != CommitmentState::Open {
             return Ok(None);
         }
@@ -1047,7 +1070,9 @@ impl Store {
             },
             _ => Subject::of(SubjectKind::Due, Some(commitment.id)),
         };
-        self.activate_on_fire(&commitment.role, subject, post.ticket)?;
+        if wake {
+            self.activate_on_fire(&commitment.role, subject, post.ticket)?;
+        }
         Ok(Some(post))
     }
 }
@@ -1311,6 +1336,84 @@ mod tests {
         let posts = due(&store, "flywheel");
         assert_eq!(posts.len(), 1);
         assert!(below(&posts[0]).ends_with(&format!("ticket closed before ticket:{two}:closed")));
+    }
+
+    /// t-1188: a question withdrawn with its ticket's close fires the asking
+    /// role's `topic:<id>:closed` commitment (its `due` post is written) but
+    /// starts no activation for the role; another resolution of a thread
+    /// with such a commitment does.
+    #[test]
+    fn a_withdrawn_question_fires_its_topic_commitment_and_starts_no_activation() {
+        use crate::store::{Activating, NewPost, ParkRouting};
+
+        let (store, _) = store();
+        let mut routing = ParkRouting::default();
+        routing.activating.insert(
+            "surveyor".to_string(),
+            Activating {
+                wake_on: Vec::new(),
+                max_parallel: 4,
+                max_minutes: 60,
+                max_tokens_per_day: None,
+                improve_every_hours: 0,
+                always_max_bytes: 8000,
+            },
+        );
+        let store = store.with_routing(routing);
+        let id = ticket(&store, "one", &[]).id;
+        let ask = || {
+            let body = json!({"topic": "yard", "title": "Check it", "context": [],
+                "options": [{"key": "A", "label": "Fine", "recommended": false,
+                "for": [], "against": []}], "recommendation": "R"});
+            store
+                .new_post(&NewPost {
+                    sender: "surveyor".to_string(),
+                    addressee: Some("owner".to_string()),
+                    kind: PostKind::Question,
+                    ticket: Some(id),
+                    reply_to: None,
+                    body: body.to_string(),
+                })
+                .unwrap()
+                .id
+        };
+        let woken = || -> i64 {
+            store
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM activations WHERE role = 'surveyor'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let waits = |question: i64| {
+            let trigger = format!("topic:{question}:closed");
+            store
+                .add_commitment("surveyor", &trigger, "hear it", CAP)
+                .unwrap()
+        };
+
+        let withdrawn = ask();
+        waits(withdrawn);
+        store
+            .withdraw_questions(id, "Withdrawn: t-1 closed")
+            .unwrap();
+        assert!(!store.topic(withdrawn).unwrap().open);
+        assert_eq!(due(&store, "surveyor").len(), 1, "the commitment fired");
+        assert_eq!(woken(), 0, "a withdrawal starts no activation");
+
+        let own = ask();
+        waits(own);
+        store.withdraw_question(own, "surveyor", "Moot").unwrap();
+        assert_eq!(due(&store, "surveyor").len(), 2);
+        assert_eq!(woken(), 0, "the role's own withdrawal starts none either");
+
+        // The same commitment on a thread yardd resolves otherwise wakes it.
+        let resolved = ask();
+        waits(resolved);
+        store.resolve_topic(resolved, "yardd", None).unwrap();
+        assert_eq!(woken(), 1);
     }
 
     #[test]

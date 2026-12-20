@@ -339,6 +339,8 @@ fn a_withdrawn_question_leaves_needs_you_and_refuses_an_answer() {
     .to_string();
     let answer = request(world.addr, Some(&phone.session), "POST", &path, &body, None);
     assert_eq!(status(&answer), "409", "{}", self::body(&answer));
+    let refused: Value = serde_json::from_str(self::body(&answer)).unwrap();
+    assert_eq!(refused["error"], "withdrawn", "{refused}");
     let topic = world.store.topic(question).unwrap();
     assert!(
         topic

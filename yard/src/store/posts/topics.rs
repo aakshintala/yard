@@ -314,6 +314,20 @@ impl Store {
         text: Option<&str>,
         seen: Option<i64>,
     ) -> Result<Post, StoreError> {
+        self.resolve_topic_waking(id, by, text, seen, true)
+    }
+
+    /// [`Store::resolve_topic_seen`]. With `wake` false, a commitment the
+    /// resolution fires (`topic:<id>:closed`) still writes its `due` post
+    /// and is marked fired, but starts no activation for its role.
+    fn resolve_topic_waking(
+        &self,
+        id: i64,
+        by: &str,
+        text: Option<&str>,
+        seen: Option<i64>,
+        wake: bool,
+    ) -> Result<Post, StoreError> {
         check_sender(by)?;
         let tx = self.join()?;
         let root = self.topic_root(id)?;
@@ -361,7 +375,7 @@ impl Store {
             self.close_standup(standup)?;
         }
         self.alert_closed(&root, by, text)?;
-        self.fire_on_post(&event)?;
+        self.fire_on_post_waking(&event, wake)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -763,7 +777,7 @@ impl Store {
         for root in roots {
             let waiting = question_waiting(&self.topic(root)?);
             if waiting {
-                self.resolve_topic(root, YARDD, Some(text))?;
+                self.resolve_topic_waking(root, YARDD, Some(text), None, false)?;
                 withdrawn.push(root);
             }
         }
@@ -800,7 +814,13 @@ impl Store {
             if !question_waiting(&topic) {
                 return Err(StoreError::Settled(root.id));
             }
-            self.resolve_topic(root.id, YARDD, Some(&format!("Withdrawn by {by}: {why}")))
+            self.resolve_topic_waking(
+                root.id,
+                YARDD,
+                Some(&format!("Withdrawn by {by}: {why}")),
+                None,
+                false,
+            )
         })
     }
 
