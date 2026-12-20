@@ -22,7 +22,7 @@ fn waiting(asked: Asked) -> PermissionRequest {
 }
 
 #[test]
-fn an_ask_stores_the_request_and_a_post_that_needs_the_owner() {
+fn an_ask_stores_the_request_and_a_post_to_the_owner() {
     let (store, _) = store();
     let activation = running(&store, "flywheel", "topic:1", None);
     let request = waiting(store.ask_permission(&ask(activation), 600_000, 5).unwrap());
@@ -39,7 +39,8 @@ fn an_ask_stores_the_request_and_a_post_that_needs_the_owner() {
     assert!(post.body.contains("2 values hidden"), "{}", post.body);
     let topic = store.topic(post.id).unwrap();
     assert!(topic.open);
-    assert_eq!(topic.needs("owner").map(|post| post.id), Some(post.id));
+    // Its card is gone, so it puts nothing in Needs you (t-1184).
+    assert!(topic.needs("owner").is_none());
     let events = store.permission_events().unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].0, "permission.asked");

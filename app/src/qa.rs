@@ -10,7 +10,6 @@
 use std::io::{BufRead, Write};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::process::Child;
 
 use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime, TouchPhase};
 use serde_json::{Map, Value, json};
@@ -51,20 +50,7 @@ pub(crate) struct Driver {
     rt: Runtime<State>,
     size: (f32, f32),
     shots: PathBuf,
-    /// The `yard activation permission ask` processes still waiting on the owner.
-    askers: Vec<Child>,
-    /// The permission requests those askers made.
-    requests: Vec<String>,
     sent: usize,
-}
-
-impl Drop for Driver {
-    fn drop(&mut self) {
-        for asker in &mut self.askers {
-            let _ = asker.kill();
-            let _ = asker.wait();
-        }
-    }
 }
 
 impl Driver {
@@ -83,8 +69,6 @@ impl Driver {
             rt,
             size: PHONE,
             shots,
-            askers: Vec::new(),
-            requests: Vec::new(),
             sent: 0,
         }
     }
@@ -470,20 +454,8 @@ impl Driver {
                 need("text")?;
                 live.post(&["--to", "owner", "--kind", "post", "--text", args])
             }
-            "permission" => {
-                // A command of more than four lines, or 2,000 bytes, shows "Show all".
-                let command = match args {
-                    "" => "git push origin v1.2".to_string(),
-                    _ => args.replace("\\n", "\n"),
-                };
-                let mut asker = live.ask_permission(&command);
-                let (thread, request) = live.waiting_permission(&mut asker, &self.requests);
-                self.askers.push(asker);
-                self.requests.push(request.clone());
-                return Ok(fields(json!({ "thread": thread, "request": request })));
-            }
             _ => {
-                return Err("store takes work, thread, ask, card, note, dm or permission".into());
+                return Err("store takes work, thread, ask, card, note or dm".into());
             }
         };
         Ok(fields(json!({ "id": id })))
@@ -743,17 +715,9 @@ mod tests {
     }
 
     #[test]
-    fn a_second_permission_is_the_new_request_and_back_closes_a_sheet_first() {
-        let dir = std::env::temp_dir().join(format!("yard-qa-perm-{}", std::process::id()));
+    fn back_closes_a_sheet_first() {
+        let dir = std::env::temp_dir().join(format!("yard-qa-back-{}", std::process::id()));
         let mut d = Driver::start(dir);
-        let one = ok(&mut d, "store permission git push origin v1.2");
-        let two = ok(
-            &mut d,
-            "store permission line 1\\nline 2\\nline 3\\nline 4\\nline 5\\nline 6",
-        );
-        assert_ne!(one["request"], two["request"], "{one} {two}");
-        assert_ne!(one["thread"], two["thread"], "{one} {two}");
-
         let slug = ok(&mut d, "store work QA sheet")["slug"]
             .as_str()
             .unwrap()

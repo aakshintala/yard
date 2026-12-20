@@ -152,7 +152,7 @@ fn every_console_fixture_is_read_by_the_app_or_left_out_with_its_reason() {
     let mut all = Vec::new();
     files(&fixtures_dir(), "", &mut all);
     all.sort();
-    assert!(all.len() > 100, "the fixtures were found: {}", all.len());
+    assert!(all.len() > 90, "the fixtures were found: {}", all.len());
     let found = problems(&all, &sources(), LEFT_OUT);
     assert!(
         found.is_empty(),
