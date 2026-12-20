@@ -113,12 +113,17 @@ pub(super) fn find_with_id(st: &mut State) -> Option<(u64, &mut System)> {
 /// Opens System as a place picked on Home, and reads it.
 pub fn open(st: &mut State) {
     let Some(origin) = st.kept() else { return };
+    // The last page read draws at once, as of its read, while this one is under way.
+    let (at, read) = match st.last.system(&origin) {
+        Some((at, sys)) => (at, Read::Ready(sys)),
+        None => (0, Read::Loading),
+    };
     super::open_place(
         st,
         Screen::System(System {
             origin,
-            read: Read::Loading,
-            at: 0,
+            read,
+            at,
             failed_at: None,
             list: List::Running,
             menu: false,
@@ -235,6 +240,9 @@ fn landed(st: &mut State, seq: u64, at: i64, answer: Option<client::System>) {
             }
             s.at = at;
             s.failed_at = None;
+            let origin = s.origin.clone();
+            st.last.keep_system(&origin, at, &sys);
+            let Some(s) = find(st) else { return };
             s.read = Read::Ready(Box::new(sys));
         }
         None => {

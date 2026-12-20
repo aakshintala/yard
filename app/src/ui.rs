@@ -89,6 +89,7 @@ mod emoji;
 pub mod enrol;
 mod hide;
 pub mod icons;
+mod last;
 mod lines;
 pub mod links;
 pub mod mac;
@@ -321,6 +322,8 @@ pub struct State {
     pub(crate) keep_session: bool,
     /// The state `--measure-state` puts the window in (`measure.rs`).
     measure: Option<measure::Run>,
+    /// The last System and Tickets reads that landed, drawn when either opens again (`last`).
+    last: last::Last,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -379,6 +382,7 @@ impl State {
             unsaved: false,
             keep_session: true,
             measure: None,
+            last: last::Last::default(),
             spare_zoom: StageZoom::default(),
             spare_swipe: Default::default(),
             dismissals: Default::default(),

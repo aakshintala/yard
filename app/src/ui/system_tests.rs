@@ -1320,3 +1320,27 @@ fn a_pause_that_never_arrived_says_so_once_the_read_shows_yard_still_running() {
     );
     assert!(!has(&rt, "system-resume"));
 }
+
+#[test]
+fn system_opened_again_draws_the_last_read_at_once_and_keeps_it_when_the_read_fails() {
+    let (fake, mut rt) = system(SYSTEM, PHONE);
+    // Opened again while its read is held: the last page is drawn, not Loading.
+    fake.hold_reads("/api/system");
+    rt.update(|st, _| super::system::open(st));
+    rt.frame(1.0 / 60.0);
+    let drawn = |s: &super::system::System| matches!(s.read, Read::Ready(_)) && s.busy();
+    assert!(read(&mut rt, move |st| find_ref(st).is_some_and(drawn)));
+    assert!(has(&rt, "system-word") && has(&rt, "system-list"));
+    assert!(!has(&rt, "system-error"));
+    fake.release_reads();
+    until(&mut rt, settled);
+    // Opened again while yardd does not answer: still the last page, as not answering.
+    fake.fall_silent();
+    rt.update(|st, _| super::system::open(st));
+    until(&mut rt, |st| {
+        find_ref(st).is_some_and(|s| s.failed_at.is_some() && !s.busy())
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "system-start") && has(&rt, "system-last-known"));
+    assert!(!has(&rt, "system-error"));
+}

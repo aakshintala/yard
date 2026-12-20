@@ -1472,3 +1472,36 @@ fn the_app_site_association_is_read_on_the_bare_rp_id_host() {
         assert_eq!(status(&answer), "421", "{host}");
     }
 }
+
+/// Every read the System and Tickets screens make answers within
+/// `timing::SLOW` while another connection holds the store's write lock, as
+/// the conductor does mid-pass: none waits on the lock (t-1178).
+#[test]
+fn the_system_and_tickets_reads_answer_while_the_write_lock_is_held() {
+    let world = world("reads-under-write-lock", Duration::from_secs(30));
+    let new = NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: "A ticket".to_string(),
+        body: String::new(),
+        kind: TicketKind::Task,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let ticket = world.store.new_ticket(&new).unwrap().id;
+    world
+        .store
+        .claim(ticket, &holder("lane-host"), Duration::from_secs(60))
+        .unwrap();
+    let writer = rusqlite::Connection::open(&world.config.database).unwrap();
+    writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for path in ["/api/system", "/api/tickets", "/api/rounds?days=7"] {
+        let start = Instant::now();
+        let answer = get(world.addr, path);
+        let took = start.elapsed();
+        assert_eq!(status(&answer), "200", "{path}");
+        assert!(took < super::timing::SLOW, "{path} took {took:?}");
+    }
+    writer.execute_batch("ROLLBACK").unwrap();
+}
