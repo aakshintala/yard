@@ -587,11 +587,7 @@ impl Thread {
             .chain(&topic.replies)
             .all(|post| post.sender == "yardd");
         let open_alert = topic.root.kind == PostKind::Alert && !topic.resolved && !topic.dismissed;
-        let waiting = topic.open
-            && matches!(
-                topic.root.kind,
-                PostKind::Question | PostKind::Park | PostKind::Permission
-            );
+        let waiting = topic.open && matches!(topic.root.kind, PostKind::Question | PostKind::Park);
         only_yardd && !open_alert && !waiting && !self.owed()
     }
 
