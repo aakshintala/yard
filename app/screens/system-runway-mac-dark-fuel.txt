@@ -2,39 +2,39 @@ home "" 0 28 300 772 bg=#000000 ink=#e0e0e0
 home-title "Yard" 16 40 30 21 bg=#000000 ink=#e0e0e0
 home-health "" 54 44 14 14 bg=#40e080 ink=#000000 label="Yard running"
 - "✓" 57 45 10 12 bg=#40e080 ink=#000000
-side-search "" 16 69 268 32 bg=#000000 ink=#a0a0a0 label="Search"
-- "Search" 28 75 216 20 bg=#000000 ink=#a0a0a0
-- "⌘K" 254 79 18 12 bg=#000000 ink=#808080
+side-search "" 16 69 268 32 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 28 75 216 20 bg=#000000 ink=#e0e0e0
+- "⌘K" 254 79 18 12 bg=#000000 ink=#c0c0c0
 home-list "" 0 109 300 654 bg=#000000 ink=#e0e0e0
 needs-you "" 0 109 300 36 bg=#000000 ink=#e0e0e0 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#000000 ink=#e0e0e0
 - "4" 277 121 7 12 bg=#000000 ink=#e0a060
-- "Channels" 0 145 300 32 bg=#000000 ink=#808080
-- "#" 16 185 22 20 bg=#000000 ink=#808080
+- "Channels" 0 145 300 32 bg=#000000 ink=#c0c0c0
+- "#" 16 185 22 20 bg=#000000 ink=#c0c0c0
 - "General" 48 185 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 189 5 12 bg=#000000 ink=#e0e0e0
-- "◇" 16 221 22 20 bg=#000000 ink=#808080
+- "◇" 16 221 22 20 bg=#000000 ink=#c0c0c0
 - "Identities" 48 221 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 225 5 12 bg=#000000 ink=#e0e0e0
-- "◇" 16 257 22 20 bg=#000000 ink=#808080
+- "◇" 16 257 22 20 bg=#000000 ink=#c0c0c0
 - "Eval" 48 257 221 20 bg=#000000 ink=#e0e0e0
 - "1" 279 261 5 12 bg=#000000 ink=#e0e0e0
-- "◇" 16 293 22 20 bg=#000000 ink=#808080
+- "◇" 16 293 22 20 bg=#000000 ink=#c0c0c0
 - "Fiber cutover" 48 293 236 20 bg=#000000 ink=#e0e0e0
-- "◇" 16 329 22 20 bg=#000000 ink=#808080
+- "◇" 16 329 22 20 bg=#000000 ink=#c0c0c0
 - "Release notes" 48 329 236 20 bg=#000000 ink=#e0e0e0
-- "≈" 16 365 22 20 bg=#000000 ink=#808080
+- "≈" 16 365 22 20 bg=#000000 ink=#c0c0c0
 - "Flaky tests" 48 365 236 20 bg=#000000 ink=#e0e0e0
-- "Direct" 0 393 300 32 bg=#000000 ink=#808080
+- "Direct" 0 393 300 32 bg=#000000 ink=#c0c0c0
 - "Coordinator" 48 434 236 20 bg=#000000 ink=#e0e0e0
 - "Surveyor" 48 472 236 20 bg=#000000 ink=#e0e0e0
 - "Flywheel" 48 510 236 20 bg=#000000 ink=#e0e0e0
 - "Switchyard" 48 548 236 20 bg=#000000 ink=#e0e0e0
 - "Design" 48 586 236 20 bg=#000000 ink=#e0e0e0
-- "Yard" 0 615 300 32 bg=#000000 ink=#808080
+- "Yard" 0 615 300 32 bg=#000000 ink=#c0c0c0
 home-tickets "" 0 647 300 36 bg=#000000 ink=#e0e0e0 label="Tickets"
 - "Tickets" 16 655 249 20 bg=#000000 ink=#e0e0e0
-- "11" 275 659 9 12 bg=#000000 ink=#a0a0a0
+- "11" 275 659 9 12 bg=#000000 ink=#e0e0e0
 home-system "" 0 683 300 36 bg=#000000 ink=#e0e0e0 label="System"
 - "System" 16 691 268 20 bg=#000000 ink=#e0e0e0
 home-reports "" 0 719 300 36 bg=#000000 ink=#e0e0e0 label="Reports"
@@ -44,7 +44,7 @@ side-settings "" 0 764 300 36 bg=#000000 ink=#e0e0e0 label="Settings"
 main "" 300 28 900 772 bg=#000000 ink=#e0e0e0
 system "" 300 36 892 756 bg=#000000 ink=#e0e0e0
 - "System" 316 52 61 21 bg=#000000 ink=#e0e0e0
-- "running" 385 52 47 20 bg=#000000 ink=#a0a0a0
+- "running" 385 52 47 20 bg=#000000 ink=#e0e0e0
 system-list "" 300 89 892 703 bg=#000000 ink=#e0e0e0
 - "✓" 334 94 10 12 bg=#40e080 ink=#000000
 - "Yard is running." 354 89 806 21 bg=#000000 ink=#e0e0e0
@@ -56,70 +56,70 @@ system-list "" 300 89 892 703 bg=#000000 ink=#e0e0e0
 - "backup 0 min ago" 575 127 93 12 bg=#000000 ink=#e0e0e0
 - "✓" 683 127 10 12 bg=#40e080 ink=#000000
 - "2 machines connected" 699 127 118 12 bg=#000000 ink=#e0e0e0
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 156 828 12 bg=#000000 ink=#808080
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 156 828 12 bg=#000000 ink=#c0c0c0
 - "Codex runs out Thu morning, 2 days before it resets" 368 192 780 20 bg=#000000 ink=#e0e0e0
-- "Work goes to the other subscriptions first." 368 214 780 12 bg=#000000 ink=#a0a0a0
+- "Work goes to the other subscriptions first." 368 214 780 12 bg=#000000 ink=#e0e0e0
 - "Machines" 332 250 65 21 bg=#000000 ink=#e0e0e0
-- "2 connected" 405 255 755 12 bg=#000000 ink=#a0a0a0
+- "2 connected" 405 255 755 12 bg=#000000 ink=#e0e0e0
 - "box" 344 291 384 20 bg=#000000 ink=#e0e0e0
-- "Lanes" 344 317 64 12 bg=#000000 ink=#808080
-- "Builds" 344 335 64 12 bg=#000000 ink=#808080
-- "Jobs" 344 353 64 12 bg=#000000 ink=#808080
-- "Disk" 344 371 64 14 bg=#000000 ink=#808080
+- "Lanes" 344 317 64 12 bg=#000000 ink=#c0c0c0
+- "Builds" 344 335 64 12 bg=#000000 ink=#c0c0c0
+- "Jobs" 344 353 64 12 bg=#000000 ink=#c0c0c0
+- "Disk" 344 371 64 14 bg=#000000 ink=#c0c0c0
 - "✓" 418 372 10 12 bg=#40e080 ink=#000000
 - "180 GB free" 435 372 61 12 bg=#000000 ink=#e0e0e0
-- "Memory" 344 391 64 14 bg=#000000 ink=#808080
+- "Memory" 344 391 64 14 bg=#000000 ink=#c0c0c0
 - "✓" 418 392 10 12 bg=#40e080 ink=#000000
 - "39 GB free" 435 392 56 12 bg=#000000 ink=#e0e0e0
-- "Worker" 344 411 64 12 bg=#000000 ink=#808080
-- "0.1.0, 4 threads" 416 411 224 12 bg=#000000 ink=#a0a0a0
+- "Worker" 344 411 64 12 bg=#000000 ink=#c0c0c0
+- "0.1.0, 4 threads" 416 411 224 12 bg=#000000 ink=#e0e0e0
 - "mac" 764 291 384 20 bg=#000000 ink=#e0e0e0
-- "Lanes" 764 317 64 12 bg=#000000 ink=#808080
-- "none" 836 317 26 12 bg=#000000 ink=#808080
-- "Builds" 764 335 64 12 bg=#000000 ink=#808080
-- "none" 836 335 26 12 bg=#000000 ink=#808080
-- "Jobs" 764 353 64 12 bg=#000000 ink=#808080
-- "none" 836 353 26 12 bg=#000000 ink=#808080
-- "Disk" 764 371 64 12 bg=#000000 ink=#808080
-- "not known" 836 371 224 12 bg=#000000 ink=#808080
-- "Memory" 764 389 64 12 bg=#000000 ink=#808080
-- "not known" 836 389 224 12 bg=#000000 ink=#808080
-- "Worker" 764 407 64 12 bg=#000000 ink=#808080
-- "0.1.0, 2 threads" 836 407 224 12 bg=#000000 ink=#a0a0a0
+- "Lanes" 764 317 64 12 bg=#000000 ink=#c0c0c0
+- "none" 836 317 26 12 bg=#000000 ink=#c0c0c0
+- "Builds" 764 335 64 12 bg=#000000 ink=#c0c0c0
+- "none" 836 335 26 12 bg=#000000 ink=#c0c0c0
+- "Jobs" 764 353 64 12 bg=#000000 ink=#c0c0c0
+- "none" 836 353 26 12 bg=#000000 ink=#c0c0c0
+- "Disk" 764 371 64 12 bg=#000000 ink=#c0c0c0
+- "not known" 836 371 224 12 bg=#000000 ink=#c0c0c0
+- "Memory" 764 389 64 12 bg=#000000 ink=#c0c0c0
+- "not known" 836 389 224 12 bg=#000000 ink=#c0c0c0
+- "Worker" 764 407 64 12 bg=#000000 ink=#c0c0c0
+- "0.1.0, 2 threads" 836 407 224 12 bg=#000000 ink=#e0e0e0
 - "Work" 332 453 35 21 bg=#000000 ink=#e0e0e0
-- "2 running, 0 parked, 0 waiting" 375 457 524 12 bg=#000000 ink=#a0a0a0
+- "2 running, 0 parked, 0 waiting" 375 457 524 12 bg=#000000 ink=#e0e0e0
 - "Running 2" 920 453 63 20 bg=#202020 ink=#e0e0e0
 - "Parked 0" 1008 453 55 20 bg=#000000 ink=#e0e0e0
 - "Waiting 0" 1090 453 58 20 bg=#000000 ink=#e0e0e0
-- "t-41" 332 491 44 12 bg=#000000 ink=#a0a0a0
+- "t-41" 332 491 44 12 bg=#000000 ink=#e0e0e0
 - "Console 45: System: what is running" 386 487 655 20 bg=#000000 ink=#e0e0e0
-- "building" 1051 491 41 12 bg=#000000 ink=#a0a0a0
-- "box" 1102 491 19 12 bg=#000000 ink=#a0a0a0
-- "0 min" 1131 491 29 12 bg=#000000 ink=#a0a0a0
-- "t-49" 332 521 44 12 bg=#000000 ink=#a0a0a0
+- "building" 1051 491 41 12 bg=#000000 ink=#e0e0e0
+- "box" 1102 491 19 12 bg=#000000 ink=#e0e0e0
+- "0 min" 1131 491 29 12 bg=#000000 ink=#e0e0e0
+- "t-49" 332 521 44 12 bg=#000000 ink=#e0e0e0
 - "Console 46: System: the page" 386 517 650 20 bg=#000000 ink=#e0e0e0
-- "in review" 1046 521 46 12 bg=#000000 ink=#a0a0a0
-- "box" 1102 521 19 12 bg=#000000 ink=#a0a0a0
-- "0 min" 1131 521 29 12 bg=#000000 ink=#a0a0a0
+- "in review" 1046 521 46 12 bg=#000000 ink=#e0e0e0
+- "box" 1102 521 19 12 bg=#000000 ink=#e0e0e0
+- "0 min" 1131 521 29 12 bg=#000000 ink=#e0e0e0
 - "Fuel" 332 557 28 21 bg=#000000 ink=#e0e0e0
-- "1 of 3 run out before their reset" 368 562 792 12 bg=#000000 ink=#a0a0a0
+- "1 of 3 run out before their reset" 368 562 792 12 bg=#000000 ink=#e0e0e0
 - "Codex" 332 595 90 20 bg=#000000 ink=#e0e0e0
 - "12% left" 432 599 64 12 bg=#000000 ink=#e0a060
-- "now" 506 612 134 12 bg=#000000 ink=#808080
-- "reset" 640 612 26 12 bg=#000000 ink=#808080
+- "now" 506 612 134 12 bg=#000000 ink=#c0c0c0
+- "reset" 640 612 26 12 bg=#000000 ink=#c0c0c0
 - "runs out Thu morning, 2 days early" 695 599 182 12 bg=#000000 ink=#e0e0e0
-- "resets Fri 00:00" 887 599 82 12 bg=#000000 ink=#a0a0a0
+- "resets Fri 00:00" 887 599 82 12 bg=#000000 ink=#e0e0e0
 - "Muse" 332 632 90 20 bg=#000000 ink=#e0e0e0
 - "17% left" 432 636 64 12 bg=#000000 ink=#e0e0e0
-- "resets Dec 14" 506 636 70 12 bg=#000000 ink=#a0a0a0
+- "resets Dec 14" 506 636 70 12 bg=#000000 ink=#e0e0e0
 - "Claude" 332 660 90 20 bg=#000000 ink=#e0e0e0
 - "58% left" 432 664 64 12 bg=#000000 ink=#e0e0e0
-- "lasts, 48% to spare" 676 664 100 12 bg=#000000 ink=#a0a0a0
-- "resets Mon 09:00" 786 664 92 12 bg=#000000 ink=#a0a0a0
+- "lasts, 48% to spare" 676 664 100 12 bg=#000000 ink=#e0e0e0
+- "resets Mon 09:00" 786 664 92 12 bg=#000000 ink=#e0e0e0
 - "Fix rounds by cause, last 7 days" 332 696 213 21 bg=#000000 ink=#e0e0e0
-- "Cause" 332 725 644 12 bg=#000000 ink=#a0a0a0
-- "Rounds" 984 725 84 12 bg=#000000 ink=#a0a0a0
-- "Share" 1076 725 84 12 bg=#000000 ink=#a0a0a0
+- "Cause" 332 725 644 12 bg=#000000 ink=#e0e0e0
+- "Rounds" 984 725 84 12 bg=#000000 ink=#e0e0e0
+- "Share" 1076 725 84 12 bg=#000000 ink=#e0e0e0
 - "spec gap" 332 745 57 20 bg=#000000 ink=#e0e0e0
 - "2.0" 984 745 84 20 bg=#000000 ink=#e0e0e0
 - "50%" 1076 745 84 20 bg=#000000 ink=#e0e0e0
