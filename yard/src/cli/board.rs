@@ -149,13 +149,19 @@ pub(super) fn post_command(
         if let Some(quoted) = quote {
             store.quote_post(&post, *quoted)?;
         }
-        Ok::<_, StoreError>(post)
+        // A decision post on a ticket mints its `D-<ticket>-<n>` id, which
+        // `yard ticket place` names (t-1231, pipeline.md). It records only.
+        let minted = match (post.kind, post.ticket) {
+            (PostKind::Decision, Some(_)) => Some(store.mint_post_decision(&post)?.name()),
+            _ => None,
+        };
+        Ok::<_, StoreError>((post, minted))
     });
     // A refused `--seen` stores nothing: not even the post's files (t-606).
     if let Err(StoreError::Stale { .. } | StoreError::BadSeen(_)) = written {
         store.discard_uploads(&ids, from)?;
     }
-    let post = match written {
+    let (post, minted) = match written {
         Err(StoreError::Stale {
             seen,
             newest,
@@ -194,10 +200,20 @@ pub(super) fn post_command(
                 .to_string(),
         );
     }
+    // The minted id prints beside the post's: on its own line, since a
+    // post's text is its id alone, which a caller passes on as `--reply-to`.
     let text = post.id.to_string();
+    let mut value = serde_json::to_value(&post)?;
+    if let Some(name) = minted {
+        notes.insert(
+            0,
+            format!("{name}: this decision's id, which `yard ticket place` takes"),
+        );
+        value["decision"] = json!(name);
+    }
     Ok(Output {
         notes,
-        ..Output::new(post, text)?
+        ..Output::new(value, text)?
     })
 }
 
