@@ -109,8 +109,14 @@ pub struct Fake {
     writes_held: (Mutex<bool>, Condvar),
     /// While set, a read of this path is recorded but its answer is held back.
     reads_held: (Mutex<Option<String>>, Condvar),
+    /// How many reads are blocked on `reads_held` right now: a held read is asked first and held
+    /// a moment later, and this says when it is held.
+    blocked: Mutex<usize>,
     /// A read whose path starts with this is answered with the status.
     failing: Mutex<Option<(String, u16)>>,
+    /// A read whose path starts with this waits the duration, as one the client gives up on,
+    /// then has no answer.
+    timing_out: Mutex<Option<(String, std::time::Duration)>>,
     /// Every upload: its URL, its `X-Yard-File-Name` and its bytes.
     uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
     /// The answer to every upload, or `None` to store each under the next id.
@@ -149,7 +155,9 @@ impl Fake {
             session: Mutex::default(),
             writes_held: (Mutex::new(false), Condvar::new()),
             reads_held: (Mutex::new(None), Condvar::new()),
+            blocked: Mutex::new(0),
             failing: Mutex::new(None),
+            timing_out: Mutex::new(None),
             uploads: Mutex::default(),
             upload_answer: Mutex::default(),
             held: (Mutex::new(false), Condvar::new()),
@@ -296,6 +304,17 @@ impl Fake {
         *self.failing.lock().unwrap() = status.map(|s| (prefix.to_owned(), s));
     }
 
+    /// From now on a read of a path that starts with `prefix` waits `stall`, as a read does that
+    /// the client gives up on at its limit, then has no answer; `None` stops.
+    pub fn time_out_reads(&self, prefix: &str, stall: Option<std::time::Duration>) {
+        *self.timing_out.lock().unwrap() = stall.map(|d| (prefix.to_owned(), d));
+    }
+
+    /// How many reads are held back now, past being recorded.
+    pub fn blocked(&self) -> usize {
+        *self.blocked.lock().unwrap()
+    }
+
     pub fn hold_reads(&self, path: &str) {
         *self.reads_held.0.lock().unwrap() = Some(path.to_owned());
     }
@@ -439,10 +458,22 @@ impl Fake {
         self.asked.lock().unwrap().push(url.to_owned());
         let path = path(url);
         let mut held = self.reads_held.0.lock().unwrap();
-        while held.as_deref() == Some(path.as_str()) {
-            held = self.reads_held.1.wait(held).unwrap();
+        if held.as_deref() == Some(path.as_str()) {
+            *self.blocked.lock().unwrap() += 1;
+            while held.as_deref() == Some(path.as_str()) {
+                held = self.reads_held.1.wait(held).unwrap();
+            }
+            *self.blocked.lock().unwrap() -= 1;
         }
         drop(held);
+        let stall = match &*self.timing_out.lock().unwrap() {
+            Some((prefix, stall)) if path.starts_with(prefix.as_str()) => Some(*stall),
+            _ => None,
+        };
+        if let Some(stall) = stall {
+            std::thread::sleep(stall);
+            return Err(NoAnswer);
+        }
         if let Some((prefix, status)) = &*self.failing.lock().unwrap()
             && path.starts_with(prefix.as_str())
         {

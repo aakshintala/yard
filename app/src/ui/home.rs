@@ -1637,6 +1637,18 @@ mod tests {
         }
     }
 
+    /// Frames of 1/60 s until more than `before` reads are held in the fake, past being recorded:
+    /// a read is asked before it is held, so being asked is not enough. Fails after 10 s.
+    #[track_caller]
+    fn until_held(rt: &mut Runtime<State>, fake: &Fake, before: usize) {
+        let start = std::time::Instant::now();
+        while fake.blocked() <= before {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10), "no read held in 10 s");
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// t-1258: Down stays while one read has not landed. Home starts no other read while the last
     /// one is out, and gives that read no deadline, so a read whose answer never lands (a task
     /// that died, an answer the UI thread never took) keeps Down on screen until a relaunch.
@@ -1652,16 +1664,17 @@ mod tests {
         // yardd is back, but the next read's answer is held: it never lands.
         fake.fail_reads("/api/nav", None);
         fake.hold_reads("/api/nav");
-        let before = navs(&fake);
+        let held = fake.blocked();
         rt.update(|st, _| refresh(st));
-        until_asked(&mut rt, &fake, before);
+        until_held(&mut rt, &fake, held);
         let out = navs(&fake);
         // Past one retry interval and still within the limit, the read is waited on.
         rt.frame(EVERY + 0.01);
         assert_eq!(navs(&fake), out, "the read out was not waited on");
         // Past the limit it is given up and read again, though the answer never came.
         rt.frame(OUT_LIMIT);
-        until_asked(&mut rt, &fake, out);
+        until_held(&mut rt, &fake, held + 1);
+        assert!(navs(&fake) > out);
         fake.release_reads();
     }
 
@@ -1743,9 +1756,9 @@ mod tests {
         // The restart: the next read is taken and never answered.
         fake.fail_reads("/api/nav", None);
         fake.hold_reads("/api/nav");
-        let before = navs(&fake);
+        let held = fake.blocked();
         rt.update(|st, _| refresh(st));
-        until_asked(&mut rt, &fake, before);
+        until_held(&mut rt, &fake, held);
         // yardd is back, and the lost read stays lost: no later read is held.
         fake.hold_reads("/nowhere");
         let out = navs(&fake);
@@ -1758,29 +1771,27 @@ mod tests {
         fake.release_reads();
     }
 
-    /// t-1258, a read that stalls and then times out, three times: each is a failed read, Down
-    /// shows on the third and not before, and the first read that lands afterwards clears it.
+    /// t-1258, a read that stalls through its deadline and then times out, three times: each is a
+    /// failed read, Down shows on the third and not before, and the first read that lands
+    /// afterwards clears it.
     #[test]
     fn reads_that_time_out_show_down_after_the_retries_and_recover() {
+        let stall = std::time::Duration::from_millis(150);
         let fake = Arc::new(Fake::console());
         let mut rt = running(&fake);
-        // Status 0 is no answer: the held read stalls, then is let go to time out.
-        fake.fail_reads("/api/nav", Some(0));
-        for tried in 1..=TRIES {
-            fake.hold_reads("/api/nav");
-            let before = navs(&fake);
-            if tried == 1 {
-                rt.update(|st, _| refresh(st));
-            }
-            until_asked(&mut rt, &fake, before);
-            assert_eq!(read(&mut rt, fails), tried - 1);
-            assert_ne!(read(&mut rt, health), Some(Health::Down), "Down after {} stalls", tried - 1);
-            fake.release_reads();
-            until(&mut rt, |st| fails(st) == tried);
+        // Every nav read waits out the stall, then has no answer, as one the client gives up on.
+        fake.time_out_reads("/api/nav", Some(stall));
+        let start = std::time::Instant::now();
+        rt.update(|st, _| refresh(st));
+        assert!(read(&mut rt, reading));
+        for tried in 1..TRIES {
+            until_never_down(&mut rt, |st| fails(st) == tried);
         }
-        assert_eq!(read(&mut rt, health), Some(Health::Down));
+        until(&mut rt, |st| health(st) == Some(Health::Down));
+        assert_eq!(read(&mut rt, fails), TRIES, "Down before the retries ran out");
+        assert!(start.elapsed() >= stall * TRIES, "the reads did not wait out their stall");
         // yardd answers again: the next retry clears Down within its interval.
-        fake.fail_reads("/api/nav", None);
+        fake.time_out_reads("/api/nav", None);
         let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
         assert!(wait <= backoff(TRIES), "the retry waits {wait} s");
         until(&mut rt, |st| health(st).is_none());
@@ -1822,9 +1833,9 @@ mod tests {
         // The next read hangs on a connection from before the network change.
         fake.fail_reads("/api/nav", None);
         fake.hold_reads("/api/nav");
-        let before = navs(&fake);
+        let held = fake.blocked();
         rt.update(|st, _| refresh(st));
-        until_asked(&mut rt, &fake, before);
+        until_held(&mut rt, &fake, held);
         fake.hold_reads("/nowhere");
         let due = read(&mut rt, |st| st.due.unwrap());
         rt.update(|st, tx| super::super::shown(st, true, tx));
@@ -1841,10 +1852,14 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = running(&fake);
         assert!(!read(&mut rt, reading));
+        let due = read(&mut rt, |st| st.due.unwrap());
         let before = navs(&fake);
         rt.update(|st, tx| super::super::shown(st, true, tx));
+        assert!(read(&mut rt, reading), "no read started with the hook, before any frame");
         until_asked(&mut rt, &fake, before);
-        until(&mut rt, home_settled);
+        until(&mut rt, |st| !reading(st));
+        // On frames of 1/60 s: the schedule, `due`, was ten seconds away.
+        assert!(read(&mut rt, |st| st.clock) < due, "the read waited for the schedule");
     }
 
     /// t-1258, the window closed: no frame runs, so the clock stands still, and a nav read that
@@ -1854,9 +1869,9 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = running(&fake);
         fake.hold_reads("/api/nav");
-        let before = navs(&fake);
+        let held = fake.blocked();
         assert!(read_started(&mut rt));
-        until_asked(&mut rt, &fake, before);
+        until_held(&mut rt, &fake, held);
         let out = navs(&fake);
         let ticks = (OUT_LIMIT / EVERY).ceil() as u32;
         for tick in 1..ticks {
@@ -1864,7 +1879,7 @@ mod tests {
         }
         assert_eq!(navs(&fake), out);
         assert!(read_started(&mut rt), "tick {ticks}: the lost read was still waited on");
-        until_asked(&mut rt, &fake, out);
+        until_held(&mut rt, &fake, held + 1);
         fake.release_reads();
     }
 
