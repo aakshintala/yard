@@ -1554,8 +1554,13 @@ mod tests {
             .into_iter()
             .rfind(|post| post.kind == crate::store::PostKind::Alert)
             .expect("an alert to the coordinator");
-        assert!(alert.body.contains(&host), "{}", alert.body);
-        assert!(alert.body.contains(&group.to_string()), "{}", alert.body);
+        let whole = format!(
+            "{}\n{}",
+            alert.body,
+            alert.detail.clone().unwrap_or_default()
+        );
+        assert!(whole.contains(&host), "{whole}");
+        assert!(whole.contains(&group.to_string()), "{whole}");
         // The next build gets the slot, in a fresh directory.
         let (next_id, next_job) = lane(&store, &host);
         let next = take(

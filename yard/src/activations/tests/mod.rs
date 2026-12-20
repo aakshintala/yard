@@ -19,6 +19,7 @@ mod resume;
 mod standing;
 mod standup;
 mod starts;
+mod ticket_wait;
 mod triggers;
 
 use std::path::Path;
