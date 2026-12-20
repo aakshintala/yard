@@ -77,6 +77,7 @@ mod main_fix;
 mod main_read;
 mod moves;
 mod passes;
+mod quarantine_read;
 mod reserve;
 mod serving;
 mod upkeep;
@@ -212,6 +213,8 @@ pub struct Dispatcher {
     releases: release::Reads,
     /// When each repo's open PRs were last read for `yard/ci`.
     hand_reads: hand_ci::HandReads,
+    /// When each repo's quarantine on main was last read (t-1228).
+    quarantine_reads: HashMap<String, Duration>,
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
     /// test takes it.
     unplaced_log: Box<dyn Fn(&str) + Send>,
@@ -271,6 +274,7 @@ impl Dispatcher {
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
             hand_reads: hand_ci::HandReads::default(),
+            quarantine_reads: HashMap::new(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
             check_sweep_failed: BTreeSet::new(),
@@ -527,6 +531,7 @@ impl Dispatcher {
         self.read_main();
         self.read_releases();
         self.read_hand_prs();
+        self.read_quarantine();
         self.sync_issues();
         self.ask_triage();
         self.group_failures();
