@@ -92,7 +92,11 @@ impl Store {
                 owed.id, row.role
             ));
         }
-        // An alias of `yard activation end --settled --why`: one store path.
+        // An alias of `yard activation end --settled --why`: one store path,
+        // so the same refusal while the store holds the subject open.
+        if let Some(open) = self.held_open(&row, subject)? {
+            return refuse(open);
+        }
         self.write_declaration(id, super::EndReason::Settled, None, why, Some(post))?;
         if let Some(tx) = tx {
             tx.commit()?;

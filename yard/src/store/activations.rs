@@ -1426,7 +1426,11 @@ impl Store {
     /// What the store still holds open on `row`'s subject, which settles by
     /// its own command, worded for a refused `--settled`; None when the
     /// subject is a post or thread the store cannot judge (D-1156-1, 2).
-    fn held_open(&self, row: &Activation, subject: Subject) -> Result<Option<String>, StoreError> {
+    pub(super) fn held_open(
+        &self,
+        row: &Activation,
+        subject: Subject,
+    ) -> Result<Option<String>, StoreError> {
         let Some(id) = subject.id else {
             return Ok(None);
         };
@@ -1931,7 +1935,7 @@ impl Store {
     /// (section 3, `waiting`; D-1071-1). A write is about the subject when
     /// it carries the activation's ticket, or no ticket. A post to `all`
     /// counts only when it carries the activation's ticket and another name
-    /// is subscribed to its thread (t-1156): it was put to that name.
+    /// was a recipient when it was written (t-1156): it was put to that name.
     fn awaits_its_writes(&self, row: &Activation) -> Result<bool, StoreError> {
         let ticket = row.ticket.map(|ticket| ticket.0);
         let (last, last_post): (Option<i64>, Option<i64>) = self.conn.query_row(
@@ -1941,9 +1945,9 @@ impl Store {
                    AND (ticket IS NULL OR ticket IS ?3)
                    AND (addressee NOT IN (?2, 'all')
                         OR (addressee = 'all' AND ?3 IS NOT NULL AND ticket = ?3
-                            AND EXISTS (SELECT 1 FROM subscriptions s
-                                        WHERE s.topic = COALESCE(p.topic, p.id)
-                                          AND s.name NOT IN (?2, 'all'))))
+                            AND EXISTS (SELECT 1 FROM post_recipients r
+                                        WHERE r.post = p.id
+                                          AND r.name NOT IN (?2, 'all'))))
                  UNION ALL
                  SELECT created_at AS at, NULL AS post FROM commitments
                  WHERE activation = ?1 AND (ticket IS NULL OR ticket IS ?3))",

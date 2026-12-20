@@ -8,12 +8,17 @@ use crate::store::{Declare, Post, StoreError};
 impl Harness {
     /// The role's post to `all` on `ticket`, tagging `tags`: a root.
     fn to_all(&self, ticket: TicketId, tags: &[&str]) -> i64 {
+        self.to_all_in(ticket, tags, None)
+    }
+
+    /// `to_all`, as a reply in the thread `reply_to` when given.
+    fn to_all_in(&self, ticket: TicketId, tags: &[&str], reply_to: Option<i64>) -> i64 {
         let new = NewPost {
             sender: ROLE.to_string(),
-            addressee: Some("all".to_string()),
+            addressee: reply_to.is_none().then(|| "all".to_string()),
             kind: PostKind::Post,
             ticket: Some(ticket),
-            reply_to: None,
+            reply_to,
             body: "Which way should the park go?".to_string(),
         };
         let tags: Vec<String> = tags.iter().map(|tag| tag.to_string()).collect();
@@ -116,8 +121,8 @@ fn a_park_activation_that_asked_another_role_in_a_post_to_all_ends_waiting() {
     assert!(h.alerts().is_empty(), "{:?}", h.alerts());
 }
 
-/// A post to `all` no other name is subscribed to, or on another ticket,
-/// is put to no one: the park run still ends `unsettled`.
+/// A reply to `all` in a thread no other name is on, or a post on another
+/// ticket, is put to no one: the park run still ends `unsettled`.
 #[test]
 fn a_post_to_all_no_one_else_follows_or_on_another_ticket_does_not_end_waiting() {
     let mut h = harness("");
@@ -127,12 +132,47 @@ fn a_post_to_all_no_one_else_follows_or_on_another_ticket_does_not_end_waiting()
     h.park(t1);
     let [id] = h.tick().try_into().unwrap();
     h.writing(Some(id));
-    h.to_all(t1, &[]);
+    let root = h.post_on(ROLE, ROLE, t1);
+    h.to_all_in(t1, &[], Some(root));
     h.to_all(t2, &["surveyor"]);
     h.writing(None);
     h.jobs.hold(false);
     h.tick();
     assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
+}
+
+/// Who a post to `all` was put to is fixed when it is written: a name that
+/// leaves the thread afterwards still got it, so the run ends `waiting`.
+#[test]
+fn a_post_to_all_counts_by_its_recipients_not_by_later_subscriptions() {
+    let mut h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    h.jobs.hold(true);
+    h.park(t1);
+    let [id] = h.tick().try_into().unwrap();
+    h.writing(Some(id));
+    let root = h.post_on(ROLE, ROLE, t1);
+    h.to_all_in(t1, &["surveyor"], Some(root));
+    h.store.unsubscribe_topic(root, "surveyor").unwrap();
+    h.writing(None);
+    h.jobs.hold(false);
+    h.tick();
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
+}
+
+/// `yard topic pass` is refused on an open alert, as `--settled` is, and
+/// stores nothing.
+#[test]
+fn a_pass_on_an_open_alert_is_refused_and_stores_nothing() {
+    let mut h = harness("");
+    h.jobs.hold(true);
+    let alert = h.post("yardd", ROLE, PostKind::Alert, None);
+    let [id] = h.tick().try_into().unwrap();
+    h.writing(Some(id));
+    let refused = h.store.pass_post(alert, "dealt").unwrap_err().to_string();
+    assert!(refused.contains("alert"), "{refused}");
+    assert!(h.row(id).declared.is_none());
+    h.writing(None);
 }
 
 /// The same park run declaring `--waiting-on` design's stand-in ends
