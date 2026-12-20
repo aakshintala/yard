@@ -618,41 +618,63 @@ fn a_moved_ticket_at_the_ci_wait_makes_its_worktree_before_the_host_check_runs_g
 #[test]
 fn a_moved_ticket_at_the_ci_wait_is_not_looked_at_on_the_old_path_for_main() {
     let world = World::new();
-    let mac = Mac::new();
+    let mac = failing_mac();
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
     world.github.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.run(ticket);
+    let facts = mac_facts(None);
+    let read = || facts.clone();
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.hosts = Some(&read);
+
+    // The host check fails and marks the ticket for the mac, as yardd sees it.
+    let first = conductor.run(ticket).unwrap().outcome;
+    assert_eq!(
+        first,
+        Outcome::Wait {
+            step: Step::Build,
+            on: Wait::Marked("mac".to_string()),
+        }
+    );
     let recorded = world.git.worktree(REPO, ticket).unwrap();
-    let host = world
-        .store
-        .events(ticket)
-        .unwrap()
-        .iter()
-        .find(|event| event.name == "placed")
-        .map(|event| event.payload["host"].as_str().unwrap().to_string())
-        .unwrap();
     let payload =
-        serde_json::json!({ "from": "gone", "to": host, "by": "yardd", "saved": "abc123" });
+        serde_json::json!({ "from": "test-host", "to": "mac", "by": "yardd", "saved": "abc123" });
     world
         .store
         .append_event(ticket, "placement.moved", &payload)
         .unwrap();
+    let new = Worktree {
+        path: std::path::PathBuf::from("destination/worktrees/moved"),
+        branch: recorded.branch.clone(),
+    };
+    world.git.bar_path(&recorded.path);
     world.git.locate_next(Located::Rerooted {
-        worktree: Worktree {
-            path: std::path::PathBuf::from("destination/worktrees/moved"),
-            branch: recorded.branch.clone(),
-        },
+        worktree: new.clone(),
         commit: sha("c1"),
     });
-    // Main carries the change: a look on the old path closes the ticket.
+    // Main carries the change: a look on the old path would close the ticket.
     world
         .git
         .set_already_on_main(Some(yard::ports::git::OnMain { commit: None }));
 
-    let _ = checked_on(&world, &mac, "test-host").run(ticket);
+    // The marked ticket is claimed only on the mac: the next pass runs there.
+    world.store.release_claim(ticket, "lane-a").unwrap();
+    let mut conductor = world.conductor("run@mac");
+    conductor.host = "mac".to_string();
+    conductor.repo_mut().host_checks = vec![macos()];
+    conductor.others = Some(&mac);
+    conductor.hosts = Some(&read);
+    let report = conductor.run(ticket);
 
+    // An error here is what yardd counts toward a `pass_failed` park.
+    let report = report.expect("the pass after the move erred");
+    assert!(
+        !matches!(report.outcome, Outcome::Park(_)),
+        "{:?}",
+        report.outcome
+    );
     let record = world.record(ticket);
+    assert!(!record.contains(&"parked".to_string()), "{record:?}");
     let close = record.iter().position(|name| name == "close.requested");
     let rerooted = record.iter().position(|name| name == "worktree.rerooted");
     assert!(
