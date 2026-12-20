@@ -503,9 +503,10 @@ fn evidence_faults(value: &Value) -> Vec<String> {
     if let Some(text) = value.as_str() {
         // One text counts every line, blank ones too: blank lines are no
         // way round the limit.
-        let lines = text.trim().lines().count();
+        // Leading blank lines count too: they are kept in what is stored.
+        let lines = text.trim_end().lines().count();
         return match lines {
-            0 => vec!["`evidence`: empty".to_string()],
+            _ if text.trim().is_empty() => vec!["`evidence`: empty".to_string()],
             n if n > EVIDENCE_LINES => {
                 vec![format!("`evidence`: {n} lines, at most {EVIDENCE_LINES}")]
             }
@@ -1557,6 +1558,10 @@ mod tests {
             (
                 json!({"evidence": format!("x\n{}y", "\n".repeat(25))}),
                 "`evidence`: 27 lines, at most 20",
+            ),
+            (
+                json!({"evidence": format!("{}x", "\n".repeat(25))}),
+                "`evidence`: 26 lines, at most 20",
             ),
             (
                 json!({"evidence": ["ran it"]}),
