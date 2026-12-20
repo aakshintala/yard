@@ -1868,6 +1868,131 @@ fn ticket_place_puts_a_ticket_at_a_node_and_releases_a_pipeline_changed_park() {
     assert_eq!(rows.last().unwrap().name, "ticket.placed");
 }
 
+/// t-1231: a role's decision post on a ticket mints a `D-<ticket>-<n>` id
+/// that `yard ticket place` accepts.
+#[test]
+fn a_decision_post_on_a_ticket_can_be_placed() {
+    let world = World::new("place-posted-decision");
+    world.new_ticket("Work", &[]);
+    let posted = world
+        .yard_as(
+            "flywheel",
+            &[
+                "post",
+                "--from",
+                "flywheel",
+                "--to",
+                "owner",
+                "--kind",
+                "decision",
+                "--ticket",
+                "t-1",
+                "--text",
+                "Run fix before merge.",
+            ],
+        )
+        .unwrap();
+    // The minted id prints beside the post's.
+    let post = posted.value["id"].as_i64().unwrap();
+    assert_eq!(posted.text, post.to_string());
+    assert!(posted.notes[0].starts_with("D-1-1: "), "{:?}", posted.notes);
+    assert_eq!(posted.value["decision"], "D-1-1");
+    // The brief's Amendments carry the decision once, as the post.
+    let lines: Vec<String> = crate::conductor::amendment_items(&world.store, TicketId(1))
+        .unwrap()
+        .into_iter()
+        .map(|item| item.line)
+        .collect();
+    assert_eq!(
+        lines,
+        [format!("- P-{post} by flywheel: Run fix before merge.")]
+    );
+    let place = |node: &str, decision: &str| {
+        world.yard_as(
+            "flywheel",
+            &[
+                "ticket",
+                "place",
+                "t-1",
+                node,
+                "--decision",
+                decision,
+                "--by",
+                "flywheel",
+            ],
+        )
+    };
+    // A post's id is refused, naming the D- form, and writes nothing.
+    let before = world.store.events(TicketId(1)).unwrap().len();
+    let error = place("fix", &format!("P-{post}")).unwrap_err().to_string();
+    assert!(error.contains("D-1-<n>"), "{error}");
+    assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+    let placed = place("fix", "D-1-1").unwrap();
+    assert_eq!(placed.value["node"], "fix");
+    assert_eq!(placed.value["decision"], "D-1-1");
+    let placed = place("merge", "D-1-1").unwrap();
+    assert_eq!(placed.value["decision"], "D-1-1");
+}
+
+/// t-1231: `yard read --decisions --ticket` lists a decision post once, as
+/// its post, not again as the `D-` id minted for it.
+#[test]
+fn a_decision_post_is_listed_once_by_the_ticket_s_decision_read() {
+    let world = World::new("posted-decision-read");
+    world.new_ticket("Work", &[]);
+    let posted = world
+        .yard_as(
+            "flywheel",
+            &[
+                "post",
+                "--from",
+                "flywheel",
+                "--to",
+                "owner",
+                "--kind",
+                "decision",
+                "--ticket",
+                "t-1",
+                "--text",
+                "Run fix before merge.",
+            ],
+        )
+        .unwrap();
+    let post = posted.value["id"].as_i64().unwrap();
+    let read = world
+        .yard_as("flywheel", &["read", "--decisions", "--ticket", "t-1"])
+        .unwrap();
+    assert_eq!(
+        read.text.matches("Run fix before merge.").count(),
+        1,
+        "{}",
+        read.text
+    );
+    assert!(read.text.contains(&format!("P-{post}")), "{}", read.text);
+    assert!(!read.text.contains("D-1-1"), "{}", read.text);
+}
+
+/// t-1231: `yard note` records a post and mints no `D-` id.
+#[test]
+fn a_note_mints_no_decision() {
+    let world = World::new("note-mints-none");
+    world.new_ticket("Work", &[]);
+    world
+        .yard_as(
+            "flywheel",
+            &[
+                "note",
+                "t-1",
+                "--text",
+                "Run fix before merge.",
+                "--by",
+                "flywheel",
+            ],
+        )
+        .unwrap();
+    assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+}
+
 #[test]
 fn check_forget_deletes_the_ticket_s_receipts() {
     let world = World::new("check-forget");

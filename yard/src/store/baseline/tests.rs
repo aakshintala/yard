@@ -110,7 +110,7 @@ fn baseline_rows(conn: &Connection) -> String {
 
 /// `rows`, a [`baseline_rows`] text of a store before the fold, with the
 /// columns later migrations add to a baseline table filled as they fill them
-/// in a kept row: `202612201200_ticket_summary` gives each ticket a NULL
+/// in a kept row: `202612201201_ticket_summary` gives each ticket a NULL
 /// summary and visible 0 (t-1180).
 fn with_later_columns(rows: &str) -> String {
     let mut out = String::new();

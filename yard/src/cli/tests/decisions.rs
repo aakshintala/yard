@@ -233,7 +233,9 @@ fn an_answer_after_another_activations_decision_is_refused_until_the_read() {
         error.contains("`yard read --decisions --ticket t-1`"),
         "{error}"
     );
-    assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+    // The refused answer records nothing: the one decision is the id the
+    // other activation's decision post minted (t-1231).
+    assert_eq!(world.store.decisions(TicketId(1)).unwrap().len(), 1);
     world
         .yard_in(
             answering,
@@ -242,7 +244,7 @@ fn an_answer_after_another_activations_decision_is_refused_until_the_read() {
         )
         .unwrap();
     answer().unwrap();
-    assert_eq!(world.store.decisions(TicketId(1)).unwrap().len(), 1);
+    assert_eq!(world.store.decisions(TicketId(1)).unwrap().len(), 2);
 }
 
 #[test]

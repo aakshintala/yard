@@ -296,6 +296,16 @@ pub(super) fn ticket_command(
                     nodes.join(", ")
                 )));
             }
+            // A post's `P-` id is no decision's: a decision post on the
+            // ticket printed its `D-` id beside it (t-1231).
+            if decision.starts_with("P-") {
+                return Err(CliError::Usage(format!(
+                    "{decision} is a post, and place takes a decision's id, \
+                     D-{n}-<n>: a decision post on {ticket} (`yard post --kind decision \
+                     --ticket {ticket}`) prints its D- id beside its post id",
+                    n = ticket.0
+                )));
+            }
             let named_decision = store.decision_named(decision)?;
             if named_decision.ticket != Some(*ticket) {
                 return Err(CliError::Usage(format!(

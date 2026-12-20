@@ -86,7 +86,7 @@ thread-top "" 648 375 528 16 bg=#e0e0e0 ink=#e0e0e0
 - "Yard" 686 431 28 20 bg=#e0e0e0 ink=#202020
 - "12:58" 720 435 28 12 bg=#e0e0e0 ink=#808080
 dismiss-60 "Dismiss" 1135 435 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
-- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 686 453 490 45 bg=#e0e0e0 ink=#202020
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 686 453 490 45 bg=#e0e0e0 ink=#202020
 - "Show the detail" 698 504 96 20 bg=#e0e0e0 ink=#202020
 - "Surveyor added flywheel." 648 532 528 12 bg=#e0e0e0 ink=#808080
 - "Reply" 671 571 29 12 bg=#e0e0e0 ink=#202020

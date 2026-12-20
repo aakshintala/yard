@@ -331,9 +331,10 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
     assert_eq!(last_by(&world, a), ("unparked".into(), "switchyard".into()));
 }
 
-/// A charter and the authority file every brief carries before it, written
-/// to temp files: the charter's path, to remove, and the `[roles]` and
-/// `[roles.coordinator]` tables that name them.
+/// A charter, the authority file every brief carries before it and the
+/// auto-mode rules an activation launches with, written to temp files: the
+/// charter's path, to remove, and the `[roles]` and `[roles.coordinator]`
+/// tables that name them.
 pub(super) fn coordinator_role(name: &str) -> (std::path::PathBuf, String) {
     let charter = hermetic::temp_path(&format!("{name}-charter.md"));
     std::fs::write(
@@ -343,11 +344,14 @@ pub(super) fn coordinator_role(name: &str) -> (std::path::PathBuf, String) {
     .unwrap();
     let authority = hermetic::temp_path(&format!("{name}-authority.md"));
     std::fs::write(&authority, "# Authority\n\nThe owner's rules.\n").unwrap();
+    let rules = hermetic::temp_path(&format!("{name}-auto-mode.json"));
+    std::fs::write(&rules, r#"{"autoMode":{"environment":[],"allow":[]}}"#).unwrap();
     let tables = format!(
-        "\n[roles]\nauthority = {:?}\n\n[roles.coordinator]\ncharter = {:?}\n\
-         max_tokens_per_day = 1000000\n\
+        "\n[roles]\nauthority = {:?}\nauto_mode_rules = {:?}\n\n[roles.coordinator]\n\
+         charter = {:?}\nmax_tokens_per_day = 1000000\n\
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
         authority.display().to_string(),
+        rules.display().to_string(),
         charter.display().to_string()
     );
     (charter, tables)
