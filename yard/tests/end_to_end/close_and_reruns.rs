@@ -141,19 +141,9 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
     (ticket, key)
 }
 
-/// A ticket whose lane got to its worktree and left a build job running.
-fn running_build(world: &World) -> (TicketId, String) {
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    world.append(
-        ticket,
-        &Event::Claimed {
-            holder: "lane-a".to_string(),
-            worktree: world.worktree(ticket),
-        },
-    );
-    let run = world.store.start_run(ticket, "test-host").unwrap();
-    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
-    let spec = JobSpec {
+/// The spec of a build job of `ticket` in the world's worktree.
+fn running_build_spec(world: &World, ticket: TicketId) -> JobSpec {
+    JobSpec {
         models: None,
         command: None,
         quota: Default::default(),
@@ -181,7 +171,22 @@ fn running_build(world: &World) -> (TicketId, String) {
         slot: None,
         build_only: false,
         failed_first: Vec::new(),
-    };
+    }
+}
+
+/// A ticket whose lane got to its worktree and left a build job running.
+fn running_build(world: &World) -> (TicketId, String) {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.append(
+        ticket,
+        &Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: world.worktree(ticket),
+        },
+    );
+    let run = world.store.start_run(ticket, "test-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let spec = running_build_spec(world, ticket);
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
     (ticket, job.key)
@@ -1512,15 +1517,43 @@ fn a_merge_ends_a_job_of_the_ticket_still_open() {
 
 /// t-1221: a check job still open when the merge call is about to be made
 /// (one no pass waits on) is stopped and ended first, so the PR does not
-/// land over a running check; a job of another kind is left to the close.
+/// land over a running check and its build slot is freed; a job of another
+/// kind is left to the close.
 #[test]
 fn the_merge_call_is_not_made_over_a_check_job_still_open() {
     let world = World::new();
     world.github.open_with(CheckState::Pending);
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.run(ticket);
+    // A check job started through the gate, which holds its build slot.
+    let slots = yard::service::gate::BuildSlots::new(2);
+    let starts = yard::service::gate::Starts::default();
+    let gate = yard::service::gate::Gated {
+        jobs: &world.jobs,
+        slots: &slots,
+        review_slots: None,
+        starts: &starts,
+        apply_caps: &|| Ok(()),
+        clear: &|| {},
+        store: &world.store,
+        holder: "lane-a",
+        lease: LEASE,
+        queue: LEASE / 2,
+        retry: LEASE,
+        spend_factor: yard::config::Limits::DEFAULT.spend_factor,
+        paused: &|| None,
+        host_check: None,
+        need: &|_| yard::service::gate::Need::default(),
+    };
     let run = world.store.start_run(ticket, "test-host").unwrap();
     let check = world.store.new_job(run, ticket, JobKind::Check).unwrap();
+    let spec = JobSpec {
+        kind: JobKind::Check,
+        ..running_build_spec(&world, ticket)
+    };
+    let handle = gate.start(&check.key, &spec).unwrap();
+    world.store.set_job_handle(check.id, &handle.0).unwrap();
+    assert_eq!(slots.in_use(), 1, "the started check holds a slot");
     let pushed = world.git.pushed().last().unwrap().clone();
     world
         .github
@@ -1531,12 +1564,13 @@ fn the_merge_call_is_not_made_over_a_check_job_still_open() {
         .unwrap();
 
     assert_eq!(
-        drive_with(&world, &world.conductor("lane-a"), ticket),
+        drive_with(&world, &world.conductor_over("lane-a", &gate), ticket),
         Outcome::Done
     );
 
     assert_eq!(world.store.unfinished_jobs(ticket).unwrap(), []);
     assert_eq!(world.jobs.stopped(), [check.key]);
+    assert_eq!(slots.in_use(), 0, "the check's slot is still held");
     let events = world.store.events(ticket).unwrap();
     let at = |name: &str| events.iter().position(|event| event.name == name).unwrap();
     assert!(
@@ -1548,4 +1582,5 @@ fn the_merge_call_is_not_made_over_a_check_job_still_open() {
         events[at("job.stopped")].payload["why"],
         "check still running at merge"
     );
+    assert_eq!(events[at("job.stopped")].payload["by"], "yardd");
 }
