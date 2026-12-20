@@ -560,3 +560,26 @@ fn a_docs_only_run_uploads_an_empty_report_and_passes() {
         Verdict::Success { forgiven: vec![] }
     );
 }
+
+/// A `new` entry is as `flake.seen` names the test: the full identity (a
+/// job name with spaces too) and the `fixes_main` mark are both dropped, and
+/// any other entry stands for itself (F-5392).
+#[test]
+fn identity_is_the_test_of_a_new_entry_whatever_its_spelling() {
+    let main = [id("yard", "store::tests::slow")];
+    let got = verdict(&[failing_head()], &main, &["store::tests::slow"]);
+    let Verdict::Failure { new, .. } = got else {
+        panic!("expected a failure, got {got:?}");
+    };
+    assert_eq!(identity(&new[0]), "store::tests::slow");
+    let plain = id("yard", "store::tests::slow").to_string();
+    assert!(plain.starts_with("yard/test (linux): "), "{plain}");
+    assert_eq!(identity(&plain), "store::tests::slow");
+    for same in [
+        "store::tests::slow",
+        "job:yard/test",
+        "yard/clippy ended failure",
+    ] {
+        assert_eq!(identity(same), same);
+    }
+}

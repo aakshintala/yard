@@ -54,7 +54,7 @@ impl Store {
     }
 
     /// Each test that failed on a ticket of `repo` since `since`, with the
-    /// tickets it failed on.
+    /// tickets it failed on, by [`crate::conductor::test_identity`].
     fn failed_tests(
         &self,
         repo: &str,
@@ -68,6 +68,11 @@ impl Store {
              SELECT n.value, e.ticket_id
              FROM events e JOIN tickets t ON t.id = e.ticket_id,
                   json_each(e.payload, '$.new') n
+             WHERE e.name = 'wait_ci.failed' AND e.at >= ?1 AND t.repo = ?2
+             UNION ALL
+             SELECT n.value, e.ticket_id
+             FROM events e JOIN tickets t ON t.id = e.ticket_id,
+                  json_each(e.payload, '$.tests') n
              WHERE e.name = 'wait_ci.failed' AND e.at >= ?1 AND t.repo = ?2",
         )?;
         let rows = statement
@@ -77,8 +82,11 @@ impl Store {
             .collect::<Result<Vec<_>, _>>()?;
         let mut tests: BTreeMap<String, BTreeSet<TicketId>> = BTreeMap::new();
         for (test, ticket) in rows {
+            // The verdict spells a test in full and marks a `fixes_main`
+            // target; both are the one test a sighting names.
+            let test = test.as_deref().map(crate::conductor::test_identity);
             if let Some(test) = test.filter(|test| !test.is_empty()) {
-                tests.entry(test).or_default().insert(ticket);
+                tests.entry(test.to_string()).or_default().insert(ticket);
             }
         }
         Ok(tests)
@@ -110,7 +118,8 @@ impl Store {
         newest: TicketId,
         window_ms: i64,
     ) -> Result<Post, StoreError> {
-        let covered = self.covering(repo, test)?;
+        let since = Timestamp(self.now().0 - window_ms);
+        let covered = self.covering(repo, test, since)?;
         let names = tickets
             .iter()
             .map(TicketId::to_string)
@@ -156,16 +165,17 @@ impl Store {
     }
 
     /// The open ticket of `repo` that covers `test`, and how: its flake
-    /// (or host) ticket, else the ticket main's quarantine lists it under
-    /// (a `flake.sighted` naming it), else the repo's fix for red main.
+    /// (or host) ticket, else the ticket main's quarantine lists it under (a
+    /// `flake.sighted` naming it since `since`, so an entry since removed or
+    /// moved is not taken for current), else the oldest open fix for red
+    /// main whose failing names include it.
     fn covering(
         &self,
         repo: &str,
         test: &str,
+        since: Timestamp,
     ) -> Result<Option<(TicketId, &'static str)>, StoreError> {
-        if let Some(ticket) = self.open_flake_ticket(test)?
-            && self.ticket(ticket)?.repo == repo
-        {
+        if let Some(ticket) = self.open_flake_ticket_in(repo, test)? {
             return Ok(Some((ticket, "it is the test's flake ticket")));
         }
         let open = super::text(&TicketState::Open)?;
@@ -174,9 +184,9 @@ impl Store {
             .query_row(
                 "SELECT t.id FROM events e JOIN tickets t ON t.id = e.ticket_id
                  WHERE e.name = ?1 AND json_extract(e.payload, '$.test') = ?2
-                   AND t.repo = ?3 AND t.state = ?4
+                   AND t.repo = ?3 AND t.state = ?4 AND e.at >= ?5
                  ORDER BY e.seq DESC LIMIT 1",
-                params![super::flakes::FLAKE_SIGHTED, test, repo, open],
+                params![super::flakes::FLAKE_SIGHTED, test, repo, open, since.0],
                 |row| row.get(0),
             )
             .optional()?;
@@ -187,8 +197,10 @@ impl Store {
             )));
         }
         Ok(self
-            .red_main_fix(repo)?
-            .map(|ticket| (ticket, "it is the open fix for red main")))
+            .main_fixes(repo)?
+            .into_iter()
+            .find(|fix| fix.open && crate::conductor::is_main_fix_target(&fix.tests, test))
+            .map(|fix| (fix.ticket, "it is an open fix for red main")))
     }
 }
 
@@ -319,5 +331,142 @@ mod tests {
         );
         assert_eq!(posts[0].ticket, Some(flake));
         assert_eq!(grouped(&store, b)[0]["covered"], json!(flake));
+    }
+
+    /// A `wait_ci.failed` with `tests` (the logs' names, for a repo with no
+    /// `ci_verdict`) and `new`.
+    fn failed_with(store: &Store, ticket: TicketId, new: &[&str], tests: &[&str]) {
+        let payload = json!({"commit": "c1", "checks": ["test"], "new": new, "tests": tests});
+        store
+            .append_event(ticket, "wait_ci.failed", &payload)
+            .unwrap();
+    }
+
+    /// The test names the verdict writes: the full identity, with the
+    /// `fixes_main` mark on a `fixes_main` ticket, group as one test
+    /// (F-5392).
+    #[test]
+    fn the_verdicts_spellings_of_one_test_group_as_one() {
+        let (store, _clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        failed(&store, a, &["yard/test (linux): yard store::same_test"]);
+        failed(
+            &store,
+            b,
+            &["yard/test (linux): yard store::same_test (fixes_main target)"],
+        );
+        seen(&store, a, "store::same_test");
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(
+            posts[0].body.contains("\nTest: store::same_test\n"),
+            "{}",
+            posts[0].body
+        );
+    }
+
+    /// With no `ci_verdict`, `new` is empty and the tests are in `tests`
+    /// (F-5399).
+    #[test]
+    fn failures_with_only_a_tests_list_group() {
+        let (store, _clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        failed_with(&store, a, &[], &["same_test", "job:ci/lint"]);
+        failed_with(&store, b, &[], &["same_test"]);
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert!(posts[0].body.contains("\nTest: same_test\n"));
+    }
+
+    /// An open fix for red main covers only the tests its filing names, and
+    /// of several the one naming this test is the one the alert names
+    /// (F-5393).
+    #[test]
+    fn only_an_open_main_fix_naming_the_test_covers_it() {
+        let (store, clock) = store();
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        let fix = |run: &str, tests: &[&str]| {
+            let tests: Vec<String> = tests.iter().map(|t| t.to_string()).collect();
+            store
+                .file_main_fix(&new_ticket("Fix red main", &[]), "c0", run, &tests, "red")
+                .unwrap()
+                .unwrap()
+        };
+        let other = fix("r1", &["other_test"]);
+        failed(&store, a, &["same_test"]);
+        failed(&store, b, &["same_test"]);
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1);
+        assert!(
+            posts[0].body.ends_with("No open ticket covers it."),
+            "{}",
+            posts[0].body
+        );
+        assert_eq!(posts[0].ticket, None);
+
+        let covering = fix("r2", &["same_test"]);
+        let c = ticket(&store, "c", &[]).id;
+        let d = ticket(&store, "d", &[]).id;
+        clock.advance(Duration::from_secs(25 * 60 * 60));
+        failed(&store, c, &["same_test"]);
+        failed(&store, d, &["same_test"]);
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1, "{posts:?}");
+        assert_ne!(covering, other);
+        assert!(
+            posts[0].body.ends_with(&format!(
+                "{covering} covers it: it is an open fix for red main."
+            )),
+            "{}",
+            posts[0].body
+        );
+    }
+
+    /// A quarantine sighting names its ticket only inside the window, and an
+    /// open flake ticket of another repo covers nothing here (F-5403,
+    /// F-5400).
+    #[test]
+    fn a_stale_quarantine_note_and_another_repos_flake_ticket_cover_nothing() {
+        let (store, clock) = store();
+        let quarantine = ticket(&store, "Quarantined", &[]).id;
+        let mut elsewhere = new_ticket("Flaky test: t::flaky", &[]);
+        elsewhere.repo = "example/other".to_string();
+        store.new_ticket(&elsewhere).unwrap();
+        store
+            .append_event(quarantine, "flake.sighted", &json!({"test": "t::flaky"}))
+            .unwrap();
+        clock.advance(Duration::from_secs(25 * 60 * 60));
+        let a = ticket(&store, "a", &[]).id;
+        let b = ticket(&store, "b", &[]).id;
+        seen(&store, a, "t::flaky");
+        seen(&store, b, "t::flaky");
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1);
+        assert!(
+            posts[0].body.ends_with("No open ticket covers it."),
+            "{}",
+            posts[0].body
+        );
+
+        // A sighting inside the window is current.
+        let c = ticket(&store, "c", &[]).id;
+        clock.advance(Duration::from_secs(25 * 60 * 60));
+        store
+            .append_event(quarantine, "flake.sighted", &json!({"test": "t::flaky"}))
+            .unwrap();
+        seen(&store, b, "t::flaky");
+        seen(&store, c, "t::flaky");
+        let posts = store.group_failures(REPO, 24 * HOUR_MS).unwrap();
+        assert_eq!(posts.len(), 1);
+        assert!(
+            posts[0].body.ends_with(&format!(
+                "{quarantine} covers it: main's quarantine lists the test under it."
+            )),
+            "{}",
+            posts[0].body
+        );
     }
 }

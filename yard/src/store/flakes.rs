@@ -18,13 +18,15 @@ pub const CAPTURE_FILED: &str = "capture.filed";
 /// The event a sighting appends on a ticket closed [`QUIET`] that it opens.
 pub const TICKET_REOPENED: &str = "ticket.reopened";
 
-/// `{test}`: on a flake ticket whose `quiet` close was asked for and has not
-/// finished, a sighting of `test`; the close, once finished, opens the ticket
-/// again (move.md section 4a). Or, on an open ticket with no close asked for
-/// that `test`'s flake ticket closed into, or that main's quarantine
-/// directory names `test` under, a sighting of `test`, which files nothing
-/// (t-978). Written by `Store::file_seen_before` and
-/// `Store::file_seen_unless_quarantined`; the conductor reads it as no event.
+/// `{test, on}`: on a flake ticket whose close, of any reason, was asked for
+/// and has not finished, a sighting of `test` on ticket `on`; the close, once
+/// finished, opens the ticket again (move.md section 4a). Or, on an open
+/// ticket with no close asked for that `test`'s flake ticket closed into, or
+/// that main's quarantine directory names `test` under, a sighting of `test`,
+/// which files nothing (t-978). Written by `Store::file_seen_before`,
+/// `Store::file_seen_unless_quarantined` and `Store::reopen_failed_flakes`;
+/// the conductor reads it as no event. The failure groups read one inside
+/// their window as the quarantine's ticket.
 pub const FLAKE_SIGHTED: &str = "flake.sighted";
 
 /// The event the poll appends once the issue of a reopened ticket is open
@@ -244,7 +246,7 @@ impl Store {
                 .map_or(0, |at| at + 1);
             let run = &events[current..];
             let reason = last_close_reason(run).unwrap_or_else(|| "fixed".to_string());
-            if reason != QUIET && self.filed_as_host(test)? {
+            if reason != QUIET && self.filed_as_host(ticket, test)? {
                 return Ok(false);
             }
             let fix = run
@@ -282,44 +284,86 @@ impl Store {
         })
     }
 
-    /// Whether the newest filing of `test` is a `host.filed`.
-    fn filed_as_host(&self, test: &str) -> Result<bool, StoreError> {
+    /// The tests CI failed on `on` for good (a `wait_ci.failed`'s `tests` and
+    /// `new`, in the verdict's spelling or not): each one whose flake ticket
+    /// in `on`'s repo is closed opens it again ([`Store::reopen_sighted`]),
+    /// and one whose ticket is open or closing is noted on it, as a sighting
+    /// that passed its rerun is (D-1213-1). One transaction. Returns the
+    /// tickets opened.
+    pub fn reopen_failed_flakes(
+        &self,
+        on: TicketId,
+        failed: &[String],
+    ) -> Result<Vec<TicketId>, StoreError> {
+        self.joined(|| {
+            let repo = self.ticket(on)?.repo;
+            let mut opened = Vec::new();
+            for name in failed {
+                let test = crate::conductor::test_identity(name);
+                let Some(known) = self.flake_ticket_in(&repo, test)? else {
+                    continue;
+                };
+                if known == on {
+                    continue;
+                }
+                if self.reopen_sighted(known, test, on)? {
+                    opened.push(known);
+                } else {
+                    self.note_sighting_in_close(known, test, on)?;
+                    self.note_sighting_closed_into(known, test, on)?;
+                }
+            }
+            Ok(opened)
+        })
+    }
+
+    /// Whether the newest filing of `test` that names `ticket` is a
+    /// `host.filed`.
+    fn filed_as_host(&self, ticket: TicketId, test: &str) -> Result<bool, StoreError> {
         let name: Option<String> = self
             .conn
             .query_row(
                 "SELECT name FROM events
                  WHERE name IN ('flake.filed', 'host.filed')
                    AND json_extract(payload, '$.test') = ?1
+                   AND json_extract(payload, '$.ticket') = ?2
                  ORDER BY seq DESC LIMIT 1",
-                [test],
+                params![test, ticket.to_string()],
                 |row| row.get(0),
             )
             .optional()?;
         Ok(name.as_deref() == Some("host.filed"))
     }
 
-    /// Note on a flake ticket that `test` was sighted while its [`QUIET`]
-    /// close was asked for and has not finished: opening it now would do
-    /// nothing, so the close, once it has finished, opens it again
-    /// ([`Store::reopen_if_sighted_in_close`]). Nothing is noted for a ticket
-    /// with no such close under way.
-    pub fn note_sighting_in_close(&self, ticket: TicketId, test: &str) -> Result<(), StoreError> {
+    /// Note on a flake ticket that `test` was sighted, on ticket `on`, while
+    /// its close (of any reason) was asked for and has not finished: opening
+    /// it now would do nothing, so the close, once it has finished, opens it
+    /// again ([`Store::reopen_if_sighted_in_close`]). Nothing is noted for a
+    /// ticket with no close under way.
+    pub fn note_sighting_in_close(
+        &self,
+        ticket: TicketId,
+        test: &str,
+        on: TicketId,
+    ) -> Result<(), StoreError> {
         if self.ticket(ticket)?.state != TicketState::Closed
             && self.close_requested()?.contains(&ticket)
-            && last_close_reason(&self.events(ticket)?).as_deref() == Some(QUIET)
         {
-            self.append_event(ticket, FLAKE_SIGHTED, &json!({ "test": test }))?;
+            let payload = json!({ "test": test, "on": on });
+            self.append_event(ticket, FLAKE_SIGHTED, &payload)?;
         }
         Ok(())
     }
 
     /// Note on `ticket`, open with no close asked for, a sighting of `test`
-    /// when `test` is tracked there because its flake ticket closed into it
-    /// (`yard ticket close --into`): the newest filing of `test` says so.
+    /// on ticket `on` when `test` is tracked there because its flake ticket
+    /// closed into it (`yard ticket close --into`): the newest filing of
+    /// `test` says so.
     pub fn note_sighting_closed_into(
         &self,
         ticket: TicketId,
         test: &str,
+        on: TicketId,
     ) -> Result<(), StoreError> {
         if self.ticket(ticket)?.state == TicketState::Closed
             || self.close_requested()?.contains(&ticket)
@@ -338,7 +382,8 @@ impl Store {
             )
             .optional()?;
         if into == Some(true) {
-            self.append_event(ticket, FLAKE_SIGHTED, &json!({ "test": test }))?;
+            let payload = json!({ "test": test, "on": on });
+            self.append_event(ticket, FLAKE_SIGHTED, &payload)?;
         }
         Ok(())
     }
@@ -390,12 +435,14 @@ impl Store {
         Ok(from.is_some_and(|from| from == id.to_string()))
     }
 
-    /// Open `ticket` again when it has just closed [`QUIET`] and a flake was
-    /// sighted after that close was asked for (move.md, section 4a: a
-    /// sighting that arrives while the close is running opens the ticket once
-    /// the close has finished). Returns whether it did.
+    /// Open `ticket` again when it has just closed, for any reason, and a
+    /// flake was sighted after that close was asked for (move.md, section
+    /// 4a: a sighting that arrives while the close is running opens the
+    /// ticket once the close has finished). A [`QUIET`] close opens as a
+    /// quiet reopen; any other as [`Store::reopen_sighted`] does, naming the
+    /// last sighting. Returns whether it did.
     pub fn reopen_if_sighted_in_close(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        if !self.closed_quiet(ticket)? {
+        if self.ticket(ticket)?.state != TicketState::Closed {
             return Ok(false);
         }
         let events = self.events(ticket)?;
@@ -405,11 +452,25 @@ impl Store {
         let sighted = events
             .iter()
             .skip(asked.map_or(0, |at| at + 1))
-            .any(|event| event.name == FLAKE_SIGHTED);
-        if !sighted {
+            .rfind(|event| event.name == FLAKE_SIGHTED);
+        let Some(sighted) = sighted else {
             return Ok(false);
+        };
+        if last_close_reason(&events).as_deref() == Some(QUIET) {
+            return self.reopen_quiet(ticket, super::commitments::YARDD);
         }
-        self.reopen_quiet(ticket, super::commitments::YARDD)
+        let test = sighted
+            .payload
+            .get("test")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let on = sighted
+            .payload
+            .get("on")
+            .and_then(Value::as_str)
+            .and_then(|on| on.parse().ok())
+            .unwrap_or(ticket);
+        self.reopen_sighted(ticket, test, on)
     }
 
     /// Whether `ticket` was reopened and its issue not yet opened again on

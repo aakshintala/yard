@@ -419,7 +419,7 @@ impl Conductor<'_> {
         // again on one of the same tests: the merge and rerun were tried once
         // for this failure, so it goes to the fix, with no second merge of
         // main and no rerun (t-1104).
-        let failures = self.ci_failures(ticket, facts, pr)?;
+        let failures = self.ci_failures(ticket, facts, pr, None)?;
         if let Some((before, both)) = ci_repeat::repeated(facts, &failures) {
             let short = |commit: &CommitSha| commit.0.chars().take(7).collect::<String>();
             let seen = format!(
@@ -536,6 +536,16 @@ impl Conductor<'_> {
             return Ok(false);
         }
         let rerun_failed = facts.flake_rerun.as_ref() == Some(&commit);
+        // The failure groups need each failed test (t-1213); a repo with
+        // `ci_verdict` has them in `new`.
+        let tests = match verdict {
+            true => Vec::new(),
+            false => self.ci_failures(ticket, facts, pr, Some(&checks))?,
+        };
+        // A test whose flake ticket is closed has failed again, its rerun
+        // included: that ticket opens again, not a new one.
+        let failed: Vec<String> = new.iter().chain(&tests).cloned().collect();
+        self.store.reopen_failed_flakes(ticket.id, &failed)?;
         self.append(
             ticket.id,
             &Event::CiFailed {
@@ -543,6 +553,7 @@ impl Conductor<'_> {
                 checks,
                 rerun_failed,
                 new,
+                tests,
             },
         )?;
         Ok(true)

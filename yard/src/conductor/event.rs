@@ -145,7 +145,8 @@ pub enum Event {
     CaptureFiled { capture: TicketId, by: String },
     /// A sighting opened a closed flake ticket again: a sighting comment on
     /// the issue of a ticket closed `quiet`, or yard recording the test fail
-    /// again after the test's flake ticket closed for any reason (D-1213-1).
+    /// again, as a pass or a failure of its rerun, after the flake ticket of
+    /// the same repo closed for any reason (D-1213-1).
     /// The close, any merged fix and its after-merge steps stand no more.
     /// The record continues, the position goes to `diagnose` with no hold
     /// and no park, and the diagnose brief carries the earlier `ruled_out`.
@@ -434,6 +435,12 @@ pub enum Event {
         /// not forgive, by full identity.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         new: Vec<String>,
+        /// For a repo without `ci_verdict`: each test the logs of the failed
+        /// `checks` name, and `job:<workflow>/<job>` for a check whose log
+        /// names none. Only the failure groups read it (t-1213); `new` is
+        /// what the fix brief tells the job.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        tests: Vec<String>,
     },
     /// The `fix_ci` job `job` ended `blocked` with kind `flake` on `commit`,
     /// saying `what`: it could not make the failure happen locally and the
@@ -1661,6 +1668,7 @@ mod tests {
             checks: vec!["test".to_string()],
             rerun_failed: true,
             new: vec!["t::a".to_string()],
+            tests: Vec::new(),
         };
         let (name, payload) = failed.to_row().unwrap();
         assert_eq!(name, "wait_ci.failed");
@@ -1669,6 +1677,16 @@ mod tests {
             json!({"commit": "c1", "checks": ["test"], "rerun_failed": true, "new": ["t::a"]})
         );
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), failed);
+        let logged = Event::CiFailed {
+            commit: CommitSha("c1".to_string()),
+            checks: vec!["test".to_string()],
+            rerun_failed: false,
+            new: Vec::new(),
+            tests: vec!["t::a".to_string(), "job:ci/lint".to_string()],
+        };
+        let (_, payload) = logged.to_row().unwrap();
+        assert_eq!(payload["tests"], json!(["t::a", "job:ci/lint"]));
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), logged);
         let first = row("wait_ci.failed", json!({"commit": "c1", "checks": []}));
         assert!(matches!(
             Event::from_row(&first).unwrap(),
