@@ -88,7 +88,7 @@ pub(crate) use amend::{amendment_items, decision_amendment};
 use filing::*;
 pub use fix_ci::FIX_CI_BRIEF;
 use forms::*;
-pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer};
+pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer, leaves_no_work};
 pub use host_checks::OtherHosts;
 use plan_steps::with_plan;
 

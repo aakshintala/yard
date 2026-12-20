@@ -171,3 +171,37 @@ fn plan_verify_runs_on_another_family_than_the_plan() {
         "{picks:?}"
     );
 }
+
+/// A plan verify that leaves a file in the worktree has it discarded, not
+/// saved as WIP for the build to carry (t-1198).
+#[test]
+fn a_plan_verify_s_stray_files_are_discarded() {
+    let world = planned("plan-strays", vec![entry("model-verify", "family-b")]);
+    // The plan verify runs before any build: give the branch a head.
+    world
+        .git
+        .set_head(crate::types::CommitSha("c0".to_string()));
+    world.git.set_strays(&["stray.txt"]);
+    drive(&world);
+    let jobs = world.store.jobs(TicketId(1)).unwrap();
+    let verify = jobs
+        .iter()
+        .find(|job| job.kind == JobKind::PlanVerify)
+        .unwrap();
+    let resets: Vec<i64> = world
+        .store
+        .events(TicketId(1))
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.name == "worktree.reset")
+        .filter_map(|e| e.payload["job"].as_i64())
+        .collect();
+    let names: Vec<_> = world
+        .store
+        .events(TicketId(1))
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(resets.first(), Some(&verify.id.0), "{resets:?} {names:?}");
+}

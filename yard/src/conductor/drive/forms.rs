@@ -514,6 +514,13 @@ pub fn is_reviewer(kind: JobKind) -> bool {
     matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
 }
 
+/// Whether a `kind` job's dirty worktree is discarded, not saved as WIP: a
+/// reviewer's, and a plan verify's, which leaves findings and no work for the
+/// build (t-1198).
+pub fn leaves_no_work(kind: JobKind) -> bool {
+    is_reviewer(kind) || kind == JobKind::PlanVerify
+}
+
 /// A job's report, for a brief. Decoded lossily: a copy cut to its last
 /// 64 MiB can start inside a UTF-8 character.
 pub(super) fn read_report(path: &str) -> String {
