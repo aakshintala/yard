@@ -1440,6 +1440,28 @@ impl LiveGit {
             blobs(&remote)?,
             blobs(&base)?,
         ];
+        // The files the branch never touched that main changed after it
+        // forked: the head's blob is the merge-base's and not main's tip's
+        // (t-1170). GitHub refuses to create a branch so behind without
+        // `workflows`, though the branch edits none of them.
+        let behind = match &base {
+            Some(_) => {
+                let tip = self.workflow_blobs(path, &main)?;
+                let mut files: Vec<&String> = sides[0].keys().chain(sides[2].keys()).collect();
+                files.extend(tip.keys());
+                files.sort();
+                files.dedup();
+                files
+                    .into_iter()
+                    .filter(|file| {
+                        sides[0].get(*file) == sides[2].get(*file)
+                            && sides[0].get(*file) != tip.get(*file)
+                    })
+                    .cloned()
+                    .collect()
+            }
+            None => Vec::new(),
+        };
         let mut paths: Vec<&String> = sides.iter().flat_map(|side| side.keys()).collect();
         paths.sort();
         paths.dedup();
@@ -1463,6 +1485,7 @@ impl LiveGit {
         Ok(WorkflowFiles {
             remote: remote.map(CommitSha),
             files,
+            behind,
         })
     }
 
