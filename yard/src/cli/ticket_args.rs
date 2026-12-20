@@ -701,7 +701,7 @@ pub struct NewArgs {
 }
 
 /// `yes` or `no`, for `--visible`.
-fn parse_yes_no(value: &str) -> Result<bool, String> {
+pub(super) fn parse_yes_no(value: &str) -> Result<bool, String> {
     match value {
         "yes" => Ok(true),
         "no" => Ok(false),

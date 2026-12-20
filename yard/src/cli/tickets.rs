@@ -229,12 +229,17 @@ pub(super) fn ticket_command(
         TicketCommand::Capture(TicketCaptureArgs {
             ticket,
             title,
+            summary,
+            visible,
             body_file,
             by,
         }) => {
             let by = named(by)?;
             if title.trim().is_empty() {
                 return Err(CliError::Usage("the title is blank".to_string()));
+            }
+            if let Some(reason) = crate::store::bad_summary(summary) {
+                return Err(CliError::Usage(reason));
             }
             let body = read_body(body_file.as_deref(), stdin)?.unwrap_or_default();
             if body.trim().is_empty() {
@@ -261,7 +266,8 @@ pub(super) fn ticket_command(
                 guard()?;
                 cause_not_found_parked(*ticket, rows)
             };
-            let (capture, rows) = store.capture(*ticket, &fields, by, check)?;
+            let (capture, rows) =
+                store.capture(*ticket, &fields, by, (summary, *visible), check)?;
             let text = format!(
                 "{} filed to capture evidence for {ticket}; {ticket} holds until the next \
                  sighting, then diagnoses again; {}",

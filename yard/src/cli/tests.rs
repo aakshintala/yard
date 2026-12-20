@@ -436,6 +436,8 @@ fn capture(world: &World, body: &str) -> Result<Output, CliError> {
         "t-1",
         "--title",
         "Log the widget state",
+        "--summary",
+        "Logs the widget's state so the next drop can be diagnosed",
         "--body-file",
         "-",
         "--by",
