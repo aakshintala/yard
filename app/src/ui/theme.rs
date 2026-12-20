@@ -136,6 +136,7 @@ mod tests {
             ("bg_base", c.bg_base),
             ("layer_01", c.layer_01),
             ("surface_raised", c.surface_raised),
+            ("bg_deep", c.bg_deep),
         ];
         for (text, t) in [
             ("text_base", c.text_base),
@@ -160,24 +161,25 @@ mod tests {
         out.push(("text_inverse", c.text_inverse, c.bg_inverse));
         out.push(("text_contrast", c.text_contrast, c.bg_contrast));
         out.push(("submit_fg", c.submit_fg, c.bg_accent));
+        // The tick of a chosen Needs you circle (`needs::circle`).
+        out.push(("select_tick", crate::ui::needs::check_ink(k), c.text_accent));
         out
     }
 
-    /// The WCAG floors a text is held to: 4.5:1 for body text, 3:1 for large text.
-    const FLOORS: [f32; 2] = [4.5, 3.0];
+    /// The most a text is held to: WCAG AA for body text. Below it, a text keeps what neutral
+    /// dark gives it.
+    const AA: f32 = 4.5;
 
     #[test]
-    fn every_text_meets_the_floor_neutral_dark_meets_on_each_surface() {
+    fn every_text_keeps_the_contrast_neutral_dark_gives_it_up_to_aa_on_each_surface() {
         let (neutral, theme) = (Kit::neutral(true), kit(true));
         for ((name, a, b), (_, x, y)) in pairs(&neutral).into_iter().zip(pairs(&theme)) {
             let was = contrast(&neutral, a, b);
-            let Some(floor) = FLOORS.into_iter().find(|f| was >= *f) else {
-                continue;
-            };
+            let floor = was.min(AA) - 0.01;
             let now = contrast(&theme, x, y);
             assert!(
                 now >= floor,
-                "{name}: {now:.2} under {floor} (neutral dark {was:.2})"
+                "{name}: {now:.2} under {floor:.2} (neutral dark {was:.2})"
             );
         }
     }

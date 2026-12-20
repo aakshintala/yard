@@ -454,6 +454,11 @@ fn wheel(st: &mut State, id: u64, ev: WheelEvent, tx: &mut Tx) -> bool {
     open > 0.0
 }
 
+/// The tick of a chosen circle: white, moved only as far as it must to read on the accent fill.
+pub(crate) fn check_ink(k: &Kit) -> rune::Color {
+    rune_kit::legible_on_all(k.c.white, &[k.c.text_accent], 4.5)
+}
+
 /// Select's circle: empty, or filled with a tick when chosen.
 fn circle(on: bool, k: &Kit) -> El {
     let c = el().w(22.0).h(22.0).radius(11.0).a11y_hidden();
@@ -461,7 +466,7 @@ fn circle(on: bool, k: &Kit) -> El {
         true => c.fill(k.c.text_accent).center().child(
             text("\u{2713}")
                 .font(k.ty.small_medium)
-                .color(k.c.white),
+                .color(check_ink(k)),
         ),
         false => c.border(1.5, k.c.text_faint),
     }
