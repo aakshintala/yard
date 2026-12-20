@@ -2228,7 +2228,7 @@ pub(crate) mod tests {
         let image = rune::ClipboardImage::from_png(png()).unwrap();
         rt.paste_content(rune::ClipboardContent::new("").with_image(image));
         rt.frame(1.0 / 60.0);
-        assert!(texts(&rt).contains(&"pasted-1.png".to_owned()));
+        assert_eq!(crate::ui::attach::thumb::named(&rt, 0).as_deref(), Some("Image, pasted-1.png"));
         assert!(fake.uploads().is_empty(), "nothing goes until Send");
         typed(&mut rt, "look");
         crate::ui_tests::tap(&mut rt, "compose-send");
