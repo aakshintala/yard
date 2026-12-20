@@ -964,3 +964,52 @@ fn a_command_that_changes_a_ticks_work_wakes_the_dispatcher() {
         assert!(!wakes_dispatcher(&parse(args)), "{args:?}");
     }
 }
+
+/// t-1211: edit mode makes its worktree with yardd's own git, so it is
+/// refused where the service host runs jobs through a worker, and no
+/// worktree is made.
+#[test]
+fn edit_mode_is_refused_when_the_service_host_runs_jobs_through_a_worker() {
+    use crate::activations::EditAsk;
+    use crate::service::actor::{Actor, Caller, Presented};
+    let mut server = quiet_server();
+    let mut config = (*server.config.get()).clone();
+    let host = config.service.host.clone();
+    config.hosts.get_mut(&host).unwrap().worker_token = Some("keys/worker.token".into());
+    server.config = config.into();
+    let request = Request {
+        command: crate::cli::Cli::try_parse_from(["yard", "--config", "c", "status"])
+            .unwrap()
+            .command,
+        stdin: "Edit it.".to_string(),
+        token: None,
+    };
+    let caller = Caller {
+        actor: Actor::Identity(crate::service::actor::OWNER_IDENTITY.to_string()),
+        token: Presented::Valid(Box::new(crate::store::Token {
+            id: 1,
+            identity: crate::service::actor::OWNER_IDENTITY.to_string(),
+            scope: serde_json::json!({}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            created_at: crate::types::Timestamp(0),
+            expires_at: None,
+            revoked_at: None,
+            revoked_by: None,
+            last_used_at: None,
+            last_used_from: None,
+            replaces: None,
+            activation_id: None,
+        })),
+    };
+    let edit = EditAsk {
+        repo: "example/widgets".to_string(),
+        base: None,
+        gate: None,
+    };
+    let error = server
+        .job_run("model-a", None, Some(&edit), &request, &caller)
+        .unwrap_err();
+    assert!(error.to_string().contains("through a worker"), "{error}");
+}

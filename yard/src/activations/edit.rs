@@ -128,23 +128,34 @@ pub fn finish_edit(
         });
     }
     let message = format!("job {}: {}'s edit job", id.0, helper.role);
+    let mut pushed_ok = false;
     match git.push_job(&edit.repo, id.0, &edit.base, &message) {
         Ok(pushed) => {
+            pushed_ok = true;
             result.branch = pushed.branch;
             result.head = pushed.head.map(|head| head.0);
             result.diff_stat = pushed.diff_stat;
         }
-        Err(error) => errors.push(format!("the push failed: {error}")),
-    }
-    if let Err(error) = git.remove_job_worktree(&edit.repo, id.0) {
-        errors.push(format!("the worktree was not removed: {error}"));
+        Err(error) => errors.push(format!(
+            "the push failed: {error}; the worktree {} is kept, so the edits are not lost",
+            edit.worktree
+        )),
     }
     if !errors.is_empty() {
         result.error = Some(errors.join("; "));
     }
+    // The result is recorded before the worktree goes: a restart between
+    // the two finds the result, not a missing worktree. A failed push keeps
+    // the worktree, so what the job left can be pushed by hand.
     store
         .finish_edit(id, &result)
         .map_err(|error| error.to_string())?;
+    if pushed_ok && let Err(error) = git.remove_job_worktree(&edit.repo, id.0) {
+        eprintln!(
+            "yardd: edit job {}: the worktree was not removed: {error}",
+            id.0
+        );
+    }
     Ok(result)
 }
 

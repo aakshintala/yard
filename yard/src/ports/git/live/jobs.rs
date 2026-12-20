@@ -108,11 +108,14 @@ impl LiveGit {
         }
         let head = self.head(path)?;
         let _clone = self.lock_clone(&relative)?;
-        // A plain push of a new branch from the clone, which shares the
-        // worktree's objects and holds yardd's credentials: no force, no
-        // lease, so a branch of that name already on the remote refuses it.
+        // A push of a new branch from the clone, which shares the
+        // worktree's objects and holds yardd's credentials. Never forced:
+        // the empty lease value says the branch must not exist on the
+        // remote now, so a branch of that name created since the fetch
+        // refuses the push even when it is an ancestor of the head.
         let refspec = format!("{}:refs/heads/{}", head.0, worktree.branch);
-        self.git(&clone, &["push", "--quiet", REMOTE, &refspec])?;
+        let lease = format!("--force-with-lease=refs/heads/{}:", worktree.branch);
+        self.git(&clone, &["push", "--quiet", &lease, REMOTE, &refspec])?;
         Ok(JobPush {
             branch: Some(worktree.branch.clone()),
             head: Some(head),

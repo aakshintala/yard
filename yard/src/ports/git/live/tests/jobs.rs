@@ -58,6 +58,23 @@ fn an_edit_job_never_forces_its_branch_over_one_already_there() {
 }
 
 #[test]
+fn an_edit_job_does_not_fast_forward_a_branch_made_since_its_fetch() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.job_worktree(REPO, 8, "main").unwrap();
+    // The same branch appears at the base, an ancestor of the job's head.
+    let other = sandbox.checkout("other");
+    sandbox.run(
+        &other,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/job/8"],
+    );
+    let theirs = sandbox.remote_head("job/8");
+
+    sandbox.write(&worktree.path, "mine", "mine\n");
+    assert!(sandbox.git.push_job(REPO, 8, "main", MESSAGE).is_err());
+    assert_eq!(sandbox.remote_head("job/8"), theirs);
+}
+
+#[test]
 fn an_edit_job_with_no_change_pushes_no_branch() {
     let sandbox = Sandbox::new();
     let _worktree = sandbox.git.job_worktree(REPO, 7, "main").unwrap();

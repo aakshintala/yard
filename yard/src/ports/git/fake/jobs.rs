@@ -3,7 +3,7 @@
 //! can run in it; a push that "pushes" `job/<id>` when the job left a file
 //! there; and the directory's removal.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 
 use super::FakeGit;
@@ -21,12 +21,19 @@ pub(super) struct Jobs {
     pushed: RefCell<Vec<String>>,
     /// Each job whose worktree was removed.
     removed: RefCell<Vec<i64>>,
+    /// Whether a push is refused, as an unreachable remote does.
+    push_fails: Cell<bool>,
 }
 
 impl FakeGit {
     /// Make edit jobs' worktrees as directories under `root`.
     pub fn set_job_root(&self, root: PathBuf) {
         *self.jobs.root.borrow_mut() = Some(root);
+    }
+
+    /// Refuse every edit job's push while `fails`.
+    pub fn fail_job_pushes(&self, fails: bool) {
+        self.jobs.push_fails.set(fails);
     }
 
     /// Each edit job's branch pushed, in order.
@@ -60,6 +67,12 @@ impl FakeGit {
     }
 
     pub(super) fn fake_push_job(&self, repo: &str, job: i64) -> Result<JobPush, PortError> {
+        if self.jobs.push_fails.get() {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "the remote is unreachable".to_string(),
+            });
+        }
         let path = self.job_dir(repo, job)?;
         let files = std::fs::read_dir(&path)
             .map_err(|error| PortError::Failed {

@@ -555,6 +555,17 @@ impl Server {
                     caller.actor.name()
                 )));
             };
+            // The worktree is made by yardd's own git, and its path is the
+            // job's cwd: a service host run through a worker has other roots
+            // and users, so edit mode is refused there (harness.md).
+            if config.remote(&config.service.host) {
+                return Err(CliError::Service(
+                    "yard job run --edit needs [service] host to run jobs in yardd's own \
+                     process: its host runs them through a worker, where yardd's worktree \
+                     is not reachable"
+                        .to_string(),
+                ));
+            }
             let store = Store::open_configured(&config, self.clock.clone())?
                 .with_caller(&caller.actor.name());
             let jobs = self

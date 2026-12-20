@@ -153,6 +153,28 @@ fn an_ended_edit_job_is_claimed_once_gated_pushed_and_its_worktree_removed() {
 }
 
 #[test]
+fn a_failed_push_keeps_the_worktree_and_the_result_is_recorded_first() {
+    let (h, git) = with_git();
+    let helper = run(&h, &git, CHIEF, &ask(None)).unwrap();
+    let worktree = h.jobs.started().pop().unwrap().worktree;
+    std::fs::write(worktree.join("fixed"), "yes\n").unwrap();
+    end(&h, &helper);
+    git.fail_job_pushes(true);
+
+    let (id, edit) = h.store.claim_ended_edits(0).unwrap().remove(0);
+    let result = finish_edit(&h.store, &h.config, &git, id, &edit).unwrap();
+    let error = result.error.clone().unwrap();
+    assert!(error.contains("the push failed"), "{error}");
+    assert!(error.contains("is kept"), "{error}");
+    assert_eq!(result.branch, None);
+    // What the job left is still there to push by hand, and the result is
+    // recorded, so a restart does not finish it again.
+    assert!(worktree.join("fixed").exists());
+    assert!(git.job_worktrees_removed().is_empty());
+    assert_eq!(h.store.job_edit(id).unwrap().1, Some(result));
+}
+
+#[test]
 fn a_failed_gate_is_reported_with_its_tail_and_a_job_with_no_change_pushes_nothing() {
     let (h, git) = with_git();
     let helper = run(&h, &git, CHIEF, &ask(Some("echo broke >&2; exit 3"))).unwrap();
