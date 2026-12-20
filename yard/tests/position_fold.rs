@@ -1008,6 +1008,7 @@ impl World {
                 Event::MainMergedBeforeRerun {
                     commit,
                     failed: Vec::new(),
+                    check_failed: Vec::new(),
                 }
             }
             Step::RerunCi => {
@@ -1430,6 +1431,7 @@ fn any_event(rng: &mut Rng) -> Event {
         37 => Event::MainMergedBeforeRerun {
             commit,
             failed: Vec::new(),
+            check_failed: vec!["format:src/lib.rs".to_string()],
         },
         39 => Event::CheckLost {
             job,

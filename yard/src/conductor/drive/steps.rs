@@ -234,7 +234,7 @@ impl Conductor<'_> {
                 );
                 return Err(Halt::Wait(step, Wait::MainRed(what)));
             }
-            if self.merge_main_before_rerun(ticket.id, step, worktree, Vec::new())? {
+            if self.merge_main_before_rerun(ticket.id, step, worktree, Vec::new(), Vec::new())? {
                 return Ok(());
             }
         }
@@ -435,7 +435,7 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        if self.merge_main_before_rerun(ticket.id, step, worktree, failures)? {
+        if self.merge_main_before_rerun(ticket.id, step, worktree, failures, Vec::new())? {
             return Ok(());
         }
         // Main is in the branch: a check no rerun can help goes to its

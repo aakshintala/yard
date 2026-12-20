@@ -405,9 +405,12 @@ pub fn run(
     if let Some(note) = &note {
         errors.push_str(note);
     }
-    // A session that ran to its end has its change formatted before yard
-    // commits it; a failed run leaves one line in the job's log.
-    if let (Some(command), Ended::Exited) = (&order.format, finished.last.ended)
+    // A session that ran to its end, or was stopped idle after it (an idle
+    // end writes exit 0 and its handoff decides the job, so yard commits its
+    // change as an exited one's), has its change formatted before yard
+    // commits it; a failed run leaves one line in the job's log (t-1226).
+    if let (Some(command), Ended::Exited | Ended::Idle | Ended::ToolIdle) =
+        (&order.format, finished.last.ended)
         && let Some(line) = super::format::run(
             command,
             &order.worktree,
