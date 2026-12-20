@@ -426,6 +426,84 @@ mod workflow_edit {
         assert_eq!(world.github.opened()[0].head, sha("c1"));
     }
 
+    /// The park text for a first push GitHub refuses on a workflow only
+    /// main changed (t-1170).
+    const BEHIND: &str = "GitHub refuses a new branch that is behind main on .github/workflows/ci.yml; the branch does not edit it.";
+
+    /// A branch that forked before main edited a workflow, and never
+    /// touched it, merges main before its first push: GitHub would refuse
+    /// to create it without `workflows`. The merge is pushed, nothing parks
+    /// (t-1170, DECISION-t-1170-1).
+    #[test]
+    fn a_branch_behind_main_on_a_workflow_merges_main_before_its_first_push() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.git.set_workflow_behind(&[PATH]);
+        // Main moves on after the claim's merge of it.
+        world
+            .git
+            .set_merge_main_after(1, MergeMain::Merged(sha("m1")));
+
+        assert_eq!(world.run(ticket), done());
+        assert_eq!(world.git.pushed(), [sha("m1")]);
+        let record = world.record(ticket);
+        assert!(!record.contains(&"push.held".to_string()), "{record:?}");
+        assert!(!record.contains(&"parked".to_string()), "{record:?}");
+        let merged = record.iter().position(|name| name == "wait_ci.merged_main");
+        let pushed = record.iter().position(|name| name == "push.done");
+        assert!(merged.is_some() && merged < pushed, "{record:?}");
+        assert_eq!(world.github.opened()[0].head, sha("m1"));
+    }
+
+    /// A merge of main that conflicts is dropped, and the push parks as a
+    /// held push, saying the branch does not edit the workflow.
+    #[test]
+    fn a_branch_behind_main_on_a_workflow_whose_merge_conflicts_parks() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.git.set_workflow_behind(&[PATH]);
+        // Main moves on after the claim's merge of it.
+        world.git.set_merge_main_after(
+            1,
+            MergeMain::Conflict {
+                main: sha("main1"),
+                paths: vec!["src/lib.rs".to_string()],
+            },
+        );
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.step, Step::Push);
+        assert_eq!(report.reason, ParkReason::WorkflowEdit);
+        assert!(report.seen.starts_with(BEHIND), "{}", report.seen);
+        assert_eq!(world.git.pushed(), Vec::<CommitSha>::new());
+        let payload = held(&world, ticket);
+        assert_eq!(payload["commit"], "c1");
+        assert_eq!(payload["paths"], serde_json::json!([PATH]));
+        assert_eq!(payload["question"], serde_json::Value::Null);
+    }
+
+    /// GitHub refusing the branch after main is merged parks the same way.
+    #[test]
+    fn a_branch_github_still_refuses_after_merging_main_parks() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        world.git.set_workflow_behind(&[PATH]);
+        // Main moves on after the claim's merge of it.
+        world
+            .git
+            .set_merge_main_after(1, MergeMain::Merged(sha("m1")));
+        world.git.refuse_next_push_for_workflows();
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::WorkflowEdit);
+        assert!(report.seen.starts_with(BEHIND), "{}", report.seen);
+        assert_eq!(held(&world, ticket)["commit"], "m1");
+    }
+
     /// `yard unpark --ruling` releases the park like a bare unpark: through
     /// the remote branch check. A branch absent at the park and still absent
     /// is nothing pushed: the ruling is taken, and no push is recorded.

@@ -219,7 +219,9 @@ pub(super) fn close_workflow_seen(
 /// pushes and how it releases it.
 ///
 /// `kept` is where yardd's clone keeps the head (parks.md section 3b,
-/// D-816-1), or why it does not.
+/// D-816-1), or why it does not. `behind` is a new branch GitHub refuses
+/// for a workflow main changed after the branch forked, which the branch
+/// does not edit (t-1170): the park says so in place of "edits".
 pub(super) fn workflow_edit(
     step: Step,
     head: &CommitSha,
@@ -227,17 +229,25 @@ pub(super) fn workflow_edit(
     question: Option<i64>,
     branch: &str,
     kept: Result<PathBuf, String>,
+    behind: bool,
 ) -> ParkReport {
     let paths = match edits.paths.is_empty() {
         true => "a workflow".to_string(),
         false => edits.paths.join(", "),
     };
     let sha = &head.0;
+    let lead = match behind {
+        true => format!(
+            "GitHub refuses a new branch that is behind main on {paths}; the branch does not \
+             edit it. The push of {sha} needs `workflows`."
+        ),
+        false => format!("The push of {sha} edits {paths}."),
+    };
     let mut seen = match kept {
         Ok(clone) => {
             let parked = crate::ports::git::parked_ref(branch);
             format!(
-                "The push of {sha} edits {paths}. yardd's clone holds it as {parked} at {sha}. \
+                "{lead} yardd's clone holds it as {parked} at {sha}. \
                  On yardd's host, a role whose credential has `workflows` (`yard gh-token \
                  --workflows`) runs `git -C {} push origin {}`, then `yard unpark`; yardd \
                  checks the remote branch is at it.",
@@ -246,7 +256,7 @@ pub(super) fn workflow_edit(
             )
         }
         Err(error) => format!(
-            "The push of {sha} edits {paths}. yardd's clone could not keep it ({error}): get it \
+            "{lead} yardd's clone could not keep it ({error}): get it \
              into your own clone with `yard park bundle <ticket> --out <file>`, which works for \
              a lane on any host. Push {sha} from there to {branch} with `yard gh-token \
              --workflows`, then `yard unpark`; yardd checks the remote branch is at it."
@@ -652,6 +662,7 @@ mod workflow_edit_text_tests {
             None,
             "yard/t-1",
             Err("no clone".to_string()),
+            false,
         );
         let seen = &report.seen;
         assert!(
@@ -679,6 +690,7 @@ mod workflow_edit_text_tests {
             None,
             "yard/t-1",
             Ok(PathBuf::from("clones/repo")),
+            false,
         );
         let seen = &report.seen;
         assert!(seen.contains("refs/yard/parked/yard/t-1"), "{seen}");
@@ -707,6 +719,7 @@ mod workflow_edit_text_tests {
             None,
             "$(id)'x",
             Ok(PathBuf::from("my clones/repo")),
+            false,
         );
         let seen = &report.seen;
         assert!(
@@ -715,6 +728,37 @@ mod workflow_edit_text_tests {
             ),
             "{seen}"
         );
+    }
+
+    /// A new branch GitHub refuses for a workflow only main changed says
+    /// so, and does not say the branch edits it (t-1170).
+    #[test]
+    fn a_branch_behind_main_on_a_workflow_is_not_said_to_edit_it() {
+        let edits = super::super::super::WorkflowEdits {
+            paths: vec![".github/workflows/app.yml".to_string()],
+            permissions: Vec::new(),
+            changes: Vec::new(),
+        };
+        let report = workflow_edit(
+            Step::Push,
+            &CommitSha("abc".to_string()),
+            &edits,
+            None,
+            "yard/t-1",
+            Ok(PathBuf::from("clones/repo")),
+            true,
+        );
+        let seen = &report.seen;
+        assert_eq!(report.reason, ParkReason::WorkflowEdit);
+        assert!(
+            seen.starts_with(
+                "GitHub refuses a new branch that is behind main on .github/workflows/app.yml; \
+                 the branch does not edit it."
+            ),
+            "{seen}"
+        );
+        assert!(!seen.contains(" edits "), "{seen}");
+        assert!(seen.contains("refs/yard/parked/yard/t-1"), "{seen}");
     }
 
     #[test]
