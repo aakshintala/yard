@@ -1,12 +1,11 @@
 //! Notifications (app.md, Notifications): the system's permission, its settings page, a press on
-//! a notification or on a permission card's buttons, the app's own "Not sent" notification and
-//! the iPhone's badge, all through `rune-notify`, and the device's name for its
+//! a notification and the iPhone's badge, all through `rune-notify`, and the device's name for its
 //! label. The push address is not here: on the iPhone it comes through Rune's hook
 //! (`App::on_remote_notification_token`), and so does the Mac's, as long as the pin carries the hook (`MAC_HOOKS`; app.md, The toolkit).
 //!
 //! Under test nothing reaches the system: the permission is the one a test sets
 //! ([`set_permission`], [`answer`]) and each settings page opened is counted
-//! ([`settings_opened`]) and each line posted is recorded ([`posted`]), on the test's own thread. What the system gives, and what the app makes
+//! ([`settings_opened`]), on the test's own thread. What the system gives, and what the app makes
 //! of it, is plain Rust and tested on a Mac: the production calls ([`permission_via`],
 //! [`on_press_via`]) take `rune-notify`'s entry point as a parameter, and a test gives them its
 //! own. The entry points themselves, and the iPhone's address hook, need a device.
@@ -47,76 +46,10 @@ pub fn allowed_of(p: rune_notify::Permission) -> Allowed {
     }
 }
 
-/// The category `yardd` gives a permission card's notification (`aps.category`), which the app
-/// registers with its two buttons (app.md, Encrypted notifications).
-pub const CATEGORY: &str = "permission";
-/// The id of the "Allow once" button.
-pub const ALLOW: &str = "allow";
-/// The id of the "Deny" button.
-pub const DENY: &str = "deny";
-
-/// What each button asks of the system, as `UNNotificationActionOptions`: the device unlocked
-/// (`AuthenticationRequired`, 1) and the app brought forward (`Foreground`, 4). The app's work
-/// after a press is a read and a write on a worker, and the pinned `rune-notify` answers the
-/// system's response at once, before either is done; a backgrounded app can then be suspended
-/// before it answers or says "Not sent". Foreground holds it awake for the whole press.
-pub const BUTTON_OPTIONS: usize = 1 | 4;
-/// The category's buttons in order: id, title, options. The registration reads this table, so
-/// no button can be registered without [`BUTTON_OPTIONS`].
-pub const BUTTONS: [(&str, &str, usize); 2] = [
-    (ALLOW, "Allow once", BUTTON_OPTIONS),
-    (DENY, "Deny", BUTTON_OPTIONS),
-];
-
-/// A press on a notification.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Press {
-    /// On the notification itself: the thread it opens, or Home for `None`.
-    Open(Option<u64>),
-    /// "Allow once" (`allow`) or "Deny" on a permission card's notification, with the card's
-    /// post and the console's origin as the extension put them in the user info (`card_id`,
-    /// `origin`), if it did (D-1124-2).
-    Answer {
-        allow: bool,
-        card: Option<u64>,
-        origin: Option<String>,
-    },
-}
-
-/// What a press is: a button by its id (`action`), with the card in `card`, else a press that
-/// opens [`thread_of`] of the notification's id and `thread`. A button the app does not know
-/// opens as the notification would. `info` is the notification's user info: its `card_id` and
-/// `origin` go with a button, an empty `origin` as none.
-pub fn press_of(
-    id: &str,
-    thread: Option<&str>,
-    action: Option<&str>,
-    info: impl Fn(&str) -> Option<String>,
-) -> Press {
-    let answer = |allow| Press::Answer {
-        allow,
-        card: info("card_id").and_then(|c| c.trim().parse().ok()),
-        origin: info("origin").filter(|o| !o.trim().is_empty()),
-    };
-    match action {
-        Some(ALLOW) => answer(true),
-        Some(DENY) => answer(false),
-        _ => Press::Open(thread_of(id, thread)),
-    }
-}
-
 /// The thread a press on a notification opens: [`thread_of`] of its id and its `thread` field.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn thread_of_click(c: &rune_notify::Click) -> Option<u64> {
     thread_of(&c.id, c.get("thread"))
-}
-
-/// What a press on a notification is: [`press_of`] of the system's click.
-#[cfg(any(target_os = "macos", target_os = "ios"))]
-pub fn press_of_click(c: &rune_notify::Click) -> Press {
-    press_of(&c.id, c.get("thread"), c.action(), |key| {
-        c.get(key).map(str::to_owned)
-    })
 }
 
 /// Reads the permission through `read`, `rune_notify::permission` or `request_permission`, and
@@ -130,14 +63,14 @@ fn permission_via(
     read(Box::new(move |p| done(allowed_of(p))));
 }
 
-/// Hands `install`, `rune_notify::on_click`, a handler that gives `pressed` what each press is.
-/// The entry point is a parameter so a test can press.
+/// Hands `install`, `rune_notify::on_click`, a handler that gives `pressed` the thread each press
+/// opens. The entry point is a parameter so a test can press.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn on_press_via(
     install: impl FnOnce(Box<dyn Fn(rune_notify::Click) + Send + Sync>),
-    pressed: impl Fn(Press) + Send + Sync + 'static,
+    pressed: impl Fn(Option<u64>) + Send + Sync + 'static,
 ) {
-    install(Box::new(move |c| pressed(press_of_click(&c))));
+    install(Box::new(move |c| pressed(thread_of_click(&c))));
 }
 
 /// The push address as `yardd` takes it: lower-case hex.
@@ -223,9 +156,9 @@ pub fn open_settings() {
     OPENED.with(|n| n.set(n.get() + 1));
 }
 
-/// Calls `pressed` with each press on a notification or its buttons, from any thread. Set it
-/// before the app runs: a press that launched the app comes too.
-pub fn on_press(pressed: impl Fn(Press) + Send + Sync + 'static) {
+/// Calls `pressed` with the thread each press on a notification opens, `None` for Home, from any
+/// thread. Set it before the app runs: a press that launched the app comes too.
+pub fn on_press(pressed: impl Fn(Option<u64>) + Send + Sync + 'static) {
     #[cfg(not(test))]
     system::on_press(pressed);
     #[cfg(test)]
@@ -238,28 +171,10 @@ pub fn to_front() {
     rune_notify::bring_to_front();
 }
 
-/// Lets a press that launched the iPhone app reach [`on_press`], and registers the permission
-/// category's buttons there. Call it before the app runs.
+/// Lets a press that launched the iPhone app reach [`on_press`]. Call it before the app runs.
 pub fn prepare() {
     #[cfg(all(target_os = "ios", not(test)))]
-    {
-        rune_notify::prepare();
-        system::register_buttons();
-    }
-}
-
-/// Posts one notification of the app's own that says `line`: a button's answer that was not
-/// sent (app.md, Encrypted notifications). It has no buttons, so the permission category stays
-/// as [`prepare`] registered it; a later one replaces an earlier one.
-pub fn post_line(line: &str) {
-    #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
-    if !rune_notify::post(&rune_notify::Notification::new("not-sent", line)) {
-        eprintln!("yard-app: could not post: {line}");
-    }
-    #[cfg(test)]
-    POSTED.with(|p| p.borrow_mut().push(line.to_owned()));
-    #[cfg(not(any(test, target_os = "macos", target_os = "ios")))]
-    let _ = line;
+    rune_notify::prepare();
 }
 
 /// Whether the pinned Rune calls the push-address hook on the Mac (Rune PR 9663, with t-943). The
@@ -285,13 +200,6 @@ thread_local! {
     static PERMISSION: std::cell::Cell<Allowed> = const { std::cell::Cell::new(Allowed::NotAsked) };
     static ANSWER: std::cell::Cell<Allowed> = const { std::cell::Cell::new(Allowed::Yes) };
     static OPENED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    static POSTED: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// Test only: the lines [`post_line`] posted on this thread, oldest first.
-#[cfg(test)]
-pub fn posted() -> Vec<String> {
-    POSTED.with(|p| p.borrow().clone())
 }
 
 /// Test only: the permission the system holds now, on this thread.
@@ -340,59 +248,11 @@ mod system {
         }
     }
 
-    pub(super) fn on_press(pressed: impl Fn(super::Press) + Send + Sync + 'static) {
+    pub(super) fn on_press(pressed: impl Fn(Option<u64>) + Send + Sync + 'static) {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         on_press_via(rune_notify::on_click, pressed);
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         drop(pressed);
-    }
-
-    /// Registers [`super::CATEGORY`] with "Allow once" and "Deny", each needing the device
-    /// unlocked and bringing the app forward ([`super::BUTTON_OPTIONS`]).
-    /// Rune names no category and gives its buttons no options, so the app registers this one
-    /// itself. It replaces the app's categories: the app posts nothing with Rune's buttons.
-    #[cfg(target_os = "ios")]
-    pub(super) fn register_buttons() {
-        use objc2::msg_send;
-        use objc2::rc::Retained;
-        use objc2::runtime::{AnyClass, AnyObject};
-        use objc2_foundation::{NSArray, NSString};
-        if !rune_notify::available() {
-            return;
-        }
-        let (Some(action), Some(category), Some(center), Some(set)) = (
-            AnyClass::get(c"UNNotificationAction"),
-            AnyClass::get(c"UNNotificationCategory"),
-            AnyClass::get(c"UNUserNotificationCenter"),
-            AnyClass::get(c"NSSet"),
-        ) else {
-            return;
-        };
-        // SAFETY: each call is the documented class method with its documented argument types;
-        // the app is bundled (`available`), so `currentNotificationCenter` does not throw.
-        unsafe {
-            let button =
-                |&(id, title, options): &(&str, &str, usize)| -> Option<Retained<AnyObject>> {
-                    msg_send![action, actionWithIdentifier: &*NSString::from_str(id),
-                    title: &*NSString::from_str(title), options: options]
-                };
-            let (Some(allow), Some(deny)) =
-                (button(&super::BUTTONS[0]), button(&super::BUTTONS[1]))
-            else {
-                return;
-            };
-            let buttons = NSArray::from_retained_slice(&[allow, deny]);
-            let none = NSArray::<AnyObject>::new();
-            let made: Option<Retained<AnyObject>> = msg_send![category,
-                categoryWithIdentifier: &*NSString::from_str(super::CATEGORY),
-                actions: &*buttons, intentIdentifiers: &*none, options: 0usize];
-            let Some(made) = made else { return };
-            let all: Option<Retained<AnyObject>> = msg_send![set, setWithObject: &*made];
-            let here: Option<Retained<AnyObject>> = msg_send![center, currentNotificationCenter];
-            if let (Some(all), Some(here)) = (all, here) {
-                let _: () = msg_send![&*here, setNotificationCategories: &*all];
-            }
-        }
     }
 
     /// The device's name: `UIDevice.name` on the iPhone, the computer's name on the Mac; none
@@ -582,100 +442,6 @@ mod tests {
                     .collect(),
             });
         }
-        // A button: Rune puts its id in `rune.action`, beside the extension's `card_id`.
-        handler(Click {
-            id: "A1B2".into(),
-            info: vec![
-                ("thread".into(), "10".into()),
-                ("card_id".into(), "19".into()),
-                ("origin".into(), "https://box.example".into()),
-                ("rune.action".into(), DENY.into()),
-            ],
-        });
-        assert_eq!(
-            *seen.lock().unwrap(),
-            [
-                Press::Open(Some(412)),
-                Press::Open(Some(9)),
-                Press::Open(None),
-                Press::Answer {
-                    allow: false,
-                    card: Some(19),
-                    origin: Some("https://box.example".into()),
-                },
-            ]
-        );
-    }
-
-    #[test]
-    fn a_button_answers_its_card_and_anything_else_opens() {
-        let info = |pairs: &'static [(&'static str, &'static str)]| {
-            move |key: &str| {
-                pairs
-                    .iter()
-                    .find(|(k, _)| *k == key)
-                    .map(|(_, v)| (*v).to_owned())
-            }
-        };
-        assert_eq!(
-            press_of(
-                "A1B2",
-                Some("10"),
-                Some(ALLOW),
-                info(&[("card_id", "19"), ("origin", "https://box.example")])
-            ),
-            Press::Answer {
-                allow: true,
-                card: Some(19),
-                origin: Some("https://box.example".into()),
-            }
-        );
-        assert_eq!(
-            press_of("A1B2", None, Some(DENY), info(&[("card_id", " 19 ")])),
-            Press::Answer {
-                allow: false,
-                card: Some(19),
-                origin: None,
-            },
-            "no origin: the answer can not be sent, which the app says"
-        );
-        assert_eq!(
-            press_of("A1B2", None, Some(ALLOW), info(&[("origin", " ")])),
-            Press::Answer {
-                allow: true,
-                card: None,
-                origin: None,
-            },
-            "no card, and a blank origin is none"
-        );
-        assert_eq!(
-            press_of("thread-9", None, Some("other"), info(&[("card_id", "19")])),
-            Press::Open(Some(9)),
-            "a button the app does not know opens as the notification would"
-        );
-        assert_eq!(
-            press_of("A1B2", Some("10"), None, info(&[])),
-            Press::Open(Some(10))
-        );
-    }
-
-    #[test]
-    fn the_buttons_need_the_device_unlocked_and_keep_the_app_awake() {
-        assert_eq!(
-            BUTTONS.map(|(id, title, _)| (id, title)),
-            [(ALLOW, "Allow once"), (DENY, "Deny")]
-        );
-        for (id, _, options) in BUTTONS {
-            assert_eq!(options & 1, 1, "{id}: AuthenticationRequired");
-            assert_eq!(options & 4, 4, "{id}: Foreground");
-            assert_eq!(options & 2, 0, "{id}: not Destructive");
-        }
-    }
-
-    #[test]
-    fn under_test_a_line_posted_is_recorded() {
-        let before = posted().len();
-        post_line("Not sent: Yard unreachable");
-        assert_eq!(posted()[before..], ["Not sent: Yard unreachable"]);
+        assert_eq!(*seen.lock().unwrap(), [Some(412), Some(9), None]);
     }
 }

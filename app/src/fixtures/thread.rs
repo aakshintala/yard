@@ -14,9 +14,6 @@ pub const THREADS: &[(u64, &str)] = &[
     (80, fixture!("threads/80.json")),
     (85, fixture!("threads/85.json")),
     (90, fixture!("threads/90.json")),
-    (100, fixture!("threads/100.json")),
-    (102, fixture!("threads/102.json")),
-    (104, fixture!("threads/104.json")),
 ];
 
 pub fn serve(path: &str) -> Option<&'static str> {

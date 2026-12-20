@@ -1,5 +1,5 @@
 //! Notifications, as the console serves them (`docs/design/console-api.md`,
-//! Amendment 2026-12-05 (9), ticket 36): the devices, the four switches and
+//! Amendment 2026-12-05 (9), ticket 36): the devices, the three switches and
 //! "Send a test". The sending is [`crate::push`].
 
 use serde::Deserialize;
@@ -16,7 +16,7 @@ pub const PUSH: &str = "/api/push";
 pub const SUBSCRIPTIONS: &str = "/api/push/subscriptions";
 /// `POST`: send one notification to every device.
 pub const TEST: &str = "/api/push/test";
-/// `POST`: set the four switches.
+/// `POST`: set the three switches.
 pub const SETTINGS: &str = "/api/push/settings";
 /// The header a console's poll carries while its page is in view.
 pub const VISIBLE_HEADER: &str = "x-yard-visible";
@@ -97,7 +97,7 @@ impl Console {
                     }),
                     Err(refusal) => refusal.answer(),
                 },
-                _ => match json_body::<PushSwitches>(request) {
+                _ => match switches_body(request) {
                     Ok(switches) => self.push_write(by, |store| {
                         store.set_push_switches(switches)?;
                         Ok(json!({ "ok": true, "settings": switches }))
@@ -255,6 +255,17 @@ fn require_json(request: &Request<'_>) -> Result<(), writes::Refusal> {
 
 /// The request's JSON body as `T`: 415 when it is not sent as JSON, 400
 /// when it does not parse.
+/// The body of `POST /api/push/settings`. A `permission` field, which a
+/// client from before t-1184 still sends, is dropped unread: that switch is
+/// gone. Any other field not a switch is refused.
+fn switches_body(request: &Request<'_>) -> Result<PushSwitches, writes::Refusal> {
+    let mut body: serde_json::Value = json_body(request)?;
+    if let Some(fields) = body.as_object_mut() {
+        fields.remove("permission");
+    }
+    serde_json::from_value(body).map_err(|error| writes::Refusal::new(400, error.to_string()))
+}
+
 fn json_body<T: serde::de::DeserializeOwned>(request: &Request<'_>) -> Result<T, writes::Refusal> {
     require_json(request)?;
     serde_json::from_slice(request.body)
