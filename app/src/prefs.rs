@@ -217,8 +217,14 @@ pub(crate) mod tests {
                     walk(&path, found);
                     continue;
                 }
+                // Test files (`*tests.rs`, and any file under a `ui_tests` directory) may seed a file directly.
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                if !name.ends_with(".rs") || name == "prefs.rs" || name.ends_with("tests.rs") {
+                let in_ui_tests = path.components().any(|c| c.as_os_str() == "ui_tests");
+                if !name.ends_with(".rs")
+                    || name == "prefs.rs"
+                    || name.ends_with("tests.rs")
+                    || in_ui_tests
+                {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
