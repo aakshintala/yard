@@ -1,6 +1,7 @@
 //! Pick-ups (console-api.md, ticket 23): the first time `yardd` gave a post
 //! to a role, by `yard wait`, `yard read` or the brief of the role's job. A
-//! later pick-up of the same post by the same role changes nothing.
+//! later pick-up of the same post by the same role changes nothing. A store
+//! opened read-only records none.
 
 use std::collections::HashMap;
 
@@ -22,6 +23,10 @@ impl Store {
     /// up: the owner, `all`, `yardd` and a lane record nothing.
     pub fn pick_up(&self, role: &str, posts: &[i64]) -> Result<(), StoreError> {
         if posts.is_empty() || !self.routing.roles.iter().any(|name| name == role) {
+            return Ok(());
+        }
+        // A store opened read-only (`yard --backup`) records nothing.
+        if self.conn.is_readonly(rusqlite::MAIN_DB)? {
             return Ok(());
         }
         let tx = self.join()?;
