@@ -138,7 +138,13 @@ impl Store {
                     continue;
                 }
                 let event = if topic.root.kind == PostKind::Question {
-                    self.resolve_topic(topic.root.id, YARDD, Some("Dismissed by the owner"))?
+                    self.resolve_topic_waking(
+                        topic.root.id,
+                        YARDD,
+                        Some("Dismissed by the owner"),
+                        None,
+                        false,
+                    )?
                 } else {
                     let body = "You dismissed this alert".to_string();
                     self.insert_post(Post {
@@ -757,8 +763,8 @@ impl Store {
         Ok(())
     }
 
-    /// Withdraw, as `yardd`, every question to the owner on `ticket` that is
-    /// still waiting for an answer, `keep_list` ones included: its thread is
+    /// Withdraw, as `yardd`, every question to the owner on `ticket`, itself a
+    /// thread root, that is still waiting for an answer, `keep_list` ones included: its thread is
     /// resolved with `yardd`'s card-resolved event, `text` its line, so it
     /// leaves Needs you, an answer to it is refused as settled, and nothing
     /// is recorded as an answer (console-api.md, Kinds, `question`). An
@@ -767,8 +773,9 @@ impl Store {
         let roots: Vec<i64> = self
             .conn
             .prepare(
-                "SELECT DISTINCT COALESCE(topic, id) FROM posts
+                "SELECT id FROM posts
                  WHERE kind = 'question' AND addressee = ?1 AND ticket = ?2
+                   AND topic IS NULL
                  ORDER BY 1",
             )?
             .query_map(params![OWNER, ticket.0], |row| row.get(0))?
@@ -869,12 +876,15 @@ fn not_dismissable(id: i64) -> StoreError {
     ))
 }
 
-/// Whether `topic` is open and holds a question to the owner with no answer.
+/// Whether `topic` is open and its root is a question to the owner with no
+/// answer. Only the root counts: a withdrawal settles the whole thread, so a
+/// question that is a reply inside another thread (an older shape) never
+/// makes that thread withdrawable.
 fn question_waiting(topic: &Topic) -> bool {
     topic.open
-        && topic.said().any(|post| {
-            post.kind == PostKind::Question && post.addressee == OWNER && !topic.is_answered(post)
-        })
+        && topic.root.kind == PostKind::Question
+        && topic.root.addressee == OWNER
+        && !topic.is_answered(&topic.root)
 }
 
 /// `by` as a thread's event names it: "The owner", or the role's name

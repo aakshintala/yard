@@ -1409,11 +1409,100 @@ mod tests {
         assert_eq!(due(&store, "surveyor").len(), 2);
         assert_eq!(woken(), 0, "the role's own withdrawal starts none either");
 
+        let dismissed = ask();
+        waits(dismissed);
+        store.dismiss_waiting(&[dismissed]).unwrap();
+        assert!(!store.topic(dismissed).unwrap().open);
+        assert_eq!(due(&store, "surveyor").len(), 3, "the commitment fired");
+        assert_eq!(woken(), 0, "the owner's dismiss starts none either");
+
         // The same commitment on a thread yardd resolves otherwise wakes it.
         let resolved = ask();
         waits(resolved);
         store.resolve_topic(resolved, "yardd", None).unwrap();
         assert_eq!(woken(), 1);
+    }
+
+    /// t-1188: a close withdraws only questions that are thread roots on its
+    /// ticket. A question stored as a reply inside another ticket's thread
+    /// (an older shape) leaves that thread alone, and an answered root is not
+    /// withdrawn because another question in its thread waits.
+    #[test]
+    fn a_withdrawal_settles_only_a_root_question_of_its_ticket() {
+        use crate::store::{NewPost, Post};
+
+        let (store, _) = store();
+        let one = ticket(&store, "one", &[]).id;
+        let two = ticket(&store, "two", &[]).id;
+        let ask = |on: TicketId| {
+            store
+                .new_post(&NewPost {
+                    sender: "surveyor".to_string(),
+                    addressee: Some("owner".to_string()),
+                    kind: PostKind::Question,
+                    ticket: Some(on),
+                    reply_to: None,
+                    body: "Keep it?".to_string(),
+                })
+                .unwrap()
+        };
+        // An older stored shape: a question to the owner posted as a reply.
+        let reply_question = |root: &Post, on: TicketId| {
+            store
+                .insert_post(Post {
+                    id: 0,
+                    at: store.now(),
+                    sender: "surveyor".to_string(),
+                    addressee: "owner".to_string(),
+                    kind: PostKind::Question,
+                    ticket: Some(on),
+                    reply_to: Some(root.id),
+                    body: "And this?".to_string(),
+                    topic: Some(root.id),
+                    tags: Vec::new(),
+                    decision: None,
+                    detail: None,
+                    card: None,
+                    card_text: None,
+                    card_answer: None,
+                })
+                .unwrap()
+        };
+        let other = ask(two);
+        reply_question(&other, one);
+        let own = ask(one);
+
+        let withdrawn = store
+            .withdraw_questions(one, "Withdrawn: t-1 closed")
+            .unwrap();
+
+        assert_eq!(withdrawn, vec![own.id]);
+        assert!(
+            store.topic(other.id).unwrap().open,
+            "t-2's thread was settled"
+        );
+
+        // An answered root with a second question waiting inside it stays.
+        let answered = ask(one);
+        store
+            .new_post(&NewPost {
+                sender: "owner".to_string(),
+                addressee: Some("surveyor".to_string()),
+                kind: PostKind::Answer,
+                ticket: Some(one),
+                reply_to: Some(answered.id),
+                body: "Yes".to_string(),
+            })
+            .unwrap();
+        reply_question(&answered, one);
+        assert!(
+            store
+                .withdraw_questions(one, "Withdrawn: t-1 closed")
+                .unwrap()
+                .is_empty()
+        );
+        let events = store.topic(answered.id).unwrap().replies;
+        assert!(events.iter().all(|post| post.kind != PostKind::Event));
     }
 
     #[test]
