@@ -1,0 +1,1 @@
+cursor-agent --print --output-format stream-json --trust --approve-mcps --force --model no-such-model --workspace /tmp/w-cursor --mode ask 
