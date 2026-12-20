@@ -97,7 +97,9 @@ mod tests {
             "yard/scripts/quarantine/app/a_test".to_string(),
             TicketId(9),
         );
-        store.set_stale_quarantine("o/r", std::slice::from_ref(&entry)).unwrap();
+        store
+            .set_stale_quarantine("o/r", std::slice::from_ref(&entry))
+            .unwrap();
         let first = store.stale_quarantine().unwrap();
         assert_eq!(first.len(), 1);
         assert_eq!(first[0].ticket, TicketId(9));
