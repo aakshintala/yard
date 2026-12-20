@@ -209,9 +209,8 @@ pub(crate) mod tests {
     /// Whether `path` lies under a `ui_tests` directory beneath `root`; a checkout whose own path
     /// has an ancestor of that name does not count.
     fn under_ui_tests(path: &std::path::Path, root: &std::path::Path) -> bool {
-        path.strip_prefix(root).map_or(false, |rel| {
-            rel.components().any(|c| c.as_os_str() == "ui_tests")
-        })
+        path.strip_prefix(root)
+            .is_ok_and(|rel| rel.components().any(|c| c.as_os_str() == "ui_tests"))
     }
 
     #[test]

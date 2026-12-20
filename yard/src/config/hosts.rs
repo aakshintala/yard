@@ -338,11 +338,15 @@ impl Models {
             .as_deref()
     }
 
-    /// The list of a `kind` job, by tier; `None` for a kind with none.
+    /// The list of a `kind` job, by tier; `None` for a kind with none. A
+    /// plan job runs on the build list and a plan-verify job on the verify
+    /// list, unless its node names another (`docs/design/models.md`,
+    /// section 1).
     pub fn of(&self, kind: JobKind) -> Option<&Step> {
         Some(match kind {
             JobKind::Diagnose => &self.diagnose,
-            JobKind::Build => &self.build,
+            JobKind::Build | JobKind::Plan => &self.build,
+            JobKind::PlanVerify => &self.verify,
             JobKind::Review => &self.review,
             JobKind::Behaviour => &self.behaviour,
             JobKind::Questions => &self.questions,

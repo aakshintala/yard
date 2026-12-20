@@ -104,7 +104,15 @@ pub(crate) fn runtime_with(
 ) -> Runtime<State> {
     let mut rt = headless(ui::app(Arc::clone(fake) as _, prefs, device), size);
     rt.frame(0.0);
+    quiet_reads(&mut rt);
     rt
+}
+
+/// A read refused for want of a session opens no sign-in sheet in a screen's own test: its
+/// fixtures have no session, and the sheet would cover what the test draws. The sign-in tests
+/// call `signin::forward` to have it back.
+fn quiet_reads(rt: &mut Runtime<State>) {
+    rt.update(|st, _| ui::signin::decline(st));
 }
 
 /// The app started as `main` starts it: its arguments through `Flags::parse` and `ui::start`.
@@ -117,6 +125,7 @@ pub(crate) fn runtime_args(
     let flags = Flags::parse(args.iter().map(std::ffi::OsString::from)).unwrap();
     let mut rt = headless(ui::start(Arc::clone(fake) as _, device, flags), size);
     rt.frame(0.0);
+    quiet_reads(&mut rt);
     rt
 }
 
@@ -493,6 +502,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "ticket-block",
         "ticket-rail",
         "ticket-facts",
+        "ticket-summary",
         "session",
         "session-facts",
         "session-ticket",

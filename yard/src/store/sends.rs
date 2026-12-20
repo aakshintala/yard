@@ -78,19 +78,23 @@ pub fn frame(kind: &str, id: &str, sender: &str, text: &str) -> String {
 }
 
 /// Whether a job of `kind` does a ticket's work, and so is sent notes to
-/// the lane: build, fix, diagnose and questions, the repairs of a check
-/// and of a merge included, which run as a build or fix job.
+/// the lane: build, fix, diagnose, plan and questions, the repairs of a
+/// check and of a merge included, which run as a build or fix job.
 pub fn author_side(kind: JobKind) -> bool {
     matches!(
         kind,
-        JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions
+        JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions | JobKind::Plan
     )
 }
 
 /// Whether a running job of `kind` is sent decisions on its ticket: every
 /// model job of a ticket.
 pub fn takes_decisions(kind: JobKind) -> bool {
-    author_side(kind) || matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
+    author_side(kind)
+        || matches!(
+            kind,
+            JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::PlanVerify
+        )
 }
 
 const SEND_COLUMNS: &str = "id, job, ticket, activation, item, kind, text, state";

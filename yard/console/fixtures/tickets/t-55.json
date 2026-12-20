@@ -58,6 +58,8 @@
     ]
   },
   "title": "Copy mode: select a whole word on double press",
+  "summary": null,
+  "visible": false,
   "tone": "normal",
   "rounds": 0,
   "findings": [],

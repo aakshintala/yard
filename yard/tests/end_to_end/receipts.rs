@@ -198,7 +198,12 @@ fn repro_stale_branch_check_failure_merges_main_first() {
     assert_eq!(world.run(ticket), done());
 
     let record = world.record(ticket);
-    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    // The failed check is recorded, just before the merge it made needed.
+    let failed = record.iter().position(|name| name == "check.failed");
+    let merged = record
+        .iter()
+        .position(|name| name == "wait_ci.merged_main_before_rerun");
+    assert_eq!(failed.map(|at| at + 1), merged, "{record:?}");
     assert_eq!(
         from_ci_merge(&record, 3),
         [
@@ -212,8 +217,9 @@ fn repro_stale_branch_check_failure_merges_main_first() {
     assert_eq!(world.git.pushed(), [sha("m1")]);
 }
 
-/// Whatever failed, a compile error or format included, a stale branch
-/// merges main first; a conflict goes to the merge repair, and the check
+/// A failure naming no format or lint, a compile error say, on a stale
+/// branch merges main first (a format or lint failure goes straight to the
+/// repair, t-1226); a conflict goes to the merge repair, and the check
 /// runs once more on the repaired merge.
 #[test]
 fn a_stale_branch_whose_merge_of_main_conflicts_is_repaired_and_checked_again() {
@@ -231,7 +237,12 @@ fn a_stale_branch_whose_merge_of_main_conflicts_is_repaired_and_checked_again() 
     assert_eq!(world.run(ticket), done());
 
     let record = world.record(ticket);
-    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    // The failed check is recorded, just before the merge it made needed.
+    let failed = record.iter().position(|name| name == "check.failed");
+    let merged = record
+        .iter()
+        .position(|name| name == "merge.repair_started");
+    assert_eq!(failed.map(|at| at + 1), merged, "{record:?}");
     assert_eq!(
         from_repair(&world, ticket)[..4],
         [
@@ -373,7 +384,12 @@ fn a_check_that_fails_on_main_too_on_a_branch_holding_main_is_a_base_failure() {
     assert_eq!(world.run(ticket), done());
 
     let record = world.record(ticket);
-    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    // The failed check is recorded, just before the merge it made needed.
+    let failed = record.iter().position(|name| name == "check.failed");
+    let merged = record
+        .iter()
+        .position(|name| name == "wait_ci.merged_main_before_rerun");
+    assert_eq!(failed.map(|at| at + 1), merged, "{record:?}");
     assert!(!record.contains(&"wait_ci.merged_main_before_rerun".to_string()));
     let tickets = world.store.list_tickets().unwrap();
     assert!(tickets.iter().any(|t| t.title.starts_with("Host fails")));
