@@ -467,6 +467,12 @@ The Tickets place (console-api.md, Tickets) is built from `GET /api/tickets` (t-
 - A row's age is the time since the ticket was filed (`created_at`). The urgent chip's accessible name and tooltip say why, as console-api.md's priority rule gives it.
 - The ticket page's text is Markdown, drawn as a post's is, through the same renderer and settings (dialect, code highlight, links): the problem or intro, each section's prose, each Done-when item, each decision and the head's park, wait or start line. Its references link as "Links in a post" gives. A Done-when item keeps its box or tick before its text, as the console sends it with its `[ ]` or `[x]` taken off; a task list inside the prose draws as boxes, not brackets. A decision's own id is not linked, so it does not open the page it is on. Titles, the spend line and the page's labels stay plain text.
 
+## The last good read
+
+System and Tickets keep their last read that landed, by origin, for as long as the app runs (t-1178). Opening either again draws that read at once while its own read is under way, and the read replaces it in place when it lands; until then System's ages run on from the kept read as they do between polls. A read that fails keeps the kept one drawn, System marking `yardd` not answering as of when it was read, so "Could not read System" or "Could not read the tickets" shows only when no read has landed since the app started. The copy is in memory only: a launch starts with none.
+
+The System and Tickets reads wait up to 30 seconds for an answer, where every other read waits 10 (D-1178-2): the server's heavy reads were measured at 9.4 s, and the cache does not help a first open.
+
 ## Reports in the app
 
 Reports draws console-api.md's Reports: the "Standing" list and "The week" (t-796, D-796-1).
