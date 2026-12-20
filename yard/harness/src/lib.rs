@@ -293,6 +293,12 @@ pub struct Spec {
     /// Fiber's own. Claude Code takes its window in the environment
     /// instead ([`Driver::compact_window`]). None leaves the harness's own.
     pub compact_tokens: Option<u64>,
+    /// Whether the session `resume` names last ran at this spec's model and
+    /// effort, as the job that left it was ordered. A resumed Fiber session
+    /// is switched to `effort` with a `model` command before its prompt;
+    /// one already at it is sent none, since Fiber refuses a `model` command
+    /// naming the session's reviewer model (t-1165). False sends the switch.
+    pub resume_same_level: bool,
 }
 
 /// A permission prompt tool (harness.md, H12): Claude Code is started with

@@ -204,22 +204,17 @@ pub(super) fn wrap(at: At, label: String, child: El, k: &Kit) -> El {
             true => child,
         };
         let mut swipe = SwipeRow::new(at.key(), at, &s.swipe, child);
-        // Rune's row opens its menu only when it has an action. A root with no Reply keeps a
-        // disabled one a hair wide: nothing to reveal, commit or announce, and the menu stays.
         // A post's own Reply is the swipe's tray, its accessibility action and the menu's
-        // anchor; the swipe itself is `swipe_to_reply`'s, which claims the drag first.
-        swipe = match at.root {
-            false => swipe
+        // anchor; the swipe itself is `swipe_to_reply`'s, which claims the drag first. A root
+        // with no Reply has no action, and Rune's row still opens its menu.
+        if !at.root {
+            swipe = swipe
                 .leading(
                     SwipeAction::new("reply", "Reply")
                         .on_trigger_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
                 )
-                .leading_full_swipe(false),
-            true => swipe
-                .leading(SwipeAction::new("reply", "Reply").disabled(true))
-                .leading_full_swipe(false)
-                .action_width(0.01),
-        };
+                .leading_full_swipe(false);
+        }
         let swipe = swipe
             .label(label)
             .context_menu(true)

@@ -104,6 +104,7 @@ mod roles;
 mod rounds;
 mod runs;
 mod search;
+pub mod second_review;
 mod sends;
 mod service;
 mod session_log;

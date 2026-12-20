@@ -23,10 +23,6 @@ const LEFT_OUT: &[(&str, &str)] = &[
         "the app has no read of GET /api/status: its health dot reads GET /api/system",
     ),
     (
-        "roles.json",
-        "the app has no read of GET /api/roles: it opens a role by name",
-    ),
-    (
         "roles/flywheel/activations.json",
         "the app does not draw a role's usage per day",
     ),

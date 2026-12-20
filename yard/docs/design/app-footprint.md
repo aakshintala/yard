@@ -20,7 +20,7 @@ Every step runs from a terminal on the Mac with no extra permission, against the
    /Applications/Yard.app/Contents/MacOS/yard-app --data-dir "$D" --measure-state hidden 2> "$TMPDIR/state.log" &
    P=$!; trap 'kill $P 2>/dev/null' EXIT
    ```
-   Wait for `yard-app: measuring hidden` in `$TMPDIR/state.log`, then run step 3 with the `$P` you captured at launch (skip its `pgrep`), and `kill $P` when done. The `trap` stops the copy if the shell or script ends first, so no measuring copy is left running. Do the same with `minimised` and `scrolling`. `hidden` is a window hide, not Command-H, until Rune has a whole-app hide (`app.md`, The toolkit), so it does not measure the state a user's Command-H leaves. `scrolling` exits 3 with `measuring scrolling: unavailable, no list scrolls` when no channel's list scrolls: measure against a console with a long channel. Energy is `top`'s power column, which needs no sudo. The hour of normal use still needs a person.
+   Wait for `yard-app: measuring hidden` in `$TMPDIR/state.log`, then run step 3 with the `$P` you captured at launch (skip its `pgrep`), and `kill $P` when done. The `trap` stops the copy if the shell or script ends first, so no measuring copy is left running. Do the same with `minimised` and `scrolling`. `hidden` is a whole-app hide, the state a user's Command-H leaves (`app.md`, The toolkit); before t-1108 it was a window hide, and the hidden rows below were taken that way. `scrolling` exits 3 with `measuring scrolling: unavailable, no list scrolls` when no channel's list scrolls: measure against a console with a long channel. Energy is `top`'s power column, which needs no sudo. The hour of normal use still needs a person.
 
 For where malloc memory goes by caller, quit the app and start it with stack logging on: `MallocStackLogging=full /Applications/Yard.app/Contents/MacOS/yard-app &`. Then, with `P=$(pgrep -x yard-app)`:
 
@@ -155,12 +155,12 @@ Taken on 2026-12-16 (t-739) by step 4, with a release build of main at `3f065659
 | State | Footprint | IOSurface | CPU, average (max) |
 |---|---|---|---|
 | At rest, window open, the same build | 127 MB | 95 MB: three drawables of 31.7 MB | not taken |
-| Hidden, a window hide (`--measure-state hidden`) | 67 MB, reached 15 to 60 seconds after the hide | 32 MB: one drawable | 0.02% (0.1%) |
+| Hidden, a window hide (`--measure-state hidden` before t-1108) | 67 MB, reached 15 to 60 seconds after the hide | 32 MB: one drawable | 0.02% (0.1%) |
 | Minimised (`--measure-state minimised`) | 99 MB, unchanged over 4 minutes | 63 MB: two drawables | 0.02% (0.1%) |
 
 `vmmap` names each surface `CAMetalLayer Display Drawable`, 3600x2260, shared with WindowServer. Without the surfaces both states would be about 35 MB.
 
-The surfaces are Rune's. Rune makes the window's `CAMetalLayer` and sets its `maximumDrawableCount` to 3 (`rune-gpu`, `metal/surface.rs`). The app never touches the layer. On a window hide Rune shrinks the layer's `drawableSize` to 1 × 1 (`HiddenDrawable` in `rune` `window/surface/hidden_drawable.rs`), so Core Animation drops the drawables nobody holds. The last one presented stays, held with WindowServer. On a minimise Rune only stops asking for drawables (`SurfaceStatus::Occluded`) and keeps two. Command-H is not measured: Rune has no whole-app hide (`app.md`, The toolkit).
+The surfaces are Rune's. Rune makes the window's `CAMetalLayer` and sets its `maximumDrawableCount` to 3 (`rune-gpu`, `metal/surface.rs`). The app never touches the layer. On a window hide Rune shrinks the layer's `drawableSize` to 1 × 1 (`HiddenDrawable` in `rune` `window/surface/hidden_drawable.rs`), so Core Animation drops the drawables nobody holds. The last one presented stays, held with WindowServer. On a minimise Rune only stops asking for drawables (`SurfaceStatus::Occluded`) and keeps two. Command-H is not measured yet: `--measure-state hidden` became a whole-app hide in t-1108, after these runs (`app.md`, The toolkit).
 
 Rune has an option, `App::release_gpu_when_closed`, that drops the surface, the renderer and the GPU device when the window closes or hides. A trial build with it set reached 25 MB hidden, with no IOSurface. It is not taken. It does nothing on a minimise, it rebuilds the window and the device on every reopen, and no person has checked whether that return flickers. The fix that meets the target for both states is Rune's (below).
 
@@ -170,7 +170,7 @@ Taken on 2026-12-18 by step 4 on the owner's Mac (t-826, raw numbers on issue #1
 
 | State | Footprint | IOSurface | `MALLOC_SMALL` | `heap` footprint / peak | CPU, power |
 |---|---|---|---|---|---|
-| Hidden, a window hide (`--measure-state hidden`) (t-1012) | 98 MB, flat | 63 MB in 3 regions | 17 MB | 97.9 MB / 202.2 MB | 0.16%, 0.16 |
+| Hidden, a window hide (`--measure-state hidden` before t-1108) (t-1012) | 98 MB, flat | 63 MB in 3 regions | 17 MB | 97.9 MB / 202.2 MB | 0.16%, 0.16 |
 | Minimised (`--measure-state minimised`) | 98 MB, flat | 63 MB in 3 regions | 17 MB | 97.9 MB / 234.8 MB | 0.08%, 0.08 |
 | Scrolling (`--measure-state scrolling`) | 262 MB, flat over the minute; 156 MB when `heap` ran about a minute later | 95 MB in 4 regions | 42 MB | 156.1 MB / 293.3 MB | 0.60%, 0.60 |
 
@@ -185,7 +185,7 @@ Against `app.md`, Budget:
 
 ## Not yet measured
 
-- OPEN: scrolling, sustained. Step 4's `scrolling` measures the state after one scroll (Step 4 on the owner's Mac, above); CPU and energy while a list keeps scrolling are not measured. A window hide and a minimise are measured. Command-H stays OPEN until Rune has a whole-app hide: `--measure-state hidden` measures a window hide, not Command-H. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
+- OPEN: scrolling, sustained. Step 4's `scrolling` measures the state after one scroll (Step 4 on the owner's Mac, above); CPU and energy while a list keeps scrolling are not measured. A window hide and a minimise are measured. Command-H stays OPEN until step 4 runs again: `--measure-state hidden` is a whole-app hide since t-1108, and the hidden rows above are a window hide. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
 - OPEN: sizes by owner after use. At launch every part is measured (t-753); after 3 h only the totals are. Which callers own the 128 KB+ heap nodes, and how many image pages the GPU holds, needs the same launch-time trace and malloc history taken after channels with pictures are opened.
 - OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound. D-826-1 asked for it, and the 2026-12-18 run on issue #1684 has no number for it (D-826-2 lists hidden, minimised and scrolling only), so `app.md`'s 200 MB row stays provisional. It needs a person using the app for an hour, which no lane can do, so t-1014 takes it. When t-1014 has the number, record it here and judge it against that row; a number over 200 MB gets its own ticket.
 

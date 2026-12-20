@@ -2236,6 +2236,8 @@ fn approve(
         head: head.clone(),
     };
     let rows = store.append_events_if(ticket, check, &[event.to_row()?])?;
+    // The alert that woke the role is settled by the approval (t-1158).
+    store.resolve_second_review_of(ticket, &head.0, &format!("{by} approved {head}"))?;
     let text = rows.iter().map(event_line).collect::<Vec<_>>().join("\n");
     Output::new(rows, text)
 }

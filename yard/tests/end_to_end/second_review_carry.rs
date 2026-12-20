@@ -134,3 +134,202 @@ fn a_commit_that_is_not_a_main_merge_carries_no_approval() {
             .contains(&"second_review.carried".to_string())
     );
 }
+
+/// t-1158: a merge waiting on the role's second review posts once to that
+/// role, which starts its activation.
+#[test]
+fn a_second_review_due_posts_once_to_the_role() {
+    let world = second_review_world(&[("b-1", "b")]);
+    let conductor = second_review_conductor(&world);
+    world
+        .git
+        .set_changed_paths(&["crates/loop/src/reviewer/mod.rs"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    drive_with(&world, &conductor, ticket);
+    drive_with(&world, &conductor, ticket);
+
+    let posts: Vec<_> = world
+        .store
+        .posts_since(yard::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.addressee == "surveyor")
+        .collect();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+}
+
+/// The posts `yardd` wrote to `surveyor`, oldest first.
+fn surveyor_posts(world: &World) -> Vec<yard::store::Post> {
+    world
+        .store
+        .posts_since(yard::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.addressee == "surveyor" && post.sender == "yardd")
+        .collect()
+}
+
+/// t-1158: a head that replaces the one an alert was posted for settles that
+/// alert on whatever step the ticket is on, before merge is reached.
+#[test]
+fn a_new_head_settles_the_old_alert_before_merge() {
+    let world = second_review_world(&[("b-1", "b")]);
+    let conductor = second_review_conductor(&world);
+    world.git.set_changed_paths(&[".github/workflows/ci.yml"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    drive_with(&world, &conductor, ticket);
+    drive_with(&world, &conductor, ticket);
+    let head = pushed_head(&world, ticket);
+    let posts = surveyor_posts(&world);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(world.store.topic(posts[0].id).unwrap().open);
+
+    // A hand-pushed head: the ticket goes back to review, not to merge.
+    append(
+        &world,
+        ticket,
+        &Event::HeadAdopted {
+            from: sha(&head),
+            commit: sha("h2"),
+            by: "owner".to_string(),
+            note: "a fix".to_string(),
+            rewritten: false,
+            abandoned: None,
+        },
+    );
+    drive_with(&world, &conductor, ticket);
+    assert!(!world.store.topic(posts[0].id).unwrap().open);
+}
+
+/// t-1158: a second review recorded as due before alerts existed (its due
+/// event is in the log, its alert is not) still posts its alert.
+#[test]
+fn a_due_recorded_before_the_alert_existed_still_posts() {
+    let world = second_review_world(&[("b-1", "b")]);
+    let conductor = second_review_conductor(&world);
+    world.git.set_changed_paths(&[".github/workflows/ci.yml"]);
+    // A first ticket shows the head and the due a second one will reach.
+    let first = world.ticket(TicketKind::Task, &[]);
+    drive_with(&world, &conductor, first);
+    drive_with(&world, &conductor, first);
+    let head = pushed_head(&world, first);
+    assert_eq!(surveyor_posts(&world).len(), 1);
+
+    // The fake git numbers its commits: the next ticket pushes the next one.
+    let next = format!("c{}", head[1..].parse::<u32>().unwrap() + 1);
+    let second = world.ticket(TicketKind::Task, &[]);
+    append(
+        &world,
+        second,
+        &Event::SecondReviewDue {
+            head: sha(&next),
+            paths: Vec::new(),
+            check: vec![".github/workflows/ci.yml".to_string()],
+            role: "surveyor".to_string(),
+        },
+    );
+    for _ in 0..3 {
+        drive_with(&world, &conductor, second);
+    }
+    assert_eq!(pushed_head(&world, second), next);
+    let posts = surveyor_posts(&world);
+    assert_eq!(posts.len(), 2, "{posts:?}");
+    assert_eq!(posts[1].ticket, Some(second));
+}
+
+/// t-1158: a head that changes a workflow waits on the role's approval and
+/// posts exactly one alert to the role, naming the ticket, the head, the
+/// file and the `yard approve` line; a new head that needs approval posts
+/// a second and resolves the first; approving that head resolves it, which
+/// settles the activation it started.
+#[test]
+fn a_gated_head_replaced_by_an_ungated_one_resolves_its_alert() {
+    let world = second_review_world(&[("b-1", "b")]);
+    let conductor = second_review_conductor(&world);
+    world.git.set_changed_paths(&[".github/workflows/ci.yml"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    drive_with(&world, &conductor, ticket);
+    drive_with(&world, &conductor, ticket);
+    let head = pushed_head(&world, ticket);
+    let posts = surveyor_posts(&world);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(world.store.topic(posts[0].id).unwrap().open);
+
+    // The new head no longer touches a named path.
+    conflict_on(&world, &head);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.git.set_branch_diff(&sha(&head), "the first diff\n");
+    world.git.set_branch_diff(&sha("m1"), "another diff\n");
+    world.git.set_changed_paths(&["src/lib.rs"]);
+    drive_with(&world, &conductor, ticket);
+    drive_with(&world, &conductor, ticket);
+    assert_eq!(pushed_head(&world, ticket), "m1");
+    assert!(!world.store.topic(posts[0].id).unwrap().open);
+}
+
+#[test]
+fn a_second_review_posts_once_per_head_and_approval_resolves_it() {
+    let world = second_review_world(&[("b-1", "b")]);
+    let conductor = second_review_conductor(&world);
+    world.git.set_changed_paths(&[".github/workflows/ci.yml"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..3 {
+        assert!(matches!(
+            drive_with(&world, &conductor, ticket),
+            Outcome::Wait {
+                on: Wait::SecondReview(_),
+                ..
+            }
+        ));
+    }
+    let head = pushed_head(&world, ticket);
+    let posts = surveyor_posts(&world);
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let first = &posts[0];
+    assert_eq!(first.kind, yard::store::PostKind::Alert);
+    assert_eq!(first.ticket, Some(ticket));
+    assert_eq!(first.reply_to, None);
+    assert!(first.body.contains(&format!("{ticket}")), "{}", first.body);
+    assert!(
+        first.body.contains(".github/workflows/ci.yml"),
+        "{}",
+        first.body
+    );
+    assert!(
+        first
+            .body
+            .contains(&format!("yard approve {ticket} --head {head}")),
+        "{}",
+        first.body
+    );
+    assert!(world.store.topic(first.id).unwrap().open);
+
+    // A merge of main whose diff differs is a new head that needs approval.
+    conflict_on(&world, &head);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.git.set_branch_diff(&sha(&head), "the first diff\n");
+    world.git.set_branch_diff(&sha("m1"), "another diff\n");
+    drive_with(&world, &conductor, ticket);
+    drive_with(&world, &conductor, ticket);
+    assert_eq!(pushed_head(&world, ticket), "m1");
+    let posts = surveyor_posts(&world);
+    let alerts: Vec<_> = posts
+        .iter()
+        .filter(|post| post.kind == yard::store::PostKind::Alert)
+        .collect();
+    assert_eq!(alerts.len(), 2, "{posts:?}");
+    assert!(alerts[1].body.contains("--head m1"), "{}", alerts[1].body);
+    assert!(!world.store.topic(alerts[0].id).unwrap().open);
+    assert!(world.store.topic(alerts[1].id).unwrap().open);
+
+    approve(&world, ticket, "surveyor", "m1");
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+    assert!(!world.store.topic(alerts[1].id).unwrap().open);
+    assert_eq!(
+        surveyor_posts(&world)
+            .iter()
+            .filter(|p| p.kind == yard::store::PostKind::Alert)
+            .count(),
+        2
+    );
+}

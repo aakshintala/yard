@@ -1531,7 +1531,7 @@ pub(crate) mod tests {
         clip.set_content(ClipboardContent::new("").with_image(image));
         chord(&mut rt, Key::Text("v".into()), cmd_shift());
         frame(&mut rt);
-        assert!(!has(&rt, "chip-name-0"), "the image is not attached");
+        assert!(!has(&rt, "chip-0"), "the image is not attached");
         assert_eq!(thread::draft(&mut rt.state, 10).text, "a ");
         clip.set_content(ClipboardContent::new(""));
         chord(&mut rt, Key::Text("v".into()), cmd_shift());
