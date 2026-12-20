@@ -291,7 +291,13 @@ Preconditions:
 
 ## 8. Backing out
 
-For 14 days after the switch the old tools stay installed and untouched.
+After the switch the old tools stay installed and untouched until all of these hold (owner ruling, 2026-12-20):
+
+- yard has run 3 days with no back-out;
+- one nightly backup push has succeeded at every destination;
+- one daily restore check has passed. The chief of staff runs that check, outside yard; this doc names it only as a condition.
+
+Until then a back-out takes the steps below.
 
 | Step | Detail |
 |---|---|
@@ -302,7 +308,7 @@ For 14 days after the switch the old tools stay installed and untouched.
 
 What a back-out loses: yard's event history for those tickets stays in the store and is not on GitHub; a ticket filed in yard as `internal` has no issue and must be filed by hand.
 
-After 14 days with no back-out the old tools are removed by their own PRs (spec section 7), and `yard export` stays as the way out of yard for any repo.
+Once all three conditions above hold, the old tools are removed by their own PRs (spec section 7), and `yard export` stays as the way out of yard for any repo.
 
 ## 9. Roles and briefs
 
