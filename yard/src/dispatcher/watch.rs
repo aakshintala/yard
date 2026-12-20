@@ -229,6 +229,41 @@ impl Dispatcher {
         Ok(())
     }
 
+    /// The lanes `host` has free now.
+    fn free_lanes(&self, host: &str) -> Result<usize, StoreError> {
+        let lanes = caps(&self.store, &self.config, &self.shared, host)?.lanes as usize;
+        let taking = host_lanes(&self.store, &self.config, &self.shared, host)?
+            .taking
+            .len();
+        Ok(lanes.saturating_sub(taking))
+    }
+
+    /// Read each host's free lanes into `lanes_free_since`: a connected host
+    /// with a free lane keeps its entry or gets `now`; a full or
+    /// disconnected host, or one no longer in `[hosts]`, loses it. The tick
+    /// calls this after it launches, so a lane that frees and refills
+    /// between two watch passes still clears the entry (t-1235).
+    pub(super) fn note_lanes(&mut self, now: Timestamp) -> Result<(), StoreError> {
+        self.lanes_free_since
+            .retain(|host, _| self.config.hosts.contains_key(host));
+        let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
+        for host in hosts {
+            let free = match connected(&self.config, &self.shared, &host) {
+                true => self.free_lanes(&host)?,
+                false => 0,
+            };
+            match free {
+                0 => {
+                    self.lanes_free_since.remove(&host);
+                }
+                _ => {
+                    self.lanes_free_since.entry(host).or_insert(now);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Each watch condition that holds now, with its detail.
     fn watch_holds(&mut self, now: Timestamp) -> Result<BTreeMap<String, String>, StoreError> {
         let mut holds = BTreeMap::new();
@@ -278,15 +313,13 @@ impl Dispatcher {
                 holds.insert(format!("stall:{id}"), detail);
             }
         }
+        self.note_lanes(now)?;
         for host in self.config.hosts.keys() {
-            if !connected(&self.config, &self.shared, host) {
-                self.lanes_free_since.remove(host);
+            // No entry: the host is full or not connected, so nothing is idle.
+            let Some(free_since) = self.lanes_free_since.get(host).copied() else {
                 continue;
-            }
-            let lanes = caps(&self.store, &self.config, &self.shared, host)?.lanes as usize;
-            let taking = host_lanes(&self.store, &self.config, &self.shared, host)?
-                .taking
-                .len();
+            };
+            let free = self.free_lanes(host)?;
             let only = only_marked(&self.config, &self.shared, host);
             let kind = kinds::host_kind(&self.config, &self.shared, host);
             let mut placeable: Vec<(TicketId, Timestamp)> = Vec::new();
@@ -308,12 +341,6 @@ impl Dispatcher {
                     placeable.push((wait.ticket, wait.since));
                 }
             }
-            let free = lanes.saturating_sub(taking);
-            if free == 0 {
-                self.lanes_free_since.remove(host);
-                continue;
-            }
-            let free_since = *self.lanes_free_since.entry(host.clone()).or_insert(now);
             if let Some(detail) = idle(free, free_since, &placeable, now) {
                 holds.insert(format!("idle:{host}"), detail);
             }
