@@ -355,3 +355,12 @@ fn ci_and_the_scripts_hold_no_size_gate() {
             .exists()
     );
 }
+
+#[test]
+fn the_check_runs_the_listed_guard_for_a_workspace_it_touches() {
+    let text = would_run(&["yard/src/conductor/mod.rs"]);
+    assert!(
+        text.contains("check-listed"),
+        "local-check never runs quarantine-skips.sh --check-listed (t-1252)\n{text}"
+    );
+}
