@@ -181,6 +181,9 @@ pub struct Facts {
     /// Each finding's latest evidence, with the fix job that gave it, in
     /// the order the findings first got one.
     pub evidence: Vec<(FindingId, JobId, String)>,
+    /// The latest free evidence a fix gave, keyed by no finding, with the
+    /// fix job that gave it (t-1237).
+    pub free_evidence: Option<(JobId, String)>,
     /// Each finding's cause, from the last `review.done` or `verify.done`
     /// that set it. A finding with none reads as `implementation`.
     pub causes: Vec<(FindingId, Cause)>,

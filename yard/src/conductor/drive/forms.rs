@@ -376,6 +376,49 @@ pub(super) fn form_evidence(form: &serde_json::Value) -> Vec<(FindingId, String)
         .collect()
 }
 
+/// A fix form's free `evidence`: one text, keyed by no finding (t-1237).
+pub(super) fn form_free_evidence(form: &serde_json::Value) -> Option<String> {
+    let text = form["evidence"].as_str()?.trim_end();
+    (!text.trim().is_empty()).then(|| text.to_string())
+}
+
+/// The verify brief's lines on a fix's free evidence, keyed by no finding,
+/// after its claims; nothing when no fix gave any (t-1237).
+pub(super) fn free_evidence_note(free: Option<&(JobId, String)>) -> String {
+    match free {
+        Some((job, text)) => format!(
+            "\n\nEvidence from fix job {job}, keyed by no finding, a claim to check:\n\n{}",
+            describe::quoted(text, "")
+        ),
+        None => String::new(),
+    }
+}
+
+/// The verify brief's section for a verify sent no finding: a role placed
+/// the ticket at fix under `decision` (its name and text) with none open,
+/// so the verify judges the fix against that decision and has no id to
+/// name (t-1237). Nothing when a finding was sent.
+pub(super) fn no_findings_note(sent_any: bool, decision: Option<(&str, &str)>) -> String {
+    if sent_any {
+        return String::new();
+    }
+    let placed = match decision {
+        Some((name, text)) => format!(
+            "A role placed the ticket at fix under decision {name}, with no finding open: \
+             {text}\n\nJudge the fix against that decision."
+        ),
+        None => "Judge the fix against the ticket and its decisions.".to_string(),
+    };
+    format!(
+        "\n\n## No finding was sent\n\nNo open finding was sent to this verify. {placed} \
+         There is no finding id to name: give `findings` as `{{}}`. When the fix does what \
+         was asked, end with `approved`: `{{\"findings\": {{}}}}`. When it does not, give \
+         each way it falls short in `new`, one string each, citing its `<path>:<line>` \
+         where there is one, and end with `findings`: \
+         `{{\"findings\": {{}}, \"new\": [\"...\"]}}`."
+    )
+}
+
 /// The open findings for a verify, each with the last fix's claim beside it,
 /// its latest evidence and the last fix's notes on its evidence:
 /// those it was sent and claimed no fix for first, then the rest in order.

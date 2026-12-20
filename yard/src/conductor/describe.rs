@@ -30,6 +30,9 @@ pub struct Parts<'a> {
     /// Each finding's latest `EVIDENCE` block: the finding, the fix job
     /// that gave it and its text.
     pub evidence: Vec<(FindingId, JobId, String)>,
+    /// The latest free evidence a fix gave, keyed by no finding (t-1237):
+    /// the fix job that gave it and its text.
+    pub free_evidence: Option<(JobId, String)>,
     /// Each merge of main that conflicted and a fix job repaired: the main
     /// commit, the files, the repair commit and its review.
     pub repairs: Option<&'a str>,
@@ -52,7 +55,7 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
     };
     let block = |lines: &Option<Vec<String>>| lines.as_deref().map(list).unwrap_or_default();
     let evidence = || {
-        if parts.evidence.is_empty() {
+        if parts.evidence.is_empty() && parts.free_evidence.is_none() {
             return String::new();
         }
         let entries: Vec<String> = parts
@@ -64,6 +67,12 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
                     quoted(text, "  ")
                 )
             })
+            .chain(parts.free_evidence.iter().map(|(job, text)| {
+                format!(
+                    "- For the fix, from fix job {job}:\n\n{}",
+                    quoted(text, "  ")
+                )
+            }))
             .collect();
         format!(
             "What a fix job measured or found for a finding that asked for it, \
@@ -330,6 +339,7 @@ mod tests {
                 JobId(812),
                 "200 of 200 runs passed".to_string(),
             )],
+            free_evidence: None,
             repairs: Some("- main m1, conflicted in src/a.rs, repaired as c1: reviewed."),
             forgiven: None,
             note: Some("A note."),
@@ -383,6 +393,7 @@ mod tests {
                 JobId(812),
                 "200 of 200 runs passed".to_string(),
             )],
+            free_evidence: None,
             repairs: Some("- main m1, conflicted in src/a.rs, repaired as c1: reviewed."),
             forgiven: None,
             note: Some("A note."),
@@ -414,6 +425,23 @@ mod tests {
         assert_eq!(
             render(&shipped, &headless),
             "It breaks when full.\n\n## Done when\n\n- [ ] a test"
+        );
+    }
+
+    /// t-1237: a fix sent no finding gives its evidence as one text, and
+    /// the body lists it under `## Evidence`.
+    #[test]
+    fn free_evidence_from_a_fix_reaches_the_evidence_section() {
+        let parts = Parts {
+            ticket_body: TICKET,
+            free_evidence: Some((JobId(25415), "20 runs: 20 passed".to_string())),
+            ..Parts::default()
+        };
+        let body = render(&PrTemplate::default(), &parts);
+        assert!(
+            body.contains("## Evidence\n\n")
+                && body.contains("- For the fix, from fix job 25415:\n\n  > 20 runs: 20 passed"),
+            "{body}"
         );
     }
 

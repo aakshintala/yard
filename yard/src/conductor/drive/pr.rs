@@ -620,7 +620,11 @@ impl Conductor<'_> {
                 None => None,
             },
         };
-        let evidence = Facts::fold(&self.events(ticket.id)?).evidence;
+        let Facts {
+            evidence,
+            free_evidence,
+            ..
+        } = Facts::fold(&self.events(ticket.id)?);
         let forgiven = self.forgiven_note(ticket.id)?;
         Ok(make(
             ticket,
@@ -633,6 +637,7 @@ impl Conductor<'_> {
                 weakened,
                 decisions,
                 evidence,
+                free_evidence,
                 repairs,
                 forgiven: forgiven.as_deref(),
                 note: None,

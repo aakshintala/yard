@@ -1171,6 +1171,9 @@ impl Conductor<'_> {
                 }),
             }
         }
+        if let Some(text) = form_free_evidence(&form) {
+            events.push(Event::FixEvidence { job, text });
+        }
         events.push(Event::Fixed {
             job,
             commit,
@@ -1260,11 +1263,30 @@ impl Conductor<'_> {
         };
         let findings = self.store.open_findings(ticket.id)?;
         let claims = self.author_claims(ticket)?;
+        // A fix a placement sent no finding: the verify judges it against
+        // the placing decision, and names no id (t-1237).
+        let decision = match (&facts.placed_decision, findings.is_empty()) {
+            (Some(name), true) => self
+                .store
+                .decisions(ticket.id)?
+                .into_iter()
+                .find(|ruled| ruled.name() == *name)
+                .map(|ruled| (name.clone(), ruled.text))
+                .or_else(|| Some((name.clone(), String::new()))),
+            _ => None,
+        };
+        let placed = no_findings_note(
+            !findings.is_empty(),
+            decision
+                .as_ref()
+                .map(|(name, text)| (name.as_str(), text.as_str())),
+        );
         let brief = format!(
             "{brief}\n\n{claims}\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's \
              claims, one per finding it named (`fixed`, `not_a_defect` or `cannot`, \
-             with its line), to check, not facts:\n\n{report}{}{}\n\n## Title limit\n\n\
-             Each title in `titles` is at most {} characters.",
+             with its line), to check, not facts:\n\n{report}{}{}{}{placed}\n\n\
+             ## Title limit\n\nEach title in `titles` is at most {} characters.",
+            free_evidence_note(facts.free_evidence.as_ref()),
             unmatched_notes(&findings, facts),
             unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
             self.settings().title_max(),

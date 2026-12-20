@@ -214,6 +214,7 @@ impl Facts {
                 Event::Verified { .. }
                 | Event::Reviewed { .. }
                 | Event::FindingEvidence { .. }
+                | Event::FixEvidence { .. }
                 | Event::PipelineSmell { .. }
                     if matches!(repeated, Some((Event::Fixed { .. }, _))) => {}
                 _ => match &mut repeated {
@@ -950,6 +951,9 @@ impl Facts {
                         Some(entry) => *entry = (*finding, *job, text.clone()),
                         None => facts.evidence.push((*finding, *job, text.clone())),
                     }
+                }
+                Event::FixEvidence { job, text } => {
+                    facts.free_evidence = Some((*job, text.clone()));
                 }
                 Event::Verified {
                     job,
