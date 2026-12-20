@@ -408,6 +408,14 @@ A run is matched against yardd's open fix tickets by those names (D-552-1):
 
 A new ticket is a bug filed by yardd, `urgent` and marked `fixes_main` (order.md section 4), in one transaction with its `main_fix.filed`. Its body names the run and its failed checks, the range `<green>..<head>` with the commits in it (or says no green run was found in the 30), the failing tests, and the last 40 lines of each counted job's log. A green run closes nothing: the ticket closes when its fix merges, like any other.
 
+### One failure on many tickets
+
+When one test fails on two or more tickets of a repo within that repo's `failure_group_hours` (repos.md section 2, default 24), yardd alerts the repo's role once (t-1213, D-1213-1). It lives in `src/store/failure_groups.rs` (`Store::group_failures`), which the dispatcher runs for each repo every tick (`src/dispatcher/upkeep.rs`). It is a query over the store, not over GitHub, and names no CI job: a failure is a test identity, the `new` tests of a `wait_ci.failed` and the `test` of each `flake.seen` (a pass on rerun included), so a job whose log names no test counts as `job:<workflow>/<job>`. A failure forgiven because main was already red on it is not counted: `wait_ci.failed` lists it under `old`, not `new`. "Same cause" means the same test identity for now; a structured cause is left out.
+
+The alert is a `yardd` post of kind `alert` to the repo's role (`[repos.<name>] role`, else its triage role) naming the test and the tickets, and the open ticket that covers the test when one does: its open flake ticket, an open ticket main's quarantine lists it under (one with its `flake.sighted`), or the repo's open `fixes_main` ticket. `ci.failure_grouped` {`test`, `tickets`, `post`, `covered`} on the group's newest ticket records it, and no second alert for that test and repo is posted while one is within the window. Past the window, the test alerts again only once two tickets have failed on it inside the new window.
+
+A failure of a test whose flake ticket is closed reopens that ticket rather than filing a new one; contracts.md's flake ticket paragraph and move.md section 4a hold the rule.
+
 ## 6. Measures
 
 The trial of this design needs these numbers, each from the store:

@@ -144,7 +144,7 @@ impl Store {
         {
             return Ok(false);
         }
-        let close = json!({ "reason": QUIET, "by": super::YARDD });
+        let close = json!({ "reason": QUIET, "by": super::commitments::YARDD });
         self.append_event(ticket, "close.requested", &close)?;
         tx.execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
         tx.commit()?;
@@ -196,15 +196,106 @@ impl Store {
             if !self.closed_quiet(ticket)? {
                 return Ok(false);
             }
-            self.conn.execute(
-                "UPDATE tickets SET state = ?2 WHERE id = ?1",
-                params![ticket.0, super::text(&TicketState::Open)?],
-            )?;
-            self.clear_hold(ticket, None)?;
-            self.open_blocks_of(ticket)?;
-            self.append_event(ticket, TICKET_REOPENED, &json!({ "by": by }))?;
+            self.reopen(ticket, &json!({ "by": by }))?;
             Ok(true)
         })
+    }
+
+    /// Open closed `ticket` again with `reopened` as its `ticket.reopened`:
+    /// state `open`, no hold of any kind, in the caller's transaction.
+    fn reopen(&self, ticket: TicketId, reopened: &Value) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE tickets SET state = ?2 WHERE id = ?1",
+            params![ticket.0, super::text(&TicketState::Open)?],
+        )?;
+        self.clear_hold(ticket, None)?;
+        self.open_blocks_of(ticket)?;
+        self.append_event(ticket, TICKET_REOPENED, reopened)?;
+        Ok(())
+    }
+
+    /// Open again `ticket`, the closed flake ticket of `test`, because yard
+    /// recorded `test` failing on ticket `on` (D-1213-1): whatever its close
+    /// reason, unless the test's newest filing is a host ticket closed for a
+    /// reason other than [`QUIET`], which a new flake ticket replaces.
+    /// `ticket.reopened` carries `test`, `on`, the close's `reason` (`fixed`
+    /// for a close by merge with none) and `fix`, the PR that merged before
+    /// the close or `null`; and a note to the repo's role on the ticket says
+    /// the same. Like a quiet reopen, the ticket starts again at its claim
+    /// and diagnosis. In the caller's transaction or its own. Returns
+    /// whether it opened it.
+    pub fn reopen_sighted(
+        &self,
+        ticket: TicketId,
+        test: &str,
+        on: TicketId,
+    ) -> Result<bool, StoreError> {
+        self.joined(|| {
+            let row = self.ticket(ticket)?;
+            if row.state != TicketState::Closed {
+                return Ok(false);
+            }
+            let events = self.events(ticket)?;
+            // Only the latest run counts: an earlier run's close and merge
+            // were undone by its own reopening.
+            let current = events
+                .iter()
+                .rposition(|event| event.name == TICKET_REOPENED)
+                .map_or(0, |at| at + 1);
+            let run = &events[current..];
+            let reason = last_close_reason(run).unwrap_or_else(|| "fixed".to_string());
+            if reason != QUIET && self.filed_as_host(test)? {
+                return Ok(false);
+            }
+            let fix = run
+                .iter()
+                .rev()
+                .find(|event| event.name == "merge.done")
+                .and_then(|event| event.payload.get("pr").and_then(Value::as_u64));
+            let reopened = json!({
+                "by": super::commitments::YARDD,
+                "test": test,
+                "on": on,
+                "reason": reason,
+                "fix": fix,
+            });
+            self.reopen(ticket, &reopened)?;
+            // One post template (console-api.md): a short headline, the
+            // failure and the close on lines of their own.
+            let mut body = format!(
+                "Reopened: its test failed again\n\n\
+                 Test: {test}, failed on {on}\nClosed as {reason}"
+            );
+            if let Some(pr) = fix {
+                body.push_str(&format!(" after its fix, PR #{pr}, merged"));
+            }
+            body.push_str(". It starts again at diagnose.");
+            self.new_post(&super::NewPost {
+                sender: super::commitments::YARDD.to_string(),
+                addressee: Some(self.repo_role(&row.repo)),
+                kind: super::PostKind::Post,
+                ticket: Some(ticket),
+                reply_to: None,
+                body,
+            })?;
+            Ok(true)
+        })
+    }
+
+    /// Whether the newest filing of `test` is a `host.filed`.
+    fn filed_as_host(&self, test: &str) -> Result<bool, StoreError> {
+        let name: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT name FROM events
+                 WHERE name IN ('flake.filed', 'host.filed')
+                   AND json_extract(payload, '$.test') = ?1
+                 ORDER BY seq DESC LIMIT 1",
+                [test],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(name.as_deref() == Some("host.filed"))
     }
 
     /// Note on a flake ticket that `test` was sighted while its [`QUIET`]
@@ -318,7 +409,7 @@ impl Store {
         if !sighted {
             return Ok(false);
         }
-        self.reopen_quiet(ticket, super::YARDD)
+        self.reopen_quiet(ticket, super::commitments::YARDD)
     }
 
     /// Whether `ticket` was reopened and its issue not yet opened again on

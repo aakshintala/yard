@@ -143,12 +143,15 @@ pub enum Event {
     /// merge closes no issue (`docs/design/move.md`, section 4a).
     #[serde(rename = "capture.filed")]
     CaptureFiled { capture: TicketId, by: String },
-    /// A sighting comment on the issue of a ticket closed `quiet` opened the
-    /// ticket again: the close and its after-merge steps stand no more. The
-    /// record continues, the position goes to `diagnose` with no hold and no
-    /// park, and the diagnose brief carries the earlier `ruled_out`. Nothing
-    /// earlier is cleared. No other close is reopened: a sighting after any
-    /// other close files a new flake ticket that names the closed one
+    /// A sighting opened a closed flake ticket again: a sighting comment on
+    /// the issue of a ticket closed `quiet`, or yard recording the test fail
+    /// again after the test's flake ticket closed for any reason (D-1213-1).
+    /// The close, any merged fix and its after-merge steps stand no more.
+    /// The record continues, the position goes to `diagnose` with no hold
+    /// and no park, and the diagnose brief carries the earlier `ruled_out`.
+    /// Nothing earlier is cleared. Yard's own reopening also carries `test`,
+    /// `on` (the ticket it failed on), the close's `reason` and `fix` (the
+    /// PR merged before the close, or `null`); the fold reads only `by`
     /// (`docs/design/move.md`, 4a).
     #[serde(rename = "ticket.reopened")]
     TicketReopened { by: String },
