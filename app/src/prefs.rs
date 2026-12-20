@@ -206,6 +206,27 @@ pub(crate) mod tests {
         assert_eq!(written, old());
     }
 
+    /// Whether the scan skips a source file: this file, a file named `*tests.rs`, or a file whose
+    /// parent directory's name ends in `tests` (`thread/tests/`, `ui_tests/`). The directory's own
+    /// name is compared, never a substring of the path.
+    fn scan_skips(path: &std::path::Path) -> bool {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let in_tests_dir = path
+            .parent()
+            .and_then(|parent| parent.file_name())
+            .is_some_and(|dir| dir.to_string_lossy().ends_with("tests"));
+        !name.ends_with(".rs") || name == "prefs.rs" || name.ends_with("tests.rs") || in_tests_dir
+    }
+
+    #[test]
+    fn the_scan_skips_files_under_a_tests_directory_only() {
+        use std::path::Path;
+        assert!(scan_skips(Path::new("src/x/tests/draft.rs")));
+        assert!(scan_skips(Path::new("src/x/ui_tests/draft.rs")));
+        assert!(!scan_skips(Path::new("src/x/testsuite.rs")));
+        assert!(!scan_skips(Path::new("src/x/y.rs")));
+    }
+
     /// No module outside this one reads or writes a stored value through Rune's `Prefs` itself: its
     /// `get` and `set` take `crate::prefs` instead, so the stored form has one owner (D-943-1).
     #[test]
@@ -217,8 +238,7 @@ pub(crate) mod tests {
                     walk(&path, found);
                     continue;
                 }
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                if !name.ends_with(".rs") || name == "prefs.rs" || name.ends_with("tests.rs") {
+                if scan_skips(&path) {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
