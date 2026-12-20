@@ -612,6 +612,53 @@ fn a_moved_ticket_at_the_ci_wait_makes_its_worktree_before_the_host_check_runs_g
     );
 }
 
+/// A pass at the CI wait for a ticket just moved to this host asks git
+/// nothing of the old host's recorded worktree, the already-on-main look
+/// included (t-1192): the worktree is made here first.
+#[test]
+fn a_moved_ticket_at_the_ci_wait_is_not_looked_at_on_the_old_path_for_main() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.run(ticket);
+    let recorded = world.git.worktree(REPO, ticket).unwrap();
+    let host = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .iter()
+        .find(|event| event.name == "placed")
+        .map(|event| event.payload["host"].as_str().unwrap().to_string())
+        .unwrap();
+    let payload =
+        serde_json::json!({ "from": "gone", "to": host, "by": "yardd", "saved": "abc123" });
+    world
+        .store
+        .append_event(ticket, "placement.moved", &payload)
+        .unwrap();
+    world.git.locate_next(Located::Rerooted {
+        worktree: Worktree {
+            path: std::path::PathBuf::from("destination/worktrees/moved"),
+            branch: recorded.branch.clone(),
+        },
+        commit: sha("c1"),
+    });
+    // Main carries the change: a look on the old path closes the ticket.
+    world.git.set_already_on_main(Some(yard::ports::git::OnMain { commit: None }));
+
+    let _ = checked_on(&world, &mac, "test-host").run(ticket);
+
+    let record = world.record(ticket);
+    let close = record.iter().position(|name| name == "close.requested");
+    let rerooted = record.iter().position(|name| name == "worktree.rerooted");
+    assert!(
+        close.is_none() || rerooted.is_some_and(|at| close.unwrap() > at),
+        "the old path was read before the reroot: {record:?}"
+    );
+}
+
 /// A ticket that ran a host check on the mac has its check worktree there
 /// removed when it closes (t-1065): the close removes only the ticket's own
 /// host's worktree, so the mac keeps the `t-N-check` checkout.
