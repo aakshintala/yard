@@ -1319,3 +1319,89 @@ fn with_the_job_cap_at_0_a_held_tickets_next_job_does_not_start() {
     let job = job.iter().find(|job| job.id == held.id).unwrap();
     assert!(job.handle.is_some(), "{job:?}");
 }
+
+/// P-9481, worker.md section 6a: a jobs cap of 0 stops every job on its
+/// host, a red main's fix included, on a host in `yardd` and on a remote
+/// worker's host alike. Over a role's cap of 1 that is full, with a ceiling
+/// of 2, the fix still starts.
+#[test]
+fn a_red_mains_fix_starts_over_a_job_cap_of_1_but_not_over_0() {
+    use yard::service::gate::{JobAsk, Rank};
+    let world = World::with("fix-over-job-cap", |text| {
+        text.replacen("lanes = 2\n", "lanes = 3\n", 1)
+            .replacen("# jobs = 2\n", "jobs = 2\n", 1)
+            .replacen(
+                "\n[github]\n",
+                "\n[hosts.far-host]\nlanes = 3\nbuilds = 1\njobs = 2\nworker_token = \"keys/far.token\"\n\n[github]\n",
+                1,
+            )
+            .replacen("[service]\n", "[service]\nworker_listen = \"127.0.0.1:7979\"\n", 1)
+    });
+    let _peer = fake_worker_jobs(
+        &world.shared,
+        "far-host",
+        &["example/widgets"],
+        Some(3),
+        Some(2),
+        false,
+    );
+    let ask = |ticket: i64, fix: bool| JobAsk {
+        ticket: Some(TicketId(ticket)),
+        repo: "example/widgets".to_string(),
+        fix,
+    };
+    let rank = |ticket: i64, fix: bool| Rank {
+        level: yard::types::Priority::Normal,
+        not_fix: !fix,
+        fixes_main_at: None,
+        urgent_at: None,
+        unmarked: true,
+        unclaimed: false,
+        claimed_at: None,
+        ticket: TicketId(ticket),
+    };
+    for host in ["lane-host", "far-host"] {
+        let slots = world.shared.slots(host);
+        let apply = |jobs: &str| {
+            world.ask(&["caps", "--host", host, "--jobs", jobs]);
+            let lanes = yard::dispatcher::caps(&world.store, world.config(), &world.shared, host)
+                .unwrap()
+                .lanes;
+            let caps = yard::dispatcher::job_caps(
+                &world.store,
+                world.config(),
+                &world.shared,
+                host,
+                lanes,
+            )
+            .unwrap();
+            assert_eq!(caps.ceiling, Some(2), "{host}: {caps:?}");
+            slots.set_job_caps(caps.cap, caps.ceiling);
+        };
+        let take = |key: &str, ticket: i64, fix: bool| {
+            slots.take_job(
+                key,
+                &ask(ticket, fix),
+                rank(ticket, fix),
+                &Default::default(),
+            )
+        };
+        // Cap 0: nothing starts, the fix neither.
+        apply("0");
+        assert!(
+            take("fix-0", 1, true).is_err(),
+            "{host}: a fix started at cap 0"
+        );
+        assert_eq!(slots.jobs_in_use(), 0, "{host}");
+        // Cap 1, full by another ticket's job: the fix goes over it.
+        apply("1");
+        // The fix that waited at cap 0 is dropped as a waiter, so it keeps
+        // no slot from the other ticket.
+        let dropped = std::collections::HashMap::from([(TicketId(1), None)]);
+        let first = slots.take_job("other", &ask(2, false), rank(2, false), &dropped);
+        assert!(first.is_ok(), "{host}: {first:?} {:?}", slots.jobs_in_use());
+        assert!(take("other-2", 3, false).is_err(), "{host}");
+        assert!(take("fix-1", 1, true).is_ok(), "{host}: no fix over cap 1");
+        assert_eq!(slots.jobs_in_use(), 2, "{host}");
+    }
+}
