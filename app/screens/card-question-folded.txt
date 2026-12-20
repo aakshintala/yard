@@ -26,18 +26,18 @@ question-34 "" 54 1646 320 277 bg=#e0e0e0 ink=#202020
 - "Move the queue now, or after the third box worker?" 94 1658 30 200 bg=#e0e0e0 ink=#202020
 - "A. Move now with 2 workers" 140 1752 147 12 bg=#e0e0e0 ink=#008020
 - "Show" 315 1748 35 20 bg=#e0e0e0 ink=#202020
-- "The \u{2066}box's\u{2069} disk is fast enough that 2 workers keep up with a normal day." 66 1866 296 45 bg=#e0e0e0 ink=#202020
+- "The box's disk is fast enough that 2 workers keep up with a normal day." 66 1866 296 45 bg=#e0e0e0 ink=#202020
 - "Switchyard copied in design." 16 1928 358 12 bg=#e0e0e0 ink=#808080
 - "Reply" 39 1979 29 12 bg=#e0e0e0 ink=#202020
 - "Coordinator" 54 1956 74 20 bg=#e0e0e0 ink=#202020
 - "10:40" 134 1960 29 12 bg=#e0e0e0 ink=#808080
-- "Same cause as \u{2066}#50\u{2069}: the run \u{2066}folder's\u{2069} path was too long. The config fix is in." 54 1978 320 45 bg=#e0e0e0 ink=#202020
+- "Same cause as #50: the run folder's path was too long. The config fix is in." 54 1978 320 45 bg=#e0e0e0 ink=#202020
 - "Reply" 39 2058 29 12 bg=#e0e0e0 ink=#202020
 mark-owner "" 16 2035 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 2043 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 2035 24 20 bg=#e0e0e0 ink=#202020
 - "10:52" 84 2039 28 12 bg=#e0e0e0 ink=#808080
-- "A third slower is fine for a week. Go ahead, \u{2066}@flywheel\u{2069}.\u{a0}\u{e000}" 54 2057 320 45 bg=#e0e0e0 ink=#202020
+- "A third slower is fine for a week. Go ahead, \u{2068}@flywheel\u{2069}.\u{a0}\u{e000}" 54 2057 320 45 bg=#e0e0e0 ink=#202020
 reply "" 18 2217 354 51 bg=#e0e0e0 ink=#808080
 send "" 316 2268 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#806000
