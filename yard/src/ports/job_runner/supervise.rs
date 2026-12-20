@@ -1044,6 +1044,33 @@ mod tests {
         assert!(!record.exists());
     }
 
+    /// Two checkouts whose one workspace crate differs, the second's source
+    /// older than the first's build, checked in turn into one target
+    /// directory through `run_into`: each links its own source.
+    #[test]
+    fn two_checks_in_turn_in_one_target_directory_each_link_their_own_source() {
+        use super::super::build_tree::tests as trees;
+        let root = crate::testing::TempDir::new("supervise", "cross-tree");
+        let (one, two, target) = (root.join("one"), root.join("two"), root.join("target"));
+        trees::tree(&one, "A", None);
+        trees::tree(&two, "B", None);
+        trees::age(&two.join("src/main.rs"));
+        let check = |name: &str, lane: &Path| {
+            let said = root.join(format!("said-{name}"));
+            let script = format!(
+                "RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= CARGO_TARGET_DIR='{}' cargo run -q --offline > '{}'",
+                target.display(),
+                said.display()
+            );
+            assert_eq!(check_in(&root.join(name), lane, &target, &script), "0");
+            fs::read_to_string(said).unwrap().trim().to_string()
+        };
+        assert_eq!(check("a", &one), "A");
+        assert_eq!(check("b", &two), "B", "linked the other tree's crate");
+        trees::age(&one.join("src/main.rs"));
+        assert_eq!(check("c", &one), "A", "linked the other tree's crate");
+    }
+
     /// A job dir naming a checkout gets that checkout's peak size in its
     /// `measure`, not its size at the end: the command fills 5 MB there,
     /// holds it until the sampler has read the checkout twice since it was

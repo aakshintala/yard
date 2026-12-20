@@ -1925,6 +1925,78 @@ mod tests {
         }
     }
 
+    /// Two lanes whose one workspace crate differs, the second's source older
+    /// than the first's build, built in turn through the guard into the
+    /// slot's one target directory: each links its own source, in `slot` and
+    /// `slot_copy` alike. Without the clean before the build the second
+    /// links the first's crate.
+    #[test]
+    fn two_lanes_built_in_turn_through_the_guard_each_link_their_own_source() {
+        use crate::ports::job_runner::build_tree::tests as trees;
+        for mode in ["slot", "slot_copy"] {
+            let root = crate::testing::TempDir::new("slot", "cross-tree");
+            let (one, two) = (
+                root.join("worktrees/o/r/t-1"),
+                root.join("worktrees/o/r/t-2"),
+            );
+            trees::tree(&one, "A", None);
+            trees::tree(&two, "B", None);
+            trees::age(&two.join("src/main.rs"));
+            let run = |lane: &Path, said: &Path| {
+                let taken = serde_json::json!({
+                    "repo": "o/r", "slot": 1, "job_build_dir": mode,
+                    "check_env": ["CARGO_TARGET_DIR={slot_dir}/target"], "copy_back": false,
+                });
+                let script = format!(
+                    "RUSTC_WRAPPER= CARGO_BUILD_RUSTC_WRAPPER= cargo run -q --offline > '{}'",
+                    said.display()
+                );
+                let to_record = std::cell::RefCell::new(None);
+                let hold = copy::Hold::default();
+                let (_gone, rx) = mpsc::channel::<()>();
+                let mut command = crate::testing::toolchain_command("sh");
+                command.args(["-c", &script]).current_dir(lane);
+                let code = run_guarded(
+                    &mut command,
+                    None,
+                    &rx,
+                    &Steps {
+                        record: &|| true,
+                        claim: &|| Claimed::Taken,
+                        env: &|| {
+                            let (env, made, _) = slot_env(&taken, lane)?;
+                            to_record.replace(tree_to_record(&env, made.as_ref(), lane));
+                            hold.set(made);
+                            Ok(env)
+                        },
+                        dir: &|| hold.dir(lane),
+                        started: &|_| true,
+                        ended: &|| {},
+                        built: &|| record_built(to_record.borrow().as_ref()),
+                        free: &|| {
+                            hold.copy_back(|| Ok::<_, String>(()));
+                        },
+                        late: &|| false,
+                    },
+                );
+                assert_eq!(code, 0, "{mode}");
+                std::fs::read_to_string(said).unwrap().trim().to_string()
+            };
+            assert_eq!(run(&one, &root.join("said-1")), "A", "{mode}");
+            assert_eq!(
+                run(&two, &root.join("said-2")),
+                "B",
+                "{mode}: linked the other tree's crate"
+            );
+            trees::age(&one.join("src/main.rs"));
+            assert_eq!(
+                run(&one, &root.join("said-3")),
+                "A",
+                "{mode}: linked the other tree's crate"
+            );
+        }
+    }
+
     #[test]
     fn under_slot_copy_the_command_runs_in_the_copy_and_its_changes_come_back_before_the_free() {
         let root = crate::testing::TempDir::new("slot", "copy-guard");

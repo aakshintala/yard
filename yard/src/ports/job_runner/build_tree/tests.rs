@@ -8,14 +8,14 @@ use std::time::{Duration, SystemTime};
 use super::*;
 
 /// A fresh scratch directory, removed when the test ends.
-fn scratch(name: &str) -> crate::testing::TempDir {
+pub(crate) fn scratch(name: &str) -> crate::testing::TempDir {
     crate::testing::TempDir::new("build-tree", name)
 }
 
 /// A git worktree at `dir` holding the package `same` 0.1.0, whose binary
 /// prints `says`, with an optional path dependency outside it and its lock
 /// file.
-fn tree(dir: &Path, says: &str, dep: Option<&Path>) {
+pub(crate) fn tree(dir: &Path, says: &str, dep: Option<&Path>) {
     fs::create_dir_all(dir.join("src")).unwrap();
     let dep = dep.map_or(String::new(), |dep| {
         format!(
@@ -66,7 +66,7 @@ fn dep(dir: &Path) {
     fs::write(dir.join("src/lib.rs"), "pub fn one() -> u8 { 1 }\n").unwrap();
 }
 
-fn age(path: &Path) {
+pub(crate) fn age(path: &Path) {
     let old = SystemTime::UNIX_EPOCH + Duration::from_secs(1_546_300_800); // 2019
     fs::File::options()
         .write(true)
@@ -76,7 +76,7 @@ fn age(path: &Path) {
         .unwrap();
 }
 
-fn env() -> Vec<(String, String)> {
+pub(crate) fn env() -> Vec<(String, String)> {
     // The test's own build settings are not the scratch build's.
     vec![
         ("RUSTC_WRAPPER".to_string(), String::new()),
