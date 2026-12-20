@@ -537,6 +537,80 @@ fn on_the_iphone_a_long_press_shows_the_reaction_pill_above_the_menu() {
     );
 }
 
+/// On a short iPhone window the menu of a Direct message fits neither under a post nor above its
+/// pill, whatever the post's place: it stays inside the window and clear of the pill, which stays
+/// tappable and inside the window too.
+#[test]
+fn on_a_short_iphone_the_menu_stays_in_the_window_and_clear_of_the_pill() {
+    let fake = Arc::new(Fake::console());
+    let mut tried = 0;
+    for height in (400..=640).step_by(8) {
+        let size = (320.0, height as f32);
+        let mut rt = opened(&fake, size, 90);
+        // The harness takes only its 390 by 844 window for a phone; this one is laid out as on it.
+        rt.update(|st, _| st.device.phone = true);
+        frames(&mut rt, 5);
+        for post in ["acts-90", "acts-91"] {
+            // A post whose middle is under the bar or the box cannot be pressed.
+            let [_, y, _, h] = rect(&rt, &format!("{post}-row"));
+            if y + h / 2.0 < 80.0 || y + h / 2.0 > size.1 - 140.0 {
+                continue;
+            }
+            tried += 1;
+            long_press(&mut rt, post);
+            let at = format!("{post} in a {height} high window");
+            assert!(has(&rt, "post-menu-reactions"), "{at}: {:?}", keys(&rt));
+            let [_, pill_y, _, pill_h] = rect(&rt, "post-menu-reactions");
+            let [_, menu_y, _, menu_h] = rect(&rt, "post-menu-menu");
+            assert!(pill_y >= 0.0 && menu_y >= 0.0, "{at}: off the top");
+            assert!(
+                pill_y + pill_h <= size.1,
+                "{at}: the pill runs off the foot"
+            );
+            assert!(
+                menu_y + menu_h <= size.1,
+                "{at}: the menu runs off the foot"
+            );
+            assert!(
+                menu_y + menu_h <= pill_y || menu_y >= pill_y + pill_h,
+                "{at}: the menu at {menu_y}..{} covers the pill at {pill_y}..{}",
+                menu_y + menu_h,
+                pill_y + pill_h
+            );
+            crate::ui_tests::tap(&mut rt, "menu-react-eyes");
+            frames(&mut rt, 2);
+        }
+    }
+    assert!(tried > 20, "only {tried} posts could be pressed");
+}
+
+#[test]
+fn on_the_iphone_a_tap_outside_closes_the_pill_and_the_menu() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 90);
+    long_press(&mut rt, "acts-91");
+    for k in ["post-menu-reactions", "post-menu-menu", "post-dim-top"] {
+        assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
+    }
+    // A tap on the dim left of the post, clear of the pill and the menu.
+    let (x, y) = (4.0, PHONE.1 / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    frames(&mut rt, 10);
+    for k in ["post-menu-reactions", "post-menu-menu", "post-dim-top"] {
+        assert!(!has(&rt, k), "{k} stays open: {:?}", keys(&rt));
+    }
+    assert!(
+        writes(&fake, "/api/posts/91/reactions").is_empty()
+            && read(&mut rt, |st| st.acts.picking.is_none()),
+        "the tap acted on something"
+    );
+    // The long press works again after it.
+    long_press(&mut rt, "acts-91");
+    assert!(has(&rt, "post-menu-reactions"));
+}
+
 #[test]
 fn copy_text_copy_link_and_share_take_the_post() {
     let fake = Arc::new(Fake::console());

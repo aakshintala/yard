@@ -246,12 +246,16 @@ pub(super) fn wrap(at: At, label: String, child: El, k: &Kit) -> El {
             .child(swipe);
         if hovered {
             // Over the post's top-right corner, half above it: it takes no row.
-            out = out.fill(k.c.layer_01).child(bar(at, k).pin(
-                None,
-                Some(-BAR_H / 2.0),
-                Some(8.0),
-                None,
-            ));
+            // The strip it sits in spans the post and holds the pill at its right; at a large text
+            // size the pill wraps its buttons to the strip's width instead of running off it.
+            out = out
+                .fill(k.c.layer_01)
+                .child(row().justify_end().child(bar(at, k)).pin(
+                    Some(8.0),
+                    Some(-BAR_H / 2.0),
+                    Some(8.0),
+                    None,
+                ));
         }
         out
     })
@@ -399,7 +403,10 @@ fn pill_button(b: Button, size: f32, k: &Kit) -> El {
 /// The hover bar: the three quick reactions, Add reaction, Reply in thread, Forward and More.
 fn bar(at: At, k: &Kit) -> El {
     let id = at.key();
-    let mut out = pill(format!("{id}-bar"), BAR_H, k).px(2.0);
+    let mut out = pill(format!("{id}-bar"), BAR_H, k)
+        .px(2.0)
+        .flex_wrap()
+        .shrink();
     for (emoji, name) in QUICK {
         out = out.child(
             pill_button(
@@ -896,20 +903,24 @@ fn lifted(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
     layer.push(piece("post-dim-left", 0.0, y, x, h));
     layer.push(piece("post-dim-right", x + w, y, ww - x - w, h));
     // The menu goes under the post; above the pill when the post sits too low for it; else, on a
-    // post too tall for either, at the window's foot over the post. Its height is last frame's,
-    // or its rows' on the frame it opens.
+    // post that leaves room for neither, at the window's foot over the post, and the pill rises
+    // to sit just above it so the menu never covers the pill. Its height is last frame's, or its
+    // rows' on the frame it opens. The anchor is always a place the menu fits under, so Rune
+    // never flips it onto the pill.
     let (menu, rows) = menu_items(st, at, Menu::new("post-menu").standard().padding(MENU_PAD));
     let menu_h = cx
         .window_layout("post-menu-menu")
         .map_or(rows as f32 * PILL_H + 2.0 * MENU_PAD, |r| r[3]);
-    let pill_top = (y - PILL_GAP - PILL_H).max(PILL_GAP);
+    let mut pill_top = (y - PILL_GAP - PILL_H).max(PILL_GAP);
     let above = pill_top - PILL_GAP - menu_h;
     let menu_top = if y + h + PILL_GAP + menu_h <= wh - PILL_GAP {
         y + h + PILL_GAP
     } else if above >= PILL_GAP {
         above
     } else {
-        (wh - PILL_GAP - menu_h).max(pill_top + PILL_H + PILL_GAP)
+        let top = (wh - PILL_GAP - menu_h).max(PILL_GAP);
+        pill_top = pill_top.min(top - PILL_GAP - PILL_H).max(PILL_GAP);
+        top
     };
     menu.open(true)
         .modal(false)
