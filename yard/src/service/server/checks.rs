@@ -415,7 +415,7 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
         Command::Resolve(ResolveArgs { by: name, .. })
         | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),
-        Command::Status(StatusArgs { role, .. }) => role.as_deref(),
+        Command::Status(StatusArgs { role, by, .. }) => role.as_deref().or(by.as_deref()),
         Command::Commitment {
             command: CommitmentCommand::Add { role, .. },
         }

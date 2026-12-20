@@ -1,0 +1,191 @@
+use serde_json::json;
+
+use super::*;
+use crate::ports::clock::fake::FakeClock;
+use crate::store::testing::{execute, store, ticket};
+use crate::store::{Activating, ParkRouting};
+use std::sync::Arc;
+
+const REPO: &str = "example/widgets";
+const ROLE: &str = "flywheel";
+
+/// The test store with flywheel activating, at day 10.
+fn activating() -> (Store, Arc<FakeClock>) {
+    let (store, clock) = store();
+    clock.step(Timestamp(10 * DAY_MS));
+    let mut routing = crate::store::testing::routing();
+    routing.activating.insert(
+        ROLE.to_string(),
+        Activating {
+            wake_on: Vec::new(),
+            max_parallel: 4,
+            max_minutes: 60,
+            max_tokens_per_day: None,
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        },
+    );
+    (store.with_routing(routing), clock)
+}
+
+fn park(store: &Store, id: TicketId) {
+    let payload = json!({"step": "build", "reason": "ci_failed", "seen": "ci red", "logs": []});
+    store.append_event(id, "parked", &payload).unwrap();
+}
+
+fn end(store: &Store, activation: i64) {
+    execute(
+        store,
+        "UPDATE activations SET state = 'ended', end_reason = 'settled' WHERE id = ?1",
+        [activation],
+    );
+}
+
+/// The status activations of the store, by subject.
+fn status_subjects(store: &Store) -> Vec<String> {
+    store
+        .conn
+        .prepare("SELECT subject_id FROM activations WHERE subject_kind = 'status' ORDER BY id")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn the_status_slug_is_the_repo_name_then_status() {
+    assert_eq!(status_slug("example/Widgets"), "widgets-status");
+    assert_eq!(status_slug("yard"), "yard-status");
+}
+
+#[test]
+fn a_note_is_due_only_after_its_period_and_only_with_pack_activity() {
+    let (store, clock) = activating();
+    // No activity: nothing is due.
+    assert!(store.queue_due_status(4).unwrap().is_empty());
+    let id = ticket(&store, "Fix the socket path", &[]).id;
+    park(&store, id);
+    let [first] = store.queue_due_status(4).unwrap().try_into().unwrap();
+    let row = store.activation(first).unwrap();
+    assert_eq!(row.role, ROLE);
+    let note = store.status_note(1).unwrap();
+    assert_eq!(row.subject, "status:1");
+    assert_eq!((note.repo.as_str(), note.by.as_str()), (REPO, "yardd"));
+    // The channel is open, by the role.
+    assert_eq!(store.work("widgets-status").unwrap().slug, "widgets-status");
+    // One live note at a time, and none inside the period.
+    assert!(store.queue_due_status(4).unwrap().is_empty());
+    end(&store, first);
+    clock.step(Timestamp(10 * DAY_MS + 3 * HOUR_MS));
+    park(&store, id);
+    assert!(store.queue_due_status(4).unwrap().is_empty());
+    // The period passed and a park came after the last note: due.
+    clock.step(Timestamp(10 * DAY_MS + 4 * HOUR_MS));
+    let [second] = store.queue_due_status(4).unwrap().try_into().unwrap();
+    end(&store, second);
+    // A period with no activity since the last note: not due.
+    clock.step(Timestamp(10 * DAY_MS + 9 * HOUR_MS));
+    assert!(store.queue_due_status(4).unwrap().is_empty());
+    // every_hours 0 turns the schedule off.
+    park(&store, id);
+    assert!(store.queue_due_status(0).unwrap().is_empty());
+    assert_eq!(status_subjects(&store), ["1", "2"]);
+}
+
+#[test]
+fn only_the_merge_of_a_visible_ticket_counts_as_activity() {
+    let (store, clock) = activating();
+    let quiet = ticket(&store, "Rename a helper", &[]).id;
+    let shown = ticket(&store, "Show the cost on the card", &[]).id;
+    clock.step(Timestamp(10 * DAY_MS + HOUR_MS));
+    let since = Timestamp(10 * DAY_MS);
+    store.append_event(quiet, "merge.done", &json!({})).unwrap();
+    assert!(!store.status_activity(REPO, since).unwrap());
+    execute(
+        &store,
+        "UPDATE tickets SET visible = 1, summary = 'Cost shows on the card' WHERE id = ?1",
+        [shown.0],
+    );
+    store.append_event(shown, "merge.done", &json!({})).unwrap();
+    assert!(store.status_activity(REPO, since).unwrap());
+    // A merge hold counts too.
+    let (store, _) = activating();
+    let held = ticket(&store, "Hold me", &[]).id;
+    assert!(!store.status_activity(REPO, since).unwrap());
+    store
+        .set_merge_hold(held, true, OWNER, Some("wait for the release"))
+        .unwrap();
+    assert!(store.status_activity(REPO, since).unwrap());
+}
+
+#[test]
+fn a_note_on_demand_is_refused_naming_why_and_resets_the_clock() {
+    let (plain, _) = store();
+    // The test routing names flywheel, which has activations off.
+    let error = plain.note_status(REPO, OWNER).unwrap_err().to_string();
+    assert!(error.contains("activations off"), "{error}");
+    let (store, _) = activating();
+    let error = store
+        .note_status("example/other", OWNER)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("has no role"), "{error}");
+    let id = ticket(&store, "Fix the socket path", &[]).id;
+    park(&store, id);
+    let first = store.note_status(REPO, OWNER).unwrap();
+    assert_eq!(store.status_note(1).unwrap().by, OWNER);
+    let error = store.note_status(REPO, OWNER).unwrap_err().to_string();
+    assert!(error.contains(&format!("A-{first}")), "{error}");
+    end(&store, first);
+    // The note on demand reset the clock: the schedule waits a period.
+    assert!(store.queue_due_status(4).unwrap().is_empty());
+    assert_eq!(status_subjects(&store), ["1"]);
+}
+
+#[test]
+fn the_pack_names_parks_holds_and_milestones_and_says_none_for_an_empty_list() {
+    let (store, clock) = activating();
+    let quiet = store.status_facts(&StatusNote {
+        id: 1,
+        repo: REPO.to_string(),
+        role: ROLE.to_string(),
+        by: "yardd".to_string(),
+        at: store.now(),
+    });
+    let quiet = quiet.unwrap();
+    assert!(quiet.contains("This is the repo's first note."), "{quiet}");
+    assert!(quiet.contains("### Merge holds\n\nNone.\n"), "{quiet}");
+    assert!(quiet.contains("### Milestones\n\nNone.\n"), "{quiet}");
+    let parked = ticket(&store, "Fix the socket path", &[]).id;
+    park(&store, parked);
+    let held = ticket(&store, "Ship the card", &[]).id;
+    store
+        .set_merge_hold(held, true, OWNER, Some("wait for the release"))
+        .unwrap();
+    clock.step(Timestamp(10 * DAY_MS + HOUR_MS));
+    let activation = store.note_status(REPO, OWNER).unwrap();
+    let subject = store.activation(activation).unwrap().subject;
+    let id: i64 = subject.strip_prefix("status:").unwrap().parse().unwrap();
+    let pack = store.status_facts(&store.status_note(id).unwrap()).unwrap();
+    assert!(
+        pack.contains(&format!("- {held} Ship the card: held by owner")),
+        "{pack}"
+    );
+    assert!(pack.contains("wait for the release"), "{pack}");
+    assert!(
+        pack.contains(&format!("- {parked} Fix the socket path")),
+        "{pack}"
+    );
+    assert!(pack.contains("- (no milestone): 2 open"), "{pack}");
+    assert!(pack.contains("### Cost\n\nLast 24 hours: $0.00"), "{pack}");
+}
+
+#[test]
+fn an_unknown_routing_skips_every_repo_silently() {
+    let (store, _) = store();
+    let store = store.with_routing(ParkRouting::default());
+    let id = ticket(&store, "Fix the socket path", &[]).id;
+    park(&store, id);
+    assert!(store.queue_due_status(4).unwrap().is_empty());
+}

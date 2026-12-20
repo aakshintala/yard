@@ -489,6 +489,15 @@ impl Server {
             {
                 return Err(CliError::Service(refusal));
             }
+            // A `status` activation's token permits its reads and its note
+            // (roles.md section 3).
+            if let Ok(subject) = crate::store::Subject::parse(&row.subject)
+                && subject.kind == crate::store::SubjectKind::Status
+                && let Some(refusal) =
+                    crate::status_note::refusal(&store, subject.id.unwrap_or_default(), command)
+            {
+                return Err(CliError::Service(refusal));
+            }
             // A `standup` activation's token permits a reply in its topic,
             // and the chair's the ledger, the summary and the close.
             if row.subject != "improve"
@@ -684,7 +693,11 @@ impl Server {
             Command::Pause(_) => self.pause_command(&request.command),
             Command::Resume(_) => self.resume_command(&request.command, caller),
             Command::Caps(_) => self.caps_command(&request.command),
-            Command::Status(StatusArgs { role: None, .. }) => self.status(),
+            Command::Status(StatusArgs {
+                role: None,
+                note: None,
+                ..
+            }) => self.status(),
             Command::Job {
                 command: JobCommand::End { .. },
             } => self.job_end(&request.command, request, caller),

@@ -556,7 +556,7 @@ impl Store {
     }
 
     /// The ticket's repo, when the ticket is in the store.
-    fn ticket_repo(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+    pub(super) fn ticket_repo(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(

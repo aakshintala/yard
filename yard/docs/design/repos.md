@@ -111,6 +111,7 @@ A job kind's brief puts its static text first and its variable parts last, so tw
 | `existing-work.md` | The brief of a ticket whose work exists on its branch | `{{pr}}`, ` (PR #<n>)` or empty |
 | `cards.md` | Nothing: three worked cards a role reads by path. `activation.md` names the file where it says `{{cards}}`, filled with its path in the briefs directory (console-cards.md, What roles are told) | none |
 | `merge-generated.md` | A merge repair's brief (`merge.md`, where it says `{{generated}}`) when generated files conflicted too: the files yard took from main and the command that writes them again (t-838). The rules before the heading `## The generated files` go before the ticket, ahead of `{{docs}}`; the list from that heading on goes at `{{generated}}` (t-1079) | `{{regenerate}}` |
+| `status.md` | The first part of a `status` activation's brief, its fixed part, ahead of the authority file, the charter and the repo's facts pack: what a status note is, its template, ending with no post when sections 1 and 2 would be empty, and the one post command (roles.md section 3, The status note) | `{{role}}`, `{{repo}}`, `{{slug}}` |
 | `standup-chair.md`, `standup-read.md` | The stand-up activation's ask, for the chair and for every other role | `{{standup}}`, `{{topic}}` |
 
 Headings and labels that wrap store data (`## Amendments`, `## How to end`, which a resumed brief cuts at, the list of failed tests) stay in code, since parsers key on them.

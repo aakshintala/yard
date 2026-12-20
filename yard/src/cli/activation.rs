@@ -431,11 +431,22 @@ pub(super) fn activation_command(
     let charter = read(charter_path)?;
     let authority = config.authority.read().map_err(CliError::Usage)?;
     let subject = crate::store::Subject::parse(subject)?;
-    if subject.kind == crate::store::SubjectKind::Improve {
-        let preamble =
-            crate::briefs::improve_preamble(&config.jobs.briefs).map_err(CliError::Usage)?;
-        let brief = crate::improve::build(store, role, &settings, &preamble, &authority, &charter)
-            .map_err(CliError::Usage)?;
+    if subject.kind.own_brief() {
+        let brief = if subject.kind == crate::store::SubjectKind::Status {
+            crate::status_note::build(
+                store,
+                &config.jobs.briefs,
+                &settings,
+                subject.id.unwrap_or_default(),
+                &authority,
+                &charter,
+            )
+        } else {
+            let preamble =
+                crate::briefs::improve_preamble(&config.jobs.briefs).map_err(CliError::Usage)?;
+            crate::improve::build(store, role, &settings, &preamble, &authority, &charter)
+        }
+        .map_err(CliError::Usage)?;
         let text = brief.text();
         let value = json!({
             "brief": text,
