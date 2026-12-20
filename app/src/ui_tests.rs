@@ -60,6 +60,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         // the access check (`access_tests::check`).
         text_size: 100,
         card: None,
+        reduced_motion: false,
     }
 }
 

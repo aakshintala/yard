@@ -162,6 +162,9 @@ pub struct Device {
     /// The pane is drawn as a card, with the line under its header (`card`). `None` under 900
     /// points and on the iPhone, and on a screen drawn outside the Mac's shell. Set by `wide`.
     pub card: Option<card::Card>,
+    /// The system asks for reduced motion: the full-size image fades as a drag closes it rather
+    /// than following the finger (t-1168). Set when drawn.
+    pub reduced_motion: bool,
 }
 
 impl Device {
@@ -182,6 +185,7 @@ impl Device {
             formatting: true,
             new_thread: false,
             card: None,
+            reduced_motion: false,
         }
     }
 }
@@ -672,6 +676,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= thread::reveal(st, tx);
     changed |= places::tick(st, tx);
     changed |= thread::fade(st, now);
+    changed |= image::tick(st, now, tx);
     changed |= system::reveal(st, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
@@ -934,6 +939,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         },
         band,
         unsaved: st.unsaved,
+        reduced_motion: cx.is_reduced_motion(),
         text_size: st.text_size,
         formatting: st.formatting,
         new_thread: st.new_thread,
