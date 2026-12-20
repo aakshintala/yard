@@ -3,7 +3,7 @@
 //! `yardd` sealed to this device's key (`push_key::open`), shows the thread's title as the body
 //! and adds the card's id and the console's origin to the user info as `card_id` and `origin`, for
 //! the buttons. When nothing opens (no key kept, an old subscription, a failed decryption) the
-//! notification is shown as it came, the role-only line, and without its category: no buttons.
+//! notification is shown as it came, the role-only line.
 //!
 //! It is its own binary inside the app's bundle (`YardNotify.appex` in the app's PlugIns, built by
 //! `install.py`), so it links none of Rune and stays far under the system's memory limit for an
@@ -137,14 +137,6 @@ mod extension {
             }
         }
 
-        fn clear_category(&mut self) {
-            let none = NSString::from_str("");
-            // SAFETY: `setCategoryIdentifier:` takes an NSString; the empty one is no category.
-            unsafe {
-                let _: () = msg_send![&*self.0, setCategoryIdentifier: &*none];
-            }
-        }
-
         fn set_info(&mut self, key: &str, value: &str) {
             let Some(class) = AnyClass::get(c"NSMutableDictionary") else {
                 return;
@@ -269,7 +261,7 @@ mod extension {
             let req = request(&[("thread", "9"), ("ct", &ct), ("enc", &enc)]);
             let (body, info, category) = delivered(&req);
             assert_eq!(body, "Fix the flaky test");
-            assert_eq!(category, "permission", "the buttons stay");
+            assert_eq!(category, "permission", "left as it came");
             let info: Vec<(&str, &str)> = info.iter().map(|(k, v)| (&**k, &**v)).collect();
             assert!(info.contains(&("card_id", "42")), "{info:?}");
             assert!(
@@ -285,13 +277,13 @@ mod extension {
             let (body, info, category) = delivered(&request(&[("thread", "9")]));
             assert_eq!(body, "Role: needs you");
             assert_eq!(info, vec![("thread".to_owned(), "9".to_owned())]);
-            assert_eq!(category, "", "no key: no buttons");
+            assert_eq!(category, "permission", "left as it came");
             // Sealed text that does not open.
             let req = request(&[("thread", "9"), ("ct", "AAAA"), ("enc", "AAAA")]);
             let (body, info, category) = delivered(&req);
             assert_eq!(body, "Role: needs you");
             assert!(info.iter().all(|(k, _)| k != "card_id"), "{info:?}");
-            assert_eq!(category, "", "a failed decryption: no buttons");
+            assert_eq!(category, "permission", "left as it came");
         }
     }
 }

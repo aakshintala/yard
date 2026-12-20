@@ -87,19 +87,15 @@ pub trait Content {
     fn set_body(&mut self, body: &str);
     /// Adds `key` to the user info with `value`, keeping what else is there.
     fn set_info(&mut self, key: &str, value: &str);
-    /// Takes the notification's category away, so the system shows it with no buttons.
-    fn clear_category(&mut self);
 }
 
 /// What the extension does to a notification: when its `ct` opens under the key in `store`, the
 /// body becomes the title and the card id and console origin, if it names them, join the user
-/// info, and this gives `true`. Otherwise the role-only line shows as it came, but with no
-/// category: `yardd` names the permission category before the text is opened, and buttons that
-/// have no `card_id` to answer with must not show.
+/// info, and this gives `true`. Otherwise the notification is left as it came, the role-only
+/// line (D-1152-1).
 pub fn present(content: &mut dyn Content, store: &dyn Store) -> bool {
     let (ct, enc) = (content.info("ct"), content.info("enc"));
     let Some(sealed) = open(ct.as_deref(), enc.as_deref(), store) else {
-        content.clear_category();
         return false;
     };
     content.set_body(&sealed.title);
@@ -293,9 +289,6 @@ mod tests {
         fn set_info(&mut self, key: &str, value: &str) {
             self.info.insert(key.into(), value.into());
         }
-        fn clear_category(&mut self) {
-            self.category = None;
-        }
     }
 
     fn arrived(key: &str, plain: &str) -> Fake {
@@ -344,7 +337,7 @@ mod tests {
     }
 
     #[test]
-    fn a_notification_that_does_not_open_is_left_as_it_came_with_no_buttons() {
+    fn a_notification_that_does_not_open_is_left_as_it_came() {
         let store = Memory::default();
         let key = public(&store).unwrap();
         let mut sealed = arrived(&key, r#"{"title":"T","card_id":"1"}"#);
@@ -352,14 +345,22 @@ mod tests {
         let other = Memory::default();
         public(&other).unwrap();
         assert!(!present(&mut sealed, &other));
-        assert_eq!(sealed.category, None, "no key that opens it: no buttons");
+        assert_eq!(sealed.body, None);
+        assert_eq!(
+            sealed.category.as_deref(),
+            Some("permission"),
+            "left as it came"
+        );
         // Garbled.
-        sealed.category = Some("permission".into());
         sealed.info.get_mut("ct").unwrap().insert(0, '!');
         assert!(!present(&mut sealed, &store));
         assert_eq!(sealed.body, None);
         assert_eq!(sealed.info.get("card_id"), None);
-        assert_eq!(sealed.category, None, "a failed decryption: no buttons");
+        assert_eq!(
+            sealed.category.as_deref(),
+            Some("permission"),
+            "left as it came"
+        );
         // No key kept, or one the store can not read.
         for store in [
             Memory::default(),
@@ -370,7 +371,8 @@ mod tests {
         ] {
             let mut content = arrived(&key, r#"{"title":"T","card_id":"1"}"#);
             assert!(!present(&mut content, &store));
-            assert_eq!((content.body, content.category), (None, None));
+            assert_eq!(content.body, None);
+            assert_eq!(content.category.as_deref(), Some("permission"));
         }
         // An old subscription: nothing sealed at all.
         let mut old = Fake::default();
