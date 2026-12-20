@@ -1,0 +1,324 @@
+//! A shared cargo build directory's record of the tree last built in it
+//! (repos.md section 3, "A shared build directory knows its last tree",
+//! D-1171-1). Edited for how a build in a slot's directory is kept from
+//! linking a workspace crate another tree built.
+//!
+//! Cargo gives a workspace's own crates the same unit hash from any worktree
+//! and judges them fresh by their sources' mtimes against the artifacts', so
+//! a source older than an artifact another tree built is taken as built. A
+//! build into a shared `CARGO_TARGET_DIR` therefore runs [`prepare`] first:
+//! it reads the tree id the directory records, and when it is not the tree
+//! about to build, runs `cargo clean -p` for every workspace member (third
+//! party crates stay built). The record is removed for the build and written
+//! again by [`built`] only after a build that passed, so a build that failed
+//! or was killed half way leaves no record, and the next build cleans.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde_json::Value;
+
+/// The file in the target directory naming the tree its workspace crates
+/// were last built from, by a build that passed.
+pub const RECORD: &str = ".yard-tree";
+/// The tree the build running now builds, renamed to [`RECORD`] once it
+/// passes.
+const PENDING: &str = ".yard-tree.pending";
+/// The scratch index the tree id is computed with.
+const INDEX: &str = ".yard-tree.index";
+
+/// What [`prepare`] did before a build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Prepared {
+    /// The directory last built this tree: nothing cleaned.
+    Same,
+    /// The directory was empty or new: nothing to clean.
+    Fresh,
+    /// It last built another tree, or none it recorded: these workspace
+    /// crates were cleaned.
+    Cleaned(Vec<String>),
+    /// The clean failed, so the whole directory was removed: this build is
+    /// cold. The reason.
+    Removed(String),
+    /// `tree_dir` is not a git worktree: no tree to compare, nothing done.
+    NoTree,
+}
+
+impl Prepared {
+    /// The line a build's log shows for it, if any.
+    pub fn note(&self) -> Option<String> {
+        match self {
+            Prepared::Same | Prepared::Fresh | Prepared::NoTree => None,
+            Prepared::Cleaned(crates) => Some(format!(
+                "yard: the build directory last built another tree: cleaned {} workspace crate(s) ({})",
+                crates.len(),
+                crates.join(", ")
+            )),
+            Prepared::Removed(why) => Some(format!(
+                "yard: the build directory last built another tree and its clean failed ({why}): removed it, this build is cold"
+            )),
+        }
+    }
+}
+
+/// The cargo target directory a build's environment names, when absolute:
+/// the last `CARGO_TARGET_DIR` entry of `env`.
+pub fn target_of(env: &[(String, String)]) -> Option<PathBuf> {
+    env.iter()
+        .rev()
+        .find(|(name, _)| name == "CARGO_TARGET_DIR")
+        .map(|(_, value)| PathBuf::from(value))
+        .filter(|path| path.is_absolute())
+}
+
+/// `NAME=value` entries as pairs; an entry with no `=` is left out.
+pub fn pairs(entries: &[String]) -> Vec<(String, String)> {
+    entries
+        .iter()
+        .filter_map(|entry| entry.split_once('='))
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect()
+}
+
+/// Before a build into `target`: the tree of the git worktree `tree_dir` (its
+/// files as they are, untracked ones included, ignored ones not) against the
+/// one `target` records. When they differ, or `target` records none, every
+/// workspace member found under `build_dir` (where the build runs: the
+/// worktree itself, or a copy of it) is cleaned with `cargo clean -p`, run
+/// with `env` added. A clean that fails removes `target` whole. The record is
+/// removed, and the tree is kept as pending for [`built`].
+pub fn prepare(
+    tree_dir: &Path,
+    build_dir: &Path,
+    target: &Path,
+    env: &[(String, String)],
+) -> io::Result<Prepared> {
+    let existed = target.is_dir();
+    fs::create_dir_all(target)?;
+    let Some(tree) = tree_id(tree_dir, &target.join(INDEX)) else {
+        let _ = fs::remove_file(target.join(PENDING));
+        return Ok(Prepared::NoTree);
+    };
+    let recorded = fs::read_to_string(target.join(RECORD)).ok();
+    remove_if_there(&target.join(RECORD))?;
+    remove_if_there(&target.join(PENDING))?;
+    let prepared = if recorded.as_deref().map(str::trim) == Some(tree.as_str()) {
+        Prepared::Same
+    } else if !existed || only_records(target)? {
+        Prepared::Fresh
+    } else {
+        match clean(build_dir, target, env) {
+            Ok(crates) => Prepared::Cleaned(crates),
+            Err(why) => {
+                fs::remove_dir_all(target)?;
+                fs::create_dir_all(target)?;
+                Prepared::Removed(why)
+            }
+        }
+    };
+    fs::write(target.join(PENDING), format!("{tree}\n"))?;
+    Ok(prepared)
+}
+
+/// After a build into `target` that passed: the tree [`prepare`] kept becomes
+/// the directory's record. Nothing when no build was prepared.
+pub fn built(target: &Path) -> io::Result<()> {
+    match fs::rename(target.join(PENDING), target.join(RECORD)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        renamed => renamed,
+    }
+}
+
+fn remove_if_there(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
+}
+
+/// Whether `target` holds nothing but this module's own files.
+fn only_records(target: &Path) -> io::Result<bool> {
+    for entry in fs::read_dir(target)? {
+        let name = entry?.file_name();
+        if ![RECORD, PENDING, INDEX].iter().any(|own| name == *own) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The tree id of the worktree `dir` as its files are: its index copied to
+/// `scratch`, every change added to that copy, and the copy written as a
+/// tree. The worktree's own index is not touched. `None` when `dir` is not
+/// a git worktree.
+fn tree_id(dir: &Path, scratch: &Path) -> Option<String> {
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_INDEX_FILE", scratch)
+            .env("GIT_OPTIONAL_LOCKS", "0")
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        output
+            .status
+            .success()
+            .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    let index = Command::new("git")
+        .args(["rev-parse", "--path-format=absolute", "--git-path", "index"])
+        .current_dir(dir)
+        .env_remove("GIT_INDEX_FILE")
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .filter(|output| output.status.success())?;
+    let index = PathBuf::from(String::from_utf8_lossy(&index.stdout).trim());
+    let _ = fs::remove_file(scratch);
+    // A worktree with no index yet starts from an empty one; the copy keeps
+    // its file stats, so only changed files are read.
+    if index.is_file() {
+        fs::copy(&index, scratch).ok()?;
+    }
+    let tree = git(&["add", "-A", "--", "."]).and_then(|_| git(&["write-tree"]));
+    let _ = fs::remove_file(scratch);
+    tree.filter(|tree| !tree.is_empty())
+}
+
+/// Run `cargo clean -p` into `target` for every workspace member under
+/// `build_dir`, one call per workspace; the members cleaned, or why it
+/// failed.
+fn clean(build_dir: &Path, target: &Path, env: &[(String, String)]) -> Result<Vec<String>, String> {
+    let mut cleaned = Vec::new();
+    for (root, members) in workspaces(build_dir, env)? {
+        let mut cargo = cargo(env);
+        cargo
+            .env("CARGO_TARGET_DIR", target)
+            .arg("clean")
+            .arg("--offline")
+            .arg("--manifest-path")
+            .arg(root.join("Cargo.toml"));
+        for member in &members {
+            cargo.arg("-p").arg(member);
+        }
+        let output = cargo
+            .output()
+            .map_err(|error| format!("running cargo clean: {error}"))?;
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let last = said.lines().rev().find(|line| !line.trim().is_empty());
+            return Err(format!(
+                "cargo clean in {} exited {}: {}",
+                root.display(),
+                output.status.code().unwrap_or(-1),
+                last.unwrap_or("").trim()
+            ));
+        }
+        cleaned.extend(members);
+    }
+    Ok(cleaned)
+}
+
+fn cargo(env: &[(String, String)]) -> Command {
+    let mut cargo = Command::new("cargo");
+    for (name, value) in env {
+        cargo.env(name, value);
+    }
+    cargo
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    cargo
+}
+
+/// Each cargo workspace among the `Cargo.toml` files git sees under
+/// `build_dir`, tracked or new but not ignored: its root and its members as `name@version`. A manifest cargo
+/// cannot read is passed over: a build of it fails as well.
+fn workspaces(
+    build_dir: &Path,
+    env: &[(String, String)],
+) -> Result<Vec<(PathBuf, Vec<String>)>, String> {
+    let listed = Command::new("git")
+        .args([
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .args(["--", ":(glob)**/Cargo.toml"])
+        .current_dir(build_dir)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| format!("running git ls-files: {error}"))?;
+    if !listed.status.success() {
+        return Err("git ls-files failed in the build directory".to_string());
+    }
+    let mut manifests: Vec<PathBuf> = String::from_utf8_lossy(&listed.stdout)
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(|path| build_dir.join(path))
+        .collect();
+    // Shallow ones first: a workspace's root names its members, which then
+    // need no call of their own.
+    manifests.sort_by_key(|path| path.components().count());
+    let mut seen = BTreeSet::new();
+    let mut found = Vec::new();
+    for manifest in manifests {
+        let manifest = manifest.canonicalize().unwrap_or(manifest);
+        if seen.contains(&manifest) {
+            continue;
+        }
+        let output = cargo(env)
+            .stdout(Stdio::piped())
+            .args([
+                "metadata",
+                "--offline",
+                "--no-deps",
+                "--format-version",
+                "1",
+            ])
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .output()
+            .map_err(|error| format!("running cargo metadata: {error}"))?;
+        let Some(metadata) = output
+            .status
+            .success()
+            .then(|| serde_json::from_slice::<Value>(&output.stdout).ok())
+            .flatten()
+        else {
+            continue;
+        };
+        let Some(root) = metadata["workspace_root"].as_str().map(PathBuf::from) else {
+            continue;
+        };
+        let mut members = Vec::new();
+        for package in metadata["packages"].as_array().into_iter().flatten() {
+            if let Some(path) = package["manifest_path"].as_str() {
+                let path = PathBuf::from(path);
+                seen.insert(path.canonicalize().unwrap_or(path));
+            }
+            if let (Some(name), Some(version)) =
+                (package["name"].as_str(), package["version"].as_str())
+            {
+                members.push(format!("{name}@{version}"));
+            }
+        }
+        let root_manifest = root.join("Cargo.toml");
+        seen.insert(root_manifest.canonicalize().unwrap_or(root_manifest));
+        if !members.is_empty() && !found.iter().any(|(known, _)| known == &root) {
+            found.push((root, members));
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,7 @@
 //! Jobs: one fresh piece of work per step. The real runner starts each model
 //! job's harness through `yard supervise` and the `harness` crate.
 
+pub mod build_tree;
 pub mod builtin;
 pub mod compactions;
 pub mod fake;

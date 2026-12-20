@@ -295,8 +295,8 @@ pub fn main(args: &[OsString]) -> i32 {
             return BROKEN;
         }
     };
-    match inputs(&args.dir) {
-        Ok(_) => {}
+    let check = match inputs(&args.dir) {
+        Ok(check) => check,
         Err(message) => {
             let _ = writeln!(io::stderr(), "yard supervise: {message}");
             return BROKEN;
@@ -342,7 +342,7 @@ pub fn main(args: &[OsString]) -> i32 {
             args.own_uid_sends,
             args.send_socket.as_deref(),
         ),
-        false => run(&args),
+        false => run(&args, check),
     };
     let mut ended = ran.unwrap_or_else(|error| {
         let _ = append(&args.dir.join("stderr"), &format!("yard: {error}\n"));
@@ -436,7 +436,7 @@ pub(super) fn take_lock(dir: &Path, tag: &str, content: &str) -> io::Result<bool
     }
 }
 
-fn run(args: &Args) -> io::Result<String> {
+fn run(args: &Args, check: bool) -> io::Result<String> {
     if let Some(tmp) = &args.tmp {
         fs::create_dir_all(tmp)?;
     }
@@ -445,6 +445,17 @@ fn run(args: &Args) -> io::Result<String> {
         true => stdout.try_clone()?,
         false => File::create(args.dir.join("stderr"))?,
     };
+    // A check that builds into a cargo target directory first cleans the
+    // workspace's crates there when it last built another tree (D-1171-1).
+    let target = check_target(args, check);
+    if let (Some(target), Some(cwd)) = (&target, &args.cwd) {
+        let prepared = super::build_tree::prepare(cwd, cwd, target, &[])?;
+        if let Some(note) = prepared.note() {
+            // Through the log's own handle, which the command's output
+            // shares, so it is not written over.
+            let _ = writeln!(&stdout, "{note}");
+        }
+    }
     // What the build measured goes in `measure` before `exit` is written
     // (repos.md section 6); a peak only when a sample found the group.
     let began = now(args);
@@ -470,6 +481,12 @@ fn run(args: &Args) -> io::Result<String> {
             overall,
         );
     }
+    if let (Some(target), Ok("0")) = (&target, result.as_deref())
+        && let Err(error) = super::build_tree::built(target)
+    {
+        let note = format!("\nyard: could not record the tree built: {error}\n");
+        let _ = append(&args.dir.join("stdout"), &note);
+    }
     let measure = super::BuildMeasure {
         peak_mem_mb: peak,
         test_disk_mb: disk,
@@ -480,6 +497,21 @@ fn run(args: &Args) -> io::Result<String> {
         let _ = write_atomic(&args.dir.join(MEASURE), &text);
     }
     result
+}
+
+/// The cargo target directory a check builds into, from the environment the
+/// runner gave this supervisor; none for a model job, or for a test job (its
+/// dir names the test slot's checkout), which builds nothing.
+fn check_target(args: &Args, check: bool) -> Option<PathBuf> {
+    if !check || args.dir.join(CHECKOUT).exists() {
+        return None;
+    }
+    let env: Vec<(String, String)> = std::env::var("CARGO_TARGET_DIR")
+        .ok()
+        .map(|dir| ("CARGO_TARGET_DIR".to_string(), dir))
+        .into_iter()
+        .collect();
+    super::build_tree::target_of(&env)
 }
 
 /// Start `command` with its output on `stdout` and `stderr`, in its own
@@ -894,7 +926,7 @@ mod tests {
         ]);
         let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
         let result = thread::scope(|scope| {
-            let running = scope.spawn(|| run(&args).unwrap());
+            let running = scope.spawn(|| run(&args, false).unwrap());
             for (name, step) in ["build", "test"].into_iter().zip(steps) {
                 wait_for(&dir.join(format!("{name}.started")));
                 advance(&dir, Duration::from_millis(step));
@@ -945,7 +977,7 @@ mod tests {
         ]);
         let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
         let began = Instant::now();
-        let result = run(&args).unwrap();
+        let result = run(&args, false).unwrap();
         let took = began.elapsed();
         let log = fs::read_to_string(dir.join("stdout")).unwrap();
         (result, log, took, dir)
@@ -995,7 +1027,7 @@ mod tests {
                 fs::write(dir.join("seen"), "").unwrap();
             })
         };
-        assert_eq!(run(&args).unwrap(), "0");
+        assert_eq!(run(&args, false).unwrap(), "0");
         watcher.join().unwrap();
         assert_eq!(super::super::peak_mem::dir_kb(&checkout), 0);
         let measure: super::super::BuildMeasure =

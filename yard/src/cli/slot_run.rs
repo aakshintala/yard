@@ -29,6 +29,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 use super::{BuildCommand, CliError, Command, Output, SlotCommand};
+use crate::ports::job_runner::build_tree;
 use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
 use crate::ports::job_runner::peak_mem::Sampler;
 use crate::ports::job_runner::slots::{
@@ -283,13 +284,35 @@ fn slot_env(taken: &Value, top: &Path) -> Result<SlotEnv, CliError> {
         .map_err(|error| CliError::Usage(format!("making the slot's directory: {error}")))?;
     let mut env = fill_check_env(&entries, Some(&paths));
     if taken["job_build_dir"].as_str() != Some("slot_copy") {
+        prepare_tree(top, top, &env)?;
         return Ok((env, None, Some(paths)));
     }
     let copy_back = taken["copy_back"].as_bool().unwrap_or(true);
     let copy = SlotCopy::prepare(top, &paths.slot_dir, copy_back)
         .map_err(|error| CliError::Usage(format!("making the slot's copy: {error}")))?;
     env.push(copy::NO_GIT_LOCKS.to_string());
+    prepare_tree(top, &copy.dir_for(top), &env)?;
     Ok((env, Some(copy), Some(paths)))
+}
+
+/// Before the command, when `env` names a cargo target directory in the
+/// slot's: clean the workspace's crates there if it last built another tree
+/// than the worktree `top` holds (repos.md section 3, D-1171-1). `build_dir`
+/// is where the command builds: the worktree, or the slot's copy of it.
+fn prepare_tree(top: &Path, build_dir: &Path, env: &[String]) -> Result<(), CliError> {
+    let Some(target) = build_tree::target_of(&build_tree::pairs(env)) else {
+        return Ok(());
+    };
+    let prepared =
+        build_tree::prepare(top, build_dir, &target, &build_tree::pairs(env)).map_err(|error| {
+            CliError::Usage(format!(
+                "checking the tree the slot's build directory last built: {error}"
+            ))
+        })?;
+    if let Some(note) = prepared.note() {
+        eprintln!("{note}");
+    }
+    Ok(())
 }
 
 /// How long the guard waits for the slot's lock to copy back: the slot's
@@ -401,35 +424,36 @@ pub fn guard(
     started: impl FnOnce(libc::pid_t) -> bool,
     free: impl FnOnce(),
 ) -> std::io::Result<Ended> {
-    guard_with(command, timeout, caller_gone, started, || {}, free)
+    guard_with(command, timeout, caller_gone, started, || {}, |_| free())
 }
 
 /// As [`guard`], and calls `over` once the command's run is over, before its
 /// group is killed and waited for, so the guard can publish that it is
 /// copying back while its command still counts as running: a tick that found
 /// the group empty and the guard not yet copying would free the slot under
-/// the copy (t-848).
+/// the copy (t-848). `free` is given how the command ended, `None` when it
+/// never ran.
 pub fn guard_with(
     command: &mut Process,
     timeout: Option<Duration>,
     caller_gone: &Receiver<()>,
     started: impl FnOnce(libc::pid_t) -> bool,
     over: impl FnOnce(),
-    free: impl FnOnce(),
+    free: impl FnOnce(Option<Ended>),
 ) -> std::io::Result<Ended> {
     // Its stdin is the caller's, unless the caller of `guard` set another.
     let mut child = command.process_group(0).spawn();
     let child = match child.as_mut() {
         Ok(child) => child,
         Err(_) => {
-            free();
+            free(None);
             return child.map(|_| Ended::Exited(1));
         }
     };
     let group = libc::pid_t::try_from(child.id()).unwrap_or(0);
     if !started(group) {
         end_group(group, child);
-        free();
+        free(None);
         return Err(std::io::Error::other(
             "the command's process group could not be recorded with yardd: the command was stopped",
         ));
@@ -468,7 +492,7 @@ pub fn guard_with(
         over();
     }
     end_group(group, child);
-    free();
+    free(Some(ended));
     Ok(ended)
 }
 
@@ -790,6 +814,10 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     // group, so a build after one left running past its deadline sets the
     // directory aside (D-848-1).
     let slot_paths = std::cell::RefCell::new(None::<SlotPaths>);
+    // The cargo target directory in the slot's that the command builds in,
+    // once the environment names it: it records the tree after a build that
+    // passed (D-1171-1).
+    let target = std::cell::RefCell::new(None::<PathBuf>);
     let job = key
         .split_once(crate::service::slot::MARK)
         .map_or(key.as_str(), |(job, _)| job)
@@ -848,6 +876,9 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 let (env, made, paths) = serde_json::from_str::<Value>(&taken.to_string_lossy())
                     .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
                     .and_then(|taken| slot_env(&taken, &worktree_top()?))?;
+                if paths.is_some() {
+                    target.replace(build_tree::target_of(&build_tree::pairs(&env)));
+                }
                 slot_copy.set(made);
                 slot_paths.replace(paths);
                 Ok(env)
@@ -903,6 +934,13 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     && let (Ok(worktrees), Some(group)) = (&worktrees, group_of.get())
                 {
                     let _ = mark_guard_copying(worktrees, &key, &[std::process::id(), group]);
+                }
+            },
+            built: &|| {
+                if let Some(target) = target.borrow().as_ref()
+                    && let Err(error) = build_tree::built(target)
+                {
+                    eprintln!("yard slot-guard: recording the tree built: {error}");
                 }
             },
             free: &|| {
@@ -985,6 +1023,9 @@ struct Steps<'a> {
     /// is copying back, so no tick finds the group empty and the guard not
     /// copying (t-848).
     ended: &'a dyn Fn(),
+    /// The command exited 0: the slot's build directory records the tree
+    /// it built (D-1171-1), before the slot is freed.
+    built: &'a dyn Fn(),
     free: &'a dyn Fn(),
     /// The cap has passed: asked after the environment is made, before the
     /// command starts.
@@ -1056,7 +1097,12 @@ fn run_guarded(
         caller_gone,
         steps.started,
         steps.ended,
-        steps.free,
+        |ended| {
+            if ended == Some(Ended::Exited(0)) {
+                (steps.built)();
+            }
+            (steps.free)()
+        },
     ) {
         Ok(Ended::TimedOut) => {
             eprintln!("yard: the command ran past the repo's check timeout and was killed");
@@ -1329,6 +1375,7 @@ mod tests {
                     true
                 },
                 ended: &|| {},
+                built: &|| {},
                 free: &|| note("free"),
                 late: &|| true,
                 dir: &|| None,
@@ -1608,6 +1655,7 @@ mod tests {
                     true
                 },
                 ended: &|| {},
+                built: &|| {},
                 free: &|| note("free"),
                 late: &|| false,
                 dir: &|| None,
@@ -1723,6 +1771,7 @@ mod tests {
                     true
                 },
                 ended: &|| {},
+                built: &|| {},
                 free: &|| note("free"),
                 late: &|| false,
                 dir: &|| None,
@@ -1784,6 +1833,7 @@ mod tests {
                 dir: &|| hold.dir(&lane.join("sub")),
                 started: &|_| true,
                 ended: &|| {},
+                built: &|| {},
                 free: &|| {
                     hold.copy_back(|| Ok::<_, String>(()));
                     let seen = std::fs::read_to_string(lane.join("sub/f.txt")).unwrap_or_default();
@@ -1943,7 +1993,7 @@ mod tests {
                         .unwrap()
                         .push(format!("ended, command counted {counts}"));
                 },
-                || at_free.lock().unwrap().push("free".to_string()),
+                |_| at_free.lock().unwrap().push("free".to_string()),
             )
             .unwrap();
             assert_eq!(
