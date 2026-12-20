@@ -134,6 +134,14 @@ pub struct Facts {
     /// the fix with no second merge of main or rerun (t-1104). Cleared by a
     /// build, a fix, a pass of CI, and a merge of main that names no failure.
     pub ci_merged_failure: Option<(CommitSha, Vec<String>)>,
+    /// The merge of main a failed local check made, with what failed in
+    /// that check on the head merged onto
+    /// (`wait_ci.merged_main_before_rerun`'s `check_failed`): a local check
+    /// on that merge failing on one of them again is a repeat, sent to the
+    /// repair with no second merge of main (t-1226). Replaced by the next
+    /// merge of main before a rerun; it names the merge, so it is read only
+    /// while that merge is the checked head.
+    pub check_merged_failure: Option<(CommitSha, Vec<String>)>,
     /// The failed checks that rerun was asked for.
     pub rerun_checks: Vec<String>,
     /// The Actions runs rerun on that commit, each with the attempt asked for.

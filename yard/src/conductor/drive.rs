@@ -58,6 +58,7 @@ mod overlap;
 pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod amend;
+mod check_repeat;
 mod checks;
 mod ci_fix;
 mod ci_repeat;

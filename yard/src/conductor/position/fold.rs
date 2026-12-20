@@ -739,11 +739,19 @@ impl Facts {
                 }
                 // A CI failure's merge: the lane's last build or fix answers
                 // for the merged tree, with one repair of its own.
-                Event::MainMergedBeforeRerun { commit, failed } => {
+                Event::MainMergedBeforeRerun {
+                    commit,
+                    failed,
+                    check_failed,
+                } => {
                     facts.ci_merged_failure = match (&facts.pushed, failed.is_empty()) {
                         (Some(pushed), false) => Some((pushed.clone(), failed.clone())),
                         _ => None,
                     };
+                    // A local check's failure the merge was made for: the
+                    // same failure on the merge is a repeat (t-1226).
+                    facts.check_merged_failure = (!check_failed.is_empty())
+                        .then(|| (commit.clone(), check_failed.clone()));
                     facts.answering = None;
                     facts.settle_owed();
                     facts.rerun_unchanged = false;
