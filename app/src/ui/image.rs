@@ -65,6 +65,11 @@ const GRIP_PAN: f32 = 1.0;
 const GRIP_CLOSE: f32 = 2.0;
 /// Zoomed and panned to its top edge: down closes, any other way pans, decided on its first move.
 const GRIP_EDGE: f32 = 3.0;
+/// At the fitted size on the iPhone: a vertical drag closes and any other does nothing, decided
+/// on its first move.
+const GRIP_FIT: f32 = 4.0;
+/// How long the fade that closes the viewer under Reduce Motion lasts, in seconds.
+const FADE_OUT: f64 = 0.3;
 
 /// A picture larger than [`FULL_SIDE`] is still read and scaled down, as the app's own decoder
 /// did before the cache: Rune's default refuses a source over 8192 a side. The source may be as
@@ -280,6 +285,8 @@ pub struct Image {
     natural: [f32; 2],
     pub zoom: StageZoom,
     dismiss: Dismiss,
+    /// When the fade that closes the viewer under Reduce Motion ends, on the frame clock.
+    closing: Option<f64>,
 }
 
 /// Where a drag that may close the image has carried it: its offset, its scale and how much of
@@ -312,6 +319,11 @@ impl Dismiss {
         self.fade.snap(1.0 - p);
     }
 
+    /// Fades out from where the drag left it, the image in place.
+    fn fade_out(&self) {
+        self.fade.set(0.0);
+    }
+
     /// Springs back from a release at `velocity`.
     fn spring_back(&self, velocity: [f32; 2]) {
         self.offset.set_with_velocity([0.0, 0.0], velocity);
@@ -341,14 +353,18 @@ fn at_top(zoom: &StageZoom) -> bool {
 /// a drag only pans a zoomed image. A double tap zooms to [`DOUBLE_TAP_ZOOM`] about the tap, or
 /// back to the fit; a single tap does nothing.
 fn drag(st: &mut State, d: &mut Drag, tx: &mut Tx, phone: bool, reduced: bool) {
+    let clock = st.clock;
     let Some(img) = shown(st) else {
         return;
     };
+    if img.closing.is_some() {
+        return;
+    }
     match d.phase {
         Phase::Down => {
             d.data_xy = [0.0, 0.0];
             d.data = match (img.zoom.zoomed(), phone) {
-                (false, true) => GRIP_CLOSE,
+                (false, true) => GRIP_FIT,
                 (false, false) => GRIP_NONE,
                 (true, true) if at_top(&img.zoom) => GRIP_EDGE,
                 (true, _) => GRIP_PAN,
@@ -358,6 +374,9 @@ fn drag(st: &mut State, d: &mut Drag, tx: &mut Tx, phone: bool, reduced: bool) {
         Phase::Move => {
             if d.data == GRIP_EDGE && d.dy != 0.0 {
                 d.data = if d.dy > 0.0 && d.dy >= d.dx.abs() { GRIP_CLOSE } else { GRIP_PAN };
+            }
+            if d.data == GRIP_FIT && (d.dx != 0.0 || d.dy != 0.0) {
+                d.data = if d.dy.abs() >= d.dx.abs() { GRIP_CLOSE } else { GRIP_NONE };
             }
             if d.data == GRIP_PAN {
                 let delta = [d.dx - d.data_xy[0], d.dy - d.data_xy[1]];
@@ -376,7 +395,14 @@ fn drag(st: &mut State, d: &mut Drag, tx: &mut Tx, phone: bool, reduced: bool) {
                 let [vx, vy] = d.velocity();
                 let [_, dy] = travel(d, img.zoom.zoomed());
                 if !d.cancelled() && !tapped && closes(dy, vy) {
-                    super::back(st);
+                    if reduced {
+                        // Under Reduce Motion the viewer fades out, then closes (`tick`).
+                        img.dismiss.fade_out();
+                        img.closing = Some(clock + FADE_OUT);
+                        tx.live_only();
+                    } else {
+                        super::back(st);
+                    }
                     return;
                 }
                 img.dismiss.spring_back([vx, vy]);
@@ -392,6 +418,25 @@ fn drag(st: &mut State, d: &mut Drag, tx: &mut Tx, phone: bool, reduced: bool) {
                 tx.live_only();
             }
         }
+    }
+}
+
+/// Closes the viewer when its fade under Reduce Motion is over, and asks for a frame at the end.
+pub fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
+    let Some(img) = shown(st) else {
+        return false;
+    };
+    match img.closing {
+        Some(due) if now >= due => {
+            img.closing = None;
+            super::back(st);
+            true
+        }
+        Some(due) => {
+            tx.wake_at(due);
+            false
+        }
+        None => false,
     }
 }
 
@@ -413,6 +458,7 @@ pub fn open(st: &mut State, origin: String, file: &File) {
             natural: [w as f32, h as f32],
             zoom: StageZoom::default(),
             dismiss: Dismiss::default(),
+            closing: None,
         }),
     );
 }
@@ -495,23 +541,16 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
                 .fill(k.c.layer_01)
                 .live_opacity(i.dismiss.fade.smooth(SPRING_BACK))
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-            let stage = el()
-                .key("image-stage")
+            el().key("image-stage")
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
                 .child(backdrop)
-                .child(Stage::new(zoom, i.natural, image).backdrop_fill(Color::TRANSPARENT).build(&i.zoom, k, size));
-            if phone {
-                stage
-            } else {
-                // A press on the backdrop closes, so the backdrop is a control and needs a name.
-                stage.label("Close image").on_background_press(|st: &mut State| super::back(st))
-            }
+                .child(Stage::new(zoom, i.natural, image).backdrop_fill(Color::TRANSPARENT).build(&i.zoom, k, size))
         }
         None if failed => {
             let (origin, id) = (i.origin.clone(), i.id);
-            el().w_full().grow(1.0).center().child(
+            el().key("image-stage").w_full().grow(1.0).center().child(
                 col()
                     .gap(8.0)
                     .items_center()
@@ -529,12 +568,19 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
                     ),
             )
         }
-        None => el().w_full().grow(1.0).center().child(
+        None => el().key("image-stage").w_full().grow(1.0).center().child(
             text("Loading")
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
                 .key("image-loading"),
         ),
+    };
+    // On the Mac a press on the backdrop closes, whatever the stage shows, so the backdrop is a
+    // control and needs a name.
+    let body = if device.phone {
+        body
+    } else {
+        body.label("Close image").on_background_press(|st: &mut State| super::back(st))
     };
     // Esc, and VoiceOver's escape gesture, which reaches the app as Esc.
     col()
@@ -721,17 +767,23 @@ mod tests {
         element(rt, "image-pixels").expect("the pixels are drawn").visible
     }
 
-    /// A finger from `at` that moves `dy` points down in ten steps over `secs`, then lifts.
-    fn swipe(rt: &mut Runtime<State>, at: (f32, f32), dy: f32, secs: f64) {
+    /// A finger from `at` that moves `by` points in ten steps over `secs`, then lifts.
+    fn drag_by(rt: &mut Runtime<State>, at: (f32, f32), by: (f32, f32), secs: f64) {
         let (x, y) = at;
         let step = secs / 10.0;
         rt.touch(1, TouchPhase::Started, x, y, 0.0);
         for i in 1..=10 {
-            rt.touch(1, TouchPhase::Moved, x, y + dy * i as f32 / 10.0, step * i as f64);
+            let f = i as f32 / 10.0;
+            rt.touch(1, TouchPhase::Moved, x + by.0 * f, y + by.1 * f, step * i as f64);
             rt.frame(step);
         }
-        rt.touch(1, TouchPhase::Ended, x, y + dy, secs + step);
+        rt.touch(1, TouchPhase::Ended, x + by.0, y + by.1, secs + step);
         rt.frame(step);
+    }
+
+    /// A finger from `at` that moves `dy` points down in ten steps over `secs`, then lifts.
+    fn swipe(rt: &mut Runtime<State>, at: (f32, f32), dy: f32, secs: f64) {
+        drag_by(rt, at, (0.0, dy), secs);
     }
 
     /// Two taps at `at`, the first at `t` seconds.
@@ -805,6 +857,19 @@ mod tests {
     }
 
     #[test]
+    fn a_double_tap_zooms_about_the_tap_and_keeps_its_image_point_under_the_finger() {
+        let mut rt = open_on(PHONE);
+        let [x, y, w, h] = rect(&rt, "image-full");
+        let tap = (x + w * 0.8, y + h * 0.3);
+        double_tap(&mut rt, tap, 10.0);
+        assert!(zoomed(&mut rt));
+        let [x2, y2, w2, h2] = rect(&rt, "image-full");
+        assert!((w2 / w - DOUBLE_TAP_ZOOM).abs() < 0.01, "{w} to {w2}");
+        let (fx, fy) = ((tap.0 - x2) / w2, (tap.1 - y2) / h2);
+        assert!((fx - 0.8).abs() < 0.01 && (fy - 0.3).abs() < 0.01, "the tapped point moved to {fx}, {fy}");
+    }
+
+    #[test]
     fn a_drag_on_a_zoomed_image_pans_and_one_from_its_top_edge_closes() {
         let mut rt = open_on(PHONE);
         let at = middle(&rt);
@@ -828,21 +893,63 @@ mod tests {
     }
 
     #[test]
-    fn under_reduce_motion_the_image_fades_in_place_and_the_drag_still_closes() {
+    fn a_mostly_sideways_drag_at_the_fitted_size_does_not_close_or_carry_the_image() {
+        let mut rt = open_on(PHONE);
+        let at = middle(&rt);
+        let rest = drawn(&rt);
+        drag_by(&mut rt, at, (300.0, 110.0), 1.0);
+        frames(&mut rt, 60);
+        assert!(open(&mut rt), "110 points down, 300 across, is not a closing drag");
+        assert_eq!(drawn(&rt), rest, "and it carries nothing");
+        drag_by(&mut rt, at, (-300.0, -110.0), 1.0);
+        frames(&mut rt, 60);
+        assert!(open(&mut rt));
+        swipe(&mut rt, at, 160.0, 1.0);
+        closed(&mut rt);
+    }
+
+    #[test]
+    fn under_reduce_motion_the_image_fades_in_place_then_closes_and_the_drag_still_works() {
         let mut rt = open_on(PHONE);
         rt.set_system_reduced_motion(true);
         frames(&mut rt, 5);
         let at = middle(&rt);
         let rest = drawn(&rt);
+        assert!((element(&rt, "image-pixels").unwrap().opacity - 1.0).abs() < 0.01);
         rt.touch(1, TouchPhase::Started, at.0, at.1, 0.0);
         for i in 1..=10 {
             rt.touch(1, TouchPhase::Moved, at.0, at.1 + 16.0 * i as f32, 0.1 * i as f64);
             rt.frame(0.1);
         }
         assert_eq!(drawn(&rt), rest, "the image stays put");
+        let held = element(&rt, "image-pixels").unwrap().opacity;
+        assert!(held < 0.6, "it fades with the drag: {held}");
         rt.touch(1, TouchPhase::Ended, at.0, at.1 + 160.0, 1.1);
-        rt.frame(0.1);
+        frames(&mut rt, 3);
+        assert!(open(&mut rt), "the release fades before it closes");
+        let fading = element(&rt, "image-pixels").unwrap().opacity;
+        assert!(fading < held, "the image goes on fading: {held} to {fading}");
+        assert!(element(&rt, "image-bar").unwrap().opacity < held, "and so does the bar");
+        assert_eq!(drawn(&rt), rest, "in place");
         closed(&mut rt);
+    }
+
+    #[test]
+    fn under_reduce_motion_a_short_drag_springs_back_to_full_opacity() {
+        let mut rt = open_on(PHONE);
+        rt.set_system_reduced_motion(true);
+        frames(&mut rt, 5);
+        let at = middle(&rt);
+        rt.touch(1, TouchPhase::Started, at.0, at.1, 0.0);
+        for i in 1..=10 {
+            rt.touch(1, TouchPhase::Moved, at.0, at.1 + 6.0 * i as f32, 0.1 * i as f64);
+            rt.frame(0.1);
+        }
+        assert!(element(&rt, "image-pixels").unwrap().opacity < 0.95);
+        rt.touch(1, TouchPhase::Ended, at.0, at.1 + 60.0, 1.1);
+        frames(&mut rt, 90);
+        assert!(open(&mut rt));
+        assert!((element(&rt, "image-pixels").unwrap().opacity - 1.0).abs() < 0.01);
     }
 
     #[test]
@@ -869,6 +976,27 @@ mod tests {
         closed(&mut rt);
         frames(&mut rt, 30);
         assert!(!has(&rt, "image"));
+    }
+
+    #[test]
+    fn on_the_mac_a_press_on_the_backdrop_closes_while_the_image_loads_and_after_it_fails() {
+        for loading in [false, true] {
+            let fake = Arc::new(Fake::console());
+            with_files(&fake);
+            let mut rt = opened(&fake, WIDE, 500);
+            // The fake holds no bytes for file 12: the read fails, as it does offline.
+            crate::ui_tests::tap(&mut rt, "file-12");
+            until(&mut rt, |_| full_failed(crate::ui_tests::KEPT, 12));
+            if loading {
+                rt.update(|_, _| drop_full());
+            }
+            frames(&mut rt, 5);
+            assert!(has(&rt, if loading { "image-loading" } else { "image-failed" }));
+            let [sx, sy, _, _] = rect(&rt, "image-stage");
+            rt.pointer_down(sx + 8.0, sy + 4.0);
+            rt.pointer_up(sx + 8.0, sy + 4.0);
+            closed(&mut rt);
+        }
     }
 
     #[test]
