@@ -156,6 +156,15 @@ impl Fetch for Watch<'_> {
         answer
     }
 
+    /// A slow read keeps its longer limit, and is watched as a plain read is.
+    fn get_slow(&self, url: &str) -> Result<Answer, NoAnswer> {
+        let answer = self.fetch.get_slow(url);
+        if signs_in(&answer) {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+        answer
+    }
+
     /// The session reads are watched as every read is: their 401 opens the sheet.
     fn get_session(&self, url: &str) -> Result<Answer, NoAnswer> {
         let answer = self.fetch.get_session(url);
@@ -619,6 +628,26 @@ mod tests {
         fake.require_reader();
         let watch = Watch::new(&*fake);
         let _ = watch.get_session(&format!("{KEPT}/api/tickets/38/sessions"));
+        assert!(watch.refused());
+    }
+
+    #[test]
+    fn a_slow_read_goes_to_the_clients_slow_read_and_is_watched() {
+        struct Slow;
+        impl Fetch for Slow {
+            fn get(&self, _: &str) -> Result<Answer, NoAnswer> {
+                Err(NoAnswer)
+            }
+            fn get_slow(&self, _: &str) -> Result<Answer, NoAnswer> {
+                Ok(Answer {
+                    status: 401,
+                    body: r#"{"ok":false,"error":"sign_in"}"#.into(),
+                })
+            }
+        }
+        let watch = Watch::new(&Slow);
+        let answer = watch.get_slow("http://yard.test/api/system").unwrap();
+        assert_eq!(answer.status, 401);
         assert!(watch.refused());
     }
 

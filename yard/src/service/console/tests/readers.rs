@@ -19,6 +19,28 @@ const SESSION_READS: [&str; 3] = [
     "/api/sessions/search",
 ];
 
+/// The source of `console.rs` and of every module under `console/`, tests
+/// apart: a read added in any of them is found, with no list of files.
+fn console_sources() -> Vec<String> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            if path.is_dir() {
+                if name != "tests" {
+                    walk(&path, out);
+                }
+            } else if path.extension().is_some_and(|e| e == "rs") && name != "tests.rs" {
+                out.push(std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/service");
+    let mut out = vec![std::fs::read_to_string(root.join("console.rs")).unwrap()];
+    walk(&root.join("console"), &mut out);
+    out
+}
+
 /// Every path the console's source builds a route from, with no list kept
 /// by hand: each `"/api/..."` literal, and each `strip_prefix` literal
 /// under `/api/` with a segment, and with a segment and each `strip_suffix`
@@ -26,14 +48,9 @@ const SESSION_READS: [&str; 3] = [
 /// module's own reads names its literals, so its path is derived here and
 /// swept with no credential, whatever list it is on.
 fn derived_routes() -> Vec<String> {
-    let sources = [
-        include_str!("../../console.rs"),
-        include_str!("../sessions.rs"),
-        include_str!("../files.rs"),
-        include_str!("../push.rs"),
-    ];
+    let sources = console_sources();
     let (mut prefixes, mut suffixes) = (Vec::new(), Vec::new());
-    for source in sources {
+    for source in &sources {
         // Test code names paths the sweep need not.
         let source = source.split("#[cfg(test)]\nmod").next().unwrap_or(source);
         let literals = |marker: &str| -> Vec<String> {
@@ -62,7 +79,10 @@ fn derived_routes() -> Vec<String> {
             paths.push(format!("{prefix}/{segment}"));
             for suffix in &suffixes {
                 paths.push(format!("{prefix}/{segment}{suffix}"));
+                // Two dynamic segments, then a suffix.
+                paths.push(format!("{prefix}/{segment}/x{suffix}"));
             }
+            paths.push(format!("{prefix}/{segment}/x"));
         }
     }
     paths.sort();
