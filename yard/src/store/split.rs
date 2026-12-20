@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::{Held, Moved, NewTicket, Store, StoreError};
 use crate::ports::job_runner::Slice;
+use crate::service::console::{intro, section};
 use crate::types::TicketId;
 
 /// The event a split records on its parent and on each slice.
@@ -248,9 +249,10 @@ impl Store {
         {
             let held_ticket = parent;
             let parent = self.ticket(parent)?;
+            let problem = parent_problem(&parent.body);
             let mut filed: Vec<TicketId> = Vec::new();
             for (n, slice) in slices.iter().enumerate() {
-                let body = format!(
+                let mut body = format!(
                     "{}\n\nSlice {} of {} of {}: {}. It leaves working: {}",
                     slice.body.trim_end(),
                     n + 1,
@@ -259,6 +261,14 @@ impl Store {
                     parent.title,
                     slice.leaves.trim(),
                 );
+                // A slice states its parent's problem (t-1250), so the
+                // question pass on it finds one.
+                if let Some(problem) = problem.as_deref()
+                    && section(&slice.body, "problem").is_none()
+                {
+                    body.push_str("\n\n## Problem\n\n");
+                    body.push_str(problem);
+                }
                 let new = NewTicket {
                     github_issue: None,
                     repo: parent.repo.clone(),
@@ -329,9 +339,41 @@ impl Store {
     }
 }
 
+/// The problem a parent states, for its slices: its `## Problem` section
+/// when it has one with text, else its prose before `Done when`, either as a
+/// `## Done when` heading or a line opening `Done when`.
+fn parent_problem(body: &str) -> Option<String> {
+    if let Some(problem) = section(body, "problem").filter(|text| !text.is_empty()) {
+        return Some(problem);
+    }
+    let text = intro(body)?;
+    let prose: Vec<&str> = text
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with("Done when"))
+        .collect();
+    let prose = prose.join("\n").trim().to_string();
+    (!prose.is_empty()).then_some(prose)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// t-1250: a slice takes its parent's `## Problem`, else the prose
+    /// before `Done when`, else nothing.
+    #[test]
+    fn a_parents_problem_is_its_section_else_its_opening_prose() {
+        let headed = "## Problem\n\nIt breaks.\n\n## After\n\nIt works.\n";
+        assert_eq!(parent_problem(headed).as_deref(), Some("It breaks."));
+        let prose = "The file is too long.\n\nEvery ticket conflicts.\n\nDone when: split.\n";
+        assert_eq!(
+            parent_problem(prose).as_deref(),
+            Some("The file is too long.\n\nEvery ticket conflicts.")
+        );
+        let heading = "It is slow.\n\n## Done when\n\n- [ ] fast\n";
+        assert_eq!(parent_problem(heading).as_deref(), Some("It is slow."));
+        assert_eq!(parent_problem("## Done when\n\n- [ ] x\n"), None);
+    }
 
     fn slice(title: &str) -> Value {
         json!({"title": title, "body": "Do part.", "leaves": "main green"})
@@ -388,3 +430,4 @@ mod tests {
         assert!(split_faults(&text, 800, false)[0].contains("must be a list"));
     }
 }
+

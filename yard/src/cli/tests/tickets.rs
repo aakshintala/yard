@@ -2554,3 +2554,38 @@ fn a_split_slices_carry_the_parents_marks() {
         assert_eq!(ticket.not_harness, vec!["claude".to_string()], "{id:?}");
     }
 }
+
+/// t-1250: a slice's body carries the parent's problem under `## Problem`,
+/// so the question pass on the slice finds one.
+#[test]
+fn a_split_slices_carry_the_parents_problem() {
+    let world = parked_too_big("split-problem");
+    let revision = world.store.ticket(TicketId(1)).unwrap().revision;
+    let body = "## Problem\n\nThe test file is 2430 lines and every ticket conflicts in it.\n\n\
+                ## Done when\n\n- [ ] split\n";
+    world
+        .store
+        .edit_ticket(
+            TicketId(1),
+            &crate::store::TicketEdit {
+                at: Some(revision),
+                title: None,
+                body: Some(body),
+                by: "admin",
+                running: true,
+            },
+        )
+        .unwrap();
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let filed = world
+        .store
+        .split_by_hand(TicketId(1), "admin", &json!([slice("a"), slice("b")]))
+        .unwrap();
+    for id in filed {
+        let slice_body = world.store.ticket(id).unwrap().body;
+        assert!(
+            slice_body.contains("## Problem\n\nThe test file is 2430 lines and every ticket conflicts in it."),
+            "{id:?}: {slice_body}"
+        );
+    }
+}

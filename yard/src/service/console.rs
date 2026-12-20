@@ -1893,7 +1893,7 @@ mod timing;
 /// A ticket event's activity line, for the CLI's tests of what a command
 /// records (t-1036).
 #[cfg(test)]
-pub(crate) use tickets::step_text;
+pub(crate) use tickets::{intro, section, step_text};
 pub(crate) mod topics;
 mod writes;
 
