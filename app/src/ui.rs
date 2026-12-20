@@ -686,7 +686,6 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
     mac::sync(st);
-    changed |= post_actions::sync(st);
     changed |= shelf::sync(st);
     if home::pulled(st) {
         home::refresh(st);
