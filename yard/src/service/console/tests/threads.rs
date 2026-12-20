@@ -2694,6 +2694,23 @@ fn a_ticket_read_lists_the_threads_that_name_it() {
         ))
         .unwrap()
         .id;
+    // A permission request's thread is shown nowhere (D-1184-1), even when
+    // its reason names the ticket.
+    let activation =
+        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
+    let ask = crate::store::PermissionAsk {
+        activation,
+        tool: "Bash".to_string(),
+        input: "git push".to_string(),
+        removed: 0,
+        reason: "t-45 needs the push".to_string(),
+        session: None,
+        input_hash: "h".to_string(),
+    };
+    assert!(matches!(
+        world.store.ask_permission(&ask, 600_000, 5).unwrap(),
+        crate::store::Asked::Waiting(_)
+    ));
     let read = json_of(&world, &format!("/api/tickets/{ticket}"));
     assert_eq!(
         read["threads"],
