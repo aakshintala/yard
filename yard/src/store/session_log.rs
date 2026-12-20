@@ -276,6 +276,20 @@ impl Store {
             .optional()?)
     }
 
+    /// Whether `job` is the key of a helper job's row. Its row has no run,
+    /// so [`Store::job_host`] knows no host for it (t-1220).
+    pub fn job_is_helper(&self, job: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM jobs WHERE key = ?1 AND kind = ?2",
+                params![job, text(&JobKind::Helper)?],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// Whether the job keyed `job` is of a closed ticket, merged or not. A
     /// parked ticket is open, and a key that names no ticket is not closed.
     pub fn job_ticket_closed(&self, job: &str) -> Result<bool, StoreError> {
