@@ -636,6 +636,8 @@ fn a_lane_files_no_ticket_with_a_host_mark_under_any_enforce() {
             "new",
             "--repo",
             "example/widgets",
+            "--summary",
+            "S",
             "--title",
             "T",
             "--internal",

@@ -21,10 +21,14 @@ A ticket's body opens with two short parts, before `## Done when`. The parts are
 | Part | What it holds | Limit |
 |---|---|---|
 | Title | The outcome as a sentence a user of the system would say: "A parked ticket shows who must act". A design document's code may follow in brackets: "(parks P1)" | One line, at most `[tickets] title_max` characters (section 6) |
+| Summary | Not in the body: the `--summary` field. What the change does for the owner or the team, in plain English with no code names, file names or ticket jargon: "The app tells you when a review finds a bug in a merged change" | One line, at most 140 bytes |
+| Visible | Not in the body: the `--visible` field, yes or no, default no. Yes when the owner will notice the change: the app's behaviour, what they spend, an alert they get, something they must do | |
 | `## Problem` | What goes wrong today, in words a reader who has not seen the code follows, with one concrete case | About 3 sentences |
 | `## After this` | What a user sees or can do that they could not before. For a change no user sees: what stops going wrong, or what becomes cheaper | About 3 sentences |
 | `## Done when` | The checklist the lane builds to | |
 | `## Not in scope` | Optional. What a reader might expect here that another ticket holds | |
+
+The summary and the visible mark are set at filing (t-1180): `yard ticket new` is refused without `--summary`, naming the flag, and with a summary that is blank, more than one line, or over 140 bytes. `--visible` alone is yes; `--visible no` and leaving it out are no. `yard ticket edit <t> --summary <line> --visible yes|no` changes either one, raises no revision (neither is brief text) and records `ticket.summary` with the values it replaced. Both are owner-facing: the summary is what the console and the app show under the title, and what a status note quotes; the mark is how such a note picks what the owner will notice. Tickets yard files itself (`yard ticket capture`, the conductor's flake and finding tickets) and tickets `yard import` copies over carry no summary and the mark no (D-1180-1); so does every ticket filed before t-1180. The console and app show no summary line for them, never the title twice or a placeholder, and a status note treats them as not visible. Every role brief that files a ticket asks for `--summary`.
 
 "User" is whoever uses what the ticket changes: the person the product answers to, a role, a lane, an operator.
 

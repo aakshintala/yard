@@ -387,6 +387,8 @@ fn a_ticket_takes_a_tier_at_creation_and_a_role_changes_it_on_the_record() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "Typo",
         "--tier",
@@ -452,6 +454,8 @@ fn a_role_sets_a_priority_on_the_record_and_show_and_ready_print_it() {
             "new",
             "--repo",
             "example/widgets",
+            "--summary",
+            "S",
             "--title",
             title,
         ];
@@ -581,6 +585,8 @@ fn a_role_or_the_owner_marks_a_ticket_as_fixing_main_and_a_lane_may_not() {
             "new",
             "--repo",
             "example/widgets",
+            "--summary",
+            "S",
             "--title",
             "fix",
         ];
@@ -594,7 +600,17 @@ fn a_role_or_the_owner_marks_a_ticket_as_fixing_main_and_a_lane_may_not() {
     assert!(error.to_string().contains("lane:t-1 may not"), "{error}");
     // --why with neither --priority nor --fixes-main says nothing.
     let args = [
-        "yard", "ticket", "new", "--repo", "o/r", "--title", "t", "--why", "w",
+        "yard",
+        "ticket",
+        "new",
+        "--repo",
+        "o/r",
+        "--summary",
+        "S",
+        "--title",
+        "t",
+        "--why",
+        "w",
     ];
     assert!(Cli::try_parse_from(args).is_err());
 
@@ -776,6 +792,8 @@ fn labels_go_on_with_new_and_edit() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "Blank",
         "--label",
@@ -967,6 +985,8 @@ fn ticket_new_show_list_and_ready_print_tickets() {
             "host_mark": null,
             "not_harness": [],
             "run_mark": false,
+            "summary": "S",
+            "visible": false,
         })
     );
     let body = world.dir.join("body.md");
@@ -1007,7 +1027,7 @@ fn ticket_new_show_list_and_ready_print_tickets() {
     assert_eq!(shown.value["spent"]["jobs"], 0);
     assert_eq!(
         shown.text,
-        "t-2\topen\tsweep\texample/widgets\tSecond\ntier: normal\nfiled by: surveyor\n\
+        "t-2\topen\tsweep\texample/widgets\tSecond\nsummary: S\nvisible: no\ntier: normal\nfiled by: surveyor\n\
              revision: 1\npriority: normal\nissue: #12\ninternal\nblocked by: t-1\n\nSweep the lot."
     );
     let list = world.yard(&["ticket", "list"]).unwrap();
@@ -1032,6 +1052,8 @@ fn a_body_of_dash_is_read_from_stdin() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "T",
         "--body-file",
@@ -1044,6 +1066,8 @@ fn a_body_of_dash_is_read_from_stdin() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "T",
         "--body-file",
@@ -1065,6 +1089,8 @@ fn a_failed_issue_filing_leaves_the_ticket_made_and_says_so() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "Unfiled",
     ];
@@ -1112,6 +1138,8 @@ fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         long.as_str(),
     ];
@@ -1126,6 +1154,93 @@ fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
     let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
     assert_eq!(shown.value["title"], fits.as_str());
     assert_eq!(shown.value["revision"], 1);
+}
+
+/// `ticket new` refuses a ticket without `--summary`, naming the flag, and
+/// one that is blank, two lines or over 140 bytes; `--visible` marks it.
+/// `ticket edit --summary` and `--visible` change them with no `--at` and no
+/// revision, and `ticket show` prints both (descriptions.md, section 3).
+#[test]
+fn ticket_new_needs_a_summary_and_edit_changes_it_and_the_visible_mark() {
+    let world = World::new("summary");
+    let bare = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    let full = ["yard", "--config", "unused.toml"].iter().chain(&bare);
+    let error = Cli::try_parse_from(full).unwrap_err().to_string();
+    assert!(error.contains("--summary"), "{error}");
+    let long = "a".repeat(141);
+    for (summary, says) in [
+        ("  ", "--summary is blank"),
+        ("one\ntwo", "--summary is one line"),
+        (long.as_str(), "--summary is at most 140 bytes, not 141"),
+    ] {
+        let error = world
+            .yard(&[&bare[..], &["--summary", summary]].concat())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(says), "{error}");
+    }
+    assert_eq!(world.value(&["ticket", "list"]), json!([]));
+
+    let fits = "a".repeat(140);
+    let made = world.value(&[&bare[..], &["--summary", &fits, "--visible"]].concat());
+    assert_eq!(made["summary"], fits.as_str());
+    assert_eq!(made["visible"], true);
+    let quiet = world.new_ticket("Quiet", &[]);
+    assert_eq!(quiet["visible"], false);
+    let said = world.new_ticket("Said no", &["--visible", "no"]);
+    assert_eq!(said["visible"], false);
+
+    world
+        .yard(&[
+            "ticket",
+            "edit",
+            "t-1",
+            "--summary",
+            "The app shows the cost",
+            "--visible",
+            "no",
+            "--by",
+            "surveyor",
+        ])
+        .unwrap();
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    assert_eq!(shown.value["summary"], "The app shows the cost");
+    assert_eq!(shown.value["visible"], false);
+    assert_eq!(shown.value["revision"], 1, "the summary is not brief text");
+    assert!(
+        shown.text.starts_with(
+            "t-1\topen\ttask\texample/widgets\tT\nsummary: The app shows the cost\nvisible: no\n"
+        ),
+        "{}",
+        shown.text
+    );
+    world
+        .yard(&["ticket", "edit", "t-2", "--visible", "--by", "surveyor"])
+        .unwrap();
+    assert_eq!(world.value(&["ticket", "show", "t-2"])["visible"], true);
+    let error = world
+        .yard(&[
+            "ticket",
+            "edit",
+            "t-2",
+            "--summary",
+            &long,
+            "--by",
+            "surveyor",
+        ])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("at most 140 bytes"), "{error}");
+    let events = world.value(&["events", "t-1"]);
+    let marks: Vec<&Value> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["name"] == "ticket.summary")
+        .collect();
+    assert_eq!(marks.len(), 1, "the filing records none: {events}");
+    assert_eq!(marks[0]["payload"]["summary"], fits.as_str());
+    assert_eq!(marks[0]["payload"]["visible"], true);
 }
 
 #[test]
@@ -2039,7 +2154,16 @@ fn run_prints_a_park_report_and_exits_twenty() {
 #[test]
 fn ticket_new_refuses_a_repo_the_config_does_not_name_and_names_those_it_does() {
     let world = World::new("new-refused");
-    let new = ["ticket", "new", "--repo", "example/other", "--title", "X"];
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/other",
+        "--summary",
+        "S",
+        "--title",
+        "X",
+    ];
     let error = world.yard(&new).unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -2053,7 +2177,16 @@ fn ticket_new_refuses_a_repo_the_config_does_not_name_and_names_those_it_does() 
 #[test]
 fn ticket_new_with_a_host_needs_yardd_and_its_help_lists_the_flag() {
     let world = World::new("new-host-direct");
-    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "X"];
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--summary",
+        "S",
+        "--title",
+        "X",
+    ];
     let error = world.yard(&[&new[..], &["--host", "lane-host"]].concat());
     assert!(
         matches!(error, Err(CliError::NeedsService("ticket new --host"))),

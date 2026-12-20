@@ -155,6 +155,7 @@ pub fn is_annotation(name: &str) -> bool {
         crate::dispatcher::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
         super::TICKET_RUN_MARKED,
+        super::TICKET_SUMMARY,
         WIP_SAVED,
         WIP_FAILED,
         PARKED_SAVE_FAILED,

@@ -216,6 +216,8 @@ impl World {
             "new",
             "--repo",
             "example/widgets",
+            "--summary",
+            "S",
             "--title",
             title,
         ];
@@ -748,6 +750,8 @@ fn run_wires_the_live_adapters_from_the_config() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "Add the widget",
     ];

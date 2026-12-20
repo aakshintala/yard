@@ -122,27 +122,29 @@ tickets-row-t-55 "" 300 313 972 59 bg=#e0e0e0 ink=#202020 label="t-55 Copy mode:
 - "urgent" 464 594 48 18 bg=#e0e0e0 ink=#806000 label="urgent, as t-52 is"
 - "area:search" 517 594 75 18 bg=#e0e0e0 ink=#008020
 - "building on box" 1176 571 80 41 bg=#e0e0e0 ink=#606060
-- "◉" 316 637 9 41 bg=#e0e0e0 ink=#202020 label="Running"
+- "◉" 316 637 9 56 bg=#e0e0e0 ink=#202020 label="Running"
 - "Replay a Mac lane's events after a network break" 344 637 783 20 bg=#e0e0e0 ink=#202020
-- "t-44" 344 663 23 12 bg=#e0e0e0 ink=#606060
-- "4 days ago" 373 663 58 12 bg=#e0e0e0 ink=#606060
-- "#49" 436 663 21 12 bg=#e0e0e0 ink=#606060
-- "Lanes" 463 663 31 12 bg=#e0e0e0 ink=#606060
-- "improve" 500 660 56 18 bg=#e0e0e0 ink=#008020
-- "review round 2 on mac" 1137 637 119 41 bg=#e0e0e0 ink=#606060
-tickets-row-t-41 "" 300 691 972 59 bg=#e0e0e0 ink=#202020 label="t-41 Fade the abandoned-extension notice after 10 s"
-- "◉" 316 703 9 35 bg=#e0e0e0 ink=#202020 label="Running"
-- "Fade the abandoned-extension notice after 10 s" 344 703 796 20 bg=#e0e0e0 ink=#202020
-- "t-41" 344 726 20 12 bg=#e0e0e0 ink=#606060
-- "8 days ago" 370 726 57 12 bg=#e0e0e0 ink=#606060
-- "#5302" 433 726 34 12 bg=#e0e0e0 ink=#606060
-- "no milestone" 473 726 66 12 bg=#e0e0e0 ink=#606060
-- "waiting on CI on box" 1150 703 106 35 bg=#e0e0e0 ink=#606060
-- "●" 316 763 12 41 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Ready list skips tickets whose claim lease expired" 344 763 709 20 bg=#e0e0e0 ink=#202020
-- "t-38" 344 789 22 12 cut by the foot ink=#606369ff
-- "5 days ago" 372 789 57 12 cut by the foot ink=#606369ff
-- "#45" 435 789 21 12 cut by the foot ink=#606369ff
-- "Lanes" 462 789 31 12 cut by the foot ink=#606369ff
-- "bug" 499 786 34 18 cut by the foot ink=#a83634ff
-- "for flywheel: merge conflict, just now" 1063 763 193 41 bg=#e0e0e0 ink=#806000
+- "A Mac lane picks up where it left off after the network drops, losing no work" 344 660 783 12 bg=#e0e0e0 ink=#606060
+- "t-44" 344 678 23 12 bg=#e0e0e0 ink=#606060
+- "4 days ago" 373 678 58 12 bg=#e0e0e0 ink=#606060
+- "#49" 436 678 21 12 bg=#e0e0e0 ink=#606060
+- "Lanes" 463 678 31 12 bg=#e0e0e0 ink=#606060
+- "improve" 500 675 56 18 bg=#e0e0e0 ink=#008020
+- "review round 2 on mac" 1137 637 119 56 bg=#e0e0e0 ink=#606060
+tickets-row-t-41 "" 300 706 972 74 bg=#e0e0e0 ink=#202020 label="t-41 Fade the abandoned-extension notice after 10 s"
+- "◉" 316 718 9 50 bg=#e0e0e0 ink=#202020 label="Running"
+- "Fade the abandoned-extension notice after 10 s" 344 718 796 20 bg=#e0e0e0 ink=#202020
+- "The notice that an extension stopped working fades on its own after ten seconds" 344 741 796 12 bg=#e0e0e0 ink=#606060
+- "t-41" 344 756 20 12 bg=#e0e0e0 ink=#606060
+- "8 days ago" 370 756 57 12 bg=#e0e0e0 ink=#606060
+- "#5302" 433 756 34 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 473 756 66 12 bg=#e0e0e0 ink=#606060
+- "waiting on CI on box" 1150 718 106 50 bg=#e0e0e0 ink=#606060
+- "●" 316 793 12 41 cut by the foot ink=#8e5500ff label="Parked"
+- "Ready list skips tickets whose claim lease expired" 344 793 709 20 cut by the foot ink=#1a1c1fff
+- "t-38" 344 819 22 12 empty
+- "5 days ago" 372 819 57 12 empty
+- "#45" 435 819 21 12 empty
+- "Lanes" 462 819 31 12 empty
+- "bug" 499 816 34 18 empty
+- "for flywheel: merge conflict, just now" 1063 793 193 41 cut by the foot ink=#8e5500ff

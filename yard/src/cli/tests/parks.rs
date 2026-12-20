@@ -1832,6 +1832,8 @@ fn a_ruling_with_a_body_replaces_the_body_every_later_brief_is_built_from() {
                 "new",
                 "--repo",
                 "example/widgets",
+                "--summary",
+                "S",
                 "--title",
                 "Work",
                 "--body-file",
