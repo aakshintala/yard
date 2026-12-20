@@ -210,6 +210,17 @@ mod tests {
         assert!(!preamble.contains("yard topic pass"), "{preamble}");
     }
 
+    /// The brief's opening says the final text is unread, so an owner's post
+    /// is answered with a post (roles.md, the `failed` row; t-1203).
+    #[test]
+    fn the_activation_preamble_says_the_final_text_is_unread() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let preamble = activation_preamble(&shipped).unwrap();
+        let said = "Nobody reads your final text. Anything for the owner or a role is a yard \
+                    post; an owner's post to you needs a reply post.";
+        assert!(preamble.contains(said), "{preamble}");
+    }
+
     /// A briefs directory of any length the host allows still builds the
     /// brief: the path in `{{cards}}` is not part of part 1's budget.
     #[test]
