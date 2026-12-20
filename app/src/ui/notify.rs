@@ -241,6 +241,22 @@ fn kept(st: &State) -> Vec<Kept> {
     st.prefs.get(KEPT).unwrap_or_default()
 }
 
+/// The consoles of the devices kept for this one.
+pub(super) fn kept_origins(st: &State) -> impl Iterator<Item = String> {
+    kept(st).into_iter().map(|k| k.origin)
+}
+
+/// Test only: keeps device `id` of `origin` for this one, as a subscription does.
+#[cfg(test)]
+pub(super) fn remember_device(st: &mut State, origin: &str, id: u64) {
+    let mut all = kept(st);
+    all.push(Kept {
+        origin: origin.into(),
+        id,
+    });
+    st.prefs.set(KEPT, &all).unwrap();
+}
+
 fn save(st: &mut State, all: &[Kept]) -> Result<(), rune::prefs::PrefsError> {
     if all.is_empty() {
         st.prefs.remove(KEPT)
