@@ -447,6 +447,7 @@ fn the_phone_has_no_band_on_any_screen_and_its_content_starts_at_the_top() {
 
 fn the_phone_has_no_band() {
     let mut layout = String::new();
+    let mut raw = Vec::new();
     for (name, rt) in every_screen(PHONE) {
         assert!(!has(&rt, "window-band"), "{name}");
         let [_, y, _, _] = rect(&rt, "screen");
@@ -458,6 +459,7 @@ fn the_phone_has_no_band() {
             _ => {}
         }
         layout.push_str(&layout_of(name, &rt));
+        raw.push((name, raw_of(&rt)));
     }
     // Every text and control of every screen sits where it did before the band existed. The
     // kept layout is rewritten with UPDATE_SCREENS=1.
@@ -469,19 +471,82 @@ fn the_phone_has_no_band() {
         return;
     }
     let kept = std::fs::read_to_string(&path).expect("run with UPDATE_SCREENS=1");
-    if let Some(i) = kept.lines().zip(layout.lines()).position(|(a, b)| a != b) {
-        panic!(
-            "the phone layout changed at line {}:\n kept {}\n  now {}",
-            i + 1,
-            kept.lines().nth(i).unwrap_or(""),
-            layout.lines().nth(i).unwrap_or("")
-        );
+    if let Some(report) = layout_difference(&kept, &layout, &raw) {
+        panic!("{report}");
     }
-    assert_eq!(
-        kept.lines().count(),
-        layout.lines().count(),
-        "the phone layout's length"
+}
+
+/// What a failed layout comparison prints, or `None` when the layouts match. A line one layout
+/// lacks counts as a difference, so a layout that only gains or loses trailing lines is reported
+/// with its blocks too.
+fn layout_difference(kept: &str, layout: &str, raw: &[(&str, String)]) -> Option<String> {
+    let (k, n): (Vec<_>, Vec<_>) = (kept.lines().collect(), layout.lines().collect());
+    let i = (0..k.len().max(n.len())).find(|&i| k.get(i) != n.get(i))?;
+    // The whole block around the first difference, kept and now, so a failure under the full
+    // suite shows what stands where the kept line is (t-1190).
+    let block = |s: &str| {
+        s.lines()
+            .enumerate()
+            .skip(i.saturating_sub(20))
+            .take(41)
+            .map(|(n, l)| format!("{:5} {l}\n", n + 1))
+            .collect::<String>()
+    };
+    let now = n.get(i).copied().unwrap_or("");
+    // Past the end of the layout, the screen is the last one it has.
+    let screen = n
+        .get(i)
+        .or(n.last())
+        .and_then(|l| l.split(' ').next())
+        .unwrap_or("");
+    let tree = raw
+        .iter()
+        .find(|(name, _)| *name == screen)
+        .map_or("", |(_, t)| t.as_str());
+    Some(format!(
+        "the phone layout changed at line {}:\n kept {}\n  now {now}\n--- kept\n{}--- now\n{}\
+         --- every element of {screen}, shown or not\n{tree}",
+        i + 1,
+        k.get(i).copied().unwrap_or(""),
+        block(kept),
+        block(layout)
+    ))
+}
+
+#[test]
+fn a_layout_that_only_gains_or_loses_trailing_lines_is_reported_with_its_blocks_and_tree() {
+    let kept: String = (0..50).map(|i| format!("a {i}\n")).collect();
+    let raw = [
+        ("a", "TREE-OF-A\n".to_string()),
+        ("b", "TREE-OF-B\n".to_string()),
+    ];
+    assert_eq!(layout_difference(&kept, &kept, &raw), None);
+    // A line gained at the end.
+    let gained = format!("{kept}b extra\n");
+    let r = layout_difference(&kept, &gained, &raw).expect("a gained line differs");
+    assert!(r.contains("line 51"), "{r}");
+    assert!(r.contains("--- kept\n") && r.contains("--- now\n"), "{r}");
+    assert!(
+        r.contains("   51 b extra"),
+        "the new line is in the now block: {r}"
     );
+    assert!(
+        r.contains("   31 a 30"),
+        "20 lines before the difference: {r}"
+    );
+    assert!(
+        r.contains("TREE-OF-B"),
+        "the tree of the screen that gained it: {r}"
+    );
+    // A line lost at the end: the tree is the last screen the layout still has.
+    let lost: String = kept.lines().take(49).map(|l| format!("{l}\n")).collect();
+    let r = layout_difference(&kept, &lost, &raw).expect("a lost line differs");
+    assert!(r.contains("line 50") && r.contains("   50 a 49"), "{r}");
+    assert!(r.contains("TREE-OF-A"), "{r}");
+    // A difference in the middle is found as before.
+    let changed = kept.replace("a 10\n", "a ten\n");
+    let r = layout_difference(&kept, &changed, &raw).expect("a changed line differs");
+    assert!(r.contains("line 11") && r.contains("now a ten"), "{r}");
 }
 
 /// The position, size and text of every text, control and keyed element (the image among them)
@@ -497,6 +562,27 @@ fn layout_of(name: &str, rt: &Runtime<State>) -> String {
             "{name} {} {x:.1} {y:.1} {w:.1} {h:.1} {:?}\n",
             e.key.as_deref().unwrap_or("-"),
             e.text.as_deref().unwrap_or("")
+        ));
+    }
+    out
+}
+
+/// Every element of a screen as Rune lists it, shown or not, with its index, parent, whether it
+/// exits, its opacity and its rects: what a failed layout comparison prints (t-1190).
+fn raw_of(rt: &Runtime<State>) -> String {
+    let mut out = String::new();
+    for (i, e) in rt.elements().iter().enumerate() {
+        out.push_str(&format!(
+            "{i:4} parent {:?} {} exiting {} opacity {:.2} rect {:?} visible {:?} target {:?} {:?} {}\n",
+            e.parent,
+            e.key.as_deref().unwrap_or("-"),
+            e.exiting,
+            e.opacity,
+            e.rect,
+            e.visible,
+            e.target,
+            e.text.as_deref().unwrap_or(""),
+            e.path,
         ));
     }
     out
