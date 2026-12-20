@@ -151,7 +151,7 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     assert_eq!(clear_text(&sent), "surveyor needs you");
     assert_eq!(
         open(&sent, &private),
-        json!({ "title": "Ship the docs today?", "card_id": root.to_string() })
+        json!({ "title": "Ship the docs today?", "card_id": root.to_string(), "origin": null })
     );
 
     // A permission card in that thread: the category, and inside, the
@@ -179,7 +179,7 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     );
     assert_eq!(
         open(&sent, &private),
-        json!({ "title": "Ship the docs today?", "card_id": card.to_string() })
+        json!({ "title": "Ship the docs today?", "card_id": card.to_string(), "origin": null })
     );
     assert_eq!(clear_text(&sent), "flywheel wants to run a command");
 
@@ -190,8 +190,35 @@ fn a_keyed_device_is_sent_the_title_and_card_id_encrypted_to_its_key() {
     assert!(sent["aps"].get("category").is_none(), "{sent}");
     assert_eq!(
         open(&sent, &private),
-        json!({ "title": "Test notification", "card_id": null })
+        json!({ "title": "Test notification", "card_id": null, "origin": null })
     );
+}
+
+/// With `[console] origin` set, the sealed text names it as a browser writes it, so the app's
+/// buttons answer on the console that sent the notification and no other (D-1124-2).
+#[test]
+fn a_keyed_device_is_sent_the_consoles_origin_sealed_with_the_card() {
+    let (pem, _) = p8();
+    let mut bench = bench_with("apns-origin", move |dir| {
+        let path = key_file(dir, &pem, 0o600);
+        format!(
+            "apns_key_file = {:?}\n{SETTINGS}origin = \"https://Box.Example.ts.net:443\"\n",
+            path.display().to_string()
+        )
+    });
+    let (private, key) = device_key();
+    bench.keyed_app(TOKEN, "production", Some(&key));
+    let card = bench.post("flywheel", OWNER, PostKind::Post, None, "rm -rf target");
+    bench.tick();
+    let expires = Timestamp(bench.clock.now().0 + 300_000);
+    bench
+        .pusher
+        .notify(&bench.store, &Notice::permission("flywheel", card, expires))
+        .unwrap();
+    let got = bench.fake.take();
+    let sealed = open(&payload(&got[0]), &private);
+    assert_eq!(sealed["origin"], "https://box.example.ts.net");
+    assert_eq!(sealed["card_id"], card.to_string());
 }
 
 /// A device with no key, and one whose stored key cannot be sealed to, get
