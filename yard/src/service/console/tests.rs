@@ -1544,13 +1544,17 @@ fn the_system_and_tickets_reads_answer_while_the_write_lock_is_held() {
         .store
         .claim(ticket, &holder("lane-host"), Duration::from_secs(60))
         .unwrap();
+    // Every read wants a reader (t-1187): the session is made before the lock is held.
+    let session = reader(&world).to_string();
     let writer = rusqlite::Connection::open(&world.config.database).unwrap();
     writer.execute_batch("BEGIN IMMEDIATE").unwrap();
     for path in ["/api/system", "/api/tickets", "/api/rounds?days=7"] {
         let (tx, rx) = std::sync::mpsc::channel();
         let addr = world.addr;
+        let session = session.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(get(addr, path));
+            let request = format!("GET {path} HTTP/1.1\r\nCookie: yard_session={session}\r\n\r\n");
+            let _ = tx.send(send(addr, request.as_bytes()));
         });
         // The lock is still held when the answer arrives; 30 s is far past any
         // scheduling delay, and only a read stuck on the lock reaches it.
