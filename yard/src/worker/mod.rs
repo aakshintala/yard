@@ -133,7 +133,7 @@ pub fn repos(clones: &Path) -> Vec<String> {
     repos
 }
 
-/// The ceilings and `only_marked` a worker's `capacity` sends, and the
+/// The ceilings, `only_marked` and `owner_account` a worker's `capacity` sends, and the
 /// CPU ceiling and build threads, which a `SIGHUP` rereads with them.
 #[derive(Debug, Clone, Copy)]
 struct Ceiling {
@@ -141,6 +141,7 @@ struct Ceiling {
     builds: Option<u32>,
     jobs: Option<u32>,
     only_marked: bool,
+    owner_account: bool,
     max_cpu_pressure: Option<u32>,
     build_threads: Option<u32>,
 }
@@ -152,6 +153,7 @@ impl Ceiling {
             builds: config.builds,
             jobs: config.jobs,
             only_marked: config.only_marked,
+            owner_account: config.owner_account,
             max_cpu_pressure: config.max_cpu_pressure,
             build_threads: config.build_threads,
         }

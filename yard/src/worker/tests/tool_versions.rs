@@ -754,6 +754,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         jobs: None,
         repos: Vec::new(),
         only_marked: false,
+        owner_account: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,

@@ -589,7 +589,8 @@ impl LiveLanes {
     pub(super) fn pass_store(&self, config: &Config, shared: &Shared) -> Result<Store, StoreError> {
         let store = Store::open_configured(config, Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone())
-            .with_only_marked(dispatcher::only_marked_hosts(config, shared));
+            .with_only_marked(dispatcher::only_marked_hosts(config, shared))
+            .with_owner_account(dispatcher::owner_account_hosts(config, shared));
         store.set_runner_up(dispatcher::connected(config, shared, &config.service.host));
         Ok(store)
     }

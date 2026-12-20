@@ -517,11 +517,15 @@ pub(super) fn run_pass(
         return Err(CliError::Service(format!("{ticket} not run: {bar}")));
     }
     // The host marks (identities.md section 3). This path hears no worker,
-    // so a host that runs through one is taken to take only marked tickets,
-    // as the store takes it for a claim; yardd knows, and `yard run` there
-    // asks it.
+    // so a host that runs through one is taken to take only marked tickets
+    // and to run as the owner's account, as the store takes it for a claim;
+    // yardd knows, and `yard run` there asks it.
     let remote = env.config.remote(host);
-    if let Some(bar) = crate::store::mark_bar(&row, host, remote, false) {
+    let bars = match remote {
+        true => crate::store::HostBars::ALL,
+        false => crate::store::HostBars::default(),
+    };
+    if let Some(bar) = crate::store::mark_bar(&row, host, bars, false) {
         let by_worker = match remote && row.host_mark.is_none() {
             true => " (--direct cannot hear the worker's only_marked: ask yardd)",
             false => "",

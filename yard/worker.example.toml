@@ -1,6 +1,6 @@
 # An example `yard worker` config (worker.toml), read from
 # $YARD_WORKER_CONFIG or `yard worker --config <file>`, and by `yard runner`.
-# Every key but url, lanes, builds, jobs, only_marked, runner, lease, tools, bare,
+# Every key but url, lanes, builds, jobs, only_marked, owner_account, runner, lease, tools, bare,
 # disks, min_avail_mem_pct, max_mem_pressure, max_cpu_pressure, build_threads, clear_below_gb,
 # check_env, test_threads,
 # refuse_harness and [skills] is required; an unknown key is an error. A relative path is read
@@ -48,9 +48,12 @@ path = "/home/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # SIGHUP.
 # jobs = 2
 # Optional: take only tickets marked `host:<host>` (`yard ticket mark`) whose
-# text came from inside the team. Set it on a host whose lanes run as the
-# owner's own account. Default false. Reread on SIGHUP.
+# text came from inside the team. Default false. Reread on SIGHUP.
 # only_marked = true
+# Optional: the worker and its jobs run as the owner's own account (the Mac):
+# take no ticket whose text came from outside the team, marked or not,
+# whatever only_marked says. Default false. Reread on SIGHUP.
+# owner_account = true
 # Optional: the runner's socket, which the worker forwards every job, check
 # and git call to. Default /run/yard-runner/runner.sock. The runner reads this
 # same file and ignores token_file.

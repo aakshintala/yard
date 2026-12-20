@@ -214,8 +214,8 @@ pub fn lease_end(config: &Config, shared: &Shared, host: &str) -> i64 {
 /// connected (D-857-1): `Ok` with why the job has stopped once the host's
 /// lease has ended, as every supervisor there stops its job then; `Err` with
 /// the refusal before that, naming when the lease ends. A host whose jobs can
-/// outlive the lease, one taking only marked tickets (the Mac, worker.md
-/// section 6) or one not heard from in this run, is refused until it
+/// outlive the lease, one whose worker runs as the owner's account (the Mac,
+/// worker.md section 6) or one not heard from in this run, is refused until it
 /// registers, which ends a job it lost.
 pub fn stop_while_down(
     config: &Config,
@@ -224,7 +224,7 @@ pub fn stop_while_down(
     now: i64,
 ) -> Result<String, String> {
     let down = format!("the worker for {host} is not connected");
-    if shared.workers.marked(host).unwrap_or(true) {
+    if shared.workers.owner_account(host).unwrap_or(true) {
         return Err(format!(
             "{down}, and its jobs can outlive its lease: the job is stopped when it registers"
         ));

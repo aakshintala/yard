@@ -26,6 +26,7 @@ fn a_gap_is_read_on_the_lane_hosts_refusals_whatever_review_trust_routes() {
             jobs: None,
             repos: Vec::new(),
             only_marked: false,
+            owner_account: false,
             refuse_harness: vec![harness.clone()],
             check_env: Vec::new(),
             test_threads: None,

@@ -720,6 +720,7 @@ impl Worker {
             builds,
             jobs,
             only_marked,
+            owner_account,
             ..
         } = *self.ceiling.lock().unwrap_or_else(PoisonError::into_inner);
         let repos = link
@@ -738,6 +739,7 @@ impl Worker {
             jobs,
             repos,
             only_marked,
+            owner_account,
             refuse_harness: self.config.refuse_harness.clone(),
             check_env: self.config.check_env.clone(),
             test_threads: Some(self.config.test_threads),
@@ -765,7 +767,7 @@ impl Worker {
         }
     }
 
-    /// Reread the config's ceilings, `only_marked`, `max_cpu_pressure` and
+    /// Reread the config's ceilings, `only_marked`, `owner_account`, `max_cpu_pressure` and
     /// `build_threads`: on a `SIGHUP`, from the file it came from. Other
     /// keys take a restart. A config that no longer loads keeps
     /// the ceilings it had.

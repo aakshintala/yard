@@ -273,22 +273,47 @@ pub fn run_bar(ticket: &Ticket) -> Option<String> {
 /// (identities.md section 3), or `None` when it may: a ticket marked for a
 /// host runs on no other, and a host that takes only marked tickets
 /// (`only_marked`) takes only those marked for it whose text came from inside
-/// the team. A ticket already admitted (`draining`) and unmarked keeps
-/// running on a host that has since turned `only_marked`: the host drains
-/// its running work and takes no new unmarked ticket (D-162-2).
-pub fn mark_bar(ticket: &Ticket, host: &str, only_marked: bool, draining: bool) -> Option<String> {
+/// the team. A host whose worker runs as the owner's account
+/// (`owner_account`) takes no ticket whose text came from outside the team,
+/// marked or not, whatever `only_marked` says (D-1253-1). A ticket already
+/// admitted (`draining`) and unmarked keeps running on a host that has since
+/// turned `only_marked`: the host drains its running work and takes no new
+/// unmarked ticket (D-162-2).
+pub fn mark_bar(ticket: &Ticket, host: &str, bars: HostBars, draining: bool) -> Option<String> {
     let id = ticket.id;
     match ticket.host_mark.as_deref() {
         Some(marked) if marked != host => {
             Some(format!("{id} is marked for host {marked}, not {host}"))
         }
-        _ if !only_marked => None,
+        _ if ticket.outside && bars.owner_account => Some(format!(
+            "{host} runs as the owner's account, and {id}'s text came from outside the team"
+        )),
+        _ if !bars.only_marked => None,
         None if draining => None,
         None => Some(format!("{host} takes only tickets marked host:{host}")),
         Some(_) => ticket.outside.then(|| {
             format!("{host} takes only marked tickets, and {id}'s text came from outside the team")
         }),
     }
+}
+
+/// What a host's worker says it takes, as [`mark_bar`] reads it
+/// (identities.md section 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HostBars {
+    /// Only tickets marked for the host (`only_marked`).
+    pub only_marked: bool,
+    /// The worker and its jobs run as the owner's account (`owner_account`):
+    /// no ticket whose text came from outside the team.
+    pub owner_account: bool,
+}
+
+impl HostBars {
+    /// Both bars: what a host not heard from is taken to set.
+    pub const ALL: HostBars = HostBars {
+        only_marked: true,
+        owner_account: true,
+    };
 }
 
 /// What `yard ticket edit` changes, and the revision its caller read.

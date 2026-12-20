@@ -13,7 +13,7 @@ use crate::ports::job_runner::supervise::LEASE_CHECK;
 
 use super::*;
 
-/// `worker.toml`. The keys `url`, `lanes`, `builds`, `only_marked`,
+/// `worker.toml`. The keys `url`, `lanes`, `builds`, `only_marked`, `owner_account`,
 /// `runner`, `lease`, `tools`, `bare`, `disks`, `min_avail_mem_pct`, `clear_below_gb`,
 /// `max_mem_pressure`, `max_cpu_pressure`, `build_threads`, `check_env`, `test_threads`, `refuse_harness`, `review`, `socket`,
 /// `remote` and `[skills]` are optional, each with the default its field
@@ -60,6 +60,12 @@ pub struct WorkerConfig {
     /// false.
     #[serde(default)]
     pub only_marked: bool,
+    /// Optional: the worker and its jobs run as the owner's account, which
+    /// holds the keychain and logins, so this host takes no ticket whose
+    /// text came from outside the team, whatever `only_marked` says
+    /// (identities.md section 3, D-1253-1). Default false.
+    #[serde(default)]
+    pub owner_account: bool,
     /// Optional: the runner's socket, [`RUNNER_SOCKET`] when absent.
     #[serde(default = "runner_socket")]
     pub runner: PathBuf,

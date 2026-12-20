@@ -110,6 +110,7 @@ impl World {
             jobs: None,
             repos: self.config().repos.keys().cloned().collect(),
             only_marked: false,
+            owner_account: false,
             refuse_harness: Vec::new(),
             check_env: Vec::new(),
             test_threads: None,

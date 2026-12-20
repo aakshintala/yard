@@ -46,7 +46,8 @@ impl Dispatcher {
     }
 
     /// What `host` serves none of, as the condition names it ("Serves none
-    /// of a (no clone), b (only_marked)"), or `None` when it is not a
+    /// of a (no clone), b (only_marked)", or "(owner_account)" for an
+    /// `outside` ticket on a host that runs as the owner's account), or `None` when it is not a
     /// connected worker's host with its capacity heard and a free lane, or
     /// serves a repo with a ready ticket, or no repo has one.
     fn serves_none(
@@ -79,7 +80,14 @@ impl Dispatcher {
                 // ticket is marked for.
                 return Ok(None);
             } else if mark_bars(&self.config, &self.shared, ticket, host, false).is_some() {
-                missed.insert(&ticket.repo, "only_marked");
+                // Barred by `only_marked`, or an `outside` ticket on a host
+                // that runs as the owner's account (D-1253-1).
+                let owner = owner_account(&self.config, &self.shared, host);
+                let why = match ticket.outside && owner {
+                    true => "owner_account",
+                    false => "only_marked",
+                };
+                missed.insert(&ticket.repo, why);
             } else {
                 return Ok(None);
             }

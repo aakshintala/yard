@@ -89,9 +89,11 @@ pub enum TicketCommand {
     /// Mark a ticket for the one host it runs on, `host:<name>`, replacing
     /// any host mark it had; `host --clear` removes it. A marked ticket runs
     /// on no other host, and a host whose worker sets `only_marked` takes
-    /// only tickets marked for it whose text came from inside the team. A
-    /// host not in [hosts], one that does not list the ticket's repo, and an
-    /// `outside` ticket for an `only_marked` host are refused.
+    /// only tickets marked for it whose text came from inside the team; one
+    /// that sets `owner_account` takes no ticket whose text came from outside
+    /// it. A host not in [hosts], one that does not list the ticket's repo,
+    /// and an `outside` ticket for an `only_marked` or `owner_account` host
+    /// are refused.
     ///
     /// `not-harness:<name>` keeps every job of the ticket, reviews and
     /// verifies included, off the model list entries whose `harness` is that
@@ -682,7 +684,7 @@ pub struct NewArgs {
     /// filed (a role or admin; it needs yardd). Refused, filing nothing, as
     /// `yard ticket mark` refuses the mark: a host not in [hosts], one that
     /// does not list the repo, and an `outside` ticket for an
-    /// `only_marked` host.
+    /// `only_marked` or `owner_account` host.
     #[arg(long)]
     #[serde(default)]
     pub host: Option<String>,

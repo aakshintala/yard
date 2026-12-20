@@ -60,6 +60,7 @@ fn host_reports(world: &World) {
         jobs: None,
         repos: Vec::new(),
         only_marked: false,
+        owner_account: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,

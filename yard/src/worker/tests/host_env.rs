@@ -91,6 +91,7 @@ fn the_receipt_command_holds_the_host_env_as_the_worker_appends_it() {
         jobs: None,
         repos: Vec::new(),
         only_marked: false,
+        owner_account: false,
         refuse_harness: Vec::new(),
         check_env: vec!["A=1".to_string()],
         test_threads: None,

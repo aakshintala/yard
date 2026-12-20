@@ -75,7 +75,10 @@ fn the_mac_is_started_by_hand_with_a_config_that_parses() {
         .find(|body| body.starts_with("yardd = "))
         .expect("the Mac section has no worker.toml");
     let config = yard::worker::WorkerConfig::parse(toml, Path::new("/Users/owner/yard")).unwrap();
-    assert!(config.only_marked);
+    // D-1253-1: the Mac is a full worker barred from outside text by its
+    // account, not by the mark.
+    assert!(config.owner_account);
+    assert!(!config.only_marked);
     assert!(config.url.is_some());
     assert_eq!(config.host, "mac");
     assert!(!config.runner.starts_with("/run"), "{:?}", config.runner);

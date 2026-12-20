@@ -479,8 +479,8 @@ use tokens::{ask_as, issued, own, refusal};
 #[path = "service/enforce.rs"]
 mod enforce;
 use enforce::{
-    coordinator_role, enforcing, enforcing_with, fake_worker, fake_worker_jobs, fake_worker_with,
-    fake_worker_with_lanes, lane_token, last_by, park, role_token, role_uid,
+    coordinator_role, enforcing, enforcing_with, fake_worker, fake_worker_bars, fake_worker_jobs,
+    fake_worker_with, fake_worker_with_lanes, lane_token, last_by, park, role_token, role_uid,
 };
 
 #[path = "service/role_rows.rs"]

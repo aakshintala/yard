@@ -251,6 +251,7 @@ fn a_host_that_disconnects_lowers_the_limit_at_once() {
         jobs: None,
         repos: vec![REPO.to_string()],
         only_marked: false,
+        owner_account: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,

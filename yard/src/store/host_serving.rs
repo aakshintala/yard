@@ -78,7 +78,8 @@ impl Store {
                 "Host {host} is connected with free lanes and has taken nothing for 10 \
                  minutes. {detail}.\n\nA repo with no clone needs one in the worker's \
                  `clones` directory and a worker restart; an `only_marked` host takes only \
-                 tickets marked `host:{host}`."
+                 tickets marked `host:{host}`, and an `owner_account` host takes no ticket \
+                 whose text came from outside the team."
             );
             // The alert's subject is the host: the post redactor's host
             // mask would hide it.

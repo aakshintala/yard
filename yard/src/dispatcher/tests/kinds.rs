@@ -89,6 +89,7 @@ fn rig(name: &str, workers: &[(&str, &str)]) -> Rig {
             jobs: None,
             repos: vec![repo.clone()],
             only_marked: false,
+            owner_account: false,
             refuse_harness: Vec::new(),
             check_env: Vec::new(),
             test_threads: None,

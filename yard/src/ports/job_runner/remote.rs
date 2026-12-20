@@ -97,6 +97,9 @@ pub struct Capacity {
     pub repos: Vec<String>,
     /// The host takes only tickets marked for it (identities.md section 3).
     pub only_marked: bool,
+    /// The worker and its jobs run as the owner's account: the host takes no
+    /// `outside` ticket (identities.md section 3, D-1253-1).
+    pub owner_account: bool,
     /// The harnesses the host runs no job on.
     pub refuse_harness: Vec<String>,
     /// The host's `worker.toml` `check_env`, as configured.
@@ -379,6 +382,7 @@ impl Connection {
                 jobs,
                 repos,
                 only_marked,
+                owner_account,
                 refuse_harness,
                 check_env,
                 test_threads,
@@ -390,6 +394,7 @@ impl Connection {
                     jobs: *jobs,
                     repos: repos.clone(),
                     only_marked: *only_marked,
+                    owner_account: *owner_account,
                     refuse_harness: refuse_harness.clone(),
                     check_env: check_env.clone(),
                     test_threads: *test_threads,
@@ -492,9 +497,9 @@ pub struct Workers {
     /// What each host's worker last sent of itself in this run, kept after
     /// it drops: `worker` on `GET /api/system`.
     sent: Mutex<HashMap<String, WorkerSent>>,
-    /// Each host's latest `only_marked` in this run, kept after its worker
+    /// Each host's latest `owner_account` in this run, kept after its worker
     /// drops: a stop while it is down reads it (worker.md section 5).
-    marked: Mutex<HashMap<String, bool>>,
+    owner_account: Mutex<HashMap<String, bool>>,
     /// Where connect and disconnect times come from; the wall clock unless a
     /// test sets one.
     stamp: Mutex<Option<Arc<dyn Fn() -> i64 + Send + Sync>>>,
@@ -529,7 +534,7 @@ impl Default for Workers {
             addrs: Mutex::default(),
             up: Mutex::default(),
             sent: Mutex::default(),
-            marked: Mutex::default(),
+            owner_account: Mutex::default(),
             stamp: Mutex::new(None),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
@@ -632,30 +637,30 @@ impl Workers {
     pub fn heard(&self, host: &str, message: &Message) {
         if let Message::Capacity {
             test_threads,
-            only_marked,
+            owner_account,
             ..
         } = *message
         {
-            self.note_capacity(host, test_threads, only_marked);
+            self.note_capacity(host, test_threads, owner_account);
         }
     }
 
-    /// Note the `test_threads` and `only_marked` of `host`'s worker's latest
-    /// `capacity`.
-    pub fn note_capacity(&self, host: &str, threads: Option<u32>, only_marked: bool) {
+    /// Note the `test_threads` and `owner_account` of `host`'s worker's
+    /// latest `capacity`.
+    pub fn note_capacity(&self, host: &str, threads: Option<u32>, owner_account: bool) {
         if let Some(entry) = self.lock_sent().get_mut(host) {
             entry.threads = threads;
         }
-        self.marked
+        self.owner_account
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(host.to_string(), only_marked);
+            .insert(host.to_string(), owner_account);
     }
 
-    /// The `only_marked` of `host`'s worker's latest `capacity` in this run,
+    /// The `owner_account` of `host`'s worker's latest `capacity` in this run,
     /// connected or not; `None` if none was heard.
-    pub fn marked(&self, host: &str) -> Option<bool> {
-        self.marked
+    pub fn owner_account(&self, host: &str) -> Option<bool> {
+        self.owner_account
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(host)

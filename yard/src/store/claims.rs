@@ -55,6 +55,13 @@ impl Store {
         self
     }
 
+    /// The store with the hosts whose workers run as the owner's account:
+    /// [`Store::claim`] gives their claims no `outside` ticket (D-1253-1).
+    pub fn with_owner_account(mut self, hosts: std::collections::BTreeSet<String>) -> Store {
+        self.owner_account = hosts;
+        self
+    }
+
     /// [`Store::while_held`] for a caller outside the store: `write`, under
     /// the claim, in one transaction (a conductor's mark and move of a
     /// ticket, review-rounds.md section 2c).
@@ -303,7 +310,13 @@ impl Store {
         // (parks.md, "Tickets no lane works").
         let bar = match holder.strip_prefix("run@") {
             _ if row.run_mark => super::run_bar(row),
-            Some(host) => super::mark_bar(row, host, self.only_marked.contains(host), draining),
+            Some(host) => {
+                let bars = super::HostBars {
+                    only_marked: self.only_marked.contains(host),
+                    owner_account: self.owner_account.contains(host),
+                };
+                super::mark_bar(row, host, bars, draining)
+            }
             None => row.host_mark.as_ref().map(|marked| {
                 format!("{ticket} is marked for host {marked}: it is claimed only as run@{marked}")
             }),
@@ -838,6 +851,61 @@ mod tests {
         assert!(refused("run@mac").contains("came from outside the team"));
         // A close starts no work: it claims whatever the marks say.
         store.claim_for_close(id, "run@mac", LEASE).unwrap();
+    }
+
+    /// D-1253-1: `only_marked` and `owner_account` are two bars. Each of the
+    /// four combinations, for an unmarked, a marked and an outside ticket
+    /// (marked and not), at the claim.
+    #[test]
+    fn owner_account_bars_outside_tickets_whatever_only_marked_says() {
+        // (only_marked, owner_account) -> claimed: unmarked, marked,
+        // outside unmarked, outside marked.
+        let cases = [
+            ((false, false), [true, true, true, true]),
+            ((true, false), [false, true, false, false]),
+            ((false, true), [true, true, false, false]),
+            ((true, true), [false, true, false, false]),
+        ];
+        for ((only_marked, owner_account), want) in cases {
+            let (store, _) = store();
+            let set = |on: bool| match on {
+                true => ["mac".to_string()].into(),
+                false => Default::default(),
+            };
+            let store = store
+                .with_only_marked(set(only_marked))
+                .with_owner_account(set(owner_account));
+            let unmarked = ticket(&store, "unmarked", &[]).id;
+            let marked = ticket(&store, "marked", &[]).id;
+            let outside = ticket(&store, "outside", &[]).id;
+            let outside_marked = ticket(&store, "outside marked", &[]).id;
+            for id in [marked, outside_marked] {
+                store.set_host_mark(id, Some("mac"), "surveyor").unwrap();
+            }
+            store
+                .conn
+                .execute(
+                    "UPDATE tickets SET outside = 1 WHERE id IN (?1, ?2)",
+                    rusqlite::params![outside.0, outside_marked.0],
+                )
+                .unwrap();
+            let got = [unmarked, marked, outside, outside_marked].map(|id| {
+                match store.claim(id, "run@mac", LEASE) {
+                    Ok(_) => true,
+                    Err(StoreError::Refused { reason, .. }) => {
+                        if owner_account && (id == outside || id == outside_marked) {
+                            assert!(reason.contains("runs as the owner's account"), "{reason}");
+                        }
+                        false
+                    }
+                    Err(other) => panic!("{other:?}"),
+                }
+            });
+            assert_eq!(
+                got, want,
+                "only_marked {only_marked}, owner_account {owner_account}"
+            );
+        }
     }
 
     /// identities.md section 3: a held ticket marked for another host after

@@ -61,6 +61,10 @@ impl Server {
                 &self.config.get(),
                 &self.shared,
             ))
+            .with_owner_account(dispatcher::owner_account_hosts(
+                &self.config.get(),
+                &self.shared,
+            ))
             .with_branch_heads(super::super::branch_heads(self.lanes.clone()))
             .with_caller(&caller.actor.name());
         // A lane's reads of the session log are held to the job its

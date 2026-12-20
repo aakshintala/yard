@@ -352,6 +352,77 @@ fn a_host_that_takes_only_marked_tickets_is_offered_only_inside_tickets_marked_f
     }
 }
 
+/// D-1253-1: a host whose worker runs as the owner's account, with
+/// `only_marked` off (the Mac), takes unmarked and marked tickets and refuses
+/// every `outside` one: at `yard ticket mark`, at the dispatcher's pass, at
+/// an explicit `yard run` and at a claim as its holder.
+#[test]
+fn an_owner_account_host_takes_unmarked_and_marked_tickets_and_refuses_outside_ones() {
+    let mut world = two_hosts("owner-account", |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+    });
+    let _far = fake_worker_bars(
+        &world.shared,
+        "far-host",
+        &["example/widgets"],
+        None,
+        None,
+        false,
+        true,
+    );
+    let unmarked = world.ticket("unmarked", TicketKind::Task);
+    let outside = outside_ticket(&world, "outside");
+    let marked = world.ticket("marked", TicketKind::Task);
+    let error = refused(&world, &["ticket", "mark", "t-2", "host:far-host"]);
+    assert!(
+        error.contains("far-host runs as the owner's account, and t-2's text came from outside"),
+        "{error}"
+    );
+    world.ask(&["ticket", "mark", "t-3", "host:far-host"]);
+
+    // Marked work first (t-1102); the outside ticket is never placed.
+    assert_eq!(world.tick(), [marked]);
+    assert_eq!(placed_on(&world, outside), None);
+    let error = refused(&world, &["run", "t-2", "--host", "far-host"]);
+    assert!(error.contains("runs as the owner's account"), "{error}");
+    fn claim(id: &str) -> [&str; 6] {
+        [
+            "claim",
+            id,
+            "--holder",
+            "run@far-host",
+            "--lease-secs",
+            "60",
+        ]
+    }
+    let error = refused(&world, &claim("t-2"));
+    assert!(
+        error.contains("t-2 not claimed: far-host runs as the owner's account"),
+        "{error}"
+    );
+    // The unmarked ticket is the host's to take.
+    world.ask(&claim("t-1"));
+    assert!(
+        world
+            .store
+            .held_by("run@far-host")
+            .unwrap()
+            .contains(&unmarked)
+    );
+    assert!(
+        world
+            .store
+            .held_by("run@far-host")
+            .unwrap()
+            .iter()
+            .all(|id| *id != outside)
+    );
+}
+
 /// identities.md section 3, ticket 12: a ticket marked for a host runs on
 /// no other, and while its host cannot take it the reason is shown.
 #[test]

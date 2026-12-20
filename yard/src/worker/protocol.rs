@@ -41,6 +41,12 @@ pub struct JobEntry {
 /// 16 MiB line limit, so the line fits however many job dirs the worker holds.
 pub const REGISTER_JOBS_BUDGET: usize = 8 << 20;
 
+/// A `capacity` that does not say `owner_account`, from a worker older than
+/// the key, is taken to run as the owner's account (D-1253-1).
+fn owner_account_unsaid() -> bool {
+    true
+}
+
 /// `jobs` cut to [`REGISTER_JOBS_BUDGET`] bytes. Every pending, running or
 /// lost entry stays; ended ones stay newest key first while they fit. An
 /// ended dir left out is one yardd has long had a result for.
@@ -774,6 +780,9 @@ pub enum Message {
     /// the worker rereads its config (`SIGHUP`). `None` is no ceiling;
     /// `repos` are the `owner/name` clones present. `only_marked`: the host
     /// takes only tickets marked for it (identities.md section 3).
+    /// `owner_account`: the worker and its jobs run as the owner's account,
+    /// so the host takes no ticket whose text came from outside the team;
+    /// absent, from an older worker, it is taken as true (D-1253-1).
     Capacity {
         lanes: Option<u32>,
         builds: Option<u32>,
@@ -784,6 +793,8 @@ pub enum Message {
         repos: Vec<String>,
         #[serde(default)]
         only_marked: bool,
+        #[serde(default = "owner_account_unsaid")]
+        owner_account: bool,
         /// The harnesses the host runs no job on; empty from an older
         /// worker.
         #[serde(default)]
@@ -1652,12 +1663,29 @@ mod tests {
             jobs: Some(1),
             repos: vec!["owner/name".to_string()],
             only_marked: true,
+            owner_account: false,
             refuse_harness: vec!["claude".to_string()],
             check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
             test_threads: Some(4),
             os: Some("mac".to_string()),
         };
         round_trip(message, "capacity");
+    }
+
+    /// D-1253-1: a `capacity` from a worker older than `owner_account` is
+    /// taken to run as the owner's account.
+    #[test]
+    fn a_capacity_without_owner_account_is_taken_as_the_owners() {
+        let line =
+            r#"{"type":"capacity","lanes":null,"builds":null,"repos":[],"only_marked":false}"#;
+        let message: Message = serde_json::from_str(line).unwrap();
+        assert!(matches!(
+            message,
+            Message::Capacity {
+                owner_account: true,
+                ..
+            }
+        ));
     }
 
     #[test]

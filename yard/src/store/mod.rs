@@ -292,10 +292,10 @@ pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold};
 pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
-    Effective, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX,
-    RETURNED, SUMMARY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED,
-    TICKET_NOT_HARNESS, TICKET_RETURNED, TICKET_RUN_MARKED, TICKET_SUMMARY, Ticket, TicketEdit,
-    TicketKind, TicketState, UNKNOWN_FILER, bad_summary, mark_bar, run_bar,
+    Effective, HOLD_MAIN, HOLD_RELEASE, Hold, HostBars, Milestones, Moved, NewTicket,
+    PRIORITY_WHY_MAX, RETURNED, SUMMARY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED, TICKET_FIXES_MAIN,
+    TICKET_MARKED, TICKET_NOT_HARNESS, TICKET_RETURNED, TICKET_RUN_MARKED, TICKET_SUMMARY, Ticket,
+    TicketEdit, TicketKind, TicketState, UNKNOWN_FILER, bad_summary, mark_bar, run_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
@@ -366,6 +366,10 @@ pub struct Store {
     /// [`Store::claim`] holds a claim to it inside its transaction. Empty
     /// for a store that claims for no host.
     only_marked: std::collections::BTreeSet<String>,
+    /// The hosts whose workers run as the owner's account: their claims take
+    /// no ticket whose text came from outside the team (D-1253-1). Held to
+    /// by [`Store::claim`] like `only_marked`.
+    owner_account: std::collections::BTreeSet<String>,
     /// How yardd reads a remote branch's head with its own token, to
     /// release a `workflow_edit` park: none in a store opened elsewhere.
     branch_heads: Option<workflow_edits::BranchHeads>,
@@ -486,15 +490,11 @@ impl Store {
             .with_once_days(config.owner.once_days)
             // Until a caller that hears the workers says otherwise, a host
             // that runs through a worker is taken to take only marked
-            // tickets, as `dispatcher::only_marked` takes one not heard from.
-            .with_only_marked(
-                config
-                    .hosts
-                    .keys()
-                    .filter(|host| config.remote(host))
-                    .cloned()
-                    .collect(),
-            );
+            // tickets and to run as the owner's account, as
+            // `dispatcher::only_marked` and `owner_account` take one not
+            // heard from.
+            .with_only_marked(remote_hosts(config))
+            .with_owner_account(remote_hosts(config));
         store.route_backfilled()?;
         store.alert_old_records()?;
         store.seed_milestones(&config.milestones())?;
@@ -556,6 +556,7 @@ impl Store {
             redactor: None,
             held: None,
             only_marked: Default::default(),
+            owner_account: Default::default(),
             branch_heads: None,
             tools_repo: None,
             last_settings: Default::default(),
@@ -1293,4 +1294,14 @@ mod tests {
         );
         assert!(!names(&store).contains(&"202612021300_second".to_string()));
     }
+}
+
+/// The hosts in `[hosts]` that run through a worker.
+fn remote_hosts(config: &crate::config::Config) -> std::collections::BTreeSet<String> {
+    config
+        .hosts
+        .keys()
+        .filter(|host| config.remote(host))
+        .cloned()
+        .collect()
 }

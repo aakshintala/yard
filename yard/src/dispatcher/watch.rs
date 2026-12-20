@@ -276,7 +276,7 @@ impl Dispatcher {
             let taking = host_lanes(&self.store, &self.config, &self.shared, host)?
                 .taking
                 .len();
-            let only = only_marked(&self.config, &self.shared, host);
+            let bars = host_bars(&self.config, &self.shared, host);
             let kind = kinds::host_kind(&self.config, &self.shared, host);
             let mut placeable: Vec<(TicketId, Timestamp)> = Vec::new();
             for wait in waits
@@ -289,7 +289,7 @@ impl Dispatcher {
                 // Only a ticket admission could run here: its marks, its repo
                 // served, a host of its kind, and not pinned to another host.
                 let pin = pinned(&self.store.events(ticket.id)?, &self.config);
-                if mark_bar(ticket, host, only, false).is_none()
+                if mark_bar(ticket, host, bars, false).is_none()
                     && serves(&self.config, &self.shared, host, &ticket.repo)
                     && kinds::kind_rule(&self.config, ticket).admits(kind)
                     && pin.is_none_or(|pin| pin == *host)

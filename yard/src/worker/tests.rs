@@ -101,6 +101,7 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         builds: None,
         jobs: None,
         only_marked: false,
+        owner_account: false,
         url: None,
         bare: Some(dir.join("worker/bare")),
         runner: runner_socket_for(dir),

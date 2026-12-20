@@ -515,11 +515,12 @@ clones = "clones"
 worktrees = "worktrees"
 path = "/Users/<you>/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
 url = "https://box.example.ts.net"
-only_marked = true
+owner_account = true
+only_marked = false
 runner = "run/runner.sock"
 ```
 
-`yardd` is yardd's host's `worker_listen`. `url` is yardd's host's network API (`[client] url`), which jobs and git use to reach `yardd`. `runner` replaces the default under `/run`, which macOS does not have. `path` is the `PATH` every job and check on the Mac runs with, whatever the shell that starts the worker has: name the directories of `cargo`, `git` and each harness's program (`command -v cargo` shows one).
+`owner_account = true` says the worker and its jobs run as the owner's account, which holds the keychain and logins: the Mac then takes no ticket whose text came from outside the team, and `yard job stop` waits for it to register while it is down (identities.md section 3, worker.md section 5). `only_marked = false` lets the Mac take unmarked tickets beside the ones marked `host:mac`, which go first there (order.md section 3); set it `true` to keep the Mac to marked tickets only. `yardd` is yardd's host's `worker_listen`. `url` is yardd's host's network API (`[client] url`), which jobs and git use to reach `yardd`. `runner` replaces the default under `/run`, which macOS does not have. `path` is the `PATH` every job and check on the Mac runs with, whatever the shell that starts the worker has: name the directories of `cargo`, `git` and each harness's program (`command -v cargo` shows one).
 
 4. Set the identity yard commits as. yard's git ignores the owner's own git config except `user.name` and `user.email`, which it copies from the global one, and `yard worker` refuses to start without both:
 

@@ -195,10 +195,32 @@ pub fn only_marked(config: &Config, shared: &Shared, host: &str) -> bool {
             .is_none_or(|capacity| capacity.only_marked)
 }
 
+/// Whether `host`'s worker runs as the owner's account: its
+/// `owner_account`. A host that runs in this process never does; a worker not
+/// connected, connected with no `capacity` heard yet, or whose `capacity` did
+/// not say, is taken to (D-1253-1).
+pub fn owner_account(config: &Config, shared: &Shared, host: &str) -> bool {
+    config.remote(host)
+        && shared
+            .workers
+            .get(host)
+            .and_then(|connection| connection.capacity())
+            .is_none_or(|capacity| capacity.owner_account)
+}
+
+/// Both bars `host` is held to ([`only_marked`], [`owner_account`]).
+pub fn host_bars(config: &Config, shared: &Shared, host: &str) -> crate::store::HostBars {
+    crate::store::HostBars {
+        only_marked: only_marked(config, shared, host),
+        owner_account: owner_account(config, shared, host),
+    }
+}
+
 /// Why `ticket` may not be marked `host:<host>`, or `None` when it may
 /// (identities.md section 3): a host not in `[hosts]`, and, for a host
 /// whose worker has said what it takes, a repo it does not list or an
-/// `outside` ticket for a host that takes only marked tickets. `yard ticket
+/// `outside` ticket for a host that takes only marked tickets or runs as the
+/// owner's account. `yard ticket
 /// mark` refuses on it, and so does the conductor's mark of a diagnosed
 /// host (review-rounds.md, section 2c). With no `shared`, no worker has
 /// been heard.
@@ -214,8 +236,11 @@ pub fn mark_refusal(
     // A worker's repos and `only_marked` are known once it has sent its
     // `capacity`; a host in this process lists every repo.
     // An in-process host takes every ticket, marked or not.
-    let (serves, only_marked) = match (config.remote(host), shared) {
-        (false, _) => (config.repos.contains_key(&ticket.repo), false),
+    let (serves, bars) = match (config.remote(host), shared) {
+        (false, _) => (
+            config.repos.contains_key(&ticket.repo),
+            crate::store::HostBars::default(),
+        ),
         (true, None) => return None,
         (true, Some(shared)) => {
             let heard = shared
@@ -227,13 +252,19 @@ pub fn mark_refusal(
                 return None;
             }
             let serves = serves(config, shared, host, &ticket.repo);
-            (serves, only_marked(config, shared, host))
+            (serves, host_bars(config, shared, host))
         }
     };
     if !serves {
         return Some(format!("{host} does not list {}", ticket.repo));
     }
-    if ticket.outside && only_marked {
+    if ticket.outside && bars.owner_account {
+        return Some(format!(
+            "{host} runs as the owner's account, and {}'s text came from outside the team",
+            ticket.id
+        ));
+    }
+    if ticket.outside && bars.only_marked {
         return Some(format!(
             "{host} takes only marked tickets, and {}'s text came from outside the team",
             ticket.id
@@ -281,7 +312,9 @@ pub fn host_kinds(
 /// Why `ticket` may not be claimed on `host` under the host marks
 /// (identities.md section 3), or `None` when it may: a ticket marked for a
 /// host runs on no other, and a host that takes only marked tickets takes
-/// only those marked for it whose text came from inside the team. A ticket
+/// only those marked for it whose text came from inside the team, and one
+/// that runs as the owner's account takes none whose text came from outside
+/// it (D-1253-1). A ticket
 /// already admitted on the host (`draining`) is not turned off by the host
 /// turning `only_marked` (D-162-2).
 pub fn mark_bars(
@@ -291,7 +324,7 @@ pub fn mark_bars(
     host: &str,
     draining: bool,
 ) -> Option<String> {
-    crate::store::mark_bar(ticket, host, only_marked(config, shared, host), draining)
+    crate::store::mark_bar(ticket, host, host_bars(config, shared, host), draining)
 }
 
 /// The hosts that take only marked tickets ([`only_marked`]), for a store
@@ -301,6 +334,17 @@ pub fn only_marked_hosts(config: &Config, shared: &Shared) -> BTreeSet<String> {
         .hosts
         .keys()
         .filter(|host| only_marked(config, shared, host))
+        .cloned()
+        .collect()
+}
+
+/// The hosts whose workers run as the owner's account ([`owner_account`]),
+/// for a store that claims for them ([`Store::with_owner_account`]).
+pub fn owner_account_hosts(config: &Config, shared: &Shared) -> BTreeSet<String> {
+    config
+        .hosts
+        .keys()
+        .filter(|host| owner_account(config, shared, host))
         .cloned()
         .collect()
 }

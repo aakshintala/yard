@@ -38,6 +38,20 @@ pub fn fake_worker_jobs(
     jobs: Option<u32>,
     only_marked: bool,
 ) -> std::net::TcpStream {
+    fake_worker_bars(shared, host, repos, lanes, jobs, only_marked, false)
+}
+
+/// [`fake_worker_jobs`] whose `capacity` also says whether the worker runs
+/// as the owner's account (D-1253-1).
+pub fn fake_worker_bars(
+    shared: &Shared,
+    host: &str,
+    repos: &[&str],
+    lanes: Option<u32>,
+    jobs: Option<u32>,
+    only_marked: bool,
+    owner_account: bool,
+) -> std::net::TcpStream {
     use yard::ports::job_runner::remote::Connection;
     use yard::worker::protocol::Message;
     let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -50,6 +64,7 @@ pub fn fake_worker_jobs(
         jobs,
         repos: repos.iter().map(ToString::to_string).collect(),
         only_marked,
+        owner_account,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,

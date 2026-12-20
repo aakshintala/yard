@@ -825,6 +825,7 @@ fn a_disconnect_changes_the_open_prs_hold_at_the_next_tick() {
         jobs: None,
         repos: vec!["example/widgets".to_string()],
         only_marked: false,
+        owner_account: false,
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
