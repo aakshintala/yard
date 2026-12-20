@@ -414,6 +414,8 @@ mod workflow_edit {
         assert_eq!(report.step, Step::Push);
         assert_eq!(report.reason, ParkReason::WorkflowEdit);
         assert!(report.seen.contains(PATH), "{}", report.seen);
+        // No behind-main case was read and no merge made: not blamed on main.
+        assert!(!report.seen.contains("behind main"), "{}", report.seen);
         let payload = held(&world, ticket);
         assert_eq!(payload["commit"], "c1");
         assert_eq!(payload["paths"], serde_json::json!([PATH]));

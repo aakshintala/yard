@@ -281,7 +281,7 @@ impl Conductor<'_> {
                 if let Err(PortError::Failed { message, .. }) = &pushed
                     && let Some(paths) = super::super::refused_for_workflows(message)
                 {
-                    return Err(self.hold_refused(step, ticket, worktree, head, remote, paths));
+                    return Err(self.hold_refused(step, ticket, worktree, head, &read, paths));
                 }
                 let commit = match (pushed, &ticket.branch) {
                     (Err(PortError::BranchMissing { .. }), Some(branch)) => {
@@ -792,9 +792,11 @@ impl Conductor<'_> {
         ticket: &Ticket,
         worktree: &Worktree,
         head: &CommitSha,
-        remote: Option<&CommitSha>,
+        read: &crate::ports::git::WorkflowFiles,
         paths: Vec<String>,
     ) -> Halt {
+        let remote = read.remote.as_ref();
+        let behind_now = !read.behind.is_empty();
         let edits = super::super::WorkflowEdits {
             paths,
             ..Default::default()
@@ -806,9 +808,22 @@ impl Conductor<'_> {
         {
             return error.into();
         }
-        let held = match remote {
-            None => HeldFor::Behind,
-            Some(_) => HeldFor::Edit(None),
+        // Behind only when the refusal follows the behind-main case: the
+        // branch was read behind main on a workflow this pass, or its head
+        // is the merge of main the push step made for it. A branch that
+        // edited a workflow and put it back is refused for its history,
+        // and parks as an ordinary refusal.
+        let merged_for_behind = match self.store.events(ticket.id) {
+            Ok(events) => events.iter().any(|row| {
+                row.name == "wait_ci.merged_main"
+                    && row.payload["commit"].as_str() == Some(head.0.as_str())
+            }),
+            Err(error) => return error.into(),
+        };
+        let held = if remote.is_none() && (behind_now || merged_for_behind) {
+            HeldFor::Behind
+        } else {
+            HeldFor::Edit(None)
         };
         self.park_held(step, ticket, head, &edits, held, &branch)
     }
