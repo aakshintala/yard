@@ -17,6 +17,7 @@
   "closed_at": null,
   "closed_by": null,
   "work": "identities",
+  "place": "#identities",
   "headline": null,
   "subscribers": [
     "coordinator"

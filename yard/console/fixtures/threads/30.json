@@ -20,6 +20,7 @@
   "closed_at": null,
   "closed_by": null,
   "work": "fiber-cutover",
+  "place": "#fiber-cutover",
   "headline": null,
   "subscribers": [
     "owner",

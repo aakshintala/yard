@@ -246,19 +246,14 @@ impl Ref {
 }
 
 impl Thread {
-    /// The role of a Direct thread. A thread inside a Direct conversation (`direct_in`) is that
-    /// conversation's, whatever its replies were addressed to: `direct_role`. A server without
-    /// it gives none, and no other field of the read names the standing topic's role (the
-    /// subscribers do not: any role may have joined), so there is no role, never a guess at
-    /// one. Any other thread: no channel, the owner and one
-    /// role, and not a triage note whose root tags a role (console-api.md,
+    /// The role of a Direct thread. A standing topic and a thread inside one (`direct_in`) carry
+    /// the conversation's role as `direct_role`, whatever its replies were addressed to or who
+    /// else subscribes (t-1257): that recorded role is the answer. Inside a conversation with no
+    /// `direct_role` there is no role, never a guess at one. Any other thread: no channel, the
+    /// owner and one role, and not a triage note whose root tags a role (console-api.md,
     /// `topics[].triage_note`).
     pub fn direct_role(&self) -> Option<&str> {
-        if let Some(role) = self
-            .direct_role
-            .as_deref()
-            .filter(|_| self.direct_in.is_some())
-        {
+        if let Some(role) = self.direct_role.as_deref().filter(|r| !r.is_empty()) {
             return Some(role);
         }
         if self.direct_in.is_some() {

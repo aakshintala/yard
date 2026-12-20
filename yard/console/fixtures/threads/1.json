@@ -19,6 +19,7 @@
   "closed_at": null,
   "closed_by": null,
   "work": "eval",
+  "place": "#eval",
   "headline": "Create the 22 eval repos now?",
   "subscribers": [
     "coordinator",
