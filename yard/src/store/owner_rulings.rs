@@ -38,9 +38,10 @@ pub struct OwnerRuling {
     pub ended_by: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ended_why: Option<String>,
-    /// Orders two answers said at the same moment: the post or row id.
+    /// Orders two answers said at the same moment: when each was written,
+    /// then its post or row id within its own table.
     #[serde(skip)]
-    rank: i64,
+    rank: (Timestamp, i64),
 }
 
 impl OwnerRuling {
@@ -68,7 +69,7 @@ impl OwnerRuling {
         if let Some(by) = &self.ended_by {
             state.push_str(&format!(" by {by}"));
             if let Some(why) = &self.ended_why {
-                state.push_str(&format!(": {why}"));
+                state.push_str(&format!(": {}", escape(why)));
             }
         }
         format!(
@@ -76,7 +77,7 @@ impl OwnerRuling {
             self.id,
             super::format_at(self.said_at),
             self.subject(),
-            escape(self.text.trim())
+            escape(&self.text)
         )
     }
 
@@ -97,6 +98,9 @@ struct Candidate {
     holds: bool,
     /// Not pending, used, expired, ended or retracted.
     live: bool,
+    /// An owner's note on a console unpark: it loses a tie to an answer,
+    /// as in `console_answer_holds`, where only a later note replaces one.
+    note: bool,
 }
 
 fn escape(text: &str) -> String {
@@ -138,12 +142,13 @@ impl Store {
                 replaced_by: None,
                 ended_by: None,
                 ended_why: None,
-                rank: post.id,
+                rank: (post.at, post.id),
             });
         }
         for decision in self.select_decisions("WHERE kind = 'owner_session' ORDER BY id", [])? {
             let answer = self.session_answer(decision)?;
             let decision = answer.decision;
+            let written_at = decision.at;
             let (ended_by, ended_why) = match answer.state {
                 LifeState::Ended => self
                     .conn
@@ -169,7 +174,7 @@ impl Store {
                 replaced_by: None,
                 ended_by,
                 ended_why,
-                rank: answer.record.row,
+                rank: (written_at, answer.record.row),
             });
         }
         if all {
@@ -194,6 +199,7 @@ impl Store {
                 topic: ruling.topic,
                 holds: ruling.state == LifeState::Holds,
                 live: matches!(ruling.state, LifeState::Holds | LifeState::Replaced),
+                note: false,
             })
             .collect();
         let owner = super::text(&DecisionKind::Owner)?;
@@ -205,6 +211,7 @@ impl Store {
                 topic: None,
                 holds: true,
                 live: true,
+                note: true,
             });
         }
         for ruling in rulings
@@ -215,7 +222,7 @@ impl Store {
                 candidates
                     .iter()
                     .filter(|c| c.live && (c.holds || !holds) && ruling.replaceable_by(c))
-                    .max_by_key(|c| c.said_at)
+                    .max_by_key(|c| (c.said_at, !c.note))
                     .map(|c| c.id.clone())
             };
             ruling.replaced_by = later(true).or_else(|| later(false));
@@ -228,7 +235,8 @@ impl Store {
 mod tests {
     use super::*;
     use crate::store::testing::{store, ticket};
-    use crate::store::{NewPost, OwnerSaid, PostKind};
+    use crate::store::{KeepItem, Life, NewPost, OwnerSaid, PostKind, Terms};
+    use std::time::Duration;
 
     fn said(store: &Store, text: &str, said_at: i64) -> String {
         store
@@ -320,6 +328,168 @@ mod tests {
         assert_eq!(
             replaced.replaced_by.as_deref(),
             Some(format!("P-{}", answer.id).as_str())
+        );
+    }
+
+    fn console_answer(store: &Store, ticket: i64, body: &str) -> i64 {
+        let question = store
+            .new_post(&NewPost {
+                sender: "surveyor".into(),
+                addressee: Some("owner".into()),
+                kind: PostKind::Question,
+                ticket: Some(TicketId(ticket)),
+                reply_to: None,
+                body: "May I?".into(),
+            })
+            .unwrap();
+        store
+            .new_post(&NewPost {
+                sender: "owner".into(),
+                addressee: None,
+                kind: PostKind::Answer,
+                ticket: None,
+                reply_to: Some(question.id),
+                body: body.into(),
+            })
+            .unwrap()
+            .id
+    }
+
+    /// Two answers said at the same moment are ordered by when each was
+    /// written, whatever their ids in their own tables.
+    #[test]
+    fn answers_said_together_are_ordered_by_when_they_were_written() {
+        let (store, clock) = store();
+        ticket(&store, "One", &[]);
+        let said_at = store.now();
+        let post = console_answer(&store, 1, "No.");
+        clock.advance(Duration::from_secs(1));
+        let record = store
+            .record_owner_said(&OwnerSaid {
+                ticket: Some(TicketId(1)),
+                topic: None,
+                text: "Yes.",
+                recorded_by: "surveyor",
+                said_at,
+            })
+            .unwrap()
+            .name();
+        let all = store.owner_rulings(true).unwrap();
+        let ids: Vec<&str> = all.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, [record.as_str(), format!("P-{post}").as_str()]);
+        // The post's id is the larger: ordering by id alone put it first.
+        assert!(all[1].rank.1 > all[0].rank.1);
+        assert_eq!(all[1].state, LifeState::Replaced);
+        assert_eq!(all[1].replaced_by.as_deref(), Some(record.as_str()));
+        assert_eq!(store.owner_rulings(false).unwrap().len(), 1);
+    }
+
+    /// Pending, used, expired and retracted records leave the default list
+    /// and come back under `--all` with their states.
+    #[test]
+    fn pending_used_expired_and_retracted_rulings_are_listed_only_with_all() {
+        let (store, clock) = store();
+        for title in ["One", "Two", "Three", "Four", "Five"] {
+            ticket(&store, title, &[]);
+        }
+        let on = |n: i64, terms: &Terms<'_>| {
+            store
+                .record_owner_said_with(
+                    &OwnerSaid {
+                        ticket: Some(TicketId(n)),
+                        topic: None,
+                        text: "Go.",
+                        recorded_by: "surveyor",
+                        said_at: store.now(),
+                    },
+                    terms,
+                )
+                .unwrap()
+                .name()
+        };
+        let keep = Terms {
+            keep_list: Some(KeepItem::Permissions),
+            ..Terms::default()
+        };
+        let holds = on(1, &Terms::default());
+        let pending = on(2, &keep);
+        let used = on(3, &keep);
+        store.confirm_decision(&used, "owner").unwrap();
+        store.use_decision(&used, "surveyor", "pushed").unwrap();
+        let expired = on(
+            4,
+            &Terms {
+                life: Life::Until,
+                until: Some(Timestamp(store.now().0 + 500)),
+                ..Terms::default()
+            },
+        );
+        let retracted = on(5, &Terms::default());
+        store.retract_decision(&retracted, "owner").unwrap();
+        clock.advance(Duration::from_secs(2));
+
+        let listed = store.owner_rulings(false).unwrap();
+        assert_eq!(
+            listed.iter().map(|r| r.id.as_str()).collect::<Vec<_>>(),
+            [holds.as_str()]
+        );
+        let all = store.owner_rulings(true).unwrap();
+        let state = |id: &str| all.iter().find(|r| r.id == id).unwrap().state;
+        assert_eq!(all.len(), 5);
+        assert_eq!(state(&holds), LifeState::Holds);
+        assert_eq!(state(&pending), LifeState::Pending);
+        assert_eq!(state(&used), LifeState::Used);
+        assert_eq!(state(&expired), LifeState::Expired);
+        assert_eq!(state(&retracted), LifeState::Retracted);
+    }
+
+    /// One line per ruling: the ending reason is escaped as the words are,
+    /// and the words keep their leading and trailing space.
+    #[test]
+    fn a_ruling_stays_one_line_and_keeps_its_words_whole() {
+        let (store, _) = store();
+        ticket(&store, "One", &[]);
+        let name = said(&store, "  Ship it.\n", 1);
+        store
+            .end_decision(&name, "surveyor", "done\nnext\tphase\r")
+            .unwrap();
+        let all = store.owner_rulings(true).unwrap();
+        let line = all[0].line();
+        assert!(!line.contains(['\n', '\r', '\t']), "{line:?}");
+        assert!(line.contains("(ended by surveyor: done\\nnext\\tphase\\r)"));
+        assert!(line.ends_with(":   Ship it.\\n"), "{line:?}");
+    }
+
+    /// An owner note on a console unpark said at the same moment as the
+    /// answer that holds does not replace it, so the answer is named.
+    #[test]
+    fn a_note_said_with_a_holding_answer_is_not_named_over_it() {
+        let (store, clock) = store();
+        ticket(&store, "One", &[]);
+        let park =
+            serde_json::json!({"step": "fix", "reason": "ci_failed", "seen": "", "logs": []});
+        store.append_event(TicketId(1), "parked", &park).unwrap();
+        let ruling = said(&store, "Ship it.", store.now().0);
+        clock.advance(Duration::from_secs(60));
+        let post = console_answer(&store, 1, "No.");
+        store
+            .unpark_with_ruling(
+                TicketId(1),
+                DecisionKind::Owner,
+                "owner",
+                "Go on.",
+                None,
+                None,
+                false,
+                None,
+                || Ok(()),
+            )
+            .unwrap();
+        let all = store.owner_rulings(true).unwrap();
+        let replaced = all.iter().find(|r| r.id == ruling).unwrap();
+        assert_eq!(
+            replaced.replaced_by.as_deref(),
+            Some(format!("P-{post}").as_str())
         );
     }
 }
