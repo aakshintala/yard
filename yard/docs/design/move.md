@@ -430,6 +430,8 @@ When a pushed head's diff touches a named path, the merge waits for one more rev
 
 A diff that changes what a required check does needs `role`'s approval whatever the paths, as Fiber's workflow already says; no review stands in for it. The files that change a required check are anything under `.github/workflows/`, whether or not `check_paths` lists it, those the repo's `check`, `check_build`, `check_test`, `check_tests`, `format` and `merge_check` commands name as a path (a command's first word, when it holds a `/`), and the prefixes of the key's `check_paths`. Yard guesses no further.
 
+The role is woken, not left to notice the wait (t-1158). When the merge step records `second_review.due`, `yardd` posts one `alert` to `role`: a root post about the ticket, which starts the role's activation (roles.md section 3). It names the ticket, its PR and head, the named paths or the files that change a required check, and the line to run, `yard approve <ticket> --head <sha>`. It is keyed by ticket and head, so a head posts once however often the merge step passes it; a new head that needs approval again posts again, and resolves the earlier head's alert. `yardd` resolves the alert when that head's approval is recorded (by `yard approve`, or carried from an earlier head), or when a third model family's review of it stands, and the activation it started then settles. It is written before the event, so a pass that fails between the two posts on the next.
+
 Until F5 merges, the batch carries no ticket that touches a named path.
 
 ### Draft pull requests

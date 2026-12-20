@@ -593,6 +593,14 @@ pub struct Order {
     /// (a resume's included). `None` for a job that runs no model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub every_job: Option<String>,
+    /// An activation's fixed part, framed (`docs/design/roles.md`, section
+    /// 6, "The cached block"): on Claude Code the supervisor appends it to
+    /// the system prompt, where it is cached across sessions; on another
+    /// harness it goes first in the prompt. `None` for a resume, which
+    /// keeps the system prompt its session started with, and for every
+    /// other job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
     /// The most input plus output tokens a model job may use: a builtin
     /// job's supervisor stops it once its turns reach this. `None`: no
     /// limit.

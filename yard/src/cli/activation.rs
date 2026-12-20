@@ -188,8 +188,13 @@ pub(crate) fn activation_line(row: &crate::store::Activation) -> String {
         0 => String::new(),
         _ => format!(" delegated {}", row.delegated.words()),
     };
+    // `yard topic pass`: the post it had nothing to add to, and why.
+    let pass = match &row.pass {
+        Some(pass) => format!(" passed post {}: {}", pass.post, pass.why),
+        None => String::new(),
+    };
     format!(
-        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}",
+        "A-{} {} {} {}{tokens}{delegated} queued {}{refused}{pass}",
         row.id,
         row.role,
         row.subject,

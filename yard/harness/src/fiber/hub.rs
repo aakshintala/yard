@@ -1834,7 +1834,9 @@ pub struct HubRequest {
     /// environment; a resumed session keeps the ones it started with.
     pub env: Vec<String>,
     /// The thinking level a resumed session is switched to before its
-    /// prompt (a new session takes it in `overrides`).
+    /// prompt (a new session takes it in `overrides`). `None` for a resumed
+    /// session already at the job's model and level: Fiber refuses a `model`
+    /// command naming the session's reviewer model.
     pub thinking: Option<String>,
     /// Directories added to a fresh session before its first prompt.
     pub add_dirs: Vec<String>,

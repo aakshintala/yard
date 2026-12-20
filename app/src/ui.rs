@@ -97,6 +97,7 @@ pub mod mark;
 mod measure;
 mod new_thread;
 mod notify;
+mod notify_buttons;
 mod owner_cards;
 mod pause;
 mod phone_box;
@@ -162,6 +163,9 @@ pub struct Device {
     /// The pane is drawn as a card, with the line under its header (`card`). `None` under 900
     /// points and on the iPhone, and on a screen drawn outside the Mac's shell. Set by `wide`.
     pub card: Option<card::Card>,
+    /// The system asks for reduced motion: the full-size image fades as a drag closes it rather
+    /// than following the finger (t-1168). Set when drawn.
+    pub reduced_motion: bool,
 }
 
 impl Device {
@@ -182,6 +186,7 @@ impl Device {
             formatting: true,
             new_thread: false,
             card: None,
+            reduced_motion: false,
         }
     }
 }
@@ -241,6 +246,10 @@ pub struct State {
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
     spare: TextEdit,
+    /// What a date picker's edit lands in when its thread has closed under it.
+    spare_date: rune_kit::DateFieldState,
+    /// The same for a date-and-time picker's edit.
+    spare_moment: rune_kit::DateTimeFieldState,
     /// Replies on their way, by the origin and thread they go to: the number of the send, so a
     /// screen of that thread opened before its answer holds Send (`thread::send`).
     going: HashMap<(String, u64), u64>,
@@ -344,6 +353,7 @@ impl State {
             Credentials::system()
         };
         image::forget(handle.as_ref());
+        attach::thumb::start(attach::dir(prefs.path()));
         State {
             passkey: platform::passkey(handle.as_ref()),
             keychain,
@@ -405,6 +415,8 @@ impl State {
             opened: 0,
             thread_due: None,
             spare: TextEdit::default(),
+            spare_date: rune_kit::DateFieldState::empty(),
+            spare_moment: rune_kit::DateTimeFieldState::empty(),
             going: HashMap::new(),
             sends: 0,
             acts: post_actions::Acts::new(),
@@ -665,6 +677,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= thread::reveal(st, tx);
     changed |= places::tick(st, tx);
     changed |= thread::fade(st, now);
+    changed |= image::tick(st, now, tx);
     changed |= system::reveal(st, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
@@ -673,7 +686,6 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
     mac::sync(st);
-    changed |= post_actions::sync(st);
     changed |= shelf::sync(st);
     if home::pulled(st) {
         home::refresh(st);
@@ -927,6 +939,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         },
         band,
         unsaved: st.unsaved,
+        reduced_motion: cx.is_reduced_motion(),
         text_size: st.text_size,
         formatting: st.formatting,
         new_thread: st.new_thread,
@@ -982,6 +995,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     new_thread::layer(st, &k, &mut layer);
     shelf::layer(st, &k, &mut layer);
     post_actions::layer(st, &k, cx, &mut layer);
+    cards::layer(st, &k, &mut layer);
     thread::menu::layer(st, &k, cx, &mut layer);
     thread::bar::moving::layer(st, &k, &mut layer);
     setting::layer(st, &k, &mut layer);
@@ -1328,8 +1342,16 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     let count = handle.clone();
     // A press on a notification, set before the app runs so the one that launched it comes too.
     let pressed = handle.clone();
-    crate::platform::notify::on_press(move |thread| {
-        pressed.update(move |st, _| notify::pressed(st, thread));
+    crate::platform::notify::on_press(move |press| {
+        use crate::platform::notify::Press;
+        pressed.update(move |st, _| match press {
+            Press::Open(thread) => notify::pressed(st, thread),
+            Press::Answer {
+                allow,
+                card,
+                origin,
+            } => notify_buttons::pressed(st, allow, card, origin),
+        });
     });
     app.init(move || {
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));

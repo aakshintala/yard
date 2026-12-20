@@ -261,8 +261,11 @@ impl Grant {
 /// The fixed budgets of brief parts 1 (`briefs/activation.md`) and 9 (the
 /// ask), section 6. Part 1 rose from 6,000 when it gained the helper job
 /// commands (harness.md H9), to 6,600 for `--seen` (t-364), to 6,700 for the
-/// reaction line (t-448), and to 7,700 for cards and the path in `{{cards}}`.
-pub const PREAMBLE_MAX_BYTES: usize = 7700;
+/// reaction line (t-448), to 7,700 for cards and the path in `{{cards}}`,
+/// to 7,800 for `yard topic pass` (t-1142), and to 8,300 for the store
+/// tables (t-1164), which leaves the default budgets 4 bytes under
+/// `brief_max_bytes`.
+pub const PREAMBLE_MAX_BYTES: usize = 8300;
 pub const ASK_MAX_BYTES: usize = 1000;
 /// The heading and the blank lines a fixed text part wraps its text in
 /// (`## Charter`, a blank line, the text, a blank line). A charter's budget

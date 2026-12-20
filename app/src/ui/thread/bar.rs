@@ -218,6 +218,45 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_under_a_direct_message_names_the_conversation() {
+        let fake = Arc::new(Fake::console());
+        let mut body = serde_json::json!({"id": 500, "title": "T", "state": "open", "posts": []});
+        body["direct_in"] = 80.into();
+        body["direct_role"] = "design".into();
+        body["members"] = serde_json::json!(["owner", "design", "flywheel"]);
+        fake.serve("/api/topics/500", body.to_string());
+        let rt = opened(&fake, PHONE, 500);
+        assert!(bar_texts(&rt).contains(&"Design".to_owned()), "{:?}", bar_texts(&rt));
+    }
+
+    /// A reply addressed `all` in a standing topic's message thread: the read's `direct_role`
+    /// names the conversation whoever subscribed first, and the place opens it (t-1146).
+    #[test]
+    fn a_reply_to_a_standing_message_keeps_the_thread_in_its_conversation() {
+        let fake = Arc::new(Fake::console());
+        let body = serde_json::json!({
+            "id": 500, "title": "T", "state": "open", "direct_in": 80, "direct_role": "design",
+            "members": ["owner", "flywheel", "design", "surveyor"],
+            "posts": [
+                {"id": 500, "at": 1, "sender": "owner", "kind": "note", "text": "Look at this"},
+                {"id": 501, "at": 2, "sender": "design", "kind": "note", "text": "Seen", "to": "all"},
+            ],
+        });
+        fake.serve("/api/topics/500", body.to_string());
+        for size in [PHONE, WIDE] {
+            let mut rt = opened(&fake, size, 500);
+            let bar = bar_texts(&rt);
+            assert!(bar.contains(&"Design".to_owned()), "{size:?}: {bar:?}");
+            assert!(!bar.contains(&"General".to_owned()), "{size:?}: {bar:?}");
+            crate::ui_tests::tap(&mut rt, "thread-place");
+            rt.frame(1.0 / 60.0);
+            let to = Place::Role("design".into());
+            let opened = read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(c) if c.place == to)));
+            assert!(opened, "the place opens the conversation at {size:?}");
+        }
+    }
+
+    #[test]
     fn expand_covers_the_channel_and_collapse_thread_puts_it_back() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, WIDE, 10);

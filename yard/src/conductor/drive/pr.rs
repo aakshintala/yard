@@ -135,8 +135,10 @@ impl Conductor<'_> {
     /// paths merges once a third model family's review of it ended with no
     /// open finding, or `role` approved it; one whose diff changes what a
     /// required check does merges only on `role`'s approval. The first
-    /// sight of what a head touches is recorded as `second_review.due`, and
-    /// `true` says so: the walk runs again and finds the review due.
+    /// sight of what a head touches is recorded as `second_review.due`, with
+    /// one alert per head posted to `role` to wake it (t-1158), and `true`
+    /// says so: the walk runs again and finds the review due. An approval,
+    /// a carried one or a standing review resolves that alert.
     pub(super) fn check_second_review(
         &self,
         ticket: TicketId,
@@ -151,6 +153,13 @@ impl Conductor<'_> {
         let paths = crate::config::paths_under(&gate.paths, &changed);
         let check = crate::config::paths_under(&gate.check_paths, &changed);
         if paths.is_empty() && check.is_empty() {
+            // A head that needs no approval settles the alerts of the
+            // heads it replaced (t-1158).
+            self.store.resolve_second_reviews(
+                ticket,
+                None,
+                &format!("{head} needs no second review"),
+            )?;
             return Ok(false);
         }
         let counts = |role: &String| *role == gate.role || role == crate::store::ADMIN;
@@ -159,6 +168,8 @@ impl Conductor<'_> {
             .iter()
             .any(|(role, approved)| counts(role) && approved == head)
         {
+            self.store
+                .resolve_second_reviews(ticket, None, &format!("{head} is approved"))?;
             return Ok(false);
         }
         // An approval of an earlier head carries to this one when only
@@ -172,6 +183,11 @@ impl Conductor<'_> {
                     to: head.clone(),
                 };
                 self.append(ticket, &event)?;
+                self.store.resolve_second_reviews(
+                    ticket,
+                    None,
+                    &format!("The approval of {approved} carries to {head}"),
+                )?;
                 return Ok(false);
             }
         }
@@ -181,6 +197,21 @@ impl Conductor<'_> {
             check,
             role: gate.role.clone(),
         };
+        // Posted on every pass that finds the review due: the key stops a
+        // second post for the head, and a due recorded before the alert
+        // existed still wakes the role (t-1158). Written before the event
+        // so a pass that fails between them posts on the next.
+        let title = self.store.ticket(ticket)?.title;
+        self.store
+            .second_review_alert(&crate::store::second_review::SecondReviewAsk {
+                ticket,
+                title: &title,
+                pr: facts.pr,
+                head: &due.head.0,
+                paths: &due.paths,
+                check: &due.check,
+                role: &due.role,
+            })?;
         if facts.second_review.as_ref() != Some(&due) {
             self.append(
                 ticket,
@@ -243,6 +274,11 @@ impl Conductor<'_> {
                     )),
                 ));
             }
+            self.store.resolve_second_reviews(
+                ticket,
+                None,
+                &format!("A third model family's review of {head} stands"),
+            )?;
             return Ok(false);
         }
         Err(Halt::Wait(
