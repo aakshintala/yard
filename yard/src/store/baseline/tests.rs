@@ -356,7 +356,7 @@ fn a_column_a_later_migration_drops_changes_neither_row_comparison() {
     assert_eq!(
         baseline_rows(&opened.conn),
         without_dropped(
-            &before.replace("condition_spans_cut:\n\n", spans_added),
+            &with_later_columns(&before).replace("condition_spans_cut:\n\n", spans_added),
             &opened.conn
         )
     );
