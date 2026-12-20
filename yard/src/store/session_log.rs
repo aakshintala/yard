@@ -79,8 +79,12 @@ pub(super) fn row_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRun> {
 /// Which side of a ticket a job's kind is on.
 pub(super) fn side(kind: Option<JobKind>) -> Option<&'static str> {
     match kind? {
-        JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions => Some("author"),
-        JobKind::Review | JobKind::Behaviour | JobKind::Verify => Some("review"),
+        JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions | JobKind::Plan => {
+            Some("author")
+        }
+        JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::PlanVerify => {
+            Some("review")
+        }
         JobKind::Check | JobKind::Activation | JobKind::Summarise | JobKind::Helper => None,
     }
 }

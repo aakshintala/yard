@@ -115,7 +115,9 @@ brief = "plan-verify"     # its handoff form holds its notes; it writes nothing
 when = { label = "needs-plan" }
 session = "fresh"
 models = "verify"         # a [models] step of another family than the planner's
+limit = { park = 3, reason = "round_limit" }
 done = "build"
+findings = "plan"         # the planner revises with the findings; verify runs again
 
 [pipeline.fiber.build]
 type = "job"
@@ -124,7 +126,9 @@ session = "fresh"         # plan defaults to continue; without this build would 
 done = "check"
 ```
 
-`plan_verify` sits after `plan`, so an unlabelled ticket passes `plan` along its `done` edge into `plan_verify`, which carries the same `when` so it is skipped too. OPEN: load takes only the briefs yard ships (`questions`, `diagnose`, `build`, `repair`, `fix`, `fix-ci`), so this config is refused until `plan` and `plan-verify` are briefs yard has; adding them is its own ticket. The `build` node sets `session = "fresh"` and needs nothing else new: a fresh author session already receives the previous handoff (`state`, `traps`; section 3), and the plan, posted on the ticket, reaches it in the ticket's brief. `plan_verify` is an ordinary `job` node: it waits, retries, fails and parks as any job node does (D-1150-1). A repo that wants it to go on when no other family has quota puts a fallback model at the end of its `models` list.
+`plan_verify` sits after `plan`, so an unlabelled ticket passes `plan` along its `done` edge into `plan_verify`, which carries the same `when` so it is skipped too. The `build` node sets `session = "fresh"` and needs nothing else new: a fresh author session already receives the previous handoff (`state`, `traps`; section 3), and the plan, posted on the ticket, reaches it in the ticket's brief. `plan_verify` is an ordinary `job` node: it waits, retries, fails and parks as any job node does (D-1150-1). A repo that wants it to go on when no other family has quota puts a fallback model at the end of its `models` list.
+
+The `plan` brief edits no file: it ends `done` with its plan in the form's `plan` field (event `plan.done`), and yard posts the plan on the ticket as a note and adds it, under `## Plan`, to the briefs of the `plan_verify` and `build` jobs after it. The `plan-verify` brief reads the plan against the ticket and its docs and ends as a verify does: `done` when the plan holds, or `findings` with a list of them (event `plan_verify.done`). Load refuses a `plan_verify` node without a `findings` edge back to a `plan` node (D-1198-1): the planner revises with the findings, listed in its brief under `## Plan verify findings`, and verify runs again. The node's `limit` bounds the loop and parks `round_limit` as any other loop does; load refuses the loop without one, as it refuses any unbounded cycle. Load also refuses a `plan_verify` whose list can pick the planner's family anywhere but its last entry, the fallback, and at run time the job never runs on a family a `plan` job of the ticket ran on unless it reaches that entry (models.md section 3).
 
 Rejected: conditions written in an expression language on each edge. An expression that reads the event log is a second fold beside the first. Rejected: `verify` as a node of its own. Its place in the order depends on whether a fix is unverified, which an outcome-only edge cannot say.
 

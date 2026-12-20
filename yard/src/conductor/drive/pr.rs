@@ -361,6 +361,8 @@ impl Conductor<'_> {
                 | Step::Review
                 | Step::Fix
                 | Step::Verify
+                | Step::Plan
+                | Step::PlanVerify
         );
         if let (Some(worktree), true, None) = (&facts.worktree, launches, facts.raised) {
             let paths = self.git.changed_paths(worktree)?;

@@ -272,6 +272,8 @@ pub(super) fn author_name(kind: JobKind, repair: bool, conflict: bool) -> Option
         JobKind::Fix => Some("fix"),
         JobKind::Diagnose => Some("diagnose"),
         JobKind::Questions => Some("questions"),
+        JobKind::Plan => Some("plan"),
+        JobKind::PlanVerify => Some("plan-verify"),
         _ => None,
     }
 }
@@ -479,27 +481,44 @@ pub(super) fn recorded_by(
 }
 
 /// Whether a `kind` job ends through `yard job end`, where its runner's jobs
-/// can run it: an author's job (build, fix, diagnose, questions, and the
-/// check and merge repairs that run as a build or fix) or a reviewer's. Its
+/// can run it: an author's job (build, fix, diagnose, questions, plan, plan
+/// verify, and the check and merge repairs that run as a build or fix) or a
+/// reviewer's. Its
 /// form is its result; its text is never read for a `STATUS:` line.
 pub fn ends_by_form(kind: JobKind) -> bool {
     is_reviewer(kind)
         || matches!(
             kind,
-            JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions
+            JobKind::Build
+                | JobKind::Fix
+                | JobKind::Diagnose
+                | JobKind::Questions
+                | JobKind::Plan
+                | JobKind::PlanVerify
         )
 }
 
 /// Whether a `kind` job gives its result only through `yard job end`, so a
 /// runner whose jobs cannot run it cannot give one.
 pub fn ends_only_through_tool(kind: JobKind) -> bool {
-    is_reviewer(kind) || kind == JobKind::Diagnose
+    is_reviewer(kind)
+        || matches!(
+            kind,
+            JobKind::Diagnose | JobKind::Plan | JobKind::PlanVerify
+        )
 }
 
 /// Whether a `kind` job is a reviewer's: a review, a behaviour review or a
 /// verify, which ends with its findings in its form.
 pub fn is_reviewer(kind: JobKind) -> bool {
     matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify)
+}
+
+/// Whether a `kind` job's dirty worktree is discarded, not saved as WIP: a
+/// reviewer's, and a plan verify's, which leaves findings and no work for the
+/// build (t-1198).
+pub fn leaves_no_work(kind: JobKind) -> bool {
+    is_reviewer(kind) || kind == JobKind::PlanVerify
 }
 
 /// A job's report, for a brief. Decoded lossily: a copy cut to its last

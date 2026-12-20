@@ -75,6 +75,7 @@ mod host_checks;
 mod mac_only;
 mod merging;
 mod pick;
+mod plan_steps;
 mod pr;
 mod red_main_brief;
 mod repair;
@@ -87,8 +88,9 @@ pub(crate) use amend::{amendment_items, decision_amendment};
 use filing::*;
 pub use fix_ci::FIX_CI_BRIEF;
 use forms::*;
-pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer};
+pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer, leaves_no_work};
 pub use host_checks::OtherHosts;
+use plan_steps::with_plan;
 
 /// The hosts a ticket may be marked for and the OS each reports: what the
 /// diagnose step reads when a diagnosis names a host (review-rounds.md,
@@ -1239,6 +1241,10 @@ fn lane_node(pipeline: &'static Pipeline, spec: &JobSpec) -> Option<&'static Nod
         "repair" => Brief::Repair,
         "diagnose" => Brief::Diagnose,
         "questions" => Brief::Questions,
+        "plan" => Brief::Plan,
+        // A plan verify runs on another family than the planner's: it
+        // resumes no author's session.
+        "plan-verify" => return None,
         _ => Brief::Fix,
     };
     pipeline

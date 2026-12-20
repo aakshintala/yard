@@ -181,6 +181,8 @@ impl Conductor<'_> {
                 };
             }
             Step::Diagnose => return self.diagnose_step(at, brief),
+            Step::Plan => return self.plan_step(at, brief),
+            Step::PlanVerify => return self.plan_verify_step(at, brief),
             Step::Build => return self.build_step(at, brief),
             Step::Check => return self.check_step(at, brief),
             Step::Command => return self.command(ticket, run, facts, brief),

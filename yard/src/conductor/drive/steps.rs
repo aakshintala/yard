@@ -91,6 +91,7 @@ impl Conductor<'_> {
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
         let brief = with_diagnosis(brief, facts, self.diagnosis_report(ticket.id)?);
+        let brief = with_plan(brief, facts);
         // A build job that succeeded after every job the record names
         // is this build's job, its `build.done` lost: a record from
         // before a job ended with its event. Its work is taken, not

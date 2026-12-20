@@ -264,7 +264,7 @@ impl Conductor<'_> {
                         // for a later pass to adopt.
                         Err(StoreError::Refused { ticket, reason }) => {
                             self.jobs.stop(&key)?;
-                            if is_reviewer(kind) {
+                            if leaves_no_work(kind) {
                                 self.reset_strays(spec.ticket, job, on)?;
                             }
                             let log = format!("stopped: {reason}");
@@ -353,7 +353,7 @@ impl Conductor<'_> {
         let own_tree = self
             .worktree_of(spec.ticket)?
             .is_none_or(|own| own.path == spec.worktree);
-        if is_reviewer(kind) {
+        if leaves_no_work(kind) {
             self.reset_strays(spec.ticket, job, on)?;
         } else if !own_tree {
             self.carry_wip(spec.ticket, job)?;
@@ -750,8 +750,26 @@ impl Conductor<'_> {
                                 .unwrap_or_default(),
                         }
                     }
+                    JobKind::Plan => {
+                        result.output = JobOutput::Plan {
+                            plan: handoff.text("plan").trim().to_string(),
+                        }
+                    }
+                    JobKind::PlanVerify => {
+                        result.output = JobOutput::PlanVerify {
+                            findings: Vec::new(),
+                        }
+                    }
                     _ => result.output = JobOutput::None,
                 }
+                Ok((JobState::Succeeded, result, None))
+            }
+            // A plan verify's findings send the plan back: the job did its
+            // work, as a review that ends `findings` did.
+            "findings" if kind == JobKind::PlanVerify => {
+                result.output = JobOutput::PlanVerify {
+                    findings: strings(&handoff.form["findings"]),
+                };
                 Ok((JobState::Succeeded, result, None))
             }
             "question" => {
@@ -987,7 +1005,7 @@ impl Conductor<'_> {
         usage: &Usage,
     ) -> Halt {
         let log = crate::store::LOST_UNREAD;
-        if !is_reviewer(spec.kind)
+        if !leaves_no_work(spec.kind)
             && let Err(saved) = self.save_wip_now(spec.ticket, job)
         {
             eprintln!("yardd: saving what lost job {key} left: {saved}");
