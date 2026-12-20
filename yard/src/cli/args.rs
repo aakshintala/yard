@@ -289,7 +289,7 @@ pub enum JobCommand {
     /// It runs on the control host with `YARD_DELEGATED=1` and no token.
     /// From an activation it carries `YARD_ACTIVATION`, counts against your
     /// role's day and is stopped when the activation ends. The chief (a
-    /// role with `activations = false`) and the owner token run one outside
+    /// role with `chief = true`) and the owner token run one outside
     /// any activation: it counts against the chief's day, the owner's
     /// uncapped, and ends only by itself, at the job timeout or by `yard job
     /// kill`. Refused to anyone else, and for a model whose harness does not

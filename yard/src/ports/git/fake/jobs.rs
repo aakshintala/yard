@@ -23,6 +23,8 @@ pub(super) struct Jobs {
     removed: RefCell<Vec<i64>>,
     /// Whether a push is refused, as an unreachable remote does.
     push_fails: Cell<bool>,
+    /// Whether a worktree's removal is refused.
+    remove_fails: Cell<bool>,
 }
 
 impl FakeGit {
@@ -34,6 +36,11 @@ impl FakeGit {
     /// Refuse every edit job's push while `fails`.
     pub fn fail_job_pushes(&self, fails: bool) {
         self.jobs.push_fails.set(fails);
+    }
+
+    /// Refuse every edit job's worktree removal while `fails`.
+    pub fn fail_job_removals(&self, fails: bool) {
+        self.jobs.remove_fails.set(fails);
     }
 
     /// Each edit job's branch pushed, in order.
@@ -97,6 +104,12 @@ impl FakeGit {
     }
 
     pub(super) fn fake_remove_job_worktree(&self, repo: &str, job: i64) -> Result<(), PortError> {
+        if self.jobs.remove_fails.get() {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "the worktree is busy".to_string(),
+            });
+        }
         let path = self.job_dir(repo, job)?;
         let _ = std::fs::remove_dir_all(&path);
         self.jobs.removed.borrow_mut().push(job);

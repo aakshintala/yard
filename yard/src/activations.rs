@@ -28,7 +28,9 @@ use crate::types::{TicketId, Tier};
 mod edit;
 mod helpers;
 
-pub use edit::{EditAsk, edit_output, finish_edit, run_edit_helper, wait_edit};
+pub use edit::{
+    EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,
+};
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
 pub use helpers::{

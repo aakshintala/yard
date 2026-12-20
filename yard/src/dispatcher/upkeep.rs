@@ -67,6 +67,23 @@ impl Dispatcher {
                 return;
             }
         };
+        // A result recorded whose worktree was not removed: a restart came
+        // between the two, or the removal failed.
+        match self.store.claim_unremoved_edits(stale_before) {
+            Ok(left) => {
+                for (id, edit) in left {
+                    match self.lanes.move_ports(&edit.repo) {
+                        Ok((git, _)) => {
+                            crate::activations::remove_edit_worktree(&self.store, &*git, id, &edit)
+                        }
+                        Err(error) => {
+                            eprintln!("yardd: removing edit job {}'s worktree: {error}", id.0)
+                        }
+                    }
+                }
+            }
+            Err(error) => eprintln!("yardd: claiming edit worktrees to remove: {error}"),
+        }
         for (id, edit) in claimed {
             let config = self.config.clone();
             let lanes = self.lanes.clone();

@@ -12,7 +12,7 @@ const CHIEF: &str = "chief";
 fn with_chief(cap: Option<u64>) -> Harness {
     let cap = cap.map_or(String::new(), |cap| format!("max_tokens_per_day = {cap}\n"));
     harness(&format!(
-        "max_tokens_per_day = 100000000\n\n[roles.{CHIEF}]\nactivations = false\n{cap}"
+        "max_tokens_per_day = 100000000\n\n[roles.{CHIEF}]\nactivations = false\nchief = true\n{cap}"
     ))
 }
 
@@ -82,6 +82,20 @@ fn a_role_that_activates_a_lane_and_a_stranger_are_refused_outside_an_activation
         assert!(error.contains("is none of them"), "{caller}: {error}");
     }
     assert!(h.jobs.started().is_empty());
+}
+
+/// A role that never activates is not the chief by that: only the role
+/// whose table says `chief = true` runs jobs outside an activation.
+#[test]
+fn a_non_activating_role_that_is_not_the_chief_is_refused() {
+    let h = harness(&format!(
+        "max_tokens_per_day = 100000000\n\n[roles.{CHIEF}]\nactivations = false\nchief = true\n\n\
+         [roles.scout]\nactivations = false\n"
+    ));
+    assert!(run(&h, CHIEF, "model-a").is_ok());
+    let error = run(&h, "scout", "model-a").unwrap_err();
+    assert!(error.contains("is none of them"), "{error}");
+    assert!(!may_run_as_caller(&h.config, "scout"));
 }
 
 /// D-1211-1, 3: the helper's safeguards hold for a caller's job too.

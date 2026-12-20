@@ -13,7 +13,9 @@ const REPO: &str = "example/widgets";
 /// A harness with a chief, and a fake git whose edit worktrees are real
 /// directories under the harness's own directory.
 fn with_git() -> (Harness, FakeGit) {
-    let h = harness(&format!("[roles.{CHIEF}]\nactivations = false\n"));
+    let h = harness(&format!(
+        "[roles.{CHIEF}]\nactivations = false\nchief = true\n"
+    ));
     let git = FakeGit::new();
     git.set_job_root(h._dir.join("jobs"));
     (h, git)
@@ -172,6 +174,43 @@ fn a_failed_push_keeps_the_worktree_and_the_result_is_recorded_first() {
     assert!(worktree.join("fixed").exists());
     assert!(git.job_worktrees_removed().is_empty());
     assert_eq!(h.store.job_edit(id).unwrap().1, Some(result));
+}
+
+/// A restart between the recorded result and the worktree's removal, or a
+/// removal that failed, leaves the removal to be claimed and done again.
+#[test]
+fn a_worktree_left_after_its_result_was_recorded_is_removed_at_the_next_claim() {
+    let (h, git) = with_git();
+    let helper = run(&h, &git, CHIEF, &ask(None)).unwrap();
+    let worktree = h.jobs.started().pop().unwrap().worktree;
+    std::fs::write(worktree.join("fixed"), "yes\n").unwrap();
+    end(&h, &helper);
+    // The removal fails: reported in the result, worktree kept.
+    git.fail_job_removals(true);
+    let (id, edit) = h.store.claim_ended_edits(0).unwrap().remove(0);
+    let result = finish_edit(&h.store, &h.config, &git, id, &edit).unwrap();
+    let error = result.error.clone().unwrap();
+    assert!(error.contains("the worktree was not removed"), "{error}");
+    assert!(result.unremoved && worktree.exists());
+    // The ended job is not claimed again as an unfinished one, but its
+    // removal is, once the claim is stale.
+    assert!(h.store.claim_ended_edits(i64::MAX).unwrap().is_empty());
+    assert_eq!(h.store.claim_unremoved_edits(0).unwrap().len(), 0);
+    h.clock.advance(Duration::from_secs(1));
+    git.fail_job_removals(false);
+    let left = h.store.claim_unremoved_edits(h.store.now().0).unwrap();
+    assert_eq!(left.len(), 1);
+    remove_edit_worktree(&h.store, &git, left[0].0, &left[0].1);
+    assert!(!worktree.exists());
+    let (_, now) = h.store.job_edit(id).unwrap();
+    assert!(!now.unwrap().unremoved);
+    h.clock.advance(Duration::from_secs(1));
+    assert!(
+        h.store
+            .claim_unremoved_edits(h.store.now().0)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]

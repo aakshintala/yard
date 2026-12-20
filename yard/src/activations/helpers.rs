@@ -56,19 +56,20 @@ pub fn run_helper(
 }
 
 /// Whether `name` may run `yard job run` outside any activation (t-1211):
-/// the chief, a role whose table says `activations = false`, or the
-/// `owner` identity. Any other role needs an activation.
+/// the chief, the role whose table says `chief = true` (and so
+/// `activations = false`), or the `owner` identity. Any other role, a
+/// non-activating one too, needs an activation.
 pub fn may_run_as_caller(config: &Config, name: &str) -> bool {
     name == OWNER_IDENTITY
         || config
             .roles
             .as_ref()
             .and_then(|roles| roles.get(name))
-            .is_some_and(|role| !role.activations)
+            .is_some_and(|role| role.chief && !role.activations)
 }
 
 /// Start a job `caller` runs outside any activation (t-1211): the chief
-/// (a role with `activations = false`) or `owner`. The same model and
+/// (the role with `chief = true`) or `owner`. The same model and
 /// safeguard rules as an activation's helper; its parent is the caller, it
 /// runs until the normal job timeout (`[jobs] job_timeout_secs`, there
 /// being no activation limit), in `cwd` or else the chief's charter

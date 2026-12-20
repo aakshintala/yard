@@ -38,12 +38,11 @@ impl LiveGit {
         let _clone = self.lock_clone(&relative)?;
         self.git(&clone, &["worktree", "prune"])?;
         self.git(&clone, &["fetch", "--quiet", "--prune", REMOTE])?;
-        let start = format!("refs/remotes/{REMOTE}/{base}");
-        if !self.exists(&clone, &start)? {
-            return Err(failed(format!(
-                "{repo} has no branch `{base}` on its remote"
-            )));
-        }
+        let start = self.resolve_base(&clone, base)?.ok_or_else(|| {
+            failed(format!(
+                "{repo} has no branch, tag or commit `{base}` on its remote"
+            ))
+        })?;
         let pushed = format!("refs/remotes/{REMOTE}/{}", worktree.branch);
         if self.exists(&clone, &pushed)? {
             return Err(failed(format!(
@@ -68,6 +67,16 @@ impl LiveGit {
             start.as_ref(),
         ];
         self.git(&clone, &add)?;
+        // The commit the job started from: its diff and its ahead count are
+        // taken against it, whatever the base ref does after.
+        self.git(
+            &clone,
+            &[
+                "config",
+                &format!("branch.{}.yardbase", worktree.branch),
+                &start,
+            ],
+        )?;
         // No credential helper is set in the worktree, as a lane's is: the
         // job never pushes, yardd does from the clone (`push_job_branch`).
         Ok(worktree)
@@ -95,7 +104,20 @@ impl LiveGit {
         if !staged.success {
             self.git(path, &["commit", "--quiet", "--no-verify", "-m", message])?;
         }
-        let base = format!("refs/remotes/{REMOTE}/{base}");
+        let started = self.run(
+            &clone,
+            &[
+                "config",
+                "--get",
+                &format!("branch.{}.yardbase", worktree.branch),
+            ],
+        )?;
+        let base = match started.success && !started.stdout.trim().is_empty() {
+            true => started.stdout.trim().to_string(),
+            false => self
+                .resolve_base(&clone, base)?
+                .ok_or_else(|| failed(format!("edit job {job}'s base `{base}` is gone")))?,
+        };
         let range = format!("{base}...HEAD");
         let stat = self.git(path, &["diff", "--shortstat", &range])?;
         let ahead = self.git(path, &["rev-list", "--count", &format!("{base}..HEAD")])?;
@@ -115,7 +137,20 @@ impl LiveGit {
         // refuses the push even when it is an ancestor of the head.
         let refspec = format!("{}:refs/heads/{}", head.0, worktree.branch);
         let lease = format!("--force-with-lease=refs/heads/{}:", worktree.branch);
-        self.git(&clone, &["push", "--quiet", &lease, REMOTE, &refspec])?;
+        // The remote already holds this very commit on the branch: an
+        // earlier finish pushed it and yardd stopped before recording that.
+        // Only a branch at another commit is refused, by the lease.
+        let there = self.git(
+            &clone,
+            &[
+                "ls-remote",
+                REMOTE,
+                &format!("refs/heads/{}", worktree.branch),
+            ],
+        )?;
+        if there.split_whitespace().next() != Some(head.0.as_str()) {
+            self.git(&clone, &["push", "--quiet", &lease, REMOTE, &refspec])?;
+        }
         Ok(JobPush {
             branch: Some(worktree.branch.clone()),
             head: Some(head),
@@ -124,6 +159,38 @@ impl LiveGit {
                 false => stat,
             },
         })
+    }
+
+    /// The commit `base` names in the clone, after a fetch: a remote branch
+    /// (`main`, or `refs/heads/main`), a tag, a full ref, or a commit id.
+    /// A name the clone does not hold is asked of the remote once.
+    fn resolve_base(&self, clone: &Path, base: &str) -> Result<Option<String>, PortError> {
+        if base.starts_with('-') || base.trim().is_empty() {
+            return Ok(None);
+        }
+        let branch = base.strip_prefix("refs/heads/").unwrap_or(base);
+        let candidates = [
+            format!("refs/remotes/{REMOTE}/{branch}"),
+            format!("refs/tags/{base}"),
+            base.to_string(),
+        ];
+        let find = |name: &str| -> Result<Option<String>, PortError> {
+            let commit = format!("{name}^{{commit}}");
+            let found = self.run(clone, &["rev-parse", "--verify", "--quiet", &commit])?;
+            Ok((found.success && !found.stdout.trim().is_empty())
+                .then(|| found.stdout.trim().to_string()))
+        };
+        for name in &candidates {
+            if let Some(sha) = find(name)? {
+                return Ok(Some(sha));
+            }
+        }
+        // A commit or ref the fetch did not bring: ask for it by name.
+        let asked = self.run(clone, &["fetch", "--quiet", REMOTE, base])?;
+        match asked.success {
+            true => find("FETCH_HEAD"),
+            false => Ok(None),
+        }
     }
 
     pub(super) fn drop_job_worktree(&self, repo: &str, job: i64) -> Result<(), PortError> {

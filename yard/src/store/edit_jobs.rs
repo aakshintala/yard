@@ -49,6 +49,12 @@ pub struct EditResult {
     /// anything did.
     #[serde(default)]
     pub error: Option<String>,
+    /// The worktree is still there and yardd means to remove it: set when
+    /// the result is recorded after a push that went through, cleared when
+    /// the removal is done. Yardd takes a result with it set again, so a
+    /// restart between the two does not leave the worktree behind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unremoved: bool,
 }
 
 impl Store {
@@ -86,6 +92,53 @@ impl Store {
         }
         claimed.sort_by_key(|(id, _)| id.0);
         Ok(claimed)
+    }
+
+    /// Take in hand the edit jobs whose result is recorded but whose
+    /// worktree is still to be removed ([`EditResult::unremoved`]), under
+    /// the same claim rule as [`Store::claim_ended_edits`].
+    pub fn claim_unremoved_edits(
+        &self,
+        stale_before: i64,
+    ) -> Result<Vec<(JobId, EditJob)>, StoreError> {
+        let now = self.now().0;
+        let mut statement = self.conn.prepare(
+            "UPDATE jobs SET edit_claimed_at = ?1
+             WHERE edit IS NOT NULL AND edit_result IS NOT NULL
+               AND json_extract(edit_result, '$.unremoved') = 1
+               AND (edit_claimed_at IS NULL OR edit_claimed_at < ?2)
+             RETURNING id, edit",
+        )?;
+        let rows = statement.query_map(params![now, stale_before], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut claimed = Vec::new();
+        for row in rows {
+            let (id, edit) = row?;
+            claimed.push((JobId(id), serde_json::from_str(&edit)?));
+        }
+        claimed.sort_by_key(|(id, _)| id.0);
+        Ok(claimed)
+    }
+
+    /// Record that edit job `id`'s worktree was removed (`failure` `None`),
+    /// or why it was not, in the result's `error`; the removal is then
+    /// tried again at the next claim.
+    pub fn set_edit_removal(&self, id: JobId, failure: Option<&str>) -> Result<(), StoreError> {
+        let (_, Some(mut result)) = self.job_edit(id)? else {
+            return Ok(());
+        };
+        match failure {
+            None => result.unremoved = false,
+            Some(failure) => {
+                result.error = Some(format!("the worktree was not removed: {failure}"));
+            }
+        }
+        self.conn.execute(
+            "UPDATE jobs SET edit_result = ?2 WHERE id = ?1 AND edit_result IS NOT NULL",
+            params![id.0, serde_json::to_string(&result)?],
+        )?;
+        Ok(())
     }
 
     /// Record what yardd did after edit job `id` ended. The first record

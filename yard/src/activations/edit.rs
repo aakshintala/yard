@@ -144,19 +144,41 @@ pub fn finish_edit(
     if !errors.is_empty() {
         result.error = Some(errors.join("; "));
     }
+    result.unremoved = pushed_ok;
     // The result is recorded before the worktree goes: a restart between
     // the two finds the result, not a missing worktree. A failed push keeps
     // the worktree, so what the job left can be pushed by hand.
     store
         .finish_edit(id, &result)
         .map_err(|error| error.to_string())?;
-    if pushed_ok && let Err(error) = git.remove_job_worktree(&edit.repo, id.0) {
-        eprintln!(
-            "yardd: edit job {}: the worktree was not removed: {error}",
-            id.0
-        );
+    if pushed_ok {
+        remove_edit_worktree(store, git, id, edit);
+        // What the waiter reads is what the store holds now.
+        if let (_, Some(now)) = store.job_edit(id).map_err(|error| error.to_string())? {
+            return Ok(now);
+        }
     }
     Ok(result)
+}
+
+/// Remove edit job `id`'s worktree, keeping its branch, and record that it
+/// is gone. A removal that fails is recorded in the result's `error` and
+/// tried again when yardd next claims the job
+/// ([`Store::claim_unremoved_edits`]), as is one a restart cut short.
+pub fn remove_edit_worktree(store: &Store, git: &dyn Git, id: JobId, edit: &EditJob) {
+    let failure = match git.remove_job_worktree(&edit.repo, id.0) {
+        Ok(()) => None,
+        Err(error) => {
+            eprintln!(
+                "yardd: edit job {}: the worktree was not removed: {error}",
+                id.0
+            );
+            Some(error.to_string())
+        }
+    };
+    if let Err(error) = store.set_edit_removal(id, failure.as_deref()) {
+        eprintln!("yardd: edit job {}: recording its removal: {error}", id.0);
+    }
 }
 
 /// How much of the gate's output the result keeps: its last lines, at most

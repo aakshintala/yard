@@ -85,3 +85,67 @@ fn an_edit_job_with_no_change_pushes_no_branch() {
     assert!(!sandbox.git.exists(&remote, "refs/heads/job/7").unwrap());
     sandbox.git.remove_job_worktree(REPO, 7).unwrap();
 }
+
+/// A base is any ref: a tag, a commit id or a full branch ref, not only a
+/// bare branch name. The job's diff is taken against what it resolved to.
+#[test]
+fn an_edit_job_starts_from_a_tag_a_commit_or_a_full_branch_ref() {
+    let sandbox = Sandbox::new();
+    let first = sandbox.remote_head("main");
+    let remote = sandbox.root.join("remote.git");
+    sandbox.run(&remote, &["tag", "v1", &first]);
+    // Main moves on, so the base is not main's tip.
+    sandbox.push_to_main("mover", "later", "later\n");
+    let tip = sandbox.remote_head("main");
+    assert_ne!(first, tip);
+    for (job, base, at) in [
+        (11, "v1", &first),
+        (12, first.as_str(), &first),
+        (13, "refs/heads/main", &tip),
+        (14, "refs/tags/v1", &first),
+    ] {
+        let worktree = sandbox.git.job_worktree(REPO, job, base).unwrap();
+        assert_eq!(
+            &sandbox.run(&worktree.path, &["rev-parse", "HEAD"]),
+            at,
+            "{base}"
+        );
+        sandbox.write(&worktree.path, "new", "work\n");
+        let pushed = sandbox.git.push_job(REPO, job, base, MESSAGE).unwrap();
+        assert_eq!(pushed.branch, Some(format!("job/{job}")), "{base}");
+        sandbox.git.remove_job_worktree(REPO, job).unwrap();
+    }
+    let error = sandbox
+        .git
+        .job_worktree(REPO, 15, "no-such-ref")
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("no branch, tag or commit"),
+        "{error}"
+    );
+    let error = sandbox
+        .git
+        .job_worktree(REPO, 16, "--upload-pack=x")
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("no branch, tag or commit"),
+        "{error}"
+    );
+}
+
+/// A finish cut short after the push is run again: the branch is already at
+/// the job's head, which is the job's own push and no one else's.
+#[test]
+fn an_edit_job_pushed_before_a_restart_is_pushed_again_without_error() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.job_worktree(REPO, 21, "main").unwrap();
+    sandbox.write(&worktree.path, "new", "work\n");
+    let first = sandbox.git.push_job(REPO, 21, "main", MESSAGE).unwrap();
+    let again = sandbox.git.push_job(REPO, 21, "main", MESSAGE).unwrap();
+    assert_eq!((again.branch, again.head), (first.branch, first.head));
+    assert!(
+        again.diff_stat.contains("1 file changed"),
+        "{}",
+        again.diff_stat
+    );
+}
