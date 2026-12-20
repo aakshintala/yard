@@ -464,7 +464,7 @@ mod tests {
         std::fs::write(dir.join("report"), "The app panicked.").unwrap();
         let kept_dir = dir.clone();
         rt.update(move |st, _| st.ended = Some(kept_dir));
-        rt.update(|st, tx| sign_in(st, tx));
+        rt.update(sign_in);
         until(&mut rt, |_| !dir.join("report").exists());
     }
 
