@@ -352,7 +352,7 @@ fn green(watched: &mut Watched) -> TicketId {
 
 /// A watch pass `minutes` on, with no tick: the passes of a tick would
 /// replace the wait rows these tests set.
-fn watch_after(watched: &Watched, minutes: u64) {
+fn watch_after(watched: &mut Watched, minutes: u64) {
     watched.fake.advance(Duration::from_secs(minutes * 60));
     watched.dispatcher.watch_now().unwrap();
 }
@@ -372,7 +372,7 @@ fn a_merge_held_ticket_is_not_a_stall() {
         let (mut watched, _dir) = Watched::new(&format!("watch-held-{at}"));
         let id = green(&mut watched);
         at_merge(&watched, id, wait);
-        watch_after(&watched, 12 * 60 + 1);
+        watch_after(&mut watched, 12 * 60 + 1);
         assert!(!watched.open().contains(&format!("stall:{id}")), "{at}");
         assert_eq!(watched.alerts(), Vec::<String>::new(), "{at}");
     }
@@ -383,7 +383,7 @@ fn a_merge_held_ticket_is_not_a_stall() {
         .set_merge_hold(id, true, "admin", Some("ship order: behind t-1"))
         .unwrap();
     at_merge(&watched, id, &Wait::ChecksPending);
-    watch_after(&watched, 46);
+    watch_after(&mut watched, 46);
     assert!(watched.open().contains(&format!("stall:{id}")));
 }
 
@@ -414,11 +414,11 @@ fn a_second_review_wait_reminds_its_role_after_12_hours_only() {
             .unwrap()
             .len()
     };
-    watch_after(&watched, 11 * 60);
+    watch_after(&mut watched, 11 * 60);
     assert_eq!(reminders(&watched), 0, "not yet 12 hours");
-    watch_after(&watched, 61);
+    watch_after(&mut watched, 61);
     assert_eq!(reminders(&watched), 1);
-    watch_after(&watched, 60);
+    watch_after(&mut watched, 60);
     assert_eq!(reminders(&watched), 1, "once per head");
     assert_eq!(watched.alerts(), Vec::<String>::new());
     assert!(!watched.open().contains(&format!("stall:{id}")));
@@ -444,7 +444,7 @@ fn a_merge_held_waiter_stays_quiet_and_its_blocker_stalls() {
         let waiter = green(&mut watched);
         at_merge(&watched, blocker, &Wait::ChecksPending);
         at_merge(&watched, waiter, wait);
-        watch_after(&watched, 12 * 60 + 1);
+        watch_after(&mut watched, 12 * 60 + 1);
         let open = watched.open();
         assert!(open.contains(&format!("stall:{blocker}")), "{at}: {open:?}");
         assert!(!open.contains(&format!("stall:{waiter}")), "{at}: {open:?}");
@@ -491,7 +491,7 @@ fn a_merge_hold_closes_a_stall_and_its_clear_restarts_the_clock() {
     let (mut watched, _dir) = Watched::new("watch-merge-hold-clear");
     let id = green(&mut watched);
     at_merge(&watched, id, &Wait::ChecksPending);
-    watch_after(&watched, 50);
+    watch_after(&mut watched, 50);
     assert!(watched.open().contains(&format!("stall:{id}")));
     at_merge(
         &watched,
@@ -502,21 +502,21 @@ fn a_merge_hold_closes_a_stall_and_its_clear_restarts_the_clock() {
         .store
         .set_merge_hold(id, true, "admin", Some("ship order: behind t-1"))
         .unwrap();
-    watch_after(&watched, 2);
+    watch_after(&mut watched, 2);
     assert!(!watched.open().contains(&format!("stall:{id}")));
-    watch_after(&watched, 120);
+    watch_after(&mut watched, 120);
     assert!(!watched.open().contains(&format!("stall:{id}")));
     watched
         .store
         .set_merge_hold(id, false, "admin", None)
         .unwrap();
     at_merge(&watched, id, &Wait::ChecksPending);
-    watch_after(&watched, 30);
+    watch_after(&mut watched, 30);
     assert!(
         !watched.open().contains(&format!("stall:{id}")),
         "the clock counts from the clear"
     );
-    watch_after(&watched, 20);
+    watch_after(&mut watched, 20);
     assert!(watched.open().contains(&format!("stall:{id}")));
 }
 
@@ -623,6 +623,151 @@ fn idle_counts_only_a_ticket_the_host_could_take() {
     assert!(!names.contains(&"idle:fit-host".to_string()), "{names:?}");
     let alerts = watched.alerts();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
+}
+
+/// t-1235: a lane freed by a merge seconds ago, with a queue 30 minutes old,
+/// raises no idle alert; the same lane still free 10 minutes on does.
+#[test]
+fn idle_waits_for_the_lane_to_stay_free_not_just_the_queue_to_be_old() {
+    let dir = TempDir::new("disp", "watch-idle-fresh");
+    let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let host = config.hosts.keys().next().unwrap().clone();
+    let mut watched = Watched::with(config, "watch-idle-fresh");
+    // Two lanes, both taken by claimed tickets; the waiter holds none.
+    let filler = ticket(&watched.store, "filler", &[]).id;
+    let other = ticket(&watched.store, "other", &[]).id;
+    let waiter = ticket(&watched.store, "waiter", &[]).id;
+    watched.tick_after(0);
+    watched.store.release_claim(waiter, &holder(&host)).unwrap();
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(host.clone());
+    watched.store.wait_set(waiter, &wait).unwrap();
+    assert_eq!(
+        host_lanes(
+            &watched.store,
+            &watched.dispatcher.config,
+            &watched.dispatcher.shared,
+            &host
+        )
+        .unwrap()
+        .taking,
+        vec![filler, other]
+    );
+    // The host is full for 30 minutes: nothing is free, so nothing is idle.
+    watched.fake.advance(Duration::from_secs(30 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    assert_eq!(watched.open(), Vec::<String>::new());
+    // The filler merges and its lane frees; the scheduler has not placed yet.
+    watched.store.release_claim(filler, &holder(&host)).unwrap();
+    watched.dispatcher.shared.lock().running.remove(&filler);
+    watched.dispatcher.watch_now().unwrap();
+    watched.fake.advance(Duration::from_secs(20));
+    watched.dispatcher.watch_now().unwrap();
+    assert_eq!(watched.open(), Vec::<String>::new(), "freed 20 s ago");
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+    // Still free 10 minutes on: now the host is idle.
+    watched.fake.advance(Duration::from_secs(10 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(watched.open().contains(&format!("idle:{host}")));
+}
+
+/// A two-lane host with `filler` and `other` taking both lanes and `waiter`
+/// waiting on a lane for as long as the test lets time pass.
+fn idle_rig(name: &str) -> (Watched, TempDir, String, TicketId) {
+    let dir = TempDir::new("disp", name);
+    let config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let host = config.hosts.keys().next().unwrap().clone();
+    let mut watched = Watched::with(config, name);
+    let filler = ticket(&watched.store, "filler", &[]).id;
+    ticket(&watched.store, "other", &[]);
+    let waiter = ticket(&watched.store, "waiter", &[]).id;
+    watched.tick_after(0);
+    watched.store.release_claim(waiter, &holder(&host)).unwrap();
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(host.clone());
+    watched.store.wait_set(waiter, &wait).unwrap();
+    (watched, dir, host, filler)
+}
+
+/// t-1235: a lane free for 30 minutes that a tick's launch fills and a merge
+/// frees again before any watch pass starts its clock again: the tick reads
+/// the host full after it launches.
+#[test]
+fn a_lane_that_fills_and_frees_between_two_watch_passes_starts_its_clock_again() {
+    let (mut watched, _dir, host, filler) = idle_rig("watch-idle-cycle");
+    let taking = |watched: &Watched| {
+        let (store, dispatcher) = (&watched.store, &watched.dispatcher);
+        host_lanes(store, &dispatcher.config, &dispatcher.shared, &host)
+            .unwrap()
+            .taking
+    };
+    let free_one = |watched: &mut Watched| {
+        let one = taking(watched)[0];
+        watched.store.release_claim(one, &holder(&host)).unwrap();
+        watched.dispatcher.shared.lock().running.remove(&one);
+    };
+    // A claim's lease runs out over 30 minutes; the test's tickets keep theirs.
+    let keep = |watched: &Watched, ids: &[TicketId]| {
+        for id in ids {
+            let lease = Duration::from_secs(2 * 3600);
+            let _ = watched.store.claim(*id, &holder(&host), lease);
+        }
+    };
+    // One lane frees at T0 and is read so; no watch pass runs in this test
+    // until the end.
+    free_one(&mut watched);
+    let kept = taking(&watched);
+    assert_eq!(kept.len(), 1);
+    let now = watched.fake.now();
+    watched.dispatcher.note_lanes(now).unwrap();
+    assert!(watched.dispatcher.lanes_free_since.contains_key(&host));
+    watched.fake.advance(Duration::from_secs(30 * 60));
+    keep(&watched, &kept);
+    // The next tick places a ticket in it: the host is full when it ends.
+    watched.tick_after(0);
+    assert_eq!(taking(&watched).len(), 2, "the tick filled the lane");
+    assert!(
+        !watched.dispatcher.lanes_free_since.contains_key(&host),
+        "a full host has no free-since entry"
+    );
+    // A ticket waits on a lane for 30 minutes of the host being full, then a
+    // merge frees a lane and the next watch pass sees it.
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(host.clone());
+    watched.store.wait_set(filler, &wait).unwrap();
+    watched.fake.advance(Duration::from_secs(30 * 60));
+    let full = taking(&watched);
+    keep(&watched, &full);
+    free_one(&mut watched);
+    watched.fake.advance(Duration::from_secs(20));
+    watched.dispatcher.watch_now().unwrap();
+    assert_eq!(watched.open(), Vec::<String>::new(), "freed 20 s ago");
+    watched.fake.advance(Duration::from_secs(10 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(watched.open().contains(&format!("idle:{host}")));
+}
+
+/// t-1235: a host a config reload drops from `[hosts]` and a later reload
+/// adds back under the same name starts its free-lane clock again, though no
+/// reading of it ran while it was gone.
+#[test]
+fn a_host_dropped_by_a_reload_and_added_back_starts_its_clock_again() {
+    let (mut watched, dir, host, filler) = idle_rig("watch-idle-readd");
+    watched.store.release_claim(filler, &holder(&host)).unwrap();
+    watched.dispatcher.shared.lock().running.remove(&filler);
+    let now = watched.fake.now();
+    watched.dispatcher.note_lanes(now).unwrap();
+    assert!(watched.dispatcher.lanes_free_since.contains_key(&host));
+    watched.fake.advance(Duration::from_secs(30 * 60));
+    let full = watched.dispatcher.config.clone();
+    let mut without = full.clone();
+    without.hosts.remove(&host);
+    watched.dispatcher.live.replace(without, toml::Table::new());
+    watched.dispatcher.take_config().unwrap();
+    assert!(!watched.dispatcher.lanes_free_since.contains_key(&host));
+    watched.dispatcher.live.replace(full, toml::Table::new());
+    watched.dispatcher.take_config().unwrap();
+    let _ = &dir;
+    watched.fake.advance(Duration::from_secs(20));
+    watched.dispatcher.watch_now().unwrap();
+    assert_eq!(watched.open(), Vec::<String>::new(), "back 20 s ago");
 }
 
 /// Three merges of main or repairs with no green head, in the store, reach
