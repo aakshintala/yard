@@ -206,20 +206,35 @@ pub(crate) mod tests {
         assert_eq!(written, old());
     }
 
+    /// Whether `path` lies under a `ui_tests` directory beneath `root`; a checkout whose own path
+    /// has an ancestor of that name does not count.
+    fn under_ui_tests(path: &std::path::Path, root: &std::path::Path) -> bool {
+        path.strip_prefix(root).map_or(false, |rel| {
+            rel.components().any(|c| c.as_os_str() == "ui_tests")
+        })
+    }
+
+    #[test]
+    fn only_a_ui_tests_directory_beneath_the_scanned_root_is_skipped() {
+        let root = std::path::Path::new("/x/ui_tests/app/src");
+        assert!(!under_ui_tests(&root.join("home.rs"), root));
+        assert!(under_ui_tests(&root.join("ui_tests/support.rs"), root));
+    }
+
     /// No module outside this one reads or writes a stored value through Rune's `Prefs` itself: its
     /// `get` and `set` take `crate::prefs` instead, so the stored form has one owner (D-943-1).
     #[test]
     fn no_module_reads_or_writes_a_stored_value_but_through_the_bridge() {
-        fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+        fn walk(root: &std::path::Path, dir: &std::path::Path, found: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    walk(&path, found);
+                    walk(root, &path, found);
                     continue;
                 }
                 // Test files (`*tests.rs`, and any file under a `ui_tests` directory) may seed a file directly.
                 let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                let in_ui_tests = path.components().any(|c| c.as_os_str() == "ui_tests");
+                let in_ui_tests = under_ui_tests(&path, root);
                 if !name.ends_with(".rs")
                     || name == "prefs.rs"
                     || name.ends_with("tests.rs")
@@ -239,10 +254,8 @@ pub(crate) mod tests {
             }
         }
         let mut found = Vec::new();
-        walk(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut found,
-        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        walk(&root, &root, &mut found);
         assert!(
             found.is_empty(),
             "these skip the bridge:\n{}",
