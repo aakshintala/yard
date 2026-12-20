@@ -1771,6 +1771,46 @@ mod tests {
     }
 
     #[test]
+    fn a_long_note_grows_to_five_lines_then_scrolls() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "add-note-18");
+        typed(&mut rt, "note-18", "one");
+        let one = rect(&rt, "note-18")[3];
+        for n in 2..=5 {
+            press(&mut rt, Key::Enter);
+            for c in format!("l{n}").chars() {
+                press(&mut rt, Key::Text(c.to_string()));
+            }
+        }
+        still(&mut rt);
+        let five = rect(&rt, "note-18")[3];
+        assert!(five > one, "grows with its lines: {one} {five}");
+        for n in 6..=9 {
+            press(&mut rt, Key::Enter);
+            for c in format!("l{n}").chars() {
+                press(&mut rt, Key::Text(c.to_string()));
+            }
+        }
+        still(&mut rt);
+        assert_eq!(
+            read(&mut rt, |st| shown(st)
+                .unwrap()
+                .cards
+                .note(18)
+                .lines()
+                .count()),
+            9,
+            "every line is kept, none clipped"
+        );
+        assert_eq!(
+            rect(&rt, "note-18")[3],
+            five,
+            "past five lines it scrolls, not grows"
+        );
+    }
+
+    #[test]
     fn add_a_note_opens_a_focused_field_on_the_card() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, TALL, 10);
