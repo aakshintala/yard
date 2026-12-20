@@ -323,6 +323,12 @@ pub(super) fn activation_command(
                     .join("\n");
                 return Output::new(rows, text);
             }
+            // The owner's sessions' `yard job run` jobs count under `owner`,
+            // which is no role (t-1211).
+            let mut roles = roles;
+            if role.is_none() {
+                roles.push(crate::store::OWNER);
+            }
             let rows = store.cost_days(&roles, *days)?;
             let mut lines: Vec<String> = rows.iter().map(cost_line).collect();
             lines.extend(github_budget_lines(&store.github_budgets()?));

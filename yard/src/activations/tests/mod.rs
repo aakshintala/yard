@@ -8,9 +8,11 @@
 //! its file.
 
 mod attach;
+mod callers;
 mod compaction;
 mod cost;
 mod declared;
+mod edit;
 mod ends;
 mod failures;
 mod handoff;

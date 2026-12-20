@@ -25,12 +25,17 @@ use crate::store::{
 };
 use crate::types::{TicketId, Tier};
 
+mod edit;
 mod helpers;
 
+pub use edit::{EditAsk, edit_output, finish_edit, run_edit_helper, wait_edit};
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
+pub use helpers::{
+    cancel_helper, helper_output, may_run_as_caller, poll_caller_helpers, run_caller_helper,
+    run_helper, wait_helper,
+};
 use helpers::{cancel_helpers, poll_helpers};
-pub use helpers::{helper_output, run_helper, wait_helper};
 
 /// One pass: queue the self-improvement runs that are due, end what
 /// ended, then start what may start. Returns the ids
@@ -51,6 +56,11 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
         if let Err(error) = end_if_over(store, config, jobs, &row) {
             eprintln!("yardd: ending activation A-{}: {error}", row.id);
         }
+    }
+    // The chief's and the owner token's helpers, which no activation
+    // polls: recorded as they end, so they count in the caller's figures.
+    if let Err(error) = poll_caller_helpers(store, jobs) {
+        eprintln!("yardd: helper jobs of the chief or the owner: {error}");
     }
     let mut started = Vec::new();
     for row in store.startable_activations()? {
@@ -2892,14 +2902,14 @@ mod inline_tests {
         }
 
         fn wait(h: &Harness, helper: &Helper) -> Helper {
-            wait_helper(&h.store, &h.jobs, helper.id, ROLE, &mut || false).unwrap()
+            wait_helper(&h.store, &h.jobs, helper.id, Some(ROLE), &mut || false).unwrap()
         }
 
         #[test]
         fn an_activation_starts_a_helper_of_its_own_with_no_token() {
             let (h, id) = running();
             let helper = run(&h, "model-a").unwrap();
-            assert_eq!(helper.parent, id);
+            assert_eq!(helper.parent, Some(id));
             assert_eq!(helper.role, ROLE);
             assert_eq!(helper.state, None);
             assert!(helper.key.starts_with("t-0-helper-"), "{}", helper.key);
@@ -3030,12 +3040,14 @@ mod inline_tests {
         fn only_the_helpers_own_role_waits_for_it() {
             let (h, _) = running();
             let helper = run(&h, "model-a").unwrap();
-            let error =
-                wait_helper(&h.store, &h.jobs, helper.id, "surveyor", &mut || false).unwrap_err();
+            let error = wait_helper(&h.store, &h.jobs, helper.id, Some("surveyor"), &mut || {
+                false
+            })
+            .unwrap_err();
             assert!(error.contains("not surveyor's"), "{error}");
             // A job that is not a helper is no helper to wait for.
             let error =
-                wait_helper(&h.store, &h.jobs, JobId(999), ROLE, &mut || false).unwrap_err();
+                wait_helper(&h.store, &h.jobs, JobId(999), Some(ROLE), &mut || false).unwrap_err();
             assert!(error.contains("no helper job 999"), "{error}");
         }
 
@@ -3043,7 +3055,8 @@ mod inline_tests {
         fn a_waiter_that_leaves_stops_waiting_and_the_helper_runs_on() {
             let (h, _) = running();
             let helper = run(&h, "model-a").unwrap();
-            let error = wait_helper(&h.store, &h.jobs, helper.id, ROLE, &mut || true).unwrap_err();
+            let error =
+                wait_helper(&h.store, &h.jobs, helper.id, Some(ROLE), &mut || true).unwrap_err();
             assert!(error.contains("stopped waiting"), "{error}");
             assert_eq!(h.store.helper(helper.id).unwrap().state, None);
         }

@@ -695,7 +695,7 @@ fn activation_cost_reports_the_days_helper_tokens() {
             &store,
             &world.jobs,
             helper.id,
-            "flywheel",
+            Some("flywheel"),
             &mut || false,
         )
         .unwrap();

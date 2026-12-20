@@ -39,6 +39,24 @@ impl Git for LiveGit {
         self.make_worktree(repo, ticket, false)
     }
 
+    fn job_worktree(&self, repo: &str, job: i64, base: &str) -> Result<Worktree, PortError> {
+        self.make_job_worktree(repo, job, base)
+    }
+
+    fn push_job(
+        &self,
+        repo: &str,
+        job: i64,
+        base: &str,
+        message: &str,
+    ) -> Result<crate::ports::git::JobPush, PortError> {
+        self.push_job_branch(repo, job, base, message)
+    }
+
+    fn remove_job_worktree(&self, repo: &str, job: i64) -> Result<(), PortError> {
+        self.drop_job_worktree(repo, job)
+    }
+
     fn worktree_on(
         &self,
         repo: &str,

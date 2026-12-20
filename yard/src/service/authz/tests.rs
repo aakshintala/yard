@@ -205,12 +205,69 @@ fn activation_start_and_stop_are_refused_to_a_lane_and_hold_under_every_enforce(
 fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
     let facts = holding();
     let run = ["job", "run", "--model", "model-a", "--prompt-file", "p.md"];
+    let edit = [
+        "job",
+        "run",
+        "--model",
+        "model-a",
+        "--prompt-file",
+        "p.md",
+        "--edit",
+        "--repo",
+        "example/widgets",
+    ];
     let wait = ["job", "wait", "7"];
+    let kill = ["job", "kill", "7"];
+    // A start is a role's here; yardd holds it to an activation or the
+    // chief, and `--edit` to the chief (t-1211). A wait or kill is its
+    // caller's or admin's, and yardd holds a role to its own jobs.
     //                      oasfslwru
     row(&run, &facts, "--yyy----");
-    row(&wait, &facts, "--yyy----");
-    assert!(always_applied(&command(&run)));
-    assert!(always_applied(&command(&wait)));
+    row(&edit, &facts, "--yyy----");
+    row(&wait, &facts, "-yyyy----");
+    row(&kill, &facts, "-yyyy----");
+    for args in [&run[..], &edit, &wait, &kill] {
+        assert!(always_applied(&command(args)));
+    }
+}
+
+/// D-1211-1, 1: the owner-held token runs, waits for and cancels its own
+/// helper jobs, edit jobs too, rotates itself and reads; every write is
+/// refused it, as is every other job command.
+#[test]
+fn the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else() {
+    let facts = holding();
+    let owner = Actor::Identity("owner".to_string());
+    let may = |args: &[&str]| authorize(&owner, &command(args), &facts, config()).is_ok();
+    for args in [
+        &["job", "run", "--model", "m", "--prompt-file", "p.md"][..],
+        &[
+            "job",
+            "run",
+            "--model",
+            "m",
+            "--prompt-file",
+            "p.md",
+            "--edit",
+            "--repo",
+            "example/widgets",
+            "--gate",
+            "cargo test",
+        ],
+        &["job", "wait", "7"],
+        &["job", "kill", "7"],
+        &["token", "rotate"],
+        &["ticket", "show", "t-1"],
+    ] {
+        assert!(may(args), "{args:?}");
+    }
+    for args in [
+        &["note", "t-1", "--text", "hi"][..],
+        &["activation", "stop", "3"],
+        &["token", "issue", "--identity", "owner"],
+    ] {
+        assert!(!may(args), "{args:?}");
+    }
 }
 
 /// harness.md section 2 (H6): a note to the lane is a role's or the
