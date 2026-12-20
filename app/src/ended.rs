@@ -294,7 +294,11 @@ fn rewrite(dir: &Path) {
 fn set_front(dir: &Path, mark: &str, shown: bool) {
     let running = dir.join(RUNNING);
     if shown {
-        let _ = std::fs::write(&running, mark);
+        // Written beside and renamed over, so a kill mid-write leaves the last whole marker.
+        let tmp = dir.join(format!("{RUNNING}.tmp"));
+        if std::fs::write(&tmp, mark).is_ok() {
+            let _ = std::fs::rename(&tmp, &running);
+        }
     } else {
         let _ = std::fs::remove_file(&running);
     }
@@ -673,10 +677,15 @@ mod tests {
             "vanish" => std::process::abort(),
             // A kill from outside after a reading on a screen: as a memory kill leaves it.
             "killed" => {
+                front(true);
+                WRITTEN.store(0, Ordering::SeqCst);
                 tick("Thread");
-                if let Some(dir) = DIR.get() {
-                    rewrite(dir);
-                }
+                std::process::abort()
+            }
+            // Brought to the front, then a frame at once: too soon for a new reading.
+            "early" => {
+                front(true);
+                tick("Thread");
                 std::process::abort()
             }
             _ => {}
@@ -698,7 +707,7 @@ mod tests {
             .unwrap();
         // A child that aborts ends by a signal, as a kill from outside does.
         assert!(
-            out.status.success() || how == "vanish" || how == "killed",
+            out.status.success() || how == "vanish" || how == "killed" || how == "early",
             "{}",
             String::from_utf8_lossy(&out.stderr)
         );
@@ -762,6 +771,17 @@ mod tests {
         let v: serde_json::Value = serde_json::from_slice(body).unwrap();
         assert_eq!(v["to"], "design");
         assert!(v["text"].as_str().unwrap().contains("Screen in front"));
+    }
+
+    #[test]
+    fn a_frame_rewrites_the_marker_only_when_ten_seconds_have_passed() {
+        let early = child("proc-early", "early");
+        let text = std::fs::read_to_string(early.join(RUNNING)).unwrap();
+        assert!(text.contains("screen: none yet"), "{text}");
+        let late = child("proc-late", "killed");
+        let text = std::fs::read_to_string(late.join(RUNNING)).unwrap();
+        assert!(text.contains("screen: Thread"), "{text}");
+        assert!(!late.join(format!("{RUNNING}.tmp")).exists());
     }
 
     #[test]
