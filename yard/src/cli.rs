@@ -124,7 +124,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub direct: bool,
     /// Run a read (`read`, `ticket show`, `ticket list`, `journal list`,
-    /// `journal show`) against a backup copy of the store, opened read-only,
+    /// `journal show`, `entry show`, `entry list`, `entry history`) against a backup copy of the store, opened read-only,
     /// with yardd up or down: a `.db` or `.db.gz` copy, or a backup
     /// directory, whose newest copy is read. Any other command is refused
     /// (`docs/contracts.md`, Migrations, "Reading a copy").
