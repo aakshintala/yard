@@ -1008,6 +1008,21 @@ impl Config {
                  is tried again every tick",
             ));
         }
+        for entry in &config.service.backup_push {
+            use crate::service::backup_push::Destination;
+            let tilde = match Destination::parse(entry) {
+                Destination::Ssh { dir, .. } => dir.starts_with('~'),
+                Destination::Local(dir) => dir.to_string_lossy().starts_with('~'),
+                Destination::Rclone(_) => false,
+            };
+            if tilde {
+                return Err(serde::de::Error::custom(format!(
+                    "[service] backup_push entry {entry:?} starts its path with ~, which is \
+                     never expanded: use a relative path (over SSH, from the login's home) \
+                     or an absolute one"
+                )));
+            }
+        }
         if config.owner.once_days == 0 {
             return Err(serde::de::Error::custom(
                 "[owner] once_days is 0: it is at least 1",
