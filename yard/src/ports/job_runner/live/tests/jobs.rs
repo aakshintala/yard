@@ -141,7 +141,7 @@ fn a_slot_helper_runs_with_its_own_token_and_key_and_a_git_that_will_not_push() 
     setup.record("DONE", "Walked every flow.");
     // A checkout of a bare remote, which the job pushes to and fetches.
     let git = |dir: &Path, args: &[&str]| {
-        let out = std::process::Command::new("git")
+        let out = crate::testing::command("git")
             .args(args)
             .current_dir(dir)
             .output()
@@ -209,7 +209,7 @@ fn a_slot_helper_runs_with_its_own_token_and_key_and_a_git_that_will_not_push() 
     assert_eq!(read("run-1.activation"), "9\n");
     assert_ne!(read("push.code").trim(), "0", "a push from it is refused");
     assert_eq!(read("fetch.code").trim(), "0", "a fetch from it works");
-    let heads = std::process::Command::new("git")
+    let heads = crate::testing::command("git")
         .args(["for-each-ref", "refs/heads"])
         .current_dir(&remote)
         .output()
