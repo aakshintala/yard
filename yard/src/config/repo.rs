@@ -716,6 +716,10 @@ pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", QUARANTINE_DIR];
 /// (t-978).
 pub const QUARANTINE_DIR: &str = "yard/scripts/quarantine";
 
+/// The folders of the quarantine directory an entry file sits in: the
+/// directory itself (the old place) and the workspace folders (t-1228).
+pub const QUARANTINE_FOLDERS: [&str; 3] = ["", "yard", "app"];
+
 /// What the conductor's merge step reads of a repo's `second_review`: the
 /// review paths, the paths that change what a required check does (the
 /// key's `check_paths` and the files the repo's commands name), and the

@@ -20,6 +20,7 @@ mod mark_refusals;
 mod open_prs;
 mod outside_main;
 mod panics;
+mod quarantine_read;
 mod quota;
 mod quota_feed;
 mod reserve;
