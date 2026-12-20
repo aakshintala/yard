@@ -244,3 +244,21 @@ fn a_build_that_edits_its_sources_records_the_tree_it_began_with() {
     fs::write(&main, "fn main() { println!(\"one\"); }\n").unwrap();
     assert_eq!(build(&one, &target).0, Prepared::Same);
 }
+
+/// t-1259: the app's live tests build `yard` into `<target>/yard-live`, a
+/// directory under the slot's target that `prepare` never cleans (it cleans
+/// `<target>` itself), so a tree whose source is older than the artifact the
+/// other tree built there links the other tree's crate.
+#[test]
+fn a_build_directory_under_the_target_is_cleaned_with_it() {
+    let root = scratch("under-target");
+    let (a, b, target) = (root.join("a"), root.join("b"), root.join("target"));
+    let nested = target.join("yard-live");
+    tree(&b, "A", None);
+    tree(&a, "B", None);
+    age(&a.join("src/main.rs"));
+    build(&b, &target);
+    assert_eq!(run(&b, &nested), "A");
+    build(&a, &target);
+    assert_eq!(run(&a, &nested), "B", "a linked b's build of the crate");
+}
