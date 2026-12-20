@@ -110,48 +110,25 @@ fn the_quota_feed_keys_load() {
     assert!(error.contains("refresh_secs"), "{error}");
 }
 
-/// `[owner]`: a permission request waits 600 seconds and five may wait
-/// by default; a wait above a role's activation timeout is refused at
-/// load (harness.md, Amendment 2026-12-05).
+/// The `[owner]` keys removed with the permission prompt are refused by
+/// name, naming the ticket that took them out (t-1183).
 #[test]
-fn owner_permission_settings_default_and_must_fit_the_activation_timeout() {
+fn removed_owner_permission_keys_are_refused_naming_t_1183() {
     let dir = Path::new("/tmp");
     let with = |extra: &str| format!("{}\n{extra}", testing::text("yard.db"));
     let config = Config::parse(&with(""), dir).unwrap();
     assert_eq!(config.owner, OwnerSettings::default());
-    assert_eq!(
-        (
-            config.owner.permission_wait_secs,
-            config.owner.permission_open
-        ),
-        (600, 5)
-    );
-    let config = Config::parse(
-        &with("[owner]\npermission_wait_secs = 120\npermission_open = 2\n"),
-        dir,
-    )
-    .unwrap();
-    assert_eq!(config.owner.permission_wait_secs, 120);
-    assert_eq!(config.owner.permission_open, 2);
-    let error = Config::parse(
-        &with(
-            "[owner]\npermission_wait_secs = 601\n\n\
-                 [roles.surveyor]\nactivation_max_minutes = 10\n",
-        ),
-        dir,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("permission_wait_secs 601"), "{error}");
-    assert!(error.contains("surveyor"), "{error}");
-    Config::parse(
-        &with(
-            "[owner]\npermission_wait_secs = 600\n\n\
-                 [roles.surveyor]\nactivation_max_minutes = 10\n",
-        ),
-        dir,
-    )
-    .unwrap();
+    for key in ["permission_wait_secs", "permission_open"] {
+        let error = Config::parse(&with(&format!("[owner]\n{key} = 5\n")), dir)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("[owner] {key} is removed")),
+            "{error}"
+        );
+        assert!(error.contains("t-1183"), "{error}");
+    }
+    Config::parse(&with("[owner]\nonce_days = 3\n"), dir).unwrap();
 }
 
 /// A limit pattern that does not compile fails config load, naming

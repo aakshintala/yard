@@ -71,19 +71,17 @@ pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
 pub use model_pins::ModelPin;
 mod milestones;
 pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
+mod fuel;
 #[cfg(test)]
 mod migration_checks;
 mod overrides;
 mod owner;
 mod owner_said;
 mod park_offers;
-mod parks;
-mod pause;
-mod permissions;
-pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
-mod fuel;
 mod park_waits;
+mod parks;
 mod passes;
+mod pause;
 mod pickups;
 mod pictures;
 pub mod pipeline_stats;
@@ -432,13 +430,6 @@ pub enum StoreError {
     DueByPost,
     #[error("only yardd writes a post of kind park, when a ticket parks")]
     ParkByPost,
-    #[error("only yardd writes a post of kind permission, when a role's session asks the owner")]
-    PermissionByPost,
-    #[error("permission request {0} does not exist")]
-    NoPermission(i64),
-    /// The request was answered or expired already (D-283-1, 3).
-    #[error("permission request {0} is answered or expired already")]
-    PermissionAnswered(i64),
     /// A board rule of threads with several members refused the post.
     #[error("{0}")]
     Board(String),

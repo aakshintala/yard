@@ -8,7 +8,6 @@ pub mod fake;
 pub mod format;
 pub mod live;
 pub mod peak_mem;
-pub mod permission;
 pub mod pin;
 pub mod reading;
 pub mod remote;
@@ -79,10 +78,6 @@ pub struct ActivationJob {
     /// The role's `compact_window_tokens`, set in the job's environment as
     /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (roles.md section 10).
     pub compact_window_tokens: u64,
-    /// `[owner] permission_wait_secs`: the session gets yard's permission
-    /// prompt tool, and a prompt waits this long for the owner (harness.md,
-    /// H12). `None`: no prompt tool.
-    pub permission_wait_secs: Option<u64>,
 }
 
 // The token is a credential: it is never printed.

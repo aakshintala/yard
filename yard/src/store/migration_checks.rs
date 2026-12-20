@@ -51,7 +51,66 @@ const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
         "pass_why",
         PASS_WHY,
     ),
+    (NO_PERMISSIONS, "permission_requests", "id", PERMISSIONS),
+    (
+        NO_PERMISSIONS,
+        "permission_requests",
+        "activation",
+        PERMISSIONS,
+    ),
+    (NO_PERMISSIONS, "permission_requests", "role", PERMISSIONS),
+    (NO_PERMISSIONS, "permission_requests", "tool", PERMISSIONS),
+    (NO_PERMISSIONS, "permission_requests", "input", PERMISSIONS),
+    (
+        NO_PERMISSIONS,
+        "permission_requests",
+        "removed",
+        PERMISSIONS,
+    ),
+    (NO_PERMISSIONS, "permission_requests", "reason", PERMISSIONS),
+    (
+        NO_PERMISSIONS,
+        "permission_requests",
+        "session",
+        PERMISSIONS,
+    ),
+    (NO_PERMISSIONS, "permission_requests", "post", PERMISSIONS),
+    (
+        NO_PERMISSIONS,
+        "permission_requests",
+        "asked_at",
+        PERMISSIONS,
+    ),
+    (
+        NO_PERMISSIONS,
+        "permission_requests",
+        "expires_at",
+        PERMISSIONS,
+    ),
+    (NO_PERMISSIONS, "permission_requests", "state", PERMISSIONS),
+    (NO_PERMISSIONS, "permission_requests", "note", PERMISSIONS),
+    (NO_PERMISSIONS, "permission_requests", "why", PERMISSIONS),
+    (
+        NO_PERMISSIONS,
+        "permission_requests",
+        "answered_at",
+        PERMISSIONS,
+    ),
+    (
+        NO_PERMISSIONS,
+        "activations",
+        "permissions_refused",
+        PERMISSIONS,
+    ),
+    (NO_PERMISSIONS, "push_settings", "permission", PERMISSIONS),
 ];
+
+/// The migration that drops the permission prompt's store (t-1185).
+const NO_PERMISSIONS: &str = "202612201200_no_permissions";
+
+/// Why the permission store goes: nothing asks the owner for a tool call
+/// any more, and every request had expired (t-1183).
+const PERMISSIONS: &str = "the permission prompt path is removed, and nothing reads it";
 
 /// Why `activations.pass_why` goes: a pass is a declared end, its line
 /// folded into `declared_why` (t-1156).

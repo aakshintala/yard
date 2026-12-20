@@ -240,7 +240,6 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
         | Command::Status(_)
         | Command::Wait(_)
         | Command::Improve { .. }
-        // Its supervisor puts its permission prompts to the owner (harness.md).
         | Command::Ticket {
             command: TicketCommand::Show(_)
                 | TicketCommand::Template(_)
@@ -277,8 +276,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
                 // run's own session (section 10).
                 | ActivationCommand::CompactNote
                 | ActivationCommand::Restore
-                | ActivationCommand::Restored { .. }
-                | ActivationCommand::Permission { .. },
+                | ActivationCommand::Restored { .. },
         } => true,
         Command::Miss(MissArgs { post, .. }) => {
             return match store.post(*post) {

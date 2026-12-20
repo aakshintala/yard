@@ -96,7 +96,6 @@ pub fn run_helper(
             token: String::new(),
             // Nor does it compact: its environment carries no window.
             compact_window_tokens: 0,
-            permission_wait_secs: None,
         }),
         build_only: false,
         failed_first: Vec::new(),

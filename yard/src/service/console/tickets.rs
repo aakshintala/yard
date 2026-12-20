@@ -583,10 +583,6 @@ fn threads(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
     let mut threads = Vec::new();
     for root in store.topics_naming(ticket)? {
         let topic = store.topic(root)?;
-        // A permission request's thread is shown nowhere (D-1184-1).
-        if topic.root.kind == PostKind::Permission {
-            continue;
-        }
         let place = super::topics::place_of(store, root)?;
         threads.push(json!({ "topic": root, "title": topic.title(), "place": place }));
     }

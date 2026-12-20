@@ -279,9 +279,6 @@ pub struct Spec {
     pub deadline: Option<Instant>,
     /// Between the stop signal and the kill.
     pub grace: Duration,
-    /// The MCP tool Claude Code puts a permission prompt to; None for a
-    /// run that gets none (a lane job), and for Fiber.
-    pub prompt_tool: Option<PromptTool>,
     /// Days the harness keeps this session's file, where it has a setting
     /// for it (Claude Code's `cleanupPeriodDays`); Fiber's sessions are in
     /// its hub and take none. None leaves the harness's own.
@@ -314,38 +311,6 @@ pub struct Startup {
     /// brief's fixed part. None appends nothing, as on a resume, which
     /// keeps the system prompt the session started with.
     pub system_file: Option<PathBuf>,
-}
-
-/// A permission prompt tool (harness.md, H12): Claude Code is started with
-/// `--mcp-config <config> --permission-prompt-tool <name>`, and with
-/// `MCP_TOOL_TIMEOUT` at `timeout`, so a call waiting on the owner ends by
-/// the tool's answer and never by the client's own timeout.
-#[derive(Debug, Clone)]
-pub struct PromptTool {
-    /// The MCP config, JSON, that holds the tool's server.
-    pub mcp_config: String,
-    /// `mcp__<server>__<tool>`.
-    pub name: String,
-    pub timeout: Duration,
-}
-
-impl PromptTool {
-    /// The arguments and environment it adds to a Claude Code run.
-    pub fn args(&self) -> [String; 4] {
-        [
-            "--mcp-config".into(),
-            self.mcp_config.clone(),
-            "--permission-prompt-tool".into(),
-            self.name.clone(),
-        ]
-    }
-
-    pub fn env(&self) -> (String, String) {
-        (
-            "MCP_TOOL_TIMEOUT".into(),
-            self.timeout.as_millis().to_string(),
-        )
-    }
 }
 
 /// Steers a run from another thread: stop it, or give it a message.

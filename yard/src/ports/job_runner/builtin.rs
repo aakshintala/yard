@@ -53,8 +53,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -62,7 +62,6 @@ use harness::{Ended, Event, Finished, Handle};
 use serde_json::{Value, json};
 
 use super::live::{ORDER, Order};
-use super::permission;
 use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
@@ -159,7 +158,6 @@ pub fn run(
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
         deadline: job_timeout.map(|limit| Instant::now() + limit),
         grace: GRACE,
-        prompt_tool: None,
         keep_days: order.session_keep_days,
         compact_tokens: order.compact_window_tokens,
         resume_same_level,
@@ -203,24 +201,6 @@ pub fn run(
     let mut log = writer(&order, picked)?;
 
     let handle = Handle::default();
-    // An activation on Claude Code puts its permission prompts to the owner
-    // (harness.md, H12); a lane job gets no prompt tool.
-    let reason = Arc::new(Mutex::new(String::new()));
-    if let Some(permission) = &order.permission
-        && driver == harness::Driver::Claude
-    {
-        let asker = permission::Asker {
-            dir: dir.to_path_buf(),
-            order: (**permission).clone(),
-            redactor: redactor(&order, picked)?,
-            handle: handle.clone(),
-            reason: Arc::clone(&reason),
-            cutoff: permission::CUTOFF,
-        };
-        let socket = permission::listen(asker)?;
-        let exe = std::env::current_exe()?;
-        spec.prompt_tool = Some(permission::prompt_tool(&exe, &socket, permission.wait_secs));
-    }
     let lost = Arc::new(AtomicBool::new(false));
     if let Some((lease, every)) = lease {
         let (lease, handle, lost) = (lease.to_path_buf(), handle.clone(), Arc::clone(&lost));
@@ -302,7 +282,6 @@ pub fn run(
             drop(handle.post(restore));
         }
         match event {
-            Event::Said(text) => *reason.lock().unwrap_or_else(|e| e.into_inner()) = text.clone(),
             Event::Session(id) => {
                 if let Err(error) = supervise::write_atomic(&session, id) {
                     unwritten.get_or_insert(error);
@@ -335,7 +314,6 @@ pub fn run(
     let turn = turn.input + turn.cache_read + turn.cache_write;
     let last_context = after_compaction.or((turn > 0).then_some(turn));
     let _ = fs::remove_file(dir.join(CTL));
-    let _ = fs::remove_file(dir.join(permission::ASK));
     // A token left on disk is noted in stderr. A job dir with an `exit` and
     // a token file has not ended: the runner's wait, the worker's listing,
     // its `fail` and its restart each retry the removal before taking the
@@ -647,8 +625,7 @@ fn writer(order: &Order, picked: &super::live::HarnessOrder) -> io::Result<sessi
     ))
 }
 
-/// What [`writer`] removes secrets with; a permission request's input is
-/// shown to the owner through it too.
+/// What [`writer`] removes secrets with.
 fn redactor(
     order: &Order,
     picked: &super::live::HarnessOrder,

@@ -508,9 +508,6 @@ use job_cap::job_world;
 mod release_hold;
 use release_hold::{to_flywheel, waits_with};
 
-#[path = "service/prompt.rs"]
-mod prompt;
-
 #[path = "service/run_mark.rs"]
 mod run_mark;
 
