@@ -52,9 +52,10 @@ pub enum CardCommand {
         /// The question, or any post in its thread.
         id: i64,
         /// Who withdraws it: the role that asked. Checked against the
-        /// caller's token: it must be the caller's own name.
+        /// caller's token: it must be the caller's own name. Default: the
+        /// caller.
         #[arg(long)]
-        by: String,
+        by: Option<String>,
         /// The line saying why; the card shows "Withdrawn by <role>: <why>".
         #[arg(long)]
         why: String,

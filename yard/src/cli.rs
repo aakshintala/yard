@@ -1766,7 +1766,7 @@ pub fn execute_store_on(
         Command::Card(CardArgs {
             command: CardCommand::Withdraw { id, by, why },
         }) => {
-            let post = store.withdraw_question(*id, by, why)?;
+            let post = store.withdraw_question(*id, named(by)?, why)?;
             let text = post.id.to_string();
             Output::new(post, text)
         }

@@ -353,6 +353,26 @@ fn the_asking_role_withdraws_its_own_question_and_no_other_can() {
         topic.replies.len()
     );
 
+    // The ticket's own form, `yard card withdraw <id> --why <line>`: with no
+    // `--by`, yardd names the caller from its token (F-5351).
+    let bare = post_card(&world, None, ("surveyor", "owner", "question"), CARD).unwrap();
+    let bare = bare.value["id"].as_i64().unwrap();
+    let mut command = crate::cli::Cli::try_parse_from([
+        "yard",
+        "--config",
+        "unused.toml",
+        "card",
+        "withdraw",
+        &bare.to_string(),
+        "--why",
+        "Moot",
+    ])
+    .unwrap()
+    .command;
+    crate::cli::set_by(&mut command, "surveyor", false);
+    world.yard_command(&command, "").unwrap();
+    assert!(!world.store.topic(bare).unwrap().open);
+
     // An empty reason is refused.
     let again = post_card(&world, None, ("surveyor", "owner", "question"), CARD).unwrap();
     let again = again.value["id"].as_i64().unwrap().to_string();

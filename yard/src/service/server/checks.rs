@@ -410,10 +410,10 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
         } => new.by.as_deref(),
         Command::Role { command } => command.claimed(),
         Command::Shelf { command } => command.claimed(),
+        Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Withdraw { by, .. },
+        }) => by.as_deref(),
         Command::Resolve(ResolveArgs { by: name, .. })
-        | Command::Card(crate::cli::CardArgs {
-            command: crate::cli::CardCommand::Withdraw { by: name, .. },
-        })
         | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),
         Command::Status(StatusArgs { role, .. }) => role.as_deref(),
