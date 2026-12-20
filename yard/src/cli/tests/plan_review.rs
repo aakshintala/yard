@@ -165,17 +165,23 @@ fn a_split_at_plan_review_files_the_slices() {
         "switchyard"
     };
     let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
-    let slices = json!([slice("a"), slice("b")]);
-    let refused = world.store.split_by_hand(TicketId(1), other, &slices);
+    let slices = json!([slice("a"), slice("b")]).to_string();
+    let split = |caller: &str| {
+        world.yard_as(
+            caller,
+            &[
+                "ticket", "close", "t-1", "--note", "split", "--split", &slices, "--by", caller,
+            ],
+        )
+    };
+    let refused = split(other);
     assert!(
         format!("{refused:?}").contains("parked plan_review: only"),
         "{refused:?}"
     );
-    let filed = world
-        .store
-        .split_by_hand(TicketId(1), &by, &slices)
-        .unwrap();
-    assert_eq!(filed.len(), 2);
+    let filed = split(&by).unwrap();
+    assert_eq!(filed.value["slices"].as_array().unwrap().len(), 2);
+    assert!(filed.text.contains("t-1 split into"), "{}", filed.text);
     let record = world.store.events(TicketId(1)).unwrap();
     let close = record
         .iter()
@@ -256,4 +262,54 @@ fn a_placement_at_plan_reruns_the_planner_with_the_decision() {
         parked[1]["seen"].as_str().unwrap().contains("PLAN-TWO"),
         "{parked:?}"
     );
+}
+
+/// A replan placement is a hand (D-1260-1), even under a decision recorded
+/// before the claim: the placement's own unpark carries no ruling, but it is
+/// not the plain accept of the plan.
+#[test]
+fn a_replan_placement_under_an_earlier_decision_makes_the_ticket_assisted() {
+    let world = reviewed(
+        "plan-review-replan-assisted",
+        &["needs-plan"],
+        &["PLAN-ONE", "PLAN-TWO"],
+    );
+    let decision = world
+        .store
+        .record_decision(
+            TicketId(1),
+            crate::store::DecisionKind::Role,
+            "Plan it without the migration.",
+            None,
+            Some("flywheel"),
+            None,
+        )
+        .unwrap()
+        .name();
+    // The claim is later than the decision: the decision is not a hand
+    // inside the claim-to-merge window.
+    world.clock.advance(std::time::Duration::from_secs(10));
+    let stopped = drive(&world);
+    assert_eq!(stopped.code, EXIT_PARK, "{}", stopped.text);
+    let by = taker(&world);
+    let placed = world.yard_as(
+        &by,
+        &[
+            "ticket",
+            "place",
+            "t-1",
+            "plan",
+            "--decision",
+            &decision,
+            "--by",
+            &by,
+        ],
+    );
+    assert!(placed.is_ok(), "{placed:?}");
+    let stopped = drive(&world);
+    assert_eq!(stopped.code, EXIT_PARK, "{}", stopped.text);
+    world.yard(&["unpark", "t-1", "--by", &by]).unwrap();
+    let done = drive(&world);
+    assert_eq!(done.code, EXIT_DONE, "{}", done.text);
+    assert_eq!(world.store.unassisted(Timestamp(0)).unwrap(), (0, 1));
 }

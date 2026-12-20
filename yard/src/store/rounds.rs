@@ -204,7 +204,9 @@ impl Store {
             )?;
             // A `plan_review` park is a planned stop, and a plain unpark of it
             // accepts the plan: neither is a hand (D-1260-1). A ruling on it
-            // is, by its `ruling` and its decision row.
+            // is, by its `ruling` and its decision row, and a replan
+            // placement is, by its `ticket.placed` (its own unpark, which
+            // carries no ruling, is not counted as the accept).
             let mut reviewing = false;
             let assisted = noted
                 || events[claim..merge].iter().any(|event| {
@@ -216,7 +218,8 @@ impl Store {
                     if event.name == "parked" || event.name == crate::dispatcher::UNPARKED {
                         reviewing = review;
                     }
-                    !review && !accept && ASSISTED.contains(&event.name.as_str())
+                    let replan = reviewing && event.name == "ticket.placed";
+                    replan || (!review && !accept && ASSISTED.contains(&event.name.as_str()))
                 });
             unassisted += u32::from(!assisted);
         }
