@@ -380,3 +380,66 @@ fn a_resume_refused_at_once_is_recorded_as_a_new_session() {
     let fix = fix.iter().rfind(|spec| spec.kind == JobKind::Fix).unwrap();
     assert!(fix.lane.resume.is_none());
 }
+
+/// t-1165: Fiber refuses the `model` switch a resumed verify is sent before
+/// its prompt, naming the session's reviewer model, on stderr with an empty
+/// text. The verify is retried once fresh with rule `session_refused`, and
+/// the retry is no new round: the ticket stays in the fix's round.
+#[test]
+fn a_verify_whose_resumed_model_switch_is_refused_is_retried_fresh_in_the_same_round() {
+    let world = World::new("verify-model-refused");
+    let ticket = world.ticket();
+    world.jobs.resumable();
+    world.jobs.use_model(JobKind::Build, "example/a-1", "a");
+    world.jobs.use_model(JobKind::Fix, "example/a-1", "a");
+    for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
+        world.jobs.use_model(kind, "example/r-1", "r");
+    }
+    world.git.set_lines_between(&[("src/widget.rs", 30, 20)]);
+    world
+        .jobs
+        .script_text(JobKind::Verify, JobState::Failed, JobOutput::None, "");
+    world.jobs.script_errors(
+        JobKind::Verify,
+        "hub rejected model: invalid_arguments: `codex/gpt-6-luna` is this session's \
+         reviewer model; set `reviewer.model` to another model first.\n",
+    );
+    world.jobs.on_start(JobKind::Verify, |_| {});
+    build_then_fix(&world, ticket);
+    let round = |world: &World| {
+        let events: Vec<_> = world
+            .store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .map(|row| yard::conductor::Event::from_row(row).unwrap())
+            .collect();
+        yard::conductor::Facts::fold(&events).fixes
+    };
+    assert_eq!(round(&world), 1);
+    for _ in 0..12 {
+        if world.started(JobKind::Verify) > 1 {
+            break;
+        }
+        world.run(ticket);
+    }
+
+    assert_eq!(
+        sessions_picked(&world, ticket, JobKind::Verify),
+        [
+            ("resumed".to_string(), None),
+            ("fresh".to_string(), Some("refused".to_string()))
+        ]
+    );
+    let retries = world.named(ticket, "job.retried");
+    assert_eq!(retries.len(), 1, "{retries:?}");
+    assert_eq!(retries[0]["rule"], "session_refused");
+    let verify = world.jobs.started();
+    let verify = verify
+        .iter()
+        .rfind(|spec| spec.kind == JobKind::Verify)
+        .unwrap();
+    assert!(verify.lane.resume.is_none());
+    assert_eq!(round(&world), 1);
+    assert_eq!(world.started(JobKind::Fix), 1);
+}

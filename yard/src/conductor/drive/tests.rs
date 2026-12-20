@@ -486,6 +486,12 @@ fn a_failed_job_never_reached_a_model_when_its_first_line_is_a_hub_refusal() {
 }
 
 #[test]
+fn a_hub_refusing_the_resumed_models_switch_is_a_refused_session() {
+    let errors = "hub rejected model: invalid_arguments: `codex/gpt-6-luna` is this session's reviewer model; set `reviewer.model` to another model first.";
+    assert!(session_refused(errors));
+}
+
+#[test]
 fn a_pass_lock_is_free_once_dropped_though_a_copy_of_its_file_is_open() {
     let dir = crate::testing::temp_path("passes");
     let id = TicketId(1);
