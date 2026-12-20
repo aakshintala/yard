@@ -193,8 +193,8 @@ Round grants; rulings whose only purpose is to let a tool continue; STOP-AT-TWO;
 
 ## 7. Build
 
-- Order. By 2026-12-19 the parts of all three stages are built; stage 1's pilot and switch-over are design/move.md's trial and switch, and Fiber is still on the old tools:
-  1. Store, tickets, CLI, conductor and reviews. Piloted on a few Fiber tickets beside the old tools, then switched over.
+- Order. By 2026-12-19 the parts of all three stages are built; stage 1's switch-over is design/move.md's switch, and Fiber is still on the old tools:
+  1. Store, tickets, CLI, conductor and reviews. Fiber switches over outright, with no trial beside the old tools: its first 5 tickets through yard are the canary (design/move.md, sections 6 and 10).
   2. Board, yard identities, event-driven roles.
   3. Console, buttons, roles on the box.
 - What comes next is owned elsewhere: moving a repo's tickets onto yard, and the roles trial before it, are design/move.md; roles becoming activations is design/roles.md, "Where roles run today".
