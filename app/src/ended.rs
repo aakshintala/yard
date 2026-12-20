@@ -811,6 +811,18 @@ mod tests {
     }
 
     #[test]
+    fn a_rewrite_that_fails_part_way_leaves_the_last_whole_marker() {
+        let dir = scratch("rewrite-interrupted");
+        std::fs::write(dir.join(RUNNING), "build: old\nscreen: Thread\n").unwrap();
+        // The write beside cannot complete (a directory holds its name), as a kill mid-write:
+        // the marker in place must not have been opened for writing.
+        std::fs::create_dir(dir.join(format!("{RUNNING}.tmp"))).unwrap();
+        set_front(&dir, "build: new\nscreen: Home\n", true);
+        let text = std::fs::read_to_string(dir.join(RUNNING)).unwrap();
+        assert_eq!(text, "build: old\nscreen: Thread\n");
+    }
+
+    #[test]
     fn the_marker_is_rewritten_at_most_every_ten_seconds() {
         assert!(!due(5_000, 14_999));
         assert!(due(5_000, 15_000));
