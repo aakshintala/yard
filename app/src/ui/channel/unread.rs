@@ -133,6 +133,16 @@ pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
     let Some(c) = find(st) else {
         return false;
     };
+    if let Some(post) = c.goto {
+        if !matches!(c.read, Read::Ready) || c.laid < 2 {
+            return false;
+        }
+        c.goto = None;
+        if c.messages.iter().any(|m| m.id == post) {
+            tx.scroll_into_view(format!("message-{post}"));
+            return true;
+        }
+    }
     let Some(oldest) = c.seek.filter(|_| matches!(c.read, Read::Ready)) else {
         return false;
     };

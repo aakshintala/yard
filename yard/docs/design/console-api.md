@@ -103,6 +103,7 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 | `topics[].asked_by` | string | Who asked: the role that wrote the question, or `yardd` for its own alert | posts.sender |
 | `topics[].work` | string or null | The slug of the channel the topic's root is placed in; `null` for General. As `topics[].work` in the thread list | works, posts.work |
 | `topics[].activity` | array | As in the thread list | activations, post_pickups |
+| `topics[].direct_role`, `topics[].direct_thread` | string or null, object or null | As `needs[].direct_role` and `needs[].direct_thread` in `GET /api/inbox`, so Home's and Inbox's Needs you rows of a standing topic read as its Direct conversation (app.md, Inbox rows; t-1169). Null on a park | standing_topics, posts.reply_to |
 | `alerts[].at` | ms | When it was raised | posts.at |
 | `alerts[].kind` | `alert` | An alert post | posts.kind |
 | `alerts[].state` | `open`, `info`, `clear` | Whether it still needs attention | not stored yet: an alert post has no state. Until it is, every alert post of the last 24 hours is `open` |
@@ -124,8 +125,11 @@ Inbox's two sections. Fixture: `fixtures/inbox.json`.
 | `needs[].id`, `unread[].id` | integer | The thread's id, its root post's id; every other field of a thread list row is there too | posts.id |
 | `needs[].place`, `unread[].place` | string | Where the thread is placed: `#<slug>` for a channel, the role's name for Direct, else `General` | works, subscriptions |
 | `needs[].asked_by` | string | As in needs-you | posts.sender |
-| `unread[].last.by` | string | The newest post's sender | posts.sender |
-| `unread[].last.line` | string | The newest post's first line | posts.body |
+| `unread[].last.by` | string | The newest post's sender; for a standing topic, its newest unread post's | posts.sender |
+| `unread[].last.line` | string | The newest post's first line; for a standing topic, its newest unread post's | posts.body |
+| `unread[].last_id` | integer | The post `last` is: for a standing topic its newest unread post, which Inbox opens the conversation scrolled to when it is a top-level message | posts.id |
+| `needs[].direct_role`, `unread[].direct_role` | string or null | The role, when the thread is that role's standing topic with the owner (its Direct conversation, whatever `place` says); null otherwise. Its root is `yardd`'s note and is never shown as a title (app.md, Inbox rows; t-1169) | standing_topics |
+| `needs[].direct_thread`, `unread[].direct_thread` | object or null | In a standing topic, `{id, title}` of the thread inside the conversation its newest unread post is in (its newest post when none is unread): the top-level message's id and headline. Null when that post is a top-level message, or the thread is no standing topic | posts.reply_to |
 
 ### GET /api/nav
 
