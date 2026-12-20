@@ -1,0 +1,8 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/tmp/w-cursor","session_id":"54b96753-cec4-4820-ade9-aa49ebbb463a","model":"Composer 2.5","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Add 1 to your previous answer. Answer with just the number.\n\nEnd your final message with a single trailing line that is exactly one of: STATUS: DONE, STATUS: DONE_WITH_CONCERNS, STATUS: BLOCKED, STATUS: NEEDS_CONTEXT, or STATUS: ERROR. When you need an answer from the orchestrator before you can proceed, put your question in the message body and end with STATUS: NEEDS_CONTEXT."}]},"session_id":"54b96753-cec4-4820-ade9-aa49ebbb463a"}
+{"type":"thinking","subtype":"delta","text":"The previous answer ","session_id":"54b96753-cec4-4820-ade9-aa49ebbb463a","timestamp_ms":1790840613470}
+{"type":"thinking","subtype":"delta","text":"was 391. Adding one ","session_id":"54b96753-cec4-4820-ade9-aa49ebbb463a","timestamp_ms":1790840613473}
+{"type":"thinking","subtype":"delta","text":"gives 392.","session_id":"54b96753-cec4-4820-ade9-aa49ebbb463a","timestamp_ms":1790840613473}
+{"type":"thinking","subtype":"completed","session_id":"54b96753-cec4-4820-ade9-aa49ebbb463a","timestamp_ms":1790840613473}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"392\n\nSTATUS: DONE"}]},"session_id":"54b96753-cec4-4820-ade9-aa49ebbb463a"}
+{"type":"result","subtype":"success","duration_ms":2426,"duration_api_ms":2426,"is_error":false,"result":"392\n\nSTATUS: DONE","session_id":"54b96753-cec4-4820-ade9-aa49ebbb463a","request_id":"5952e49f-155a-49f4-9918-7253e8a33184","usage":{"inputTokens":207,"outputTokens":20,"cacheReadTokens":13376,"cacheWriteTokens":0}}

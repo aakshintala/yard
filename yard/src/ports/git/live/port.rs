@@ -1106,6 +1106,8 @@ impl Git for LiveGit {
         // whatever the user's config says: moved lines magenta and cyan,
         // others red and green. `-M` as `branch_lines` reads it; the
         // prefixes and `core.quotePath` fix how the `---`/`+++` names read.
+        // A block moved with its indent changed (out of a nested module) is
+        // still a move (t-1195).
         let args = [
             "-c",
             "core.quotePath=false",
@@ -1124,7 +1126,7 @@ impl Git for LiveGit {
             "diff",
             "--color=always",
             "--color-moved=zebra",
-            "--color-moved-ws=no",
+            "--color-moved-ws=allow-indentation-change",
             "-M",
             "--no-ext-diff",
             "--no-relative",

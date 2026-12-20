@@ -54,6 +54,21 @@ What does not change: the conductor, parks, the job runner's port, the worker an
 - The contract tests come with it: recorded streams of each harness and the result the parser must give. Before a recorded stream is committed it is passed through the redaction of section 3 and the repo's leak scan; one that fails either is not committed. This repo is public.
 - Yard does not depend on `delegate` as a crate: it has no library boundary, and its job records and command line would come along.
 
+### The drivers
+
+A `[harness.<name>]` names one of these; any other name fails config load (`harness::NAMES`).
+
+| Name | Harness | Mid-run channel (section 2) | Tests |
+|---|---|---|---|
+| `claude` | Claude Code, print mode | Standard input kept open | `harness/tests/contract.rs`, the shared suite, and `send.rs` |
+| `fiber` | Fiber's hub, over its socket | The hub's steer | `harness/tests/fiber.rs` |
+| `muse` | Muse Code, `muse exec` | None: held | `harness/tests/muse.rs` |
+| `cursor` | Cursor's `cursor-agent --print` | None: held | `harness/tests/contract.rs`, the shared suite, `cursor.rs` and `send.rs` |
+
+The shared suite in `contract.rs` replays each listed driver's recorded streams (a clean end, a resumed session, a harness error, a limit, a stream cut short) and holds each to the same result. A driver joins it when its streams are recorded.
+
+The Cursor driver (t-1216, t-1217) is ported from `delegate`'s `src/backends/cursor/mod.rs` and `src/stream.rs`. Kept: the argv (`--print --output-format stream-json --trust --approve-mcps --force --sandbox disabled`, `--workspace`, `--resume`), the prompt written on standard input and closed, the reading of the result's text, session and usage, the joining of messages the stream glues together, and the standard error of a start that printed nothing. Left out: `delegate`'s progress snapshots and its lookup of the binary (the layer has events and `[harness.cursor] program`), and appending a failed stdin write to the standard error (a failed write shows as a run with no result). Added: the events, the model from the stream's `init`, the reading of a harness error and a limit, the version from `cursor-agent --version`, and a cost estimated from token counts where the model has a price. Its run takes no message mid-run, it reports no per-turn usage or compaction, it chooses no session id of its own, and the effort is part of the model's name, so none is passed. Resume, held sends and cancel are the layer's own (`run`, `watch`) and needed no driver code. Its models need a pool entry before any job runs on it: a later ticket, which picks the names `[harness.cursor] models` claims, since Cursor's model ids such as `claude-opus-5-5-high` start with the prefix `[harness.claude]` claims.
+
 ### Nothing a host refuses starts
 
 Two guards live in `delegate` or read what it sets. Yard carries both, so a job that does not pass through `delegate` slips past neither.
@@ -168,7 +183,7 @@ The rule that bounds this: a job never takes an instruction from text another jo
 |---|---|
 | A print-mode run that reads a stream of user messages on standard input | The supervisor keeps standard input open and writes the message as a line. When the harness reports the turn's end and nothing is waiting, the supervisor closes it and the run ends. Tested: Claude Code 2.1.337 on `claude-opus-5-5`, the build list's first model, repeating the Evidence run through the channel: a message sent during a tool call was given after its result and acted on, answered `sent` (`harness/tests/send.rs`, the ignored live test) |
 | A harness with a long-lived mode that takes a steer request | That request, with the code copied from `delegate`. Where the harness answers that a steer was not consumed or cannot be confirmed, the supervisor waits for the turn's end and reads the harness's own record for it before it answers: `sent` only when the record shows the model was given it, else `held`, and the message is given at the turn's end marked as possibly a repeat. So `message.delivered` never records a message the model did not get. Tested: Fiber 0.0.0's hub on `codex/gpt-6-luna`, the review lists' first model: a steer sent during a tool call was queued, applied after the call's result and acted on in the same turn, answered `sent` (`harness/tests/fiber.rs`, the ignored live test). A steer the hub has not applied when the turn ends is `held` |
-| A harness with neither | None: `held`. Muse 1.4.28's `muse exec` run is one: `muse session-message send` to a live exec session answered `target_surface_excluded` and the model did not get the message, so the muse driver opens no channel and a send is `held`, given in the one more turn. Tested: Muse Code 1.4.28 on `muse/muse-spark-1.3`: a message sent during a tool call was answered `held` and acted on in the one more turn (`harness/tests/muse.rs`, the ignored live test). Muse's long-lived `muse serve` mode has a turn steer and is not driven |
+| A harness with neither | None: `held`. Muse 1.4.28's `muse exec` run is one: `muse session-message send` to a live exec session answered `target_surface_excluded` and the model did not get the message, so the muse driver opens no channel and a send is `held`, given in the one more turn. Tested: Muse Code 1.4.28 on `muse/muse-spark-1.3`: a message sent during a tool call was answered `held` and acted on in the one more turn (`harness/tests/muse.rs`, the ignored live test). Muse's long-lived `muse serve` mode has a turn steer and is not driven. Cursor's `cursor-agent --print` is another: it reads its prompt on standard input to its end, so the cursor driver opens no channel and a send is `held`, given in the one more turn with `--resume`. Tested with a stand-in `cursor-agent` (`harness/tests/send.rs`); a live run is UNVERIFIED |
 
 By the reading of `delegate`'s code so far, three harnesses have a steer request and two have neither; one of the three expands a message that starts with `/` as a command, which the frame's first character rules out. Which mode each configured harness has is UNVERIFIED except where a row names its test. Each harness's channel is tested when that harness is added, and the result written in this table, and a harness is `held` until its test passes.
 
@@ -271,6 +286,8 @@ API, for the console: `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}
 
 A role's session runs with nobody at its terminal. When its harness asks "may I run this", nobody there can answer. Yard starts the harness (section 1), so it takes the question and puts it to the owner on the console.
 
+Being removed (t-1183). The console and the app no longer show or answer a permission card, and `POST /api/permissions/{id}` is gone (t-1184): a request waits until it expires, and its post is hidden and kept out of Needs you (D-1184-1). The prompt tool and the store table stay until t-1185 removes them.
+
 ### What is routed
 
 | Case | Rule |
@@ -342,6 +359,10 @@ The strip flags took about 1,300 tokens off the lane's own startup (24.2k to 22.
 Before, on the coordinator (12-19): 120 activations cost $48.39, about $0.40 each, with about 35.7k cache-write tokens each (43.2M read, 4.29M written, 275k out at $0.20, $8 and $20 a million). The after numbers are the 24-hour sample t-1164 names. UNVERIFIED: that call-1 cache writes average under 15k tokens and a coordinator activation under $0.25; nobody has taken the sample, which needs a day of activations after deploy, and its numbers go in the PR.
 
 The cache lifetime stays 1 hour (D-1164-1, 2c). The 5-minute and 1-hour entries are kept apart: switching one session's lifetime rewrote all 29,860 tokens. With the fixed part in the system prompt, it is one 1-hour entry the role's activations share, read at $0.20 a million. A 5-minute activation would write that prefix again, about 25k tokens or $0.12 more, whenever no activation of the role ran in the last 5 minutes. All it saves is on the subject, about 8k tokens at $3 a million less: $0.024 an activation, under the $0.03 D-1164-1 set. Only ticketless commitment and wake firings are never resumed (roles.md section 10), and they cost $3.59 of the coordinator's day.
+
+## A daily canary
+
+The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12.
 
 ## Cost
 

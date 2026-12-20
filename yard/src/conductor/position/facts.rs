@@ -259,6 +259,10 @@ pub struct Facts {
     /// all. A later merge adds to the list; it never replaces an earlier one.
     pub resolution: Vec<MergeResolved>,
     pub acknowledged: bool,
+    /// The fixes done when the last `rounds.acknowledged` was recorded: the
+    /// round it admits from is the one after them. A limit's `per_unpark`
+    /// counts from there.
+    pub acknowledged_fixes: Option<u32>,
     pub merged: bool,
     /// The merge commit, when the conductor merged.
     pub merge_commit: Option<CommitSha>,

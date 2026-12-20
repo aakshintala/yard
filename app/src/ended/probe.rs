@@ -1,0 +1,94 @@
+//! What the `running` marker says about the machine (t-1197): the platform, device model and OS
+//! version, read once at launch, and the app's memory footprint, read at each rewrite. Read only
+//! for the report on how the app last ended (`ended`); nothing else may lean on it. The Apple
+//! calls are `platform/device.rs`.
+
+/// The platform, device model and OS version, as one line: `iOS, device iPhone15,2, OS 18.2`.
+pub fn platform() -> String {
+    let platform = if cfg!(target_os = "ios") {
+        "iOS"
+    } else if cfg!(target_os = "macos") {
+        "macOS"
+    } else {
+        std::env::consts::OS
+    };
+    let model = model().unwrap_or_else(|| "unknown".into());
+    let os = os().unwrap_or_else(|| "unknown".into());
+    format!("{platform}, device {model}, OS {os}")
+}
+
+/// The app's memory footprint in bytes: `phys_footprint` from `task_info` on Apple, the figure
+/// iOS ends an app by when it passes the device's limit; the resident size elsewhere.
+pub fn footprint() -> Option<u64> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        crate::platform::device::footprint()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let line = status.lines().find(|l| l.starts_with("VmRSS:"))?;
+        let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb * 1024)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+fn model() -> Option<String> {
+    #[cfg(target_os = "ios")]
+    {
+        // `hw.machine` is the model on the iPhone (`iPhone15,2`); `hw.model` is its board.
+        crate::platform::device::sysctl("hw.machine")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        crate::platform::device::sysctl("hw.model")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let name = std::fs::read_to_string("/sys/devices/virtual/dmi/id/product_name").ok()?;
+        let name = name.trim();
+        (!name.is_empty()).then(|| name.to_string())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+fn os() -> Option<String> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        crate::platform::device::sysctl("kern.osproductversion")
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").ok()?;
+        let release = release.trim();
+        (!release.is_empty()).then(|| release.to_string())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_platform_names_its_device_and_os() {
+        let p = platform();
+        assert!(p.contains(", device ") && p.contains(", OS "), "{p}");
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn the_footprint_is_read() {
+        assert!(footprint().is_some_and(|b| b > 0));
+    }
+}

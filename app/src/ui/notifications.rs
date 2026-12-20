@@ -6,7 +6,7 @@
 //! push hook (`MAC_HOOKS`), it says "Push to this Mac waits on a Rune update" in their place. While
 //! push to the app is off, the line `yardd` sends in `app_off` stands in for all of that and for
 //! the app's devices. Beside the device's own line, its label, which names it in the list and which
-//! "Save name" sends again. Then, from `GET /api/push`: the four switches, saved whole on each
+//! "Save name" sends again. Then, from `GET /api/push`: the three switches, saved whole on each
 //! toggle; the devices, each with "Remove"; and "Send a test". Edit for the sheet's rows and its
 //! writes. A switch shows its new value while its save is out (`pending`) and `push` takes it only
 //! when the save is answered ok, so a refusal, a cancelled sign-in or a write that never started
@@ -43,9 +43,8 @@ impl Notifications {
     }
 }
 
-/// The four switches, in the console's order and words.
-const SWITCHES: [(&str, &str); 4] = [
-    ("permission", "A role asks to run a command"),
+/// The three switches, in the console's order and words.
+const SWITCHES: [(&str, &str); 3] = [
     ("needs_you", "A thread needs you: a question, a post that tags you, a record to confirm"),
     ("alerts", "An alert"),
     ("replies", "Every reply in my threads"),
@@ -53,7 +52,6 @@ const SWITCHES: [(&str, &str); 4] = [
 
 fn switch<'a>(s: &'a mut Switches, name: &str) -> &'a mut bool {
     match name {
-        "permission" => &mut s.permission,
         "needs_you" => &mut s.needs_you,
         "alerts" => &mut s.alerts,
         _ => &mut s.replies,
@@ -67,7 +65,7 @@ fn find(st: &mut State) -> Option<&mut Notifications> {
     }
 }
 
-/// Flips one switch and saves all four. The new value shows while the save is out and is kept
+/// Flips one switch and saves all three. The new value shows while the save is out and is kept
 /// only when it is answered ok.
 fn toggle(st: &mut State, name: &'static str) {
     let Some(n) = find(st).filter(|n| !n.busy) else {
@@ -365,14 +363,13 @@ mod tests {
     }
 
     #[test]
-    fn the_sheet_holds_the_four_switches_and_every_device() {
+    fn the_sheet_holds_the_three_switches_and_every_device() {
         let fake = Arc::new(Fake::console());
         let mut rt = sheet(&fake, &push_on());
         let shown = texts(&rt);
         for words in [
             "Turn on notifications",
             "Send a notification when",
-            "A role asks to run a command",
             "A thread needs you: a question, a post that tags you, a record to confirm",
             "An alert",
             "Every reply in my threads",
@@ -393,13 +390,13 @@ mod tests {
     }
 
     #[test]
-    fn a_toggle_saves_all_four_switches() {
+    fn a_toggle_saves_all_three_switches() {
         let fake = Arc::new(Fake::console());
         let mut rt = sheet(&fake, &push_on());
         let mut after = push_on();
         after["settings"]["replies"] = json!(true);
         fake.after_write("POST /api/push/settings", "/api/push", after.to_string());
-        fake.answer_writes(200, r#"{"ok":true,"settings":{"permission":true,"needs_you":true,"alerts":true,"replies":true}}"#);
+        fake.answer_writes(200, r#"{"ok":true,"settings":{"needs_you":true,"alerts":true,"replies":true}}"#);
         click(&mut rt, "notifications-switch-replies");
         settled(&mut rt);
         let written = fake.written();
@@ -407,7 +404,7 @@ mod tests {
         let (method, url, body) = &written[0];
         assert_eq!((method, url.as_str()), (&Method::Json, format!("{KEPT}/api/push/settings").as_str()));
         let body: Value = serde_json::from_slice(body).unwrap();
-        assert_eq!(body, json!({"permission": true, "needs_you": true, "alerts": true, "replies": true}));
+        assert_eq!(body, json!({"needs_you": true, "alerts": true, "replies": true}));
         assert!(!has(&rt, "notifications-said"), "a saved switch says nothing");
         let on = crate::ui_tests::read(&mut rt, |st| match st.top() {
             Screen::Notifications(n) => n.push.as_ref().map(|p| p.settings.replies),
@@ -453,7 +450,7 @@ mod tests {
         settled(&mut rt);
         let written = fake.written();
         let body: Value = serde_json::from_slice(&written[1].2).unwrap();
-        assert_eq!(body, json!({"permission": true, "needs_you": true, "alerts": true, "replies": true}));
+        assert_eq!(body, json!({"needs_you": true, "alerts": true, "replies": true}));
     }
 
     #[test]

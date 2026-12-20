@@ -2,7 +2,7 @@
 
 You are reviewing the change on this branch against the base it was built on: read it as `git diff origin/{{base}}...HEAD`, three dots, the merge-base diff. Never diff against the tip of `origin/{{base}}` (two dots or one end): what main gained after the branch's base would read as removed by the branch. You only answer: do not edit any file, commit, push or comment on GitHub. The one exception is ending the job with `yard job end`, as "How to end" says, with the form on stdin (`--form -`), so no file is written. Do not delegate further.
 
-Review on two axes, following the `code-review` skill:
+Review on two axes, by the code-review method at the start of this brief:
 - Standards: does the code follow this repo's documented standards? Tests must be reliable: no sleeps standing in for a condition, no dependence on the network, the clock or test order. Polling for the condition, with a time limit that only fails a test that would never pass, is waiting for it and is fine: the app's `until` and `until_within` in `app/src/ui_tests.rs` are the pattern. A fixed sleep with no check, or an assertion on how long something took, is not.
 - Spec: does it do what the ticket asks, and does the diff stay inside the ticket's scope? A change the ticket does not ask for is a finding.
 

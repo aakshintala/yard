@@ -4,7 +4,9 @@
 //! stands, or at the run's end when fewer than two roles are moved. The
 //! `improve` runs queued at one tick are one stand-up; when they have all
 //! ended, or 60 minutes after they were queued, `yardd` opens its topic,
-//! starts each role but the chair on it, then the chair. `OBJECTION <id>`
+//! starts each role but the chair on it, then the chair; a chair with
+//! `activations = false` is a session, asked by a post in the topic and
+//! alerted once when it leaves the topic open (t-1201). `OBJECTION <id>`
 //! and `WITHDRAWN <id>` in the topic are recorded here, and so is the one
 //! exchange an objection starts. The ledger keeps each change with the
 //! figure it should move and whether it did.
@@ -906,18 +908,106 @@ impl Store {
                 "UPDATE standups SET chair_queued_at = ?2 WHERE id = ?1",
                 params![standup, now],
             )?;
-            // A chair that is not a moved role never runs: yardd closes the
-            // stand-up where its turn would start, so the changes do not
-            // wait for ever.
+            // A chair with a table and activations off is a session: yardd
+            // asks it in the topic, and it does step 5 through the CLI
+            // (t-1201). Any other chair that is no moved role never runs:
+            // yardd closes the stand-up where its turn would start, so the
+            // changes do not wait for ever.
             if turn.is_none()
                 && let Some(root) = self.standup_topic(standup)?
             {
-                let why = format!("{chair}, the chair, has no activations: yardd closed it");
-                self.resolve_topic(root, YARDD, Some(&why))?;
+                match self.is_role(&chair) {
+                    true => self.ask_session_chair(standup, root, &chair)?,
+                    false => {
+                        let why =
+                            format!("{chair}, the chair, has no activations: yardd closed it");
+                        self.resolve_topic(root, YARDD, Some(&why))?;
+                    }
+                }
             }
         }
+        self.alert_session_chair(&chair, wait, now)?;
         tx.commit()?;
         Ok(due)
+    }
+
+    /// Ask session chair `chair` for stand-up `standup`'s step 5 (t-1201):
+    /// a post from `yardd` to the chair in its topic `root`, which the chair
+    /// is subscribed to, so it reaches the chair's session through its inbox
+    /// like any post. The
+    /// topic starts nothing, so no activation starts for it.
+    fn ask_session_chair(&self, standup: i64, root: i64, chair: &str) -> Result<(), StoreError> {
+        let name = standup_name(standup);
+        let body = format!(
+            "{chair}, you chair stand-up {name}: the others have had their turn. From your \
+             session, read the topic (`yard read --topic P-{root}`), then name what spans roles, \
+             set a measure on the new ledger entries (`yard ledger measure`), record the outcome \
+             of those due (`yard ledger outcome`), post the summary to owner (at most \
+             {SUMMARY_MAX_BYTES} bytes) and close it with `yard resolve P-{root} --by {chair}`. \
+             At the close each change with no standing objection applies."
+        );
+        self.insert_post(Post {
+            id: 0,
+            at: self.now(),
+            sender: YARDD.to_string(),
+            addressee: chair.to_string(),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(root),
+            body: super::headed(&format!("Stand-up {name}: your turn as chair"), &body),
+            topic: Some(root),
+            tags: Vec::new(),
+            decision: None,
+            detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
+        })?;
+        Ok(())
+    }
+
+    /// One alert to session chair `chair` for each stand-up it was asked to
+    /// close `wait` ms or more ago and has not (t-1201): to the chair, not
+    /// the owner, and once. For the caller's transaction.
+    fn alert_session_chair(&self, chair: &str, wait: i64, now: i64) -> Result<(), StoreError> {
+        if chair.is_empty() || self.routing.activating.contains_key(chair) || !self.is_role(chair) {
+            return Ok(());
+        }
+        let mut statement = self.conn.prepare(
+            "SELECT id, topic FROM standups
+             WHERE chair_queued_at IS NOT NULL AND closed_at IS NULL AND chair_alert IS NULL
+               AND topic IS NOT NULL AND chair_queued_at + ?1 <= ?2
+             ORDER BY id",
+        )?;
+        let late: Vec<(i64, i64)> = statement
+            .query_map(params![wait, now], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        drop(statement);
+        for (standup, root) in late {
+            let name = standup_name(standup);
+            let card = super::cards::Card {
+                first: format!("Stand-up {name} is not closed"),
+                means: format!(
+                    "Its proposed changes wait until you, the chair, close it (P-{root})."
+                ),
+                act: vec![format!(
+                    "Do the chair's turn and run `yard resolve P-{root} --by {chair}`."
+                )],
+                controls: Vec::new(),
+                evidence: vec![format!(
+                    "Asked {} minutes ago.",
+                    self.routing.standup.wait_minutes
+                )],
+                detail: None,
+                key: Some(format!("standup {name}")),
+            };
+            let post = self.write_card(PostKind::Alert, chair, None, None, &card)?;
+            self.conn.execute(
+                "UPDATE standups SET chair_alert = ?2 WHERE id = ?1",
+                params![standup, post.id],
+            )?;
+        }
+        Ok(())
     }
 
     /// Open stand-up `standup`, in the caller's transaction: take each
@@ -1040,11 +1130,15 @@ impl Store {
         for role in &roles {
             self.subscribe(root.id, role)?;
         }
+        // A session chair reads along from the open (t-1201).
+        let chair = self.standup_chair().to_string();
+        if !chair.is_empty() && !roles.contains(&chair) && self.is_role(&chair) {
+            self.subscribe(root.id, &chair)?;
+        }
         self.conn.execute(
             "UPDATE standups SET opened_at = ?2, topic = ?3, missing = ?4 WHERE id = ?1",
             params![standup, now.0, root.id, serde_json::to_string(&missing)?],
         )?;
-        let chair = self.standup_chair().to_string();
         for role in roles.iter().filter(|role| **role != chair) {
             if let Some(id) = self.queue_activation(
                 role,
@@ -1435,6 +1529,15 @@ impl Store {
             "UPDATE standups SET closed_at = ?2 WHERE id = ?1",
             params![standup, self.now().0],
         )?;
+        // The late-close alert to a session chair ends with the stand-up.
+        let alert: Option<i64> = self.conn.query_row(
+            "SELECT chair_alert FROM standups WHERE id = ?1",
+            [standup],
+            |row| row.get(0),
+        )?;
+        if let Some(alert) = alert {
+            self.close_if_open(alert, "The stand-up is closed")?;
+        }
         Ok(())
     }
 
