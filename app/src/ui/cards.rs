@@ -1808,6 +1808,33 @@ mod tests {
             five,
             "past five lines it scrolls, not grows"
         );
+        // The field's own viewport holds the last line, with the caret in it, and the text
+        // above is scrolled out of sight, not cut off.
+        let inside = |key: &str| {
+            rt.elements()
+                .into_iter()
+                .find(|e| {
+                    !e.exiting
+                        && e.key.as_deref() == Some(key)
+                        && e.path.contains("question-18")
+                        && e.path.contains("note-18")
+                })
+                .unwrap_or_else(|| panic!("no {key} in the note"))
+        };
+        let (view, input) = (inside("scroll"), inside("input"));
+        let caret = input.caret.expect("the note's caret");
+        assert!(
+            caret[1] >= view.rect[1] - 0.5
+                && caret[1] + caret[3] <= view.rect[1] + view.rect[3] + 0.5,
+            "the caret is in view: {caret:?} in {:?}",
+            view.rect
+        );
+        assert!(
+            input.rect[3] > view.rect[3] + 20.0 && input.rect[1] < view.rect[1] - 20.0,
+            "the text is longer than its viewport and scrolled to the end: {:?} in {:?}",
+            input.rect,
+            view.rect
+        );
     }
 
     #[test]
