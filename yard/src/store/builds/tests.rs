@@ -525,6 +525,83 @@ fn passed_then_ci_failed(store: &Store, ticket: TicketId, host: &str, commit: &s
         .unwrap();
 }
 
+/// The system read uses a fixed number of queries regardless of the number
+/// of suspects, while retaining the old per-test flake lookup's results.
+#[test]
+fn cache_suspects_uses_constant_queries_and_matches_per_test_lookup() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let (mut store, _) = store();
+    let id = ticket(&store, "suspects", &[]).id;
+    for n in 0..1000 {
+        store
+            .append_event(id, "unrelated", &json!({"n": n}))
+            .unwrap();
+    }
+    store
+        .append_event(id, "flake.seen", &json!({"test": "flaky"}))
+        .unwrap();
+    store
+        .append_event(id, "flake.seen", &json!({"test": null}))
+        .unwrap();
+    let queries = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&queries);
+    store
+        .conn
+        .authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(context.action, AuthAction::Select) {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+
+    let mut expected = 0;
+    let mut first_queries = None;
+    for n in 0..40 {
+        let tests: Vec<&str> = match n % 4 {
+            0 => vec!["flaky"],
+            1 => vec!["flaky", "unrecorded"],
+            2 => vec!["unrecorded"],
+            _ => vec![],
+        };
+        store
+            .append_event(id, "cache.suspect", &json!({"host": "h", "tests": tests}))
+            .unwrap();
+        let mut flaked = !tests.is_empty();
+        for test in &tests {
+            let recorded: bool = store.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM events WHERE name = 'flake.seen' AND json_extract(payload, '$.test') = ?1)",
+                [test], |row| row.get(0),
+            ).unwrap();
+            flaked &= recorded;
+        }
+        expected += u32::from(!flaked);
+        if n == 0 || n == 39 {
+            queries.store(0, Ordering::Relaxed);
+            let actual = store.cache_suspects().unwrap();
+            let count = queries.load(Ordering::Relaxed);
+            assert_eq!(
+                actual
+                    .get(&("example/widgets".to_string(), "h".to_string()))
+                    .copied()
+                    .unwrap_or(0),
+                expected
+            );
+            if let Some(first) = first_queries {
+                assert_eq!(count, first, "query count grew with the number of suspects");
+            } else {
+                assert!(count > 0);
+                first_queries = Some(count);
+            }
+        }
+    }
+}
+
 /// One cache-suspect sequence and one whose failed test has a flake record
 /// count 1, against the host whose check passed; the same commit failing
 /// again counts no second time, and a commit no local check passed counts
