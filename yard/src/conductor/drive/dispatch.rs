@@ -31,12 +31,6 @@ impl Conductor<'_> {
             pr,
             authors: &authors,
         };
-        let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
-            self.step_job(at, kind, worktree, brief, findings, on)
-        };
-        let job = |kind, worktree: &Worktree, brief, findings| {
-            job_on(kind, worktree, brief, findings, None)
-        };
         // Only the jobs that write to the branch are told of the work on it:
         // build, diagnose and fix, the repairs of a failed check and of a
         // conflicting merge of main included, which run as a build or fix job.
@@ -116,70 +110,7 @@ impl Conductor<'_> {
                     worktree,
                 }
             }
-            Step::Questions => {
-                let worktree = need(&facts.worktree, "a worktree")?;
-                let (job, result) = job(JobKind::Questions, worktree, brief, Vec::new())?;
-                let JobOutput::Questions {
-                    questions,
-                    description,
-                    warning,
-                    estimate,
-                    split,
-                } = result.output
-                else {
-                    return Err(unusable(step, JobKind::Questions, result));
-                };
-                let note = missing_parts_note(ticket, description, self.settings().title_max());
-                let asked = Event::QuestionsAsked {
-                    job,
-                    questions,
-                    description,
-                    warning,
-                    node: self.job_node(ticket, facts, step, Brief::Questions),
-                };
-                // A split files its slices and closes the ticket, all in
-                // one write: the close request moves the position to the
-                // close (pipeline.md, "Splitting a big ticket").
-                if !split.is_empty() {
-                    let rows = vec![asked.to_record().map_err(StoreError::Json)?];
-                    self.store.file_split(
-                        self.held(ticket.id),
-                        &rows,
-                        &split,
-                        estimate.unwrap_or_default(),
-                        |slices| {
-                            let named: Vec<String> =
-                                slices.iter().map(ToString::to_string).collect();
-                            let close = Event::CloseRequested {
-                                reason: format!("split into {}", named.join(", ")),
-                                by: crate::store::YARDD.to_string(),
-                            };
-                            close.to_record().into_iter().collect()
-                        },
-                    )?;
-                    return Ok(());
-                }
-                // Questions park the ticket. `questions.done` and the park go
-                // in together, so an answer cannot land between them and be
-                // parked over. A missing part of the body parks nothing: the
-                // filer's note goes in with them.
-                let mut events = self.events(ticket.id)?;
-                events.push(asked.clone());
-                let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
-                let parked = match self.placed_park(ticket, &events) {
-                    Some(mut report) => {
-                        rows.push(self.parked_row(&mut report)?);
-                        Some(report)
-                    }
-                    None => None,
-                };
-                self.store
-                    .append_held_noting(self.held(ticket.id), &rows, note.as_deref())?;
-                return match parked {
-                    Some(report) => Err(Halt::Parked(report)),
-                    None => Ok(()),
-                };
-            }
+            Step::Questions => return self.questions_step(at, brief),
             Step::Diagnose => return self.diagnose_step(at, brief),
             Step::Plan => return self.plan_step(at, brief),
             Step::PlanVerify => return self.plan_verify_step(at, brief),
@@ -617,7 +548,7 @@ impl Conductor<'_> {
     /// The park `events` place the ticket at, if any. Its own frame, so the
     /// folded `Facts` is not on [`Self::step`]'s stack.
     #[inline(never)]
-    fn placed_park(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
+    pub(super) fn placed_park(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
         match place(self.shape(ticket), &Facts::fold(events), None).position {
             Position::Park(report) => Some(report),
             _ => None,
