@@ -934,13 +934,19 @@ pub fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
 fn waiting(failed: bool, body: Option<El>, k: &Kit, device: &Device, pull: Option<(Rc<Cell<f32>>, bool)>) -> El {
     let title = card::title("Inbox", device, k).key("inbox-title").fit(k);
     let top = card::bar(device).child(card::words(title, card::waiting(failed, device, k)));
+    let busy = pull.as_ref().is_some_and(|(_, busy)| *busy);
+    let body = col()
+        .children(busy.then(|| row().w_full().justify_center().py(8.0).child(
+            rune_kit::Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("inbox-pull-spinner"),
+        )))
+        .children(body);
     col()
         .key("needs")
         .w_full()
         .h_full()
         .child(top)
         .children(card::on(device).then(|| card::rule(device, k)))
-        .child(card::follow(finish(col().children(body), pull), device))
+        .child(card::follow(finish(body, pull), device))
 }
 
 #[cfg(test)]
