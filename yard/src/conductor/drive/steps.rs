@@ -123,6 +123,49 @@ impl Conductor<'_> {
         let (job, log) = match done {
             Some(done) => (done.id, done.log.unwrap_or_default()),
             None => {
+                // Never touch a worktree an unfinished or retrying build may
+                // still own. A fresh build refreshes main before its baseline.
+                if build_baseline(&events).is_none()
+                    && self
+                        .store
+                        .unfinished_job(ticket.id, JobKind::Build)?
+                        .is_none()
+                {
+                    // An open overlap wait owns this merge until it ends.
+                    // Check it before touching the worktree or recording
+                    // another preflight head.
+                    if let Some(Position::Wait { step, on }) =
+                        self.overlap_holds(ticket.id, step)?
+                    {
+                        return Err(Halt::Wait(step, on));
+                    }
+                    let before = self.git.current_head(worktree)?;
+                    match self.git.merge_main(worktree)? {
+                        MergeMain::Merged(commit) => {
+                            self.append_new_merge(
+                                ticket.id,
+                                worktree,
+                                &before,
+                                &commit,
+                                |commit| Event::BuildMainRefreshed { commit },
+                            )?;
+                            return Ok(());
+                        }
+                        MergeMain::Conflict { main, paths } => {
+                            self.append(ticket.id, &Event::BuildMainRefreshed { commit: before })?;
+                            self.start_merge_repair(
+                                ticket.id,
+                                step,
+                                worktree,
+                                main,
+                                paths,
+                                Vec::new(),
+                            )?;
+                            return Ok(());
+                        }
+                        MergeMain::UpToDate => {}
+                    }
+                }
                 let (job, result) =
                     self.step_job(at, JobKind::Build, worktree, brief, Vec::new(), None)?;
                 (job, result.log)

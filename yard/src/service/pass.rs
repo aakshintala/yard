@@ -744,10 +744,13 @@ pub(super) fn spent_by(
         None => jobs.find(&job.key)?,
     };
     match handle {
-        Some(handle) => {
-            let result = jobs.result(&handle)?;
-            Ok((result.tokens, result.usage))
-        }
+        Some(handle) => match jobs.result(&handle) {
+            Ok(result) => Ok((result.tokens, result.usage)),
+            Err(error) => match jobs.find(&job.key)? {
+                None => Ok((None, Usage::default())),
+                Some(_) => Err(error),
+            },
+        },
         None => Ok((None, Usage::default())),
     }
 }
