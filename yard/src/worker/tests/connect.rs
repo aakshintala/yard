@@ -207,8 +207,8 @@ fn the_macs_documented_worker_toml_registers_with_an_issued_token_and_takes_any_
         .replacen("100.64.0.1:7879", &addr, 1)
         .replacen("host = \"mac\"", "host = \"lane-host\"", 1);
     let mut mac = WorkerConfig::parse(&text, &dir).unwrap();
-    // fiber and muse log in only where a login session is (D-1254-1).
-    assert_eq!(mac.refuse_harness, ["fiber", "muse"]);
+    // The Mac supports Fiber; only Muse is refused.
+    assert_eq!(mac.refuse_harness, ["muse"]);
     // The one file the worker's user mints the clone's token with
     // (`YARD_TOKEN="$(cat /var/lib/yard-worker/worker.token)"`) and the
     // worker reads.
