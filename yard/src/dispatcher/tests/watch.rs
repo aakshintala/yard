@@ -846,6 +846,43 @@ fn idle_rig(name: &str) -> (Watched, TempDir, String, TicketId) {
     (watched, dir, host, filler)
 }
 
+/// D-1251-2: a job cap that fills between watch passes resets the clock,
+/// even when a lane stays free throughout.
+#[test]
+fn idle_clock_restarts_when_the_job_cap_fills_and_frees() {
+    let (mut watched, _dir, host, filler) = idle_rig("watch-idle-job-cycle");
+    watched.store.release_claim(filler, &holder(&host)).unwrap();
+    watched.dispatcher.shared.lock().running.remove(&filler);
+    watched.store.set_job_cap(&host, 1).unwrap();
+    let now = watched.fake.now();
+    watched.dispatcher.note_lanes(now).unwrap();
+    watched.fake.advance(Duration::from_secs(30 * 60));
+
+    let slots = watched.dispatcher.shared.slots(&host);
+    slots.reserve_job(
+        "held",
+        None,
+        crate::service::gate::JobAsk {
+            ticket: None,
+            repo: "other".to_string(),
+            fix: false,
+        },
+    );
+    let now = watched.fake.now();
+    watched.dispatcher.note_lanes(now).unwrap();
+    assert!(!watched.dispatcher.lanes_free_since.contains_key(&host));
+    slots.retain_job("held");
+    slots.reconcile_jobs(&[]);
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("idle:{host}")));
+    watched.fake.advance(Duration::from_secs(9 * 60 + 59));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("idle:{host}")));
+    watched.fake.advance(Duration::from_secs(1));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(watched.open().contains(&format!("idle:{host}")));
+}
+
 /// t-1235: a lane free for 30 minutes that a tick's launch fills and a merge
 /// frees again before any watch pass starts its clock again: the tick reads
 /// the host full after it launches.
