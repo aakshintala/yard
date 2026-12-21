@@ -458,10 +458,10 @@ fn a_repo_with_reruns_off_merges_a_moved_main_before_sending_the_ci_fix_round() 
     let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
-    // Main moves on after the claim: the merge of main is not a rerun.
+    // Main moves on after claim and the build preflight.
     world
         .git
-        .set_merge_main_after(1, MergeMain::Merged(sha("m1")));
+        .set_merge_main_after(2, MergeMain::Merged(sha("m1")));
     let mut conductor = world.conductor("lane-a");
     conductor.repo_mut().rerun_failed_checks = false;
     let mut seen = Vec::new();
