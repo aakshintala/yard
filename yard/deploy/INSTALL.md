@@ -31,7 +31,7 @@ host_checks = [{ name = "macos", host = "mac", paths = ["app/**", "app/Cargo.tom
 
 ## 2. Users and the socket group
 
-Each kind of process has its own user (`docs/design/identities.md`, section 3): `yardd` runs as `yard`, the worker as `yard-worker`, and every job, check and git command in a worktree as `yard-lane`, in the runner (section 9). No job runs as `yard`, so none can read the store or act as admin. Each role's session runs as its own `yard-role-<name>`, which the owner makes.
+Each kind of process has its own user (`docs/design/identities.md`, section 3): `yardd` runs as `yard`, the worker as `yard-worker`, and every lane job, check and git command in a worktree as `yard-lane`, in the runner (section 9). No lane job runs as `yard`, so none can read the store or act as admin. Role sessions are trusted owner-side work and run as yardd's uid, with admin access to the store and the owner's harness login; separate role users are not built.
 
 ```sh
 sudo groupadd --system yard-clients
