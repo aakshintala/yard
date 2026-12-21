@@ -531,9 +531,15 @@ fn a_standing_topic_and_a_thread_inside_it_show_no_root_note_and_no_general() {
     assert_eq!(conversation["place"], "Direct");
     assert_eq!(conversation["posts"][0]["text"], "");
     assert_eq!(conversation["posts"][0]["headline"], "flywheel");
-    assert!(conversation["posts"].as_array().unwrap().iter().any(|post| {
-        post["id"] == message && post["text"] == "The Inbox row for a Direct reply"
-    }));
+    assert!(
+        conversation["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|post| {
+                post["id"] == message && post["text"] == "The Inbox row for a Direct reply"
+            })
+    );
     no_boilerplate(&conversation);
     // The inbox row names the thread its newest post is in.
     let row = inbox_row(&world, standing);
