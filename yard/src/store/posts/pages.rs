@@ -1,6 +1,67 @@
 //! Indexed topic-page candidates and mark-all-read candidates. Payloads are
 //! read only after the page's metadata filters have selected a root.
 
+use super::*;
+
+/// Metadata filters applied before loading any topic payload. The console
+/// still applies its exact predicates, fetching another chunk when needed.
+pub(crate) struct TopicPage<'a> {
+    pub mine: bool,
+    pub work: Option<&'a str>,
+    pub role: Option<&'a str>,
+    pub ticket: Option<Option<TicketId>>,
+    pub general: bool,
+    pub roles: &'a [&'a str],
+    pub closed: bool,
+    pub started: bool,
+    pub before: Option<i64>,
+    pub limit: usize,
+}
+
+impl Store {
+    /// Roots below a strict post-id cursor, newest first. All row and
+    /// channel filters that can exclude historical roots run in SQL.
+    pub(crate) fn topic_page(&self, page: &TopicPage<'_>) -> Result<Vec<(i64, i64)>, StoreError> {
+        let key = if page.started { "l.root" } else if page.closed { "l.closed_id" } else { "l.last_id" };
+        let mut sql = format!("SELECT l.root, {key} FROM topic_last l JOIN posts r ON r.id = l.root WHERE {key} < ?");
+        let mut args: Vec<rusqlite::types::Value> = vec![page.before.unwrap_or(i64::MAX).into()];
+        if page.closed {
+            sql.push_str(" AND l.closed_id IS NOT NULL");
+        }
+        if let Some(work) = page.work {
+            sql.push_str(" AND l.work = (SELECT id FROM works WHERE slug = ?)");
+            args.push(work.to_string().into());
+        } else if page.mine {
+            sql.push_str(" AND l.owner_sub = 1");
+        }
+        if let Some(role) = page.role {
+            sql.push_str(" AND EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = l.root AND m.name = ?)");
+            args.push(role.to_string().into());
+        }
+        if let Some(ticket) = page.ticket {
+            match ticket {
+                Some(ticket) => { sql.push_str(" AND r.ticket = ?"); args.push(ticket.0.into()); }
+                None => sql.push_str(" AND 0"),
+            }
+        }
+        if page.general {
+            sql.push_str(" AND l.work IS NULL AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)");
+            if !page.roles.is_empty() {
+                sql.push_str(" AND (l.direct_role IS NULL OR l.direct_role NOT IN (");
+                sql.push_str(&vec!["?"; page.roles.len()].join(","));
+                sql.push_str("))");
+                args.extend(page.roles.iter().map(|role| (*role).to_string().into()));
+            }
+            // Ended notices with owner_sub=1 have already left this set.
+            // Non-owner roots still get the exact check in the caller.
+            sql.push_str(" AND (l.owner_sub = 0 OR l.direct_role IS NOT NULL OR EXISTS (SELECT 1 FROM console_general_last g WHERE g.root = l.root))");
+        }
+        sql.push_str(&format!(" ORDER BY {key} DESC LIMIT ?"));
+        args.push((page.limit as i64).into());
+        Ok(self.conn.prepare(&sql)?.query_map(rusqlite::params_from_iter(args), |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::*;

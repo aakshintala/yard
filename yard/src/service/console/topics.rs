@@ -23,6 +23,9 @@ mod cost_tests;
 pub mod dm;
 pub mod inbox;
 mod nav;
+mod list;
+#[cfg(test)]
+mod read_legacy;
 pub mod search;
 pub use nav::nav;
 
@@ -915,127 +918,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
     Ok(value)
 }
 
-/// `GET /api/topics`.
-pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
-    if query.between {
-        return between::list(store, roles, query);
-    }
-    let keep = |thread: &Thread| {
-        let topic = &thread.topic;
-        // A channel lists every thread placed in it, the owner subscribed
-        // or not (console-api.md, The board, "Channels").
-        let listed = match &query.work {
-            Some(slug) => thread.work.as_ref().is_some_and(|work| work.slug == *slug),
-            None => query.all || thread.mine(),
-        };
-        let state = match query.state {
-            State::Open => thread.topic.open,
-            State::Closed => !topic.open,
-            State::Any => true,
-        };
-        listed
-            && state
-            && (!query.general || thread.general(roles))
-            && (!query.needs || thread.owed())
-            && query
-                .role
-                .as_ref()
-                .is_none_or(|role| thread.subscribed(role))
-            && query
-                .ticket
-                .is_none_or(|ticket| ticket.is_some() && topic.root.ticket == ticket)
-    };
-    let mut listed: Vec<Thread> = Vec::new();
-    let limit = if query.started { STARTED_PAGE } else { PAGE };
-    let mut more = false;
-    let channel = match (&query.work, query.general) {
-        (Some(slug), _) => Some(channel::Channel::Work(slug.clone())),
-        (None, true) => Some(channel::Channel::General),
-        (None, false) => None,
-    };
-    let mut unread = channel::Unread::new(store, roles, channel)?;
-    let has_unread = query.work.is_some() || query.general;
-    // The cursor of a page: the id of the post that closed a closed topic,
-    // or of the newest post in a list of any state.
-    let cursor = |thread: &Thread| match query.state {
-        State::Closed => closing(&thread.topic).map_or(0, |post| post.id),
-        _ => thread.last().id,
-    };
-    let mut open_rows = Vec::new();
-    let mut visit = |thread: Thread| {
-        unread.add(&thread);
-        if !keep(&thread) {
-            return Ok(());
-        }
-        let key = if query.started {
-            thread.topic.root.id
-        } else {
-            cursor(&thread)
-        };
-        if (query.started || query.state != State::Open)
-            && query.before.is_some_and(|before| key >= before)
-        {
-            return Ok(());
-        }
-        if query.state == State::Open && !query.started {
-            // This view returns every open row. Serialize it now rather
-            // than retaining every topic's replies until the end.
-            open_rows.push((
-                thread.last().at,
-                thread.topic.root.id,
-                thread_summary(store, roles, &thread)?,
-            ));
-        } else {
-            listed.push(thread);
-            listed.sort_by_key(|thread| {
-                Reverse(if query.started {
-                    thread.topic.root.id
-                } else {
-                    cursor(thread)
-                })
-            });
-            if listed.len() > limit {
-                listed.truncate(limit);
-                more = true;
-            }
-        }
-        Ok(())
-    };
-    if query.state == State::Open {
-        for thread in live_threads(store)? {
-            visit(thread)?;
-        }
-    } else {
-        visit_threads(store, visit)?;
-    }
-    let next_before = match query.state {
-        _ if query.started => {
-            let next = listed
-                .last()
-                .filter(|_| more)
-                .map(|thread| thread.topic.root.id);
-            listed.reverse();
-            next
-        }
-        State::Open => None,
-        State::Closed | State::Any => listed.last().filter(|_| more).map(cursor),
-    };
-    open_rows.sort_by_key(|(at, root, _)| (*at, *root));
-    let topics = if query.state == State::Open && !query.started {
-        open_rows.into_iter().map(|(_, _, row)| row).collect()
-    } else {
-        listed
-            .iter()
-            .map(|thread| thread_summary(store, roles, thread))
-            .collect::<Result<Vec<_>, _>>()?
-    };
-    let mut value = json!({ "topics": topics, "next_before": next_before });
-    if has_unread {
-        value["unread"] = unread.json();
-    }
-    Ok(value)
-}
-
+pub use list::list;
 /// On the owner's post, who picked it up and whether every role whose
 /// pick-up counts has: each role subscribed when it was written
 /// (`Topic::subscribed_at_post`). `[]` and `false` on every other post.
