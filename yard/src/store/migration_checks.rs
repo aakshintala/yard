@@ -493,12 +493,6 @@ const SEEDS: &[(&str, &str)] = &[
         "INSERT INTO alert_batches (role, sweep_at, ended_at) VALUES ('x', 600000, 1);",
     ),
     (
-        // An alert record's kind is one of the recorded event kinds.
-        "alert_records",
-        "INSERT INTO alert_records (post, kind, record)
-             VALUES ((SELECT MIN(id) FROM posts), 'park', 1);",
-    ),
-    (
         // `ticket_id <> blocked_by` needs a second ticket.
         "deps",
         "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at)

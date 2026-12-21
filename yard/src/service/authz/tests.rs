@@ -1506,7 +1506,18 @@ fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
         "--",
         "true"
     ]));
-    assert!(may(&["ticket", "show", "t-1"]));
+    for args in [
+        &["ticket", "show", "t-1"][..],
+        &["ticket", "template"][..],
+        &["ticket", "ready"][..],
+        &["milestone", "list"][..],
+        &["lesson", "list"][..],
+        &["card", "check", "card.json"][..],
+        &["flake", "list"][..],
+        &["role", "mark", "--list"][..],
+    ] {
+        assert!(may(args), "helper may read {args:?}");
+    }
     for args in [
         &["read", "--id", "1"][..],
         &["wait", "--for", "x", "--after", "0"][..],
@@ -1519,6 +1530,20 @@ fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
         &["journal", "show", "J-1"][..],
         &["ledger", "list"][..],
         &["activation", "list"][..],
+        &[
+            "activation",
+            "brief",
+            "--role",
+            "surveyor",
+            "--subject",
+            "improve",
+        ][..],
+        &["activation", "show", "1"][..],
+        &["activation", "cost", "--days", "1"][..],
+        &["file", "read", "1", "--offset", "0", "--length", "1"][..],
+        &["job", "wait", "7"][..],
+        &["owner", "list"][..],
+        &["pipeline", "check", "p.toml"][..],
         &["topic", "list", "--between", "roles"][..],
         &["job", "show", "7"][..],
         &["file", "get", "1", "--out", "file"][..],

@@ -757,10 +757,20 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         | Command::Query(_)
         | Command::Search { .. }
         | Command::Pipeline { .. }
-        | Command::Stats { .. } => true,
+        | Command::Stats { .. }
+        | Command::Flake { .. }
+        | Command::Card(CardArgs {
+            command: CardCommand::Check { .. },
+        }) => true,
         Command::Status(StatusArgs { role, note, .. }) => role.is_none() && note.is_none(),
         Command::Ticket { command } => {
-            matches!(command, TicketCommand::Show(_) | TicketCommand::List(_))
+            matches!(
+                command,
+                TicketCommand::Show(_)
+                    | TicketCommand::List(_)
+                    | TicketCommand::Template(_)
+                    | TicketCommand::Ready
+            )
         }
         Command::Activation { command } => matches!(
             command,
@@ -775,6 +785,11 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         Command::Job { command } => {
             matches!(command, JobCommand::Show { .. } | JobCommand::Wait { .. })
         }
+        Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
+        Command::Lesson { command } => matches!(command, LessonCommand::List { .. }),
+        Command::Role {
+            command: RoleCommand::Mark { glyph, colour, .. },
+        } => glyph.is_none() && colour.is_none(),
         Command::Work { command } => matches!(command, WorkCommand::List),
         Command::Topic { command } => matches!(command, TopicCommand::List { .. }),
         Command::Commitment { command } => matches!(command, CommitmentCommand::List { .. }),

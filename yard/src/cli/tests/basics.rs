@@ -13,6 +13,23 @@ fn a_delegated_job_may_read_and_is_refused_every_write() {
     let start = parse(&["activation", "stop", "3"]);
     let resume = parse(&["activation", "resume"]);
     let read = parse(&["read", "--for", "surveyor"]);
+    let status_write = parse(&["status", "--role", "surveyor", "--doing", "work"]);
+    assert!(delegated_refuses_writes(&status_write, Some(flag), None).is_err());
+    assert!(Cli::try_parse_from(["yard", "status", "--role", "surveyor"]).is_err());
+    for args in [
+        &["ticket", "template"][..],
+        &["ticket", "ready"][..],
+        &["milestone", "list"][..],
+        &["lesson", "list"][..],
+        &["card", "check", "card.json"][..],
+        &["flake", "list"][..],
+        &["role", "mark", "--list"][..],
+    ] {
+        assert!(
+            delegated_refuses_writes(&parse(args), Some(flag), None).is_ok(),
+            "{args:?}"
+        );
+    }
     let wait = parse(&["job", "wait", "7"]);
     for command in [&write, &start, &resume] {
         let error = delegated_refuses_writes(command, Some(flag), None).unwrap_err();
