@@ -669,7 +669,9 @@ impl Pipeline {
                     1
                 }
             };
-            if at.kind == NodeType::Park {
+            // A park node its `when` does not match passes the ticket along
+            // `released`, and is not one an unpark releases.
+            if at.kind == NodeType::Park && at.when.is_none_or(|when| when.runs(shape)) {
                 parks += 1;
                 if facts.park_releases < parks {
                     return (Step::Park, Some(at));
@@ -930,6 +932,11 @@ impl Pipeline {
             }
             NodeType::Job(Brief::Fix) => !facts.placed_fixed,
             NodeType::Job(Brief::Repair) => !facts.placed_repaired,
+            // No plan has ended since the placement: the replan answers it
+            // (t-1260).
+            NodeType::Job(Brief::Plan) => {
+                facts.node_runs.get("plan").copied().unwrap_or(0) <= facts.placed_plan_base.0
+            }
             _ => false,
         }
     }

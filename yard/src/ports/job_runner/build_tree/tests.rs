@@ -244,3 +244,84 @@ fn a_build_that_edits_its_sources_records_the_tree_it_began_with() {
     fs::write(&main, "fn main() { println!(\"one\"); }\n").unwrap();
     assert_eq!(build(&one, &target).0, Prepared::Same);
 }
+
+/// t-1259: the app's live tests build `yard` into `<target>/yard-live`, a
+/// directory under the slot's target that `prepare` never cleans (it cleans
+/// `<target>` itself), so a tree whose source is older than the artifact the
+/// other tree built there links the other tree's crate.
+#[test]
+fn a_build_directory_under_the_target_is_cleaned_with_it() {
+    let root = scratch("under-target");
+    let (a, b, target) = (root.join("a"), root.join("b"), root.join("target"));
+    let nested = target.join("yard-live");
+    tree(&b, "A", None);
+    tree(&a, "B", None);
+    age(&a.join("src/main.rs"));
+    build(&b, &target);
+    assert_eq!(run(&b, &nested), "A");
+    build(&a, &target);
+    assert_eq!(run(&a, &nested), "B", "a linked b's build of the crate");
+}
+
+/// A tree like `tree`, whose binary prints what its workspace library crate
+/// `shared` (same name and version in every tree) says.
+pub(crate) fn shared_tree(dir: &Path, says: &str) {
+    tree(dir, "unused", None);
+    fs::create_dir_all(dir.join("shared/src")).unwrap();
+    fs::write(
+        dir.join("shared/Cargo.toml"),
+        "[package]\nname = \"shared\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("shared/src/lib.rs"),
+        format!("pub fn says() -> &'static str {{ \"{says}\" }}\n"),
+    )
+    .unwrap();
+    let manifest = fs::read_to_string(dir.join("Cargo.toml")).unwrap();
+    fs::write(
+        dir.join("Cargo.toml"),
+        format!("{manifest}\n[dependencies]\nshared = {{ path = \"shared\" }}\n\n[workspace]\n"),
+    )
+    .unwrap();
+    fs::write(
+        dir.join("src/main.rs"),
+        "fn main() { println!(\"{}\", shared::says()); }\n",
+    )
+    .unwrap();
+    let lock = crate::testing::toolchain_command("cargo")
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(dir)
+        .envs(env())
+        .output()
+        .unwrap();
+    assert!(lock.status.success());
+}
+
+/// t-1259: two trees whose shared library crate differs, built in turn in one
+/// slot directory and in a build directory under it; the binary of each links
+/// its own tree's library, whichever tree's artifacts are newer.
+#[test]
+fn two_trees_with_a_differing_shared_crate_each_link_their_own() {
+    let root = scratch("shared-crate");
+    let (a, b, target) = (root.join("a"), root.join("b"), root.join("target"));
+    let nested = target.join("yard-live");
+    shared_tree(&b, "A");
+    shared_tree(&a, "B");
+    age(&a.join("shared/src/lib.rs"));
+    age(&a.join("src/main.rs"));
+    build(&b, &target);
+    assert_eq!(run(&b, &nested), "A");
+    let (prepared, said) = build(&a, &target);
+    assert!(matches!(prepared, Prepared::Cleaned(_)), "{prepared:?}");
+    assert_eq!(said, "B", "a linked b's shared crate");
+    assert_eq!(
+        run(&a, &nested),
+        "B",
+        "a linked b's shared crate under the target"
+    );
+    age(&b.join("shared/src/lib.rs"));
+    age(&b.join("src/main.rs"));
+    assert_eq!(build(&b, &target).1, "A");
+    assert_eq!(run(&b, &nested), "A");
+}

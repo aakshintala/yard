@@ -371,7 +371,7 @@ No yard lane on Fiber before the switch (section 7), which waits for v1.0.1 to d
 
 ### The first batch
 
-The first 5 Fiber tickets through yard are the canary. At least one is `needs-plan`, which takes Fiber's planning step first, and at least one must run on the Mac. Any ticket sent back for a yard fault stops dispatch for Fiber until the fault is fixed; the fault is filed as a yard bug.
+The first 5 Fiber tickets through yard are the canary. At least one is `needs-plan`, which takes Fiber's planning step first: `plan`, then `plan_verify`, then a `plan_review` park for Fiber's role before `build`, each skipped for a ticket without the label (pipeline.md section 1, t-1260). At least one must run on the Mac. Any ticket sent back for a yard fault stops dispatch for Fiber until the fault is fixed; the fault is filed as a yard bug.
 
 Candidates from Fiber's `v1.1` milestone, all `ready-for-agent`, chosen for a small blast radius when this section was written:
 
