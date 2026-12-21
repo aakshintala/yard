@@ -11,6 +11,7 @@ pub(crate) struct TopicNav {
     pub kind: PostKind,
     pub sender: String,
     pub work: Option<i64>,
+    pub standing: Option<String>,
     pub subscribers: Vec<String>,
     pub tagged: bool,
     pub triage: bool,
@@ -89,7 +90,8 @@ impl Store {
                  AND ((d.sender = 'yardd' AND d.detail = 'card resolved')
                    OR (d.sender = 'owner' AND d.detail = 'alert dismissed'))),
              (SELECT p.at FROM posts p WHERE (p.id = r.id OR p.topic = r.id)
-              AND p.kind NOT IN ('event', 'closed') ORDER BY p.id DESC LIMIT 1)
+              AND p.kind NOT IN ('event', 'closed') ORDER BY p.id DESC LIMIT 1),
+             (SELECT role FROM standing_topics WHERE topic = r.id)
              FROM topic_roots t JOIN posts r ON r.id = t.root ORDER BY r.id",
             closed = closed(),
         ))?;
@@ -115,6 +117,7 @@ impl Store {
                 only_yardd: row.get(11)?,
                 open_alert: row.get(12)?,
                 last_at: row.get(13)?,
+                standing: row.get(14)?,
             })
         })?;
         for row in rows {

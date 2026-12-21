@@ -42,16 +42,19 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
         needs_you += usize::from(topic.owed);
         alert |= topic.open && topic.kind == PostKind::Alert && topic.sender == "yardd";
         let mine = topic.subscribers.iter().any(|name| name == OWNER);
-        let direct_role = (topic.work.is_none()
-            && mine
-            && topic.subscribers.len() == 2
-            && !(topic.triage && topic.tagged))
-            .then(|| {
-                roles
-                    .iter()
-                    .position(|role| topic.subscribers.iter().any(|name| name == role))
-            })
-            .flatten();
+        let direct_role = match &topic.standing {
+            Some(role) => roles.iter().position(|candidate| *candidate == role),
+            None => (topic.work.is_none()
+                && mine
+                && topic.subscribers.len() == 2
+                && !(topic.triage && topic.tagged))
+                .then(|| {
+                    roles
+                        .iter()
+                        .position(|role| topic.subscribers.iter().any(|name| name == role))
+                })
+                .flatten(),
+        };
         if let Some(index) = direct_role {
             let counts = &mut direct[index];
             counts.add(
@@ -95,7 +98,12 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
             && !topic.open_alert
             && !topic.owed
             && !(topic.open && matches!(topic.kind, PostKind::Question | PostKind::Park));
-        if mine && topic.work.is_none() && direct_role.is_none() && !ended_notice {
+        if mine
+            && topic.work.is_none()
+            && topic.standing.is_none()
+            && direct_role.is_none()
+            && !ended_notice
+        {
             general.add(
                 topic.open,
                 topic.owed,

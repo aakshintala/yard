@@ -126,6 +126,33 @@ fn metadata_fold_matches_the_payload_reader_through_board_changes() {
 }
 
 #[test]
+fn standing_topic_with_another_subscriber_stays_in_direct() {
+    use crate::store::{NewPost, testing};
+    let (store, _) = testing::store();
+    let store = store.with_routing(testing::routing());
+    let roles = ["flywheel", "switchyard"];
+    let standing = store.open_standing_topic("flywheel").unwrap();
+    store.subscribe_topic(standing, "switchyard").unwrap();
+    store
+        .insert_old_post(&NewPost {
+            sender: "flywheel".into(),
+            addressee: Some(OWNER.into()),
+            kind: PostKind::Question,
+            ticket: None,
+            reply_to: Some(standing),
+            body: "What next?".into(),
+        })
+        .unwrap();
+    let found = nav(&store, &roles, false).unwrap();
+    assert_eq!(found, legacy_nav(&store, &roles, false).unwrap());
+    assert_eq!(found["general"]["open"], 0);
+    assert_eq!(found["direct"][0]["needs_you"], 1);
+    assert_eq!(found["direct"][0]["unread"], 1);
+    assert!(found["direct"][0]["last_at"].is_number());
+    assert_eq!(found["direct"][1]["unread"], 0);
+}
+
+#[test]
 fn metadata_navigation_keeps_legacy_park_activity() {
     use crate::store::{NewPost, Started, testing};
     let (store, _) = testing::store();
