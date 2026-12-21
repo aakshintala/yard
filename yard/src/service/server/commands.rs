@@ -590,6 +590,12 @@ impl Server {
         caller: &Caller,
     ) -> Result<Output, CliError> {
         let config = self.config.get();
+        let output = matches!(
+            &request.command,
+            Command::Job {
+                command: JobCommand::Run { output: true, .. }
+            }
+        );
         let named = match helper_caller(caller) {
             HelperCaller::Named(name) => Some(name),
             _ => None,
@@ -683,6 +689,11 @@ impl Server {
                         repo: repo.clone(),
                         host: host.clone(),
                         ready: &ready,
+                        outputs: output.then(|| crate::ports::job_runner::live::OutputLimits {
+                            files: config.jobs.output_max_files,
+                            mb: config.jobs.output_max_mb,
+                            total_mb: config.jobs.output_total_mb,
+                        }),
                     };
                     crate::activations::run_slot_helper(
                         &store,

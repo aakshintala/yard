@@ -42,6 +42,7 @@ impl LiveJobRunner {
         refused: &[String],
     ) -> Result<Order, PortError> {
         let mut order = Order {
+            outputs: None,
             kind: spec.kind,
             edit: spec.edit,
             ticket: (spec.ticket.0 > 0).then_some(spec.ticket),
@@ -149,6 +150,7 @@ impl LiveJobRunner {
             order.model = Some(job.model.clone());
             order.prompt = Some(spec.brief.clone());
             order.job_timeout_ms = Some(job.timeout_ms);
+            order.outputs = job.outputs.clone();
             order.env = helper_env(job.id);
             if order.token.is_some() {
                 order.env.push((SLOT_HELPER.to_string(), "1".to_string()));
@@ -294,7 +296,7 @@ impl LiveJobRunner {
         let order = recorded.as_ref().unwrap_or(order);
         refuse(order, refused, &format!("job {key}"))?;
         let kind = self.kind(key)?;
-        let command = match (kind, &order.check) {
+        let mut command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let rev = order.head.as_ref().map(|head| head.0.clone());
                 let (cwd, check) = self.ready_slot(key, order, check, rev.as_deref())?;
@@ -312,6 +314,10 @@ impl LiveJobRunner {
                 self.model_command(kind, &dir, order)?
             }
         };
+        command.env_remove("YARD_OUTPUT_DIR");
+        if kind == JobKind::Helper && order.outputs.is_some() {
+            command.env("YARD_OUTPUT_DIR", dir.join("out"));
+        }
         // Only a check's token is kept, for its base run; a model job's runs
         // with it in its environment and nothing remembers it.
         if let (JobKind::Check, Some(token)) = (kind, &token) {

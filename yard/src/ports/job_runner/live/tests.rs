@@ -37,6 +37,7 @@ mod jobs;
 mod measure;
 mod merge_generated;
 mod models;
+mod outputs;
 mod pasted_text;
 mod processes;
 mod prompts;

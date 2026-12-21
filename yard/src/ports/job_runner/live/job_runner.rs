@@ -347,7 +347,17 @@ impl JobRunner for LiveJobRunner {
             usage.worktree_build_mb = worktree_build_mb;
             usage
         };
-        let record = match self.ended_record(key, Duration::ZERO)? {
+        let ended = self.ended_record(key, Duration::ZERO)?;
+        if ended.is_some()
+            && kind == JobKind::Helper
+            && let Some(order) = fs::read_to_string(dir.join(ORDER))
+                .ok()
+                .and_then(|text| serde_json::from_str::<Order>(&text).ok())
+            && let Some(limits) = order.outputs
+        {
+            outputs::finish(&dir, &limits);
+        }
+        let record = match ended {
             None => return Err(failed(format!("job {key} has not ended"))),
             Some(Err(_)) => {
                 let mut result = failed_launch("stderr");
