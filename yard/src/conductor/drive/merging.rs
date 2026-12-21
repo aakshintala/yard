@@ -78,6 +78,10 @@ impl Conductor<'_> {
         let resolved = self
             .merge_resolved(worktree, merged)?
             .map(|resolved| resolved_at(resolved, &head));
+        // A relocation restores the branch or WIP ref, not the event log's
+        // head. Save before recording the merge so a host/path change cannot
+        // silently replace this head with the pre-merge pushed commit.
+        self.git.save_wip(worktree)?;
         self.append_merge_resolved(ticket, event(head.clone()), resolved, renumbered, None)?;
         Ok(head)
     }
