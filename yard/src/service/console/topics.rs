@@ -514,6 +514,11 @@ struct Thread {
     triage_note: bool,
     /// The owner's seen marks of a standing topic's threads (D-998-1).
     dm: Option<DmMarks>,
+    /// The role it is Direct with by what it is, not by who subscribes
+    /// (t-1257): the role of the standing topic it is, or a thread inside.
+    standing: Option<String>,
+    /// It is a thread inside a standing topic (D-998-1), not the topic.
+    inside: bool,
 }
 
 impl Thread {
@@ -521,8 +526,12 @@ impl Thread {
         let root = topic.root.id;
         let read = dm::read_of(store, &topic)?;
         let dm = store.dm_marks(root, &topic.replies)?;
+        let inside = dm::standing_of(store, &topic)?;
+        let standing = store.standing_role(inside.unwrap_or(root))?;
         let topic = without_events(topic);
         Ok(Thread {
+            standing,
+            inside: inside.is_some(),
             work: store.work_of(root)?,
             key: store.key_of(root)?,
             read,
@@ -533,9 +542,17 @@ impl Thread {
         })
     }
 
-    /// Where the thread is placed: `#<slug>` for a channel, the role's name
-    /// when it is Direct with one, else `General`.
+    /// Where the thread is placed: `Direct` for a standing topic and
+    /// `Direct · <role>` for a thread inside one (t-1257), `#<slug>` for a
+    /// channel, the role's name when it is Direct with one by its
+    /// subscribers, else `General`.
     fn place(&self) -> String {
+        if let Some(role) = &self.standing {
+            return match self.inside {
+                true => format!("Direct · {role}"),
+                false => "Direct".to_string(),
+            };
+        }
         if let Some(work) = &self.work {
             return format!("#{}", work.slug);
         }
@@ -561,12 +578,23 @@ impl Thread {
         self.subscribed(OWNER)
     }
 
-    /// Direct with `role`: no piece of work, and its subscribers are the
-    /// owner and that role only. A General thread that tags the triage role,
-    /// its addressee, has the same two subscribers, and the tag keeps it in General
-    /// (D-408-1, t-439); a thread sent `to` a role is Direct whatever it
-    /// tags, since only a triage note is General.
+    /// Direct with `role`. A standing topic, and a thread inside one, is
+    /// Direct with its role because of what it is, recorded in
+    /// `standing_topics`, whoever else subscribes or is tagged (t-1257).
+    ///
+    /// Any other thread has no recorded kind, and is Direct by its
+    /// subscribers: no piece of work, and the owner and that role only.
+    /// The guess stays for the owner-to-role threads opened outside a
+    /// standing topic: an owner note with a ticket, a tag or a piece of work
+    /// opens its own topic (`Store::standing_for`), as does a role's post to
+    /// the owner, and nothing records those as Direct. A General thread that
+    /// tags the triage role, its addressee, has the same two subscribers, and
+    /// the tag keeps it in General (D-408-1, t-439); a thread sent `to` a
+    /// role is Direct whatever it tags, since only a triage note is General.
     fn direct_with(&self, role: &str) -> bool {
+        if let Some(standing) = &self.standing {
+            return standing == role;
+        }
         self.work.is_none()
             && self.topic.subscribers.len() == 2
             && self.subscribed(OWNER)
@@ -574,15 +602,36 @@ impl Thread {
             && !(self.triage_note && self.topic.root.tags.iter().any(|name| name != OWNER))
     }
 
-    /// Direct with any of `roles`.
-    fn direct(&self, roles: &[&str]) -> bool {
-        roles.iter().any(|role| self.direct_with(role))
-    }
-
     /// In General: no piece of work, not Direct, and not a yardd notice
     /// that needs nothing (console-api.md, The board, "General").
     fn general(&self, roles: &[&str]) -> bool {
-        self.work.is_none() && !self.direct(roles) && !self.ended_notice()
+        self.work.is_none() && self.direct_role(roles).is_none() && !self.ended_notice()
+    }
+
+    /// The role it is Direct with: its standing topic's, else the first of
+    /// `roles` its subscribers make it Direct with.
+    fn direct_role(&self, roles: &[&str]) -> Option<String> {
+        self.standing.clone().or_else(|| {
+            roles
+                .iter()
+                .find(|role| self.direct_with(role))
+                .map(|role| role.to_string())
+        })
+    }
+
+    /// Whether `post` is a standing topic's root: `yardd`'s note, never
+    /// shown (t-1257).
+    fn hides(&self, post: &Post) -> bool {
+        self.standing.is_some() && !self.inside && post.id == self.topic.root.id
+    }
+
+    /// `post`'s first line as a list shows it: a standing topic's root reads
+    /// as the topic's title, its role.
+    fn line_of(&self, post: &Post) -> String {
+        match self.hides(post) {
+            true => self.topic.title(),
+            false => post.headline(),
+        }
     }
 
     /// A thread General leaves out (t-1194, D-1194-1): rooted by `yardd`,
@@ -778,7 +827,11 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
             .filter(|post| roles.contains(&post.sender.as_str()) && post.at.0 >= since)
             .count()
     });
-    let full = text_of(&topic.root);
+    // A standing topic's root is `yardd`'s note, never shown (t-1257).
+    let full = match thread.hides(&topic.root) {
+        true => String::new(),
+        false => text_of(&topic.root),
+    };
     let (root_text, root_more) = cut(&full, ROOT_TEXT_MAX);
     let mut repliers: Vec<&str> = Vec::new();
     for post in topic.replies.iter().rev() {
@@ -792,12 +845,12 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "last_at": last.at.0,
         "owes": owes,
         "replies": topic.replies.len(),
-        "last": last.headline(),
+        "last": thread.line_of(last),
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
         "resolution": resolution(topic),
         "work": thread.work.as_ref().map(|work| work.slug.clone()),
-        "headline": last.headline(),
+        "headline": thread.line_of(last),
         "subscribers": topic.subscribers,
         "root_tags": topic.root.tags,
         "triage_note": thread.triage_note,
@@ -1067,6 +1120,10 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .map(|post| {
             let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
             let mut value = post_json(post, &answers, &topic, &pickups, on, &quotes);
+            if thread.hides(post) {
+                value["text"] = json!("");
+                value["headline"] = json!(thread.line_of(post));
+            }
             // A card from `yardd` stores a detail, empty when it has none:
             // that, and not the detail, says it is a card.
             value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
@@ -1103,6 +1160,8 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         "continued_in": continued_in,
         // The standing topic a thread inside a Direct conversation is in.
         "direct_in": direct_in,
+        // Where it is placed, as the inbox gives it (t-1257).
+        "place": thread.place(),
         // The role of the standing topic it is, or is in: whom a reply in it is to (t-1147).
         "direct_role": store.standing_role(direct_in.unwrap_or(topic.root.id))?,
         // Until activations and live sessions are recorded, nobody reads.
@@ -1183,8 +1242,8 @@ pub fn direct(
     if !roles.contains(&role) {
         return Ok(None);
     }
-    // The standing topic stays in this stream even after the role is tagged
-    // into it and it has more than two subscribers (roles.md section 10).
+    // The standing topic is Direct with its role by what it is, so it stays
+    // in this stream whoever is tagged into it (roles.md section 10; t-1257).
     let standing = store.standing_topic(role)?;
     let mut unread = channel::Unread::new(store, roles, Some(channel::Channel::Role(role.into())))?;
     let mut listed: Vec<Thread> = Vec::new();

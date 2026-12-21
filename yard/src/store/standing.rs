@@ -117,8 +117,8 @@ impl Store {
 
     /// The standing topic `new` lands in as a reply (D-208-1): a note from
     /// the owner to a role with a standing topic, with no ticket, no
-    /// `reply_to`, no piece of work and no tag. Any other post opens its
-    /// own topic.
+    /// `reply_to`, no piece of work and no tag beyond the addressee. Any
+    /// other post opens its own topic.
     pub(super) fn standing_for(
         &self,
         new: &NewPost,
@@ -130,7 +130,8 @@ impl Store {
             && new.ticket.is_none()
             && new.reply_to.is_none()
             && work.is_none()
-            && tags.is_empty()
+            // The CLI also tags a lone --to role; that names no extra recipient.
+            && tags.iter().all(|tag| Some(tag) == new.addressee.as_ref())
             && !self.no_standing.get();
         match (plain, new.addressee.as_deref()) {
             (true, Some(role)) if role != "all" && role != OWNER => self.standing_topic(role),
@@ -207,6 +208,50 @@ mod tests {
                 |row| row.get(0),
             )
             .unwrap()
+    }
+
+    #[test]
+    fn owner_post_with_addressee_tag_lands_in_standing_topic() {
+        let (store, _) = store();
+        let root = store.open_standing_topic("flywheel").unwrap();
+        let post = NewPost {
+            sender: OWNER.to_string(),
+            addressee: Some("flywheel".to_string()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "A note".to_string(),
+        };
+        // The CLI supplies the addressee as a tag for a single --to role.
+        let tags = vec!["flywheel".to_string()];
+        assert_eq!(store.standing_for(&post, &tags, None).unwrap(), Some(root));
+    }
+
+    #[test]
+    fn owner_tagged_posts_route_by_extra_recipient() {
+        let (store, _) = store();
+        let root = store.open_standing_topic("flywheel").unwrap();
+        let post = NewPost {
+            sender: OWNER.to_string(),
+            addressee: Some("flywheel".to_string()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "A note".to_string(),
+        };
+        let single = store
+            .new_post_tagged(&post, &["flywheel".to_string()])
+            .unwrap();
+        assert_eq!(single.reply_to, Some(root));
+        assert_eq!(single.topic, Some(root));
+        assert_eq!(single.addressee, "flywheel");
+
+        let multiple = store
+            .new_post_tagged(&post, &["flywheel".to_string(), "surveyor".to_string()])
+            .unwrap();
+        assert_eq!(multiple.reply_to, None);
+        assert_ne!(multiple.topic, Some(root));
+        assert_eq!(store.topic_root(multiple.id).unwrap().id, multiple.id);
     }
 
     #[test]

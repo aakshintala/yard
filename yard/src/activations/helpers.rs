@@ -1,17 +1,22 @@
 //! The helper runner (`docs/design/harness.md`, section 1): helper jobs an
 //! activation starts, waits on and reads, and their ends recorded as the
-//! activation is polled or ends. Re-exported from `activations`.
+//! activation is polled or ends. The chief and an `owner` token run the
+//! same jobs outside any activation (t-1211): those name their caller, run
+//! until the normal job timeout, and are recorded by the tick as they end.
+//! Re-exported from `activations`.
 //!
 //! Holds: starting, polling, recording, cancelling and waiting on helper
 //! jobs, and what `yard job wait` says of one that ended.
 //!
-//! Edit it for: `yard job run`, `yard job wait` and how a helper job ends.
+//! Edit it for: `yard job run`, `yard job wait`, `yard job kill` and how a
+//! helper job ends.
 
 use std::path::Path;
 use std::time::Duration;
 
 use crate::config::Config;
 use crate::ports::job_runner::{ActivationJob, JobHandle, JobKind, JobRunner, JobSpec, JobState};
+use crate::service::actor::OWNER_IDENTITY;
 use crate::store::{ActivationState, CANCELLED, Helper, Store, TicketKind};
 use crate::types::{JobId, TicketId, Tier};
 
@@ -29,6 +34,129 @@ pub fn run_helper(
     prompt: &str,
     cwd: Option<&Path>,
 ) -> Result<Helper, String> {
+    refuse_unsafe(config, model, prompt)?;
+    let helper = store.new_helper(model).map_err(|error| error.to_string())?;
+    let parent = helper.parent.ok_or("a helper of an activation names it")?;
+    let row = store
+        .activation(parent)
+        .map_err(|error| error.to_string())?;
+    let role = config.role(&row.role);
+    // What is left of the activation's own time, and at least a minute:
+    // the engine stops the helper when the activation ends in any case.
+    let limit_ms = role.activation_max_minutes as i64 * 60_000;
+    let left = row
+        .started_at
+        .map_or(limit_ms, |started| started.0 + limit_ms - store.now().0);
+    let worktree = match cwd {
+        Some(cwd) => cwd.to_path_buf(),
+        None => charter_dir(config, &row.role),
+    };
+    let timeout_ms = u64::try_from(left.max(60_000)).unwrap_or(60_000);
+    launch(store, jobs, &helper, model, prompt, worktree, timeout_ms)
+}
+
+/// Whether `name` may run `yard job run` outside any activation (t-1211):
+/// the chief, the role whose table says `chief = true` (and so
+/// `activations = false`), or the `owner` identity. Any other role, a
+/// non-activating one too, needs an activation.
+pub fn may_run_as_caller(config: &Config, name: &str) -> bool {
+    name == OWNER_IDENTITY
+        || config
+            .roles
+            .as_ref()
+            .and_then(|roles| roles.get(name))
+            .is_some_and(|role| role.chief && !role.activations)
+}
+
+/// Start a job `caller` runs outside any activation (t-1211): the chief
+/// (the role with `chief = true`) or `owner`. The same model and
+/// safeguard rules as an activation's helper; its parent is the caller, it
+/// runs until the normal job timeout (`[jobs] job_timeout_secs`, there
+/// being no activation limit), in `cwd` or else the chief's charter
+/// directory or yard's state directory. The chief's jobs count against its
+/// `max_tokens_per_day` when one is set, and a chief at its cap is refused;
+/// the owner's are uncapped, and both are counted.
+pub fn run_caller_helper(
+    store: &Store,
+    config: &Config,
+    jobs: &dyn JobRunner,
+    caller: &str,
+    model: &str,
+    prompt: &str,
+    cwd: Option<&Path>,
+) -> Result<Helper, String> {
+    admit_caller(store, config, caller, model, prompt)?;
+    let helper = store
+        .new_caller_helper(caller, model)
+        .map_err(|error| error.to_string())?;
+    let worktree = match cwd {
+        Some(cwd) => cwd.to_path_buf(),
+        None => charter_dir(config, caller),
+    };
+    launch(
+        store,
+        jobs,
+        &helper,
+        model,
+        prompt,
+        worktree,
+        caller_timeout_ms(config),
+    )
+}
+
+/// A caller's job runs until the normal job timeout (`[jobs]
+/// job_timeout_secs`), there being no activation limit.
+pub(super) fn caller_timeout_ms(config: &Config) -> u64 {
+    u64::try_from(config.job_timeout().as_millis()).unwrap_or(u64::MAX)
+}
+
+/// Refuse a job `caller` may not run outside an activation: one not the
+/// chief or `owner`, an unsafe model or empty prompt, or a chief at its
+/// `max_tokens_per_day`.
+pub(super) fn admit_caller(
+    store: &Store,
+    config: &Config,
+    caller: &str,
+    model: &str,
+    prompt: &str,
+) -> Result<(), String> {
+    if !may_run_as_caller(config, caller) {
+        return Err(format!(
+            "yard job run runs only from an activation, the chief or an owner token: \
+             {caller} is none of them"
+        ));
+    }
+    refuse_unsafe(config, model, prompt)?;
+    if caller != OWNER_IDENTITY
+        && let Some(cap) = config.role(caller).max_tokens_per_day
+    {
+        let used = store
+            .activation_tokens_today(caller)
+            .map_err(|error| error.to_string())?;
+        if used >= cap {
+            return Err(format!(
+                "{caller} has used {used} of its {cap} tokens today (max_tokens_per_day): \
+                 it starts no job until the UTC day turns"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Role `name`'s charter directory, else yard's state directory.
+fn charter_dir(config: &Config, name: &str) -> std::path::PathBuf {
+    config
+        .role(name)
+        .charter
+        .as_ref()
+        .and_then(|charter| charter.parent())
+        .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf)
+}
+
+/// Refuse a model no harness serves, one whose harness does not carry the
+/// environment, since `YARD_DELEGATED` is a helper's one safeguard, and an
+/// empty prompt.
+fn refuse_unsafe(config: &Config, model: &str, prompt: &str) -> Result<(), String> {
     match config.harness_for(model) {
         None => return Err(format!("no [harness] serves model {model}")),
         Some((name, harness)) if !harness.carries_env => {
@@ -43,25 +171,19 @@ pub fn run_helper(
     if prompt.trim().is_empty() {
         return Err("the prompt is empty".to_string());
     }
-    let helper = store.new_helper(model).map_err(|error| error.to_string())?;
-    let row = store
-        .activation(helper.parent)
-        .map_err(|error| error.to_string())?;
-    let role = config.role(&row.role);
-    // What is left of the activation's own time, and at least a minute:
-    // the engine stops the helper when the activation ends in any case.
-    let limit_ms = role.activation_max_minutes as i64 * 60_000;
-    let left = row
-        .started_at
-        .map_or(limit_ms, |started| started.0 + limit_ms - store.now().0);
-    let worktree = match cwd {
-        Some(cwd) => cwd.to_path_buf(),
-        None => role
-            .charter
-            .as_ref()
-            .and_then(|charter| charter.parent())
-            .map_or_else(|| config.jobs.state.clone(), Path::to_path_buf),
-    };
+    Ok(())
+}
+
+/// Ask the runner to start `helper`, recorded, and settle its handle.
+pub(super) fn launch(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    helper: &Helper,
+    model: &str,
+    prompt: &str,
+    worktree: std::path::PathBuf,
+    timeout_ms: u64,
+) -> Result<Helper, String> {
     let spec = JobSpec {
         models: None,
         command: None,
@@ -74,6 +196,11 @@ pub fn run_helper(
         ticket: TicketId(0),
         ticket_kind: TicketKind::Task,
         kind: JobKind::Helper,
+        edit: store
+            .job_edit(helper.id)
+            .map_err(|error| error.to_string())?
+            .0
+            .is_some(),
         worktree,
         brief: prompt.to_string(),
         revision: 0,
@@ -89,9 +216,11 @@ pub fn run_helper(
         lane: Default::default(),
         token_limit: None,
         activation: Some(ActivationJob {
-            id: helper.parent,
+            // A caller's job has no activation: id 0 sets no
+            // `YARD_ACTIVATION` in its environment.
+            id: helper.parent.unwrap_or(0),
             model: model.to_string(),
-            timeout_ms: u64::try_from(left.max(60_000)).unwrap_or(60_000),
+            timeout_ms,
             // A helper holds no token.
             token: String::new(),
             // Nor does it compact: its environment carries no window.
@@ -118,13 +247,13 @@ pub fn run_helper(
             return Err(format!("helper job {} {reason}", helper.id.0));
         }
     };
-    settle_started(store, jobs, &helper, &handle)
+    settle_started(store, jobs, helper, &handle)
 }
 
 /// Record the handle of `helper`, whose job has just started, unless the
-/// helper was ended while its start was on its way: the activation ended and
-/// cancelled the row when the runner had no job to stop. Then the job is
-/// stopped, so it does not outlive its parent.
+/// helper was ended while its start was on its way: the activation ended, or
+/// its caller cancelled it, and the row was ended when the runner had no job
+/// to stop. Then the job is stopped, so it does not outlive its parent.
 pub(super) fn settle_started(
     store: &Store,
     jobs: &dyn JobRunner,
@@ -135,15 +264,26 @@ pub(super) fn settle_started(
         .set_job_handle(helper.id, &handle.0)
         .map_err(|error| error.to_string())?;
     let now = store.helper(helper.id).map_err(|error| error.to_string())?;
+    let Some(parent) = now.parent else {
+        // A caller's job: only a cancel can have ended it while it started.
+        if now.state.is_some() {
+            jobs.stop(&helper.key).map_err(|error| error.to_string())?;
+            return Err(format!(
+                "helper job {} was cancelled before it started: it was stopped",
+                helper.id.0
+            ));
+        }
+        return Ok(now);
+    };
     let running = store
-        .activation(now.parent)
+        .activation(parent)
         .map_err(|error| error.to_string())?
         .state
         == ActivationState::Running;
     if now.state.is_some() || !running {
         jobs.stop(&helper.key).map_err(|error| error.to_string())?;
         if now.state.is_none() {
-            let reason = format!("{CANCELLED}activation A-{} ended", now.parent);
+            let reason = format!("{CANCELLED}activation A-{parent} ended");
             store
                 .finish_helper(
                     helper.id,
@@ -155,8 +295,8 @@ pub(super) fn settle_started(
                 .map_err(|error| error.to_string())?;
         }
         return Err(format!(
-            "activation A-{} ended before helper job {} started: it was stopped",
-            now.parent, helper.id.0
+            "activation A-{parent} ended before helper job {} started: it was stopped",
+            helper.id.0
         ));
     }
     Ok(now)
@@ -170,6 +310,18 @@ pub(super) fn poll_helpers(
 ) -> Result<(), String> {
     for helper in store
         .helpers(activation, true)
+        .map_err(|error| error.to_string())?
+    {
+        poll_helper(store, jobs, &helper, Duration::ZERO)?;
+    }
+    Ok(())
+}
+
+/// Record the end of each job a caller ran outside any activation that has
+/// ended: nobody need wait for one for its usage to count.
+pub fn poll_caller_helpers(store: &Store, jobs: &dyn JobRunner) -> Result<(), String> {
+    for helper in store
+        .running_caller_helpers()
         .map_err(|error| error.to_string())?
     {
         poll_helper(store, jobs, &helper, Duration::ZERO)?;
@@ -281,55 +433,90 @@ pub(super) fn cancel_helpers(
         .helpers(activation, true)
         .map_err(|error| error.to_string())?
     {
-        let helper = poll_helper(store, jobs, &helper, Duration::ZERO)?;
-        if helper.state.is_some() {
-            continue;
-        }
-        jobs.stop(&helper.key).map_err(|error| error.to_string())?;
-        let handle = helper
-            .handle
-            .clone()
-            .map(JobHandle)
-            .or_else(|| jobs.find(&helper.key).ok().flatten());
-        let read = handle.as_ref().and_then(|handle| {
-            jobs.wait_for(handle, Duration::ZERO)
-                .ok()
-                .flatten()
-                .map(|_| handle)
-        });
-        let recorded = match read {
-            Some(handle) => {
-                record_helper(store, jobs, &helper, handle, JobState::Failed, Some(&why))
-            }
-            None => Err("not ended".to_string()),
-        };
-        if recorded.is_err() {
-            store
-                .finish_helper(
-                    helper.id,
-                    JobState::Failed,
-                    "",
-                    (None, &Default::default()),
-                    Some(&format!("{CANCELLED}{why}")),
-                )
-                .map_err(|error| error.to_string())?;
-        }
+        stop_helper(store, jobs, &helper, &why)?;
     }
     Ok(())
 }
 
-/// Wait for helper job `id` of `role` to end, recording its end when this
-/// is the first to see it. Stops early, with an error, when `gone` says the
-/// waiter left.
+/// Cancel helper job `id` for `by`, who must be the one whose job it is
+/// (its activation's role, or the caller that ran it) or `admin`
+/// (D-1211-1, 2). One that already ended is returned as it ended.
+pub fn cancel_helper(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    id: JobId,
+    by: &str,
+    admin: bool,
+) -> Result<Helper, String> {
+    let helper = store.helper(id).map_err(|error| error.to_string())?;
+    if !admin && helper.role != by {
+        return Err(format!(
+            "helper job {} is {}'s, not {by}'s: only its caller or admin cancels it",
+            id.0, helper.role
+        ));
+    }
+    stop_helper(store, jobs, &helper, &format!("by {by}"))?;
+    store.helper(id).map_err(|error| error.to_string())
+}
+
+/// Stop `helper` if it still runs and record it cancelled (`why`); one that
+/// ended first is recorded as it ended. A helper whose usage cannot be read
+/// after the stop keeps none.
+fn stop_helper(
+    store: &Store,
+    jobs: &dyn JobRunner,
+    helper: &Helper,
+    why: &str,
+) -> Result<(), String> {
+    let helper = poll_helper(store, jobs, helper, Duration::ZERO)?;
+    if helper.state.is_some() {
+        return Ok(());
+    }
+    jobs.stop(&helper.key).map_err(|error| error.to_string())?;
+    let handle = helper
+        .handle
+        .clone()
+        .map(JobHandle)
+        .or_else(|| jobs.find(&helper.key).ok().flatten());
+    let read = handle.as_ref().and_then(|handle| {
+        jobs.wait_for(handle, Duration::ZERO)
+            .ok()
+            .flatten()
+            .map(|_| handle)
+    });
+    let recorded = match read {
+        Some(handle) => record_helper(store, jobs, &helper, handle, JobState::Failed, Some(why)),
+        None => Err("not ended".to_string()),
+    };
+    if recorded.is_err() {
+        store
+            .finish_helper(
+                helper.id,
+                JobState::Failed,
+                "",
+                (None, &Default::default()),
+                Some(&format!("{CANCELLED}{why}")),
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+/// Wait for helper job `id` of `role` (its activation's role, or the caller
+/// that ran it) to end, recording its end when this is the first to see it.
+/// `role` `None` is admin, who waits for any. Stops early, with an error,
+/// when `gone` says the waiter left.
 pub fn wait_helper(
     store: &Store,
     jobs: &dyn JobRunner,
     id: JobId,
-    role: &str,
+    role: Option<&str>,
     gone: &mut dyn FnMut() -> bool,
 ) -> Result<Helper, String> {
     let mut helper = store.helper(id).map_err(|error| error.to_string())?;
-    if helper.role != role {
+    if let Some(role) = role
+        && helper.role != role
+    {
         return Err(format!(
             "helper job {} is {}'s, not {role}'s",
             id.0, helper.role

@@ -78,7 +78,7 @@ item the session said it is holding.\n";
 pub enum BriefError {
     #[error(transparent)]
     Store(#[from] StoreError),
-    #[error("an improve subject has its own brief (ticket R8)")]
+    #[error("an improve or status subject has its own brief (tickets R8, t-1181)")]
     Improve,
     #[error("briefs/activation.md is {0} bytes with its heading, more than {PREAMBLE_MAX_BYTES}")]
     Preamble(usize),
@@ -424,7 +424,7 @@ pub fn build(
     charter: &str,
     triage: &Triage,
 ) -> Result<Brief, BriefError> {
-    if subject.kind == SubjectKind::Improve {
+    if subject.kind.own_brief() {
         return Err(BriefError::Improve);
     }
     let about = about(store, subject)?;
@@ -532,9 +532,9 @@ pub fn restore(
     brief: &Brief,
     subject: Subject,
 ) -> Result<String, BriefError> {
-    // The self-improvement run has no subject: its brief as built now is
-    // what is put back.
-    if subject.kind == SubjectKind::Improve {
+    // The self-improvement run and a status note have no subject part:
+    // the brief as built now is what is put back.
+    if subject.kind.own_brief() {
         return Ok(brief.framed());
     }
     let about = about(store, subject)?;
@@ -690,6 +690,7 @@ pub fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) 
         }
         SubjectKind::Due => format!("C-{id} was done or dropped"),
         SubjectKind::Improve => "your improve report was written".to_string(),
+        SubjectKind::Status => "your status note was posted or found empty".to_string(),
     };
     format!("Your last session stopped ({reason}) before {settles}; carry on.")
 }
@@ -740,6 +741,9 @@ pub fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
         ),
         SubjectKind::Improve => "Your improve report is not written yet: write it with the \
                                  command your brief names, or post why you can't."
+            .to_string(),
+        SubjectKind::Status => "Your status note is not posted yet: post it to the template, \
+                                or end with no post when nothing needs the owner."
             .to_string(),
     }
 }
@@ -958,10 +962,14 @@ fn new_on_topic(
             Some(root) => root,
             None => return Ok(None),
         },
-        // A post's subject is the topic it is in.
+        // A post may be in a topic, a root itself, or a standalone notice.
         (SubjectKind::Post, Some(id)) => {
             let post = store.post(id)?;
-            post.topic.unwrap_or(post.id)
+            match post.topic {
+                Some(root) => root,
+                None if store.is_root(&post)? => post.id,
+                None => return Ok(None),
+            }
         }
         _ => return Ok(None),
     };
@@ -1377,7 +1385,7 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
         }
         SubjectKind::Park => (Some(park_event(store, id)?.ticket), None, None),
         SubjectKind::Due => (store.subject_ticket(subject)?, None, None),
-        SubjectKind::Improve => return Err(BriefError::Improve),
+        SubjectKind::Improve | SubjectKind::Status => return Err(BriefError::Improve),
     };
     let repo = match ticket {
         Some(ticket) => Some(store.ticket(ticket)?.repo),
@@ -1628,7 +1636,7 @@ pub fn matched_lessons(
     role: &Role,
     subject: Subject,
 ) -> Result<Matched, BriefError> {
-    if subject.kind == SubjectKind::Improve {
+    if subject.kind.own_brief() {
         return Ok(store.matched_lessons(name, subject, role.lessons_matched_max_bytes)?);
     }
     let about = about(store, subject)?;
@@ -1883,7 +1891,7 @@ fn subject_part(
             }
             (lead, Vec::new(), String::new())
         }
-        SubjectKind::Improve => return Err(BriefError::Improve),
+        SubjectKind::Improve | SubjectKind::Status => return Err(BriefError::Improve),
     };
     // The block and the lead first, then the first entry and the newest
     // ones, the middle replaced by the left-out line. Over the budget the
@@ -2877,7 +2885,7 @@ fn ask(subject: Subject, about: &About, repeating: bool) -> Part {
             "Do what C-{id} asks{ticket}, then run `yard commitment done C-{id}`, or \
              `yard commitment drop C-{id} --why <reason>` when it no longer applies."
         ),
-        SubjectKind::Improve => String::new(),
+        SubjectKind::Improve | SubjectKind::Status => String::new(),
     };
     let mut part = whole("The ask", &body, ASK_MAX_BYTES);
     part.text = format!("{}\n", part.text.trim_end());

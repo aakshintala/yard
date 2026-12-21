@@ -206,18 +206,44 @@ pub(crate) mod tests {
         assert_eq!(written, old());
     }
 
-    /// Whether `path` lies under a `ui_tests` directory beneath `root`; a checkout whose own path
-    /// has an ancestor of that name does not count.
-    fn under_ui_tests(path: &std::path::Path, root: &std::path::Path) -> bool {
-        path.strip_prefix(root)
-            .is_ok_and(|rel| rel.components().any(|c| c.as_os_str() == "ui_tests"))
+    /// Skip test files and files beneath a directory ending in `tests` within the scanned root.
+    fn scan_skips(path: &std::path::Path, root: &std::path::Path) -> bool {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let in_tests_dir = path
+            .parent()
+            .and_then(|parent| parent.strip_prefix(root).ok())
+            .is_some_and(|relative| {
+                relative
+                    .components()
+                    .any(|component| component.as_os_str().to_string_lossy().ends_with("tests"))
+            });
+        !name.ends_with(".rs") || name == "prefs.rs" || name.ends_with("tests.rs") || in_tests_dir
+    }
+
+    #[test]
+    fn the_scan_skips_files_under_a_tests_directory_only() {
+        use std::path::Path;
+        let root = Path::new("src");
+        assert!(scan_skips(Path::new("src/x/tests/draft.rs"), root));
+        assert!(scan_skips(Path::new("src/x/ui_tests/draft.rs"), root));
+        assert!(scan_skips(Path::new("src/x/tests/nested/draft.rs"), root));
+        assert!(scan_skips(
+            Path::new("src/x/ui_tests/nested/draft.rs"),
+            root
+        ));
+        assert!(!scan_skips(
+            Path::new("src/x/testsuite/nested/draft.rs"),
+            root
+        ));
+        assert!(!scan_skips(Path::new("src/x/testsuite.rs"), root));
+        assert!(!scan_skips(Path::new("src/x/y.rs"), root));
     }
 
     #[test]
     fn only_a_ui_tests_directory_beneath_the_scanned_root_is_skipped() {
         let root = std::path::Path::new("/x/ui_tests/app/src");
-        assert!(!under_ui_tests(&root.join("home.rs"), root));
-        assert!(under_ui_tests(&root.join("ui_tests/support.rs"), root));
+        assert!(!scan_skips(&root.join("home.rs"), root));
+        assert!(scan_skips(&root.join("ui_tests/support.rs"), root));
     }
 
     /// No module outside this one reads or writes a stored value through Rune's `Prefs` itself: its
@@ -231,14 +257,7 @@ pub(crate) mod tests {
                     walk(root, &path, found);
                     continue;
                 }
-                // Test files (`*tests.rs`, and any file under a `ui_tests` directory) may seed a file directly.
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                let in_ui_tests = under_ui_tests(&path, root);
-                if !name.ends_with(".rs")
-                    || name == "prefs.rs"
-                    || name.ends_with("tests.rs")
-                    || in_ui_tests
-                {
+                if scan_skips(&path, root) {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();

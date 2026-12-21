@@ -377,11 +377,15 @@ pub struct LiveConfig {
 /// The environment of a helper job of activation `activation`
 /// (`docs/design/harness.md`, section 1): its parent's id and the mark that
 /// makes the `yard` it runs refuse every write. It never holds `YARD_TOKEN`.
+/// A job a caller ran outside any activation (t-1211) comes as id 0 and
+/// gets the mark alone.
 pub fn helper_env(activation: i64) -> Vec<(String, String)> {
-    vec![
-        ("YARD_ACTIVATION".to_string(), activation.to_string()),
-        ("YARD_DELEGATED".to_string(), "1".to_string()),
-    ]
+    let mut env = Vec::new();
+    if activation != 0 {
+        env.push(("YARD_ACTIVATION".to_string(), activation.to_string()));
+    }
+    env.push(("YARD_DELEGATED".to_string(), "1".to_string()));
+    env
 }
 
 /// [`helper_env`] for the activation a helper's order names: `YARD_DELEGATED`
@@ -482,6 +486,9 @@ fn split_effort(name: &str) -> (&str, Option<&str>) {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
     pub kind: JobKind,
+    /// Whether this is an edit job, absent on orders from older senders.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edit: bool,
     /// The job's ticket. `None` (`null`) for a job with no ticket, such as
     /// an activation, whose key starts `t-0-`: `TicketId` refuses `t-0`.
     #[serde(default)]

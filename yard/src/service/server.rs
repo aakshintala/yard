@@ -478,20 +478,30 @@ impl Server {
         }
         // An `improve` activation's token permits only the run's reads and
         // writes (roles.md section 4).
-        if on
-            && let Presented::Valid(token) = &caller.token
+        if let Presented::Valid(token) = &caller.token
             && let Some(activation) = token.activation_id
         {
             let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
             let row = store.activation(activation)?;
-            if row.subject == "improve"
+            if on
+                && row.subject == "improve"
                 && let Some(refusal) = crate::improve::refusal(&store, &name, command, stdin)
+            {
+                return Err(CliError::Service(refusal));
+            }
+            // A `status` activation's token permits its reads and its note
+            // (roles.md section 3).
+            if let Ok(subject) = crate::store::Subject::parse(&row.subject)
+                && subject.kind == crate::store::SubjectKind::Status
+                && let Some(refusal) =
+                    crate::status_note::refusal(&store, subject.id.unwrap_or_default(), command)
             {
                 return Err(CliError::Service(refusal));
             }
             // A `standup` activation's token permits a reply in its topic,
             // and the chair's the ledger, the summary and the close.
-            if row.subject != "improve"
+            if on
+                && row.subject != "improve"
                 && let Some(standup) = row.standup
                 && let Some(refusal) = crate::standup::refusal(&store, &name, standup, command)
             {
@@ -502,6 +512,15 @@ impl Server {
         // nothing else, under every `enforce` value (pipeline.md, section 2).
         if name.starts_with("reviewer:") && !authz::reviewer_may(command) {
             let only = authz::REVIEWER_ONLY;
+            return Err(CliError::Service(format!("{name} may not {only}")));
+        }
+        // The owner token runs its own helper jobs and a role's reads, and
+        // nothing else, under every `enforce` value (identities.md, section
+        // 1). Not the console's passkey owner, who is `Actor::Owner`.
+        if matches!(&caller.actor, actor::Actor::Identity(identity) if identity == actor::OWNER_IDENTITY)
+            && !authz::owner_token_may(command)
+        {
+            let only = authz::OWNER_TOKEN_ONLY;
             return Err(CliError::Service(format!("{name} may not {only}")));
         }
         // A lane sets no priority, whatever `--by` it types, under every
@@ -684,7 +703,11 @@ impl Server {
             Command::Pause(_) => self.pause_command(&request.command),
             Command::Resume(_) => self.resume_command(&request.command, caller),
             Command::Caps(_) => self.caps_command(&request.command),
-            Command::Status(StatusArgs { role: None, .. }) => self.status(),
+            Command::Status(StatusArgs {
+                role: None,
+                note: None,
+                ..
+            }) => self.status(),
             Command::Job {
                 command: JobCommand::End { .. },
             } => self.job_end(&request.command, request, caller),
@@ -695,11 +718,38 @@ impl Server {
                 command: CacheCommand::Clear { repo, host },
             }) => super::slot::clear_cache(&self.config.get(), &self.shared, repo, host.as_deref()),
             Command::Job {
-                command: JobCommand::Run { model, cwd, .. },
-            } => self.job_run(model, cwd.as_deref(), request, caller),
+                command:
+                    JobCommand::Run {
+                        model,
+                        cwd,
+                        edit,
+                        repo,
+                        base,
+                        gate,
+                        ..
+                    },
+            } => {
+                let edit = match (edit, repo) {
+                    (false, _) => None,
+                    (true, Some(repo)) => Some(crate::activations::EditAsk {
+                        repo: repo.clone(),
+                        base: base.clone(),
+                        gate: gate.clone(),
+                    }),
+                    (true, None) => {
+                        return Err(CliError::Usage(
+                            "yard job run --edit needs --repo <owner/name>".to_string(),
+                        ));
+                    }
+                };
+                self.job_run(model, cwd.as_deref(), edit.as_ref(), request, caller)
+            }
             Command::Job {
                 command: JobCommand::Wait { job },
             } => self.job_wait(*job, caller, gone),
+            Command::Job {
+                command: JobCommand::Kill { job },
+            } => self.job_kill(*job, caller),
             Command::Job {
                 command: JobCommand::Stop { ticket, by, why },
             } => {

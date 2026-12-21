@@ -119,6 +119,7 @@ impl JobRunner for Held {
 
 fn spec(kind: JobKind) -> JobSpec {
     JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

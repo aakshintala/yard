@@ -21,13 +21,16 @@ fn head(name: &str, status: Option<&RoleStatus>) -> Value {
     })
 }
 
-/// `GET /api/roles`: `roles` are the config's role names.
+/// `GET /api/roles`: `roles` are the config's role names; `callers` are the
+/// identities that run `yard job run` and are no role (`owner`, t-1211), whose
+/// jobs are read at `/api/roles/owner/activations`.
 pub fn list(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
     let roles = roles
         .iter()
         .map(|name| Ok(head(name, store.role_status(name)?.as_ref())))
         .collect::<Result<Vec<_>, StoreError>>()?;
-    Ok(json!({ "roles": roles }))
+    let owner = crate::service::actor::OWNER_IDENTITY;
+    Ok(json!({ "roles": roles, "callers": [head(owner, None)] }))
 }
 
 /// `GET /api/roles/{name}`; `None` for a name not in `roles`.
@@ -63,14 +66,15 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// `GET /api/roles/{name}/activations?days=<n>` (`docs/design/roles.md`,
 /// section 6): per UTC day, newest first, the role's activations and their
 /// usage beside the long session's recorded day, then each activation
-/// queued or ended in those days, newest first. `None` for a name not in `roles`.
+/// queued or ended in those days, newest first. `None` for a name not in `roles` and
+/// not the `owner` identity, whose jobs run outside any role (t-1211).
 pub fn activations(
     store: &Store,
     roles: &[&str],
     name: &str,
     days: i64,
 ) -> Result<Option<Value>, StoreError> {
-    if !roles.contains(&name) {
+    if !roles.contains(&name) && name != crate::service::actor::OWNER_IDENTITY {
         return Ok(None);
     }
     let days = u32::try_from(days).unwrap_or(1);
@@ -86,6 +90,9 @@ pub fn activations(
                 "cache_write": day.cache_write,
                 "tokens_out": day.tokens_out,
                 "wall_ms": day.wall_ms,
+                "delegated_jobs": day.delegated_jobs,
+                "delegated_tokens": day.delegated_tokens,
+                "delegated_missing": day.delegated_missing,
                 "misses_by_role": day.misses_by_role,
                 "misses_by_others": day.misses_by_others,
                 "session": day.session.as_ref().map(|session| json!({

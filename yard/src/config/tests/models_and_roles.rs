@@ -357,7 +357,7 @@ fn a_config_without_jobs_path_is_refused_naming_the_key_the_file_and_this_path()
     let config = Config::parse(&full, Path::new("")).unwrap();
     assert_eq!(
         config.jobs.path,
-        "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+        "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
     );
 }
 

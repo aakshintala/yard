@@ -207,6 +207,11 @@ pub struct Dispatcher {
     /// end of a tick or the watch saw it; no entry while the host is full or
     /// out of `[hosts]` (t-1235).
     lanes_free_since: HashMap<String, Timestamp>,
+    /// Idle conditions present after the last claim attempt and after two
+    /// consecutive claim attempts, respectively. Watch reads alone never
+    /// advance this guard.
+    idle_pending: BTreeSet<String>,
+    idle_ready: BTreeSet<String>,
     /// When each repo's issues were last polled, on the same clock.
     last_poll: HashMap<String, Duration>,
     /// The release hold's reads (order.md, Amendment 2026-12-09).
@@ -223,6 +228,9 @@ pub struct Dispatcher {
     /// The check-worktree removals that failed, each `(host, ticket)`, left
     /// out of the sweeps until one finds no other to remove.
     check_sweep_failed: BTreeSet<(String, TicketId)>,
+    /// When this run of yardd made its dispatcher (ms): an edit job's
+    /// finish claimed before it is no thread's now (`finish_edits`).
+    started_at: i64,
 }
 
 /// How many check worktrees a tick's sweep removes at most: each may take
@@ -253,6 +261,7 @@ impl Dispatcher {
         // A new run of yardd: rows the last left open end where it was last
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
+        let started_at = clock.now().0;
         let dispatcher = Dispatcher {
             live,
             config: crate::settings::in_force(&file, &store)?,
@@ -271,6 +280,8 @@ impl Dispatcher {
             last_span_delete: None,
             last_watch: None,
             lanes_free_since: HashMap::new(),
+            idle_pending: BTreeSet::new(),
+            idle_ready: BTreeSet::new(),
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
             hand_reads: hand_ci::HandReads::default(),
@@ -278,6 +289,7 @@ impl Dispatcher {
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
             check_sweep_failed: BTreeSet::new(),
+            started_at,
         };
         dispatcher.start_releases();
         Ok(dispatcher)
@@ -508,13 +520,8 @@ impl Dispatcher {
         if let Err(error) = self.store.close_token_caps() {
             eprintln!("yardd: closing token-cap cards of past days: {error}");
         }
-        self.store.set_runner_up(connected(
-            &self.config,
-            &self.shared,
-            &self.config.service.host,
-        ));
+        self.store.set_runner_up(true); // Activations use yardd's local runner, not a lane worker.
         self.sweep_check_worktrees();
-        self.activate();
         self.summarise();
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");
@@ -534,8 +541,8 @@ impl Dispatcher {
         self.group_failures();
         self.read_hosts();
         self.read_serving();
-        // The watch's conditions alert as they open (D-1148-1).
         self.watch();
+        // Idle alerts wait for the claim attempt below.
         // A harness wait on a host whose worker is not connected cannot be
         // told from a gap: that host's own wait alerts (D-164-2). A
         // `serves_none` sent its one alert when it opened (D-820-1).
@@ -594,6 +601,15 @@ impl Dispatcher {
             eprintln!("yardd: reading the free lanes: {error}");
         }
         self.read_guards();
+        // Only after placement has tried to claim the free lanes.
+        if let Err(error) = self.note_idle_tick(self.clock.now()) {
+            eprintln!("yardd: idle claim-attempt reading: {error}");
+        }
+        if let Err(error) = self.watch_idle() {
+            eprintln!("yardd: idle watch: {error}");
+        }
+        self.activate();
+        self.finish_edits();
         backup?;
         Ok(launched?)
     }

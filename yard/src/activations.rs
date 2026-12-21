@@ -25,21 +25,32 @@ use crate::store::{
 };
 use crate::types::{TicketId, Tier};
 
+mod edit;
 mod helpers;
+mod start_failure;
 
+pub use edit::{
+    EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,
+};
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
+pub use helpers::{
+    cancel_helper, helper_output, may_run_as_caller, poll_caller_helpers, run_caller_helper,
+    run_helper, wait_helper,
+};
 use helpers::{cancel_helpers, poll_helpers};
-pub use helpers::{helper_output, run_helper, wait_helper};
 
-/// One pass: queue the self-improvement runs that are due, end what
+/// One pass: queue the self-improvement runs and status notes that are due, end what
 /// ended, then start what may start. Returns the ids
 /// started. A row that cannot be ended or started is logged and left for
 /// the next tick; a start that fails before its job could launch ends the
 /// row `failed`, and one that fails after leaves it to be recovered by key.
 pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<i64>, StoreError> {
+    store.set_activation_host(&config.service.host)?;
     // Each role's self-improvement run, when one is due (section 4).
     store.queue_due_improve()?;
+    // Each repo's status note, when one is due (section 3).
+    store.queue_due_status(config.status.every_hours)?;
     // The stand-up: opened when its runs have ended, then its chair.
     store.standup_tick()?;
     for row in store.running_activations()? {
@@ -52,19 +63,31 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
             eprintln!("yardd: ending activation A-{}: {error}", row.id);
         }
     }
+    // The chief's and the owner token's helpers, which no activation
+    // polls: recorded as they end, so they count in the caller's figures.
+    if let Err(error) = poll_caller_helpers(store, jobs) {
+        eprintln!("yardd: helper jobs of the chief or the owner: {error}");
+    }
     let mut started = Vec::new();
     for row in store.startable_activations()? {
+        // A previous launch in this same batch may have tripped the hold.
+        if store.activations_held()? {
+            break;
+        }
         match start(store, config, jobs, &row) {
             Ok(()) => started.push(row.id),
             Err(error) => {
                 eprintln!("yardd: starting activation A-{}: {error}", row.id);
+                if let Err(error) = start_failure::record(config, row.id, &error) {
+                    eprintln!("yardd: recording startup error of A-{}: {error}", row.id);
+                }
                 // Marked running, the job may have launched though the reply
                 // was lost: the row stays running, and a later tick finds the
                 // job by its key, or stops the key before it ends the row
                 // (contracts.md, rule 11). Before that nothing launched.
                 if store.activation(row.id)?.state == ActivationState::Queued {
                     let failed = Exit::Job { succeeded: false };
-                    store.end_activation(row.id, failed, &Ended::default())?;
+                    store.end_activation(row.id, failed, &start_failure::ended(config, row.id))?;
                 }
             }
         }
@@ -155,7 +178,7 @@ fn end_if_over(
     let (ended, seen) = match (ended, &handle) {
         (Some(ended), _) => ended,
         (None, Some(handle)) => read(jobs, handle)?,
-        (None, None) => (Ended::default(), None),
+        (None, None) => (start_failure::ended(config, row.id), None),
     };
     // A compaction that `restore` did not record, whatever else ended the
     // activation: the session ran on without its state put back. A `stopped`
@@ -240,6 +263,16 @@ fn read_cut(
         }
     };
     let ended = Ended {
+        startup_error: result
+            .errors
+            .as_deref()
+            .or_else(|| {
+                (Path::new(&result.log)
+                    .file_name()
+                    .is_some_and(|name| name == "stderr"))
+                .then_some(result.log.as_str())
+            })
+            .and_then(start_failure::last_line),
         log: Some(result.log),
         tokens: result.tokens,
         tokens_in: result.usage.input_tokens,
@@ -275,6 +308,15 @@ pub(crate) fn brief_of(
             let preamble = crate::briefs::improve_preamble(&config.jobs.briefs)?;
             crate::improve::build(store, name, &role, &preamble, &authority, &charter)
         }
+        // The status note has its own brief, ending on the facts pack.
+        SubjectKind::Status => crate::status_note::build(
+            store,
+            &config.jobs.briefs,
+            &role,
+            subject.id.unwrap_or_default(),
+            &authority,
+            &charter,
+        ),
         _ => {
             let preamble = crate::briefs::activation_preamble(&config.jobs.briefs)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
@@ -738,6 +780,7 @@ fn start(
     // launch (roles.md section 1). An activation never starts without them.
     let auto_mode_settings = crate::config::auto_mode::settings(&config.authority)?;
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

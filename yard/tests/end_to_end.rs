@@ -21,6 +21,8 @@ mod check_repeat;
 mod ci_fix;
 #[path = "end_to_end/ci_mac.rs"]
 mod ci_mac;
+#[path = "end_to_end/ci_merge_save.rs"]
+mod ci_merge_save;
 #[path = "end_to_end/ci_verdict.rs"]
 mod ci_verdict;
 #[path = "end_to_end/ci_wait.rs"]

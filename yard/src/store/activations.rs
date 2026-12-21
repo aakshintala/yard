@@ -444,6 +444,8 @@ pub enum Exit {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ended {
     pub log: Option<String>,
+    /// Last stderr line, read by the local activation runner for the host hold.
+    pub startup_error: Option<String>,
     /// The job's reported total; None when it reported none.
     pub tokens: Option<u64>,
     pub tokens_in: Option<u64>,
@@ -903,6 +905,11 @@ impl Store {
                 self.commitment_ticket(&commitment)?
             }
             (SubjectKind::Improve, None) => None,
+            // A status note is about a repo, not a ticket (t-1181).
+            (SubjectKind::Status, Some(id)) => {
+                self.status_note(id)?;
+                None
+            }
             _ => return Err(bad()),
         })
     }
@@ -1035,6 +1042,9 @@ impl Store {
     /// day unless it is uncapped. The first held start of a role in a day
     /// alerts `owner`, once (D-169-1, 2).
     pub fn startable_activations(&self) -> Result<Vec<Activation>, StoreError> {
+        if self.activations_held()? {
+            return Ok(Vec::new());
+        }
         let tx = self.transaction()?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running')
@@ -1051,6 +1061,15 @@ impl Store {
         let mut running = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
+            if row.state == ActivationState::Queued
+                && !self.alert_current(Subject::parse(&row.subject)?)?
+            {
+                self.conn.execute(
+                    "UPDATE activations SET state = 'ended', end_reason = 'settled', ended_at = ?2, again = 0 WHERE id = ?1",
+                    params![row.id, self.now().0],
+                )?;
+                continue;
+            }
             let subject = (row.role.clone(), row.subject.clone());
             let ticket = row.ticket.map(|ticket| (row.role.clone(), ticket));
             let session = row.session_id;
@@ -1161,6 +1180,7 @@ impl Store {
             (SubjectKind::Post, _) => vec![words("a post to it")],
             (SubjectKind::Due, _) => vec![words("something it had promised to do")],
             (SubjectKind::Improve, _) => vec![words("its improvement work")],
+            (SubjectKind::Status, _) => vec![words("its status note")],
             _ => vec![words("its work")],
         })
     }
@@ -1533,6 +1553,15 @@ impl Store {
             Exit::Interrupted => EndReason::Interrupted,
             Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
         };
+        self.activation_host_ended(reason, ended)?;
+        if reason == EndReason::Settled
+            && let Ok(subject) = row.subject()
+            && subject.kind == SubjectKind::Post
+            && let Some(post) = subject.id
+            && self.alert_answered(&row.role, post, Some(row.id))?
+        {
+            self.resolve_answered_alert(&row, post)?;
+        }
         let now = self.now();
         let figure = |value: Option<u64>| value.map(|value| value as i64);
         self.conn.execute(
@@ -1757,6 +1786,8 @@ impl Store {
                 let post = self.post(id)?;
                 let root = post.topic.unwrap_or(id);
                 self.refuse_settled(root).is_err()
+                    || (subject.kind == SubjectKind::Post
+                        && self.alert_answered(&row.role, id, Some(row.id))?)
                     || self.conn.query_row(
                         "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
                                         AND (reply_to = ?2 OR topic = ?2))",
@@ -1777,7 +1808,7 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Done | CommitmentState::Dropped
             ),
-            SubjectKind::Due | SubjectKind::Improve => false,
+            SubjectKind::Due | SubjectKind::Improve | SubjectKind::Status => false,
         })
     }
 
@@ -1795,6 +1826,64 @@ impl Store {
             }
             _ => false,
         })
+    }
+
+    /// Whether `role` has answered alert `id` (D-1269-1): `id` is an alert
+    /// `yardd` sent `role`, the first or a copy, and since it was written
+    /// the role posted on its ticket, recorded an unpark, a stop, a settle
+    /// or a close request on that ticket, or, from `activation` (the one
+    /// woken on it), posted anywhere: a reply in a related ticket's thread
+    /// answers it too (t-1269). An answered alert wakes its role no more;
+    /// it is resolved only as before, so a condition alert stays open until
+    /// `yardd` sees its cause end.
+    fn alert_answered(
+        &self,
+        role: &str,
+        id: i64,
+        activation: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        let post = self.post(id)?;
+        if post.kind != PostKind::Alert || post.sender != YARDD || post.addressee != role {
+            return Ok(false);
+        }
+        let ticket = post.ticket.map(|ticket| ticket.0);
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                            AND ((?3 IS NOT NULL AND ticket = ?3)
+                                 OR (?4 IS NOT NULL AND activation = ?4)))
+                 OR EXISTS (SELECT 1 FROM events WHERE ?3 IS NOT NULL AND ticket_id = ?3
+                            AND at >= ?5
+                            AND name IN ('unparked', 'job.stopped', 'findings.settled',
+                                         'close.requested')
+                            AND json_extract(payload, '$.by') = ?1)",
+            params![role, id, ticket, activation, post.at.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Resolve an answered alert when its role may close it. A condition
+    /// alert whose cause is still open stays open (D-1269-1).
+    fn resolve_answered_alert(&self, row: &Activation, id: i64) -> Result<(), StoreError> {
+        let post = self.post(id)?;
+        if post.topic.is_some() || self.refuse_settled(id).is_err() || row.role == OWNER {
+            return Ok(());
+        }
+        match self.check_alert_close(&post, &row.role) {
+            Ok(()) => {}
+            Err(StoreError::Board(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        let latest: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM posts WHERE topic = ?1 OR id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        let text = match post.ticket {
+            Some(ticket) => format!("answered on {ticket}"),
+            None => "answered".to_string(),
+        };
+        self.resolve_topic_seen(id, &row.role, Some(&text), Some(latest))?;
+        Ok(())
     }
 
     /// Section 3's end reason of a job that exited.
@@ -1819,6 +1908,15 @@ impl Store {
         // with no write is the usual end, so a clean exit settles it
         // (section 4).
         if row.standup.is_some() && subject.kind == SubjectKind::Topic {
+            return Ok(match succeeded {
+                true => EndReason::Settled,
+                false => EndReason::Failed,
+            });
+        }
+        // A status note posts only when the owner has something to read:
+        // ending with no post is a settled end, so a clean exit settles it
+        // (section 3, "The status note"; t-1181).
+        if subject.kind == SubjectKind::Status {
             return Ok(match succeeded {
                 true => EndReason::Settled,
                 false => EndReason::Failed,
@@ -1875,6 +1973,7 @@ impl Store {
             {
                 true
             }
+            SubjectKind::Post if self.alert_answered(&row.role, id, Some(row.id))? => true,
             SubjectKind::Post => self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
                                 AND (reply_to = ?2 OR topic = ?2))
@@ -1898,7 +1997,7 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Done | CommitmentState::Dropped
             ),
-            SubjectKind::Improve => true,
+            SubjectKind::Improve | SubjectKind::Status => true,
         };
         if !settled && (self.awaits_opened_topic(row)? || self.awaits_its_writes(row)?) {
             return Ok(EndReason::Waiting);

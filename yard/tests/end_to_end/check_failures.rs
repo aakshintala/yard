@@ -1337,6 +1337,7 @@ pub(super) fn with_check_left_running(world: &World, ticket: TicketId) -> yard::
     let left = world.store.new_job(run, ticket, JobKind::Check).unwrap();
     world.store.set_job_commit(left.id, &sha("c1")).unwrap();
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

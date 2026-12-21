@@ -207,8 +207,8 @@ fn the_macs_documented_worker_toml_registers_with_an_issued_token_and_takes_any_
         .replacen("100.64.0.1:7879", &addr, 1)
         .replacen("host = \"mac\"", "host = \"lane-host\"", 1);
     let mut mac = WorkerConfig::parse(&text, &dir).unwrap();
-    // fiber and muse log in only where a login session is (D-1254-1).
-    assert_eq!(mac.refuse_harness, ["fiber", "muse"]);
+    // The Mac supports Fiber; only Muse is refused.
+    assert_eq!(mac.refuse_harness, ["muse"]);
     // The one file the worker's user mints the clone's token with
     // (`YARD_TOKEN="$(cat /var/lib/yard-worker/worker.token)"`) and the
     // worker reads.
@@ -520,6 +520,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
     // The job: started through the real runner, with the token the store
     // issued for this claim.
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -661,6 +662,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
     let error = worktree.unwrap_err().to_string();
     assert!(error.contains("no token for t-1"), "{error}");
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
