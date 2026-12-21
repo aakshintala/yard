@@ -25,6 +25,7 @@ fn run(h: &Harness, caller: &str, model: &str) -> Result<Helper, String> {
         model,
         "Read the diff.",
         None,
+        false,
     )
 }
 
@@ -45,6 +46,22 @@ fn finish(h: &Harness, helper: &Helper, tokens: u64, cost: f64) {
             None,
         )
         .unwrap();
+}
+
+#[test]
+fn caller_owned_helpers_refuse_slots() {
+    let h = with_chief(None);
+    for caller in [CHIEF, crate::store::OWNER] {
+        let error = run_caller_helper(
+            &h.store, &h.config, &h.jobs, caller, "model-a", "Read.", None, true,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error,
+            "--slot needs an activation: the chief and an owner token run helpers without one"
+        );
+    }
+    assert!(h.jobs.started().is_empty());
 }
 
 #[test]

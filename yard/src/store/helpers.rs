@@ -49,6 +49,25 @@ impl Helper {
     }
 }
 
+/// A helper job started with `yard job run --slot`: where it runs and what
+/// it builds (harness.md section 1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SlotHelper {
+    pub id: JobId,
+    pub key: String,
+    pub repo: String,
+    pub host: String,
+}
+
+fn slot_helper_from(row: &Row<'_>) -> rusqlite::Result<SlotHelper> {
+    Ok(SlotHelper {
+        id: JobId(row.get(0)?),
+        key: row.get(1)?,
+        repo: row.get(2)?,
+        host: row.get(3)?,
+    })
+}
+
 /// The start of a cancelled helper's `reason`.
 pub const CANCELLED: &str = "cancelled: ";
 
@@ -229,6 +248,8 @@ impl Store {
                 "UPDATE jobs SET reason = COALESCE(?2, reason) WHERE id = ?1",
                 params![id.0, reason],
             )?;
+            // A `--slot` helper's token ends with it.
+            self.revoke_helper_tokens(&helper.key)?;
         }
         let helper = self.helper(id)?;
         if let Some(tx) = tx {
@@ -252,6 +273,70 @@ impl Store {
         )?)
     }
 
+    /// Place helper `id` on `host` to build `repo` (`yard job run --slot`,
+    /// harness.md section 1), before its runner is asked to start it.
+    pub fn place_helper(&self, id: JobId, repo: &str, host: &str) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE jobs SET slot_repo = ?2, slot_host = ?3
+             WHERE id = ?1 AND kind = ?4 AND state IS NULL",
+            params![id.0, repo, host, text(&JobKind::Helper)?],
+        )?;
+        match changed {
+            1 => Ok(()),
+            _ => Err(StoreError::Activation(format!(
+                "helper job {} is not running, so it is not placed",
+                id.0
+            ))),
+        }
+    }
+
+    /// The running helper job keyed `key` that was started with `--slot`,
+    /// with the repo it builds and the host it runs on; `None` for any other
+    /// job, and for one that ended.
+    pub fn running_slot_helper(&self, key: &str) -> Result<Option<SlotHelper>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, key, slot_repo, slot_host FROM jobs
+                 WHERE key = ?1 AND kind = ?2 AND state IS NULL
+                   AND slot_repo IS NOT NULL AND slot_host IS NOT NULL",
+                params![key, text(&JobKind::Helper)?],
+                slot_helper_from,
+            )
+            .optional()?)
+    }
+
+    /// Every running helper job started with `--slot`, oldest first: the
+    /// jobs whose runner is their host's, not the control host's.
+    pub fn running_slot_helpers(&self) -> Result<Vec<SlotHelper>, StoreError> {
+        self.slot_helpers_where("state IS NULL")
+    }
+
+    /// The helper jobs started with `--slot` that ended and whose worktree
+    /// is not yet removed, oldest first.
+    pub fn slot_helpers_to_remove(&self) -> Result<Vec<SlotHelper>, StoreError> {
+        self.slot_helpers_where("state IS NOT NULL AND slot_removed_at IS NULL")
+    }
+
+    fn slot_helpers_where(&self, clause: &str) -> Result<Vec<SlotHelper>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT id, key, slot_repo, slot_host FROM jobs
+             WHERE kind = ?1 AND slot_repo IS NOT NULL AND slot_host IS NOT NULL AND {clause}
+             ORDER BY id"
+        ))?;
+        let rows = statement.query_map([text(&JobKind::Helper)?], slot_helper_from)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Record that the worktree of the `--slot` helper `id` was removed.
+    pub fn slot_helper_removed(&self, id: JobId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET slot_removed_at = ?2 WHERE id = ?1 AND slot_removed_at IS NULL",
+            params![id.0, self.now().0],
+        )?;
+        Ok(())
+    }
+
     /// Job `id`'s kind, run and parent, as its row holds them.
     #[cfg(test)]
     pub(crate) fn job_row_place(
@@ -273,5 +358,81 @@ impl Store {
             .query_row("SELECT caller FROM jobs WHERE id = ?1", [id.0], |row| {
                 row.get(0)
             })?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ports::job_runner::{JobState, Usage};
+    use crate::store::testing::{as_running_activation, store};
+    use crate::types::Timestamp;
+
+    /// A `--slot` helper is placed, found by its key while it runs, its
+    /// token ends with it, and its worktree is to be removed once
+    /// (harness.md section 1, t-1224).
+    #[test]
+    fn a_placed_helper_is_found_while_it_runs_and_its_worktree_removed_once_after() {
+        let (store, activation) = as_running_activation(store().0, "coordinator");
+        let plain = store.new_helper("model-a").unwrap();
+        let placed = store.new_helper("model-a").unwrap();
+        store
+            .place_helper(placed.id, "example/widgets", "box")
+            .unwrap();
+        // A plain helper is no slot helper.
+        assert_eq!(store.running_slot_helper(&plain.key).unwrap(), None);
+        assert_eq!(store.job_host(&plain.key).unwrap(), None);
+        assert_eq!(store.job_host(&placed.key).unwrap().as_deref(), Some("box"));
+        let found = store.running_slot_helper(&placed.key).unwrap().unwrap();
+        assert_eq!(
+            (
+                found.id,
+                found.key.as_str(),
+                found.repo.as_str(),
+                found.host.as_str()
+            ),
+            (placed.id, placed.key.as_str(), "example/widgets", "box")
+        );
+        assert_eq!(store.running_slot_helpers().unwrap(), vec![found.clone()]);
+        assert!(store.slot_helpers_to_remove().unwrap().is_empty());
+        store
+            .issue_helper_token(activation, &placed.key, "hash-1", Timestamp(i64::MAX))
+            .unwrap();
+        assert!(
+            store
+                .token_by_hash("hash-1")
+                .unwrap()
+                .unwrap()
+                .live(store.now())
+        );
+        store
+            .finish_helper(
+                placed.id,
+                JobState::Succeeded,
+                "",
+                (None, &Usage::default()),
+                None,
+            )
+            .unwrap();
+        // Ended: no slot helper by its key, its token is revoked, and its
+        // worktree is to be removed, once.
+        assert_eq!(store.job_host(&placed.key).unwrap().as_deref(), Some("box"));
+        assert_eq!(store.running_slot_helper(&placed.key).unwrap(), None);
+        assert!(store.running_slot_helpers().unwrap().is_empty());
+        assert!(
+            !store
+                .token_by_hash("hash-1")
+                .unwrap()
+                .unwrap()
+                .live(store.now())
+        );
+        assert_eq!(store.slot_helpers_to_remove().unwrap(), vec![found]);
+        store.slot_helper_removed(placed.id).unwrap();
+        assert!(store.slot_helpers_to_remove().unwrap().is_empty());
+        // An ended helper is placed no more.
+        assert!(
+            store
+                .place_helper(placed.id, "example/widgets", "box")
+                .is_err()
+        );
     }
 }

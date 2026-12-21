@@ -9,6 +9,7 @@ pub mod format;
 pub mod live;
 pub mod peak_mem;
 pub mod pin;
+pub mod placed;
 pub mod reading;
 pub mod remote;
 pub mod slots;
