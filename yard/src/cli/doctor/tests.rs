@@ -91,7 +91,7 @@ pub(super) fn install(dir: &Path) -> PathBuf {
 }
 
 /// The example's `[jobs] path` line, which [`install`] replaces.
-const EXAMPLE_PATH: &str = "path = \"/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin\"";
+const EXAMPLE_PATH: &str = "path = \"/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin\"";
 
 fn problems(checks: &[Check]) -> Vec<&str> {
     checks

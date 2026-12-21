@@ -128,7 +128,7 @@ fn yardd_started_with_an_empty_path_runs_a_check_that_finds_its_program() {
             &format!("briefs = {:?}", briefs.display().to_string()),
         )
         .replace(
-            "path = \"/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin\"",
+            "path = \"/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin\"",
             &format!("path = {path:?}"),
         )
         .replace("check = \"cargo test\"", "check = \"widget-check\"")
