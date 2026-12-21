@@ -1533,6 +1533,14 @@ impl Store {
             Exit::Interrupted => EndReason::Interrupted,
             Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
         };
+        if reason == EndReason::Settled
+            && let Ok(subject) = row.subject()
+            && subject.kind == SubjectKind::Post
+            && let Some(post) = subject.id
+            && self.alert_answered(&row.role, post, Some(row.id))?
+        {
+            self.resolve_answered_alert(&row, post)?;
+        }
         let now = self.now();
         let figure = |value: Option<u64>| value.map(|value| value as i64);
         self.conn.execute(
@@ -1757,6 +1765,8 @@ impl Store {
                 let post = self.post(id)?;
                 let root = post.topic.unwrap_or(id);
                 self.refuse_settled(root).is_err()
+                    || (subject.kind == SubjectKind::Post
+                        && self.alert_answered(&row.role, id, Some(row.id))?)
                     || self.conn.query_row(
                         "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
                                         AND (reply_to = ?2 OR topic = ?2))",
@@ -1795,6 +1805,64 @@ impl Store {
             }
             _ => false,
         })
+    }
+
+    /// Whether `role` has answered alert `id` (D-1269-1): `id` is an alert
+    /// `yardd` sent `role`, the first or a copy, and since it was written
+    /// the role posted on its ticket, recorded an unpark, a stop, a settle
+    /// or a close request on that ticket, or, from `activation` (the one
+    /// woken on it), posted anywhere: a reply in a related ticket's thread
+    /// answers it too (t-1269). An answered alert wakes its role no more;
+    /// it is resolved only as before, so a condition alert stays open until
+    /// `yardd` sees its cause end.
+    fn alert_answered(
+        &self,
+        role: &str,
+        id: i64,
+        activation: Option<i64>,
+    ) -> Result<bool, StoreError> {
+        let post = self.post(id)?;
+        if post.kind != PostKind::Alert || post.sender != YARDD || post.addressee != role {
+            return Ok(false);
+        }
+        let ticket = post.ticket.map(|ticket| ticket.0);
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                            AND ((?3 IS NOT NULL AND ticket = ?3)
+                                 OR (?4 IS NOT NULL AND activation = ?4)))
+                 OR EXISTS (SELECT 1 FROM events WHERE ?3 IS NOT NULL AND ticket_id = ?3
+                            AND at >= ?5
+                            AND name IN ('unparked', 'job.stopped', 'findings.settled',
+                                         'close.requested')
+                            AND json_extract(payload, '$.by') = ?1)",
+            params![role, id, ticket, activation, post.at.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Resolve an answered alert when its role may close it. A condition
+    /// alert whose cause is still open stays open (D-1269-1).
+    fn resolve_answered_alert(&self, row: &Activation, id: i64) -> Result<(), StoreError> {
+        let post = self.post(id)?;
+        if post.topic.is_some() || self.refuse_settled(id).is_err() || row.role == OWNER {
+            return Ok(());
+        }
+        match self.check_alert_close(&post, &row.role) {
+            Ok(()) => {}
+            Err(StoreError::Board(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        }
+        let latest: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(id), 0) FROM posts WHERE topic = ?1 OR id = ?1",
+            [id],
+            |row| row.get(0),
+        )?;
+        let text = match post.ticket {
+            Some(ticket) => format!("answered on {ticket}"),
+            None => "answered".to_string(),
+        };
+        self.resolve_topic_seen(id, &row.role, Some(&text), Some(latest))?;
+        Ok(())
     }
 
     /// Section 3's end reason of a job that exited.
@@ -1875,6 +1943,7 @@ impl Store {
             {
                 true
             }
+            SubjectKind::Post if self.alert_answered(&row.role, id, Some(row.id))? => true,
             SubjectKind::Post => self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
                                 AND (reply_to = ?2 OR topic = ?2))

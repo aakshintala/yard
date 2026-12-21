@@ -6,6 +6,7 @@
 //! Edit it for: a helper two areas share; an area's own helpers stay in
 //! its file.
 
+mod alert_answers;
 mod attach;
 mod callers;
 mod compaction;
