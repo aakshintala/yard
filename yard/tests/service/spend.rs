@@ -375,6 +375,23 @@ fn status_shows_the_jobs_without_cost_per_step_and_runner() {
         .store
         .finish_job(job.id, JobState::Failed, "not started", None)
         .unwrap();
+    // An explicit not-started log is excluded, while an unknown start remains.
+    let never = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world
+        .store
+        .finish_job(
+            never.id,
+            JobState::Failed,
+            "not started: no usable model",
+            None,
+        )
+        .unwrap();
+    // A stopped job with no handle or harness may still have run.
+    let unknown = world.store.new_job(run, ticket, JobKind::Fix).unwrap();
+    world
+        .store
+        .finish_job(unknown.id, JobState::Failed, "stopped", None)
+        .unwrap();
     // A job stopped before its handle was stored still ran on its harness:
     // it is counted, under that runner.
     let stopped = world.store.new_job(run, ticket, JobKind::Fix).unwrap();
@@ -427,7 +444,7 @@ fn status_shows_the_jobs_without_cost_per_step_and_runner() {
                 "fiber": {"count": 2, "before_source": 1},
             },
             "diagnose": {"unknown": {"count": 1, "before_source": 0}},
-            "fix": {"claude": {"count": 1, "before_source": 0}},
+            "fix": {"claude": {"count": 1, "before_source": 0}, "unknown": {"count": 1, "before_source": 0}},
         })
     );
     // The two builds have a costed build to take a median from; both

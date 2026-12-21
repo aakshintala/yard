@@ -359,9 +359,8 @@ impl Store {
     /// it has none. The spend brake counts such a job at a median, and as $0
     /// when its step has no job with a cost, so this is the blind spot made
     /// visible. A job ended before `cost_source` existed is counted too, and
-    /// apart in `before_source`. A check is not a model job; every other
-    /// ended job with no cost is counted, whether or not it got a handle or
-    /// a harness (one stopped before its handle was stored has neither).
+    /// apart in `before_source`. Checks and jobs whose log explicitly says
+    /// they never started are excluded. An unknown start is still counted.
     pub fn jobs_without_cost(&self) -> Result<CostlessJobs, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT jobs.kind, COALESCE(jobs.harness, 'unknown'), COUNT(*),
@@ -369,11 +368,12 @@ impl Store {
              FROM jobs
              WHERE jobs.kind != ?1 AND jobs.state IS NOT NULL
                AND jobs.cost_usd IS NULL
+               AND (jobs.log IS NULL OR substr(jobs.log, 1, length(?2)) != ?2)
              GROUP BY 1, 2",
         )?;
         let check = super::text(&JobKind::Check)?;
         let mut counts = CostlessJobs::new();
-        let rows = statement.query_map([check], |row| {
+        let rows = statement.query_map(rusqlite::params![check, super::NOT_STARTED], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
