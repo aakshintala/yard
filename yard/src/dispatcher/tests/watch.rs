@@ -298,6 +298,69 @@ fn a_running_job_whose_stored_session_log_is_fresh_is_not_a_stall() {
     assert_eq!(watched.alerts(), Vec::<String>::new());
 }
 
+/// A running job for `id` whose job dir holds a supervisor `lock`, and
+/// whose session log stored a turn at `logged` ms, as a long model turn
+/// leaves it: no ticket event and no `events.jsonl` write since its claim.
+fn job_with_lock(watched: &Watched, dir: &TempDir, id: TicketId, lock: &str, logged: i64) {
+    let run = watched.store.start_run(id, "mac").unwrap();
+    let job = watched
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let jobdir = dir.path().join("jobs").join(&job.key);
+    std::fs::create_dir_all(&jobdir).unwrap();
+    std::fs::write(jobdir.join("lock"), lock).unwrap();
+    watched.store.set_job_handle(job.id, &job.key).unwrap();
+    watched
+        .store
+        .log_append(&job.key, 0, &[json!({"kind": "usage", "at": logged})])
+        .unwrap();
+}
+
+/// t-1266: a job whose ticket has had no event for 45 minutes, whose
+/// supervisor is up and whose session logged a turn 2 minutes ago, is alive
+/// in a long model turn: no stall.
+#[test]
+fn a_live_job_whose_session_logged_a_turn_2_minutes_ago_is_not_a_stall() {
+    let (mut watched, dir) = Watched::new("watch-live-turn");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    watched.tick_after(0);
+    // This test's own process stands in for the job's supervisor.
+    let lock = std::process::id().to_string();
+    job_with_lock(&watched, &dir, id, &lock, 1_000 + 44 * 60_000);
+    watched.tick_after(46);
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+}
+
+/// t-1266: a job whose supervisor is gone is dead, however fresh its session
+/// log: its ticket's 46 quiet minutes raise the stall.
+#[test]
+fn a_dead_job_with_a_fresh_session_log_is_a_stall() {
+    let (mut watched, dir) = Watched::new("watch-dead-job");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    watched.tick_after(0);
+    // A process that ran and was reaped: its pid names no process now.
+    let mut child = crate::testing::command("true").spawn().unwrap();
+    child.wait().unwrap();
+    let lock = child.id().to_string();
+    job_with_lock(&watched, &dir, id, &lock, 1_000 + 44 * 60_000);
+    watched.tick_after(46);
+    let alerts = watched.alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains(&format!("stall:{id}")), "{alerts:?}");
+    assert!(!alerts[0].contains("Its running job"), "{alerts:?}");
+}
+
 /// t-1163: a ticket held with a stale claim and its PR open runs no job and
 /// waits on its hold; that is no stall.
 #[test]
