@@ -440,7 +440,12 @@ fn quoted(t: &Thread, k: &Kit) -> Option<El> {
 pub(super) fn pulled(st: &mut State) -> bool {
     let open = st.nav.entries().to_vec();
     let id = open.iter().rev().find_map(|id| st.screens.iter().find_map(|(screen_id, s)| {
-        (*screen_id == *id).then(|| match s { Screen::Thread(t) => Some(t.id), _ => None }).flatten()
+        (*screen_id == *id)
+            .then_some(match s {
+                Screen::Thread(t) => Some(t.id),
+                _ => None,
+            })
+            .flatten()
     }));
     let Some(id) = id else { return false };
     let Some(t) = find(st, id) else { return false };
