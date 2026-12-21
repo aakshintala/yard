@@ -438,7 +438,12 @@ fn quoted(t: &Thread, k: &Kit) -> Option<El> {
 
 /// Pulling starts a new read, even when a timed read is still out.
 pub(super) fn pulled(st: &mut State) -> bool {
-    let Screen::Thread(t) = st.top_mut() else { return false };
+    let open = st.nav.entries().to_vec();
+    let id = open.iter().rev().find_map(|id| st.screens.iter().find_map(|(screen_id, s)| {
+        (*screen_id == *id).then(|| match s { Screen::Thread(t) => Some(t.id), _ => None }).flatten()
+    }));
+    let Some(id) = id else { return false };
+    let Some(t) = find(st, id) else { return false };
     if !super::pull::pulled(t.scroll.get().0.offset[1], &mut t.pull_armed) || t.pull_busy {
         return false;
     }

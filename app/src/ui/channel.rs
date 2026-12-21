@@ -434,7 +434,7 @@ fn paste(st: &mut State, content: &rune::ClipboardContent, tx: &mut Tx) -> bool 
 
 /// Reads immediately when the open channel is pulled beyond its top.
 pub(super) fn pulled(st: &mut State) -> bool {
-    let Screen::Channel(c) = st.top_mut() else { return false };
+    let Some(c) = find(st) else { return false };
     let offset = c.reach.get().map_or(0.0, |r| r[0]);
     if !super::pull::pulled(offset, &mut c.pull_armed) || c.pull_busy {
         return false;

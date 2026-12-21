@@ -52,13 +52,13 @@ pub struct Home {
     /// Failed or given-up reads since the last one that landed.
     fails: u32,
     /// The list's scroll offset, set as it scrolls: below zero is a pull past the top.
-    pull: Rc<Cell<f32>>,
+    pub(super) pull: Rc<Cell<f32>>,
     /// The large "Yard" is under the top, so the pill shows; set from `pull` each frame.
     pill: bool,
     /// A pull reads once, and again only after the list is back at the top.
     armed: bool,
     /// A read requested by a pull is still out.
-    busy: bool,
+    pub(super) busy: bool,
     /// The last reads got no answer from `yardd`: set by [`TRIES`] failed reads in a row, at
     /// launch or after one that landed; cleared by one that lands. It outlives a read that kept
     /// the last lists, and the Loading of a retry.

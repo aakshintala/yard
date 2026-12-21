@@ -118,7 +118,7 @@ struct Wheel {
 /// Poll Inbox's gesture and mirror the busy state of Home's combined read.
 pub(super) fn pulled(st: &mut State) -> bool {
     let busy = home::pull_busy(st);
-    let Screen::Needs(n) = st.top_mut() else { return false };
+    let Some(n) = st.screens.iter_mut().find_map(|(_, s)| match s { Screen::Needs(n) => Some(n), _ => None }) else { return false };
     let changed = std::mem::replace(&mut n.pull_busy, busy) != busy;
     let pull = super::pull::pulled(n.pull.get(), &mut n.pull_armed);
     if pull && home::pull_read(st) {
@@ -708,14 +708,14 @@ fn quiet(words: &str, k: &Kit) -> El {
         .py(8.0)
 }
 
-fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit, pull: Option<&Needs>) -> El {
+fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit, pull: Option<(Rc<Cell<f32>>, bool)>) -> El {
     let owed = &drawn(owed, &d.writes.held);
     // A list is at most 1000 points wide, centred (console-api.md, "The Mac's shell, from 900px").
     let mut rows = col()
         .w_full()
         .max_w(1000.0)
         .pb(16.0)
-        .children(pull.filter(|n| n.pull_busy).map(|_| row().w_full().justify_center().py(8.0).child(
+        .children(pull.as_ref().filter(|(_, busy)| *busy).map(|_| row().w_full().justify_center().py(8.0).child(
             rune_kit::Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("inbox-pull-spinner"),
         )))
         .child(heading("Needs you", "inbox-needs", k));
@@ -740,8 +740,8 @@ fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, mac
     finish(rows.children(unread.into_iter().map(|u| unread_entry(u, k))), pull)
 }
 
-fn finish(rows: El, pull: Option<&Needs>) -> El {
-    let offset = pull.map(|n| Rc::clone(&n.pull)).unwrap_or_default();
+fn finish(rows: El, pull: Option<(Rc<Cell<f32>>, bool)>) -> El {
+    let offset = pull.map(|(offset, _)| offset).unwrap_or_default();
     col()
         .key("needs-list")
         .w_full()
@@ -864,7 +864,7 @@ fn screen(
     back: bool,
     wide: bool,
     device: &Device,
-    pull: Option<&Needs>,
+    pull: Option<(Rc<Cell<f32>>, bool)>,
 ) -> El {
     let mut top = card::bar(device);
     if back {
@@ -910,7 +910,7 @@ fn screen(
 
 pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
     let wide = device.pane[0] >= super::WIDE;
-    screen(&n.owed, n.unread.as_deref(), &n.nav, &n.dismiss, k, back, wide, device, Some(n))
+    screen(&n.owed, n.unread.as_deref(), &n.nav, &n.dismiss, k, back, wide, device, Some((Rc::clone(&n.pull), n.pull_busy)))
 }
 
 /// The main column on the Mac before a place is picked: Needs you, from Home's read, in the
@@ -921,7 +921,7 @@ pub fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
         Read::Ready(lists) => match &lists.needs {
             Some(n) => {
                 let unread = lists.unread.as_deref();
-                screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true, device, None)
+                screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true, device, Some((Rc::clone(&home.pull), home.busy)))
             }
             None => waiting(true, Some(home::needs_failed(k)), k, device),
         },
