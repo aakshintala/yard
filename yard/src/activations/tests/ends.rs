@@ -618,3 +618,32 @@ fn a_job_the_supervisor_cancelled_while_yardd_was_down_ends_as_a_timeout() {
     assert_eq!(h.row(id).end_reason, Some(EndReason::Timeout));
     assert_eq!(h.row(restart).retry_of, Some(id));
 }
+
+/// t-1269: a role that answers an alert in a related ticket's thread, not
+/// the alert's own, leaves the alert open: the activation ends `unsettled`
+/// and a second one is started on the same alert.
+#[test]
+fn a_reply_outside_the_alerts_thread_starts_no_second_activation() {
+    let mut h = harness("");
+    let t1 = ticket(&h.store, "one", &[]).id;
+    let t2 = ticket(&h.store, "two", &[]).id;
+    h.jobs.hold(true);
+    let alert = NewPost {
+        sender: "yardd".to_string(),
+        addressee: Some(ROLE.to_string()),
+        kind: PostKind::Alert,
+        ticket: Some(t1),
+        reply_to: None,
+        body: "t-1 stalled".to_string(),
+    };
+    h.store.new_post(&alert).unwrap();
+    let [id] = h.tick().try_into().unwrap();
+    h.writing(Some(id));
+    h.post_on(ROLE, "surveyor", t2);
+    h.writing(None);
+    h.jobs.hold(false);
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
+    assert!(h.tick().is_empty());
+    assert_eq!(h.rows().len(), 1);
+}

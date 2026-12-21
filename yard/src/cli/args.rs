@@ -626,10 +626,13 @@ pub enum CommitmentCommand {
         role: String,
         /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked,
         /// ticket:<id>:parked:<reason>, post:<kind>, post:<kind>:<ticket>,
-        /// topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ> (UTC), or in:<n>m,
-        /// in:<n>h, in:<n>d (stored as at:). With --repeat: ticket:*:new,
-        /// ticket:*:closed, ticket:*:merged, ticket:*:parked[:<reason>],
-        /// post:<kind> (not post:due), every:<n>h or every:<n>d.
+        /// topic:<id>:closed, live:<ticket> (its merge is in the running
+        /// yardd), job:<id>:ended, ticket:<id>:job_ended, host:<name>:free,
+        /// deploy:done, or, for a deadline only, at:<YYYY-MM-DDTHH:MMZ>
+        /// (UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:). With --repeat:
+        /// ticket:*:new, ticket:*:closed, ticket:*:merged,
+        /// ticket:*:parked[:<reason>], post:<kind> (not post:due),
+        /// every:<n>h or every:<n>d.
         #[arg(long)]
         when: String,
         /// What to do when it fires, at most 400 bytes.
