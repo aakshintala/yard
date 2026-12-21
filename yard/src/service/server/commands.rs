@@ -604,18 +604,6 @@ impl Server {
                     caller.actor.name()
                 )));
             };
-            // Worktrees and pushes use the service host's git. Gates need
-            // a runner operation of their own; never run one as yardd.
-            if config.remote(&config.service.host)
-                && edit
-                    .gate
-                    .as_ref()
-                    .is_some_and(|gate| !gate.trim().is_empty())
-            {
-                return Err(CliError::Service(
-                    "yard job run --edit: --gate does not run on a worker-backed service host yet (t-1280)".to_string(),
-                ));
-            }
             let store = Store::open_configured(&config, self.clock.clone())?
                 .with_caller(&caller.actor.name());
             let jobs = self

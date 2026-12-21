@@ -49,6 +49,48 @@ fn draft_text(rt: &mut Runtime<State>) -> String {
 }
 
 #[test]
+fn pulling_a_thread_starts_a_read_and_waits_for_it() {
+    let fake = Arc::new(Fake::console());
+    let mut thread: serde_json::Value = serde_json::from_str(
+        crate::fixtures::thread::serve("/api/topics/10").unwrap(),
+    ).unwrap();
+    thread["posts"] = serde_json::json!([thread["posts"][0].clone()]);
+    fake.serve("/api/topics/10", thread.to_string());
+    let mut rt = opened(&fake, PHONE, 10);
+    fake.hold_reads("/api/topics/10");
+    let before = fake.asked().len();
+    crate::ui_tests::pull_down(&mut rt);
+    for _ in 0..10 {
+        if fake.blocked() > 0 { break; }
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(fake.blocked() > 0, "the gesture held its read within a few frames");
+    assert!(fake.asked().len() > before, "the gesture starts a thread read before its timer");
+    assert!(has(&rt, "thread-pull-spinner"));
+    rt.update(|_, tx| tx.scroll_to_instant("thread-posts", 0.0, 0.0));
+    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    let asked = fake.asked().len();
+    crate::ui_tests::pull_down(&mut rt);
+    for _ in 0..10 { rt.frame(1.0 / 60.0); }
+    assert_eq!(fake.asked().len(), asked, "a second pull while busy starts no read");
+    assert!(has(&rt, "thread-pull-spinner"), "the first read remains visibly busy");
+    fake.release_reads();
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy));
+    assert!(!has(&rt, "thread-pull-spinner"));
+
+    let posts_before = texts(&rt);
+    rt.update(|_, tx| tx.scroll_to_instant("thread-posts", 0.0, 0.0));
+    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    let asked_before_failure = fake.asked().len();
+    fake.fail_reads("/api/topics/10", Some(500));
+    crate::ui_tests::pull_down(&mut rt);
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy));
+    assert!(fake.asked().len() > asked_before_failure, "the failed pull issued a read");
+    assert!(!has(&rt, "thread-pull-spinner"));
+    assert_eq!(texts(&rt), posts_before, "a failed refresh keeps the thread posts");
+}
+
+#[test]
 fn the_reply_box_starts_empty_with_its_empty_text() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 10);

@@ -13,9 +13,11 @@
 //! keyboard focus is in it, as Notification Center does; a click sends the same write (t-1159).
 //! Select draws none: a click on a row there chooses it.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{El, GesturePhase, ScrollSpec, Tx, WheelEvent, col, el, row, text};
+use rune::{El, GesturePhase, ScrollPos, ScrollSpec, Tx, WheelEvent, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState};
 
 use super::card;
@@ -37,6 +39,9 @@ pub struct Needs {
     pub unread: Option<Vec<Unread>>,
     /// The nav read with them: the marks and the channels' names.
     nav: Nav,
+    pull: Rc<Cell<f32>>,
+    pull_armed: bool,
+    pull_busy: bool,
     /// Its swipe, Select and their writes.
     pub(super) dismiss: Dismissing,
 }
@@ -48,6 +53,9 @@ impl Needs {
             owed,
             unread: None,
             nav,
+            pull: Rc::default(),
+            pull_armed: true,
+            pull_busy: false,
             dismiss,
         }
     }
@@ -105,6 +113,19 @@ struct Wheel {
     /// When its last event came, and the speed it moved at then, in points a second.
     at: f64,
     speed: f32,
+}
+
+/// Poll Inbox's gesture and mirror the busy state of Home's combined read.
+pub(super) fn pulled(st: &mut State) -> bool {
+    let busy = home::pull_busy(st);
+    let Some(n) = st.screens.iter_mut().find_map(|(_, s)| match s { Screen::Needs(n) => Some(n), _ => None }) else { return false };
+    let changed = std::mem::replace(&mut n.pull_busy, busy) != busy;
+    let pull = super::pull::pulled(n.pull.get(), &mut n.pull_armed);
+    if pull && home::pull_inbox_read(st) {
+        if let Screen::Needs(n) = st.top_mut() { n.pull_busy = true; }
+        return true;
+    }
+    changed
 }
 
 /// Gives every Needs you drawn the writes `State` holds.
@@ -687,13 +708,16 @@ fn quiet(words: &str, k: &Kit) -> El {
         .py(8.0)
 }
 
-fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit) -> El {
+fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, mac: bool, k: &Kit, pull: Option<(Rc<Cell<f32>>, bool)>) -> El {
     let owed = &drawn(owed, &d.writes.held);
     // A list is at most 1000 points wide, centred (console-api.md, "The Mac's shell, from 900px").
     let mut rows = col()
         .w_full()
         .max_w(1000.0)
         .pb(16.0)
+        .children(pull.as_ref().filter(|(_, busy)| *busy).map(|_| row().w_full().justify_center().py(8.0).child(
+            rune_kit::Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("inbox-pull-spinner"),
+        )))
         .child(heading("Needs you", "inbox-needs", k));
     if let Some(line) = recorded(nav, k) {
         rows = rows.child(line);
@@ -707,16 +731,17 @@ fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, mac
         // No read of it has landed: not "All read.", which would claim what is not known.
         return finish(rows.child(
             quiet("Unread could not be read.", k).key("unread-unknown"),
-        ));
+        ), pull);
     };
     
     if unread.is_empty() {
         rows = rows.child(quiet("All read.", k).key("all-read"));
     }
-    finish(rows.children(unread.into_iter().map(|u| unread_entry(u, k))))
+    finish(rows.children(unread.into_iter().map(|u| unread_entry(u, k))), pull)
 }
 
-fn finish(rows: El) -> El {
+fn finish(rows: El, pull: Option<(Rc<Cell<f32>>, bool)>) -> El {
+    let offset = pull.map(|(offset, _)| offset).unwrap_or_default();
     col()
         .key("needs-list")
         .w_full()
@@ -724,6 +749,8 @@ fn finish(rows: El) -> El {
         .min_h(0.0)
         .items_center()
         .scroll(ScrollSpec::default())
+        .always_bounce_y(true)
+        .on_scroll_offset(move |at: ScrollPos| offset.set(at.offset[1]))
         .child(rows)
 }
 
@@ -837,6 +864,7 @@ fn screen(
     back: bool,
     wide: bool,
     device: &Device,
+    pull: Option<(Rc<Cell<f32>>, bool)>,
 ) -> El {
     let mut top = card::bar(device);
     if back {
@@ -874,7 +902,7 @@ fn screen(
         .children(card::on(device).then(|| card::rule(device, k)))
         // The card's clip is inside its hairline: a swipe's Dismiss at the list's edge keeps 1 in.
         .child(card::follow(
-            list(owed, unread, nav, d, !device.phone, k).pr(if card::on(device) { 1.0 } else { 0.0 }),
+            list(owed, unread, nav, d, !device.phone, k, pull).pr(if card::on(device) { 1.0 } else { 0.0 }),
             device,
         ))
         .children((wide && d.selecting).then(|| bar(owed, d, false, k)))
@@ -882,7 +910,7 @@ fn screen(
 
 pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
     let wide = device.pane[0] >= super::WIDE;
-    screen(&n.owed, n.unread.as_deref(), &n.nav, &n.dismiss, k, back, wide, device)
+    screen(&n.owed, n.unread.as_deref(), &n.nav, &n.dismiss, k, back, wide, device, Some((Rc::clone(&n.pull), n.pull_busy)))
 }
 
 /// The main column on the Mac before a place is picked: Needs you, from Home's read, in the
@@ -893,26 +921,32 @@ pub fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
         Read::Ready(lists) => match &lists.needs {
             Some(n) => {
                 let unread = lists.unread.as_deref();
-                screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true, device)
+                screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true, device, Some((Rc::clone(&home.inbox_pull), home.inbox_busy)))
             }
-            None => waiting(true, Some(home::needs_failed(k)), k, device),
+            None => waiting(true, Some(home::needs_failed(k)), k, device, Some((Rc::clone(&home.inbox_pull), home.inbox_busy))),
         },
-        Read::Loading => waiting(false, None, k, device),
-        Read::Failed => waiting(true, None, k, device),
+        Read::Loading => waiting(false, None, k, device, Some((Rc::clone(&home.inbox_pull), home.inbox_busy))),
+        Read::Failed => waiting(true, None, k, device, Some((Rc::clone(&home.inbox_pull), home.inbox_busy))),
     }
 }
 
 /// Inbox's header with `Loading` or the failure as its quiet line, over `body`.
-fn waiting(failed: bool, body: Option<El>, k: &Kit, device: &Device) -> El {
+fn waiting(failed: bool, body: Option<El>, k: &Kit, device: &Device, pull: Option<(Rc<Cell<f32>>, bool)>) -> El {
     let title = card::title("Inbox", device, k).key("inbox-title").fit(k);
     let top = card::bar(device).child(card::words(title, card::waiting(failed, device, k)));
+    let busy = pull.as_ref().is_some_and(|(_, busy)| *busy);
+    let body = col()
+        .children(busy.then(|| row().w_full().justify_center().py(8.0).child(
+            rune_kit::Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("inbox-pull-spinner"),
+        )))
+        .children(body);
     col()
         .key("needs")
         .w_full()
         .h_full()
         .child(top)
         .children(card::on(device).then(|| card::rule(device, k)))
-        .children(body)
+        .child(card::follow(finish(body, pull), device))
 }
 
 #[cfg(test)]

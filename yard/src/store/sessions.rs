@@ -148,6 +148,7 @@ fn session_key(
         (None, SubjectKind::Post, Some(id)) => {
             ("post", format!("post:{id}"), Some(format!("topic:{id}")))
         }
+        (None, SubjectKind::Alerts, _) => ("alerts", format!("activation:{activation}"), None),
         (None, SubjectKind::Improve, _) => ("improve", format!("activation:{activation}"), None),
         _ => ("due", format!("activation:{activation}"), None),
     }
@@ -322,7 +323,7 @@ impl Store {
         ticket: Option<TicketId>,
     ) -> Result<Option<RoleSession>, StoreError> {
         let (kind, key, other) = self.session_key_of(role, subject, ticket, 0)?;
-        if matches!(kind, "due" | "improve") {
+        if matches!(kind, "due" | "improve" | "alerts") {
             return Ok(None);
         }
         Ok(self

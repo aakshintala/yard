@@ -144,6 +144,23 @@ impl Git for RemoteGit {
         )
     }
 
+    fn run_job_gate(
+        &self,
+        repo: &str,
+        job: i64,
+        gate: &str,
+        timeout: std::time::Duration,
+    ) -> Result<crate::store::GateResult, PortError> {
+        self.job_call(
+            job,
+            JobGitCall::Gate {
+                repo: repo.into(),
+                command: gate.into(),
+                timeout_secs: timeout.as_secs(),
+            },
+        )
+    }
+
     fn remove_job_worktree(&self, repo: &str, job: i64) -> Result<(), PortError> {
         self.job_call(job, JobGitCall::Remove { repo: repo.into() })
     }

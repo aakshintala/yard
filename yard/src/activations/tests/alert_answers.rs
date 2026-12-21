@@ -1,31 +1,36 @@
-//! An alert the role answers outside the alert's own thread (t-1269,
-//! D-1269-1): a post on its ticket, or the action it names, marks it
-//! answered, so it wakes the role no more; only an alert a role resolves is
-//! resolved by it.
+//! Reply-only delivery of batched alerts (D-1281-3 supersedes t-1269 for
+//! batches). Unrelated ticket posts and actions do not acknowledge a member;
+//! replies never resolve the condition or a role-resolved alert implicitly.
 
 use super::*;
 use crate::store::alerts::{AlertKind, Raise};
 use crate::store::cards::Card;
 
+fn sweep(h: &Harness) {
+    let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+    h.clock.advance(Duration::from_millis(ms as u64));
+}
+
 impl Harness {
-    /// `yardd`'s alert to the role on `ticket`, and the activation it
-    /// started, still running.
     fn alerted(&self, ticket: TicketId) -> (i64, i64) {
         self.jobs.hold(true);
-        let alert = NewPost {
-            sender: "yardd".to_string(),
-            addressee: Some(ROLE.to_string()),
-            kind: PostKind::Alert,
-            ticket: Some(ticket),
-            reply_to: None,
-            body: "t-1 stalled".to_string(),
-        };
-        let alert = self.store.new_post(&alert).unwrap().id;
+        let alert = self
+            .store
+            .new_post(&NewPost {
+                sender: "yardd".into(),
+                addressee: Some(ROLE.into()),
+                kind: PostKind::Alert,
+                ticket: Some(ticket),
+                reply_to: None,
+                body: "t-1 stalled".into(),
+            })
+            .unwrap()
+            .id;
+        sweep(self);
         let [id] = self.tick().try_into().unwrap();
         (alert, id)
     }
 
-    /// Let the running activation exit cleanly, and return its end.
     fn exit(&self, id: i64) -> EndReason {
         self.jobs.hold(false);
         self.tick();
@@ -35,8 +40,8 @@ impl Harness {
 
 fn card() -> Card {
     Card {
-        first: "Flywheel failed twice on t-1".to_string(),
-        means: "One ticket waits.".to_string(),
+        first: "Flywheel failed twice on t-1".into(),
+        means: "One ticket waits.".into(),
         act: Vec::new(),
         controls: Vec::new(),
         evidence: Vec::new(),
@@ -45,48 +50,43 @@ fn card() -> Card {
     }
 }
 
-/// The role posts on the alert's ticket, from no activation: the alert is
-/// answered and the activation ends settled, with no second one.
 #[test]
-fn a_post_on_the_alerts_ticket_answers_it() {
+fn a_post_on_the_alerts_ticket_does_not_answer_a_batch_member() {
     let h = harness("");
-    let t1 = ticket(&h.store, "one", &[]).id;
-    let (_, id) = h.alerted(t1);
-    h.post_on(ROLE, "surveyor", t1);
-    assert_eq!(h.exit(id), EndReason::Settled);
+    let t = ticket(&h.store, "one", &[]).id;
+    let (alert, id) = h.alerted(t);
+    h.post_on(ROLE, "surveyor", t);
+    assert_eq!(h.exit(id), EndReason::Unsettled);
+    assert!(!h.store.alert_delivery_answered(alert).unwrap());
     assert!(h.tick().is_empty());
     assert_eq!(h.rows().len(), 1);
 }
 
-/// A post on the ticket written before the alert is no answer to it.
 #[test]
 fn a_post_on_the_ticket_before_the_alert_does_not_answer_it() {
     let h = harness("");
-    let t1 = ticket(&h.store, "one", &[]).id;
-    h.post_on(ROLE, "surveyor", t1);
+    let t = ticket(&h.store, "one", &[]).id;
+    h.post_on(ROLE, "surveyor", t);
     h.tick();
     h.clock.advance(Duration::from_secs(60));
     let before = h.rows().len();
-    let (_, id) = h.alerted(t1);
+    let (_, id) = h.alerted(t);
     assert_eq!(h.exit(id), EndReason::Unsettled);
-    assert_eq!(h.rows().len(), before + 2, "the unsettled end is resumed");
+    assert_eq!(h.rows().len(), before + 1, "no in-batch retry");
 }
 
-/// Option A: another role's post on the ticket answers no alert it was
-/// never sent.
 #[test]
 fn another_roles_post_on_the_ticket_does_not_answer_it() {
     let h = harness("");
-    let t1 = ticket(&h.store, "one", &[]).id;
-    let (_, id) = h.alerted(t1);
-    h.post_on("surveyor", "all", t1);
+    let t = ticket(&h.store, "one", &[]).id;
+    let (alert, id) = h.alerted(t);
+    h.post_on("surveyor", "all", t);
     assert_eq!(h.exit(id), EndReason::Unsettled);
+    assert!(!h.store.alert_delivery_answered(alert).unwrap());
 }
 
-/// The action the alert names, recorded by the role on its ticket: an
-/// unpark, a stop, a settle or a close request.
 #[test]
-fn the_action_the_alert_names_answers_it() {
+fn ticket_actions_do_not_answer_a_batch_member() {
     for (name, payload) in [
         ("unparked", json!({"by": ROLE})),
         ("job.stopped", json!({"job": 1, "by": ROLE})),
@@ -94,82 +94,73 @@ fn the_action_the_alert_names_answers_it() {
         ("close.requested", json!({"reason": "done", "by": ROLE})),
     ] {
         let h = harness("");
-        let t1 = ticket(&h.store, "one", &[]).id;
-        let (_, id) = h.alerted(t1);
-        h.store.append_event(t1, name, &payload).unwrap();
-        assert_eq!(h.exit(id), EndReason::Settled, "{name}");
+        let t = ticket(&h.store, "one", &[]).id;
+        let (alert, id) = h.alerted(t);
+        h.store.append_event(t, name, &payload).unwrap();
+        assert_eq!(h.exit(id), EndReason::Unsettled, "{name}");
+        assert!(!h.store.alert_delivery_answered(alert).unwrap(), "{name}");
         assert!(h.tick().is_empty(), "{name}");
     }
 }
 
-/// The same action by another role is no answer from this one.
 #[test]
 fn another_roles_unpark_does_not_answer_it() {
     let h = harness("");
-    let t1 = ticket(&h.store, "one", &[]).id;
-    let (_, id) = h.alerted(t1);
+    let t = ticket(&h.store, "one", &[]).id;
+    let (alert, id) = h.alerted(t);
     h.store
-        .append_event(t1, "unparked", &json!({"by": "surveyor"}))
+        .append_event(t, "unparked", &json!({"by": "surveyor"}))
         .unwrap();
     assert_eq!(h.exit(id), EndReason::Unsettled);
+    assert!(!h.store.alert_delivery_answered(alert).unwrap());
 }
 
-/// A reply with `--reply-to` the alert still answers it, as before.
 #[test]
-fn a_reply_to_the_alert_answers_it() {
+fn a_reply_to_the_alert_answers_it_without_resolving_it() {
     let h = harness("");
-    let t1 = ticket(&h.store, "one", &[]).id;
-    let (alert, id) = h.alerted(t1);
+    let t = ticket(&h.store, "one", &[]).id;
+    let (alert, id) = h.alerted(t);
     h.post(ROLE, "", PostKind::Post, Some(alert));
     assert_eq!(h.exit(id), EndReason::Settled);
+    assert!(h.store.alert_delivery_answered(alert).unwrap());
+    assert!(h.store.topic(alert).unwrap().open);
+    sweep(&h);
+    assert!(h.tick().is_empty());
 }
 
-/// A failed activation's alert, one a role resolves, is resolved by the
-/// role's post on its ticket, and its time limit with it.
 #[test]
-fn a_post_on_its_ticket_resolves_a_failed_activation_alert() {
+fn a_post_on_its_ticket_does_not_resolve_a_failed_activation_alert() {
     let h = harness("[alerts]\nactivation_failed = \"flywheel\"\n");
-    let t1 = ticket(&h.store, "one", &[]).id;
+    let t = ticket(&h.store, "one", &[]).id;
     h.jobs.hold(true);
     let alert = h
         .store
         .raise_alert(Raise {
             kind: AlertKind::ActivationFailed,
-            key: "failed surveyor".to_string(),
+            key: "failed surveyor".into(),
             card: card(),
-            ticket: Some(t1),
-            subject: Some("surveyor".to_string()),
+            ticket: Some(t),
+            subject: Some("surveyor".into()),
             away: None,
         })
         .unwrap()
         .expect("an alert");
     assert_eq!(alert.addressee, ROLE);
+    sweep(&h);
     let [id] = h.tick().try_into().unwrap();
-    h.post_on(ROLE, "surveyor", t1);
-    assert_eq!(h.exit(id), EndReason::Settled);
-    assert!(!h.store.topic(alert.id).unwrap().open);
-    assert!(h.store.open_alert("failed surveyor").unwrap().is_none());
+    h.post_on(ROLE, "surveyor", t);
+    assert_eq!(h.exit(id), EndReason::Unsettled);
+    assert!(h.store.topic(alert.id).unwrap().open);
+    assert!(h.store.open_alert("failed surveyor").unwrap().is_some());
 }
 
-/// A tools deployment failure has no ticket or role_alerts row. Both a
-/// direct reply and a post elsewhere by its activation resolve its thread.
 #[test]
-fn an_answer_resolves_a_tools_failed_alert() {
+fn only_a_direct_reply_answers_a_tools_failed_alert_and_neither_post_resolves_it() {
     for reply in [true, false] {
         let mut h = harness("");
         h.jobs.hold(true);
-        let alert = h
-            .store
-            .new_post(&NewPost {
-                sender: "yardd".to_string(),
-                addressee: Some(ROLE.to_string()),
-                kind: PostKind::Alert,
-                ticket: None,
-                reply_to: None,
-                body: "Tools deploy 1 failed on a worker".to_string(),
-            })
-            .unwrap()
-            .id;
+        let alert = h.post("yardd", ROLE, PostKind::Alert, None);
+        sweep(&h);
         let [id] = h.tick().try_into().unwrap();
         h.writing(Some(id));
         if reply {
@@ -178,39 +169,55 @@ fn an_answer_resolves_a_tools_failed_alert() {
             h.post(ROLE, "surveyor", PostKind::Post, None);
         }
         h.writing(None);
-        assert_eq!(h.exit(id), EndReason::Settled);
-        assert!(!h.store.topic(alert).unwrap().open, "reply={reply}");
+        assert_eq!(
+            h.exit(id),
+            if reply {
+                EndReason::Settled
+            } else {
+                // Its new thread awaits surveyor; the alert itself is unanswered.
+                EndReason::Waiting
+            }
+        );
+        assert_eq!(h.store.alert_delivery_answered(alert).unwrap(), reply);
+        assert!(h.store.topic(alert).unwrap().open, "reply={reply}");
         assert!(h.tick().is_empty());
     }
 }
 
-/// A condition alert, here a host's, sent to the role as a copy: the
-/// copy's role answers it on its ticket and is woken no more, but the
-/// alert stays open until `yardd` sees the host back.
 #[test]
-fn a_copy_of_a_condition_alert_is_answered_but_stays_open() {
+fn a_copy_of_a_condition_alert_requires_a_reply_and_stays_open() {
     let h = harness("[alerts]\nhost = [\"switchyard\", \"flywheel\"]\n");
     h.store.waiter_opened("switchyard", None).unwrap();
-    let t1 = ticket(&h.store, "one", &[]).id;
+    let t = ticket(&h.store, "one", &[]).id;
     h.jobs.hold(true);
     h.store
         .raise_alert(Raise {
             kind: AlertKind::Host,
-            key: "host box".to_string(),
+            key: "host box".into(),
             card: card(),
-            ticket: Some(t1),
+            ticket: Some(t),
             subject: None,
             away: None,
         })
         .unwrap()
         .expect("an alert");
+    sweep(&h);
     let [id] = h.tick().try_into().unwrap();
-    let copy = h.row(id).subject;
-    h.post_on(ROLE, "all", t1);
+    let batch = h.row(id).subject().unwrap().id.unwrap();
+    let [copy] = h
+        .store
+        .alert_batch_members(batch)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    h.post_on(ROLE, "all", t);
+    assert!(!h.store.alert_delivery_answered(copy).unwrap());
+    h.post(ROLE, "", PostKind::Post, Some(copy));
     assert_eq!(h.exit(id), EndReason::Settled);
     assert!(h.tick().is_empty());
-    let copy: i64 = copy.trim_start_matches("post:").parse().unwrap();
     assert_eq!(h.store.post(copy).unwrap().addressee, ROLE);
     assert!(h.store.topic(copy).unwrap().open);
     assert!(h.store.open_alert("host box").unwrap().is_some());
+    sweep(&h);
+    assert!(h.tick().is_empty());
 }

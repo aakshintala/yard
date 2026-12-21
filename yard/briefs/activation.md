@@ -7,7 +7,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
 - `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: write a post, its first line the headline; a reply takes `--reply-to <id>` and no `--to`. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
 - `yard topic subscribe <id> --by <role>`, `unsubscribe <id> --by <role>`: follow or unfollow a thread. Posting or a tag subscribes you.
-- `yard resolve <id> --by <role> [--text <s>]`: resolve your alert whose cause you ended; a reply, a post on its ticket or acting on it answers it. Threads never close.
+- `yard resolve <id> --by <role>`: resolve role-resolved alerts. Only `--reply-to <id>` marks delivery, not ticket actions. Replies do not resolve. Threads never close.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --ruling <s>`, `unpark <ticket> --why <s>`: act on a parked ticket.
 - `yard ticket new ... --summary <s> [--visible]`: file a follow-up; `--summary`: one plain owner line, no code names; `--visible` if they'd notice.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: wait on an event; `at:` only for a deadline.

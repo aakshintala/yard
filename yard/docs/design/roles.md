@@ -508,8 +508,7 @@ An activation is one session `yardd` starts for one subject.
 
 ### Alert sweeps (t-1281, D-1281-1 and D-1281-3)
 
-This is the delivery design; t-1282 prepares storage only, leaving existing
-activation routing unchanged until the delivery slice lands. Prepared tables:
+Delivery is active in t-1283, on the storage prepared by t-1282.
 `alert_delivery` keeps each alert post, recipient role and answering reply;
 `alert_batches` keeps the role, fixed sweep time and end time;
 `alert_batch_members` keeps the original post membership. Registration is
@@ -563,7 +562,7 @@ Each kind the owner's app or console writes to a role wakes it or is skipped on 
 
 A post from `owner` addressed to `all` follows t-1147. A settled thread still starts its subscribers for a later post, busy or idle, as an open one does (a busy role's running activation goes again); a settled park starts nothing. While a live session is attached to the thread, none of this starts anything (section 8).
 
-An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role subscribed, as console-api.md (Alerts a role acts on) sets out. It starts one `post` activation; the `topic` trigger does not fire for a root `yardd` wrote as an alert.
+An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role subscribed, as console-api.md (Alerts a role acts on) sets out. It waits for the alert sweep above, except second-review alerts and their reminders, which start a `post` activation immediately. The `topic` and `wake_on` triggers do not bypass batching for a root yardd alert addressed to an activating role.
 
 ### The brief
 
@@ -622,7 +621,7 @@ The session ends when its process exits. The preamble tells it to stop once the 
 | `compacted` | The harness compacted the session and `yard activation restore` did not record it (section 10); the session is reset |
 | `interrupted` | `yardd` found it still running when it started (the new run never saw it alive), and its job had ended `lost` (its supervisor went with no exit recorded) because `yardd` stopped or restarted. A job that ends `lost` while `yardd` stays up is a real fault and ends `failed` (D-1114-1) |
 
-An alert `yardd` sent the role, the first or a copy, is answered once the role, after the alert, replies to it with `--reply-to`, posts on the alert's ticket, or records an unpark, a job stop, a settle or a close request on that ticket; or once the activation woken on it posts anywhere, such as in a related ticket's thread (t-1269, D-1269-1). An answered alert ends its activation `settled`, so it is not resumed and starts no restart: it wakes that role no more. Another role's post or action answers no alert it was never sent. Answering is not resolving: a condition alert (a host down, a stall, churn, a token cap) stays open until `yardd` sees its cause end, and the owner's time limit keeps running on it. An alert a role resolves, such as an activation that ended badly twice or a `tools_failed` alert, is resolved by the answer at the activation's end, with the line "answered on t-<n>" when it has a ticket, or "answered" otherwise. The activation brief says how a reply answers an alert.
+An alert `yardd` sent a role is delivered only by that role's reply naming the alert post with `--reply-to`; a ticket post or action does not answer it. A reply marks delivery, not resolution: a condition alert stays open until `yardd` sees its cause end, and a role-resolved alert stays open until the role resolves it explicitly with `yard resolve`. The owner's time limit runs until resolution. Alert sweeps above govern batches and unanswered alerts.
 
 A role woken on a post it has nothing to add to, such as a thread another role owns, ends settled without posting by recording a pass: `yard topic pass <post> --why <one line>`, from its activation's token (D-1142-1). The post is the activation's `post` subject, or for a `topic` subject a post by another writer since the role last posted in that topic (the posts that woke it); a pass on any other post is refused. A pass is refused, with that reason, whichever of those posts it names, when one of them is a post the owner addressed to the role by name (`--to <role>`) or wrote in the role's standing topic (section 10): those need a reply. A pass is an alias of `yard activation end --settled --why` that checks those rules: it writes the same declaration (one store path, so `declared`, `declared_why` and `declared_at` hold it, and `pass_post` the post), the last declaration of either command stands, and `yard activation show` and `list` print it as a declared end with the post; it is drawn as no row on the topic, so the owner's threads carry no "nothing to add" lines. A clean exit with a pass ends `settled` as any declared end does, before the rows above are read; an exit that fails still ends `failed`.
 
@@ -956,7 +955,7 @@ The first role moved is the build coordinator: the session that today files yard
 
 ### The coordinator's watch duties
 
-The long session also watched, every 30 minutes, for what no event reports. With no long session, `yardd` reads those conditions itself, with no model session, and raises each as an alert addressed to the coordinator only while it holds (D-1148-1). Each alert starts one `post` activation (section 3); a quiet half hour starts none and costs nothing. pipeline.md section 8 names each condition and its threshold.
+The long session also watched, every 30 minutes, for what no event reports. With no long session, `yardd` reads those conditions itself, with no model session, and raises each as an alert addressed to the coordinator only while it holds (D-1148-1). Alerts wait for the fixed-clock batch described in Alert sweeps (section 3); a quiet half hour starts none and costs nothing. pipeline.md section 8 names each condition and its threshold.
 
 | Duty | The alert | What the coordinator does |
 |---|---|---|

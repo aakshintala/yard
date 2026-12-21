@@ -1115,11 +1115,9 @@ fn a_command_that_changes_a_ticks_work_wakes_the_dispatcher() {
     }
 }
 
-/// t-1211: edit mode makes its worktree with yardd's own git, so it is
-/// refused where the service host runs jobs through a worker, and no
-/// worktree is made.
+/// Gates reach normal edit admission even on a worker-backed service host.
 #[test]
-fn edit_mode_on_a_worker_backed_service_host_refuses_only_a_gate() {
+fn edit_mode_on_a_worker_backed_service_host_accepts_a_gate() {
     use crate::activations::EditAsk;
     use crate::service::actor::{Actor, Caller, Presented};
     let dir = crate::testing::TempDir::new("server", "edit-service-gate");
@@ -1160,22 +1158,8 @@ fn edit_mode_on_a_worker_backed_service_host_refuses_only_a_gate() {
         base: None,
         gate: Some("cargo test".to_string()),
     };
-    let error = server
-        .job_run("model-a", None, None, Some(&edit), &request, &caller)
-        .unwrap_err();
-    assert!(
-        error.to_string().contains(
-            "yard job run --edit: --gate does not run on a worker-backed service host yet (t-1280)"
-        ),
-        "{error}"
-    );
-    assert!(
-        !dir.join("yard.db").exists(),
-        "gate refusal precedes store and worktree creation"
-    );
-    // Both absent and whitespace-only gates pass this guard. This quiet
-    // server has no live adapters, so admission stops later instead.
-    for gate in [None, Some("  ".to_string())] {
+    // This quiet server has no live adapters, so admission stops later.
+    for gate in [None, Some("  ".to_string()), Some("cargo test".to_string())] {
         edit.gate = gate;
         let error = server
             .job_run("model-a", None, None, Some(&edit), &request, &caller)

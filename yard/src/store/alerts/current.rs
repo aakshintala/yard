@@ -136,6 +136,9 @@ impl Store {
         let Some(id) = subject.id else {
             return Ok(true);
         };
+        if subject.kind == SubjectKind::Alerts {
+            return Ok(!self.current_alert_batch_members(id)?.is_empty());
+        }
         if subject.kind == SubjectKind::Park {
             let current = self.park_alert_current(id)?;
             let ticket = self

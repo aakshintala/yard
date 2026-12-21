@@ -90,15 +90,24 @@ fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git
         path.join("widget.txt").exists(),
         "the real runner started the harness in its worktree"
     );
+    config.jobs.path = "/yardd-only-path".into();
+    let expected_path = &lane.worker.config.path;
+    assert_ne!(&config.jobs.path, expected_path);
     let edit = crate::store::EditJob {
         repo: REPO.into(),
         base: "main".into(),
-        gate: None,
-        worktree: path.display().to_string(),
+        gate: Some(format!(
+            "test -f widget.txt && test \"$YARD_DELEGATED\" = 1 && test -z \"$YARD_TOKEN\" && test \"$PATH\" = '{}' && echo passed",
+            expected_path
+        )),
+        worktree: lane.dir.join("not-visible-to-yardd").display().to_string(),
     };
     let result =
         crate::activations::finish_edit(&lane.store, &config, &*git, helper.id, &edit).unwrap();
     assert_eq!(result.error, None);
+    let gate = result.gate.as_ref().unwrap();
+    assert!(gate.passed);
+    assert_eq!(gate.tail, "passed");
     assert_eq!(result.branch, Some(format!("job/{}", helper.id.0)));
     assert!(result.head.is_some());
     assert!(on_remote(
@@ -112,6 +121,71 @@ fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git
         .unwrap()
         .remove_job_worktree(REPO, helper.id.0)
         .unwrap();
+}
+
+#[test]
+fn remote_finish_records_failed_timed_out_and_missing_worktree_gates() {
+    use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
+    let lane = Lane::new("edit-service-gate-failures", "true");
+    let mut config = lane.config.clone();
+    config.service.host = "lane-host".into();
+    let lanes = LiveLanes {
+        config: config.clone().into(),
+        yard: yard_binary(),
+        workers: lane.shared.workers.clone(),
+        tokens: Default::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    let jobs = lanes.activation_jobs().unwrap();
+    let git = lanes.edit_git(REPO).unwrap();
+    for (command, missing, expected) in [
+        ("echo failed; exit 1", false, "failed"),
+        ("sleep 3", false, "the gate was stopped after 1s"),
+        (
+            "echo should-not-run",
+            true,
+            "the worktree is gone, so the gate did not run",
+        ),
+    ] {
+        config.jobs.job_timeout_secs = 60;
+        let helper = crate::activations::run_edit_helper(
+            &lane.store,
+            &config,
+            &*jobs,
+            &*git,
+            "owner",
+            "model-a",
+            "Edit widgets.",
+            &crate::activations::EditAsk {
+                repo: REPO.into(),
+                base: None,
+                gate: None,
+            },
+        )
+        .unwrap();
+        let path = lane
+            .dir
+            .join(format!("worker/worktrees/{REPO}/job-{}", helper.id.0));
+        wait_until("the edit job to end", || {
+            crate::activations::poll_caller_helpers(&lane.store, &*jobs).unwrap();
+            lane.store.helper(helper.id).unwrap().state.is_some()
+        });
+        if missing {
+            fs::remove_dir_all(&path).unwrap();
+        }
+        config.jobs.job_timeout_secs = 1;
+        let edit = crate::store::EditJob {
+            repo: REPO.into(),
+            base: "main".into(),
+            gate: Some(command.into()),
+            worktree: lane.dir.join("not-visible-to-yardd").display().to_string(),
+        };
+        let result =
+            crate::activations::finish_edit(&lane.store, &config, &*git, helper.id, &edit).unwrap();
+        let gate = result.gate.unwrap();
+        assert!(!gate.passed, "{command}");
+        assert!(gate.tail.contains(expected), "{command}: {}", gate.tail);
+    }
 }
 
 #[test]
