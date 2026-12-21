@@ -468,7 +468,7 @@ mod tests {
             .log_append("t-0-activation-5-1", 0, &[event.clone(), later.clone()])
             .unwrap();
         store
-            .log_append("t-0-activation-5-3", 0, &[event.clone()])
+            .log_append("t-0-activation-5-3", 0, std::slice::from_ref(&event))
             .unwrap();
         store.log_append("t-0-activation-5-5", 0, &[event]).unwrap();
         store
