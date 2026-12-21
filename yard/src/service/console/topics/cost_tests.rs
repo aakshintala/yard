@@ -44,6 +44,9 @@ fn store(closed: usize) -> Store {
     said(&store, PostKind::Question, "flywheel", OWNER, None);
     let asked = post(&store, OWNER, "switchyard", None);
     post(&store, "switchyard", "", Some(asked));
+    for _ in 0..100 {
+        post(&store, OWNER, "", Some(asked));
+    }
     let settled = post(&store, OWNER, "flywheel", None);
     store.resolve_topic(settled, YARDD, None).unwrap();
     post(&store, "flywheel", "", Some(settled));
@@ -65,6 +68,47 @@ fn reads(store: &mut Store) -> Vec<(&'static str, (usize, usize), Value)> {
             (name, work.taken(), reply)
         })
         .collect()
+}
+
+#[test]
+fn list_cost_ignores_closed_history() {
+    fn work(closed: usize, query: &str) -> (usize, usize) {
+        let mut store = store(closed);
+        let counted = count_work(&mut store);
+        super::list(&store, &ROLES, &super::Query::parse(query).unwrap()).unwrap();
+        counted.taken()
+    }
+    for query in ["state=open", "state=closed", "state=any"] {
+        let (small, big) = (work(40, query), work(400, query));
+        assert!(big.0 * 5 <= small.0 * 6, "{query}: {small:?} versus {big:?}");
+        assert!(big.1 * 5 <= small.1.max(1) * 6, "{query}: {small:?} versus {big:?}");
+    }
+}
+
+#[test]
+fn direct_cost_ignores_closed_history() {
+    fn work(closed: usize) -> (usize, usize) {
+        let mut store = store(closed);
+        let counted = count_work(&mut store);
+        super::direct(&store, &ROLES, "flywheel", None).unwrap();
+        counted.taken()
+    }
+    let (small, big) = (work(40), work(400));
+    assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
+}
+
+#[test]
+fn mark_all_cost_ignores_closed_history() {
+    fn work(closed: usize) -> (usize, usize) {
+        let mut store = store(closed);
+        let counted = count_work(&mut store);
+        super::channel::mark(&store, &ROLES, super::channel::Channel::Role("flywheel".into())).unwrap();
+        counted.taken()
+    }
+    let (small, big) = (work(40), work(400));
+    assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
 }
 
 #[test]

@@ -962,7 +962,7 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
         _ => thread.last().id,
     };
     let mut open_rows = Vec::new();
-    visit_threads(store, |thread| {
+    let mut visit = |thread: Thread| {
         unread.add(&thread);
         if !keep(&thread) {
             return Ok(());
@@ -1000,7 +1000,14 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
             }
         }
         Ok(())
-    })?;
+    };
+    if query.state == State::Open {
+        for thread in live_threads(store)? {
+            visit(thread)?;
+        }
+    } else {
+        visit_threads(store, visit)?;
+    }
     let next_before = match query.state {
         _ if query.started => {
             let next = listed
