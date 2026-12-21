@@ -627,6 +627,9 @@ fn open_pr_can_inspect_ci_with_an_open_blocker() {
         .claim(id, &holder(&config.service.host), Duration::from_secs(3600))
         .unwrap();
     store
+        .append_event(id, "push.done", &json!({"commit": "abc"}))
+        .unwrap();
+    store
         .append_event(id, "open_pr.done", &json!({"pr": 1}))
         .unwrap();
     store.block(id, blocker).unwrap();
@@ -671,9 +674,9 @@ fn a_pushed_ticket_with_a_blocker_can_be_claimed_again() {
     );
 }
 
-/// A lapsed claim remains evidence that work began, so recovery can reclaim it.
+/// A claim and saved work without a pushed head cannot pass a blocker.
 #[test]
-fn a_blocked_ticket_with_a_lapsed_claim_can_recover() {
+fn a_blocked_ticket_with_a_lapsed_claim_and_saved_work_cannot_recover() {
     let (config, _dir) = config("blocked-lapsed");
     let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -684,9 +687,40 @@ fn a_blocked_ticket_with_a_lapsed_claim_can_recover() {
         .claim(id, &holder(&config.service.host), Duration::from_secs(1))
         .unwrap();
     store.block(id, blocker).unwrap();
-    fake.step(Timestamp(3_000));
+    let shared = Arc::new(Shared::new(1));
+    for saved in [false, true] {
+        if saved {
+            fake.step(Timestamp(3_000));
+            assert!(
+                !store
+                    .ready_list()
+                    .unwrap()
+                    .iter()
+                    .any(|ticket| ticket.id == id)
+            );
+            store
+                .append_event(id, "wip.saved", &json!({"saved": "branch"}))
+                .unwrap();
+        }
+        let result = admit(
+            &store,
+            &config,
+            &Failing,
+            &shared,
+            id,
+            None,
+            &mut Default::default(),
+        )
+        .unwrap();
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|reason| reason.contains("blocked")),
+            "{result:?}"
+        );
+    }
     assert!(
-        store
+        !store
             .ready_list()
             .unwrap()
             .iter()
@@ -695,11 +729,11 @@ fn a_blocked_ticket_with_a_lapsed_claim_can_recover() {
     assert!(
         store
             .claim(id, &holder(&config.service.host), Duration::from_secs(60))
-            .is_ok()
+            .is_err()
     );
 }
 
-/// An unparked ticket already claimed continues despite a blocker; a close
+/// An unparked ticket with a pushed head continues despite a blocker; a close
 /// request also runs past its blocker.
 #[test]
 fn a_held_unparked_ticket_continues_with_an_open_blocker() {
@@ -716,6 +750,9 @@ fn a_held_unparked_ticket_continues_with_an_open_blocker() {
             &holder(&config.service.host),
             Duration::from_secs(3600),
         )
+        .unwrap();
+    store
+        .append_event(held, "push.done", &json!({"commit": "abc"}))
         .unwrap();
     let park = json!({"reason": "nothing_built", "step": "build", "seen": "", "logs": []});
     store.append_event(held, "parked", &park).unwrap();

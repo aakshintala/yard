@@ -1541,7 +1541,7 @@ impl Store {
     }
 
     /// The ready list: open tickets with no live claim and no hold. A blocker
-    /// excludes a ticket unless it has a claim or pushed head. Ordered by
+    /// excludes a ticket unless it has a pushed head. Ordered by
     /// [`Store::ready_ordered`].
     pub fn ready_list(&self) -> Result<Vec<Ticket>, StoreError> {
         Ok(self
@@ -1676,7 +1676,6 @@ impl Store {
                    SELECT 1 FROM deps
                    JOIN tickets blocker ON blocker.id = deps.blocked_by
                    WHERE deps.ticket_id = tickets.id AND blocker.state = ?1)
-                   OR EXISTS (SELECT 1 FROM claims WHERE ticket_id = tickets.id)
                    OR EXISTS (SELECT 1 FROM events WHERE ticket_id = tickets.id
                               AND name IN ('push.done', 'head.adopted')))
                AND NOT EXISTS (

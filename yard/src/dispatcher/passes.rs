@@ -282,7 +282,7 @@ impl Dispatcher {
     }
 }
 
-/// Whether `id` is parked, held, or blocked before work began: it waits on
+/// Whether `id` is parked, held, or blocked without a pushed head: it waits on
 /// no limit and has no row of `ticket_waits` (worker.md section 6b). A close
 /// runs past these stops, as admission lets it.
 pub(super) fn stands_down(store: &Store, id: TicketId, closing: bool) -> Result<bool, StoreError> {

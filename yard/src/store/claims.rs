@@ -105,7 +105,7 @@ impl Store {
     /// and the other gets [`StoreError::AlreadyClaimed`]. It fails while any
     /// live claim exists, the caller's own included; a claim whose lease has
     /// run out is dead and is replaced. A closed ticket, or a blocked ticket
-    /// without a claim or pushed head, cannot be claimed.
+    /// without a pushed head, cannot be claimed.
     pub fn claim(
         &self,
         ticket: TicketId,
@@ -201,14 +201,12 @@ impl Store {
         Ok(claim)
     }
 
-    /// Whether a blocker was added after a ticket was already in flight.
-    /// A claim (even lapsed) or a recorded pushed head lets its passes continue.
+    /// A recorded pushed head lets passes continue past an open blocker.
     pub fn blocker_allows_pass(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        Ok(self.claimed_at(ticket)?.is_some()
-            || self
-                .events(ticket)?
-                .iter()
-                .any(|event| event.name == "push.done" || event.name == "head.adopted"))
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .any(|event| event.name == "push.done" || event.name == "head.adopted"))
     }
 
     /// The holder of the ticket's live claim, when it has one.
