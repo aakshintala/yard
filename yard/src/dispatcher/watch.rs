@@ -307,13 +307,19 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// The lanes `host` has free now.
+    /// The lanes `host` has free now, counted only up to its free job slots
+    /// (t-1251): admission skips a host whose job cap is full.
     fn free_lanes(&self, host: &str) -> Result<usize, StoreError> {
-        let lanes = caps(&self.store, &self.config, &self.shared, host)?.lanes as usize;
+        let lanes = caps(&self.store, &self.config, &self.shared, host)?.lanes;
         let taking = host_lanes(&self.store, &self.config, &self.shared, host)?
             .taking
             .len();
-        Ok(lanes.saturating_sub(taking))
+        let mut free = (lanes as usize).saturating_sub(taking);
+        if let Some(cap) = job_caps(&self.store, &self.config, &self.shared, host, lanes)?.cap {
+            let used = self.shared.slots(host).jobs_in_use();
+            free = free.min((cap as usize).saturating_sub(used));
+        }
+        Ok(free)
     }
 
     /// Drop the free-since entry of each host a reload took out of `[hosts]`,
@@ -427,6 +433,9 @@ impl Dispatcher {
                     && serves(&self.config, &self.shared, host, &ticket.repo)
                     && kinds::kind_rule(&self.config, ticket).admits(kind)
                     && pin.is_none_or(|pin| pin == *host)
+                    && !(self.next_needs_build_slot(ticket, host)?
+                        && self.shared.slots(host).in_use()
+                            >= self.shared.slots(host).cap() as usize)
                 {
                     placeable.push((wait.ticket, wait.since));
                 }
@@ -436,6 +445,30 @@ impl Dispatcher {
             }
         }
         Ok(holds)
+    }
+}
+
+impl Dispatcher {
+    /// Whether the step `ticket` runs next takes a build slot on `host`: the
+    /// check, a command node, or a merge that waits on one of the repo's host
+    /// checks there. A job node (build, fix, review, verify...) needs only a
+    /// lane and a job slot (t-1251).
+    fn next_needs_build_slot(&self, ticket: &Ticket, host: &str) -> Result<bool, StoreError> {
+        use crate::conductor::{Facts, Position, Step, place};
+        let events = crate::conductor::event_read::lenient(&self.store.events(ticket.id)?);
+        let step = match place(self.config.shape(ticket), &Facts::fold(&events), None).position {
+            Position::Run(step) | Position::Wait { step, .. } => step,
+            _ => return Ok(false),
+        };
+        Ok(match step {
+            Step::Check | Step::Command => true,
+            Step::Merge => self
+                .config
+                .repos
+                .get(&ticket.repo)
+                .is_some_and(|repo| repo.host_checks.iter().any(|check| check.host == host)),
+            _ => false,
+        })
     }
 }
 
