@@ -565,6 +565,16 @@ impl Store {
             return Ok(());
         }
         if post.sender == YARDD
+            && let Some(root) = post.topic
+            && self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM alert_delivery WHERE post = ?1)",
+                [root],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(());
+        }
+        if post.sender == YARDD
             && post.kind == PostKind::Alert
             && self.activating(&post.addressee).is_some()
             && post.topic.is_none()
@@ -1337,6 +1347,12 @@ impl Store {
                 return Err(StoreError::Activation(format!("A-{id} has already ended")));
             }
             ActivationState::Queued => {
+                let subject = row.subject()?;
+                if subject.kind == SubjectKind::Alerts
+                    && let Some(batch) = subject.id
+                {
+                    self.end_alert_batch(batch)?;
+                }
                 self.conn.execute(
                     "UPDATE activations SET state = 'ended', end_reason = 'stopped', ended_at = ?2
                      WHERE id = ?1",
@@ -1473,6 +1489,8 @@ impl Store {
             }));
         }
         Ok(match subject.kind {
+            SubjectKind::Alerts => (!self.current_alert_batch_members(id)?.is_empty())
+                .then(|| "the alert batch still has current unanswered alerts".to_string()),
             SubjectKind::Park => match row.ticket {
                 Some(ticket) if self.park_still_parked(ticket, id)? => Some(format!(
                     "{ticket}'s park is still open: unpark it, answer it, or close the ticket"
@@ -1599,12 +1617,6 @@ impl Store {
         );
         self.session_ended(row.session_id, now, run, row.resumed)?;
         let subject = row.subject()?;
-        if subject.kind == SubjectKind::Alerts {
-            self.end_alert_batch(subject.id.unwrap_or_default())?;
-            let row = self.activation(id)?;
-            tx.commit()?;
-            return Ok(row);
-        }
         // A compacted session lost its state: the subject starts again
         // fresh, and the role is told what the activation wrote (section 10).
         let writes = match reason {
@@ -1626,6 +1638,22 @@ impl Store {
             }
             _ => None,
         };
+        if subject.kind == SubjectKind::Alerts {
+            if let Some(writes) = &writes {
+                let (card, more) = super::alerts::writes_list::compacted_card(
+                    &row.role,
+                    id,
+                    self.subject_words(subject, row.ticket)?,
+                    writes,
+                );
+                let post = self.write_card(PostKind::Alert, &row.role, row.ticket, None, &card)?;
+                self.continue_card(&post, &more)?;
+            }
+            self.end_alert_batch(subject.id.unwrap_or_default())?;
+            let row = self.activation(id)?;
+            tx.commit()?;
+            return Ok(row);
+        }
         // While a live session is attached to its thread, nothing starts
         // for it: no restart and no follow-up (section 8).
         let attached = self.thread_attached(&row)?;

@@ -191,6 +191,21 @@ fn a_role_with_activations_and_no_token_cap_is_not_there() {
 }
 
 #[test]
+fn closed_ticket_ends_role_alert_and_owner_card() {
+    let h = routed("host = \"flywheel\"");
+    let t = ticket(&h.store, "closed alert ticket", &[]).id;
+    let alert = raise(&h, AlertKind::Host, "host closed ticket", Some(t));
+    let owner = h.store.hand_alert(alert.id, ROLE, "needs hands").unwrap();
+    h.store.close_ticket(t).unwrap();
+    let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+    h.clock.advance(Duration::from_millis(ms as u64));
+    h.store.sweep_alerts().unwrap();
+    assert!(h.store.open_alert("host closed ticket").unwrap().is_none());
+    assert!(!h.store.topic(alert.id).unwrap().open);
+    assert!(!h.store.topic(owner.id).unwrap().open);
+}
+
+#[test]
 fn a_running_role_gets_its_alert_as_a_root_and_one_activation() {
     let h = routed("host = \"flywheel\"");
     let alert = raise(&h, AlertKind::Host, "host box", None);

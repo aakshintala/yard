@@ -45,6 +45,14 @@ fn three_stalls_one_minute_apart_launch_once_at_the_clock_boundary() {
         assert!(spec.brief.contains(&format!("P-{post}")));
     }
     assert!(spec.brief.contains("--reply-to <alert post id>"));
+    assert!(
+        spec.brief
+            .contains("yard resolve <alert post id> --by <role>")
+    );
+    assert!(spec.brief.contains("A reply does not resolve the alert"));
+    let preamble = include_str!("../../../briefs/activation.md");
+    assert!(preamble.contains("Only `--reply-to <id>` marks delivery"));
+    assert!(preamble.contains("resolve role-resolved alerts"));
     assert_eq!(h.rows().len(), 1);
 }
 
@@ -159,14 +167,95 @@ fn every_end_reason_releases_unanswered_members_only_at_the_next_sweep() {
         h.store.sweep_alerts().unwrap();
         let rows = h.rows();
         assert_eq!(rows.len(), 2, "{exit:?}");
-        assert_eq!(
-            h.store
-                .alert_batch_members(rows[1].subject().unwrap().id.unwrap())
-                .unwrap(),
-            vec![post]
-        );
+        let members = h
+            .store
+            .alert_batch_members(rows[1].subject().unwrap().id.unwrap())
+            .unwrap();
+        assert!(members.contains(&post));
+        if exit == Exit::Compacted {
+            assert_eq!(
+                members.len(),
+                2,
+                "the compaction writes alert joins the next sweep"
+            );
+        } else {
+            assert_eq!(members, vec![post]);
+        }
         assert_ne!(rows[0].session_id, rows[1].session_id);
     }
+}
+
+#[test]
+fn queued_stop_releases_members_for_the_next_boundary() {
+    let h = harness("");
+    let (_, post) = alert(&h, "queued stop");
+    boundary(&h);
+    h.store.sweep_alerts().unwrap();
+    let [row] = h.rows().try_into().unwrap();
+    h.store.stop_activation(row.id).unwrap();
+    boundary(&h);
+    h.store.sweep_alerts().unwrap();
+    let rows = h.rows();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        h.store
+            .alert_batch_members(rows[1].subject().unwrap().id.unwrap())
+            .unwrap(),
+        vec![post]
+    );
+}
+
+#[test]
+fn settled_declaration_requires_delivery_of_each_member() {
+    let h = harness("");
+    let (_, post) = alert(&h, "unanswered");
+    boundary(&h);
+    let [id] = h.tick().try_into().unwrap();
+    assert!(
+        h.store
+            .declare_activation_end(id, &crate::store::Declare::Settled, "done")
+            .is_err()
+    );
+    h.post(ROLE, "", PostKind::Post, Some(post));
+    assert!(
+        h.store
+            .declare_activation_end(id, &crate::store::Declare::Settled, "done")
+            .is_ok()
+    );
+}
+
+#[test]
+fn yardd_alert_continuations_do_not_start_topic_activations() {
+    let h = harness("");
+    let (_, post) = alert(&h, "long card");
+    h.post("yardd", "", PostKind::Post, Some(post));
+    assert!(h.rows().is_empty());
+    boundary(&h);
+    let [id] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(id).subject().unwrap().kind, SubjectKind::Alerts);
+}
+
+#[test]
+fn compacted_batch_posts_writes_without_an_immediate_retry() {
+    let h = harness("");
+    alert(&h, "compacted");
+    boundary(&h);
+    let [id] = h.tick().try_into().unwrap();
+    let filed = ticket(&h.store, "filed by batch", &[]).id;
+    crate::store::testing::execute(
+        &h.store,
+        "UPDATE tickets SET activation = ?1 WHERE id = ?2",
+        [id, filed.0],
+    );
+    h.store
+        .end_activation(id, Exit::Compacted, &Ended::default())
+        .unwrap();
+    assert!(
+        h.role_alerts()
+            .iter()
+            .any(|body| body.contains(&format!("A-{id} wrote: ticket filed {filed}")))
+    );
+    assert_eq!(h.rows().len(), 1);
 }
 
 #[test]

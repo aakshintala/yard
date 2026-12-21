@@ -15,4 +15,4 @@ pub(super) fn entries(store: &Store, batch: i64) -> Result<Vec<String>, BriefErr
         .collect()
 }
 
-pub(super) const ASK: &str = "Act on each listed alert in its own thread with `yard post --reply-to <alert post id>`. A general post answers none. Replies mark delivery only: do not resolve a condition until its cause ends. Stop after handling the listed alerts; unanswered alerts wait for the next sweep, never retry this batch.";
+pub(super) const ASK: &str = "Act on each listed alert in its own thread with `yard post --reply-to <alert post id>`. Only that reply marks delivery; a general post or ticket action answers none. A reply does not resolve the alert. Once its cause ends, explicitly resolve a role-resolved alert with `yard resolve <alert post id> --by <role>`. Stop after handling the listed alerts; unanswered alerts wait for the next sweep, never retry this batch.";

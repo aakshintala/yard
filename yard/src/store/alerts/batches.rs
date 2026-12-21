@@ -69,6 +69,9 @@ impl Store {
         if let Some(ticket) = p.ticket
             && self.ticket(ticket)?.state == TicketState::Closed
         {
+            if let Some(alert) = self.alert_of_post(post)? {
+                self.end_alerts(&alert.key, "The alert's ticket closed.")?;
+            }
             self.close_if_open(post, "The alert's ticket closed.")?;
             return Ok(false);
         }
