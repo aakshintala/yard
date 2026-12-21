@@ -68,6 +68,29 @@ fn reads(store: &mut Store) -> Vec<(&'static str, (usize, usize), Value)> {
 }
 
 #[test]
+fn ticket_list_cost_ignores_closed_ticket_history() {
+    use crate::service::console::tickets::{Filter, list};
+    use crate::store::testing::ticket;
+    fn work(closed: usize) -> (usize, usize) {
+        let (mut store, _) = crate::store::testing::store();
+        for n in 0..closed {
+            let id = ticket(&store, &format!("old {n}"), &[]).id;
+            store.set_milestone(id, Some("release")).unwrap();
+            store.close_ticket(id).unwrap();
+        }
+        let open = ticket(&store, "open", &[]).id;
+        store.set_milestone(open, Some("release")).unwrap();
+        let counted = count_work(&mut store);
+        let result = list(&store, Filter::Open).unwrap().unwrap();
+        assert_eq!(result["tickets"].as_array().unwrap().len(), 1);
+        counted.taken()
+    }
+    let (small, big) = (work(40), work(400));
+    assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
+}
+
+#[test]
 fn badge_reads_cost_the_same_with_ten_times_the_closed_threads() {
     let (mut small, mut big) = (store(40), store(400));
     reads(&mut small);

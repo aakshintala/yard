@@ -205,9 +205,9 @@ pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> 
     };
     let effective = store.effective_priorities()?;
     let ranks: BTreeMap<(String, String), i64> = store
-        .milestone_list(None)?
+        .milestone_ranks()?
         .into_iter()
-        .map(|m| ((m.repo, m.name), m.rank))
+        .map(|(repo, name, rank)| ((repo, name), rank))
         .collect();
     // Each parked ticket's open park, for the row's taker, cause and age.
     let mut parks: BTreeMap<TicketId, crate::store::Park> = BTreeMap::new();
