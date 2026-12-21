@@ -67,6 +67,7 @@ fn server(config: Config, connected: &[(&str, &[&str], bool)]) -> (Server, Vec<T
             check_env: Vec::new(),
             test_threads: None,
             os: None,
+            split: false,
         });
         assert!(shared.workers.insert(connection));
     }

@@ -182,7 +182,6 @@ fn a_slot_helper_runs_with_its_own_token_and_key_and_a_git_that_will_not_push() 
         timeout_ms: 60_000,
         token: String::new(),
         compact_window_tokens: 0,
-        permission_wait_secs: None,
         auto_mode_settings: None,
     };
     let spec = JobSpec {
