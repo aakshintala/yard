@@ -661,6 +661,15 @@ impl Config {
         for (path, value) in sets {
             put(&mut table, path, value.clone()).map_err(serde::de::Error::custom)?;
         }
+        // Keys removed with the permission prompt, refused by name rather
+        // than as unknown (t-1183).
+        if let Some(owner) = table.get("owner").and_then(toml::Value::as_table)
+            && let Some(key) = super::REMOVED_OWNER_KEYS
+                .into_iter()
+                .find(|key| owner.contains_key(*key))
+        {
+            return Err(serde::de::Error::custom(super::removed_owner_key(key)));
+        }
         // `[roles]` holds settings beside the roles' tables: read them out
         // first, so the rest deserializes as the role tables it is.
         let (authority, authority_given) = authority::take(&mut table)?;
@@ -834,22 +843,32 @@ impl Config {
                 moved.len()
             )));
         }
-        // The wait counts toward the activation's timeout, so it must fit in
-        // every role's (harness.md, Amendment 2026-12-05).
-        let wait = config.owner.permission_wait_secs;
-        if wait == 0 {
-            return Err(serde::de::Error::custom(
-                "[owner] permission_wait_secs must be at least 1",
-            ));
+        // The chief is one role, and one that never activates: it runs jobs
+        // outside an activation, which an activating role's own would not be.
+        let chiefs: Vec<&str> = config
+            .roles
+            .iter()
+            .flatten()
+            .filter(|(_, role)| role.chief)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if chiefs.len() > 1 {
+            return Err(serde::de::Error::custom(format!(
+                "chief = true is on {} roles ({}): the chief of staff is one role",
+                chiefs.len(),
+                chiefs.join(", ")
+            )));
         }
-        for (name, role) in config.roles.iter().flatten() {
-            if wait > role.activation_max_minutes * 60 {
-                return Err(serde::de::Error::custom(format!(
-                    "[owner] permission_wait_secs {wait} is above role {name}'s activation \
-                     timeout of {} minutes: a permission wait counts toward it",
-                    role.activation_max_minutes
-                )));
-            }
+        if let Some((name, _)) = config
+            .roles
+            .iter()
+            .flatten()
+            .find(|(_, role)| role.chief && role.activations)
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{name}] chief = true needs activations = false: the chief is a session \
+                 outside yard"
+            )));
         }
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;

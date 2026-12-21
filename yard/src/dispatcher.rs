@@ -77,6 +77,7 @@ mod main_fix;
 mod main_read;
 mod moves;
 mod passes;
+mod quarantine_read;
 mod reserve;
 mod serving;
 mod upkeep;
@@ -212,6 +213,8 @@ pub struct Dispatcher {
     releases: release::Reads,
     /// When each repo's open PRs were last read for `yard/ci`.
     hand_reads: hand_ci::HandReads,
+    /// When each repo's quarantine on main was last read (t-1228).
+    quarantine_reads: HashMap<String, Duration>,
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
     /// test takes it.
     unplaced_log: Box<dyn Fn(&str) + Send>,
@@ -220,6 +223,9 @@ pub struct Dispatcher {
     /// The check-worktree removals that failed, each `(host, ticket)`, left
     /// out of the sweeps until one finds no other to remove.
     check_sweep_failed: BTreeSet<(String, TicketId)>,
+    /// When this run of yardd made its dispatcher (ms): an edit job's
+    /// finish claimed before it is no thread's now (`finish_edits`).
+    started_at: i64,
 }
 
 /// How many check worktrees a tick's sweep removes at most: each may take
@@ -250,6 +256,7 @@ impl Dispatcher {
         // A new run of yardd: rows the last left open end where it was last
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
+        let started_at = clock.now().0;
         let dispatcher = Dispatcher {
             live,
             config: crate::settings::in_force(&file, &store)?,
@@ -271,9 +278,11 @@ impl Dispatcher {
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
             hand_reads: hand_ci::HandReads::default(),
+            quarantine_reads: HashMap::new(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
             check_sweep_failed: BTreeSet::new(),
+            started_at,
         };
         dispatcher.start_releases();
         Ok(dispatcher)
@@ -498,9 +507,6 @@ impl Dispatcher {
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
         }
-        if let Err(error) = self.store.expire_due_permissions() {
-            eprintln!("yardd: expiring permission requests past their wait: {error}");
-        }
         if let Err(error) = self.store.sweep_uploads() {
             eprintln!("yardd: dropping uploads left an hour: {error}");
         }
@@ -514,6 +520,7 @@ impl Dispatcher {
         ));
         self.sweep_check_worktrees();
         self.activate();
+        self.finish_edits();
         self.summarise();
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");
@@ -527,6 +534,7 @@ impl Dispatcher {
         self.read_main();
         self.read_releases();
         self.read_hand_prs();
+        self.read_quarantine();
         self.sync_issues();
         self.ask_triage();
         self.group_failures();

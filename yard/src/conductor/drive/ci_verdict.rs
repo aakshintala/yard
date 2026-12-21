@@ -258,7 +258,7 @@ impl Decider<'_> {
                 last.failures.clone()
             }
             None => {
-                let read = read_runs(github, repo, &runs, gate).and_then(|reads| {
+                let read = read_runs(github, repo, &runs, gate, Some(head)).and_then(|reads| {
                     posted.runner_seconds = reads
                         .iter()
                         .zip(&runs)
@@ -370,7 +370,7 @@ impl Decider<'_> {
                     last.main_failing.iter().cloned().collect(),
                 ));
             }
-            let reads = read_runs(github, repo, &runs, gate)?;
+            let reads = read_runs(github, repo, &runs, gate, None)?;
             let failing = ci::main_failing(&reads, &gate.test_jobs)?;
             if let Err(error) = self.note_masked(repo, &commits[index..], &failing) {
                 eprintln!("yardd: checking {repo}'s masked failures: {error}");
@@ -429,14 +429,19 @@ impl Decider<'_> {
     }
 }
 
-/// Each run's jobs, with the artifact of every test job that ran.
+/// Each run's jobs, with the artifact of every test job that ran and, on
+/// `head`, the log of every test job that failed, for a stale quarantine
+/// entry (t-1252). A log GitHub cannot give leaves the job's failure as it
+/// reads without one: still a failure.
 fn read_runs(
     github: &dyn GitHub,
     repo: &str,
     runs: &[CommitRun],
     gate: &CiVerdictGate,
+    head: Option<&CommitSha>,
 ) -> Result<Vec<RunRead>, String> {
     let mut reads = Vec::new();
+    let mut logs: Option<Vec<FailedLog>> = None;
     for run in runs {
         let attempt = RunAttempt {
             run: run.run.run,
@@ -465,12 +470,33 @@ fn read_runs(
                 artifacts.insert(test_job.artifact.clone(), files);
             }
         }
+        let mut job_logs = std::collections::BTreeMap::new();
+        if let Some(head) = head {
+            for job in &jobs {
+                let failed_test_job = job.conclusion.as_deref() == Some("failure")
+                    && gate.test_jobs.iter().any(|test| test.job == job.name);
+                if !failed_test_job {
+                    continue;
+                }
+                let failed =
+                    logs.get_or_insert_with(|| github.failed_logs(repo, head).unwrap_or_default());
+                let log = failed.iter().find(|log| {
+                    log.job == job.name
+                        && (log.run == 0 || log.run == run.run.run)
+                        && (log.workflow.is_empty() || log.workflow == run.workflow)
+                });
+                if let Some(log) = log {
+                    job_logs.insert(job.name.clone(), log.log.clone());
+                }
+            }
+        }
         reads.push(RunRead {
             workflow: run.workflow.clone(),
             status: run.status.clone(),
             conclusion: run.conclusion.clone(),
             jobs,
             artifacts,
+            logs: job_logs,
         });
     }
     Ok(reads)

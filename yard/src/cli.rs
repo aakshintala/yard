@@ -50,7 +50,6 @@ mod form_path;
 mod journal;
 mod ledger;
 mod lessons;
-mod permission;
 mod search;
 mod shelf;
 pub mod slot_run;
@@ -921,18 +920,6 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
-        Command::Activation {
-            command:
-                ActivationCommand::Permission {
-                    command: permission::PermissionCommand::Ask,
-                },
-        } => {
-            let mut stdin = String::new();
-            std::io::stdin()
-                .read_to_string(&mut stdin)
-                .map_err(CliError::Body)?;
-            return permission::ask(stdin, &mut ask);
-        }
         Command::Post(PostArgs {
             files,
             file_ids,
@@ -1718,7 +1705,7 @@ pub fn execute_store_on(
         Command::Activation {
             command: ActivationCommand::Restore,
         } => restore_command(store, config, stdin),
-        Command::Activation { command } => activation_command(command, store, config, stdin),
+        Command::Activation { command } => activation_command(command, store, config),
         Command::Improve {
             command: ImproveCommand::Inputs { role, input },
         } => {

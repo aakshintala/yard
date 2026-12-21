@@ -1937,18 +1937,44 @@ mod tests {
     #[test]
     fn two_lanes_built_in_turn_through_the_guard_each_link_their_own_source() {
         use crate::ports::job_runner::build_tree::tests as trees;
-        for mode in ["slot", "slot_copy"] {
+        for (mode, shared) in [
+            ("slot", false),
+            ("slot_copy", false),
+            ("slot", true),
+            ("slot_copy", true),
+        ] {
+            let mode = if shared {
+                format!("{mode} shared")
+            } else {
+                mode.to_string()
+            };
+            let job_dir = mode.trim_end_matches(" shared").to_string();
             let root = crate::testing::TempDir::new("slot", "cross-tree");
             let (one, two) = (
                 root.join("worktrees/o/r/t-1"),
                 root.join("worktrees/o/r/t-2"),
             );
-            trees::tree(&one, "A", None);
-            trees::tree(&two, "B", None);
-            trees::age(&two.join("src/main.rs"));
+            // `shared`: the binary prints what its workspace library crate
+            // `shared`, one name and version in both trees, says.
+            let make = |dir: &Path, says: &str| {
+                if shared {
+                    trees::shared_tree(dir, says);
+                } else {
+                    trees::tree(dir, says, None);
+                }
+            };
+            let age = |dir: &Path| {
+                trees::age(&dir.join("src/main.rs"));
+                if shared {
+                    trees::age(&dir.join("shared/src/lib.rs"));
+                }
+            };
+            make(&one, "A");
+            make(&two, "B");
+            age(&two);
             let run = |lane: &Path, said: &Path| {
                 let taken = serde_json::json!({
-                    "repo": "o/r", "slot": 1, "job_build_dir": mode,
+                    "repo": "o/r", "slot": 1, "job_build_dir": job_dir,
                     "check_env": ["CARGO_TARGET_DIR={slot_dir}/target"], "copy_back": false,
                 });
                 let script = format!(
@@ -1992,7 +2018,7 @@ mod tests {
                 "B",
                 "{mode}: linked the other tree's crate"
             );
-            trees::age(&one.join("src/main.rs"));
+            age(&one);
             assert_eq!(
                 run(&one, &root.join("said-3")),
                 "A",

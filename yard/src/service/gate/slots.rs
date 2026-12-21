@@ -202,13 +202,15 @@ impl Taken {
 
     /// Whether a job asking `ask` fits the job slots now, waiters aside:
     /// under the cap, or, for a red main's fix with no other of its repo
-    /// holding a slot, under the host's ceiling.
+    /// holding a slot, under the host's ceiling. A cap of 0 is a drain: it
+    /// starts nothing, a red main's fix included (P-9481).
     fn job_room(&self, ask: &JobAsk) -> bool {
         let used = self.jobs.len();
         if self.job_cap.is_none_or(|cap| used < cap as usize) {
             return true;
         }
         ask.fix
+            && self.job_cap != Some(0)
             && self
                 .job_ceiling
                 .is_none_or(|ceiling| used < ceiling as usize)
@@ -487,6 +489,12 @@ impl BuildSlots {
         let mut taken = self.lock();
         taken.job_cap = cap;
         taken.job_ceiling = ceiling;
+    }
+
+    /// Whether the job cap in effect is 0: a drain, which starts nothing
+    /// (P-9481).
+    pub fn job_cap_is_zero(&self) -> bool {
+        self.lock().job_cap == Some(0)
     }
 
     /// How many job slots are taken.

@@ -436,7 +436,7 @@ fn keys_of(kind: &str) -> &'static [&'static str] {
         ],
         "review" => &["type", "kind", "brief", "verify_brief", "limit"],
         "command" => &["type", "run", "timeout_secs", "receipt", "session", "limit"],
-        "park" => &["type", "reason"],
+        "park" => &["type", "reason", "when"],
         _ => &["type", "session", "limit"],
     }
 }
@@ -922,6 +922,28 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
         if !reached {
             faults.push(format!(
                 "{at} {}: no path from {} reaches it",
+                node.name, start.name
+            ));
+        }
+    }
+    // A plan review reviews a plan: every path from the start to it passes
+    // a plan node. With the plan nodes taken out, none reaches it.
+    let mut free = vec![false; pipeline.nodes.len()];
+    let mut stack = vec![0];
+    while let Some(at) = stack.pop() {
+        let node = &pipeline.nodes[at];
+        if node.kind == NodeType::Job(Brief::Plan) || std::mem::replace(&mut free[at], true) {
+            continue;
+        }
+        for (_, to) in &node.edges {
+            stack.extend(index(to));
+        }
+    }
+    for (node, free) in pipeline.nodes.iter().zip(&free) {
+        if *free && node.kind == NodeType::Park && node.reason == Some(ParkReason::PlanReview) {
+            faults.push(format!(
+                "{at} {}: a plan_review park comes after a plan node on every path; {} reaches \
+                 it with no plan",
                 node.name, start.name
             ));
         }
