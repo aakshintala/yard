@@ -10,6 +10,38 @@ use super::*;
 
 mod currency;
 
+/// A pass that takes its claim on the host it was placed on, as the
+/// conductor's does, then waits on another pass: a launched ticket keeps
+/// taking a lane after its pass thread ends (t-1264).
+struct Claiming {
+    config: Config,
+    clock: Arc<dyn Clock>,
+}
+
+impl Lanes for Claiming {
+    fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        let host = shared.lock().on_host.get(&id).cloned();
+        let host = host.unwrap_or_else(|| self.config.service.host.clone());
+        let store = Store::open_configured(&self.config, self.clock.clone()).unwrap();
+        let _ = store.claim(id, &holder(&host), Duration::from_secs(2 * 3600));
+        WaitingOnPass.pass(id, shared)
+    }
+
+    fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
+        WaitingOnPass.main_ci(repo)
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in the watch tests")
+    }
+}
+
 struct Watched {
     fake: Arc<crate::ports::clock::fake::FakeClock>,
     dispatcher: Dispatcher,
@@ -27,13 +59,12 @@ impl Watched {
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let shared = Arc::new(Shared::new(1));
-        let dispatcher = Dispatcher::new(
-            config.clone(),
-            clock.clone(),
-            Arc::new(WaitingOnPass),
-            shared,
-        )
-        .unwrap();
+        let lanes = Claiming {
+            config: config.clone(),
+            clock: clock.clone(),
+        };
+        let dispatcher =
+            Dispatcher::new(config.clone(), clock.clone(), Arc::new(lanes), shared).unwrap();
         let store = Store::open(&config.database, clock).unwrap();
         Watched {
             fake,
@@ -45,6 +76,8 @@ impl Watched {
     fn tick_after(&mut self, minutes: u64) {
         self.fake.advance(Duration::from_secs(minutes * 60));
         self.dispatcher.tick().unwrap();
+        // The tick's passes end before the test reads what they left.
+        self.dispatcher.settle();
     }
 
     /// Model successive post-claim readings while these fixtures deliberately
@@ -1017,6 +1050,35 @@ fn a_lane_that_fills_and_frees_between_two_watch_passes_starts_its_clock_again()
     watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     assert!(watched.open().contains(&format!("idle:{host}")));
+}
+
+/// t-1264: the tick's launched ticket counts as taking a lane only while its
+/// pass thread runs, since the fake pass never claims it. Joining the passes
+/// makes the order the slow runner sometimes gets.
+#[test]
+fn t1264_a_launched_ticket_counts_only_while_its_pass_runs() {
+    let (mut watched, _dir, host, _filler) = idle_rig("watch-idle-t1264");
+    let one = host_lanes(
+        &watched.store,
+        &watched.dispatcher.config,
+        &watched.dispatcher.shared,
+        &host,
+    )
+    .unwrap()
+    .taking[0];
+    watched.store.release_claim(one, &holder(&host)).unwrap();
+    watched.dispatcher.shared.lock().running.remove(&one);
+    watched.tick_after(0);
+    watched.dispatcher.settle();
+    let taking = host_lanes(
+        &watched.store,
+        &watched.dispatcher.config,
+        &watched.dispatcher.shared,
+        &host,
+    )
+    .unwrap()
+    .taking;
+    assert_eq!(taking.len(), 2, "the tick filled the lane");
 }
 
 /// t-1235: a host a config reload drops from `[hosts]` and a later reload
