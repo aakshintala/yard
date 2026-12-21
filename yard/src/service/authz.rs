@@ -525,7 +525,9 @@ pub fn authorize(
         } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("wait for or kill a helper job: only its caller or admin does"),
+            _ => refuse(
+                "wait for, read output of or kill a helper job: only its caller or admin does",
+            ),
         },
         Command::Job { .. } => match who {
             Admin => Ok(()),
@@ -998,7 +1000,7 @@ pub const HELPER_ONLY: &str = "write: a `--slot` helper job's token reads and ru
 
 /// What the owner token is refused everything else with, after its name and
 /// "may not".
-pub const OWNER_TOKEN_ONLY: &str = "run anything but `yard job run`, `job wait` and `job kill` on \
+pub const OWNER_TOKEN_ONLY: &str = "run anything but `yard job run`, `job wait`, `job output` and `job kill` on \
      its own jobs, `token rotate` and a role's reads: the owner token holds no role authority";
 
 /// Whether the owner-held token may send `command`, under every `enforce`
