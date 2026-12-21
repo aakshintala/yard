@@ -8,6 +8,7 @@
 //! goes quiet past `[alerts] owner_after_minutes`. The card is the one
 //! Amendment 14 gives, its "what it means" opening with why it came.
 
+pub mod batches;
 mod current;
 mod owner_pass;
 mod presence;
