@@ -7,6 +7,7 @@
 //! - https://developers.openai.com/api/docs/models/gpt-6.1-sol
 //! - https://opencode.ai/inference/go/v1/models
 //! - https://platform.claude.com/docs/en/about-claude/pricing
+//!
 //! Cache writes use the short retention rate. Usage totals lack the per-call
 //! context, time and retention needed for variable rates, so these are estimates.
 
