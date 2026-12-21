@@ -32,18 +32,6 @@ fn write_binary_output(out: &mut impl Write, value: &serde_json::Value) -> std::
     out.write_all(&bytes)
 }
 
-#[cfg(test)]
-mod output_tests {
-    #[test]
-    fn binary_output_is_written_without_text_conversion_or_newline() {
-        let mut bytes = Vec::new();
-        super::write_binary_output(&mut bytes, &serde_json::json!({"output_base64":"AP8K"}))
-            .unwrap();
-        assert_eq!(bytes, [0, 255, 10]);
-        assert!(super::write_binary_output(&mut bytes, &serde_json::json!({})).is_err());
-    }
-}
-
 /// Prints the result on stdout, as text or with `--json` as one JSON value,
 /// and exits with the command's code. An error goes to stderr, as
 /// `{"error": ...}` with `--json`, and exits with its code, 1 for most.
@@ -152,5 +140,17 @@ fn main() -> ExitCode {
             let _ = writeln!(std::io::stderr(), "{message}");
             ExitCode::from(error.code())
         }
+    }
+}
+
+#[cfg(test)]
+mod output_tests {
+    #[test]
+    fn binary_output_is_written_without_text_conversion_or_newline() -> std::io::Result<()> {
+        let mut bytes = Vec::new();
+        super::write_binary_output(&mut bytes, &serde_json::json!({"output_base64":"AP8K"}))?;
+        assert_eq!(bytes, [0, 255, 10]);
+        assert!(super::write_binary_output(&mut bytes, &serde_json::json!({})).is_err());
+        Ok(())
     }
 }
