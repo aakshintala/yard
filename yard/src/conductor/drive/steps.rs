@@ -454,7 +454,18 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        if let Some((before, both)) = ci_repeat::repeated(facts, &failures) {
+        let lacks = self.lacks_fix(ticket, need(&facts.pushed, "a pushed commit")?, &failures)?;
+        if !lacks.is_empty() {
+            self.store.reopen_failed_flakes_with_lacks(
+                ticket.id,
+                &lacks,
+                need(&facts.pushed, "a pushed commit")?,
+                &lacks,
+            )?;
+        }
+        if lacks.is_empty()
+            && let Some((before, both)) = ci_repeat::repeated(facts, &failures)
+        {
             let short = |commit: &CommitSha| commit.0.chars().take(7).collect::<String>();
             let seen = format!(
                 "CI failed again on {} on {}, as on {} before main was merged in; \
@@ -587,7 +598,9 @@ impl Conductor<'_> {
         // A test whose flake ticket is closed has failed again, its rerun
         // included: that ticket opens again, not a new one.
         let failed: Vec<String> = new.iter().chain(&tests).cloned().collect();
-        self.store.reopen_failed_flakes(ticket.id, &failed)?;
+        let lacks = self.lacks_fix(ticket, &commit, &failed)?;
+        self.store
+            .reopen_failed_flakes_with_lacks(ticket.id, &failed, &commit, &lacks)?;
         // No `fix_ci` job to start: the failure is recorded for the failure
         // groups only, and the caller parks or fixes as before.
         if !fixes_ci {

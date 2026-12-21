@@ -165,6 +165,45 @@ fn a_test_failing_its_rerun_reopens_its_closed_flake_ticket() {
 }
 
 #[test]
+fn a_passed_rerun_on_a_head_lacking_the_flake_fix_does_not_reopen_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.set_failed_tests(&sha("c1"), &[FLAKY]);
+    rerun_then(&world, ticket, 1, "c1", CheckState::Passed);
+    let flake = NewTicket {
+        github_issue: None,
+        repo: REPO.to_string(),
+        title: format!("Flaky test: {FLAKY}"),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let flake = world.store.new_ticket(&flake).unwrap().id;
+    world
+        .store
+        .append_event(
+            flake,
+            "merge.done",
+            &serde_json::json!({"pr":42,"commit":"fix-commit"}),
+        )
+        .unwrap();
+    world.store.close_ticket(flake).unwrap();
+    world.run(ticket);
+    assert_eq!(
+        world.store.ticket(flake).unwrap().state,
+        TicketState::Closed
+    );
+    assert_eq!(sightings(&world, ticket).len(), 1);
+    assert_eq!(
+        payloads(&world, flake, "flake.sighted")[0]["lacks_fix"],
+        true
+    );
+    assert!(payloads(&world, ticket, "flake.filed").is_empty());
+}
+
+#[test]
 fn a_suspected_flake_reruns_once_and_a_pass_records_flake_seen() {
     let world = World::new();
     world.github.set_failed_tests(&sha("c1"), &[FLAKY]);
@@ -746,6 +785,81 @@ fn failed_again_after_merge(world: &World, failed_on_m1: &str) -> TicketId {
     );
     world.git.set_merge_main(MergeMain::Merged(sha("m2")));
     ticket
+}
+
+/// A fix merged after this head was made cannot have caused its CI failure.
+#[test]
+fn a_failure_on_a_head_older_than_the_merged_flake_fix_does_not_reopen_it() {
+    let world = World::new();
+    let ticket = failed_again_after_merge(&world, "widgets::count");
+    let flake = NewTicket {
+        github_issue: None,
+        repo: REPO.to_string(),
+        title: "Flaky test: widgets::count".to_string(),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let flake = world.store.new_ticket(&flake).unwrap().id;
+    world
+        .store
+        .append_event(
+            flake,
+            "merge.done",
+            &serde_json::json!({
+                "pr": 42, "commit": "fix-commit"
+            }),
+        )
+        .unwrap();
+    world.store.close_ticket(flake).unwrap();
+
+    world.run(ticket);
+
+    assert_eq!(
+        world.store.ticket(flake).unwrap().state,
+        TicketState::Closed
+    );
+    assert!(payloads(&world, flake, "ticket.reopened").is_empty());
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    let sighted = payloads(&world, flake, "flake.sighted");
+    assert_eq!(sighted.len(), 1);
+    assert_eq!(sighted[0]["commit"], "m1");
+    assert_eq!(sighted[0]["lacks_fix"], true);
+    assert_eq!(
+        payloads(&world, ticket, "wait_ci.merged_main_before_rerun").len(),
+        2
+    );
+}
+
+#[test]
+fn a_failure_on_a_head_containing_the_flake_fix_reopens_it() {
+    let world = World::new();
+    let ticket = failed_again_after_merge(&world, "widgets::count");
+    let flake = NewTicket {
+        github_issue: None,
+        repo: REPO.to_string(),
+        title: "Flaky test: widgets::count".to_string(),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let flake = world.store.new_ticket(&flake).unwrap().id;
+    world
+        .store
+        .append_event(
+            flake,
+            "merge.done",
+            &serde_json::json!({"pr": 42, "commit": "m1"}),
+        )
+        .unwrap();
+    world.store.close_ticket(flake).unwrap();
+    world.run(ticket);
+    assert_eq!(world.store.ticket(flake).unwrap().state, TicketState::Open);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
 }
 
 /// CI fails on head A with test T, wait_ci merges main into head B, and B

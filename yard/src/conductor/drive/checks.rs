@@ -10,6 +10,28 @@ use crate::store::Quarantine;
 const OLD_QUARANTINE_LIST: (&str, &str) = ("yard/scripts", "quarantine.txt");
 
 impl Conductor<'_> {
+    /// Tests whose merged fix is not in this head's history.
+    pub(super) fn lacks_fix(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+        tests: &[String],
+    ) -> Result<Vec<String>, ConductorError> {
+        let Some(worktree) = self.worktree_of(ticket.id)? else {
+            return Ok(Vec::new());
+        };
+        let mut lacks = Vec::new();
+        for name in tests {
+            let test = crate::conductor::test_identity(name);
+            if let Some((_, fix)) = self.store.merged_fix(&ticket.repo, test)?
+                && !self.git.is_ancestor(&worktree, &fix, commit)?
+                && !lacks.iter().any(|name| name == test)
+            {
+                lacks.push(test.to_string());
+            }
+        }
+        Ok(lacks)
+    }
     /// CI failed on the pushed head for good and the ticket parks
     /// `ci_failed`: when a local check passed that head, and a failed test
     /// has no flake record, the pass looked like a stale cache (repos.md
@@ -121,7 +143,8 @@ impl Conductor<'_> {
             self.quarantined(ticket.id, commit)?
         };
         let held = self.held(ticket.id);
-        self.store.file_seen_unless_quarantined(
+        let lacks = self.lacks_fix(ticket, commit, tests)?;
+        self.store.file_seen_with_lacks(
             held,
             "flake.seen",
             "flake.filed",
@@ -131,6 +154,8 @@ impl Conductor<'_> {
                 filing: self.settings().file_flake_tickets(),
             },
             &then,
+            commit,
+            &lacks,
         )?;
         Ok(())
     }
