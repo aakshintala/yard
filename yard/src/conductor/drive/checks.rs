@@ -213,6 +213,39 @@ impl Conductor<'_> {
         self.check_ended(ticket, facts, job, commit, result)
     }
 
+    /// The rerun's original failures that are absent from the latest verdict
+    /// for this head. Log names can be bare while verdict names are full.
+    pub(super) fn rerun_passed_tests(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+        tests: &[String],
+    ) -> Result<Vec<String>, ConductorError> {
+        let verdict = if self.settings().ci_verdict().is_some() {
+            self.last_verdict(ticket.id, commit)?
+        } else {
+            None
+        };
+        Ok(tests
+            .iter()
+            .filter(|test| {
+                let name = crate::conductor::test_identity(test);
+                !verdict.as_ref().is_some_and(|verdict| {
+                    verdict
+                        .failures
+                        .tests
+                        .iter()
+                        .any(|failed| failed.test == name)
+                        || verdict
+                            .forgiven
+                            .iter()
+                            .any(|failed| crate::conductor::test_identity(failed) == name)
+                })
+            })
+            .cloned()
+            .collect())
+    }
+
     /// CI went green on `commit` only after its rerun, and the repo's `flake
     /// = fail` counts that as a failure: the rerun's tests not yet sighted
     /// on `commit` are recorded, and the ticket parks `ci_failed` as one
@@ -222,10 +255,10 @@ impl Conductor<'_> {
         ticket: &Ticket,
         facts: &Facts,
         commit: CommitSha,
+        passed_tests: &[String],
     ) -> Result<(), Halt> {
         let recorded = self.events(ticket.id)?;
-        let tests: Vec<String> = facts
-            .rerun_tests
+        let tests: Vec<String> = passed_tests
             .iter()
             .filter(|test| {
                 !recorded.iter().any(|event| {
@@ -239,9 +272,9 @@ impl Conductor<'_> {
             self.flakes_seen(ticket, &commit, &tests, Seen::Ci, None)?;
         }
         let short = &commit.0[..commit.0.len().min(7)];
-        let named = match facts.rerun_tests.is_empty() {
+        let named = match passed_tests.is_empty() {
             true => String::new(),
-            false => format!(" (failed first: {})", facts.rerun_tests.join(", ")),
+            false => format!(" (failed first: {})", passed_tests.join(", ")),
         };
         Err(Halt::Park(ParkReport {
             step: next_step(self.shape(ticket), facts),

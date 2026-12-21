@@ -109,6 +109,7 @@ mod run_job;
 mod steps;
 mod strays;
 mod verify_resume;
+mod wait_ci;
 use amend::*;
 pub(crate) use amend::{amendment_items, decision_amendment};
 use filing::*;
