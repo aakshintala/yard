@@ -80,35 +80,35 @@ thread-place "Design" 766 52 43 20 bg=#e0e0e0 ink=#606060 label="Design"
 thread-more "" 1143 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "⋯" 1155 52 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 632 89 560 527 bg=#e0e0e0 ink=#202020
-thread-top "" 648 198 528 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 868 226 88 12 bg=#e0e0e0 ink=#606060
-- "Reply" 671 265 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 648 254 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 658 262 8 12 bg=#e0e0e0 ink=#202020
-- "You" 686 254 24 20 bg=#e0e0e0 ink=#202020
-- "11:10" 716 258 24 12 bg=#e0e0e0 ink=#808080
-- "Is the rollout ready?\u{a0}\u{e000}" 686 276 490 22 bg=#e0e0e0 ink=#202020
-tick-801 "" 820 284 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
-- "Reply" 671 307 29 12 bg=#e0e0e0 ink=#202020
-- "And the front door?\u{a0}\u{e000}" 686 303 490 22 bg=#e0e0e0 ink=#202020
-tick-802 "" 819 311 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:11"
-- "Reply" 671 333 29 12 bg=#e0e0e0 ink=#202020
-- "Ship it when both are green.\u{a0}\u{e000}" 686 329 490 22 bg=#e0e0e0 ink=#202020
-tick-803 "" 876 337 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:12"
-- "Reply" 671 375 29 12 bg=#e0e0e0 ink=#202020
-- "Design" 686 363 43 20 bg=#e0e0e0 ink=#202020
-- "11:13" 735 367 23 12 bg=#e0e0e0 ink=#808080
-- "Both green." 686 385 490 22 bg=#e0e0e0 ink=#202020
-- "Reply" 671 453 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 648 420 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 658 428 8 12 bg=#e0e0e0 ink=#202020
-- "You" 686 420 24 20 bg=#e0e0e0 ink=#202020
-- "11:20" 716 424 26 12 bg=#e0e0e0 ink=#808080
-- "The rollout waits for the queue to drain, then the front door switches over and the old path stays up for a day while design reads the logs twice and then reads them a third time before anyone signs off on the move.\u{a0}\u{e000}" 686 442 490 67 bg=#e0e0e0 ink=#202020
-tick-804 "" 1126 495 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:20"
-- "Reply" 671 551 29 12 bg=#e0e0e0 ink=#e0e0e0
-- "Run this first:" 686 513 490 22 bg=#e0e0e0 ink=#202020
-- "cargo test" 699 560 465 20 bg=#e0e0e0 ink=#202020
+thread-top "" 648 199 528 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 868 227 88 12 bg=#e0e0e0 ink=#606060
+- "Reply" 671 266 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 648 255 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 658 263 8 12 bg=#e0e0e0 ink=#202020
+- "You" 686 255 24 20 bg=#e0e0e0 ink=#202020
+- "11:10" 716 259 24 12 bg=#e0e0e0 ink=#808080
+- "Is the rollout ready?\u{a0}\u{e000}" 686 277 490 22 bg=#e0e0e0 ink=#202020
+tick-801 "" 820 285 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
+- "Reply" 671 308 29 12 bg=#e0e0e0 ink=#202020
+- "And the front door?\u{a0}\u{e000}" 686 304 490 22 bg=#e0e0e0 ink=#202020
+tick-802 "" 819 312 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:11"
+- "Reply" 671 334 29 12 bg=#e0e0e0 ink=#202020
+- "Ship it when both are green.\u{a0}\u{e000}" 686 330 490 22 bg=#e0e0e0 ink=#202020
+tick-803 "" 876 338 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:12"
+- "Reply" 671 376 29 12 bg=#e0e0e0 ink=#202020
+- "Design" 686 364 43 20 bg=#e0e0e0 ink=#202020
+- "11:13" 735 368 23 12 bg=#e0e0e0 ink=#808080
+- "Both green." 686 386 490 22 bg=#e0e0e0 ink=#202020
+- "Reply" 671 454 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 648 421 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 658 429 8 12 bg=#e0e0e0 ink=#202020
+- "You" 686 421 24 20 bg=#e0e0e0 ink=#202020
+- "11:20" 716 425 26 12 bg=#e0e0e0 ink=#808080
+- "The rollout waits for the queue to drain, then the front door switches over and the old path stays up for a day while design reads the logs twice and then reads them a third time before anyone signs off on the move.\u{a0}\u{e000}" 686 443 490 67 bg=#e0e0e0 ink=#202020
+tick-804 "" 1126 496 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:20"
+- "Reply" 671 552 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Run this first:" 686 514 490 22 bg=#e0e0e0 ink=#202020
+- "cargo test" 698 560 466 20 bg=#e0e0e0 ink=#202020
 tick-805 "" 686 596 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21"
 reply "" 650 675 524 51 bg=#e0e0e0 ink=#808080
 send "" 1118 726 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
