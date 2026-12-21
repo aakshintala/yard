@@ -15,7 +15,7 @@ The run is the role's activation and one helper job it starts (t-1224, D-1224; `
 
    `--slot` places the helper on a connected host that builds that repo, in a fresh checkout of its base branch, with `YARD_JOB` set, so the driver commands below work there as written. The helper may build and read, and nothing else: it cannot push, open a PR, file a ticket or post.
 2. The helper walks the flows and explores ("The run") and ends with its findings as its final text, in the form "What the helper returns".
-3. `yard job wait` prints that text. The activation then files from it ("Filing, activation only"). Nothing but text comes back from the helper's host: a shot's PNG stays there, and the read-back of a shot is the `elements` reply the helper pastes with the finding.
+3. `yard job wait` prints that text. The activation then files from it ("Filing, activation only"). A run from a remote helper has no PNG shots available to the activation until t-1295 lands. The `elements` reply is text evidence, not a screenshot.
 
 ## What you have
 
@@ -38,7 +38,7 @@ Wait for `{"ok":true,"ready":true}` in `$TMPDIR/qa.out` (the first build takes m
 
 ## The run
 
-1. Walk every flow of `flows.md` in order, at the sizes it names. At each step compare what `elements` and the `shot` show with the lines the flow cites and with the drawing it names. A step that cannot be done (a key missing, a reply refused) is a finding too, unless the driver itself is at fault (below).
+1. Walk every flow of `flows.md` in order, at the sizes it names. At each step compare the `elements` reply and other driver replies with the lines the flow cites and the drawing it names. A step that cannot be done (a key missing, a reply refused) is a finding too, unless the driver itself is at fault (below). Do not claim visual evidence that the text does not establish.
 2. With the budget left, explore off the list: screens and controls no flow names, odd orders of taps, Back at every depth, a store change while a screen is open, long text in a box, each size again. Look for:
    - a control that does nothing, or opens the wrong screen;
    - text cut, overlapping, or drawn in its background's colour;
@@ -50,13 +50,13 @@ Wait for `{"ok":true,"ready":true}` in `$TMPDIR/qa.out` (the first build takes m
 
 ## What the helper returns
 
-End with one final text and nothing else: for each finding, most severe first and at most 5, these four parts, then the report lines.
+End with one final text and nothing else: for each finding, most severe first and at most 5, these five parts, then the report lines.
 
 - **Steps**: the driver commands from a fresh start, so anyone can replay them.
-- **Expected**: the app.md or console-api.md line, cited as `app.md:N`, and the drawing if there is one.
-- **Actual**: what the driver answered and what the shot showed, naming the shot.
+- **Expected**: the expected line in `flows.md` and its app.md or console-api.md citation, and the drawing if there is one.
+- **Actual**: the driver's actual reply and what it establishes.
 - **Seen**: "Seen in the headless render on Linux, at <size>". Write no host or user name, and no path outside the repo.
-- **Elements**: the `elements` reply, verbatim, from the step where it went wrong. The shot stays on the helper's host, so this is what the activation reads of the screen.
+- **Elements**: the `elements` reply, verbatim, from the step where it went wrong. This is text evidence, not a screenshot.
 
 Then the report's lines: each flow walked and whether it passed; each finding past the 5, as one line; each driver fault, as one line marked "driver"; commands used, minutes taken, and what was left unexplored.
 
@@ -78,14 +78,9 @@ The helper's text is the evidence. The helper itself files and posts nothing.
    yard ticket new --repo <owner/name> --kind bug --label area:app \
      --title "App: <what is wrong, where>" --body-file "$TMPDIR/bug.md" \
      --summary "<what the owner sees go wrong, one plain line, at most 140 bytes>" --visible
-   yard post --from <the role running the run> --kind post --ticket <the new ticket> --file "$TMPDIR/elements-<n>.json" --text "The elements reply of <step>; the shot stays on the helper's host"
    ```
 
-   `<owner/name>` is this repo's, as `git remote get-url origin` names it. Write the **Elements** text of the helper's finding to `$TMPDIR/elements-<n>.json` first. The body is the helper's four parts, as it wrote them:
-   - **Steps**: the driver commands from a fresh start, so anyone can replay them.
-   - **Expected**: the app.md or console-api.md line, cited as `app.md:N`, and the drawing if there is one.
-   - **Actual**: what the driver answered and the shot showed, naming the shot as the helper did.
-   - **Seen**: "Seen in the headless render on Linux, at <size>". Write no host or user name, and no path outside the repo.
+   `<owner/name>` is this repo's, as `git remote get-url origin` names it. Write the helper's five parts into `$TMPDIR/bug.md` as it returned them, including the verbatim element dump, the expected `flows.md` line and the actual reply. Do not attach a PNG: the `yard post --file` step is restored by t-1295.
 3. Post the run's report once, at the end, to the owner: `yard post --from <the role running the run> --kind post --to owner --text-file "$TMPDIR/report.md"`. Its headline is "App QA run: <n> filed, <m> more". The body lists:
    - each flow walked, and whether it passed;
    - each ticket filed;

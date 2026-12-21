@@ -480,12 +480,6 @@ impl Server {
         }
         // An `improve` activation's token permits only the run's reads and
         // writes (roles.md section 4).
-        // A `--slot` helper job's token runs its builds and reads only,
-        // under every `enforce` value; its activation's limits are not its.
-        if name.starts_with("helper:") && !authz::helper_may(command) {
-            let only = authz::HELPER_ONLY;
-            return Err(CliError::Service(format!("{name} may not {only}")));
-        }
         if !name.starts_with("helper:")
             && let Presented::Valid(token) = &caller.token
             && let Some(activation) = token.activation_id
@@ -602,7 +596,7 @@ impl Server {
                 }),
         ];
         for refusal in refusals.into_iter().flatten() {
-            if on || authz::always_applied(command) {
+            if on || name.starts_with("helper:") || authz::always_applied(command) {
                 return Err(CliError::Service(refusal.to_string()));
             }
             eprintln!("yardd: not enforced: {word} from {name}: {refusal}");

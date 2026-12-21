@@ -165,12 +165,11 @@ pub fn authorize(
     if matches!(who, Who::Reviewer) && !reviewer_may(command) {
         return refuse(REVIEWER_ONLY);
     }
-    if matches!(who, Who::Helper) {
-        return if helper_may(command) {
-            Ok(())
-        } else {
-            refuse(HELPER_ONLY)
-        };
+    if matches!(who, Who::Helper)
+        && !crate::cli::reads_only(command)
+        && !matches!(command, Command::Build(BuildCommand::Slot { .. }))
+    {
+        return refuse(HELPER_ONLY);
     }
     // The owner's token holds no row of the table but its own list
     // (identities.md, section 1); the store holds a wait or kill to its own
@@ -990,14 +989,6 @@ pub fn reviewer_may(command: &Command) -> bool {
 /// after its name and "may not".
 pub const HELPER_ONLY: &str = "write: a `--slot` helper job's token reads and runs its own \
      job's builds only, and its activation makes every write";
-
-/// Whether a `--slot` helper job's token may send `command`: a read, as a
-/// helper job makes (roles.md section 3, R11), or `slot run`'s take, claim
-/// and free, each for its own job, which yardd checks (harness.md, section
-/// 1). It ends no job: its activation reads its end.
-pub fn helper_may(command: &Command) -> bool {
-    crate::cli::reads_only(command) || matches!(command, Command::Build(BuildCommand::Slot { .. }))
-}
 
 /// What the owner token is refused everything else with, after its name and
 /// "may not".

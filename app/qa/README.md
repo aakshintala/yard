@@ -23,4 +23,4 @@ The first run is the commitment's first firing: its report and filed findings ar
 
 ## Data
 
-Each run starts its own `yardd` on a fresh store seeded from `yard/examples/app_store.rs`; it never touches the production store. Shots are written under the helper's `$TMPDIR` on the building host and stay there: the helper may not post, and only its final text reaches the activation. The read-back of a shot is the `elements` reply the helper pastes with each finding, which the activation attaches to the ticket as a file, with the driver steps that redraw the shot. No PNG goes in the repo.
+Each run starts its own `yardd` on a fresh store seeded from `yard/examples/app_store.rs`; it never touches the production store. A run from a remote helper has no PNG shots available to the activation until t-1295 lands. The helper may not post: it returns text, and each finding carries the element dump of its step, the expected line from `flows.md` and the actual driver reply. The element dump is text evidence, not a screenshot. The activation puts that evidence in the ticket; the `yard post --file` step is restored by t-1295. No PNG goes in the repo.
