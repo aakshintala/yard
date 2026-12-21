@@ -1369,15 +1369,17 @@ impl Runner {
         };
         let io = |e: std::io::Error| failed(format!("fetch {}: {e}", path.display()));
         use std::os::unix::fs::OpenOptionsExt;
-        let mut opened = if output.is_some() {
+        let mut opened = if let Some(output) = output {
             use std::os::fd::FromRawFd;
+            let parent_path = path
+                .parent()
+                .ok_or_else(|| failed("fetch: output has no parent directory".to_string()))?;
             let parent = fs::OpenOptions::new()
                 .read(true)
                 .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-                .open(path.parent().unwrap())
+                .open(parent_path)
                 .map_err(io)?;
-            let name =
-                std::ffi::CString::new(output.unwrap()).map_err(|e| failed(e.to_string()))?;
+            let name = std::ffi::CString::new(output).map_err(|e| failed(e.to_string()))?;
             let fd = unsafe {
                 libc::openat(
                     parent.as_raw_fd(),
