@@ -1489,9 +1489,19 @@ fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
     assert!(may(&["ticket", "show", "t-1"]));
     for args in [
         &["read", "--id", "1"][..],
+        &["wait", "--for", "x", "--after", "0"][..],
         &["session", "list"][..],
+        &["session", "show", "3", "--kind", "tool"][..],
+        &["session", "search", "flake"][..],
+        &["search", "flake"][..],
+        &["query", "SELECT 1"][..],
         &["journal", "list"][..],
+        &["journal", "show", "J-1"][..],
         &["ledger", "list"][..],
+        &["activation", "list"][..],
+        &["topic", "list", "--between", "roles"][..],
+        &["job", "show", "7"][..],
+        &["file", "get", "1", "--out", "file"][..],
     ] {
         assert!(may(args), "{args:?}");
     }
@@ -1509,6 +1519,8 @@ fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
         &[
             "post", "--from", "x", "--to", "all", "--kind", "post", "--text", "T",
         ][..],
+        &["activation", "restored", "--shown-seq", "1"][..],
+        &["file", "rm", "1"][..],
         &["claim", "t-1", "--lease-secs", "60"][..],
     ] {
         let refused = authorize(&helper, &command(args), &holding(), config());

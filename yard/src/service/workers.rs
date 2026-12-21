@@ -807,19 +807,25 @@ impl Listener {
         let kind = key_kind(job).ok_or_else(|| format!("{job} is not a job's key"))?;
         let review_side = matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
         let ran_on = store.job_host(job).map_err(|e| e.to_string())?;
-        let theirs = match (host == REVIEW_WORKER, ran_on) {
-            (true, _) => review_side,
-            (false, Some(ran_on)) => ran_on == host,
-            // An activation, and the helper jobs it started (their rows
-            // have no run, t-1220), run on `[service] host`; any other job
-            // the store does not know is not this worker's to write.
-            (false, None) => {
-                host == self.config.get().service.host
-                    && (kind == JobKind::Activation
-                        || (kind == JobKind::Helper
-                            && store.job_is_helper(job).map_err(|e| e.to_string())?))
-            }
-        };
+        let theirs =
+            if kind == JobKind::Helper && store.job_is_helper(job).map_err(|e| e.to_string())? {
+                // Helpers have no run_id; their logs may arrive from their build host.
+                true
+            } else {
+                match (host == REVIEW_WORKER, ran_on) {
+                    (true, _) => review_side,
+                    (false, Some(ran_on)) => ran_on == host,
+                    // An activation, and the helper jobs it started (their rows
+                    // have no run, t-1220), run on `[service] host`; any other job
+                    // the store does not know is not this worker's to write.
+                    (false, None) => {
+                        host == self.config.get().service.host
+                            && (kind == JobKind::Activation
+                                || (kind == JobKind::Helper
+                                    && store.job_is_helper(job).map_err(|e| e.to_string())?))
+                    }
+                }
+            };
         if !theirs {
             return Err(format!("{job} did not run on {host}"));
         }
@@ -1487,7 +1493,7 @@ mod tests {
     use std::io::{Read, Write};
 
     #[test]
-    fn a_placed_helpers_log_is_accepted_only_from_its_build_host() {
+    fn a_placed_helpers_log_is_accepted_from_a_remote_build_host() {
         let (store, _) = crate::store::testing::as_running_activation(
             crate::store::testing::store().0,
             "coordinator",
@@ -1509,11 +1515,11 @@ mod tests {
             (1, false)
         );
         assert_eq!(store.as_ref().unwrap().log_next(&helper.key).unwrap(), 1);
-        assert!(
+        assert_eq!(
             listener
-                .log_append(&mut store, &service_host, &helper.key, 0, &[])
-                .unwrap_err()
-                .contains("did not run on")
+                .log_append(&mut store, &service_host, &helper.key, 1, &[])
+                .unwrap(),
+            (1, false)
         );
     }
 

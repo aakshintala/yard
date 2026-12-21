@@ -762,12 +762,16 @@ pub(crate) fn reads_only(command: &Command) -> bool {
         Command::Ticket { command } => {
             matches!(command, TicketCommand::Show(_) | TicketCommand::List(_))
         }
-        Command::Activation { command } => !matches!(
+        Command::Activation { command } => matches!(
             command,
-            ActivationCommand::Start { .. }
-                | ActivationCommand::Stop { .. }
-                | ActivationCommand::End { .. }
+            ActivationCommand::Brief { .. }
+                | ActivationCommand::List { .. }
+                | ActivationCommand::Show { .. }
+                | ActivationCommand::Cost { .. }
         ),
+        Command::File { command } => {
+            matches!(command, FileCommand::Get { .. } | FileCommand::Read { .. })
+        }
         Command::Job { command } => {
             matches!(command, JobCommand::Show { .. } | JobCommand::Wait { .. })
         }

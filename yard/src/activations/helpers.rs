@@ -166,9 +166,10 @@ const SLOT_CHECKOUTS: i64 = 1_000_000_000_000;
 
 /// [`run_helper`] for `yard job run --slot`: the job is placed on
 /// `place.host`, runs in a fresh worktree of the repo's base branch there,
-/// and holds a token that runs its own job's builds and nothing else
-/// (`yard slot run`, with `YARD_JOB` set to its key). Its git refuses every
-/// push. The worktree is removed once the job ended ([`sweep_slot_helpers`]).
+/// and holds a token that reads and runs its own job's builds
+/// (`yard slot run`, with `YARD_JOB` set to its key), but cannot push.
+/// The runner must not hold a push credential. The worktree is removed once
+/// the job ended ([`sweep_slot_helpers`]).
 pub fn run_slot_helper(
     store: &Store,
     config: &Config,

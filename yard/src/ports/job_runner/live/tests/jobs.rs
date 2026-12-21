@@ -144,10 +144,8 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
     assert_eq!(read("run-1.job"), "unset");
 }
 
-/// A helper started with `yard job run --slot` (t-1224) runs with the token
-/// minted for its own job and its key as `YARD_JOB`, so `yard slot run`
-/// works as written, and with a git that refuses every push while a fetch
-/// still works: `--slot` adds a place to build, not write rights.
+/// A slot helper gets its own job token and build key. An isolated runner
+/// without a push credential cannot push even with Git's environment cleared.
 #[test]
 fn a_slot_helper_runs_with_its_own_token_and_key_and_a_git_that_will_not_push() {
     let setup = Setup::new("slot-helper");
@@ -188,10 +186,25 @@ fn a_slot_helper_runs_with_its_own_token_and_key_and_a_git_that_will_not_push() 
         &checkout,
         &["config", "remote.origin.pushurl", remote.to_str().unwrap()],
     );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        use std::io::{Read, Write};
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 4096];
+        let n = stream.read(&mut request).unwrap();
+        assert!(String::from_utf8_lossy(&request[..n]).contains("git-receive-pack"));
+        stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"git\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+    });
+    let home = setup.root.join("empty-home");
+    fs::create_dir_all(&home).unwrap();
     let pre = format!(
         "(cd '{}' && git push -q origin HEAD:refs/heads/qa; echo $? > \"$dir/push.code\"; \
-         git fetch -q origin; echo $? > \"$dir/fetch.code\")\n",
-        checkout.display()
+         git fetch -q origin; echo $? > \"$dir/fetch.code\"; \
+         env -i PATH=/usr/bin:/bin HOME='{}' GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+         git push http://{address}/repo.git HEAD:refs/heads/qa; echo $? > \"$dir/clean-push.code\")\n",
+        checkout.display(),
+        home.display()
     );
     fs::write(setup.bin("claude.pre"), pre).unwrap();
     let activation = super::super::super::ActivationJob {
@@ -227,6 +240,12 @@ fn a_slot_helper_runs_with_its_own_token_and_key_and_a_git_that_will_not_push() 
     assert_eq!(read("run-1.job"), key);
     assert_eq!(read("run-1.delegated"), "1");
     assert_eq!(read("run-1.activation"), "9\n");
+    server.join().unwrap();
+    assert_ne!(
+        read("clean-push.code").trim(),
+        "0",
+        "credential-free push is refused"
+    );
     assert_ne!(read("push.code").trim(), "0", "a push from it is refused");
     assert_eq!(read("fetch.code").trim(), "0", "a fetch from it works");
     let heads = crate::testing::command("git")
