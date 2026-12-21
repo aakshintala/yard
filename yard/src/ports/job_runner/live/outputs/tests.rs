@@ -46,12 +46,28 @@ fn collect(job: &Job, limits: &OutputLimits, listed: impl FnOnce()) -> Manifest 
 }
 
 #[test]
+fn publishing_replaces_planted_directories_and_returns_errors() {
+    for populated in [false, true] {
+        let job = Job::new();
+        job.put("file", b"data");
+        fs::create_dir(job.0.join(MANIFEST)).unwrap();
+        if populated { fs::write(job.0.join(MANIFEST).join("planted"), b"data").unwrap(); }
+        finish(&job.0, &limits(), Some(job.1)).unwrap();
+        let manifest: Manifest = serde_json::from_slice(&fs::read(job.0.join(MANIFEST)).unwrap()).unwrap();
+        assert_eq!(manifest.kept, vec![Kept { name: "file".into(), size: 4 }]);
+    }
+    let job = Job::new();
+    fs::remove_dir_all(&job.0).unwrap();
+    assert!(finish(&job.0, &limits(), Some(job.1)).is_err());
+}
+
+#[test]
 fn publishing_a_manifest_replaces_a_symlink_without_touching_its_target() {
     let job = Job::new();
     job.put("file", b"data");
     fs::write(job.0.join("untouched"), b"not a manifest").unwrap();
     symlink("untouched", job.0.join(MANIFEST)).unwrap();
-    finish(&job.0, &limits(), Some(job.1));
+    finish(&job.0, &limits(), Some(job.1)).unwrap();
     let m: Manifest = serde_json::from_slice(&fs::read(job.0.join(MANIFEST)).unwrap()).unwrap();
     assert_eq!(
         m.kept,
@@ -224,7 +240,7 @@ fn replacement_and_planted_identity_are_ignored_and_missing_memory_is_empty() {
     let replacement = root_identity(&job.0).unwrap();
     fs::write(job.0.join("output-root.json"), serde_json::to_vec(&replacement).unwrap()).unwrap();
     assert_eq!(collect(&job, &limits(), || {}), Manifest::default());
-    finish(&job.0, &limits(), None);
+    finish(&job.0, &limits(), None).unwrap();
     let manifest: Manifest = serde_json::from_slice(&fs::read(job.0.join(MANIFEST)).unwrap()).unwrap();
     assert_eq!(manifest, Manifest::default());
 }
@@ -245,7 +261,7 @@ fn replacing_the_output_directory_during_collection_discards_the_manifest() {
 fn finish_persists_the_amended_manifest_without_trusting_preexisting_json() {
     let job = Job::new();
     job.put("file", b"data");
-    finish(&job.0, &limits(), Some(job.1));
+    finish(&job.0, &limits(), Some(job.1)).unwrap();
     let m: serde_json::Value =
         serde_json::from_slice(&fs::read(job.0.join(MANIFEST)).unwrap()).unwrap();
     assert_eq!(
@@ -257,7 +273,7 @@ fn finish_persists_the_amended_manifest_without_trusting_preexisting_json() {
         br#"{"kept":[{"name":"../outside","size":1}],"skipped":[]}"#,
     )
     .unwrap();
-    finish(&job.0, &limits(), Some(job.1));
+    finish(&job.0, &limits(), Some(job.1)).unwrap();
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(job.0.join(MANIFEST)).unwrap())
             .unwrap(),

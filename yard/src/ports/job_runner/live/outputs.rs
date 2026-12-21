@@ -238,45 +238,42 @@ fn inspect(
 
 /// Persist before reporting completion, so scratch checkout cleanup
 /// cannot precede collection. Stage 2 consumes this local manifest.
-pub(super) fn finish(dir: &Path, limits: &OutputLimits, expected: Option<(u64, u64)>) {
-    let Ok(root) = fs::OpenOptions::new()
+pub(super) fn finish(dir: &Path, limits: &OutputLimits, expected: Option<(u64, u64)>) -> io::Result<()> {
+    let root = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(dir)
-    else {
-        return;
-    };
+        .open(dir)?;
     let manifest = collect(&root, limits, expected, || {});
     // Publish whole: another result must never read half-written JSON.
     // Recollect rather than trust a manifest a job could have written.
     // renameat replaces a planted symlink itself, never its target.
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let Ok(temp) = CString::new(format!(".output-manifest.{}.{n}.tmp", std::process::id())) else {
-        return;
-    };
-    let Ok(target) = CString::new(MANIFEST) else {
-        return;
-    };
-    let Ok(mut file) = open_at(&root, &temp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL) else {
-        return;
-    };
-    if serde_json::to_writer(&mut file, &manifest).is_ok() && file.flush().is_ok() {
-        // SAFETY: both names are valid C strings and both paths are rooted
-        // at the still-open job directory.
-        unsafe {
-            libc::renameat(
-                root.as_raw_fd(),
-                temp.as_ptr(),
-                root.as_raw_fd(),
-                target.as_ptr(),
-            );
+    let temp = CString::new(format!(".output-manifest.{}.{n}.tmp", std::process::id()))?;
+    let target = CString::new(MANIFEST)?;
+    let mut file = open_at(&root, &temp, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?;
+    let result = (|| {
+        serde_json::to_writer(&mut file, &manifest)?;
+        file.flush()?;
+        let path = dir.join(MANIFEST);
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path)?,
+            Ok(meta) if !meta.is_file() => fs::remove_file(&path)?,
+            Ok(_) => {},
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+            Err(e) => return Err(e),
         }
-    }
+        // SAFETY: both names are valid C strings rooted at the job directory.
+        if unsafe { libc::renameat(root.as_raw_fd(), temp.as_ptr(), root.as_raw_fd(), target.as_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    })();
     // SAFETY: only our temporary direct entry is removed, relative to root.
     unsafe {
         libc::unlinkat(root.as_raw_fd(), temp.as_ptr(), 0);
     }
+    result
 }
 
 #[cfg(test)]

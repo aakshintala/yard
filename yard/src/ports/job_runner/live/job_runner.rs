@@ -356,7 +356,9 @@ impl JobRunner for LiveJobRunner {
             && let Some(limits) = order.outputs
         {
             let expected = self.output_roots.lock().unwrap_or_else(PoisonError::into_inner).get(key).copied();
-            outputs::finish(&dir, &limits, expected);
+            if let Err(error) = outputs::finish(&dir, &limits, expected) {
+                eprintln!("could not publish helper output manifest: {error}");
+            }
         }
         let record = match ended {
             None => return Err(failed(format!("job {key} has not ended"))),
