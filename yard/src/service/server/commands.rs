@@ -536,31 +536,100 @@ impl Server {
         &self,
         model: &str,
         cwd: Option<&std::path::Path>,
+        edit: Option<&crate::activations::EditAsk>,
         request: &Request,
         caller: &Caller,
     ) -> Result<Output, CliError> {
-        let mut store = Store::open_configured(&self.config.get(), self.clock.clone())?
-            .with_caller(&caller.actor.name());
-        // Only the activation behind the token starts one: a lane's
-        // token, and a role's of no activation, carry none.
-        if let Presented::Valid(token) = &caller.token
-            && let Some(activation) = token.activation_id
-        {
-            let role = actor::role_of(&token.identity).unwrap_or(&token.identity);
-            store = store.with_activation(activation, role);
+        let config = self.config.get();
+        let named = match helper_caller(caller) {
+            HelperCaller::Named(name) => Some(name),
+            _ => None,
+        };
+        // Edit mode is the chief's and the owner token's alone (harness.md,
+        // Edit mode): an activation, a lane, any other identity and admin
+        // are refused it.
+        if let Some(edit) = edit {
+            let Some(name) = named else {
+                return Err(CliError::Service(format!(
+                    "{} may not run yard job run --edit: only the chief and the owner token do",
+                    caller.actor.name()
+                )));
+            };
+            // The worktree is made by yardd's own git, and its path is the
+            // job's cwd: a service host run through a worker has other roots
+            // and users, so edit mode is refused there (harness.md).
+            if config.remote(&config.service.host) {
+                return Err(CliError::Service(
+                    "yard job run --edit needs [service] host to run jobs in yardd's own \
+                     process: its host runs them through a worker, where yardd's worktree \
+                     is not reachable"
+                        .to_string(),
+                ));
+            }
+            let store = Store::open_configured(&config, self.clock.clone())?
+                .with_caller(&caller.actor.name());
+            let jobs = self
+                .lanes
+                .activation_jobs()
+                .map_err(|error| CliError::Service(error.to_string()))?;
+            // The caller's admission comes first, so a refused caller makes
+            // no worktree; the git is yardd's own clone of the repo.
+            if !crate::activations::may_run_as_caller(&config, &name) {
+                return Err(CliError::Service(format!(
+                    "{name} may not run yard job run --edit: only the chief and the owner token do"
+                )));
+            }
+            let (git, _) = self
+                .lanes
+                .move_ports(&edit.repo)
+                .map_err(|error| CliError::Service(error.to_string()))?;
+            let helper = crate::activations::run_edit_helper(
+                &store,
+                &config,
+                &*jobs,
+                &*git,
+                &name,
+                model,
+                &request.stdin,
+                edit,
+            )
+            .map_err(CliError::Service)?;
+            return Ok(Output {
+                value: serde_json::to_value(&helper)?,
+                text: helper.id.0.to_string(),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            });
         }
+        let mut store =
+            Store::open_configured(&config, self.clock.clone())?.with_caller(&caller.actor.name());
         let jobs = self
             .lanes
             .activation_jobs()
             .map_err(|error| CliError::Service(error.to_string()))?;
-        let helper = crate::activations::run_helper(
-            &store,
-            &self.config.get(),
-            &*jobs,
-            model,
-            &request.stdin,
-            cwd,
-        )
+        let helper = match helper_caller(caller) {
+            // The chief's role token or the owner token, outside any
+            // activation (t-1211): the job is the caller's.
+            HelperCaller::Named(name) => crate::activations::run_caller_helper(
+                &store,
+                &config,
+                &*jobs,
+                &name,
+                model,
+                &request.stdin,
+                cwd,
+            ),
+            // Otherwise only the activation behind the token starts one: a
+            // lane's token carries none, and the store refuses it.
+            HelperCaller::Activation(activation, role) => {
+                store = store.with_activation(activation, &role);
+                crate::activations::run_helper(&store, &config, &*jobs, model, &request.stdin, cwd)
+            }
+            HelperCaller::Admin | HelperCaller::None => {
+                crate::activations::run_helper(&store, &config, &*jobs, model, &request.stdin, cwd)
+            }
+        }
         .map_err(CliError::Service)?;
         Ok(Output {
             value: serde_json::to_value(&helper)?,
@@ -579,21 +648,63 @@ impl Server {
         gone: &mut dyn FnMut() -> bool,
     ) -> Result<Output, CliError> {
         let name = caller.actor.name();
-        // Only an activation waits (harness.md, section 1): a role's
-        // token of no activation is refused, as `job run` refuses it.
-        let role = match (&caller.actor, &caller.token) {
-            (actor::Actor::Identity(identity), Presented::Valid(token))
-                if token.activation_id.is_some() =>
+        // Only the caller that started it, or admin, waits (harness.md,
+        // section 1): a role's token of no activation that is not the
+        // chief's is refused, as `job run` refuses it.
+        let role = match helper_caller(caller) {
+            HelperCaller::Named(role)
+                if !crate::activations::may_run_as_caller(&self.config.get(), &role) =>
             {
-                actor::role_of(identity)
+                return Err(CliError::Service(format!(
+                    "{name} may not wait for a helper job outside an activation: use the \
+                     activation's own token"
+                )));
             }
-            _ => None,
+            HelperCaller::Activation(_, role) | HelperCaller::Named(role) => Some(role),
+            HelperCaller::Admin => None,
+            HelperCaller::None => {
+                return Err(CliError::Service(format!(
+                    "{name} may not wait for a helper job: only the activation, chief or owner \
+                     token that started it does, or admin"
+                )));
+            }
         };
-        let Some(role) = role else {
-            return Err(CliError::Service(format!(
-                "{name} may not wait for a helper job: only the activation of the role \
-                 that started it does, with the activation's own token"
-            )));
+        let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+        let jobs = self
+            .lanes
+            .activation_jobs()
+            .map_err(|error| CliError::Service(error.to_string()))?;
+        let helper = crate::activations::wait_helper(
+            &store,
+            &*jobs,
+            crate::types::JobId(job),
+            role.as_deref(),
+            gone,
+        )
+        .map_err(CliError::Service)?;
+        // An edit job is waited for until yardd has run its gate and pushed
+        // its branch (harness.md, Edit mode).
+        if let (Some(_), _) = store.job_edit(helper.id)? {
+            let result = crate::activations::wait_edit(&store, helper.id, gone)
+                .map_err(CliError::Service)?;
+            return crate::activations::edit_output(&helper, &result).map_err(CliError::Service);
+        }
+        crate::activations::helper_output(&helper).map_err(CliError::Service)
+    }
+
+    /// [`Self::execute`]'s `job kill` arm: cancel a helper job, for its
+    /// caller or admin (harness.md, section 1).
+    pub(super) fn job_kill(&self, job: i64, caller: &Caller) -> Result<Output, CliError> {
+        let name = caller.actor.name();
+        let (by, admin) = match helper_caller(caller) {
+            HelperCaller::Activation(_, role) | HelperCaller::Named(role) => (role, false),
+            HelperCaller::Admin => (name, true),
+            HelperCaller::None => {
+                return Err(CliError::Service(format!(
+                    "{name} may not kill a helper job: only the caller that started it does, \
+                     or admin"
+                )));
+            }
         };
         let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
         let jobs = self
@@ -601,9 +712,15 @@ impl Server {
             .activation_jobs()
             .map_err(|error| CliError::Service(error.to_string()))?;
         let helper =
-            crate::activations::wait_helper(&store, &*jobs, crate::types::JobId(job), role, gone)
+            crate::activations::cancel_helper(&store, &*jobs, crate::types::JobId(job), &by, admin)
                 .map_err(CliError::Service)?;
-        crate::activations::helper_output(&helper).map_err(CliError::Service)
+        Ok(Output {
+            value: serde_json::to_value(&helper)?,
+            text: format!("cancelled helper job {job}"),
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        })
     }
 
     pub(super) fn job_end(
@@ -1071,5 +1188,37 @@ impl Server {
             raw: false,
             notes: Vec::new(),
         })
+    }
+}
+
+/// Who a helper job command comes from (harness.md, section 1).
+enum HelperCaller {
+    /// A running activation's token: its id and role.
+    Activation(i64, String),
+    /// The chief's role token or the owner token, of no activation: the
+    /// caller a job is named for (t-1211).
+    Named(String),
+    Admin,
+    /// Anyone else: a lane, a worker, a role that is not the chief.
+    None,
+}
+
+fn helper_caller(caller: &Caller) -> HelperCaller {
+    match (&caller.actor, &caller.token) {
+        (actor::Actor::Admin, _) => HelperCaller::Admin,
+        (actor::Actor::Identity(identity), Presented::Valid(token)) => {
+            let role = actor::role_of(identity);
+            match (token.activation_id, role) {
+                (Some(activation), Some(role)) => {
+                    HelperCaller::Activation(activation, role.to_string())
+                }
+                (None, Some(role)) => HelperCaller::Named(role.to_string()),
+                (None, None) if identity == actor::OWNER_IDENTITY => {
+                    HelperCaller::Named(identity.clone())
+                }
+                _ => HelperCaller::None,
+            }
+        }
+        _ => HelperCaller::None,
     }
 }
