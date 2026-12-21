@@ -189,6 +189,11 @@ fn job_run_resolves_slot_output_limits_into_worker_orders() {
     std::fs::create_dir_all(outputs.join("files")).unwrap();
     std::fs::write(outputs.join("outputs.json"), br#"{"kept":[{"name":"stdout","size":3}],"skipped":[{"name":"large","reason":"over file size"}]}"#).unwrap();
     std::fs::write(outputs.join("files/stdout"), [0, 255, 10]).unwrap();
+    std::fs::write(
+        config.jobs.state.join(&helper.key).join("stdout"),
+        b"job log",
+    )
+    .unwrap();
     let manifest = server.job_output(helper.id.0, None, &caller).unwrap();
     assert!(manifest.text.contains("stdout\t3") && manifest.text.contains("large\tover file size"));
     let file = server
