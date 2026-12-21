@@ -68,6 +68,10 @@ impl PostKind {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Post {
+    /// One before the first edit, then raised by each successful edit.
+    pub revision: i64,
+    /// Whether this post has a text edit in its history.
+    pub edited: bool,
     pub id: i64,
     pub at: Timestamp,
     pub sender: String,
@@ -767,10 +771,10 @@ pub fn check_headline(kind: PostKind, body: &str) -> Result<(), String> {
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
-pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major, revision";
 
 /// How many columns [`COLUMNS`] names, so a query may select more after.
-pub(super) const COLUMN_COUNT: usize = 22;
+pub(super) const COLUMN_COUNT: usize = 23;
 
 /// A column holding JSON text, or NULL.
 fn json_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<serde_json::Value>> {
@@ -800,6 +804,8 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         })
     };
     Ok(Post {
+        revision: row.get(22)?,
+        edited: row.get::<_, i64>(22)? > 1,
         id: row.get(0)?,
         at: Timestamp(row.get(1)?),
         sender: row.get(2)?,
@@ -949,6 +955,8 @@ impl Store {
 
 pub use between::{BETWEEN_PAGE, BetweenPage};
 
+mod edits;
+pub use edits::{POST_EDITED, PostEdit, PostVersion};
 mod between;
 mod dm_threads;
 mod rows;

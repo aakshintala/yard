@@ -32,6 +32,8 @@
     {
       "id": 75,
       "at": 1796212200000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "note",
       "text": "If I answer in two places, which counts?",
@@ -57,6 +59,8 @@
     {
       "id": 76,
       "at": 1796212800000,
+      "revision": 1,
+      "edited": false,
       "sender": "coordinator",
       "kind": "reply",
       "text": "Merged.",
@@ -82,6 +86,8 @@
     {
       "id": 77,
       "at": 1796212860000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "reply",
       "text": "Good.",

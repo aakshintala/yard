@@ -47,7 +47,8 @@ impl RoleCommand {
 /// `ticket priority`, `miss` and `session record`.
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
-        Command::Miss(MissArgs { by, .. })
+        Command::Edit(PostEditArgs { by, .. })
+        | Command::Miss(MissArgs { by, .. })
         | Command::Milestone {
             command: MilestoneCommand::Rank { by, .. },
         }

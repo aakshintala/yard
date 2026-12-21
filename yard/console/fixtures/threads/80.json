@@ -33,6 +33,8 @@
     {
       "id": 80,
       "at": 1795976400000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "note",
       "text": "The sign-in page reads like a legal notice.",
@@ -58,6 +60,8 @@
     {
       "id": 81,
       "at": 1795977000000,
+      "revision": 1,
+      "edited": false,
       "sender": "design",
       "kind": "reply",
       "text": "Rewritten.",
@@ -83,6 +87,8 @@
     {
       "id": 82,
       "at": 1795977600000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "closed",
       "text": "",

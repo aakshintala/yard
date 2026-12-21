@@ -118,8 +118,8 @@ pub struct RepoDecision {
     pub state: RepoDecisionState,
 }
 
-/// Where `major` sits in [`COLUMNS`]: last, after the reach columns.
-const MAJOR_COLUMN: usize = super::posts::COLUMN_COUNT - 1;
+/// Where `major` sits in [`COLUMNS`]: after the reach and card columns.
+const MAJOR_COLUMN: usize = 21;
 
 /// The reach columns from `start` on. A decision from before reach, with
 /// `reach` NULL, reads as `ticket`; a post of another kind has none.

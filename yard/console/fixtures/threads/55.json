@@ -32,6 +32,8 @@
     {
       "id": 55,
       "at": 1796212800000,
+      "revision": 1,
+      "edited": false,
       "sender": "flywheel",
       "kind": "alert",
       "text": "One sighting so far. Watching it.",

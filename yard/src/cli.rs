@@ -63,6 +63,8 @@ pub use shelf::ShelfCommand;
 mod activation;
 mod args;
 mod board;
+mod post_edits;
+pub use post_edits::PostEditArgs;
 mod credentials;
 mod finding;
 mod live;
@@ -301,6 +303,8 @@ pub enum Command {
     },
     /// Write a post to a name, or to `all`. Prints the post's id.
     Post(PostArgs),
+    /// Edit your post's text at the revision you read. Keeps its history.
+    Edit(PostEditArgs),
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
     Read(ReadArgs),
@@ -1364,6 +1368,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
                 | TicketCommand::Capture(TicketCaptureArgs { body_file, .. }),
         } => Some(body_file),
         Command::Answer(AnswerArgs { text_file, .. })
+        | Command::Edit(PostEditArgs { text_file, .. })
         | Command::Post(PostArgs { text_file, .. }) => Some(text_file),
         Command::Entry {
             command: EntryCommand::Set { file, .. },
@@ -1808,6 +1813,7 @@ pub fn execute_store_on(
                 text,
             )
         }
+        Command::Edit(args) => post_edits::edit(store, args, stdin),
         Command::Post(PostArgs { .. }) => post_command(command, store, config, stdin),
         Command::Read(ReadArgs { .. }) => read_command(command, store),
         Command::React(ReactArgs {

@@ -100,6 +100,16 @@ pub enum StoreError {
     ReachNotDecision,
     #[error("{0}")]
     ReachRefused(String),
+    /// A text edit named an older revision; clients can reapply to this text.
+    #[error("post {post} is at revision {revision}: {text}")]
+    PostRevision {
+        post: i64,
+        revision: i64,
+        text: String,
+    },
+    /// An edit failed a board rule: author, protected, no_change or size.
+    #[error("{reason}")]
+    PostEdit { code: &'static str, reason: String },
     #[error("post {0} does not exist")]
     NoPost(i64),
     #[error("an answer must name the question it replies to, with --reply-to")]

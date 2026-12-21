@@ -756,7 +756,9 @@ fn a_post_outside_a_reply_serialises_without_a_topic_field() {
         .unwrap();
     let json = serde_json::to_value(&root).unwrap();
     // The card members stay as null, so a reader tells absent from null.
-    assert_eq!(json.as_object().unwrap().len(), 11, "{json}");
+    assert_eq!(json.as_object().unwrap().len(), 13, "{json}");
+    assert_eq!(json["revision"], 1);
+    assert_eq!(json["edited"], false);
     assert!(!json.as_object().unwrap().contains_key("topic"), "{json}");
     for key in ["card", "card_text", "card_answer"] {
         assert!(json[key].is_null() && json.as_object().unwrap().contains_key(key));

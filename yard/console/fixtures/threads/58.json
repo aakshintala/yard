@@ -32,6 +32,8 @@
     {
       "id": 58,
       "at": 1796132400000,
+      "revision": 1,
+      "edited": false,
       "sender": "coordinator",
       "kind": "alert",
       "text": "Fixed by pinning the time zone.",

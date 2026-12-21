@@ -89,6 +89,8 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            revision: 1,
+            edited: false,
         })
     }
 
@@ -163,6 +165,8 @@ impl Store {
                         card: None,
                         card_text: None,
                         card_answer: None,
+                        revision: 1,
+                        edited: false,
                     })?
                 };
                 // Seen: dismissed from the list, it is not unread (t-1143).
@@ -372,6 +376,8 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            revision: 1,
+            edited: false,
         })?;
         self.detach_closed(root.id)?;
         // The resolution applies the unobjected changes and drops the rest,

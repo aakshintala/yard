@@ -36,6 +36,8 @@
     {
       "id": 60,
       "at": 1796216280000,
+      "revision": 1,
+      "edited": false,
       "sender": "yardd",
       "kind": "alert",
       "text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
@@ -61,6 +63,8 @@
     {
       "id": 61,
       "at": 1796216340000,
+      "revision": 1,
+      "edited": false,
       "sender": "yardd",
       "kind": "event",
       "text": "Surveyor added flywheel.",
@@ -86,6 +90,8 @@
     {
       "id": 62,
       "at": 1796216400000,
+      "revision": 1,
+      "edited": false,
       "sender": "flywheel",
       "kind": "reply",
       "text": "Undoing the merge.",

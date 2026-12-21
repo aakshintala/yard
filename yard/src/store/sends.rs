@@ -826,6 +826,8 @@ mod tests {
             card: None,
             card_text: None,
             card_answer: None,
+            revision: 1,
+            edited: false,
         };
         let outside = store.insert_post(outside).unwrap();
         assert!(!store.sendable(&outside).unwrap());
@@ -878,6 +880,8 @@ mod tests {
             card: None,
             card_text: None,
             card_answer: None,
+            revision: 1,
+            edited: false,
         };
         let event = store.insert_post(event).unwrap();
         store.send_and_activate_on_post(&event).unwrap();
