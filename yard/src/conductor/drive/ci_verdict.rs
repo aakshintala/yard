@@ -109,6 +109,8 @@ impl Conductor<'_> {
                 if last.state == decided.state
                     && last.description == decided.description
                     && last.forgiven == decided.forgiven
+                    && last.new == decided.new
+                    && last.failures == decided.failures
                     && last.runs == decided.runs =>
             {
                 None
