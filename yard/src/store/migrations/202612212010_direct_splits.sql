@@ -21,3 +21,17 @@ BEGIN
                                         FROM direct_splits WHERE root = NEW.root)
     WHERE root = NEW.root;
 END;
+
+-- Backfill earlier splits from their event and the original standing root.
+-- Older top-level messages can have no reply_to; their DM addressing records
+-- the conversation role (the sender when that role writes to the owner).
+INSERT INTO direct_splits (root, role)
+SELECT p.id, s.role FROM posts p
+JOIN standing_topics s ON s.topic = p.reply_to OR (
+    NOT EXISTS (SELECT 1 FROM standing_topics t WHERE t.topic = p.reply_to)
+    AND s.role = CASE WHEN p.addressee = 'owner' THEN p.sender ELSE p.addressee END
+)
+WHERE p.topic IS NULL AND EXISTS (
+    SELECT 1 FROM posts e WHERE e.topic = p.id AND e.kind = 'event'
+    AND e.body LIKE 'Split out of the Direct conversation by %'
+);

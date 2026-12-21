@@ -249,7 +249,10 @@ impl Store {
                 if !(new.sender == super::super::commitments::YARDD && new.addressee.is_some()) =>
             {
                 match self.topic_root(id) {
-                    Ok(root) => self.standing_role(root.id)?.is_some(),
+                    Ok(root) => {
+                        self.standing_role(root.id)?.is_some()
+                            || self.split_direct_role(root.id)?.is_some()
+                    }
                     Err(StoreError::NotInTopic(_)) => false,
                     Err(error) => return Err(error),
                 }
@@ -353,6 +356,7 @@ impl Store {
         let dm = match &thread {
             Some(root) => self
                 .standing_role(root.id)?
+                .or(self.split_direct_role(root.id)?)
                 .map(|role| match new.sender == role {
                     true => OWNER.to_string(),
                     false => role,

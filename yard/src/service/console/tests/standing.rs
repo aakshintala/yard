@@ -531,6 +531,21 @@ fn a_split_with_three_subscribers_stays_direct_until_channelled() {
         .unwrap();
     assert_eq!(world.store.topic(standing).unwrap().subscribers.len(), 3);
     world.store.place_topic(message, None, "owner").unwrap();
+    world.clock.advance(std::time::Duration::from_secs(1));
+    let split_reply = world
+        .store
+        .new_post(&NewPost {
+            addressee: Some("flywheel".into()),
+            reply_to: Some(message),
+            ..post(
+                "owner",
+                "flywheel",
+                PostKind::Post,
+                Some(message),
+                "A split reply",
+            )
+        })
+        .unwrap();
     let read = json_of(&world, &format!("/api/topics/{message}"));
     assert_eq!(read["place"], "flywheel", "{read}");
     assert_eq!(read["direct_role"], "flywheel", "{read}");
@@ -545,6 +560,9 @@ fn a_split_with_three_subscribers_stays_direct_until_channelled() {
         .find(|x| x["role"] == "flywheel")
         .unwrap();
     assert!(direct["unread"].as_u64().unwrap() >= 1, "{nav}");
+    assert_eq!(nav["general"]["last_at"], Value::Null, "{nav}");
+    assert_eq!(nav["general"]["unread"], 0, "{nav}");
+    assert_eq!(direct["last_at"], split_reply.at.0, "{nav} {read}");
     world
         .store
         .open_work(&crate::store::NewWork {

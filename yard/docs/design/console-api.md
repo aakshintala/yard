@@ -134,7 +134,7 @@ Inbox's two sections. Fixture: `fixtures/inbox.json`.
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `needs[].id`, `unread[].id` | integer | The thread's id, its root post's id; every other field of a thread list row is there too | posts.id |
-| `needs[].place`, `unread[].place` | string | Where the thread is placed, as the thread read's `place`: `#<slug>` for a channel, `Direct` for a role's standing topic, `Direct · <role>` for a thread inside one, the role's name for another Direct thread, else `General` | works, standing_topics, subscriptions |
+| `needs[].place`, `unread[].place` | string | Where the thread is placed, as the thread read's `place`: `#<slug>` for a channel, `Direct` for a role's standing topic, `Direct · <role>` for a thread inside one, the role's name for an unchannelled split or another Direct thread, else `General` | works, standing_topics, direct_splits, subscriptions |
 | `needs[].asked_by` | string | As in needs-you | posts.sender |
 | `unread[].last.by` | string | The newest post's sender; for a standing topic, its newest unread post's | posts.sender |
 | `unread[].last.line` | string | The newest post's first line; for a standing topic, its newest unread post's | posts.body |
@@ -263,7 +263,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `direct_in` | integer or null | For a message's thread in a standing topic, that standing topic's id, so the thread offers Move (Direct); `null` for every other thread | posts |
 | `direct_role` | string or null | For a standing topic, a message's thread in one, or an unchannelled topic split from one, that conversation's role: the `to` the app sends on a reply, and the role the thread's place names; `null` for every other thread | posts, direct_splits |
 | `direct_split` | boolean | True for an unchannelled topic split out of a standing conversation. Unlike the conversation itself it has an ordinary root | direct_splits, posts |
-| `place` | string | Where the thread is, the one string every surface shows (t-1257): `#<slug>` for a channel; `Direct` for a role's standing topic, which is titled by its role; `Direct · <role>` for a message's thread inside one, which keeps its own title; the role's name for another Direct thread (no work, the owner and one role, not a triage note tagging a role); else `General`. A standing topic is Direct because `standing_topics` records it, whoever else subscribes and whatever its root is; only a thread with no such record is Direct by the membership guess, because an owner's note with a ticket, tag or work and a role's post to the owner open topics of their own that nothing records as Direct | works, standing_topics, subscriptions |
+| `place` | string | Where the thread is, the one string every surface shows (t-1257): `#<slug>` for a channel; `Direct` for a role's standing topic, which is titled by its role; `Direct · <role>` for a message's thread inside one, which keeps its own title; the role's name for another Direct thread (no work, the owner and one role, not a triage note tagging a role); else `General`. A standing topic or an unchannelled split is Direct because `standing_topics` or `direct_splits` records it, whoever else subscribes; only a thread with no such record is Direct by the membership guess, because an owner's note with a ticket, tag or work and a role's post to the owner open topics of their own that nothing records as Direct | works, standing_topics, direct_splits, subscriptions |
 | `reading[].role` | string | A role with an activation running on this thread, or a live session attached. `reading[]` is empty until the tickets that record a running activation's subject and attach a live session land | activations, sessions |
 | `reading[].since` | ms | Since when | as above |
 
@@ -946,7 +946,7 @@ An `alert` addressed to `owner` is a thread root, so trouble arrives as a thread
 
 ### Direct
 
-A Direct thread has no channel, and its subscribers are the owner and one role. The Direct conversation with a role is those threads, shown as one conversation.
+A Direct thread has no channel. A standing topic and an unchannelled thread split from it are Direct with the standing role whatever their subscribers, never General. Other Direct threads have the owner and one role as subscribers. The Direct conversation with a role is those threads, shown as one conversation.
 
 - The Direct composer always replies in the role's standing topic with the owner (roles.md section 10). A thread split out of the standing topic shows in the Direct conversation while it has no channel, whatever its subscribers; with a channel it shows only there. A reply to one of its posts, made with that post's Reply control, goes to that thread.
 - A Direct conversation threads as a channel does (D-998-1). Every message in the standing topic has Reply. Inside the standing topic, a post whose `reply_to` is the standing root, or null, is a message of the conversation. A post whose `reply_to` names any other post is in the thread of the message its `reply_to` chain reaches. Threads are flat: a reply to any post in a thread, its message included, goes to that thread. This is computed on read, with no store column, so older quote-replies read as threads under the message they answered.
@@ -955,8 +955,9 @@ A Direct thread has no channel, and its subscribers are the owner and one role. 
 - A message's thread keeps what its posts have: a post's `quote` and pick-ups and the role's `has_it` activity are read by the thread's own post ids. Its `summary` is the empty summary, since the stored summary and its jobs belong to the whole conversation. A reply's `reply_to` must be the message or a post in its thread; a post of another thread, or of none, is refused 400.
 - A role's `unread` and the channel read's `unread {count, oldest}` count message threads, each by its message: a thread is unread when a post in it, from someone other than the owner, is newer than that thread's seen mark. `oldest` is the message of the oldest such thread, which the app finds in `threads[]`.
 - Rename, Summarise and Unsubscribe act on a topic, and the standing topic is the whole conversation. Sent with a message's id, they are refused 409 rather than renaming, summarising or unsubscribing from every subject at once; the thread's menu offers Move and Details only.
+- Moving a message's thread to General splits it out, but it remains Direct with its role; no General placement event is written. Moving an already split, unchannelled thread to General does not change its visible place.
 - Moving a message's thread to a channel is `POST /api/topics/{message}/place`, as `yard topic place`. It first splits the thread out: the message and its thread's posts get the message's id as their `topic`, and an event says so. Ids do not change, so links and quotes still work. Then the thread is placed.
-- A talk with several roles is a thread in a channel. A role that tags another role into a Direct thread through `yard post` subscribes it, and the thread shows in General from then: a role pulling another role in is how work is handed on. "Screens", The Direct box, says what the page offers.
+- A talk with several roles can be a thread in a channel. A role that tags another role into a Direct thread through `yard post` subscribes it; the standing topic and its unchannelled splits remain Direct, never General.
 
 ### The owner as a participant
 
@@ -1589,7 +1590,7 @@ A Direct thread is the owner and one role subscribed. A talk with several roles 
 | A name typed or pasted | Plain text. It tags nobody |
 | A draft | A draft restored into a Direct box drops a pick of another role and keeps its text. The name stays as plain text |
 | Bringing a role in | Forward on any post of the thread opens a new thread in a channel or with a role, quoting the post. It is the one route the page offers |
-| A role's own tag | A role that tags another role into a Direct thread through `yard post` subscribes it, and the thread shows in General from then. A role pulling another role in is how work is handed on, so the store does not refuse it |
+| A role's own tag | A role that tags another role into a Direct thread through `yard post` subscribes it; a standing topic or unchannelled split remains Direct and never shows in General |
 | The API | `POST /api/topics` and a reply take `tags`; the page sends no other role's name from a Direct box |
 
 ### A send that got no answer
