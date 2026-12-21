@@ -92,7 +92,7 @@ impl Store {
              (SELECT p.at FROM posts p WHERE (p.id = r.id OR p.topic = r.id)
               AND p.kind NOT IN ('event', 'closed') ORDER BY p.id DESC LIMIT 1),
              (SELECT role FROM standing_topics WHERE topic = r.id)
-             FROM topic_roots t JOIN posts r ON r.id = t.root ORDER BY r.id",
+             FROM live_roots t CROSS JOIN posts r ON r.id = t.root ORDER BY r.id",
             closed = closed(),
         ))?;
         let rows = statement.query_map([], |row| {
@@ -129,7 +129,7 @@ impl Store {
     /// Only roots that can wait on the owner, not every subscribed topic.
     pub(crate) fn owner_needs_roots(&self, subscribed_only: bool) -> Result<Vec<i64>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT r.id FROM topic_roots t JOIN posts r ON r.id = t.root
+            "SELECT r.id FROM live_roots t CROSS JOIN posts r ON r.id = t.root
              WHERE NOT EXISTS ({closed}) AND {OWED}
                AND (NOT ?1 OR EXISTS (SELECT 1 FROM subscriptions WHERE topic = r.id AND name = 'owner'))
              ORDER BY r.id", closed = closed(),

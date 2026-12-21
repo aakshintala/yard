@@ -702,3 +702,96 @@ fn a_test_slots_peak_memory_and_disk_are_kept_with_its_build() {
     assert_eq!(figures.test_peak_mem_mb, Some(one(5000)));
     assert_eq!(figures.test_disk_mb, Some(one(900)));
 }
+
+#[test]
+fn old_build_history_does_not_increase_sql_work() {
+    fn work(old: usize) -> (usize, usize) {
+        let (mut store, _) = store();
+        let now = store.now().0;
+        let merged = ticket(&store, "merged", &[]).id;
+        store
+            .append_event(merged, "merge.done", &json!({}))
+            .unwrap();
+        store.conn.execute("INSERT INTO builds (key, host, repo, kind, slot, ticket, taken_ms, freed_ms) VALUES ('current', 'host', 'repo', 'check', 1, ?1, ?2, ?3)", params![merged.0, now - MIN, now]).unwrap();
+        for i in 0..old {
+            store.conn.execute("INSERT INTO builds (key, host, repo, kind, slot, ticket, taken_ms, freed_ms) VALUES (?1, 'host', 'repo', 'check', 1, NULL, ?2, ?3)", params![format!("old-{i}"), now - 10 * DAY, now - 9 * DAY]).unwrap();
+        }
+        let counted = crate::store::testing::count_work(&mut store);
+        assert_eq!(store.repo_host_builds(&BTreeMap::new()).unwrap().len(), 1);
+        counted.taken()
+    }
+    let (store, _) = store();
+    for (sql, index, args) in [
+        (
+            WINDOW_BUILDS,
+            "builds_freed_taken",
+            vec![store.now().0, store.now().0 - BUILD_DAYS * DAY],
+        ),
+        (
+            MERGED_CHECK_COUNTS,
+            "builds_check_ticket",
+            vec![store.now().0 - BUILD_DAYS * DAY],
+        ),
+    ] {
+        let mut explain = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let details: Vec<String> = explain
+            .query_map(rusqlite::params_from_iter(args), |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            details
+                .iter()
+                .any(|detail| detail.contains("SEARCH builds") && detail.contains(index)),
+            "{details:?}"
+        );
+        assert!(
+            !details.iter().any(|detail| detail.contains("SCAN builds")),
+            "{details:?}"
+        );
+    }
+    let small = work(100);
+    let big = work(1000);
+    assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
+}
+
+#[test]
+fn old_build_history_does_not_add_window_rows_or_change_figures() {
+    let (store, _clock) = store();
+    let now = store.now().0;
+    let insert = |key: &str, taken: i64, freed: i64| {
+        store
+            .conn
+            .execute(
+                "INSERT INTO builds (key, host, repo, kind, slot, taken_ms, freed_ms)
+             VALUES (?1, 'host', 'repo', 'check', 1, ?2, ?3)",
+                params![key, taken, freed],
+            )
+            .unwrap();
+    };
+    insert("current", now - MIN, now);
+    for i in 0..10 {
+        insert(&format!("old-{i}"), now - 10 * DAY, now - 9 * DAY);
+    }
+    let window_rows = || {
+        store
+            .conn
+            .prepare(WINDOW_BUILDS)
+            .unwrap()
+            .query_map(params![now, now - BUILD_DAYS * DAY], |_| Ok(()))
+            .unwrap()
+            .count()
+    };
+    let before = store.repo_host_builds(&BTreeMap::new()).unwrap();
+    let rows = window_rows();
+    assert_eq!(rows, 1);
+    for i in 10..100 {
+        insert(&format!("old-{i}"), now - 10 * DAY, now - 9 * DAY);
+    }
+    assert_eq!(window_rows(), rows);
+    assert_eq!(store.repo_host_builds(&BTreeMap::new()).unwrap(), before);
+}

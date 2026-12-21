@@ -789,6 +789,41 @@ fn read<T: Send + 'static>(
     }
 }
 
+/// Makes one more read of the pass `read` started (the attempt now), off the UI thread, and
+/// lands it with `done` (`None` when it failed) unless a newer pass has started: the parts of
+/// one pass go at once and each lands on its own (t-1189).
+fn part<T: Send + 'static>(
+    st: &mut State,
+    origin: String,
+    get: impl FnOnce(&dyn Fetch, &str) -> Result<T, ReadError> + Send + 'static,
+    done: fn(&mut State, Option<T>),
+) {
+    let attempt = st.attempt;
+    let Some(handle) = st.handle.clone() else {
+        return done(st, None);
+    };
+    let fetch = Arc::clone(&st.fetch);
+    let signed = signin::signed(st);
+    let spawned = rune::task::spawn("read", move || {
+        let watch = signin::Watch::new(&*fetch);
+        let answer = get(&watch, &origin).ok();
+        let refused = watch.refused();
+        handle.update(move |st, _| {
+            if st.attempt == attempt {
+                done(st, answer);
+                if refused {
+                    signin::read_refused(st, signed);
+                }
+            }
+        });
+        #[cfg(test)]
+        posted::bump();
+    });
+    if spawned.is_err() {
+        done(st, None);
+    }
+}
+
 fn launch() -> State {
     State::new(
         Arc::new(Http::new()),
