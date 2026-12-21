@@ -281,7 +281,7 @@ mod tests {
     fn migration_backfills_existing_topics() {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         for (name, sql) in crate::store::MIGRATIONS {
-            if *name == "202612211830_topic_pages" {
+            if *name == "202612212010_topic_pages" {
                 break;
             }
             conn.execute_batch(sql).unwrap();
@@ -295,7 +295,7 @@ mod tests {
             INSERT INTO topic_roots VALUES (4);").unwrap();
         let (_, sql) = crate::store::MIGRATIONS
             .iter()
-            .find(|(name, _)| *name == "202612211830_topic_pages")
+            .find(|(name, _)| *name == "202612212010_topic_pages")
             .unwrap();
         conn.execute_batch(sql).unwrap();
         let rows: Vec<(i64, Option<i64>, i64)> = conn
