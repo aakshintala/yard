@@ -16,6 +16,8 @@ use tools::Tools;
 
 use super::*;
 
+mod edit;
+
 impl Worker {
     /// Forward one of yardd's calls to the runner and send its reply back
     /// on the connection that carried it. A `launch` goes with what is left
@@ -77,6 +79,19 @@ impl Worker {
                     self.forward(link, Message::Retool { id, key, to })
                 }
             }
+            Message::JobGit {
+                id,
+                job,
+                base_branch,
+                call,
+                token,
+            } => match self.edit_git(link, job, &base_branch, call, token) {
+                Ok(ok) => Message::Reply { id, ok },
+                Err(error) => Message::Error {
+                    id,
+                    error: CallError::from_port(&error),
+                },
+            },
             Message::Git {
                 id,
                 ticket,

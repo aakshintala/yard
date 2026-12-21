@@ -678,6 +678,7 @@ impl Conductor<'_> {
             ..
         } = at;
         Ok(JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),
@@ -765,8 +766,8 @@ impl Conductor<'_> {
         self.settle_overlap(ticket.id)?;
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
-                self.append_new_merge(ticket.id, worktree, &commit, |commit| Event::MainMerged {
-                    commit,
+                self.append_new_merge(ticket.id, worktree, head, &commit, |commit| {
+                    Event::MainMerged { commit }
                 })?;
                 Ok(true)
             }

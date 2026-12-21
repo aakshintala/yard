@@ -414,6 +414,7 @@ impl Conductor<'_> {
         // that the command rewrites is a change too.
         let before_diff = self.git.worktree_diff(worktree)?;
         let spec = JobSpec {
+            edit: false,
             models: None,
             lane: Default::default(),
             slot: None,
@@ -749,8 +750,8 @@ impl Conductor<'_> {
                 ticket.id,
                 Step::Check,
                 worktree,
-                Vec::new(),
-                failures,
+                &commit,
+                (Vec::new(), failures),
                 Some(recorded),
             )?
         {

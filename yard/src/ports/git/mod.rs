@@ -828,16 +828,19 @@ pub trait Git {
     /// from a fetch, in its own directory beside the repo's lane worktrees,
     /// with no credential helper of its own: the job never pushes. Refused when the
     /// branch is already on the remote or the directory exists: a job's
-    /// branch is never reused. Only yardd's own clone makes one.
+    /// branch is never reused. Made on the service host: by yardd's clone
+    /// in process, or by its credential-free runner through `RemoteGit`.
     fn job_worktree(&self, repo: &str, job: i64, base: &str) -> Result<Worktree, PortError> {
         Err(no_edit_jobs(repo, job, base))
     }
 
     /// Commit what edit job `job` left uncommitted in its worktree of
     /// `repo`, under `message`, and push its branch to the remote as a new
-    /// branch, from yardd's clone. Never forced: a plain push that fails
-    /// when the remote branch is there. A branch with no commit beyond
-    /// `base` is not pushed.
+    /// branch, from the service host's protected clone (the worker's bare
+    /// repo when remote). Never forced: a create-only push that fails
+    /// when the remote branch is there. The in-process adapter accepts an
+    /// earlier push at the same commit; the worker refuses every existing
+    /// remote job branch. A branch with no commit beyond `base` is not pushed.
     fn push_job(
         &self,
         repo: &str,

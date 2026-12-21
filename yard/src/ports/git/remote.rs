@@ -16,7 +16,7 @@ use super::{
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
 use crate::types::{CommitSha, TicketId};
-use crate::worker::protocol::{GitCall, Message};
+use crate::worker::protocol::{GitCall, JobGitCall, Message};
 
 const PORT: &str = "git";
 
@@ -76,6 +76,26 @@ impl RemoteGit {
         serde_json::from_value(ok).map_err(|e| failed(format!("a git reply: {e}")))
     }
 
+    fn job_call<T: DeserializeOwned>(&self, job: i64, call: JobGitCall) -> Result<T, PortError> {
+        let connection = self
+            .workers
+            .get(&self.host)
+            .ok_or_else(|| PortError::HostDown {
+                host: self.host.clone(),
+            })?;
+        let reply = connection.call_for(PORT, |id| Message::JobGit {
+            id,
+            job,
+            base_branch: self.main.clone(),
+            call,
+            token: None,
+        })?;
+        let Message::Reply { ok, .. } = reply else {
+            return Err(failed(format!("unexpected reply to job git: {reply:?}")));
+        };
+        serde_json::from_value(ok).map_err(|error| failed(format!("a job git reply: {error}")))
+    }
+
     /// Send a call that works in `worktree`, about the ticket its branch names.
     fn in_worktree<T: DeserializeOwned>(
         &self,
@@ -97,6 +117,37 @@ impl RemoteGit {
 }
 
 impl Git for RemoteGit {
+    fn job_worktree(&self, repo: &str, job: i64, base: &str) -> Result<Worktree, PortError> {
+        self.job_call(
+            job,
+            JobGitCall::Worktree {
+                repo: repo.into(),
+                base: base.into(),
+            },
+        )
+    }
+
+    fn push_job(
+        &self,
+        repo: &str,
+        job: i64,
+        base: &str,
+        message: &str,
+    ) -> Result<super::JobPush, PortError> {
+        self.job_call(
+            job,
+            JobGitCall::Push {
+                repo: repo.into(),
+                base: base.into(),
+                message: message.into(),
+            },
+        )
+    }
+
+    fn remove_job_worktree(&self, repo: &str, job: i64) -> Result<(), PortError> {
+        self.job_call(job, JobGitCall::Remove { repo: repo.into() })
+    }
+
     fn locate(
         &self,
         repo: &str,

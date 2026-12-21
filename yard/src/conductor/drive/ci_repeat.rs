@@ -103,16 +103,13 @@ fn failure_ids(
 }
 
 /// The failures of `now`, on the pushed head, that also failed on the head
-/// wait_ci last merged main onto, with that head: empty when the pushed head
-/// is that head itself or no such merge stands.
+/// wait_ci last merged main onto, with that head. A relocation back to that
+/// original head does not undo the merge attempt or permit another one.
 pub(super) fn repeated<'a>(
     facts: &'a Facts,
     now: &[String],
 ) -> Option<(&'a CommitSha, Vec<String>)> {
     let (before, failed) = facts.ci_merged_failure.as_ref()?;
-    if facts.pushed.as_ref() == Some(before) {
-        return None;
-    }
     let both: Vec<String> = now
         .iter()
         .filter(|failure| failed.contains(failure))
@@ -125,6 +122,20 @@ pub(super) fn repeated<'a>(
 mod tests {
     use super::*;
     use crate::ports::github::RunAttempt;
+
+    #[test]
+    fn a_failure_is_not_merged_twice_after_a_reroot_loses_the_first_merge() {
+        let before = CommitSha("old".into());
+        let facts = Facts {
+            pushed: Some(before.clone()),
+            ci_merged_failure: Some((before, vec!["worker::test".into()])),
+            ..Facts::default()
+        };
+        assert!(
+            repeated(&facts, &["worker::test".into()]).is_some(),
+            "the same failure must not trigger a second merge after a reroot"
+        );
+    }
 
     fn failed_check(name: &str, run: i64) -> Check {
         Check {

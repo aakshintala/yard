@@ -575,6 +575,7 @@ fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
         for (harness, skip) in [("claude", "fiber"), ("fiber", "claude")] {
             let tier = Tier::Normal;
             let spec = JobSpec {
+                edit: false,
                 ticket,
                 ticket_kind: TicketKind::Task,
                 kind,

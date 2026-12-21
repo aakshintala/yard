@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+mod activations;
 mod backup_files;
 mod bad_events;
 mod builds;

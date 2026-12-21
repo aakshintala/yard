@@ -57,6 +57,7 @@ fn entry(model: &str, provider: &str, quota_key: Option<&str>) -> Model {
 
 fn spec(quota: QuotaView) -> JobSpec {
     JobSpec {
+        edit: false,
         ticket: TicketId(1),
         ticket_kind: TicketKind::Task,
         kind: JobKind::Build,
