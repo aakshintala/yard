@@ -106,7 +106,7 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
             Some(last) if STOPS.contains(&last.name.as_str()) => Some(Group::Parked),
             _ => Some(Group::Flight),
         }
-    } else if ready.contains(&ticket.id) {
+    } else if blockers.is_empty() && ready.contains(&ticket.id) {
         Some(Group::Ready)
     } else if facts.close_reason.is_some() {
         // A close request drops the claim, and the closing pass is in flight.
@@ -355,7 +355,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
         .map(|wait| (wait.ticket, wait))
         .collect();
     for ticket in store.ready_list()? {
-        if parked.contains(&ticket.id) {
+        if parked.contains(&ticket.id) || !store.open_blockers(ticket.id)?.is_empty() {
             continue;
         }
         let wait = waits.get(&ticket.id);
@@ -1482,6 +1482,29 @@ mod tests {
         ] {
             assert_eq!(title_group(title), None, "{title}");
         }
+    }
+
+    #[test]
+    fn blocked_started_ticket_is_not_ready_or_duplicated_in_waiting() {
+        let (store, _) = crate::store::testing::store();
+        let id = crate::store::testing::ticket(&store, "started", &[]).id;
+        let blocker = crate::store::testing::ticket(&store, "blocker", &[]).id;
+        store
+            .append_event(id, "push.done", &json!({"head": "abc"}))
+            .unwrap();
+        store.block(id, blocker).unwrap();
+        assert!(store.ready_list().unwrap().iter().any(|t| t.id == id));
+        assert_eq!(
+            state_of(&store, store.ticket(id).unwrap()).unwrap(),
+            "blocked"
+        );
+        let rows = waiting(&store).unwrap();
+        let rows: Vec<_> = rows
+            .iter()
+            .filter(|row| row["ticket"] == id.to_string())
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["kind"], "blocker");
     }
 
     #[test]

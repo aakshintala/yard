@@ -417,7 +417,11 @@ pub fn reserve_unfinished(
         }
         let ended = if dispatcher::stopped(&store.events(job.ticket)?).is_some() {
             STOPPED
-        } else if lost(&job.key) {
+        } else if lost(&job.key)
+            || (listed.is_none()
+                && (jobs.supervisor_gone(&job.key)
+                    || jobs.recorded_lost(&JobHandle(job.key.clone()))))
+        {
             // The worker confirmed that its supervisor is gone. Stop under
             // the key to clean up its descendants before releasing the slot.
             match slots.stop(jobs, &job.key) {
