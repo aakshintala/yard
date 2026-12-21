@@ -851,6 +851,18 @@ pub trait Git {
         Err(no_edit_jobs(repo, job, base))
     }
 
+    /// Run an edit gate on the runner owning this job's worktree.
+    fn run_job_gate(
+        &self,
+        repo: &str,
+        job: i64,
+        _gate: &str,
+        _path: &str,
+        _timeout: std::time::Duration,
+    ) -> Result<crate::store::GateResult, PortError> {
+        Err(no_edit_jobs(repo, job, ""))
+    }
+
     /// Delete edit job `job`'s worktree and everything in it; its branch
     /// stays, local and pushed. One already gone is removed with success.
     fn remove_job_worktree(&self, repo: &str, job: i64) -> Result<(), PortError> {

@@ -89,15 +89,48 @@ fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git
         path.join("widget.txt").exists(),
         "the real runner started the harness in its worktree"
     );
+    let failed = git
+        .run_job_gate(
+            REPO,
+            helper.id.0,
+            "echo failed; exit 1",
+            &config.jobs.path,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert!(!failed.passed);
+    assert_eq!(failed.tail, "failed");
+    let environment = git
+        .run_job_gate(
+            REPO,
+            helper.id.0,
+            "test \"$YARD_DELEGATED\" = 1 && test \"$PATH\" = /bin && test -z \"$YARD_TOKEN\"",
+            "/bin",
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert!(environment.passed, "{}", environment.tail);
+    let timed_out = git
+        .run_job_gate(REPO, helper.id.0, "sleep 3", "/bin", Duration::from_secs(1))
+        .unwrap();
+    assert!(!timed_out.passed);
+    assert!(
+        timed_out.tail.contains("the gate was stopped after 1s"),
+        "{}",
+        timed_out.tail
+    );
     let edit = crate::store::EditJob {
         repo: REPO.into(),
         base: "main".into(),
-        gate: None,
+        gate: Some("test -f widget.txt && echo passed".into()),
         worktree: path.display().to_string(),
     };
     let result =
         crate::activations::finish_edit(&lane.store, &config, &*git, helper.id, &edit).unwrap();
     assert_eq!(result.error, None);
+    let gate = result.gate.as_ref().unwrap();
+    assert!(gate.passed);
+    assert_eq!(gate.tail, "passed");
     assert_eq!(result.branch, Some(format!("job/{}", helper.id.0)));
     assert!(result.head.is_some());
     assert!(on_remote(
@@ -105,6 +138,17 @@ fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git
         &format!("refs/heads/job/{}", helper.id.0)
     ));
     assert!(!path.exists());
+    let gone = git
+        .run_job_gate(
+            REPO,
+            helper.id.0,
+            "echo should-not-run",
+            &config.jobs.path,
+            Duration::from_secs(10),
+        )
+        .unwrap();
+    assert!(!gone.passed);
+    assert_eq!(gone.tail, "the worktree is gone, so the gate did not run");
     // The upkeep retry selects the same adapter, not yardd's local clone.
     lanes
         .edit_git(REPO)

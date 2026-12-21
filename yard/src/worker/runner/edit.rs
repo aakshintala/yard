@@ -62,6 +62,28 @@ impl Runner {
                     base,
                     message,
                 } => serde_json::to_value(git.bundle_job(&repo, job, &base, &message)?),
+                JobGitCall::Gate {
+                    repo,
+                    command,
+                    path,
+                    timeout_secs,
+                } => {
+                    let relative = crate::ports::git::live::repo_path(&repo)?;
+                    let dir = self
+                        .config
+                        .worktrees
+                        .join(relative)
+                        .join(format!("job-{job}"));
+                    if dir.exists() {
+                        self.check_edit_cwd(&dir)?;
+                    }
+                    serde_json::to_value(crate::activations::edit::run_gate(
+                        &path,
+                        &dir,
+                        &command,
+                        Duration::from_secs(timeout_secs),
+                    ))
+                }
                 JobGitCall::Remove { repo } => {
                     serde_json::to_value(git.remove_job_worktree(&repo, job)?)
                 }

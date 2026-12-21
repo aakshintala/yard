@@ -220,6 +220,12 @@ pub enum JobGitCall {
         base: String,
         message: String,
     },
+    Gate {
+        repo: String,
+        command: String,
+        path: String,
+        timeout_secs: u64,
+    },
     Remove {
         repo: String,
     },
@@ -1172,6 +1178,12 @@ mod tests {
                 repo: "example/widgets".into(),
                 base: "main".into(),
                 message: "Edit".into(),
+            },
+            JobGitCall::Gate {
+                repo: "example/widgets".into(),
+                command: "cargo test".into(),
+                path: "/bin".into(),
+                timeout_secs: 60,
             },
             JobGitCall::Remove {
                 repo: "example/widgets".into(),
