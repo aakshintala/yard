@@ -31,9 +31,21 @@ fn pulling_inbox_starts_homes_read() {
     crate::ui_tests::pull_down(&mut rt);
     for _ in 0..10 { rt.frame(1.0 / 60.0); }
     assert_eq!(fake.asked().len(), asked, "a second pull while busy starts no read");
+    assert!(has(&rt, "inbox-pull-spinner"), "the first read remains visibly busy");
     fake.release_reads();
     until(&mut rt, |st| !home::pull_busy(st));
     assert!(!has(&rt, "inbox-pull-spinner"));
+
+    let rows_before = texts(&rt);
+    rt.update(|_, tx| tx.scroll_to_instant("needs-list", 0.0, 0.0));
+    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    let asked_before_failure = fake.asked().len();
+    fake.fail_reads("/api/nav", Some(500));
+    crate::ui_tests::pull_down(&mut rt);
+    until(&mut rt, |st| !home::pull_busy(st));
+    assert!(fake.asked().len() > asked_before_failure, "the failed pull issued a read");
+    assert!(!has(&rt, "inbox-pull-spinner"));
+    assert_eq!(texts(&rt), rows_before, "a failed refresh keeps the Inbox content");
 }
 
 const OK: &str = r#"{"ok":true,"text":"Dismissed 2 alerts","dismissed":2}"#;

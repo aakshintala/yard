@@ -1149,9 +1149,26 @@ pub(crate) mod tests {
         crate::ui_tests::pull_down(&mut rt);
         for _ in 0..10 { rt.frame(1.0 / 60.0); }
         assert_eq!(fake.asked().len(), asked, "a second pull while busy starts no read");
+        assert!(has(&rt, "channel-pull-spinner"), "the first read remains visibly busy");
         fake.release_reads();
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.pull_busy));
         assert!(!has(&rt, "channel-pull-spinner"));
+
+        fake.fail_reads(path, Some(500));
+        crate::ui_tests::pull_down(&mut rt);
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.pull_busy));
+        assert!(!has(&rt, "channel-pull-spinner"));
+
+        let rows_before = texts(&rt);
+        rt.update(|_, tx| tx.scroll_to_instant("channel-list", 0.0, 0.0));
+        for _ in 0..3 { rt.frame(1.0 / 60.0); }
+        let asked_before_failure = fake.asked().len();
+        fake.fail_reads(path, Some(500));
+        crate::ui_tests::pull_down(&mut rt);
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.pull_busy));
+        assert!(fake.asked().len() > asked_before_failure, "the failed pull issued a read");
+        assert!(!has(&rt, "channel-pull-spinner"));
+        assert_eq!(texts(&rt), rows_before, "a failed refresh keeps the channel content");
     }
 
     fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {

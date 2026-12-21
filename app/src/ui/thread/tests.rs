@@ -73,9 +73,21 @@ fn pulling_a_thread_starts_a_read_and_waits_for_it() {
     crate::ui_tests::pull_down(&mut rt);
     for _ in 0..10 { rt.frame(1.0 / 60.0); }
     assert_eq!(fake.asked().len(), asked, "a second pull while busy starts no read");
+    assert!(has(&rt, "thread-pull-spinner"), "the first read remains visibly busy");
     fake.release_reads();
     until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy));
     assert!(!has(&rt, "thread-pull-spinner"));
+
+    let posts_before = texts(&rt);
+    rt.update(|_, tx| tx.scroll_to_instant("thread-posts", 0.0, 0.0));
+    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    let asked_before_failure = fake.asked().len();
+    fake.fail_reads("/api/topics/10", Some(500));
+    crate::ui_tests::pull_down(&mut rt);
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy));
+    assert!(fake.asked().len() > asked_before_failure, "the failed pull issued a read");
+    assert!(!has(&rt, "thread-pull-spinner"));
+    assert_eq!(texts(&rt), posts_before, "a failed refresh keeps the thread posts");
 }
 
 #[test]
