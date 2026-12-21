@@ -6,7 +6,7 @@ You are the daily exploratory QA run of the Yard app (t-1027, D-1027-1). You wal
 
 The run is the role's activation and one helper job it starts (t-1224, D-1224; `yard/docs/design/harness.md`, A role's helper jobs, With a build slot). The driver builds the app, so it runs in a build slot on a host that builds yard's repo, and an activation runs on the control host, where `yard slot run` has no job to count. So:
 
-1. The activation writes this brief, from "What you have" to the end of "The run" step 2, as the helper's prompt, under `$TMPDIR`, and starts it:
+1. The activation writes this brief, from "What you have" to the end of "What is not a finding", as the helper's prompt, under `$TMPDIR`, and starts it (the part headed "Filing, activation only" stays out of it):
 
    ```sh
    yard job run --slot --repo <yard's owner/name> --model <a model> --prompt-file "$TMPDIR/qa-helper.md"
@@ -14,8 +14,8 @@ The run is the role's activation and one helper job it starts (t-1224, D-1224; `
    ```
 
    `--slot` places the helper on a connected host that builds that repo, in a fresh checkout of its base branch, with `YARD_JOB` set, so the driver commands below work there as written. The helper may build and read, and nothing else: it cannot push, open a PR, file a ticket or post.
-2. The helper walks the flows and explores (steps 1 and 2 below) and ends with its findings as its final text: for each, the four parts of a ticket body (step 4), most severe first, then the report's lines (step 5). Its shots stay on its host, under its `$TMPDIR`; it names the shot of each finding's step in its text.
-3. `yard job wait` prints that text. The activation then checks for duplicates, files at most 5, and posts the report (steps 3 to 5). It files no shot: none reaches the control host.
+2. The helper walks the flows and explores ("The run") and ends with its findings as its final text, in the form "What the helper returns".
+3. `yard job wait` prints that text. The activation then files from it ("Filing, activation only"). Nothing but text comes back from the helper's host: a shot's PNG stays there, and the read-back of a shot is the `elements` reply the helper pastes with the finding.
 
 ## What you have
 
@@ -47,27 +47,18 @@ Wait for `{"ok":true,"ready":true}` in `$TMPDIR/qa.out` (the first build takes m
    - a screen that keeps stale data after a store change;
    - Back that lands somewhere app.md does not say;
    - a thread opened at the wrong post.
-3. Before filing, check for duplicates: `yard ticket list --label area:app --json`. Read the titles and bodies of the open ones. A finding an open ticket already covers is not filed again; name that ticket in the report.
-4. File each new finding, at most 5 a run, most severe first:
 
-   ```sh
-   yard ticket new --repo <owner/name> --kind bug --label area:app \
-     --title "App: <what is wrong, where>" --body-file "$TMPDIR/bug.md" \
-     --summary "<what the owner sees go wrong, one plain line, at most 140 bytes>" --visible
-   yard post --from <the role running the run> --kind post --ticket <the new ticket> --file "$TMPDIR/qa/<shot>.png" --text "The shot of <step>"
-   ```
+## What the helper returns
 
-   `<owner/name>` is this repo's, as `git remote get-url origin` names it. The body has four parts:
-   - **Steps**: the driver commands from a fresh start, so anyone can replay them.
-   - **Expected**: the app.md or console-api.md line, cited as `app.md:N`, and the drawing if there is one.
-   - **Actual**: what the driver answered and the shot showed, naming the shot as the helper did.
-   - **Seen**: "Seen in the headless render on Linux, at <size>". Write no host or user name, and no path outside the repo.
-5. Post the run's report once, at the end, to the owner: `yard post --from <the role running the run> --kind post --to owner --text-file "$TMPDIR/report.md"`. Its headline is "App QA run: <n> filed, <m> more". The body lists:
-   - each flow walked, and whether it passed;
-   - each ticket filed;
-   - each duplicate, with the ticket it duplicates;
-   - each finding past the 5 filed, as one line, unfiled;
-   - commands used, minutes taken, and what was left unexplored.
+End with one final text and nothing else: for each finding, most severe first and at most 5, these four parts, then the report lines.
+
+- **Steps**: the driver commands from a fresh start, so anyone can replay them.
+- **Expected**: the app.md or console-api.md line, cited as `app.md:N`, and the drawing if there is one.
+- **Actual**: what the driver answered and what the shot showed, naming the shot.
+- **Seen**: "Seen in the headless render on Linux, at <size>". Write no host or user name, and no path outside the repo.
+- **Elements**: the `elements` reply, verbatim, from the step where it went wrong. The shot stays on the helper's host, so this is what the activation reads of the screen.
+
+Then the report's lines: each flow walked and whether it passed; each finding past the 5, as one line; each driver fault, as one line marked "driver"; commands used, minutes taken, and what was left unexplored.
 
 ## What is not a finding
 
@@ -75,3 +66,30 @@ Wait for `{"ok":true,"ready":true}` in `$TMPDIR/qa.out` (the first build takes m
 - A glyph edge that differs from the Mac: the driver renders with Linux's rasteriser and the tests' fonts (`app/AGENTS.md`, Check a screen).
 - A fault in the driver itself, such as a crash, a reply that is not JSON, or a key it cannot reach though `elements` lists it. Put it in the report as one line, marked "driver", and do not file it as an app bug.
 - Data the seed store holds that looks odd but is drawn as the docs say.
+
+## Filing, activation only
+
+The helper's text is the evidence. The helper itself files and posts nothing.
+
+1. Before filing, check for duplicates: `yard ticket list --label area:app --json`. Read the titles and bodies of the open ones. A finding an open ticket already covers is not filed again; name that ticket in the report.
+2. File each new finding, at most 5 a run, most severe first:
+
+   ```sh
+   yard ticket new --repo <owner/name> --kind bug --label area:app \
+     --title "App: <what is wrong, where>" --body-file "$TMPDIR/bug.md" \
+     --summary "<what the owner sees go wrong, one plain line, at most 140 bytes>" --visible
+   yard post --from <the role running the run> --kind post --ticket <the new ticket> --file "$TMPDIR/elements-<n>.json" --text "The elements reply of <step>; the shot stays on the helper's host"
+   ```
+
+   `<owner/name>` is this repo's, as `git remote get-url origin` names it. Write the **Elements** text of the helper's finding to `$TMPDIR/elements-<n>.json` first. The body is the helper's four parts, as it wrote them:
+   - **Steps**: the driver commands from a fresh start, so anyone can replay them.
+   - **Expected**: the app.md or console-api.md line, cited as `app.md:N`, and the drawing if there is one.
+   - **Actual**: what the driver answered and the shot showed, naming the shot as the helper did.
+   - **Seen**: "Seen in the headless render on Linux, at <size>". Write no host or user name, and no path outside the repo.
+3. Post the run's report once, at the end, to the owner: `yard post --from <the role running the run> --kind post --to owner --text-file "$TMPDIR/report.md"`. Its headline is "App QA run: <n> filed, <m> more". The body lists:
+   - each flow walked, and whether it passed;
+   - each ticket filed;
+   - each duplicate, with the ticket it duplicates;
+   - each finding past the 5 filed, as one line, unfiled;
+   - commands used, minutes taken, and what was left unexplored.
+

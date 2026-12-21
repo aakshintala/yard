@@ -167,6 +167,11 @@ fn a_slot_helper_runs_with_its_own_token_and_key_and_a_git_that_will_not_push() 
             "x",
         ],
     );
+    // An explicit push address, which `pushInsteadOf` alone does not touch.
+    git(
+        &checkout,
+        &["config", "remote.origin.pushurl", remote.to_str().unwrap()],
+    );
     let pre = format!(
         "(cd '{}' && git push -q origin HEAD:refs/heads/qa; echo $? > \"$dir/push.code\"; \
          git fetch -q origin; echo $? > \"$dir/fetch.code\")\n",

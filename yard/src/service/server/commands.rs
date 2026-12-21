@@ -537,7 +537,7 @@ impl Server {
     /// config names, on a connected host with build slots that serves it
     /// and takes unmarked work, as a lane's would be (`only_marked` and the
     /// host's repos apply). Refused with the reason when none does.
-    fn slot_host(
+    pub(super) fn slot_host(
         &self,
         config: &crate::config::Config,
         repo: Option<&str>,

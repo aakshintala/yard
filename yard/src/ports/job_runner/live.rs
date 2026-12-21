@@ -392,13 +392,19 @@ pub const SLOT_HELPER: &str = "YARD_SLOT_HELPER";
 /// every remote's push address is rewritten to a path that does not exist.
 /// Fetches are untouched. Its token has no GitHub rights either, so this is
 /// the second wall, not the only one (harness.md, section 1).
-pub const NO_PUSH: [(&str, &str); 3] = [
-    ("GIT_CONFIG_COUNT", "1"),
+pub const NO_PUSH: [(&str, &str); 7] = [
+    ("GIT_CONFIG_COUNT", "3"),
     (
         "GIT_CONFIG_KEY_0",
         "url./yard-helper-may-not-push.pushInsteadOf",
     ),
     ("GIT_CONFIG_VALUE_0", ""),
+    // `pushInsteadOf` is ignored by a remote with an explicit `pushurl`, so
+    // `origin`'s list is emptied and pointed at nothing too.
+    ("GIT_CONFIG_KEY_1", "remote.origin.pushurl"),
+    ("GIT_CONFIG_VALUE_1", ""),
+    ("GIT_CONFIG_KEY_2", "remote.origin.pushurl"),
+    ("GIT_CONFIG_VALUE_2", "/yard-helper-may-not-push"),
 ];
 
 /// Whether `order` is a helper's started with `--slot`.
