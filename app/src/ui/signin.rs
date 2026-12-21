@@ -255,9 +255,9 @@ pub fn restore(st: &mut State) {
         // address would go without it and be refused. So does how the last launch ended.
         |st, (), _| {
             st.signin.restoring = false;
-            if std::mem::take(&mut st.signin.reread) {
-                super::home::refresh(st);
-            }
+            // Home's launch reads need the kept token; never start them alongside restore.
+            st.signin.reread = false;
+            super::home::refresh(st);
             super::notify::start(st);
             send_ended(st);
         },
@@ -661,6 +661,68 @@ mod tests {
         let answer = watch.get_slow("http://yard.test/api/system").unwrap();
         assert_eq!(answer.status, 401);
         assert!(watch.refused());
+    }
+
+    #[test]
+    fn a_tokenless_read_refused_after_restore_opens_no_sheet() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Condvar, Mutex};
+
+        struct Slow {
+            fake: Arc<Fake>,
+            started: AtomicBool,
+            release: (Mutex<bool>, Condvar),
+        }
+        impl Fetch for Slow {
+            fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+                if self.fake.token(KEPT).is_none() && !self.started.swap(true, Ordering::SeqCst) {
+                    let (lock, wake) = &self.release;
+                    let released = lock.lock().unwrap();
+                    let _ = wake
+                        .wait_timeout_while(released, std::time::Duration::from_secs(10), |r| !*r)
+                        .unwrap();
+                    return Ok(Answer {
+                        status: 401,
+                        body: r#"{"ok":false,"error":"sign_in"}"#.into(),
+                    });
+                }
+                self.fake.get(url)
+            }
+            fn set_token(&self, origin: &str, token: Option<String>) {
+                self.fake.set_token(origin, token);
+            }
+        }
+        let fake = console();
+        fake.require_reader();
+        let mut rt = app(&fake, &Arc::new(Passkeys::signing()));
+        let keychain = read(&mut rt, |st| st.keychain.clone());
+        keep(&keychain, KEPT, "tok-1").unwrap();
+        let slow = Arc::new(Slow {
+            fake: Arc::clone(&fake),
+            started: AtomicBool::new(false),
+            release: (Mutex::new(false), Condvar::new()),
+        });
+        let fetch = Arc::clone(&slow);
+        rt.update(move |st, _| {
+            st.fetch = fetch;
+            super::super::home::refresh(st);
+        });
+        until(&mut rt, |_| slow.started.load(Ordering::SeqCst));
+        rt.update(|st, _| restore(st));
+        until(&mut rt, |st| {
+            !st.signin.restoring && fake.token(KEPT).is_some()
+        });
+        *slow.release.0.lock().unwrap() = true;
+        slow.release.1.notify_all();
+        until(&mut rt, |st| open(st) || home_ready(st));
+        assert!(
+            !read(&mut rt, open),
+            "a tokenless read opened sign-in after restore"
+        );
+        assert!(
+            read(&mut rt, home_ready),
+            "Home did not read again with the kept token"
+        );
     }
 
     #[test]
