@@ -2,7 +2,7 @@
 //! `cache_suspect`; t-728, D-728-1): a local pass of the whole check on a
 //! commit whose CI then failed a test with no flake record.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
@@ -140,16 +140,20 @@ impl Store {
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        let mut flakes = self.conn.prepare(
+            "SELECT DISTINCT json_extract(payload, '$.test') FROM events
+             WHERE name = 'flake.seen' AND json_type(payload, '$.test') = 'text'",
+        )?;
+        let flakes = flakes
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<HashSet<_>, _>>()?;
         let mut counts = BTreeMap::new();
         for (repo, host, tests) in rows {
             let Some(host) = host else { continue };
             let tests: Vec<String> = tests
                 .and_then(|tests| serde_json::from_str(&tests).ok())
                 .unwrap_or_default();
-            let mut flaked = !tests.is_empty();
-            for test in &tests {
-                flaked &= self.flake_recorded(test)?;
-            }
+            let flaked = !tests.is_empty() && tests.iter().all(|test| flakes.contains(test));
             if !flaked {
                 *counts.entry((repo, host)).or_default() += 1;
             }
