@@ -350,7 +350,7 @@ fn a_dead_job_with_a_fresh_session_log_is_a_stall() {
     watched.run_job(id);
     watched.tick_after(0);
     // A process that ran and was reaped: its pid names no process now.
-    let mut child = std::process::Command::new("true").spawn().unwrap();
+    let mut child = crate::testing::command("true").spawn().unwrap();
     child.wait().unwrap();
     let lock = child.id().to_string();
     job_with_lock(&watched, &dir, id, &lock, 1_000 + 44 * 60_000);
