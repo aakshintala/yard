@@ -4,7 +4,7 @@
 --
 -- `live_roots` holds a superset of the roots `Store::live_topics` can list:
 -- each root is added when it is made and whenever a post, a reaction, a
--- subscription, a standing mark or an expiry could make it listable, and
+-- subscription or a standing mark could make it listable, and
 -- removed when a post settles it, or when a read finds it not listable.
 -- `topic_last` holds each root's channel, newest post and place for nav.
 CREATE TABLE live_roots (
@@ -34,17 +34,17 @@ SELECT r.id, r.work,
     COALESCE((SELECT p.at FROM posts p WHERE p.topic = r.id
                 AND p.kind NOT IN ('event', 'closed') ORDER BY p.id DESC LIMIT 1), r.at),
     EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = 'owner'),
-    CASE WHEN r.work IS NULL
+    COALESCE((SELECT role FROM standing_topics s WHERE s.topic = r.id), CASE WHEN r.work IS NULL
           AND (SELECT COUNT(*) FROM subscriptions m WHERE m.topic = r.id) = 2
           AND EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = 'owner')
           AND NOT (EXISTS (SELECT 1 FROM triage_notes n WHERE n.post = r.id)
                    AND EXISTS (SELECT 1 FROM json_each(r.tags) j WHERE j.value <> 'owner'))
          THEN (SELECT m.name FROM subscriptions m WHERE m.topic = r.id AND m.name <> 'owner')
-    END
+    END)
 FROM posts r
 WHERE r.topic IS NULL AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id);
 
--- The roots listable now: open, standing, a permission request, or with a
+-- The roots listable now: open, standing, or with a
 -- post or reaction the owner has not seen (a superset: a read prunes it).
 INSERT OR IGNORE INTO live_roots (root)
 SELECT r.id FROM posts r
@@ -55,7 +55,6 @@ WHERE r.topic IS NULL
             (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
           OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved')))
     OR EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = r.id)
-    OR r.kind = 'permission'
     OR (EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = 'owner')
         AND (EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id AND p.sender <> 'owner'
                        AND p.kind NOT IN ('event', 'closed')
@@ -67,8 +66,7 @@ WHERE r.topic IS NULL
   );
 
 -- live_roots: a new root; a post in a topic (a settling post removes the
--- root again unless it stands or is a permission request); a reaction; a
--- subscription; a standing mark; an expired permission request.
+-- root again unless it stands); a reaction; a subscription; a standing mark.
 CREATE TRIGGER live_root_made AFTER INSERT ON topic_roots BEGIN
     INSERT OR IGNORE INTO live_roots (root) VALUES (NEW.root);
 END;
@@ -91,8 +89,7 @@ WHEN NEW.topic IS NOT NULL AND (
     OR (NEW.kind = 'event' AND NEW.sender = 'yardd' AND NEW.detail = 'card resolved'))
 BEGIN
     DELETE FROM live_roots WHERE root = NEW.topic
-        AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = NEW.topic)
-        AND NOT EXISTS (SELECT 1 FROM posts r WHERE r.id = NEW.topic AND r.kind = 'permission');
+        AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = NEW.topic);
 END;
 
 -- A card's event is settled by updating its detail.
@@ -101,8 +98,7 @@ WHEN NEW.topic IS NOT NULL AND NEW.kind = 'event' AND NEW.sender = 'yardd'
     AND NEW.detail = 'card resolved' AND OLD.detail IS NOT 'card resolved'
 BEGIN
     DELETE FROM live_roots WHERE root = NEW.topic
-        AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = NEW.topic)
-        AND NOT EXISTS (SELECT 1 FROM posts r WHERE r.id = NEW.topic AND r.kind = 'permission');
+        AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = NEW.topic);
 END;
 
 -- A post moved to another topic, or its author or kind changed.
@@ -124,16 +120,7 @@ END;
 
 CREATE TRIGGER live_root_standing AFTER INSERT ON standing_topics BEGIN
     INSERT OR IGNORE INTO live_roots (root) VALUES (NEW.topic);
-END;
-
-CREATE TRIGGER live_root_expired AFTER UPDATE OF state ON permission_requests
-WHEN NEW.state = 'expired' AND NEW.post IS NOT NULL BEGIN
-    INSERT OR IGNORE INTO live_roots (root) VALUES (NEW.post);
-END;
-
-CREATE TRIGGER live_root_expired_new AFTER INSERT ON permission_requests
-WHEN NEW.state = 'expired' AND NEW.post IS NOT NULL BEGIN
-    INSERT OR IGNORE INTO live_roots (root) VALUES (NEW.post);
+    UPDATE topic_last SET direct_role = NEW.role WHERE root = NEW.topic;
 END;
 
 -- topic_last: recomputed for a root when it is made or its subscribers, its
@@ -155,45 +142,46 @@ END;
 CREATE TRIGGER topic_last_subscribed AFTER INSERT ON subscriptions BEGIN
     UPDATE topic_last SET
         owner_sub = EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = NEW.topic AND m.name = 'owner'),
-        direct_role = (SELECT CASE WHEN r.work IS NULL
+        direct_role = (SELECT COALESCE((SELECT role FROM standing_topics s WHERE s.topic = r.id), CASE WHEN r.work IS NULL
               AND (SELECT COUNT(*) FROM subscriptions m WHERE m.topic = r.id) = 2
               AND EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = 'owner')
               AND NOT (EXISTS (SELECT 1 FROM triage_notes n WHERE n.post = r.id)
                        AND EXISTS (SELECT 1 FROM json_each(r.tags) j WHERE j.value <> 'owner'))
              THEN (SELECT m.name FROM subscriptions m WHERE m.topic = r.id AND m.name <> 'owner')
-        END FROM posts r WHERE r.id = NEW.topic)
+        END) FROM posts r WHERE r.id = NEW.topic)
     WHERE root = NEW.topic;
 END;
 
 CREATE TRIGGER topic_last_unsubscribed AFTER DELETE ON subscriptions BEGIN
     UPDATE topic_last SET
         owner_sub = EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = OLD.topic AND m.name = 'owner'),
-        direct_role = (SELECT CASE WHEN r.work IS NULL
+        direct_role = (SELECT COALESCE((SELECT role FROM standing_topics s WHERE s.topic = r.id), CASE WHEN r.work IS NULL
               AND (SELECT COUNT(*) FROM subscriptions m WHERE m.topic = r.id) = 2
               AND EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = 'owner')
               AND NOT (EXISTS (SELECT 1 FROM triage_notes n WHERE n.post = r.id)
                        AND EXISTS (SELECT 1 FROM json_each(r.tags) j WHERE j.value <> 'owner'))
              THEN (SELECT m.name FROM subscriptions m WHERE m.topic = r.id AND m.name <> 'owner')
-        END FROM posts r WHERE r.id = OLD.topic)
+        END) FROM posts r WHERE r.id = OLD.topic)
     WHERE root = OLD.topic;
 END;
 
 CREATE TRIGGER topic_last_triaged AFTER INSERT ON triage_notes BEGIN
     UPDATE topic_last SET direct_role = NULL
     WHERE root = NEW.post
+      AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = NEW.post)
       AND EXISTS (SELECT 1 FROM posts r, json_each(r.tags) j WHERE r.id = NEW.post AND j.value <> 'owner');
 END;
 
 CREATE TRIGGER topic_last_channel AFTER UPDATE OF work ON posts
 WHEN OLD.work IS NOT NEW.work AND NEW.topic IS NULL BEGIN
     UPDATE topic_last SET work = NEW.work,
-        direct_role = CASE WHEN NEW.work IS NULL
+        direct_role = COALESCE((SELECT role FROM standing_topics s WHERE s.topic = NEW.id), CASE WHEN NEW.work IS NULL
               AND (SELECT COUNT(*) FROM subscriptions m WHERE m.topic = NEW.id) = 2
               AND EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = NEW.id AND m.name = 'owner')
               AND NOT (EXISTS (SELECT 1 FROM triage_notes n WHERE n.post = NEW.id)
                        AND EXISTS (SELECT 1 FROM json_each(NEW.tags) j WHERE j.value <> 'owner'))
              THEN (SELECT m.name FROM subscriptions m WHERE m.topic = NEW.id AND m.name <> 'owner')
-        END
+        END)
     WHERE root = NEW.id;
 END;
 

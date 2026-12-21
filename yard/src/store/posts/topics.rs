@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::store::YARDD;
+use rusqlite::OptionalExtension;
 
 impl Store {
     /// Every topic, open or closed, whoever its subscribers are, oldest
@@ -606,7 +607,7 @@ impl Store {
     /// by what they show, not by how many topics have closed (t-1189).
     /// Oldest first.
     pub fn live_topics(&self) -> Result<Vec<Topic>, StoreError> {
-        let _snapshot = match self.conn.is_autocommit() {
+        let snapshot = match self.conn.is_autocommit() {
             true => Some(rusqlite::Transaction::new_unchecked(
                 &self.conn,
                 rusqlite::TransactionBehavior::Deferred,
@@ -626,7 +627,7 @@ impl Store {
         let (settled_id, settled_at) = (settled("id"), settled("at"));
         let (read_post, read_at) = (mark("post"), mark("at"));
         // The candidates are `live_roots`, kept by triggers (migration
-        // 202612201200), so no closed root is looked at.
+        // 202612210501), so no closed root is looked at.
         let listable = format!(
             "(NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                      OR EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = r.id)
@@ -659,10 +660,14 @@ impl Store {
             ),
             [OWNER],
         );
-        roots
+        let topics = roots
             .into_iter()
             .map(|root| self.read_topic(root))
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(snapshot) = snapshot {
+            snapshot.commit()?;
+        }
+        Ok(topics)
     }
 
     /// When the newest post of channel `work` was written, closed topics
@@ -688,12 +693,35 @@ impl Store {
     /// When the newest post of a thread of the owner's with no channel that
     /// is Direct with none of `roles` was written.
     pub fn general_last(&self, roles: &[&str]) -> Result<Option<i64>, StoreError> {
-        let mut newest: Option<i64> = self.conn.query_row(
-            "SELECT MAX(last_at) FROM topic_last
-             WHERE work IS NULL AND owner_sub = 1 AND direct_role IS NULL",
-            [],
-            |row| row.get(0),
-        )?;
+        // General excludes yardd-only notices after they cease to need anyone.
+        // Test candidates newest first so the index can stop at the first one
+        // that General would list.
+        let mut newest: Option<i64> = self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT l.last_at FROM topic_last l JOIN posts r ON r.id = l.root
+             WHERE l.work IS NULL AND l.owner_sub = 1 AND l.direct_role IS NULL
+               AND (r.sender <> 'yardd'
+                 OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
+                            AND p.kind NOT IN ('event', 'closed') AND p.sender <> 'yardd')
+                 OR (r.kind = 'alert' AND NOT EXISTS
+                     (SELECT 1 FROM posts e WHERE e.topic = r.id AND e.kind = 'event'
+                       AND ((e.sender = 'yardd' AND e.detail = 'card resolved')
+                         OR (e.sender = 'owner' AND e.detail = 'alert dismissed'))))
+                 OR (r.kind IN ('question', 'park') AND NOT EXISTS
+                     (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES}))
+                 OR (NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+                     AND EXISTS (SELECT 1 FROM posts q WHERE q.topic = r.id
+                       AND q.kind = 'question' AND q.addressee = 'owner'
+                       AND NOT EXISTS (SELECT 1 FROM posts a WHERE a.topic = r.id
+                                       AND a.kind = 'answer' AND a.reply_to = q.id))))
+             ORDER BY l.last_at DESC LIMIT 1"
+                ),
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
         // The Direct threads with a name that is no configured role: hop
         // from one such name to the next on the index.
         let mut after = String::new();

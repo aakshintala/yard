@@ -486,3 +486,28 @@ fn the_filter_hook_is_none_with_no_list_open() {
     let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
     assert!(filter_edit(&mut rt.state, 1).is_none());
 }
+
+#[test]
+fn refreshed_page_replaces_cursor_when_its_old_cursor_was_reopened() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = home(&fake, WIDEST);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    let ticket = |n: u32, state: &str| -> crate::client::tickets::Ticket {
+        serde_json::from_value(serde_json::json!({"id": format!("t-{n}"), "title": "Ticket", "state": state})).unwrap()
+    };
+    rt.update(|st, _| {
+        let uid = top(st).unwrap().uid;
+        let t = find(st, uid).unwrap();
+        t.closed = vec![ticket(52, "done"), ticket(51, "done")];
+        t.open = vec![ticket(51, "ready")];
+        t.closed_read = true;
+        t.next_before = Some("t-51".into());
+        let uid = t.uid;
+        refreshed(st, uid, Some((vec![ticket(52, "done"), ticket(50, "done")], Some("t-50".into()))));
+        assert_eq!(find(st, uid).unwrap().next_before.as_deref(), Some("t-50"));
+        paged(st, uid, Some((vec![ticket(50, "done"), ticket(49, "done")], None)));
+        let ids: Vec<_> = find(st, uid).unwrap().closed.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["t-52", "t-50", "t-49"]);
+    });
+}

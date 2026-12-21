@@ -1239,3 +1239,43 @@ fn posts_in_one_millisecond_are_ordered_by_id() {
     clock2.advance(minute * 200);
     assert_eq!(store2.silent(&["coordinator"], 120).unwrap(), []);
 }
+
+#[test]
+fn a_read_closed_thread_is_pruned_after_its_unread_reply_is_seen() {
+    let (store, _) = store();
+    let root = store
+        .new_post(&post(OWNER, "flywheel", PostKind::Post, "Root"))
+        .unwrap()
+        .id;
+    store
+        .resolve_topic(root, crate::store::YARDD, None)
+        .unwrap();
+    let reply = store
+        .new_post(&reply("flywheel", root, "Later"))
+        .unwrap()
+        .id;
+    assert!(
+        store
+            .live_topics()
+            .unwrap()
+            .iter()
+            .any(|t| t.root.id == root)
+    );
+    store.mark_read(root, reply).unwrap();
+    assert!(
+        !store
+            .live_topics()
+            .unwrap()
+            .iter()
+            .any(|t| t.root.id == root)
+    );
+    let count: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM live_roots WHERE root = ?1",
+            [root],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
+}

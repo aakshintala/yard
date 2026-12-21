@@ -379,7 +379,11 @@ fn paged(st: &mut State, uid: u64, page: Option<(Vec<Ticket>, Option<String>)>) 
     let Some((list, next)) = page else { return };
     t.closed_read = true;
     t.next_before = next;
-    t.closed.extend(list);
+    for ticket in list {
+        if !t.closed.iter().any(|old| old.id == ticket.id) {
+            t.closed.push(ticket);
+        }
+    }
     if matches!(t.read, Read::Ready(_)) {
         t.join();
     }
@@ -412,17 +416,18 @@ fn refreshed(st: &mut State, uid: u64, page: Option<(Vec<Ticket>, Option<String>
     let Some(t) = find(st, uid) else { return };
     // A failed read keeps the pages it has.
     let Some((mut list, next)) = page else { return };
+    let old_cursor = t.next_before.clone();
     let kept: Vec<Ticket> = std::mem::take(&mut t.closed)
         .into_iter()
         .filter(|x| !list.iter().any(|n| n.id == x.id))
+        .filter(|x| !t.open.iter().any(|n| n.id == x.id))
         .collect();
     if next.is_none() {
-        // The first page ends the list: no older page is kept.
         t.next_before = None;
-    } else if kept.is_empty() {
+    } else if kept.is_empty() || old_cursor.as_ref().is_some_and(|cursor| !kept.iter().any(|x| &x.id == cursor)) {
         t.next_before = next;
+        list.extend(kept);
     } else {
-        // Older pages kept: their cursor stands.
         list.extend(kept);
     }
     t.closed = list;

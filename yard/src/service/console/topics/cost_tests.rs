@@ -38,6 +38,8 @@ fn store(closed: usize) -> Store {
         let root = post(&store, OWNER, role, None);
         post(&store, role, "", Some(root));
         store.resolve_topic(root, YARDD, None).unwrap();
+        let later = post(&store, role, "", Some(root));
+        store.mark_read(root, later).unwrap();
     }
     said(&store, PostKind::Question, "flywheel", OWNER, None);
     let asked = post(&store, OWNER, "switchyard", None);
@@ -68,6 +70,8 @@ fn reads(store: &mut Store) -> Vec<(&'static str, (usize, usize), Value)> {
 #[test]
 fn badge_reads_cost_the_same_with_ten_times_the_closed_threads() {
     let (mut small, mut big) = (store(40), store(400));
+    reads(&mut small);
+    reads(&mut big);
     let (small, big) = (reads(&mut small), reads(&mut big));
     for ((name, (selects, steps), reply), (_, (big_selects, big_steps), big_reply)) in
         small.iter().zip(&big)

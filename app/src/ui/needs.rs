@@ -895,6 +895,7 @@ pub fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
                 let unread = lists.unread.as_deref();
                 screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true, device)
             }
+            None if home.needs_pending => waiting(false, None, k, device),
             None => waiting(true, Some(home::needs_failed(k)), k, device),
         },
         Read::Loading => waiting(false, None, k, device),

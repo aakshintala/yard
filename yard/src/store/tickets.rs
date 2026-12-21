@@ -1557,7 +1557,7 @@ impl Store {
                 .conn
                 .prepare(
                     "SELECT u.ticket_id FROM closed_unstamped u
-                     WHERE (0, u.ticket_id) < (?1, ?2)
+                     WHERE ?1 > 0 OR (?1 = 0 AND u.ticket_id < ?2)
                      ORDER BY u.ticket_id DESC LIMIT ?3",
                 )?
                 .query_map(
@@ -3147,5 +3147,27 @@ mod tests {
         assert!(big.0 * 5 <= small.0 * 6, "{small:?} statements, {big:?}");
         // Thousands of steps: the 10x store adds no more than 20%.
         assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} steps, {big:?}");
+    }
+    #[test]
+    fn stamped_cursor_keeps_all_unstamped_tickets_after_it() {
+        let (store, clock) = store();
+        for n in 0..52 {
+            let id = ticket(&store, &format!("stamped {n}"), &[]).id;
+            store
+                .append_event(
+                    id,
+                    "after_merge.done",
+                    &serde_json::json!({"unblocked": []}),
+                )
+                .unwrap();
+            store.close_ticket(id).unwrap();
+            clock.advance(Duration::from_secs(1));
+        }
+        let unstamped = ticket(&store, "unstamped", &[]).id;
+        store.close_ticket(unstamped).unwrap();
+        let page = store.closed_page(None, 50).unwrap().unwrap();
+        let next = store.closed_page(Some(page[49].id), 50).unwrap().unwrap();
+        assert_eq!(next.len(), 3);
+        assert_eq!(next.last().unwrap().id, unstamped);
     }
 }

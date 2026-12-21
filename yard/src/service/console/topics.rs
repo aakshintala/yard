@@ -2007,4 +2007,41 @@ mod tests {
         store.pick_up("switchyard", &[root, reply]).unwrap();
         assert_eq!(by_all(&store, root), [(root, true), (reply, true)]);
     }
+    #[test]
+    fn nav_keeps_tagged_standing_topic_in_direct_not_general() {
+        let (store, clock) = store();
+        let root = store.open_standing_topic("flywheel").unwrap();
+        clock.advance(Duration::from_secs(1));
+        let reply = post(&store, OWNER, "all", Some(root), &["switchyard"]);
+        let nav = nav(&store, &ROLES, false).unwrap();
+        let direct = nav["direct"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["role"] == "flywheel")
+            .unwrap();
+        assert_eq!(direct["last_at"], reply.at.0);
+        assert!(nav["general"]["last_at"].is_null());
+    }
+    #[test]
+    fn nav_general_last_excludes_resolved_yardd_notice() {
+        let (store, clock) = store();
+        let alert = store
+            .new_post(&NewPost {
+                sender: "yardd".into(),
+                addressee: Some(OWNER.into()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: "Alert".into(),
+            })
+            .unwrap();
+        assert_eq!(
+            nav(&store, &ROLES, false).unwrap()["general"]["last_at"],
+            alert.at.0
+        );
+        clock.advance(Duration::from_secs(1));
+        store.resolve_topic(alert.id, "yardd", None).unwrap();
+        assert!(nav(&store, &ROLES, false).unwrap()["general"]["last_at"].is_null());
+    }
 }

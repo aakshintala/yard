@@ -76,6 +76,7 @@ pub struct Home {
     more: bool,
     /// What Needs you's and Inbox's reads of this pass answered before the nav did.
     early: Early,
+    pub(super) needs_pending: bool,
 }
 
 /// The optional reads of a pass that landed before its nav: `Some(None)` is one that failed.
@@ -125,6 +126,7 @@ impl Home {
             dismiss: Default::default(),
             more: false,
             early: Early::default(),
+            needs_pending: false,
         }
     }
 
@@ -353,6 +355,7 @@ fn reread(st: &mut State) {
     };
     home.reading = Some(next);
     home.early = Early::default();
+    home.needs_pending = true;
     home.since = clock;
     home.skipped = 0;
     let origin = home.origin.clone();
@@ -435,6 +438,7 @@ fn reread(st: &mut State) {
 /// Needs you's read of this pass landed (`None`: it failed and the last list stays).
 fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
     let Some(home) = find(st) else { return };
+    home.needs_pending = false;
     let Read::Ready(lists) = &mut home.read else {
         home.early.needs = Some(got);
         return;
@@ -1635,6 +1639,23 @@ mod tests {
             "the nav's lists are drawn without the other two reads"
         );
         assert!(has(&rt, "home-health"));
+        fake.release_reads();
+    }
+
+    #[test]
+    fn mac_home_shows_loading_while_needs_you_is_pending() {
+        let fake = Arc::new(Fake::console());
+        fake.hold_reads("/api/needs-you");
+        let mut rt = runtime(&fake, kept(KEPT), MAC);
+        rt.update(|st, _| {
+            find(st).unwrap().opened = true;
+            refresh(st);
+        });
+        until(&mut rt, home_settled);
+        rt.frame(1.0 / 60.0);
+        let words = crate::ui_tests::texts(&rt);
+        assert!(words.iter().any(|s| s == "Loading"), "{words:?}");
+        assert!(!words.iter().any(|s| s == "Could not read Needs you"), "{words:?}");
         fake.release_reads();
     }
 
