@@ -309,6 +309,12 @@ pub enum JobCommand {
     /// uncapped, and ends only by itself, at the job timeout or by `yard job
     /// kill`. Refused to anyone else, and for a model whose harness does not
     /// carry the environment (`carries_env = false`).
+    /// With `--slot` it runs instead on a host that builds the repo, in a
+    /// fresh worktree of the repo's base branch that is removed when it
+    /// ends, with `YARD_JOB` set to its key so `yard slot run` builds in that
+    /// host's build slots. Its token runs those builds and reads, and
+    /// nothing else; it is given no credential to push or open a PR.
+    #[command(group(clap::ArgGroup::new("job_mode").args(["edit", "slot"])))]
     Run {
         /// The model it runs on, as a model list names it.
         #[arg(long)]
@@ -318,8 +324,16 @@ pub enum JobCommand {
         prompt_file: Option<PathBuf>,
         /// The directory it runs in, on the control host. Default: the
         /// one your activation runs in, or the caller's charter directory.
-        #[arg(long, conflicts_with = "edit")]
+        #[arg(long, conflicts_with_all = ["edit", "slot"])]
         cwd: Option<PathBuf>,
+        /// Build in a slot on a host serving the repo.
+        #[arg(long, conflicts_with = "edit")]
+        #[serde(default)]
+        slot: bool,
+        /// The repo to build or edit.
+        #[arg(long, requires = "job_mode")]
+        #[serde(default)]
+        repo: Option<String>,
         /// Edit mode (harness.md, Edit mode), for the chief and the owner
         /// token only: the job runs in a fresh worktree of `--repo` on a new
         /// branch `job/<id>` and may edit and build there. Once it ended,
@@ -330,10 +344,6 @@ pub enum JobCommand {
         #[arg(long, requires = "repo")]
         #[serde(default)]
         edit: bool,
-        /// The repo an edit job works in, `owner/name`, one the config names.
-        #[arg(long, requires = "edit")]
-        #[serde(default)]
-        repo: Option<String>,
         /// The ref its branch starts from. Default: the repo's base branch.
         #[arg(long, requires = "edit")]
         #[serde(default)]
@@ -1268,6 +1278,9 @@ pub enum ActivationCommand {
         /// How many days back, today included. Default: 7.
         #[arg(long, default_value_t = 7)]
         days: u32,
+        /// Window in hours for the fresh-activation first-call average.
+        #[arg(long, default_value_t = 24)]
+        call1_hours: u32,
         /// Print the ruling-quality figures instead (roles.md section 9):
         /// review rounds after the role's answers and unparks, its decisions
         /// replaced or corrected within 7 days, and those the owner replaced.

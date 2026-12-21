@@ -24,8 +24,6 @@ use crate::profile;
 
 /// The page's schedule: the lists are read again every 10 seconds.
 pub const EVERY: f64 = 10.0;
-/// How far past the top a pull goes before it reads again, in points.
-const PULL: f32 = 64.0;
 /// How soon the timed read looks again when the last one has not landed.
 const RECHECK: f64 = 1.0;
 /// How long a read may be out before it is given up and read again (t-1258): its three requests
@@ -54,11 +52,19 @@ pub struct Home {
     /// Failed or given-up reads since the last one that landed.
     fails: u32,
     /// The list's scroll offset, set as it scrolls: below zero is a pull past the top.
-    pull: Rc<Cell<f32>>,
+    pub(super) pull: Rc<Cell<f32>>,
+    /// The Mac Home Inbox pane's independent scroll offset.
+    pub(super) inbox_pull: Rc<Cell<f32>>,
     /// The large "Yard" is under the top, so the pill shows; set from `pull` each frame.
     pill: bool,
     /// A pull reads once, and again only after the list is back at the top.
     armed: bool,
+    /// Inbox's pull gesture is independently armed from Home's left-column list.
+    inbox_armed: bool,
+    /// A read requested by a pull is still out.
+    pub(super) busy: bool,
+    /// A read requested from Inbox is still out; only Inbox draws its spinner.
+    pub(super) inbox_busy: bool,
     /// The last reads got no answer from `yardd`: set by [`TRIES`] failed reads in a row, at
     /// launch or after one that landed; cleared by one that lands. It outlives a read that kept
     /// the last lists, and the Loading of a retry.
@@ -118,8 +124,12 @@ impl Home {
             skipped: 0,
             fails: 0,
             pull: Rc::default(),
+            inbox_pull: Rc::default(),
             pill: false,
             armed: true,
+            inbox_armed: true,
+            busy: false,
+            inbox_busy: false,
             down: false,
             want_inbox: false,
             opened: false,
@@ -172,6 +182,11 @@ pub(crate) fn reading(st: &State) -> bool {
 #[cfg(test)]
 pub(crate) fn settled(st: &State) -> bool {
     st.screens.iter().all(|(_, s)| !matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading) || h.reading.is_some() || h.needs_pending || h.unread_pending))
+}
+
+/// Whether a pull read is still running.
+pub(super) fn pull_busy(st: &State) -> bool {
+    st.screens.iter().any(|(_, s)| matches!(s, Screen::Home(h) if h.busy || h.inbox_busy))
 }
 
 /// The nav Home last read, when it has one.
@@ -275,6 +290,29 @@ pub fn refresh(st: &mut State) {
     reread(st);
 }
 
+/// Start a pull read immediately, superseding a timed read but not another pull.
+pub(super) fn pull_read(st: &mut State) -> bool {
+    begin_pull(st, false)
+}
+
+/// Start a pull read from Inbox, independently marking its spinner from Home's left list.
+pub(super) fn pull_inbox_read(st: &mut State) -> bool {
+    begin_pull(st, true)
+}
+
+fn begin_pull(st: &mut State, inbox: bool) -> bool {
+    let Some(home) = find(st) else { return false };
+    if home.busy || home.inbox_busy {
+        return false;
+    }
+    home.reading = None;
+    home.busy = !inbox;
+    home.inbox_busy = inbox;
+    // Keep a failed page visible during the pull, just as a ready page is kept.
+    reread(st);
+    true
+}
+
 /// The read on the page's schedule. It waits while the last read has not landed: three reads in
 /// a row can take longer than [`EVERY`], and an answer superseded before it lands is never
 /// drawn. A read out longer than [`OUT_LIMIT`] is given up as failed and read again, so one
@@ -310,6 +348,8 @@ fn waiting(st: &mut State, closed: bool) -> bool {
     }
     eprintln!("yard-app: the nav read got no answer in {OUT_LIMIT} s, read again");
     home.reading = None;
+    home.busy = false;
+    home.inbox_busy = false;
     failed(home);
     false
 }
@@ -401,6 +441,8 @@ fn reread(st: &mut State) {
             return;
         };
         home.reading = None;
+        home.busy = false;
+        home.inbox_busy = false;
         if answer.is_ok() {
             home.down = false;
             home.fails = 0;
@@ -539,14 +581,15 @@ pub(super) fn pulled(st: &mut State) -> bool {
     let Some(home) = find(st) else {
         return false;
     };
-    let offset = home.pull.get();
-    if offset >= 0.0 {
-        home.armed = true;
-    } else if home.armed && offset <= -PULL && matches!(home.read, Read::Ready(_)) {
-        home.armed = false;
-        return true;
-    }
-    false
+    super::pull::pulled(home.pull.get(), &mut home.armed)
+}
+
+/// Whether the Mac Home Inbox pane's list was pulled past its top since the last frame.
+pub(super) fn inbox_pulled(st: &mut State) -> bool {
+    let Some(home) = find(st) else {
+        return false;
+    };
+    super::pull::pulled(home.inbox_pull.get(), &mut home.inbox_armed)
 }
 
 /// A role's name as the page writes it.
@@ -1277,8 +1320,11 @@ fn not_ready(home: &Home, k: &Kit) -> Option<El> {
 }
 
 /// The list under the header, which scrolls; a pull past its top reads again.
-fn list(home: &Home, body: El, least: f32) -> El {
+fn list(home: &Home, body: El, least: f32, k: &Kit) -> El {
     let pull = Rc::clone(&home.pull);
+    let body = col().w_full().children(home.busy.then(|| {
+        row().w_full().justify_center().py(8.0).child(Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("pull-spinner"))
+    })).child(body);
     col()
         .key("home-list")
         .w_full()
@@ -1441,7 +1487,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         .w_full()
         .h_full()
         .children(warning(device, k))
-        .child(list(home, body, 0.0))
+        .child(list(home, body, 0.0, k))
         .children(home.pill.then(|| yard_pill(k)))
         .child(new_thread(device.new_thread, k))
 }
@@ -1542,7 +1588,7 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
         .child(header(home, false, k))
         .child(search_capsule(k))
         .children(warning(device, k))
-        .child(list(home, body, 3.0 * (k.ty.ui.line_height + 16.0)))
+        .child(list(home, body, 3.0 * (k.ty.ui.line_height + 16.0), k))
         .child(
             col()
                 .w_full()
@@ -1574,6 +1620,57 @@ mod tests {
     use super::*;
     use crate::fixtures::Fake;
     use crate::ui_tests::{KEPT, MAC, PHONE, has, home_settled, kept, read, runtime, until};
+
+    #[test]
+    fn pull_while_down_shows_busy_and_does_not_start_a_second_read() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = running(&fake);
+        fake.fail_reads("/api/nav", Some(500));
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, |st| health(st) == Some(Health::Down));
+        fake.fail_reads("/api/nav", None);
+        fake.hold_reads("/api/nav");
+        let held = fake.blocked();
+        rt.update(|st, _| refresh(st));
+        until_held(&mut rt, &fake, held);
+        let held = fake.blocked();
+        rt.update(|st, _| {
+            find(st).unwrap().pull.set(-64.0);
+            assert!(pulled(st));
+            assert!(pull_read(st));
+            assert!(!pull_read(st));
+        });
+        until_held(&mut rt, &fake, held);
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "pull-spinner"));
+        fake.release_reads();
+        until(&mut rt, |st| health(st).is_none() && !reading(st));
+        assert!(!read(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Home(h) if h.busy))));
+    }
+
+    #[test]
+    fn pull_while_loading_starts_a_read_and_failure_ends_busy() {
+        let fake = Arc::new(Fake::console());
+        fake.fail_reads("/api/nav", Some(500));
+        fake.hold_reads("/api/nav");
+        let before = fake.asked().len();
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| {
+            assert!(matches!(find(st).unwrap().read, Read::Loading));
+            assert!(pull_read(st));
+        });
+        for _ in 0..10 {
+            if fake.blocked() > 0 { break; }
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(fake.blocked() > 0, "the pulled read is held before its timer");
+        assert!(fake.asked().len() > before, "the pull starts a read immediately");
+        assert!(has(&rt, "pull-spinner"));
+        fake.release_reads();
+        until(&mut rt, |st| fails(st) > 0);
+        assert!(!has(&rt, "pull-spinner"));
+        assert!(!read(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Home(h) if h.busy))));
+    }
 
     /// Home read with `prefs`, once its lists land and, from 900 points, a place is open.
     fn opened(prefs: Prefs, size: (f32, f32)) -> Runtime<State> {

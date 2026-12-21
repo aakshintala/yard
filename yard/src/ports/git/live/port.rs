@@ -119,7 +119,12 @@ impl Git for LiveGit {
         let _clone = self.lock_clone(&relative)?;
         // An entry a crash left blocks `add`.
         self.git(&clone, &["worktree", "prune"])?;
-        self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        self.git(&clone, &["fetch", "--quiet", REMOTE])
+            .map_err(|error| {
+                failed(format!(
+                    "cannot fetch {repo} before scratch checkout: {error}"
+                ))
+            })?;
         let spec = format!("{}^{{commit}}", commit.0);
         if !self.run(&clone, &["cat-file", "-e", &spec])?.success {
             return Ok(None);

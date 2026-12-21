@@ -109,6 +109,9 @@ enum Who<'a> {
     /// A reviewer job's token: `job end` on its own job and `slot run` for
     /// it, and nothing else (`docs/design/pipeline.md`, section 2).
     Reviewer,
+    /// A `--slot` helper job's token: `slot run` for its own job, and
+    /// nothing else (harness.md, section 1).
+    Helper,
     /// The owner-held token, not the console's passkey: helper jobs of its
     /// own and a role's reads, and no role authority (t-1211).
     OwnerToken,
@@ -130,6 +133,7 @@ fn who(actor: &Actor) -> Option<Who<'_>> {
         _ => match (name.strip_prefix("lane:"), name.strip_prefix("worker:")) {
             (Some(ticket), _) => ticket.parse().ok().map(Who::Lane),
             (_, Some(host)) => Some(Who::Worker(host)),
+            _ if name.starts_with("helper:") => Some(Who::Helper),
             _ => name
                 .strip_prefix("reviewer:")
                 .and_then(|ticket| ticket.parse::<TicketId>().ok())
@@ -160,6 +164,12 @@ pub fn authorize(
     }
     if matches!(who, Who::Reviewer) && !reviewer_may(command) {
         return refuse(REVIEWER_ONLY);
+    }
+    if matches!(who, Who::Helper)
+        && !crate::cli::reads_only(command)
+        && !matches!(command, Command::Build(BuildCommand::Slot { .. }))
+    {
+        return refuse(HELPER_ONLY);
     }
     // The owner's token holds no row of the table but its own list
     // (identities.md, section 1); the store holds a wait or kill to its own
@@ -525,7 +535,7 @@ pub fn authorize(
         // A lane takes and frees a build slot for its own ticket's job, and
         // a reviewer job for itself; yardd checks the job is the caller's.
         Command::Build(BuildCommand::Slot { .. }) => match who {
-            Lane(_) | Who::Reviewer => Ok(()),
+            Lane(_) | Who::Reviewer | Who::Helper => Ok(()),
             _ => refuse("take a build slot: only a lane or a reviewer job does, for its own job"),
         },
         Command::Build(BuildCommand::Cache { .. }) => match who {
@@ -980,6 +990,11 @@ pub const REVIEWER_ONLY: &str = "run anything but `yard job end` and `yard slot 
 pub fn reviewer_may(command: &Command) -> bool {
     ends_a_job(command) || matches!(command, Command::Build(BuildCommand::Slot { .. }))
 }
+
+/// What a `--slot` helper job's token is refused everything else with,
+/// after its name and "may not".
+pub const HELPER_ONLY: &str = "write: a `--slot` helper job's token reads and runs its own \
+     job's builds only, and its activation makes every write";
 
 /// What the owner token is refused everything else with, after its name and
 /// "may not".

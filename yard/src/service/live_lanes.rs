@@ -273,17 +273,20 @@ impl Lanes for LiveLanes {
     }
 
     fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
-        let live =
-            live_ports(&self.config.get(), &self.yard, None, &self.tokens).map_err(|error| {
-                PortError::Failed {
-                    port: "job_runner",
-                    message: error.to_string(),
-                }
-            })?;
+        let failed = |error: StoreError| PortError::Failed {
+            port: "job_runner",
+            message: error.to_string(),
+        };
+        let runner = |host: &str| {
+            let live =
+                live_ports(&self.config.get(), &self.yard, None, &self.tokens).map_err(failed)?;
+            self.jobs(host, live.jobs)
+        };
         // Roles need the owner's harness login and folders, even when this
         // host's lanes use a confined worker. Never select the lane runner.
         let config = self.config.get();
-        Ok(Box::new(
+        let live = live_ports(&config, &self.yard, None, &self.tokens).map_err(failed)?;
+        let home: Box<dyn JobRunner> = Box::new(
             live.jobs
                 .with_send_mid_run(crate::config::Host::sends_mid_run(
                     &config,
@@ -297,7 +300,56 @@ impl Lanes for LiveLanes {
                     &config,
                     &config.service.host,
                 )),
-        ))
+        );
+        // A `--slot` helper runs on the host it was placed on, so every call
+        // about it goes there (harness.md, section 1).
+        let store =
+            Store::open_configured(&self.config.get(), Arc::new(SystemClock)).map_err(failed)?;
+        let helpers = store.running_slot_helpers().map_err(failed)?;
+        if helpers.is_empty() {
+            return Ok(home);
+        }
+        let mut placed = Vec::new();
+        for helper in helpers {
+            placed.push((helper.key, runner(&helper.host)?));
+        }
+        Ok(Box::new(crate::ports::job_runner::placed::PlacedRouter {
+            home,
+            placed,
+        }))
+    }
+
+    fn slot_helper_place(
+        &self,
+        host: &str,
+        repo: &str,
+        ticket: TicketId,
+        commit: &crate::types::CommitSha,
+    ) -> Result<(std::path::PathBuf, Box<dyn JobRunner>), PortError> {
+        let worktree = self
+            .git_on(host, repo)?
+            .scratch_checkout(repo, ticket, commit)?
+            .ok_or_else(|| PortError::Failed {
+                port: "git",
+                message: format!("{repo}'s remote does not hold {commit}"),
+            })?;
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens).map_err(
+            |error| PortError::Failed {
+                port: "job_runner",
+                message: error.to_string(),
+            },
+        )?;
+        Ok((worktree.path, self.jobs(host, live.jobs)?))
+    }
+
+    fn base_head(&self, repo: &str) -> Result<Option<crate::types::CommitSha>, PortError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens).map_err(
+            |error| PortError::Failed {
+                port: "github",
+                message: error.to_string(),
+            },
+        )?;
+        live.github.base_head(repo)
     }
 
     fn worktree_state(

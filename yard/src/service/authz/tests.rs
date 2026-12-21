@@ -1492,6 +1492,90 @@ fn only_a_role_the_owner_or_admin_changes_a_shelf_and_anyone_reads_it() {
     assert!(always_applied(&command(&["shelf", "ls", "kiln"])));
 }
 
+/// A `--slot` helper job's token (t-1224) runs `yard slot run` and reads,
+/// and makes no write: no ticket, post or claim.
+#[test]
+fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
+    let helper = Actor::Identity("helper:t-0-helper-1-2".to_string());
+    let may = |args: &[&str]| authorize(&helper, &command(args), &holding(), config()).is_ok();
+    assert!(may(&[
+        "slot",
+        "run",
+        "--job",
+        "t-0-helper-1-2",
+        "--",
+        "true"
+    ]));
+    for args in [
+        &["ticket", "show", "t-1"][..],
+        &["ticket", "template"][..],
+        &["ticket", "ready"][..],
+        &["milestone", "list"][..],
+        &["lesson", "list"][..],
+        &["card", "check", "card.json"][..],
+        &["flake", "list"][..],
+        &["role", "mark", "--list"][..],
+    ] {
+        assert!(may(args), "helper may read {args:?}");
+    }
+    for args in [
+        &["read", "--id", "1"][..],
+        &["wait", "--for", "x", "--after", "0"][..],
+        &["session", "list"][..],
+        &["session", "show", "3", "--kind", "tool"][..],
+        &["session", "search", "flake"][..],
+        &["search", "flake"][..],
+        &["query", "SELECT 1"][..],
+        &["journal", "list"][..],
+        &["journal", "show", "J-1"][..],
+        &["ledger", "list"][..],
+        &["activation", "list"][..],
+        &[
+            "activation",
+            "brief",
+            "--role",
+            "surveyor",
+            "--subject",
+            "improve",
+        ][..],
+        &["activation", "show", "1"][..],
+        &["activation", "cost", "--days", "1"][..],
+        &["file", "read", "1", "--offset", "0", "--length", "1"][..],
+        &["job", "wait", "7"][..],
+        &["owner", "list"][..],
+        &["pipeline", "check", "p.toml"][..],
+        &["topic", "list", "--between", "roles"][..],
+        &["job", "show", "7"][..],
+        &["file", "get", "1", "--out", "file"][..],
+        &["token", "list"][..],
+        &["export", "--topic", "1"][..],
+    ] {
+        assert!(!may(args), "helper must be refused {args:?}");
+    }
+    for args in [
+        &[
+            "ticket",
+            "new",
+            "--repo",
+            "o/r",
+            "--title",
+            "T",
+            "--summary",
+            "S",
+        ][..],
+        &[
+            "post", "--from", "x", "--to", "all", "--kind", "post", "--text", "T",
+        ][..],
+        &["activation", "restored", "--shown-seq", "1"][..],
+        &["file", "rm", "1"][..],
+        &["claim", "t-1", "--lease-secs", "60"][..],
+    ] {
+        let refused = authorize(&helper, &command(args), &holding(), config());
+        assert!(refused.is_err(), "{args:?}");
+        assert!(refused.unwrap_err().0.contains(HELPER_ONLY), "{args:?}");
+    }
+}
+
 /// Anyone reads an entry; a role writes one in `all`, in its own scope and
 /// in its repo's, the owner and admin in any (roles.md, section 2d). Its
 /// rows hold under every `enforce` value.

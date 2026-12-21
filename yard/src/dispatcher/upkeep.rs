@@ -40,6 +40,16 @@ impl Dispatcher {
     /// With no role that activates, still record the ends of the jobs the
     /// chief or an `owner` token ran (harness.md, section 1; t-1211).
     pub(super) fn activate(&mut self) {
+        // Slot worktrees belong to their build hosts, independently of the
+        // service host's connection or the current activation configuration.
+        let remove = |host: &str, repo: &str, ticket| {
+            self.lanes
+                .remove_scratch_checkout(host, repo, ticket)
+                .map_err(|error| error.to_string())
+        };
+        for failure in crate::activations::sweep_slot_helpers(&self.store, &remove) {
+            eprintln!("yardd: activations: {failure}");
+        }
         if let Err(error) = self.recheck_watch() {
             eprintln!("yardd: rechecking alerts: {error}");
             return;

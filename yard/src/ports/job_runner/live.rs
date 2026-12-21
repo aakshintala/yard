@@ -388,6 +388,33 @@ pub fn helper_env(activation: i64) -> Vec<(String, String)> {
     env
 }
 
+/// The mark in a helper's order that it was started with `--slot`: it holds
+/// a token for its own job's builds and runs with its key (t-1224).
+pub const SLOT_HELPER: &str = "YARD_SLOT_HELPER";
+
+/// Default git settings for a `--slot` helper: ordinary pushes to `origin`
+/// are redirected, but a job can change or clear these settings. The
+/// credential boundary, not this configuration, prevents GitHub writes.
+pub const NO_PUSH: [(&str, &str); 7] = [
+    ("GIT_CONFIG_COUNT", "3"),
+    (
+        "GIT_CONFIG_KEY_0",
+        "url./yard-helper-may-not-push.pushInsteadOf",
+    ),
+    ("GIT_CONFIG_VALUE_0", ""),
+    // `pushInsteadOf` is ignored by a remote with an explicit `pushurl`, so
+    // `origin`'s list is emptied and pointed at nothing too.
+    ("GIT_CONFIG_KEY_1", "remote.origin.pushurl"),
+    ("GIT_CONFIG_VALUE_1", ""),
+    ("GIT_CONFIG_KEY_2", "remote.origin.pushurl"),
+    ("GIT_CONFIG_VALUE_2", "/yard-helper-may-not-push"),
+];
+
+/// Whether `order` is a helper's started with `--slot`.
+pub fn slot_helper(order: &Order) -> bool {
+    order.kind == JobKind::Helper && order.env.iter().any(|(name, _)| name == SLOT_HELPER)
+}
+
 /// [`helper_env`] for the activation a helper's order names: `YARD_DELEGATED`
 /// is set whatever the order holds.
 fn helper_env_of(order: &Order) -> Vec<(String, String)> {

@@ -98,6 +98,7 @@ fn a_builtin_job_is_held_by_the_supervisor() {
         kinds,
         [
             "\"told\"",
+            "\"call1_usage\"",
             "\"usage\"",
             "\"tool\"",
             "\"said\"",
@@ -115,10 +116,10 @@ fn a_builtin_job_is_held_by_the_supervisor() {
             .unwrap()
             .contains("STATUS: NEEDS_CONTEXT.")
     );
-    assert_eq!(lines[2]["name"], "Bash");
-    assert_eq!(lines[2]["result"], "hello-yard");
-    assert_eq!(lines[3]["text"], "hello-yard\n\nSTATUS: DONE");
-    assert_eq!(lines[5]["status"], "DONE");
+    assert_eq!(lines[3]["name"], "Bash");
+    assert_eq!(lines[3]["result"], "hello-yard");
+    assert_eq!(lines[4]["text"], "hello-yard\n\nSTATUS: DONE");
+    assert_eq!(lines[6]["status"], "DONE");
 
     let result = runner.result(&job).unwrap();
     assert_eq!(result.tokens, Some(100));

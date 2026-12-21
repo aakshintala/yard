@@ -560,6 +560,35 @@ fn quiet_server() -> Server {
 }
 
 #[test]
+fn helper_reads_are_held_to_the_table_under_every_enforce_mode() {
+    let caller = actor::Caller {
+        actor: actor::Actor::Identity("helper:t-0-helper-1-2".to_string()),
+        token: Presented::None,
+    };
+    for enforce in [Enforce::Off, Enforce::Warn, Enforce::On] {
+        let mut server = quiet_server();
+        let mut config = server.config.get().as_ref().clone();
+        config.identity.enforce = enforce;
+        server.config = config.into();
+        for args in [
+            &["token", "list"][..],
+            &["session", "list"][..],
+            &["ledger", "list"][..],
+        ] {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(args.iter().copied()),
+            )
+            .unwrap()
+            .command;
+            assert!(
+                server.admit(&command, "", &caller).is_err(),
+                "{enforce:?} {args:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn status_activation_token_is_held_to_its_note_by_the_server() {
     use crate::store::Activating;
     use crate::types::Timestamp;
@@ -1133,7 +1162,7 @@ fn edit_mode_on_a_worker_backed_service_host_accepts_a_gate() {
     for gate in [None, Some("  ".to_string()), Some("cargo test".to_string())] {
         edit.gate = gate;
         let error = server
-            .job_run("model-a", None, Some(&edit), &request, &caller)
+            .job_run("model-a", None, None, Some(&edit), &request, &caller)
             .unwrap_err();
         assert!(!error.to_string().contains("t-1280"), "{error}");
         assert!(!error.to_string().contains("through a worker"), "{error}");

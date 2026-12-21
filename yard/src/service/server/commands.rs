@@ -532,10 +532,59 @@ impl Server {
     }
 
     /// [`Self::execute`]'s `job run` arm, in its own frame (t-470).
+    /// The repo and host a `yard job run --slot` helper is placed on
+    /// (`docs/design/harness.md`, section 1): `repo`, or the one repo the
+    /// config names, on a connected host with build slots that serves it
+    /// and takes unmarked work, as a lane's would be (`only_marked` and the
+    /// host's repos apply). Refused with the reason when none does.
+    pub(super) fn slot_host(
+        &self,
+        config: &crate::config::Config,
+        repo: Option<&str>,
+    ) -> Result<(String, String), CliError> {
+        let repo = match repo {
+            Some(repo) if config.repos.contains_key(repo) => repo.to_string(),
+            Some(repo) => {
+                return Err(CliError::Service(format!(
+                    "{repo} is not a repo in the config"
+                )));
+            }
+            None => match config.repos.keys().collect::<Vec<_>>()[..] {
+                [repo] => repo.clone(),
+                _ => {
+                    return Err(CliError::Service(
+                        "the config names more than one repo: say which with --repo".to_string(),
+                    ));
+                }
+            },
+        };
+        let shared = &self.shared;
+        let store = Store::open_configured(config, self.clock.clone())?;
+        let mut host = None;
+        for name in config.hosts.keys() {
+            if crate::dispatcher::connected(config, shared, name)
+                && crate::dispatcher::serves(config, shared, name, &repo)
+                && !crate::dispatcher::only_marked(config, shared, name)
+                && crate::dispatcher::caps(&store, config, shared, name)?.builds > 0
+            {
+                host = Some(name);
+                break;
+            }
+        }
+        let host = host.ok_or_else(|| {
+            CliError::Service(format!(
+                "no connected host with build slots builds {repo} and takes unmarked \
+                     work, so a --slot helper has nowhere to run"
+            ))
+        })?;
+        Ok((repo, host.clone()))
+    }
+
     pub(super) fn job_run(
         &self,
         model: &str,
         cwd: Option<&std::path::Path>,
+        slot: Option<Option<&str>>,
         edit: Option<&crate::activations::EditAsk>,
         request: &Request,
         caller: &Caller,
@@ -608,12 +657,50 @@ impl Server {
                 model,
                 &request.stdin,
                 cwd,
+                slot.is_some(),
             ),
             // Otherwise only the activation behind the token starts one: a
             // lane's token carries none, and the store refuses it.
             HelperCaller::Activation(activation, role) => {
                 store = store.with_activation(activation, &role);
-                crate::activations::run_helper(&store, &config, &*jobs, model, &request.stdin, cwd)
+                if let Some(repo) = slot {
+                    let (repo, host) = self.slot_host(&config, repo)?;
+                    let commit = self
+                        .lanes
+                        .base_head(&repo)
+                        .map_err(|error| CliError::Service(error.to_string()))?
+                        .ok_or_else(|| {
+                            CliError::Service(format!(
+                                "{repo}'s base branch has no head to check out for a --slot helper"
+                            ))
+                        })?;
+                    let ready = |ticket| {
+                        self.lanes
+                            .slot_helper_place(&host, &repo, ticket, &commit)
+                            .map_err(|error| error.to_string())
+                    };
+                    let place = crate::activations::SlotPlace {
+                        repo: repo.clone(),
+                        host: host.clone(),
+                        ready: &ready,
+                    };
+                    crate::activations::run_slot_helper(
+                        &store,
+                        &config,
+                        &place,
+                        model,
+                        &request.stdin,
+                    )
+                } else {
+                    crate::activations::run_helper(
+                        &store,
+                        &config,
+                        &*jobs,
+                        model,
+                        &request.stdin,
+                        cwd,
+                    )
+                }
             }
             HelperCaller::Admin | HelperCaller::None => {
                 crate::activations::run_helper(&store, &config, &*jobs, model, &request.stdin, cwd)

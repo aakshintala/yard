@@ -144,6 +144,218 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
     assert_eq!(read("run-1.job"), "unset");
 }
 
+/// An authenticated smart-HTTP server backed by a real bare Git repository.
+/// Its sole test credential is user:write; every other request is challenged.
+fn credential_git_server(root: &Path) -> (std::process::Child, String) {
+    use std::io::BufRead;
+    use std::process::Stdio;
+    let script = r#"
+import http.server, os, subprocess, sys
+root = sys.argv[1]
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *args): pass
+    def do_GET(self): self.serve()
+    def do_POST(self): self.serve()
+    def serve(self):
+        with open(os.path.join(root, 'http.requests'), 'a') as log:
+            log.write(self.command + ' ' + self.path + ' ' +
+                      ('authorized' if self.headers.get('Authorization') else 'anonymous') + '\n')
+        if self.headers.get('Authorization') != 'Basic dXNlcjp3cml0ZQ==':
+            self.send_response(401)
+            self.send_header('WWW-Authenticate', 'Basic realm="git"')
+            self.end_headers()
+            return
+        path, _, query = self.path.partition('?')
+        body = self.rfile.read(int(self.headers.get('Content-Length', '0')))
+        env = os.environ.copy()
+        env.update(GIT_PROJECT_ROOT=root, GIT_HTTP_EXPORT_ALL='1', PATH_INFO=path,
+                   QUERY_STRING=query, REQUEST_METHOD=self.command,
+                   CONTENT_TYPE=self.headers.get('Content-Type', ''),
+                   CONTENT_LENGTH=str(len(body)))
+        out = subprocess.run(['git', 'http-backend'], input=body, env=env,
+                             stdout=subprocess.PIPE, check=True).stdout
+        headers, payload = out.split(b'\r\n\r\n', 1)
+        self.send_response(200)
+        for line in headers.split(b'\r\n'):
+            name, value = line.decode('latin1').split(':', 1)
+            if name.lower() != 'status': self.send_header(name, value.strip())
+        self.send_header('Content-Length', str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+print(server.server_address[1], flush=True)
+server.serve_forever()
+"#;
+    let mut child = crate::testing::command("python3")
+        .args(["-u", "-c", script])
+        .arg(root)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
+    (
+        child,
+        format!("http://127.0.0.1:{}/remote.git", port.trim()),
+    )
+}
+
+/// A slot helper gets its own job token and build key. An isolated runner
+/// without a push credential cannot push even with Git's environment cleared.
+#[test]
+fn a_slot_helper_runs_with_its_own_token_and_key_and_a_git_that_will_not_push() {
+    let setup = Setup::new("slot-helper");
+    let mut config = setup.config();
+    config.token = Some("host-lane-token".to_string());
+    let runner = LiveJobRunner::new(config);
+    setup.record("DONE", "Walked every flow.");
+    // A checkout of a bare remote, which the job pushes to and fetches.
+    let git = |dir: &Path, args: &[&str]| {
+        let out = crate::testing::command("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    let remote = setup.root.join("remote.git");
+    let checkout = setup.root.join("checkout");
+    fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "--bare"]);
+    git(&setup.root, &["clone", "-q", "remote.git", "checkout"]);
+    git(
+        &checkout,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+    );
+    // An explicit push address, which `pushInsteadOf` alone does not touch.
+    git(
+        &checkout,
+        &["config", "remote.origin.pushurl", remote.to_str().unwrap()],
+    );
+    git(&remote, &["config", "http.receivepack", "true"]);
+    let (mut server, remote_url) = credential_git_server(&setup.root);
+    // An explicit pushurl exercises Git's real transport rather than the
+    // environment's pushInsteadOf convenience setting.
+    git(&checkout, &["config", "remote.leak.url", &remote_url]);
+    git(&checkout, &["config", "remote.leak.pushurl", &remote_url]);
+    // Prove that the same remote accepts a push when the client has a write
+    // credential; the helper itself is not given that credential.
+    git(
+        &checkout,
+        &[
+            "-c",
+            "http.extraHeader=Authorization: Basic dXNlcjp3cml0ZQ==",
+            "push",
+            "-q",
+            &remote_url,
+            "HEAD:refs/heads/control",
+        ],
+    );
+    let home = setup.root.join("empty-home");
+    fs::create_dir_all(&home).unwrap();
+    let pre = format!(
+        "(cd '{}' && git push -q origin HEAD:refs/heads/qa; echo $? > \"$dir/push.code\"; \
+         git fetch -q origin; echo $? > \"$dir/fetch.code\"; \
+         git push leak HEAD:refs/heads/qa >\"$dir/full.out\" 2>&1; echo $? > \"$dir/full-push.code\"; \
+         env -i PATH=/usr/bin:/bin HOME='{}' GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 \
+         git push leak HEAD:refs/heads/qa >\"$dir/clean.out\" 2>&1; echo $? > \"$dir/clean-push.code\")\n",
+        checkout.display(),
+        home.display()
+    );
+    fs::write(setup.bin("claude.pre"), pre).unwrap();
+    let activation = super::super::super::ActivationJob {
+        id: 9,
+        model: "example/reader".to_string(),
+        timeout_ms: 60_000,
+        token: String::new(),
+        compact_window_tokens: 0,
+        auto_mode_settings: None,
+    };
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        kind: JobKind::Helper,
+        brief: "Walk the flows.\n".to_string(),
+        activation: Some(activation),
+        token: Some(super::super::super::LaneToken(
+            "yard_helper_own".to_string(),
+        )),
+        ..setup.spec(JobKind::Helper)
+    };
+    let mut order = runner.prepare(&spec).unwrap();
+    // Set up the runner's home without a credential, before it launches the
+    // helper. The full-environment push below removes none of its variables.
+    order.env.extend([
+        ("HOME".to_string(), home.display().to_string()),
+        ("GIT_CONFIG_NOSYSTEM".to_string(), "1".to_string()),
+        ("GIT_CONFIG_GLOBAL".to_string(), "/dev/null".to_string()),
+        ("GIT_TERMINAL_PROMPT".to_string(), "0".to_string()),
+        // The local stand-in uses HTTP; production GitHub uses HTTPS.
+        ("GIT_ALLOW_PROTOCOL".to_string(), "file:http".to_string()),
+    ]);
+    assert!(slot_helper(&order), "{:?}", order.env);
+    let key = "t-0-helper-1000-5";
+    let job = runner.launch(key, &order).unwrap();
+    wait_for_file(&setup.root.join(format!("state/{key}/exit")));
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let read = |name: &str| fs::read_to_string(setup.bin(name)).unwrap();
+    assert_eq!(read("run-1.token"), "yard_helper_own");
+    assert_eq!(read("run-1.job"), key);
+    assert_eq!(read("run-1.delegated"), "1");
+    assert_eq!(read("run-1.activation"), "9\n");
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert_ne!(
+        read("full-push.code").trim(),
+        "0",
+        "full-environment push is refused"
+    );
+    assert_ne!(
+        read("clean-push.code").trim(),
+        "0",
+        "credential-free push is refused"
+    );
+    assert_ne!(read("push.code").trim(), "0", "a push from it is refused");
+    assert_eq!(read("fetch.code").trim(), "0", "a fetch from it works");
+    let requests = fs::read_to_string(setup.root.join("http.requests")).unwrap();
+    assert!(
+        requests.contains("POST /remote.git/git-receive-pack authorized"),
+        "{requests}"
+    );
+    assert!(
+        requests
+            .matches("GET /remote.git/info/refs?service=git-receive-pack anonymous")
+            .count()
+            >= 2,
+        "both helper pushes must reach the remote: {requests}; full: {}; clean: {}",
+        read("full.out"),
+        read("clean.out")
+    );
+    let heads = crate::testing::command("git")
+        .args(["for-each-ref", "refs/heads"])
+        .current_dir(&remote)
+        .output()
+        .unwrap();
+    let refs = String::from_utf8(heads.stdout).unwrap();
+    assert!(refs.contains("refs/heads/control"), "{refs}");
+    assert!(!refs.contains("refs/heads/qa"), "{refs}");
+}
+
 #[test]
 fn a_review_job_runs_in_its_harness_and_its_text_gives_no_findings() {
     let setup = Setup::new("review");

@@ -374,7 +374,8 @@ impl Server {
         let store = Store::open_configured(&self.config.get(), self.clock.clone()).ok()?;
         let row = store.token_by_hash(&actor::hash(token?)).ok()??;
         let lane = match (actor::Kind::of(&row.identity), row.claim_gen) {
-            (Some(actor::Kind::Lane | actor::Kind::Reviewer), Some(_)) => {
+            (Some(actor::Kind::Lane | actor::Kind::Reviewer), Some(_))
+            | (Some(actor::Kind::Helper), None) => {
                 super::slot::caller(&row.identity, Some(&row.scope), free).ok()?
             }
             _ => return None,
@@ -443,6 +444,7 @@ impl Server {
                             && !token.starts_with("yard_role_")
                             && !token.starts_with("yard_lane_")
                             && !token.starts_with("yard_reviewer_")
+                            && !token.starts_with("yard_helper_")
                             && self.config.get().identity.enforce != Enforce::On =>
                     {
                         eprintln!("yardd: the token was not checked: {error}");
@@ -478,7 +480,8 @@ impl Server {
         }
         // An `improve` activation's token permits only the run's reads and
         // writes (roles.md section 4).
-        if let Presented::Valid(token) = &caller.token
+        if !name.starts_with("helper:")
+            && let Presented::Valid(token) = &caller.token
             && let Some(activation) = token.activation_id
         {
             let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
@@ -593,7 +596,7 @@ impl Server {
                 }),
         ];
         for refusal in refusals.into_iter().flatten() {
-            if on || authz::always_applied(command) {
+            if on || name.starts_with("helper:") || authz::always_applied(command) {
                 return Err(CliError::Service(refusal.to_string()));
             }
             eprintln!("yardd: not enforced: {word} from {name}: {refusal}");
@@ -722,6 +725,7 @@ impl Server {
                     JobCommand::Run {
                         model,
                         cwd,
+                        slot,
                         edit,
                         repo,
                         base,
@@ -729,6 +733,16 @@ impl Server {
                         ..
                     },
             } => {
+                if *slot && *edit {
+                    return Err(CliError::Usage(
+                        "yard job run --slot conflicts with --edit".to_string(),
+                    ));
+                }
+                if repo.is_some() && !*slot && !*edit {
+                    return Err(CliError::Usage(
+                        "yard job run --repo needs --slot or --edit".to_string(),
+                    ));
+                }
                 let edit = match (edit, repo) {
                     (false, _) => None,
                     (true, Some(repo)) => Some(crate::activations::EditAsk {
@@ -742,7 +756,14 @@ impl Server {
                         ));
                     }
                 };
-                self.job_run(model, cwd.as_deref(), edit.as_ref(), request, caller)
+                self.job_run(
+                    model,
+                    cwd.as_deref(),
+                    slot.then_some(repo.as_deref()),
+                    edit.as_ref(),
+                    request,
+                    caller,
+                )
             }
             Command::Job {
                 command: JobCommand::Wait { job },
@@ -1070,5 +1091,7 @@ fn peer_closed(stream: &UnixStream) -> bool {
 
 #[cfg(test)]
 mod reserve_tests;
+#[cfg(test)]
+mod slot_host_tests;
 #[cfg(test)]
 pub(crate) mod tests;

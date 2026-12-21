@@ -144,7 +144,7 @@ pub fn resolve_bearer(
     // wherever the owner works (t-1211).
     let job = matches!(
         Kind::of(&row.identity),
-        Some(Kind::Lane | Kind::Worker | Kind::Reviewer | Kind::Owner)
+        Some(Kind::Lane | Kind::Worker | Kind::Reviewer | Kind::Helper | Kind::Owner)
     ) || row.activation_id.is_some();
     let network = job && row.bind_uid.is_none() && row.live(store.now());
     if !network
@@ -179,6 +179,11 @@ fn claim_holds(store: &Store, row: &Token) -> Result<bool, StoreError> {
                 })
         }
         (Some(Kind::Reviewer), _, _) => Ok(false),
+        // A `--slot` helper's token dies with its job.
+        (Some(Kind::Helper), _, _) => match row.scope.get("job").and_then(|job| job.as_str()) {
+            Some(job) => store.job_running(job),
+            None => Ok(false),
+        },
         _ => Ok(true),
     }
 }
@@ -238,6 +243,9 @@ pub enum Kind {
     Lane,
     /// A reviewer job's: `job end` on its own job and nothing else.
     Reviewer,
+    /// A `--slot` helper job's: `yard slot` for its own job and nothing
+    /// else (harness.md section 1).
+    Helper,
     /// The owner's sessions': `yard job run`, `wait` and `kill` on its own
     /// jobs, and the reads a role has; no role authority (t-1211).
     Owner,
@@ -255,6 +263,7 @@ impl Kind {
             Kind::Worker => "worker",
             Kind::Lane => "lane",
             Kind::Reviewer => "reviewer",
+            Kind::Helper => "helper",
             Kind::Owner => "owner",
         }
     }
@@ -266,6 +275,7 @@ impl Kind {
             _ if identity.strip_prefix("worker:").is_some_and(host_name) => Some(Kind::Worker),
             _ if identity.starts_with("lane:") => Some(Kind::Lane),
             _ if identity.starts_with("reviewer:") => Some(Kind::Reviewer),
+            _ if identity.starts_with("helper:") => Some(Kind::Helper),
             OWNER_IDENTITY => Some(Kind::Owner),
             _ => None,
         }
@@ -508,6 +518,7 @@ mod tests {
             ("worker:mac", Some(Kind::Worker)),
             ("worker:review", Some(Kind::Worker)),
             ("lane:t-1", Some(Kind::Lane)),
+            ("helper:t-0-helper-1-2", Some(Kind::Helper)),
             ("worker:", None),
             ("worker:a b", None),
             ("owner", Some(Kind::Owner)),
