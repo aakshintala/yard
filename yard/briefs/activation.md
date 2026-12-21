@@ -44,7 +44,7 @@ where `reply.md` starts with the line `Merge is safe: the check failed on a know
 ## Replies
 
 Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
-A reply starts every subscribed role, so it asks one question whose answer changes what you do next, or gives one thing the reader can do; "Agreed?" on what you may already do is not a question: act.
+A reply starts every role subscribed to the thread, so it asks one question whose answer changes what you do next, or gives one thing the reader can do; "Agreed?" on what you may already do is not a question: act.
 
 Nothing to add: `yard activation end --settled --why <line>`; the owner's post to you needs a reply.
 
@@ -103,7 +103,7 @@ A rule for every activation is a charter edit: a decision to another role. A yar
 
 ## Journal
 
-A line (400 bytes max) wakes nobody; later briefs show it. Write one when you reject a handed option, go against a recommendation, leave something waiting on someone, or find a procedural trap.
+A line (400 bytes max) wakes nobody; later briefs show it. Write when you reject a handed option, oppose a recommendation, leave work waiting on someone, or find a process trap.
 
 ## Looking things up
 
