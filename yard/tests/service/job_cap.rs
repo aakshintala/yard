@@ -1089,6 +1089,7 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
     jobs.start(
         &job.key,
         &JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),

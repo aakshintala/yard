@@ -82,6 +82,7 @@ impl Conductor<'_> {
             .collect::<Vec<_>>()
             .join(", ");
         let spec = JobSpec {
+            edit: false,
             models: None,
             quota: Default::default(),
             not_harness: Vec::new(),

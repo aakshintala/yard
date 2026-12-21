@@ -196,6 +196,11 @@ pub(super) fn launch(
         ticket: TicketId(0),
         ticket_kind: TicketKind::Task,
         kind: JobKind::Helper,
+        edit: store
+            .job_edit(helper.id)
+            .map_err(|error| error.to_string())?
+            .0
+            .is_some(),
         worktree,
         brief: prompt.to_string(),
         revision: 0,

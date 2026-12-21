@@ -196,6 +196,7 @@ fn start(
         .mark_summary_running(job.id, &key)
         .map_err(|error| error.to_string())?;
     let spec = JobSpec {
+        edit: false,
         // No ticket: the key and order name ticket 0 (`SummaryJob::job_key`).
         ticket: TicketId(0),
         ticket_kind: TicketKind::Task,

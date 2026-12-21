@@ -2635,6 +2635,7 @@ mod tests {
             paused: &|| None,
         };
         let spec = crate::ports::job_runner::JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),
