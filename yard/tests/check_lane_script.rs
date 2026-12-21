@@ -20,13 +20,19 @@ fn tool(bin: &Path, name: &str, body: &str) {
 /// The script run as "root" for the owner `owner`, whose `dscl` answer is
 /// `dscl_body`: its exit code and its output.
 fn run(name: &str, dscl_body: &str) -> (Option<i32>, String) {
+    run_with_ps(name, dscl_body, "exit 1")
+}
+
+/// As `run`, with `ps` answering `ps_body`.
+fn run_with_ps(name: &str, dscl_body: &str, ps_body: &str) -> (Option<i32>, String) {
     let dir = hermetic::TempDir::new("check-lane", name);
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     tool(&bin, "id", "[ \"$1\" = -u ] && echo 0; exit 0");
     tool(&bin, "dscl", dscl_body);
     tool(&bin, "sudo", "exit 1");
-    for name in ["launchctl", "dseditgroup", "ps", "stat"] {
+    tool(&bin, "ps", ps_body);
+    for name in ["launchctl", "dseditgroup", "stat"] {
         tool(&bin, name, "exit 1");
     }
     let path = format!("{}:{}", bin.display(), hermetic::SYSTEM_PATH);
@@ -107,4 +113,113 @@ fn a_missing_keychain_is_not_an_isolation_pass() {
         !text.contains("ok    yard-lane cannot read the owner's login Keychain"),
         "{text}"
     );
+}
+
+/// No job running as yard-lane is a FAIL and a non-zero exit, never a pass or
+/// a skip (t-1261): with no job there is nothing to show a job is confined. A
+/// job as yard-lane passes the line; a job as anyone else fails it.
+#[test]
+fn the_job_check_fails_unless_a_job_runs_as_yard_lane() {
+    let dir = hermetic::TempDir::new("check-lane", "jobs");
+    let home = dir.path().join("owner");
+    std::fs::create_dir_all(&home).unwrap();
+    let dscl = format!("echo 'NFSHomeDirectory: {}'", home.display());
+    let daemons = "echo 'yard-lane /usr/local/bin/yard runner'; echo 'yard-worker /usr/local/bin/yard worker'";
+    let none = daemons.to_string();
+    let lane = format!("{daemons}; echo 'yard-lane /usr/local/bin/yard supervise --job 7'");
+    let owner = format!("{daemons}; echo 'owner /usr/local/bin/yard supervise --job 7'");
+
+    let (code, text) = run_with_ps("jobs-none", &dscl, &none);
+    assert!(
+        text.contains("ok    yard runner runs as yard-lane"),
+        "{text}"
+    );
+    assert!(
+        text.contains("FAIL  a job runs as yard-lane (no job is running"),
+        "{text}"
+    );
+    assert!(!text.contains("skip  no job"), "{text}");
+    assert_eq!(code, Some(1), "{text}");
+
+    let (_, text) = run_with_ps("jobs-lane", &dscl, &lane);
+    assert!(
+        text.contains("ok    every running job (yard supervise) runs as yard-lane"),
+        "{text}"
+    );
+    assert!(!text.contains("FAIL  a job runs"), "{text}");
+
+    let (code, text) = run_with_ps("jobs-owner", &dscl, &owner);
+    assert!(
+        text.contains("FAIL  every running job runs as yard-lane (got: owner"),
+        "{text}"
+    );
+    assert_eq!(code, Some(1), "{text}");
+}
+
+/// The exit status of the zero-job branch, alone: every other check passes
+/// (a copy of the script with the worker's and lane's paths moved into a temp
+/// dir, stand-ins that succeed where a healthy host does), so the only FAIL
+/// is the missing job. With a job as yard-lane the same host exits 0.
+#[test]
+fn no_job_alone_makes_a_healthy_host_exit_1() {
+    let dir = hermetic::TempDir::new("check-lane", "healthy");
+    let root = dir.path();
+    let home = root.join("owner");
+    std::fs::create_dir_all(home.join("Library/Keychains")).unwrap();
+    std::fs::write(home.join("Library/Keychains/login.keychain-db"), "").unwrap();
+    let worker = root.join("worker");
+    std::fs::create_dir_all(&worker).unwrap();
+    std::fs::write(worker.join("worker.token"), "").unwrap();
+    let script = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/macos/check-lane.sh"),
+    )
+    .unwrap()
+    .replace("/var/lib/yard-worker", &worker.display().to_string())
+    .replace(
+        "/var/lib/yard-lane",
+        &root.join("lane").display().to_string(),
+    );
+    let script_path = root.join("check-lane.sh");
+    std::fs::write(&script_path, script).unwrap();
+    let bin = root.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    tool(&bin, "id", "[ \"$1\" = -u ] && echo 0; exit 0");
+    tool(
+        &bin,
+        "dscl",
+        &format!("echo 'NFSHomeDirectory: {}'", home.display()),
+    );
+    // Only `sudo -u yard-worker df` succeeds; every probe as yard-lane is refused.
+    tool(
+        &bin,
+        "sudo",
+        "[ \"$2\" = yard-worker ] && [ \"$3\" = df ] && exit 0; exit 1",
+    );
+    tool(&bin, "launchctl", "exit 0");
+    tool(&bin, "dseditgroup", "exit 1");
+    tool(&bin, "stat", "exit 1");
+    let daemons = "echo 'yard-lane /usr/local/bin/yard runner'; echo 'yard-worker /usr/local/bin/yard worker'";
+    let path = format!("{}:{}", bin.display(), hermetic::SYSTEM_PATH);
+    let run = |ps: String| {
+        tool(&bin, "ps", &ps);
+        let out = hermetic::command("sh")
+            .arg(&script_path)
+            .arg("owner")
+            .env("PATH", &path)
+            .output()
+            .unwrap();
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    };
+    let (code, text) = run(daemons.to_string());
+    assert_eq!(text.matches("FAIL").count(), 1, "{text}");
+    assert!(text.contains("FAIL  a job runs as yard-lane"), "{text}");
+    assert_eq!(code, Some(1), "{text}");
+    let (code, text) = run(format!(
+        "{daemons}; echo 'yard-lane /usr/local/bin/yard supervise --job 7'"
+    ));
+    assert!(!text.contains("FAIL"), "{text}");
+    assert_eq!(code, Some(0), "{text}");
 }
