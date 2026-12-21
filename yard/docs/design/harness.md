@@ -265,16 +265,9 @@ API, for the console: `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}
 - Nothing is copied. The events are a by-product of the parser yard now runs, cut to a tenth before they are stored.
 - Who can read is narrower than a file on a shared host, and is checked by identity.
 
-## 4. Permission prompts: removed
+## 4. Permission prompts
 
-Removed by t-1183. A role's session used to be started with a permission prompt tool, so that a call its harness would have asked a person about became a card for the owner. Nothing answers such a call now. The cards and their console endpoint went first (t-1184), and the service path went next (t-1185).
-
-- No session is started with `--permission-prompt-tool`, an MCP config for it, or `MCP_TOOL_TIMEOUT`. An activation and a lane job start alike in this respect. A call the harness would have prompted for is refused by the harness itself, and that refusal shows only in the session log. Whether a call is allowed is decided by the harness's own deny and allow rules, its permission mode (`--permission-mode auto`) and its hooks.
-- `yard supervise` serves no MCP server, and `yard activation permission` is gone.
-- Config: `[owner] permission_wait_secs` and `[owner] permission_open` are gone. The file and `yard set` refuse each by name, with a message naming t-1183, rather than as an unknown key.
-- Store: migration `202612201301_no_permissions` drops `permission_requests`, `activations.permissions_refused` and the unread `push_settings.permission`. No request stays to be answered: every one had expired, since nothing could answer after t-1184.
-- An old `permission` post stays on the board as a plain `post`. The migration rewrites its kind and makes it a topic root. Deleting it would mean deleting through every table that references a post, and its thread already ends in the "Not answered" resolution line, so it reads as resolved history. The `posts.kind` CHECK still allows the word `permission`, because SQLite cannot change a CHECK without rebuilding the table. No code writes or reads that kind.
-- The `permission.asked`, `permission.answered` and `permission.expired` records already in `audit` stay as history. Nothing writes new ones.
+A call the harness would ask a person about is decided by its permission mode (`--permission-mode auto`); nothing is put to a person mid-job. When a guard refuses a command the job needs, the job may end `blocked` of kind `denied`, which parks to the repo's role (parks.md section 2). The role rules on it, and asks the owner only if the answer is the owner's.
 
 ## An activation's launch
 
@@ -283,7 +276,7 @@ An activation runs on Claude Code with a stripped launch, whatever the role (t-1
 | Launch | Takes out |
 |---|---|
 | `--disable-slash-commands` | The skill listing |
-| `--strict-mcp-config` | Every MCP server: none is named, since the permission prompt tool is gone (section 4) |
+| `--strict-mcp-config` | Every MCP server: none is named |
 | `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` | The owner's global CLAUDE.md and any other CLAUDE.md |
 | `ENABLE_CLAUDEAI_MCP_SERVERS=false` | The claude.ai connectors and their deferred-tool lists |
 | `--append-system-prompt-file <job dir>/system.md` | Nothing: it adds the brief's fixed part to the system prompt (roles.md section 6, "The cached block") |
@@ -343,4 +336,4 @@ The harness crate's drivers are checked once a day with one real session each by
 
 | Old amendment | Now in |
 |---|---|
-| Amendment 2026-12-05: a permission prompt reaches the owner | Section 4, "Permission prompts: removed" |
+| Amendment 2026-12-05: a permission prompt reaches the owner | Section 4, "Permission prompts" |
