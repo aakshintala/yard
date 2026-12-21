@@ -186,8 +186,8 @@ pub enum ParkReason {
     /// The last `limits.no_progress` events of the record are the same
     /// event: a step that runs and changes nothing.
     NoProgress,
-    /// A build job left the branch with no commit main lacks: nothing to
-    /// push or review.
+    /// A build left no changed files and its head did not advance from its
+    /// starting head; an older job without a baseline left no commit main lacks.
     NothingBuilt,
     /// A finding the last two verifies in a row left open: a third fix on the
     /// same brief will not close it, so a role decides.

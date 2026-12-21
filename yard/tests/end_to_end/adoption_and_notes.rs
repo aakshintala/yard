@@ -221,6 +221,15 @@ fn an_unchanged_build_still_parks_after_its_result_is_adopted() {
     assert_eq!(report.reason, ParkReason::NothingBuilt);
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
     assert!(!world.record(ticket).contains(&"build.done".to_string()));
+    let baselines: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "build.baseline")
+        .collect();
+    assert_eq!(baselines.len(), 1);
+    assert_eq!(baselines[0].payload["head"], "B");
 }
 
 #[test]

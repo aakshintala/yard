@@ -51,6 +51,30 @@ use crate::types::{
 use red_main_brief::{red_main_review, red_main_verify};
 use serde_json::json;
 
+/// The current build's baseline, bounded by a new revision, placement, a
+/// completed build, or a nothing-built park (whose release starts a new build).
+fn build_baseline(events: &[EventRow]) -> Option<CommitSha> {
+    for row in events.iter().rev() {
+        if matches!(
+            row.name.as_str(),
+            "build.done"
+                | "ticket.placed"
+                | "ticket.edited"
+                | "ticket.body_changed"
+                | "ticket.reopened"
+        ) || (row.name == "parked" && row.payload["reason"] == "nothing_built")
+        {
+            return None;
+        }
+        if row.name == "build.baseline" {
+            return row.payload["head"]
+                .as_str()
+                .map(|head| CommitSha(head.to_string()));
+        }
+    }
+    None
+}
+
 mod merge_readback;
 mod model_pin;
 mod notes;

@@ -22,16 +22,6 @@ impl Conductor<'_> {
         Ok(Box::new(Facts::fold(&self.events(ticket)?)))
     }
 
-    /// Save a build attempt's starting head without growing `run_job`'s frame.
-    #[inline(never)]
-    fn record_build_start(&self, ticket: TicketId, job: JobId) -> Result<(), Halt> {
-        let worktree = self.worktree_of(ticket)?;
-        let worktree = need(&worktree, "a worktree")?;
-        let head = self.git.current_head(worktree)?;
-        self.store.set_job_commit(job, &head)?;
-        Ok(())
-    }
-
     /// Keep the mutable job inputs off `run_job`'s stack.
     #[inline(never)]
     fn filled_job(&self, spec: &JobSpec, step: Step, run: RunId) -> Result<Box<JobSpec>, Halt> {
@@ -109,6 +99,23 @@ impl Conductor<'_> {
             ));
         }
         let spec = filled.as_ref();
+        // Write before reserving the first job: an unfinished job without an
+        // event belongs to a legacy build and must keep its old recovery rule.
+        if step == Step::Build
+            && kind == JobKind::Build
+            && build_baseline(&self.store.events(spec.ticket)?).is_none()
+            && self.store.unfinished_job(spec.ticket, kind)?.is_none()
+        {
+            let worktree = self.worktree_of(spec.ticket)?;
+            let head = self.git.current_head(need(&worktree, "a worktree")?)?;
+            self.append(
+                spec.ticket,
+                &Event::Other {
+                    name: "build.baseline".to_string(),
+                    payload: json!({"head": head}),
+                },
+            )?;
+        }
         let (job, handle) = loop {
             let (job, left_behind) = loop {
                 let (job, left_behind) =
@@ -140,12 +147,6 @@ impl Conductor<'_> {
                     _ => break (job, left_behind),
                 }
             };
-            // A build node compares its finished head to the head at launch,
-            // including after a conductor restart. The same column holds a
-            // check's input head; it does not change the runner's checkout.
-            if step == Step::Build && kind == JobKind::Build && !left_behind {
-                self.record_build_start(spec.ticket, job.id)?;
-            }
             // The host the job runs on: a host check keeps its lane's run,
             // and a close stops the job where it runs (t-1221).
             self.store.set_job_host(job.id, &self.host)?;
@@ -207,16 +208,6 @@ impl Conductor<'_> {
             let handle = match started {
                 Some(handle) => handle,
                 None => {
-                    // A pass may die after reserving a job but before saving
-                    // its input head. Only fill that gap after `find` proves
-                    // no runner has started the job.
-                    if step == Step::Build
-                        && kind == JobKind::Build
-                        && left_behind
-                        && job.commit.is_none()
-                    {
-                        self.record_build_start(spec.ticket, job.id)?;
-                    }
                     let Some(started) = self.pick(step, &job, spec)? else {
                         // Its inputs, written before the pass died, hold
                         // an older brief than the one the start would

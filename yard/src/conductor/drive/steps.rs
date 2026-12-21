@@ -128,15 +128,9 @@ impl Conductor<'_> {
                 (job, result.log)
             }
         };
-        // The job's starting head is recorded before launch, so the same
-        // comparison survives a pass dying after the job or its commit.
+        // All attempts in this build share its recorded starting head.
         // Older jobs have no baseline and retain the old recovery rule.
-        let baseline = self
-            .store
-            .jobs(ticket.id)?
-            .into_iter()
-            .find(|row| row.id == job)
-            .and_then(|row| row.commit);
+        let baseline = build_baseline(&self.store.events(ticket.id)?);
         let commit = match self.git.changed(worktree)? {
             true => {
                 let message = format!("{}: {}", ticket.id, ticket.title);
