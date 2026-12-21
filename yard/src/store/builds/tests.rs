@@ -625,3 +625,40 @@ fn a_test_slots_peak_memory_and_disk_are_kept_with_its_build() {
     assert_eq!(figures.test_peak_mem_mb, Some(one(5000)));
     assert_eq!(figures.test_disk_mb, Some(one(900)));
 }
+
+#[test]
+fn old_build_history_does_not_add_window_rows_or_change_figures() {
+    let (store, _clock) = store();
+    let now = store.now().0;
+    let insert = |key: &str, taken: i64, freed: i64| {
+        store
+            .conn
+            .execute(
+                "INSERT INTO builds (key, host, repo, kind, slot, taken_ms, freed_ms)
+             VALUES (?1, 'host', 'repo', 'check', 1, ?2, ?3)",
+                params![key, taken, freed],
+            )
+            .unwrap();
+    };
+    insert("current", now - MIN, now);
+    for i in 0..10 {
+        insert(&format!("old-{i}"), now - 10 * DAY, now - 9 * DAY);
+    }
+    let window_rows = || {
+        store
+            .conn
+            .prepare(WINDOW_BUILDS)
+            .unwrap()
+            .query_map(params![now, now - BUILD_DAYS * DAY], |_| Ok(()))
+            .unwrap()
+            .count()
+    };
+    let before = store.repo_host_builds(&BTreeMap::new()).unwrap();
+    let rows = window_rows();
+    assert_eq!(rows, 1);
+    for i in 10..100 {
+        insert(&format!("old-{i}"), now - 10 * DAY, now - 9 * DAY);
+    }
+    assert_eq!(window_rows(), rows);
+    assert_eq!(store.repo_host_builds(&BTreeMap::new()).unwrap(), before);
+}

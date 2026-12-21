@@ -4,7 +4,7 @@
 //! and base run times, slot time and waits, peak build memory and the builds
 //! jobs ran through `yard slot run`.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use rusqlite::{OptionalExtension, params};
 
@@ -24,6 +24,11 @@ const BUILD_KEEP_DAYS: i64 = 30;
 const BUILD_KEEP_ALL_DAYS: i64 = 90;
 
 const DAY_MS: i64 = 86_400_000;
+
+const WINDOW_BUILDS: &str =
+    "SELECT repo, host, kind, waited_ms, taken_ms, freed_ms, run_ms, base_ms,
+    peak_mem_mb, rerun_peak_mem_mb, base_peak_mem_mb, claimed_ms, test_peak_mem_mb, test_disk_mb
+    FROM builds WHERE taken_ms <= ?1 AND (freed_ms IS NULL OR freed_ms >= ?2) ORDER BY id";
 
 mod cache;
 
@@ -286,34 +291,39 @@ impl Store {
     ) -> Result<Vec<RepoHostBuilds>, StoreError> {
         let now = self.now().0;
         let since = now - BUILD_DAYS * DAY_MS;
-        let merged: HashSet<i64> = self
-            .conn
-            .prepare(
-                "SELECT DISTINCT ticket_id FROM events WHERE name = 'merge.done' AND at >= ?1",
-            )?
-            .query_map([since], |row| row.get(0))?
-            .collect::<Result<_, _>>()?;
-        let mut statement = self.conn.prepare(
-            "SELECT repo, host, ticket, kind, waited_ms, taken_ms, freed_ms, run_ms, base_ms,
-                    peak_mem_mb, rerun_peak_mem_mb, base_peak_mem_mb, claimed_ms,
-                    test_peak_mem_mb, test_disk_mb
-             FROM builds ORDER BY id",
+        // Checks for tickets merged in the window include checks before it.
+        let mut counts = self.conn.prepare(
+            "SELECT repo, host, COUNT(*) FROM builds
+             WHERE kind = 'check' AND ticket IN
+                 (SELECT ticket_id FROM events WHERE name = 'merge.done' AND at >= ?1)
+             GROUP BY repo, host, ticket",
         )?;
-        let rows = statement.query_map([], |row| {
+        let mut per_group: BTreeMap<(String, String), Vec<i64>> = BTreeMap::new();
+        for count in counts.query_map([since], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })? {
+            let (repo, host, count) = count?;
+            per_group.entry((repo, host)).or_default().push(count);
+        }
+        let mut statement = self.conn.prepare(WINDOW_BUILDS)?;
+        let rows = statement.query_map(params![now, since], |row| {
             Ok(Row {
                 repo: row.get(0)?,
                 host: row.get(1)?,
-                ticket: row.get(2)?,
-                check: row.get::<_, String>(3)? == "check",
-                waited_ms: row.get(4)?,
-                taken_ms: row.get(5)?,
-                freed_ms: row.get(6)?,
-                run_ms: row.get(7)?,
-                base_ms: row.get(8)?,
-                peaks: [row.get(9)?, row.get(10)?, row.get(11)?],
-                claimed: row.get::<_, Option<i64>>(12)?.is_some(),
-                test_peak: row.get(13)?,
-                test_disk: row.get(14)?,
+                check: row.get::<_, String>(2)? == "check",
+                waited_ms: row.get(3)?,
+                taken_ms: row.get(4)?,
+                freed_ms: row.get(5)?,
+                run_ms: row.get(6)?,
+                base_ms: row.get(7)?,
+                peaks: [row.get(8)?, row.get(9)?, row.get(10)?],
+                claimed: row.get::<_, Option<i64>>(11)?.is_some(),
+                test_peak: row.get(12)?,
+                test_disk: row.get(13)?,
             })
         })?;
         let mut groups: BTreeMap<(String, String), Vec<Row>> = BTreeMap::new();
@@ -357,14 +367,9 @@ impl Store {
             .collect();
         let mut out = Vec::new();
         for ((repo, host), rows) in groups {
-            // A ticket merged in the window counts every check it ran here,
-            // in the window or before it.
-            let mut per_ticket: BTreeMap<i64, i64> = BTreeMap::new();
-            for row in rows.iter().filter(|row| row.check) {
-                if let Some(ticket) = row.ticket.filter(|ticket| merged.contains(ticket)) {
-                    *per_ticket.entry(ticket).or_default() += 1;
-                }
-            }
+            let per_ticket = per_group
+                .remove(&(repo.clone(), host.clone()))
+                .unwrap_or_default();
             let within: Vec<&Row> = rows.iter().filter(in_window).collect();
             if within.is_empty() {
                 continue;
@@ -394,7 +399,7 @@ impl Store {
             out.push(RepoHostBuilds {
                 repo,
                 host,
-                checks_per_ticket: mean_p90(per_ticket.into_values().collect()),
+                checks_per_ticket: mean_p90(per_ticket),
                 check_ms: median_p90(checks().filter_map(|row| row.run_ms).collect()),
                 base_ms: median_p90(checks().filter_map(|row| row.base_ms).collect()),
                 held_ms: within.iter().map(held).map(|ms| ms.max(0)).sum(),
@@ -467,7 +472,6 @@ impl Store {
 struct Row {
     repo: String,
     host: String,
-    ticket: Option<i64>,
     check: bool,
     waited_ms: Option<i64>,
     taken_ms: i64,
