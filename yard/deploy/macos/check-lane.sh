@@ -4,7 +4,7 @@
 # yard-lane, and yard-lane cannot read the owner's home or Keychain, the
 # worker's token or write its lease. Run it as root, from the owner's account:
 #
-#   sudo sh deploy/macos/check-lane.sh [<owner>] [--app <clone>] [--store <dir>]
+#   sudo sh deploy/macos/check-lane.sh [<owner>] [--app <clone>] [--store <dir>] [--worker-config <file>]
 #
 # <owner> defaults to the user who ran sudo. It needs a running job (with none
 # it FAILs, so start one first) and the owner's home and Keychain in place (it
@@ -18,11 +18,12 @@ set -u
 owner=${SUDO_USER:-}
 app=
 store=
+worker_config=/etc/yard/worker.toml
 while [ $# -gt 0 ]; do
   case $1 in
-    --app|--store)
-      if [ $# -lt 2 ] || [ -z "$2" ]; then echo "$1 needs a directory" >&2; exit 2; fi
-      case $1 in --app) app=$2 ;; --store) store=$2 ;; esac
+    --app|--store|--worker-config)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then echo "$1 needs a value" >&2; exit 2; fi
+      case $1 in --app) app=$2 ;; --store) store=$2 ;; --worker-config) worker_config=$2 ;; esac
       shift 2 ;;
     *) owner=$1; shift ;;
   esac
@@ -93,7 +94,7 @@ worker_path() {
         print "$2\n"; last;
       }
     }
-  ' "$1" /etc/yard/worker.toml
+  ' "$1" "$worker_config"
 }
 clones=$(worker_path clones)
 worktrees=$(worker_path worktrees)
@@ -156,9 +157,48 @@ if [ -e "$env_file" ]; then
   [ "$(stat -f '%Su %Lp' "$env_file")" = "yard-lane 600" ] && pass "harness.env is yard-lane's, mode 0600" || fail "harness.env is yard-lane's, mode 0600 (got: $(stat -f '%Su %Lp' "$env_file"))"
 fi
 
+# A usable Fiber hub, not just a socket file or a registered launchd label.
+# Read only the top-level refuse_harness string array, allowing line breaks
+# and comments. An absent entry means Fiber is allowed. Unrecognized spelling
+# never skips the hub probe. The worker itself validates the full TOML.
+if [ ! -r "$worker_config" ]; then
+  fail "Fiber hub check cannot read worker config ($worker_config)"
+elif awk '
+  /^[[:space:]]*\[/ && !array { exit }
+  /^[[:space:]]*refuse_harness[[:space:]]*=/ {
+    sub(/^[^=]*=[[:space:]]*\[/, ""); array=1
+  }
+  array {
+    sub(/#.*/, "")
+    items=items $0
+    if (index($0, "]")) exit
+  }
+  END {
+    sub(/\].*$/, "", items)
+    n=split(items, values, ",")
+    for (i=1; i<=n; i++) {
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", values[i])
+      if (values[i] == "\"fiber\"" || values[i] == "\047fiber\047") exit 0
+    }
+    exit 1
+  }
+' "$worker_config"; then
+  echo "skip  Fiber hub (fiber is in refuse_harness)"
+else
+  # hub status never starts a hub and exits 0 even when none is running.
+  # Its bounded socket exchange must report the boolean running=true.
+  hub_answers() {
+    status=$(as_lane env FIBER_HOME=/var/lib/yard-lane/.fiber \
+      /var/lib/yard-lane/.local/bin/fiber hub status --json) || return 1
+    running=$(printf '%s\n' "$status" | plutil -extract running raw -expect bool -o - -) || return 1
+    [ "$running" = true ]
+  }
+  expect "Fiber hub answers as yard-lane at ~/.fiber/run/hub" hub_answers
+fi
+
 if [ -n "$app" ]; then
   expect "cargo test --locked --lib passes in app/ as yard-lane" \
-    as_lane sh -c 'cd "$1/app" && PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" TMPDIR="$HOME/tmp" cargo test --locked --lib' sh "$app"
+    as_lane sh -c 'cd "$1/app" && PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin" TMPDIR="$HOME/tmp" cargo test --locked --lib' sh "$app"
 fi
 
 exit $failed

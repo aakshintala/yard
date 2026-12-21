@@ -39,7 +39,7 @@
     <key>TMPDIR</key>
     <string>/var/lib/yard-lane/tmp</string>
     <key>PATH</key>
-    <string>/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+    <string>/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin</string>
   </dict>
   <key>WorkingDirectory</key>
   <string>/var/lib/yard-lane</string>
