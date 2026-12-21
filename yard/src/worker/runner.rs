@@ -702,13 +702,7 @@ impl Runner {
         open: impl FnOnce() -> bool,
     ) -> Result<Answer, PortError> {
         let ticket = order.key_ticket();
-        if order.kind == JobKind::Helper
-            && order
-                .worktree
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("job-"))
-        {
+        if order.edit {
             self.check_edit_cwd(&order.worktree)?;
         }
         if key_ticket(key) != Some(ticket.as_str()) {

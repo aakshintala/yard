@@ -277,6 +277,7 @@ impl Conductor<'_> {
             return Ok(self.append(ticket.id, &event)?);
         }
         let spec = JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),
@@ -785,6 +786,7 @@ impl Conductor<'_> {
                     ));
                 }
                 let spec = JobSpec {
+                    edit: false,
                     models: None,
                     command: None,
                     quota: Default::default(),

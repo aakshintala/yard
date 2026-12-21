@@ -1362,6 +1362,7 @@ mod tests {
     #[test]
     fn launch_round_trips() {
         let order = Order {
+            edit: false,
             kind: JobKind::Check,
             ticket: Some(TicketId(1)),
             worktree: PathBuf::from("/w/t-1"),

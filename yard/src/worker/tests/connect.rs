@@ -520,6 +520,7 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
     // The job: started through the real runner, with the token the store
     // issued for this claim.
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -661,6 +662,7 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
     let error = worktree.unwrap_err().to_string();
     assert!(error.contains("no token for t-1"), "{error}");
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

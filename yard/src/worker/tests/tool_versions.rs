@@ -803,6 +803,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         send_mid_run: true,
     };
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

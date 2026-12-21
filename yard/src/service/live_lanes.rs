@@ -565,6 +565,7 @@ impl LiveLanes {
             None => &*jobs,
         };
         let spec = crate::ports::job_runner::JobSpec {
+            edit: false,
             models: None,
             command: None,
             ticket: ticket.id,

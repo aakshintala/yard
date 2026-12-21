@@ -37,7 +37,12 @@ impl LiveGit {
         }
         let _clone = self.lock_clone(&relative)?;
         self.git(&clone, &["worktree", "prune"])?;
-        self.git(&clone, &["fetch", "--quiet", "--prune", REMOTE])?;
+        self.git(&clone, &["fetch", "--quiet", "--prune", REMOTE])
+            .map_err(|error| {
+                failed(format!(
+                    "edit job refused: repository cannot be fetched ({repo}): {error}"
+                ))
+            })?;
         let start = self.resolve_base(&clone, base)?.ok_or_else(|| {
             failed(format!(
                 "{repo} has no branch, tag or commit `{base}` on its remote"

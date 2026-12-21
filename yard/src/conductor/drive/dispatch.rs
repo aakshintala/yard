@@ -678,6 +678,7 @@ impl Conductor<'_> {
             ..
         } = at;
         Ok(JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),

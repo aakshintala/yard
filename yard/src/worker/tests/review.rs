@@ -423,6 +423,7 @@ fn a_review_order_names_the_wip_ref_the_head_is_saved_under() {
     let (store, _clock) = crate::store::testing::store();
     let id = crate::store::testing::ticket(&store, "t", &[]).id;
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -525,6 +526,7 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         store: &store,
     };
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -653,6 +655,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         store: &store,
     };
     let spec = |kind: JobKind| JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -883,6 +886,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         send_mid_run: true,
     };
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

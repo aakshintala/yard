@@ -6,6 +6,48 @@ use crate::worker::protocol::JobGitCall;
 const REPO: &str = "example/widgets";
 
 #[test]
+fn plain_helper_runs_in_a_directory_named_like_a_job_worktree() {
+    use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
+    let lane = Lane::new("plain-helper-job-cwd", "true");
+    let cwd = lane.dir.join("outside/job-42");
+    fs::create_dir_all(&cwd).unwrap();
+    let mut config = lane.config.clone();
+    config.service.host = "lane-host".into();
+    let lanes = LiveLanes {
+        config: config.clone().into(),
+        yard: yard_binary(),
+        workers: lane.shared.workers.clone(),
+        tokens: Default::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    let jobs = lanes.activation_jobs().unwrap();
+    let helper = crate::activations::run_caller_helper(
+        &lane.store,
+        &config,
+        &*jobs,
+        "owner",
+        "model-a",
+        "Edit widgets.",
+        Some(&cwd),
+    )
+    .unwrap();
+    wait_until("the helper to end", || {
+        crate::activations::poll_caller_helpers(&lane.store, &*jobs).unwrap();
+        lane.store.helper(helper.id).unwrap().state.is_some()
+    });
+    assert!(cwd.join("widget.txt").exists());
+}
+
+#[test]
+fn order_without_an_edit_field_is_not_an_edit() {
+    let order = check_order(Path::new("/somewhere"));
+    let mut value = serde_json::to_value(order).unwrap();
+    value.as_object_mut().unwrap().remove("edit");
+    let parsed: Order = serde_json::from_value(value).unwrap();
+    assert!(!parsed.edit);
+}
+
+#[test]
 fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git() {
     use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
     let lane = Lane::new("edit-service-host", "true");
@@ -85,6 +127,7 @@ fn edit_cwd_accepts_a_symlinked_worktree_root() {
     let runner = runner_for(&config);
     let mut order = check_order(&link.join("example/widgets/job-42"));
     order.kind = JobKind::Helper;
+    order.edit = true;
     let result = runner.launch_if("t-1-helper-1000-1", &order, None, Instant::now(), || true);
     if let Err(error) = result {
         assert!(!error.to_string().contains("edit job cwd"), "{error}");
@@ -102,6 +145,7 @@ fn edit_job_runner_refuses_a_cwd_outside_its_worktree_root() {
     fs::create_dir_all(&cwd).unwrap();
     let mut order = check_order(&cwd);
     order.kind = JobKind::Helper;
+    order.edit = true;
     let error = runner
         .launch_if("t-1-helper-1000-1", &order, None, Instant::now(), || true)
         .err()
@@ -151,6 +195,40 @@ fn push() -> JobGitCall {
         base: "main".into(),
         message: "Edit widgets".into(),
     }
+}
+
+#[test]
+fn edit_job_refuses_an_unfetchable_repo_before_making_a_worktree() {
+    let dir = temp_dir("edit-unfetchable");
+    seed_repo(&dir);
+    let clone = dir.join("worker/clones/example/widgets");
+    git(
+        &clone,
+        &[
+            "remote",
+            "set-url",
+            "origin",
+            "/nonexistent-yard-test-remote",
+        ],
+    );
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    match call(
+        &mut yardd,
+        47,
+        JobGitCall::Worktree {
+            repo: REPO.into(),
+            base: "main".into(),
+        },
+    ) {
+        Message::Error { error, .. } => assert!(
+            error
+                .message
+                .contains("edit job refused: repository cannot be fetched"),
+            "{error:?}"
+        ),
+        other => panic!("an unfetchable repo must be refused: {other:?}"),
+    }
+    assert!(!dir.join("worker/worktrees/example/widgets/job-47").exists());
 }
 
 #[test]
