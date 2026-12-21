@@ -36,7 +36,7 @@ impl Dispatcher {
     }
 
     /// End and start activations (`docs/design/roles.md`, section 3) on
-    /// `[service] host`'s job runner, while that host is connected.
+    /// yardd's local owner-side runner, regardless of lane worker connectivity.
     /// With no role that activates, still record the ends of the jobs the
     /// chief or an `owner` token ran (harness.md, section 1; t-1211).
     pub(super) fn activate(&mut self) {
@@ -44,14 +44,13 @@ impl Dispatcher {
             eprintln!("yardd: rechecking alerts: {error}");
             return;
         }
-        let host = &self.config.service.host;
         let activating = !self.config.activating_roles().is_empty();
         let callers = || {
             self.store
                 .running_caller_helpers()
                 .is_ok_and(|running| !running.is_empty())
         };
-        if !(activating || callers()) || !connected(&self.config, &self.shared, host) {
+        if !(activating || callers()) {
             return;
         }
         let result = self

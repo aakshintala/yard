@@ -276,7 +276,24 @@ impl Lanes for LiveLanes {
                     message: error.to_string(),
                 }
             })?;
-        self.jobs(&self.config.get().service.host, live.jobs)
+        // Roles need the owner's harness login and folders, even when this
+        // host's lanes use a confined worker. Never select the lane runner.
+        let config = self.config.get();
+        Ok(Box::new(
+            live.jobs
+                .with_send_mid_run(crate::config::Host::sends_mid_run(
+                    &config,
+                    &config.service.host,
+                ))
+                .with_test_threads(crate::config::Host::test_threads_of(
+                    &config,
+                    &config.service.host,
+                ))
+                .with_build_threads(crate::config::Host::build_threads_of(
+                    &config,
+                    &config.service.host,
+                )),
+        ))
     }
 
     fn worktree_state(
@@ -592,14 +609,13 @@ impl LiveLanes {
         jobs.pick(&spec)
     }
 
-    /// The store a pass writes through. An alert it raises (GitHub down, a
-    /// check queued too long) is routed by whether the job runner on
-    /// `[service] host` is connected, so it is told as the dispatcher's is.
+    /// The store a pass writes through. Role activations use yardd's local
+    /// runner, independently of the confined lane worker's connection.
     pub(super) fn pass_store(&self, config: &Config, shared: &Shared) -> Result<Store, StoreError> {
         let store = Store::open_configured(config, Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone())
             .with_only_marked(dispatcher::only_marked_hosts(config, shared));
-        store.set_runner_up(dispatcher::connected(config, shared, &config.service.host));
+        store.set_runner_up(true);
         Ok(store)
     }
 

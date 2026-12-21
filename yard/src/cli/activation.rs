@@ -395,6 +395,13 @@ pub(super) fn activation_command(
             };
             return Output::new(row, text);
         }
+        ActivationCommand::Resume => {
+            store.resume_activations()?;
+            return Output::new(
+                serde_json::json!({"resumed": true}),
+                "Activations resumed".to_string(),
+            );
+        }
         ActivationCommand::Start { role, subject, by } => {
             let subject = crate::store::Subject::parse(subject)?;
             let row = store.start_activation(role, subject, named(by)?)?;

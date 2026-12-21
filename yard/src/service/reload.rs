@@ -85,6 +85,9 @@ pub(super) fn reload_held(
     store
         .record_config_reloaded(by, &changed, &new.role_names())
         .map_err(|error| error.to_string())?;
+    store
+        .resume_activations()
+        .map_err(|error| error.to_string())?;
     // Worker pinning follows `[tools]` in the file now in force.
     shared.workers.set_pinning(new.tools.is_some());
     live.replace(new, file);
