@@ -631,7 +631,7 @@ Table `activations`:
 | `seen_at` | Ms: the latest point the activation has read decisions to (section 5) |
 | `queued_at`, `started_at`, `ended_at` | Ms |
 | `tokens_in`, `cache_read`, `cache_write`, `tokens_out`, `wall_ms` | Section 6; NULL when the job record lacks them |
-| `log` | Path of the final text |
+| `log` | Path of the final text, or the startup error when no job launched. Startup errors are kept under `[jobs] state` in `activation-start-errors/A-<id>.log`; a recovered job's result takes precedence |
 | `declared`, `declared_on`, `declared_why`, `declared_at`, `pass_post` | The last `yard activation end` or `yard topic pass`: `settled` or `waiting`, the name it waits on, its `--why` line (one line, 300 bytes at most), ms, and for a pass the post it named; NULL when it declared nothing (migrations `202612201001_activation_declared`, and `202612201002_pass_is_a_declaration`, which folded t-1142's `pass_why` into `declared_why`) |
 | `wait_ticket`, `wait_why` | The ticket `yard activation end --waiting-on` named and its `--why`, or NULL (section 3, How an activation ends; D-1174-1) |
 

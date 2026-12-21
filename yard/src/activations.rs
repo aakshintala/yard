@@ -26,6 +26,7 @@ use crate::store::{
 use crate::types::{TicketId, Tier};
 
 mod helpers;
+mod start_failure;
 
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
@@ -58,13 +59,16 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
             Ok(()) => started.push(row.id),
             Err(error) => {
                 eprintln!("yardd: starting activation A-{}: {error}", row.id);
+                if let Err(error) = start_failure::record(config, row.id, &error) {
+                    eprintln!("yardd: recording startup error of A-{}: {error}", row.id);
+                }
                 // Marked running, the job may have launched though the reply
                 // was lost: the row stays running, and a later tick finds the
                 // job by its key, or stops the key before it ends the row
                 // (contracts.md, rule 11). Before that nothing launched.
                 if store.activation(row.id)?.state == ActivationState::Queued {
                     let failed = Exit::Job { succeeded: false };
-                    store.end_activation(row.id, failed, &Ended::default())?;
+                    store.end_activation(row.id, failed, &start_failure::ended(config, row.id))?;
                 }
             }
         }
@@ -155,7 +159,7 @@ fn end_if_over(
     let (ended, seen) = match (ended, &handle) {
         (Some(ended), _) => ended,
         (None, Some(handle)) => read(jobs, handle)?,
-        (None, None) => (Ended::default(), None),
+        (None, None) => (start_failure::ended(config, row.id), None),
     };
     // A compaction that `restore` did not record, whatever else ended the
     // activation: the session ran on without its state put back. A `stopped`

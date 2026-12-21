@@ -4,6 +4,29 @@
 use super::*;
 
 #[test]
+fn a_ticket_notice_resumes_the_ticket_session_on_its_first_activation() {
+    let h = harness("");
+    h.jobs.resumable();
+    let ticket = ticket(&h.store, "one", &[]).id;
+    h.settled_park(ticket);
+    let notice = h
+        .store
+        .yardd_notice(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: PostKind::Post,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: "Three conflicts repaired".to_string(),
+        })
+        .unwrap();
+    let [id] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(id).subject, format!("post:{}", notice.id));
+    let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
+    assert!(prompt.contains("Three conflicts repaired"), "{prompt}");
+}
+
+#[test]
 fn a_returning_park_carries_the_earlier_activations_and_keeps_the_stable_part() {
     let h = harness("");
     let t1 = ticket(&h.store, "one", &[]).id;
