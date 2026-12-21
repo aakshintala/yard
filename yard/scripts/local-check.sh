@@ -9,11 +9,15 @@
 #     quarantine bring-back check (quarantine-check.sh), the
 #     console's fixture contract when its paths changed, and cargo fmt;
 #   - clippy on every target;
-#   - the build of every test target of yard's crates.
+#   - the build of every test target of yard's crates, then quarantine-skips.sh
+#     --check-listed over libtest's list of them, so an entry in
+#     scripts/quarantine/yard/ that names no test fails here as in CI (t-1252).
 # Then what check-select.sh chooses from the paths changed since the base:
 # the tests of the modules touched (or every test, for a path it cannot map),
 # the build-script test binaries, the console check, the eval unit tests, and
-# the app's check (on a Mac with the iOS target's cargo check too) or its live tests. Tests in scripts/quarantine/<workspace>/ are skipped.
+# the app's check (on a Mac with the iOS target's cargo check too) or its live tests,
+# each followed by the same --check-listed guard over the app's tests. Tests in
+# scripts/quarantine/<workspace>/ are skipped.
 #
 # Every part runs even when one before it failed, so one run names every
 # failure, except that no test runs when the test targets did not build. Each
@@ -115,12 +119,29 @@ part() {
   return "$status"
 }
 
+# check_listed <workspace> <cargo test command>...: the command lists the
+# workspace's compiled tests (libtest's `--list --format terse`) into a scratch
+# file, and quarantine-skips.sh --check-listed fails naming each entry of
+# scripts/quarantine/<workspace>/ that is no test there, as CI's step does
+# over nextest's list (t-983, t-1252).
+check_listed() {
+  local ws="$1" list status
+  shift
+  list="$(mktemp)" || return 1
+  "$@" -- --list --format terse >"$list" &&
+    bash "$root/yard/scripts/quarantine-skips.sh" "$ws" --check-listed "$list"
+  status=$?
+  rm -f "$list"
+  return "$status"
+}
+
 part repo-checks . sh yard/scripts/repo-checks.sh
 part quarantine yard bash scripts/quarantine-check.sh
 part contract yard bash console/contract.sh --if-changed "${CHECK_BASE:-origin/main}"
 part fmt yard cargo fmt --check
 part clippy yard cargo clippy --all-targets -- -D warnings
 if part build yard cargo test --all-targets --no-run; then
+  part yard-check-listed yard check_listed yard cargo test --all-targets
   if [ "$all" = 1 ]; then
     part tests yard cargo test --all-targets --no-fail-fast -- ${skips[@]+"${skips[@]}"}
   else
@@ -153,6 +174,9 @@ if [ "$app" = 1 ]; then
   part app-tests app ${app_env[@]+"${app_env[@]}"} cargo test --locked --no-fail-fast -- ${app_skips[@]+"${app_skips[@]}"}
 elif [ "$app_live" = 1 ]; then
   part app-live app ${app_env[@]+"${app_env[@]}"} cargo test --locked --no-fail-fast live_tests -- ${app_skips[@]+"${app_skips[@]}"}
+fi
+if [ "$app" = 1 ] || [ "$app_live" = 1 ]; then
+  part app-check-listed app check_listed app ${app_env[@]+"${app_env[@]}"} cargo test --locked
 fi
 
 [ "$dry" = 1 ] && exit 0

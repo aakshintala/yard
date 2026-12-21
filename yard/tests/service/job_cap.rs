@@ -492,6 +492,7 @@ fn status_shows_each_hosts_test_threads() {
         check_env: Vec::new(),
         test_threads: Some(2),
         os: None,
+        split: false,
     });
     let (shown, text) = far(&world);
     assert_eq!(shown, json!(2));
@@ -547,6 +548,7 @@ fn settings_prints_each_hosts_worker_version_ceilings_and_test_threads() {
         check_env: Vec::new(),
         test_threads: Some(3),
         os: None,
+        split: false,
     });
     let (far, text) = host(&world, "far-host");
     assert_eq!(far["version"], json!("9.8.7"));
@@ -647,6 +649,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     yard::dispatcher::apply_review_job_cap(&world.shared);
     assert!(take(2, "new").is_ok());
@@ -662,6 +665,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     yard::dispatcher::apply_review_job_cap(&world.shared);
     assert!(take(3, "third").is_ok());
@@ -693,6 +697,7 @@ fn an_older_review_cap_reading_does_not_overwrite_a_newer_one() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     };
     let take = |ticket: i64, key: &str| {
         world.shared.slots(review).take_job(
@@ -1270,6 +1275,241 @@ fn a_reviewer_token_ends_its_own_job_and_runs_nothing_else() {
             error == "unauthorized" || error.contains("already recorded"),
             "{enforce}: {error}"
         );
+    }
+}
+
+/// A world of `lane-host` with two lanes and jobs 2. For a `remote` one the
+/// host's jobs run in a worker: its connection is held, and its launches go
+/// where a remote host's do. The peer end of the connection comes back.
+fn drain_world(name: &str, remote: bool) -> (World, Option<std::net::TcpStream>) {
+    let world = World::with(name, |text| {
+        let text = text.replacen("# jobs = 2\n", "jobs = 2\n", 1);
+        match remote {
+            false => text,
+            true => text
+                .replacen(
+                    "builds = 1\n",
+                    "builds = 1\nworker_token = \"keys/lane.token\"\n",
+                    1,
+                )
+                .replacen(
+                    "[service]\n",
+                    "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+                    1,
+                ),
+        }
+    });
+    let peer = remote.then(|| {
+        fake_worker_jobs(
+            &world.shared,
+            "lane-host",
+            &["example/widgets"],
+            Some(2),
+            Some(2),
+            false,
+        )
+    });
+    (world, peer)
+}
+
+/// t-1215: a drain sets a host's job cap to 0 while a held ticket's job
+/// runs. The job ends in its live pass and the pass goes on, but the
+/// ticket's next job does not start: the runner is asked for nothing more,
+/// the job slot stays free and the ticket keeps its lane. The next job's row
+/// is reserved, with no handle, as any job the cap holds; once the cap is
+/// raised that same row starts. Run on a host in `yardd` and on a host whose
+/// jobs run in a worker.
+fn a_held_tickets_next_job_does_not_start_at_cap_0(name: &str, remote: bool) {
+    let (mut world, _peer) = drain_world(name, remote);
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    // The ticket's first job, its questions, runs in its live pass. While it runs
+    // a role drains the host: the job cap goes to 0 in the store.
+    let (database, clock) = (world.config().database.clone(), world.clock.clone());
+    world
+        .lanes
+        .jobs
+        .lock()
+        .unwrap()
+        .on_start(JobKind::Questions, move |_| {
+            let store = Store::open(&database, clock).unwrap();
+            store.set_job_cap("lane-host", 0).unwrap();
+        });
+    let slots = world.shared.slots("lane-host");
+    for _ in 0..4 {
+        world.tick();
+        world.clock.advance(WAIT);
+    }
+    // The first job ran and ended; its pass went on, and the next job did not
+    // start.
+    let started = world.lanes.jobs.lock().unwrap().started();
+    assert_eq!(started.len(), 1, "a job started at cap 0: {started:?}");
+    assert_eq!(world.store.job_cap("lane-host").unwrap(), Some(0));
+    assert_eq!(slots.jobs_in_use(), 0);
+    assert_eq!(world.store.held_by("run@lane-host").unwrap(), [a]);
+    let held = world.store.jobs(a).unwrap().pop().unwrap();
+    assert_eq!((held.handle.as_ref(), held.state), (None, None));
+    assert_eq!(
+        world.store.open_wait(a).unwrap().map(|wait| wait.reason),
+        Some("job_cap".to_string())
+    );
+
+    // The cap is raised: the held job starts under the row it was reserved.
+    world.ask(&["caps", "--host", "lane-host", "--jobs", "2"]);
+    world.clock.advance(WAIT);
+    world.tick();
+    let job = world.store.jobs(a).unwrap();
+    let job = job.iter().find(|job| job.id == held.id).unwrap();
+    assert!(job.handle.is_some(), "{job:?}");
+}
+
+#[test]
+fn with_the_job_cap_at_0_a_held_tickets_next_job_does_not_start() {
+    a_held_tickets_next_job_does_not_start_at_cap_0("job-cap-0-next", false);
+}
+
+#[test]
+fn with_the_job_cap_at_0_a_held_tickets_next_job_does_not_start_in_a_worker() {
+    a_held_tickets_next_job_does_not_start_at_cap_0("job-cap-0-next-worker", true);
+}
+
+/// P-9481, worker.md section 6a: with its repo's main red, a live
+/// `fixes_main` ticket starts no job on a host at job cap 0, in `yardd` or in
+/// a worker. Over a role's cap of 1 that another ticket's running job fills,
+/// with the host's ceiling at 2, it does start.
+fn a_red_mains_fix_and_the_job_cap(name: &str, remote: bool) {
+    let (mut world, _peer) = drain_world(name, remote);
+    world.pending_ci();
+    let other = world.ticket("other", TicketKind::Task);
+    let fix = world.ticket("fix", TicketKind::Task);
+    mark_fixes_main(&world, fix, "main is red");
+    world.lanes.green.store(false, Ordering::SeqCst);
+    world.store.record_main("example/widgets", true).unwrap();
+
+    // Cap 0: the fix starts no job.
+    world.ask(&["caps", "--host", "lane-host", "--jobs", "0"]);
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    let started = world.lanes.jobs.lock().unwrap().started();
+    assert!(started.is_empty(), "a job started at cap 0: {started:?}");
+    assert!(!world.started_a_job(fix));
+
+    // Cap 1, filled by another ticket's running job: the fix starts over it.
+    world.ask(&["caps", "--host", "lane-host", "--jobs", "1"]);
+    let slots = world.shared.slots("lane-host");
+    slots.set_job_caps(Some(1), Some(2));
+    slots.reserve_job(
+        "other-running",
+        None,
+        yard::service::gate::JobAsk {
+            ticket: Some(other),
+            repo: "example/widgets".to_string(),
+            fix: false,
+        },
+    );
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    assert!(world.started_a_job(fix), "the fix did not start over cap 1");
+    assert!(!world.started_a_job(other));
+}
+
+#[test]
+fn a_live_red_mains_fix_starts_over_a_job_cap_of_1_but_not_over_0() {
+    a_red_mains_fix_and_the_job_cap("fix-job-cap", false);
+}
+
+#[test]
+fn a_live_red_mains_fix_starts_over_a_job_cap_of_1_but_not_over_0_in_a_worker() {
+    a_red_mains_fix_and_the_job_cap("fix-job-cap-worker", true);
+}
+
+/// P-9481, worker.md section 6a: a jobs cap of 0 stops every job on its
+/// host, a red main's fix included, on a host in `yardd` and on a remote
+/// worker's host alike. Over a role's cap of 1 that is full, with a ceiling
+/// of 2, the fix still starts.
+#[test]
+fn a_red_mains_fix_starts_over_a_job_cap_of_1_but_not_over_0() {
+    use yard::service::gate::{JobAsk, Rank};
+    let world = World::with("fix-over-job-cap", |text| {
+        text.replacen("lanes = 2\n", "lanes = 3\n", 1)
+            .replacen("# jobs = 2\n", "jobs = 2\n", 1)
+            .replacen(
+                "\n[github]\n",
+                "\n[hosts.far-host]\nlanes = 3\nbuilds = 1\njobs = 2\nworker_token = \"keys/far.token\"\n\n[github]\n",
+                1,
+            )
+            .replacen("[service]\n", "[service]\nworker_listen = \"127.0.0.1:7979\"\n", 1)
+    });
+    let _peer = fake_worker_jobs(
+        &world.shared,
+        "far-host",
+        &["example/widgets"],
+        Some(3),
+        Some(2),
+        false,
+    );
+    let ask = |ticket: i64, fix: bool| JobAsk {
+        ticket: Some(TicketId(ticket)),
+        repo: "example/widgets".to_string(),
+        fix,
+    };
+    let rank = |ticket: i64, fix: bool| Rank {
+        level: yard::types::Priority::Normal,
+        not_fix: !fix,
+        fixes_main_at: None,
+        urgent_at: None,
+        unmarked: true,
+        unclaimed: false,
+        claimed_at: None,
+        ticket: TicketId(ticket),
+    };
+    for host in ["lane-host", "far-host"] {
+        let slots = world.shared.slots(host);
+        let apply = |jobs: &str| {
+            world.ask(&["caps", "--host", host, "--jobs", jobs]);
+            let lanes = yard::dispatcher::caps(&world.store, world.config(), &world.shared, host)
+                .unwrap()
+                .lanes;
+            let caps = yard::dispatcher::job_caps(
+                &world.store,
+                world.config(),
+                &world.shared,
+                host,
+                lanes,
+            )
+            .unwrap();
+            assert_eq!(caps.ceiling, Some(2), "{host}: {caps:?}");
+            slots.set_job_caps(caps.cap, caps.ceiling);
+        };
+        let take = |key: &str, ticket: i64, fix: bool| {
+            slots.take_job(
+                key,
+                &ask(ticket, fix),
+                rank(ticket, fix),
+                &Default::default(),
+            )
+        };
+        // Cap 0: nothing starts, the fix neither.
+        apply("0");
+        assert!(
+            take("fix-0", 1, true).is_err(),
+            "{host}: a fix started at cap 0"
+        );
+        assert_eq!(slots.jobs_in_use(), 0, "{host}");
+        // Cap 1, full by another ticket's job: the fix goes over it.
+        apply("1");
+        // The fix that waited at cap 0 is dropped as a waiter, so it keeps
+        // no slot from the other ticket.
+        let dropped = std::collections::HashMap::from([(TicketId(1), None)]);
+        let first = slots.take_job("other", &ask(2, false), rank(2, false), &dropped);
+        assert!(first.is_ok(), "{host}: {first:?} {:?}", slots.jobs_in_use());
+        assert!(take("other-2", 3, false).is_err(), "{host}");
+        assert!(take("fix-1", 1, true).is_ok(), "{host}: no fix over cap 1");
+        assert_eq!(slots.jobs_in_use(), 2, "{host}");
     }
 }
 

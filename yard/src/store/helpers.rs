@@ -2,7 +2,9 @@
 //! rows of `jobs` with kind `helper`, no run, and the activation that
 //! started them as `parent`. Their usage is on their own rows and counts
 //! against the role's day; an activation's delegated figures are sums over
-//! them.
+//! them. A job the chief or an `owner` token ran outside any activation
+//! (t-1211) has no parent and names its caller in `jobs.caller`; it counts
+//! against the caller's day the same way.
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
@@ -15,9 +17,11 @@ use crate::types::{JobId, Timestamp};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Helper {
     pub id: JobId,
-    /// The activation that started it.
-    pub parent: i64,
-    /// The parent's role.
+    /// The activation that started it; `None` for a job a caller ran
+    /// outside any activation.
+    pub parent: Option<i64>,
+    /// The parent's role, or the caller (`chief`, `owner`) of a job with no
+    /// parent: who may wait for it and cancel it, and whose day it counts in.
     pub role: String,
     pub key: String,
     pub handle: Option<String>,
@@ -82,7 +86,7 @@ impl Delegated {
     }
 }
 
-const COLUMNS: &str = "jobs.id, jobs.parent, activations.role, jobs.key, jobs.handle, jobs.model, \
+const COLUMNS: &str = "jobs.id, jobs.parent, COALESCE(activations.role, jobs.caller), jobs.key, jobs.handle, jobs.model, \
      jobs.state, jobs.log, jobs.tokens, jobs.reason, jobs.started_at, jobs.ended_at";
 
 fn helper_from(row: &Row<'_>) -> rusqlite::Result<Helper> {
@@ -112,7 +116,7 @@ impl Store {
     pub fn new_helper(&self, model: &str) -> Result<Helper, StoreError> {
         let Some((activation, _)) = self.activation.clone() else {
             return Err(StoreError::Activation(
-                "yard job run runs only from an activation: it needs the activation's own token"
+                "yard job run runs only from an activation, the chief or an owner token"
                     .to_string(),
             ));
         };
@@ -123,21 +127,42 @@ impl Store {
                 "A-{activation} is not running, so it starts no helper job"
             )));
         }
-        let at = self.now();
-        let prefix = format!("t-0-{}-{}", text(&JobKind::Helper)?, at.0);
-        let id: i64 = self.conn.query_row(
-            "INSERT INTO jobs (run_id, parent, kind, key, model, started_at)
-             VALUES (NULL, ?1, ?2, ?3 || '-' || (SELECT COALESCE(MAX(id), 0) + 1 FROM jobs),
-                     ?4, ?5)
-             RETURNING id",
-            params![activation, text(&JobKind::Helper)?, prefix, model, at.0],
-            |row| row.get(0),
-        )?;
-        let helper = self.helper(JobId(id))?;
+        let helper = self.insert_helper(Some(activation), None, model)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
         Ok(helper)
+    }
+
+    /// Record a job `caller` (the chief's role name, or `owner`) runs
+    /// outside any activation, on `model`, before the runner is asked to
+    /// start it (t-1211). Who may be a caller is the service's rule.
+    pub fn new_caller_helper(&self, caller: &str, model: &str) -> Result<Helper, StoreError> {
+        let tx = self.join()?;
+        let helper = self.insert_helper(None, Some(caller), model)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(helper)
+    }
+
+    fn insert_helper(
+        &self,
+        parent: Option<i64>,
+        caller: Option<&str>,
+        model: &str,
+    ) -> Result<Helper, StoreError> {
+        let at = self.now();
+        let prefix = format!("t-0-{}-{}", text(&JobKind::Helper)?, at.0);
+        let id: i64 = self.conn.query_row(
+            "INSERT INTO jobs (run_id, parent, caller, kind, key, model, started_at)
+             VALUES (NULL, ?1, ?2, ?3, ?4 || '-' || (SELECT COALESCE(MAX(id), 0) + 1 FROM jobs),
+                     ?5, ?6)
+             RETURNING id",
+            params![parent, caller, text(&JobKind::Helper)?, prefix, model, at.0],
+            |row| row.get(0),
+        )?;
+        self.helper(JobId(id))
     }
 
     /// Helper job `id`; refused for a job that is not a helper.
@@ -145,7 +170,7 @@ impl Store {
         self.conn
             .query_row(
                 &format!(
-                    "SELECT {COLUMNS} FROM jobs JOIN activations ON activations.id = jobs.parent
+                    "SELECT {COLUMNS} FROM jobs LEFT JOIN activations ON activations.id = jobs.parent
                      WHERE jobs.id = ?1 AND jobs.kind = ?2"
                 ),
                 params![id.0, text(&JobKind::Helper)?],
@@ -167,6 +192,19 @@ impl Store {
             params![activation, text(&JobKind::Helper)?, running],
             helper_from,
         )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The jobs callers ran outside any activation that are still running,
+    /// oldest first: the tick records each as it ends.
+    pub fn running_caller_helpers(&self) -> Result<Vec<Helper>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM jobs LEFT JOIN activations ON activations.id = jobs.parent
+             WHERE jobs.parent IS NULL AND jobs.caller IS NOT NULL AND jobs.kind = ?1
+               AND jobs.state IS NULL
+             ORDER BY jobs.id"
+        ))?;
+        let rows = statement.query_map(params![text(&JobKind::Helper)?], helper_from)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -199,14 +237,16 @@ impl Store {
         Ok(helper)
     }
 
-    /// The tokens `role`'s helper jobs that ended this UTC day reported. A
+    /// The tokens `role`'s helper jobs that ended this UTC day reported,
+    /// those of its activations and those it ran as a caller with none. A
     /// helper that reported none adds 0, as an activation's own unreported
     /// usage does (roles.md section 3).
     pub(super) fn helper_tokens_since(&self, role: &str, day: i64) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM(jobs.tokens), 0) FROM jobs
-             JOIN activations ON activations.id = jobs.parent
-             WHERE jobs.kind = ?1 AND activations.role = ?2 AND jobs.ended_at >= ?3",
+             LEFT JOIN activations ON activations.id = jobs.parent
+             WHERE jobs.kind = ?1 AND COALESCE(activations.role, jobs.caller) = ?2
+               AND jobs.ended_at >= ?3",
             params![text(&JobKind::Helper)?, role, day],
             |row| row.get(0),
         )?)
@@ -223,5 +263,15 @@ impl Store {
             [id.0],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?)
+    }
+
+    /// Job `id`'s caller, as its row holds it.
+    #[cfg(test)]
+    pub(crate) fn job_caller(&self, id: JobId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT caller FROM jobs WHERE id = ?1", [id.0], |row| {
+                row.get(0)
+            })?)
     }
 }

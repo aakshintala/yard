@@ -7,9 +7,11 @@
 //! its file.
 
 mod attach;
+mod callers;
 mod compaction;
 mod cost;
 mod declared;
+mod edit;
 mod ends;
 mod failures;
 mod handoff;
@@ -170,7 +172,8 @@ pub(super) fn build_chaired(role: &str, chair: &str) -> Harness {
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n{role}\n",
             charter.display().to_string()
         );
-    let config = Config::parse(&text, Path::new("")).unwrap();
+    let mut config = Config::parse(&text, Path::new("")).unwrap();
+    config.jobs.state = dir.join("jobs");
     let clock = Arc::new(FakeClock::new(crate::types::Timestamp(1_000)));
     let store = Store::in_memory(clock.clone())
         .unwrap()

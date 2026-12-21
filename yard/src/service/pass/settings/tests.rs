@@ -50,6 +50,7 @@ fn a_worker_that_connects_mid_pass_changes_the_refusals_under_one_config() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     assert!(shared.workers.insert(connection));
 

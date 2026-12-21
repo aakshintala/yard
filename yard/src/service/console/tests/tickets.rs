@@ -112,7 +112,7 @@ pub(super) fn to_ci(world: &World, id: TicketId, pr: i64) {
 }
 
 pub(super) fn json_of(world: &World, path: &str) -> Value {
-    let answer = get(world.addr, path);
+    let answer = owner_get(world, path);
     assert_eq!(status(&answer), "200", "{path}: {answer}");
     assert_eq!(header(&answer, "cache-control"), Some("no-store"));
     serde_json::from_str(body(&answer)).unwrap()
@@ -885,7 +885,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(one["phases"][0]["outcome"], "Held until 2026-12-07 UTC");
     assert_eq!(one["phases"][0]["to"], Value::Null);
     for path in ["/api/tickets/t-999", "/api/tickets/nonsense"] {
-        let answer = get(world.addr, path);
+        let answer = owner_get(&world, path);
         assert_eq!(status(&answer), "404", "{path}");
     }
 }

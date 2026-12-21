@@ -801,6 +801,12 @@ pub enum Message {
         /// from an older worker: its host is of no kind.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         os: Option<String>,
+        /// The runner runs jobs as a user other than the worker's (the
+        /// runner split of worker.md section 7). False from an older worker,
+        /// read as one user: a stop while the host is down then waits for
+        /// it to register (worker.md section 5).
+        #[serde(default)]
+        split: bool,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused { reason: String },
@@ -1324,7 +1330,6 @@ mod tests {
             thread_env: Vec::new(),
             start_within_secs: Some(60),
             harness: None,
-            permission: None,
             format: None,
             token: Some(crate::ports::job_runner::LaneToken(
                 "yard_lane_x".to_string(),
@@ -1656,6 +1661,7 @@ mod tests {
             check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
             test_threads: Some(4),
             os: Some("mac".to_string()),
+            split: false,
         };
         round_trip(message, "capacity");
     }

@@ -16,6 +16,7 @@
   "last": "The path was too long for Linux. Fixed in the config.",
   "closed_at": null,
   "closed_by": null,
+  "resolution": null,
   "work": "flaky-tests",
   "place": "#flaky-tests",
   "headline": "The path was too long for Linux. Fixed in the config.",

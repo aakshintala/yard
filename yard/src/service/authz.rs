@@ -5,7 +5,7 @@
 //!
 //! Edit it for: A new command's row, or a change to who may run one.
 
-use super::actor::{Actor, role_of};
+use super::actor::{Actor, OWNER_IDENTITY, role_of};
 use crate::cli::{
     ActivationCommand, BuildCommand, Command, CommitmentCommand, FileCommand, JobCommand,
     JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RoleCommand, ShelfCommand,
@@ -109,6 +109,9 @@ enum Who<'a> {
     /// A reviewer job's token: `job end` on its own job and `slot run` for
     /// it, and nothing else (`docs/design/pipeline.md`, section 2).
     Reviewer,
+    /// The owner-held token, not the console's passkey: helper jobs of its
+    /// own and a role's reads, and no role authority (t-1211).
+    OwnerToken,
 }
 
 fn who(actor: &Actor) -> Option<Who<'_>> {
@@ -123,6 +126,7 @@ fn who(actor: &Actor) -> Option<Who<'_>> {
     }
     match name {
         "worker:review" => Some(Who::ReviewWorker),
+        OWNER_IDENTITY => Some(Who::OwnerToken),
         _ => match (name.strip_prefix("lane:"), name.strip_prefix("worker:")) {
             (Some(ticket), _) => ticket.parse().ok().map(Who::Lane),
             (_, Some(host)) => Some(Who::Worker(host)),
@@ -156,6 +160,15 @@ pub fn authorize(
     }
     if matches!(who, Who::Reviewer) && !reviewer_may(command) {
         return refuse(REVIEWER_ONLY);
+    }
+    // The owner's token holds no row of the table but its own list
+    // (identities.md, section 1); the store holds a wait or kill to its own
+    // jobs.
+    if matches!(who, Who::OwnerToken) {
+        return match owner_token_may(command) {
+            true => Ok(()),
+            false => refuse(OWNER_TOKEN_ONLY),
+        };
     }
     let check = |fact: Result<bool, StoreError>, why: &str| match fact {
         Ok(true) => Ok(()),
@@ -289,7 +302,9 @@ pub fn authorize(
         Command::Events(_)
         | Command::Status(_)
         | Command::Pipeline { .. }
-        | Command::Card(_)
+        | Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Check { .. },
+        })
         | Command::Waits(_)
         | Command::Stats { .. }
         | Command::Flake { .. } => Ok(()),
@@ -476,20 +491,24 @@ pub fn authorize(
             Lane(_) | Who::Reviewer => Ok(()),
             _ => refuse("end a job: only the lane running it does"),
         },
-        // A helper job is an activation's (harness.md, section 1): only a
-        // role starts or reads one, and the store holds the start to the
-        // activation behind the token and the read to the role's own.
+        // A helper job is an activation's, the chief's or the owner token's
+        // (harness.md, section 1): only a role starts or reads one here (the
+        // owner token was let through above), and yardd holds the start to
+        // an activation or the chief, and a wait or kill to the caller's own.
         Command::Job {
             command: JobCommand::Run { .. },
         } => match who {
             _ if role => Ok(()),
-            _ => refuse("start a helper job: only a role's activation does"),
+            _ => {
+                refuse("start a helper job: only an activation, the chief or the owner token does")
+            }
         },
         Command::Job {
-            command: JobCommand::Wait { .. },
+            command: JobCommand::Wait { .. } | JobCommand::Kill { .. },
         } => match who {
+            Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("wait for a helper job: only the role whose activation started it does"),
+            _ => refuse("wait for or kill a helper job: only its caller or admin does"),
         },
         Command::Job { .. } => match who {
             Admin => Ok(()),
@@ -697,7 +716,12 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
-        Command::Post(_) | Command::Resolve(_) | Command::React(_) => match who {
+        Command::Post(_)
+        | Command::Resolve(_)
+        | Command::React(_)
+        | Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Withdraw { .. },
+        }) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
             Lane(_) => refuse(
@@ -757,15 +781,6 @@ pub fn authorize(
             }
             _ => refuse("set a ledger measure or outcome: only the stand-up's chair does"),
         },
-        // A tool call put to the owner (harness.md, H12): only a role's
-        // activation asks, which the store checks; no token answers here,
-        // the owner answers on the console.
-        Command::Activation {
-            command: ActivationCommand::Permission { .. },
-        } if role => Ok(()),
-        Command::Activation {
-            command: ActivationCommand::Permission { .. },
-        } => refuse("ask the owner for a permission: only a role's activation does"),
         // A read of what a role's activation would be told.
         Command::Activation { .. } | Command::Improve { .. } => match who {
             Owner | Admin => Ok(()),
@@ -953,6 +968,78 @@ pub fn reviewer_may(command: &Command) -> bool {
     ends_a_job(command) || matches!(command, Command::Build(BuildCommand::Slot { .. }))
 }
 
+/// What the owner token is refused everything else with, after its name and
+/// "may not".
+pub const OWNER_TOKEN_ONLY: &str = "run anything but `yard job run`, `job wait` and `job kill` on \
+     its own jobs, `token rotate` and a role's reads: the owner token holds no role authority";
+
+/// Whether the owner-held token may send `command`, under every `enforce`
+/// value (identities.md, section 1; D-1211-1): its own helper jobs, the
+/// rotate of itself, and the reads a role token has. Everything that
+/// writes, ticket and board alike, is a role's or the console's.
+pub fn owner_token_may(command: &Command) -> bool {
+    use crate::cli::{LedgerCommand, PipelineCommand, SessionCommand};
+    match command {
+        Command::Job { command } => matches!(
+            command,
+            JobCommand::Run { .. } | JobCommand::Wait { .. } | JobCommand::Kill { .. }
+        ),
+        Command::Token { command } => matches!(command, TokenCommand::Rotate),
+        Command::Ticket { command } => matches!(
+            command,
+            TicketCommand::Show(_)
+                | TicketCommand::Template(_)
+                | TicketCommand::List(_)
+                | TicketCommand::Ready
+        ),
+        Command::Pipeline { command } => !matches!(command, PipelineCommand::Check { .. }),
+        Command::Events(_)
+        | Command::Status(_)
+        | Command::Card(_)
+        | Command::Waits(_)
+        | Command::Stats { .. }
+        | Command::Flake { .. }
+        | Command::Read(_)
+        | Command::Wait(_)
+        | Command::Archive { .. }
+        | Command::Search(_)
+        | Command::Query(_)
+        | Command::Settings
+        | Command::Export(ExportArgs {
+            topic: Some(_),
+            command: None,
+            ..
+        }) => true,
+        Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
+        Command::Work { command } => matches!(command, WorkCommand::List),
+        Command::Shelf { command } => matches!(command, ShelfCommand::Ls { .. }),
+        Command::Role {
+            command: RoleCommand::Mark { glyph, colour, .. },
+        } => glyph.is_none() && colour.is_none(),
+        Command::Commitment { command } => matches!(command, CommitmentCommand::List { .. }),
+        Command::Lesson { command } => matches!(command, LessonCommand::List { .. }),
+        Command::Ledger { command } => matches!(command, LedgerCommand::List { .. }),
+        Command::Journal { command } => !matches!(command, JournalCommand::Add { .. }),
+        Command::File { command } => {
+            matches!(command, FileCommand::Get { .. } | FileCommand::Read { .. })
+        }
+        Command::Session { command } => matches!(
+            command,
+            SessionCommand::List { .. }
+                | SessionCommand::Show { .. }
+                | SessionCommand::Search { .. }
+        ),
+        Command::Activation { command } => matches!(
+            command,
+            ActivationCommand::Brief { .. }
+                | ActivationCommand::List { .. }
+                | ActivationCommand::Show { .. }
+                | ActivationCommand::Cost { .. }
+        ),
+        _ => false,
+    }
+}
+
 /// Whether `command` sets a ticket's priority: `ticket priority`, or
 /// `ticket new --priority`. A lane is refused it under every `enforce`
 /// value (`docs/design/order.md`, section 2).
@@ -1063,6 +1150,12 @@ pub fn always_applied(command: &Command) -> bool {
                     | WorkCommand::Hide { .. }
                     | WorkCommand::Show { .. }
             }
+            // New with t-1188: a role withdraws only its own question, so a
+            // forged `--by` is refused whatever `enforce`, as an owner's
+            // card is not another role's to remove.
+            | Command::Card(crate::cli::CardArgs {
+                command: crate::cli::CardCommand::Withdraw { .. }
+            })
             // New with marks: its row holds under every `enforce` value.
             | Command::Role { .. }
             | Command::File { .. }
@@ -1092,8 +1185,6 @@ pub fn always_applied(command: &Command) -> bool {
                     | ActivationCommand::CompactNote
                     | ActivationCommand::Restore
                     | ActivationCommand::Restored { .. }
-                    // New with permission prompts (harness.md, H12).
-                    | ActivationCommand::Permission { .. }
                     // New with declared ends and a park's wait on a ticket (roles.md
                     // section 3; D-1156-1, D-1174-1).
                     | ActivationCommand::End { .. }

@@ -427,6 +427,10 @@ Evidence is the fix job's claim, not a verdict. The verify checks it as it check
 
 A fix that changes no file and gives no evidence goes on to verify, with an empty diff and its report. Nothing new parks on it.
 
+A fix sent no finding has no `F-<id>` to key its evidence by: a role placed the ticket at fix under a decision with none open (t-1237). Its form gives `evidence` as one text instead, at most 20 lines, which `yard job end` refuses past that. It is appended as `fix.evidence` {`job`, `text`} in `fix.done`'s transaction, commit or none. The latest is listed in the PR body's `## Evidence` section as "For the fix, from fix job N", and shown under the next verify brief's fix report.
+
+That verify is sent no finding, so it has no id to name. Its brief names the decision that placed the ticket, with its text, and the verify judges the fix against it. It gives `findings` as `{}` and ends `approved` when the fix does what the decision asked. When the fix falls short, it gives each shortfall in `new` and ends `findings`, and each one opens as a finding for the next fix. When it names an id anyway, the form refuses the id and says what to give instead.
+
 ## What is not built
 
 No plan step separate from the ticket. A plan step adds a job and a review before every build. The evidence does not pay for it: a wrong ticket or plan was rarely the main cause of rounds, and where it mattered it showed up as a ruling, which the `spec_gap` park asks for at round 0. The tickets that landed in 1 or 2 rounds had a quoted doc line, a named file and line and a stated cause, which the question pass and the diagnosis verdict require without a separate step.
@@ -477,6 +481,7 @@ Each line of `contracts.md` or `spec.md` this design changes:
 | spec 4.4 | "does not go up a rung on failure (#2)" | Adds: "A role may run a bug's diagnosis once more on the `deep` list of the `diagnose` step (`yard diagnose again`)" |
 | spec 4.4 step 2 | "one diagnosis job whose report the build reads" | Adds: "It ends with `CAUSE CONFIRMED` or `CAUSE NOT FOUND`; not found parks" |
 | `src/conductor/event.rs` | new | `finding.deferred` {`finding`, `ticket`} |
+| `src/conductor/event.rs` | new | `fix.evidence` {`job`, `text`}: a fix's free evidence when it was sent no finding (section 3, t-1237) |
 | contracts.md Store | `findings` | Adds `follow_up`, the ticket a deferred finding was filed as |
 | contracts.md Reviews | Branch-added `elsewhere` strings | Adds: such a string is an open finding with cause `branch` (t-1034) |
 | console-api.md | `findings[].cause` | Adds `branch` (t-1034) |

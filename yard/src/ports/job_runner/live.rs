@@ -377,11 +377,15 @@ pub struct LiveConfig {
 /// The environment of a helper job of activation `activation`
 /// (`docs/design/harness.md`, section 1): its parent's id and the mark that
 /// makes the `yard` it runs refuse every write. It never holds `YARD_TOKEN`.
+/// A job a caller ran outside any activation (t-1211) comes as id 0 and
+/// gets the mark alone.
 pub fn helper_env(activation: i64) -> Vec<(String, String)> {
-    vec![
-        ("YARD_ACTIVATION".to_string(), activation.to_string()),
-        ("YARD_DELEGATED".to_string(), "1".to_string()),
-    ]
+    let mut env = Vec::new();
+    if activation != 0 {
+        env.push(("YARD_ACTIVATION".to_string(), activation.to_string()));
+    }
+    env.push(("YARD_DELEGATED".to_string(), "1".to_string()));
+    env
 }
 
 /// [`helper_env`] for the activation a helper's order names: `YARD_DELEGATED`
@@ -568,10 +572,6 @@ pub struct Order {
     /// The commit a check checks: its slot's checkout is checked out there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<crate::types::CommitSha>,
-    /// An activation's permission prompts (harness.md, H12). `None` for
-    /// every other job: a lane is never given a prompt tool.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub permission: Option<Box<super::permission::PermissionOrder>>,
     /// A build or fix job's repo `format` command: its supervisor runs it
     /// with `/bin/sh -c` in the worktree once the model's session ends, and
     /// before yard commits the job's change, so the change is committed

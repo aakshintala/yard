@@ -86,6 +86,7 @@ The `parks` lists keep today's routing on deploy, and come out when the roles me
 | `no_ci_job` (review-rounds.md) | The repo's role | Waiving a proof is a judgement about the ticket |
 | `cause_not_found` (review-rounds.md) | The repo's role | Whether to rule on the cause, diagnose again or close is a judgement about the ticket |
 | `too_big` (pipeline.md, "Splitting a big ticket"; t-955) | The repo's role | At PR open the branch changes over twice `split_lines`, a moved line counted once. `seen` holds the size, how many moved lines it counted once, and the biggest paths. The role splits the ticket with `yard ticket close <ticket> --split <json>` (pipeline.md), or rules it whole with `yard unpark --ruling`; that ruling records `ticket.whole` and the PR opens. Only that role may rule it |
+| `plan_review` (pipeline.md, section 1, the plan step; t-1260) | The repo's role | A `park` node with this reason, after `plan_verify`, reached once verify passes; its `when` skips it for other tickets. A planned stop, not a failure. `seen` holds `plan_verify`'s last result and the plan as posted. The role accepts with a plain `yard unpark`, which needs no `--why` here (the walk takes `released`, to `build`), rules with `yard unpark --ruling` (the ruling is carried in the build brief), splits with `yard ticket close <ticket> --split <json>` as at `too_big`, only the park's taker, or replans with `yard ticket place <ticket> plan --decision <D>` (the planner's next brief carries the decision). Its stale alert uses `[parks] stale_hours`, as every park's does |
 | `pr_closed` | The repo's role | Whether the ticket still stands |
 | `nothing_built` (#124) | The repo's role | The ticket is done already, or says too little to build |
 | `job_failed` | The repo's role | A lane that cannot go on |
@@ -165,7 +166,7 @@ When `parked` is appended, in the same transaction, `yardd` writes the park's no
 
 So Needs you and `yard status` answer "what is stuck and on whom" with no new view, and a role's activation on a park (roles.md section 3) has the notice as its subject from the start. A long role session gets the notice through `yard wait`, like any post.
 
-`yard status` lists parked tickets with reason, taker and age (#182). `parked` keeps its meaning, the ids this host holds; a new key `parks` lists every parked ticket as `{ticket, reason, taker, since}`. `GET /api/status` returns the whole `yard status` payload, to a signed-in session only.
+`yard status` lists parked tickets with reason, taker and age (#182). `parked` keeps its meaning, the ids this host holds; a new key `parks` lists every parked ticket as `{ticket, reason, taker, since}`. `GET /api/status` returns the whole `yard status` payload, to any reader but a job's token (`console-api.md`, "Every read wants a reader").
 
 Backfill: the migration that adds the `park` kind gives every ticket that is stopped (its last `parked` or `spend.stopped` has no `unparked` or `close.requested` after it, so a later ack or tier change leaves it stopped, as the dispatcher reads it) a taker by the default table (`filed_by` where the table says so, the ticket's repo's role when it is NULL) and a `park` post, then a topic, whose body carries the step, `seen`, logs, count and commands as park topics did before `posts.detail` (such a topic is drawn as written; no migration moves its fields to a detail), so every park has a taker. The migration cannot read the config, so the first open that has it sets each backfilled post's taker from the roles' `parks` lists and the `workflows` grant (`workflow_edit` goes to the first holder, or to `owner` with none).
 
@@ -423,6 +424,8 @@ Assisted. A merged ticket is assisted when, between its first `claim.done` and i
 | `head.adopted` (`yard adopt`), `override.ran` | |
 | `decision.retracted` | |
 
+A `plan_review` park is a planned stop, not a failure (D-1260-1): the park never makes a ticket assisted, and neither does a plain `unparked` that releases it (the role accepting the plan). A ruling at it (`unparked` with a ruling), a split (`yard ticket close --split`) or a replan (`yard ticket place` under a decision, whose decision counts as a hand) still counts. It stays in `parks[]` with its wait time, so the time spent in review shows.
+
 A hold or release writes no event and is refused on a claimed ticket, and a steer of a running job has no record yet: each joins the left column when it gains one.
 
 ### 5a. Blocked time, by the ticket that blocks
@@ -471,6 +474,7 @@ Rejected: counting blocked time as a reason in `ticket_waits`. Its rows are writ
 | `src/ports/git/mod.rs`, `WorkflowFiles` (t-1170) | Adds `behind`: each workflow path whose blob at the head is the merge-base's and not main's tip's |
 | contracts.md Events, reasons (t-955) | Adds `too_big`; `ticket.whole` on its ruling |
 | contracts.md Events, reasons (t-1151) | `too_big`'s `seen` says how many moved lines it counted once |
+| contracts.md Events, reasons (t-1260) | Adds `plan_review` |
 | roles.md section 1, `parks` | A reason on no role's list takes the default of section 2; two roles listing one reason fail config load |
 | contracts.md Config, repos.md section 2 (D-1064-1) | `[repos.<name>] role` is required and names a configured role; a reason on no `parks` list goes to the repo's role; the triage role decides no park |
 

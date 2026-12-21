@@ -48,37 +48,32 @@ impl Default for Waits {
     }
 }
 
-/// `[owner]`: what waits on the owner (`docs/design/harness.md`, Amendment
-/// 2026-12-05).
+/// The `[owner]` keys removed with the permission prompt (t-1183). The
+/// file and `yard set` refuse each by name, saying why.
+pub const REMOVED_OWNER_KEYS: [&str; 2] = ["permission_wait_secs", "permission_open"];
+
+/// Why a key of [`REMOVED_OWNER_KEYS`] is refused.
+pub fn removed_owner_key(key: &str) -> String {
+    format!(
+        "[owner] {key} is removed: t-1183 took out the permission prompt, \
+         so nothing waits on the owner's answer to a tool call; delete the key"
+    )
+}
+
+/// `[owner]`: what waits on the owner. Its permission keys are gone with
+/// the permission prompt (t-1183): [`REMOVED_OWNER_KEYS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OwnerSettings {
-    /// Seconds a permission request waits for the owner's answer before it
-    /// expires. Not above any activation's timeout: the wait counts toward it.
-    #[serde(default = "default_permission_wait_secs")]
-    pub permission_wait_secs: u64,
-    /// The most permission requests waiting at once, across every session.
-    #[serde(default = "default_permission_open")]
-    pub permission_open: u32,
     /// Days a topic's `once` record holds, and a pending record waits for
     /// the owner's confirmation, from when it was written: at least 1.
     #[serde(default = "default_once_days")]
     pub once_days: u32,
 }
 
-fn default_permission_wait_secs() -> u64 {
-    600
-}
-
-fn default_permission_open() -> u32 {
-    5
-}
-
 impl Default for OwnerSettings {
     fn default() -> OwnerSettings {
         OwnerSettings {
-            permission_wait_secs: default_permission_wait_secs(),
-            permission_open: default_permission_open(),
             once_days: default_once_days(),
         }
     }

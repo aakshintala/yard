@@ -665,11 +665,18 @@ pub enum Event {
     /// or `job:<check>` for a failed check whose log names no test, when CI's
     /// failure was the reason: a failure on `commit` that names one of them
     /// again goes to the fix, with no second merge of main (t-1104).
+    /// `check_failed` names what failed in the local check on the head
+    /// merged onto, when that check's failure was the reason: each failed
+    /// test, `format:<file>` or `lint:<lint>`, else `check` or `timeout`. A
+    /// local check on `commit` that fails on one of them again goes to the
+    /// repair, with no second merge of main (t-1226).
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
     MainMergedBeforeRerun {
         commit: CommitSha,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         failed: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        check_failed: Vec<String>,
     },
     /// `test` failed on `commit` and passed when rerun: in CI (`source` and
     /// `host` both `ci`) or in the local check on the conductor's `host`
@@ -807,6 +814,13 @@ pub enum Event {
         finding: FindingId,
         text: String,
     },
+    /// The free `evidence` a fix job's form gives as one text, keyed by no
+    /// finding: a fix a placement sent with no open finding has no `F-<id>`
+    /// to key it by (t-1237). At most 20 lines. Appended in one transaction
+    /// with the job's `fix.done`, commit or none. The latest is listed in the
+    /// PR body under `## Evidence` and shown in the next verify brief.
+    #[serde(rename = "fix.evidence")]
+    FixEvidence { job: JobId, text: String },
     /// A sign the pipeline is going round in a circle, recorded for a reader
     /// and read by no step. `smell` `why_not_quoted` (t-292, D-292-1): fix job
     /// `job` was sent `finding` with the latest verify's quote under it (the

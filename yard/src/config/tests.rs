@@ -110,48 +110,25 @@ fn the_quota_feed_keys_load() {
     assert!(error.contains("refresh_secs"), "{error}");
 }
 
-/// `[owner]`: a permission request waits 600 seconds and five may wait
-/// by default; a wait above a role's activation timeout is refused at
-/// load (harness.md, Amendment 2026-12-05).
+/// The `[owner]` keys removed with the permission prompt are refused by
+/// name, naming the ticket that took them out (t-1183).
 #[test]
-fn owner_permission_settings_default_and_must_fit_the_activation_timeout() {
+fn removed_owner_permission_keys_are_refused_naming_t_1183() {
     let dir = Path::new("/tmp");
     let with = |extra: &str| format!("{}\n{extra}", testing::text("yard.db"));
     let config = Config::parse(&with(""), dir).unwrap();
     assert_eq!(config.owner, OwnerSettings::default());
-    assert_eq!(
-        (
-            config.owner.permission_wait_secs,
-            config.owner.permission_open
-        ),
-        (600, 5)
-    );
-    let config = Config::parse(
-        &with("[owner]\npermission_wait_secs = 120\npermission_open = 2\n"),
-        dir,
-    )
-    .unwrap();
-    assert_eq!(config.owner.permission_wait_secs, 120);
-    assert_eq!(config.owner.permission_open, 2);
-    let error = Config::parse(
-        &with(
-            "[owner]\npermission_wait_secs = 601\n\n\
-                 [roles.surveyor]\nactivation_max_minutes = 10\n",
-        ),
-        dir,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(error.contains("permission_wait_secs 601"), "{error}");
-    assert!(error.contains("surveyor"), "{error}");
-    Config::parse(
-        &with(
-            "[owner]\npermission_wait_secs = 600\n\n\
-                 [roles.surveyor]\nactivation_max_minutes = 10\n",
-        ),
-        dir,
-    )
-    .unwrap();
+    for key in ["permission_wait_secs", "permission_open"] {
+        let error = Config::parse(&with(&format!("[owner]\n{key} = 5\n")), dir)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains(&format!("[owner] {key} is removed")),
+            "{error}"
+        );
+        assert!(error.contains("t-1183"), "{error}");
+    }
+    Config::parse(&with("[owner]\nonce_days = 3\n"), dir).unwrap();
 }
 
 /// A limit pattern that does not compile fails config load, naming
@@ -1369,6 +1346,24 @@ fn standup_chair_unset_or_naming_no_role_follows_one_rule() {
     );
 }
 
+/// t-1211: `chief = true` names the one role that runs jobs outside an
+/// activation, and it is a role that never activates.
+#[test]
+fn the_chief_is_one_role_and_one_that_never_activates() {
+    let dir = Path::new("/tmp");
+    let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
+    let one = "[roles]\nstandup_chair = \"a\"\n\n[roles.a]\nactivations = false\nchief = true\n";
+    assert!(Config::parse(&with(one), dir).unwrap().roles.unwrap()["a"].chief);
+    let two = format!("{one}\n[roles.b]\nactivations = false\nchief = true\n");
+    let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
+    assert!(error.contains("the chief of staff is one role"), "{error}");
+    let activating = "[roles]\nstandup_chair = \"a\"\n\n[roles.a]\nchief = true\n";
+    let error = Config::parse(&with(activating), dir)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("needs activations = false"), "{error}");
+}
+
 /// t-1223: a `~` in a `backup_push` entry is never expanded, so a local push
 /// makes a directory named `~` and an SSH push's `mkdir` and rsync disagree.
 /// The load refuses the entry, or the destination it parses to has no `~`.
@@ -1424,4 +1419,15 @@ fn a_backup_push_entry_starting_with_a_tilde_is_refused_by_name() {
     for entry in ["host:yard-backups", "/srv/yard-backups", "rclone:remote:~x"] {
         Config::parse(&with(entry), Path::new("")).unwrap_or_else(|e| panic!("{entry}: {e}"));
     }
+}
+
+/// t-1256: macOS tar adds AppleDouble `._name.toml` files; `role_files`
+/// reads them as roles, so the config load fails. Only `chief` is a role.
+#[test]
+fn role_files_skips_dotfiles() {
+    let dir = crate::testing::TempDir::new("config-dotfiles", "roles.d");
+    std::fs::write(dir.path().join("chief.toml"), "max_parallel = 1\n").unwrap();
+    std::fs::write(dir.path().join("._chief.toml"), [0u8, 5, 0x16, 7]).unwrap();
+    let files = role_files(dir.path()).unwrap();
+    assert_eq!(files.keys().collect::<Vec<_>>(), ["chief"]);
 }

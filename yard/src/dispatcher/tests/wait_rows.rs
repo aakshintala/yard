@@ -829,6 +829,7 @@ fn a_disconnect_changes_the_open_prs_hold_at_the_next_tick() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     assert!(rig.shared.workers.insert(connection.clone()));
 

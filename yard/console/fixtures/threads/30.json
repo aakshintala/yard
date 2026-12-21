@@ -19,6 +19,7 @@
   "last": "A third slower is fine for a week. Go ahead, @flywheel.",
   "closed_at": null,
   "closed_by": null,
+  "resolution": null,
   "work": "fiber-cutover",
   "place": "#fiber-cutover",
   "headline": null,

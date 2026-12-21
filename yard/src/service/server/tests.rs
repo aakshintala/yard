@@ -919,6 +919,54 @@ fn status_shows_dropped_events_only_when_there_are_some() {
     assert!(text.contains(&line), "{text}");
 }
 
+/// `yard status` lists each quarantine entry on a repo's main that names a
+/// closed ticket, under its repo, as the merge step last recorded it
+/// (repos.md section 2, t-1228).
+#[test]
+fn status_lists_quarantine_entries_on_main_that_name_a_closed_ticket() {
+    use crate::ports::clock::Clock;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::types::Timestamp;
+    let dir = crate::testing::temp_path("status-stale-quarantine");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let clock: Arc<dyn Clock> = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
+    let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
+    let shared = Shared::new(1);
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(value["stale_quarantine"], serde_json::json!([]));
+    assert!(!text.contains("quarantine names closed"), "{text}");
+
+    let new = crate::store::NewTicket {
+        github_issue: None,
+        repo: "example/widgets".to_string(),
+        title: "Fix the flaky tests".to_string(),
+        body: String::new(),
+        kind: crate::store::TicketKind::Task,
+        internal: false,
+        tier: crate::types::Tier::Normal,
+        blocked_by: vec![],
+    };
+    let fixing = store.new_ticket(&new).unwrap().id;
+    let path = "yard/scripts/quarantine/app/ui::tests::a_test";
+    store
+        .set_stale_quarantine("example/widgets", &[(path.to_string(), fixing)])
+        .unwrap();
+    // Named, but its ticket is open: not listed.
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(value["stale_quarantine"], serde_json::json!([]));
+    assert!(!text.contains("quarantine names closed"), "{text}");
+    // Closed with no merge check since: listed.
+    store.close_ticket(fixing).unwrap();
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(value["stale_quarantine"][0]["path"], path);
+    assert_eq!(value["stale_quarantine"][0]["repo"], "example/widgets");
+    let repo = text.find("repo example/widgets:").expect("repo heading");
+    let line = format!("\n  quarantine names closed {fixing}: {path}\n");
+    assert!(text[repo..].contains(&line), "{text}");
+}
+
 /// A command that changes what a tick acts on raises the dispatcher's wake
 /// once it has run (pipeline.md, "Tick cadence"); a read, or a command
 /// that failed, raises nothing.
@@ -963,6 +1011,55 @@ fn a_command_that_changes_a_ticks_work_wakes_the_dispatcher() {
     for args in [&["status"][..], &["ticket", "show", "t-1"]] {
         assert!(!wakes_dispatcher(&parse(args)), "{args:?}");
     }
+}
+
+/// t-1211: edit mode makes its worktree with yardd's own git, so it is
+/// refused where the service host runs jobs through a worker, and no
+/// worktree is made.
+#[test]
+fn edit_mode_is_refused_when_the_service_host_runs_jobs_through_a_worker() {
+    use crate::activations::EditAsk;
+    use crate::service::actor::{Actor, Caller, Presented};
+    let mut server = quiet_server();
+    let mut config = (*server.config.get()).clone();
+    let host = config.service.host.clone();
+    config.hosts.get_mut(&host).unwrap().worker_token = Some("keys/worker.token".into());
+    server.config = config.into();
+    let request = Request {
+        command: crate::cli::Cli::try_parse_from(["yard", "--config", "c", "status"])
+            .unwrap()
+            .command,
+        stdin: "Edit it.".to_string(),
+        token: None,
+    };
+    let caller = Caller {
+        actor: Actor::Identity(crate::service::actor::OWNER_IDENTITY.to_string()),
+        token: Presented::Valid(Box::new(crate::store::Token {
+            id: 1,
+            identity: crate::service::actor::OWNER_IDENTITY.to_string(),
+            scope: serde_json::json!({}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            created_at: crate::types::Timestamp(0),
+            expires_at: None,
+            revoked_at: None,
+            revoked_by: None,
+            last_used_at: None,
+            last_used_from: None,
+            replaces: None,
+            activation_id: None,
+        })),
+    };
+    let edit = EditAsk {
+        repo: "example/widgets".to_string(),
+        base: None,
+        gate: None,
+    };
+    let error = server
+        .job_run("model-a", None, Some(&edit), &request, &caller)
+        .unwrap_err();
+    assert!(error.to_string().contains("through a worker"), "{error}");
 }
 
 /// t-1204: a role that shares yardd's uid reaches the socket as admin and
