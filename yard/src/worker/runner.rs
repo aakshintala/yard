@@ -1324,15 +1324,27 @@ impl Runner {
             output: result.output,
             cut: result.cut,
             files,
-            manifest: fs::read(
-                self.config
-                    .state
-                    .join(key)
-                    .join(crate::ports::job_runner::live::outputs::MANIFEST),
-            )
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok()),
+            manifest: self.output_manifest(key),
         }
+    }
+
+    fn output_manifest(
+        &self,
+        key: &str,
+    ) -> Option<crate::ports::job_runner::live::outputs::Manifest> {
+        let dir = self.config.state.join(key);
+        if !matches!(
+            self.output_roots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&dir),
+            Some(Some(_))
+        ) {
+            return None;
+        }
+        fs::read(dir.join(crate::ports::job_runner::live::outputs::MANIFEST))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
     }
 
     /// Up to `max` bytes of the job file `file` from `offset`.
@@ -1350,11 +1362,9 @@ impl Runner {
                 .ok_or_else(|| failed(format!("fetch {key}: {file:?} is not a job file")))?,
             (None, Some(name)) => {
                 let dir = self.config.state.join(key);
-                let manifest: crate::ports::job_runner::live::outputs::Manifest =
-                    fs::read(dir.join(crate::ports::job_runner::live::outputs::MANIFEST))
-                        .ok()
-                        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-                        .ok_or_else(|| failed(format!("fetch {key}: no output manifest")))?;
+                let manifest = self
+                    .output_manifest(key)
+                    .ok_or_else(|| failed(format!("fetch {key}: no output manifest")))?;
                 if !safe_output_name(name) || !manifest.kept.iter().any(|entry| entry.name == name)
                 {
                     return Err(failed(format!("fetch {key}: output {name:?} is not kept")));

@@ -1523,13 +1523,26 @@ impl JobRunner for RemoteJobRunner {
             // of `finished` (its output, tokens, cut) is kept as it was.
             Err(error) => {
                 let now = connection.asked_ended(key)?.ok_or_else(unended)?;
-                let only_dropped = now.files.len() < ended.files.len()
-                    && now.files.iter().all(|file| ended.files.contains(file));
+                let old_outputs = ended
+                    .manifest
+                    .as_ref()
+                    .map(|m| m.kept.as_slice())
+                    .unwrap_or(&[]);
+                let new_outputs = now
+                    .manifest
+                    .as_ref()
+                    .map(|m| m.kept.as_slice())
+                    .unwrap_or(&[]);
+                let only_dropped = now.files.iter().all(|file| ended.files.contains(file))
+                    && new_outputs.iter().all(|entry| old_outputs.contains(entry))
+                    && (now.files.len() < ended.files.len()
+                        || new_outputs.len() < old_outputs.len());
                 if !only_dropped {
                     return Err(error);
                 }
                 let kept = Ended {
                     files: now.files,
+                    manifest: now.manifest,
                     ..ended
                 };
                 self.collect(&connection, key, &kept)?;
@@ -1645,10 +1658,16 @@ fn copy(
     let parent = to.parent().unwrap_or(dir);
     let io = |path: &Path, e: std::io::Error| failed(format!("{}: {e}", path.display()));
     fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
-    let temp = parent.join(format!(
-        ".{}.{}.tmp",
-        to.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
-        std::process::id()
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let staging = if output {
+        parent.parent().unwrap_or(parent)
+    } else {
+        parent
+    };
+    let temp = staging.join(format!(
+        ".yard-copy-{}-{}",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
     ));
     let mut out = fs::File::create(&temp).map_err(|e| io(&temp, e))?;
     let mut offset = if output {
