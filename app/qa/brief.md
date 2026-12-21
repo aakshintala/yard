@@ -75,8 +75,8 @@ The helper's text is the evidence. The helper itself files and posts nothing.
 2. File each new finding, at most 5 a run, most severe first:
 
    ```sh
-   yard ticket new --repo <owner/name> --kind bug --label area:app \\
-     --title "App: <what is wrong, where>" --body-file "$TMPDIR/bug.md" \\
+   yard ticket new --repo <owner/name> --kind bug --label area:app \
+     --title "App: <what is wrong, where>" --body-file "$TMPDIR/bug.md" \
      --summary "<what the owner sees go wrong, one plain line, at most 140 bytes>" --visible
    ```
 
