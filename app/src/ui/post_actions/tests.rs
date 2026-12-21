@@ -659,7 +659,10 @@ fn forward_picker_label_starts_at_the_list_row_inset() {
 
 #[test]
 fn forward_picker_rows_match_the_sidebar_inset_on_mac_and_iphone() {
-    for (size, drawing) in [(WIDE, "forward-picker-mac"), (PHONE, "forward-picker-phone")] {
+    for (size, drawing) in [
+        (WIDE, "forward-picker-mac"),
+        (PHONE, "forward-picker-phone"),
+    ] {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, size, 90);
         if size == PHONE {

@@ -1153,11 +1153,21 @@ fn forward_picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
     for (i, (shown, place)) in places.into_iter().enumerate() {
         let line = home::list_row(format!("forward-{i}"), shown.clone())
             .on_press(move |st: &mut State, tx: &mut Tx| forward(st, at, place.clone(), tx))
-            .min_h(if st.width.get() < super::WIDE { 44.0 } else { 0.0 })
+            .min_h(if st.width.get() < super::WIDE {
+                44.0
+            } else {
+                0.0
+            })
             .radius(k.radius.sm)
             .focusable(true)
             .focus_ring(2.0, 2.0, k.c.border_focus)
-            .child(text(shown).font(k.ty.ui).color(k.c.text_base).grow(1.0).fit(k));
+            .child(
+                text(shown)
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .fit(k),
+            );
         list = list.child(k.interactive(line));
     }
     Dialog::new("forward-picker", "Forward to")
