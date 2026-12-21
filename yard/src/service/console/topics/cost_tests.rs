@@ -68,6 +68,40 @@ fn reads(store: &mut Store) -> Vec<(&'static str, (usize, usize), Value)> {
 }
 
 #[test]
+fn dismissed_yardd_notice_leaves_general_until_a_person_replies() {
+    let (store, clock) = crate::store::testing::store();
+    let root = said(&store, PostKind::Alert, YARDD, OWNER, None);
+    assert!(store.general_last(&ROLES).unwrap().is_some());
+    store.dismiss_waiting(&[root]).unwrap();
+    assert!(store.general_last(&ROLES).unwrap().is_none());
+    clock.advance(std::time::Duration::from_secs(1));
+    let reply = post(&store, OWNER, "all", Some(root));
+    assert_eq!(
+        store.general_last(&ROLES).unwrap(),
+        Some(store.post(reply).unwrap().at.0)
+    );
+}
+
+#[test]
+fn nav_cost_ignores_resolved_yardd_notice_history() {
+    fn work(closed: usize) -> (usize, usize) {
+        let (mut store, _) = crate::store::testing::store();
+        said(&store, PostKind::Post, OWNER, "all", None);
+        for _ in 0..closed {
+            let root = said(&store, PostKind::Alert, YARDD, OWNER, None);
+            store.resolve_topic(root, YARDD, None).unwrap();
+        }
+        let counted = count_work(&mut store);
+        let answer = nav(&store, &ROLES, false).unwrap();
+        assert!(answer["general"]["last_at"].is_number());
+        counted.taken()
+    }
+    let (small, big) = (work(40), work(400));
+    assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
+}
+
+#[test]
 fn ticket_list_cost_ignores_closed_ticket_history() {
     use crate::service::console::tickets::{Filter, list};
     use crate::store::testing::ticket;

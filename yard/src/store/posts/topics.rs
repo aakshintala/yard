@@ -693,31 +693,11 @@ impl Store {
     /// When the newest post of a thread of the owner's with no channel that
     /// is Direct with none of `roles` was written.
     pub fn general_last(&self, roles: &[&str]) -> Result<Option<i64>, StoreError> {
-        // General excludes yardd-only notices after they cease to need anyone.
-        // Test candidates newest first so the index can stop at the first one
-        // that General would list.
+        // Eligibility is maintained when a topic or its posts change.
         let mut newest: Option<i64> = self
             .conn
             .query_row(
-                &format!(
-                    "SELECT l.last_at FROM topic_last l JOIN posts r ON r.id = l.root
-             WHERE l.work IS NULL AND l.owner_sub = 1 AND l.direct_role IS NULL
-               AND (r.sender <> 'yardd'
-                 OR EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
-                            AND p.kind NOT IN ('event', 'closed') AND p.sender <> 'yardd')
-                 OR (r.kind = 'alert' AND NOT EXISTS
-                     (SELECT 1 FROM posts e WHERE e.topic = r.id AND e.kind = 'event'
-                       AND ((e.sender = 'yardd' AND e.detail = 'card resolved')
-                         OR (e.sender = 'owner' AND e.detail = 'alert dismissed'))))
-                 OR (r.kind IN ('question', 'park') AND NOT EXISTS
-                     (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES}))
-                 OR (NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
-                     AND EXISTS (SELECT 1 FROM posts q WHERE q.topic = r.id
-                       AND q.kind = 'question' AND q.addressee = 'owner'
-                       AND NOT EXISTS (SELECT 1 FROM posts a WHERE a.topic = r.id
-                                       AND a.kind = 'answer' AND a.reply_to = q.id))))
-             ORDER BY l.last_at DESC LIMIT 1"
-                ),
+                "SELECT last_at FROM console_general_last ORDER BY last_at DESC LIMIT 1",
                 [],
                 |row| row.get(0),
             )
