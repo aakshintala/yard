@@ -371,7 +371,7 @@ The harness crate's drivers are checked once a day with one real session each by
 | contracts.md Ports | Git's `job_worktree`, `run_job_gate`, `push_job`, `remove_job_worktree` (Edit mode) |
 | `src/conductor/event.rs` | `message.delivered` |
 | contracts.md Config | `[harness.<name>]` (`program`, `models`, `carries_env`); `[jobs] idle_secs`, `tool_idle_secs`, `output_max_files`, `output_max_mb`, `output_total_mb`, `output_keep_days`; `worker.toml` `refuse_harness`; `[hosts.<name>] send_mid_run`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
-| contracts.md CLI | `yard job run` (with `--output`, `--edit`, `--repo`, `--base`, `--gate`), `yard job wait`, `yard job kill`, `yard job output`, `yard session list`, `show`, `search`; `yard post --to lane` |
+| contracts.md CLI | `yard job run` (with `--slot`, `--output`, `--edit`, `--repo`, `--base`, `--gate`), `yard job wait`, `yard job kill`, `yard job output`, `yard session list`, `show`, `search`; `yard post --to lane` |
 
 ## Old amendment numbers
 
