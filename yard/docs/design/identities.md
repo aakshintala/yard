@@ -15,6 +15,7 @@ Status: draft 3, 2026-12-02. Makes spec 4.6 ("the owner signs in with a passkey;
 | Role | The bare role name, such as `coordinator` or `<role>` | The role's session on yardd's host | Role token with identity `role:<name>`, bound to the role's Unix uid | Socket only |
 | Lane | `lane:t-123` | Every job and the lane agent of one ticket's lane | Lane token, valid only while the lane's claim lives | Socket on yardd's host; network from the Mac |
 | Lane-host worker | `worker:<host>` | The yard worker process on one lane host (spec 4.9) | Worker token | Socket on yardd's host; network from the Mac |
+| Owner token | `owner` | The owner's own sessions (a harness the owner runs by hand), for `yard job run` (harness.md, Helper jobs) | Token with identity `owner`, never bound to a uid | Socket or network |
 | Review worker | `worker:review` | The process on yardd's host that asks its runner for review and verify jobs and records the results (section 3) | Worker token with the `review` scope | Socket |
 
 Admin is the owner reached through SSH. It is not a new trust: the `yard` uid can read the store file anyway, so it is already owner-equivalent. It also means every process `yardd` starts is admin, so `enforce = "on"` is refused while `yardd` still runs jobs or checks as its own children (section 6). Admin can do everything the CLI does except record an owner answer; an owner answer needs the passkey, so the record says which channel made it.
@@ -24,6 +25,10 @@ Each lane has a token of its own, so that no lane can post as another lane on it
 The chief of staff (roles.md section 1, Areas) is a role in this table: it holds a role token, identity `role:<name>`, bound to its own Unix user on the host it runs on. Like any role token it is refused over the network, so its yard commands reach `yardd`'s socket from that user on `yardd`'s host. It also has SSH to the hosts as itself, which is how it repairs a yard that does not answer. Yard does not grant that access and does not check it: it is set up on each host by the owner, outside yard, and nothing in the store records it.
 
 Amended: owner 2026-12-19, one role per repo (the chief of staff's identity).
+
+The owner token is the owner's sessions' way to run ad hoc jobs through yard, so their spend shows in yard's figures (D-1211-1, t-1211). It is not a role token: it holds no role authority and no role's caps. It may run `yard job run`, `yard job wait` and `yard job kill` on its own jobs, `yard token rotate` on itself, and the reads a role token has (ticket `show`, `list`, `ready`, `events`, `status`, the board's `read` and `wait`, `stats`, `pipeline show`, `archive`, `search` and the like); every other command is refused under every `enforce` value. Within those reads it sees what the owner sees (every journal and session log), since it is the owner's. Records, cost figures and the console name it `owner`, the name the console's passkey sign-in records. It is not the passkey: an owner answer, a pause or anything else the table gives the console's Owner column still needs the passkey.
+
+Who may run `yard job run` (harness.md, Helper jobs): a role's activation (inside it, with the activation's token); the chief of staff, the one role whose table says `chief = true` (which needs `activations = false`), from its role token outside any activation; and the owner token. A lane, a worker, the review worker, a reviewer job, a role that activates and runs no activation, any other role with `activations = false`, and admin are refused. Only the chief and the owner token may add `--edit` (harness.md, Edit mode). An edit job works in a fresh worktree of a repo and may edit and build there, but holds no credential: it keeps the helper rules (`YARD_DELEGATED=1`, no `YARD_TOKEN`), its worktree has no credential helper, and `yard credential` refuses it. `yardd` pushes its work afterwards, from its own clone with its own git identity, to a new branch `job/<id>` only: never main and never forced. It opens no pull request; the caller decides what becomes of the branch. Lane and helper permissions are otherwise unchanged (t-1211, P-9442).
 
 ### Keep-list names
 
@@ -59,6 +64,8 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `unpark --ruling`, `--body`, `--ci-job`, `--waive-proof` | | yes | yes | | | |
 | `unpark --model` (models.md) | | yes | yes | | | |
 | `job cancel` | | yes | yes | | | |
+| `job run` (harness.md, Helper jobs; the owner token too, above) | | | inside its activation; outside one, the role with `chief = true` only; `--edit` the latter only | | | |
+| `job wait`, `job kill` on a helper job | | yes | the job's activation's role, or the job's caller | | | |
 | `job retool` (worker.md, section 9; `--why` required, a `report` to the chief of staff when another name runs it) | yes | yes | yes | | | |
 | `job show` | yes | yes | yes | | | |
 | `tools deploy` (worker.md, section 9; no grant) | | yes | yes | | | |
@@ -165,17 +172,17 @@ An override is never: the command reworded, split or wrapped to get past the gua
 
 ### Format and storage
 
-- A token is `yard_<kind>_<base32 of 32 random bytes>`, `kind` one of `role`, `lane`, `worker`. The prefix lets leak-scan find one.
+- A token is `yard_<kind>_<base32 of 32 random bytes>`, `kind` one of `role`, `lane`, `worker`, `owner`. The prefix lets leak-scan find one.
 - `yardd` prints a token once, at issue. The store keeps only SHA-256 of it. A slow hash adds nothing for 256 random bits.
 - Table `tokens` (migration `0012_tokens.sql`):
 
 | Column | Meaning |
 |---|---|
 | `id` | Row id |
-| `identity` | `role:<role>`, `lane:t-123`, `worker:mac`, `worker:review` |
+| `identity` | `role:<role>`, `lane:t-123`, `worker:mac`, `worker:review`, `owner` |
 | `hash` | SHA-256 of the token, unique |
 | `scope` | JSON: `{"review": true}` for the review worker; empty otherwise. Permissions come from the identity and the table above, not from per-token lists |
-| `bind_uid` | Unix uid the token is accepted from over the socket; NULL accepts any uid. Set for role tokens; a role token is refused over the network |
+| `bind_uid` | Unix uid the token is accepted from over the socket; NULL accepts any uid. Set for role tokens; a role token is refused over the network. Never set for the owner token |
 | `ticket_id`, `claim_gen` | Lane tokens only: the claim it was issued under |
 | `created_at`, `expires_at` | Unix ms; `expires_at` NULL for lane tokens (the claim bounds them) |
 | `revoked_at`, `revoked_by` | Set by revocation |
@@ -188,6 +195,7 @@ An override is never: the command reworded, split or wrapped to get past the gua
 
 - Role tokens: `yard token issue --identity role:<role> --bind-uid <uid> --expires-days 90`, run as admin. The owner puts the printed token in the role user's token file (mode 0600).
 - Worker tokens: `yard token issue --identity worker:<host> --expires-days 30`. The worker calls `yard token rotate` when less than 7 days remain; rotate stores the new token with `replaces` naming the caller's token and leaves the old one live, so a lost reply loses nothing. The new token's first use revokes the old one in the same transaction. A rotate revokes any earlier unused replacement, so at most one unused replacement is live (#98).
+- The owner token: `yard token issue --identity owner [--expires-days N]`, run as admin, never with `--bind-uid` (refused), lifetime `worker_token_days` by default. Several may be live, one per place the owner's sessions run. It is revoked with `yard token revoke` and rotated with `yard token rotate` like a worker token. Minting it and holding it (the token file, mode 0600, or `YARD_TOKEN` in the session's environment) is the owner's step; yard never issues one by itself.
 - Lane tokens: issued by `yardd` only, never by a command (section 2, "A lane's token").
 - Every request looks up the hash. Missing, expired or revoked is `unauthorized`, with no detail about which. There is no cache, so revocation is immediate.
 - `yard token revoke <id>`, `yard token revoke --identity <name>` (every live token of that identity) or `yard token revoke --all`. `yard token list` shows live tokens with `last_used_at` and `last_used_from`, never a hash, and lane tokens with their ticket. Each of `issue`, `revoke` and `rotate` writes an `audit` row in the same transaction. `token issue`, `list` and `revoke` are admin only, and `rotate` acts only on the caller's own token, under every `enforce` value.
@@ -203,7 +211,7 @@ An override is never: the command reworded, split or wrapped to get past the gua
 ### The network API
 
 - `POST /v1/command` is served on `[console] listen`, which `yardd` refuses unless it is loopback. It takes only a bearer token, so a session cookie with no bearer is refused; it sends no CORS headers and skips the console's `Host`, `Origin` and session checks.
-- It takes a `Request` without `token` and `Authorization: Bearer <token>`, and answers like the socket. Role tokens and requests with no token are refused here, whatever `enforce` says, except a role token bound to a running activation, which an activation's job on `yardd`'s own host reaches it with.
+- It takes a `Request` without `token` and `Authorization: Bearer <token>`, and answers like the socket. Role tokens and requests with no token are refused here, whatever `enforce` says, except a role token bound to a running activation, which an activation's job on `yardd`'s own host reaches it with. The owner token is accepted here, for the commands it may send (section 1).
 - Config `[client] url`; the CLI uses it when set and the socket otherwise.
 - The worker keeps its TCP protocol and its `worker_token` file; the bearer check is `/v1/command`'s alone.
 - A worker on another host starts each job with `YARD_URL` set to the API's address and the lane's token in `YARD_TOKEN`, and with no yard config path. It runs each git command the conductor sends in a worktree with the same `YARD_URL` and the lane's token, never its own; it pushes from its own repository with its own token (section 5).
@@ -557,7 +565,7 @@ Answers recorded in session before lives (section 4a, A record has a life) read 
 
 ## Owner's steps
 
-Credentials and settings this design needs, all on the keep list: create `yard`, `yard-worker`, `yard-lane`, `yard-review`, `yard-review-run` and one `yard-role-<name>` per role on yardd's host, and the socket group; log the lane, review-runner and role users in to each harness they use; move both App keys to the root-owned credentials directory and delete them elsewhere; grant the agents App `workflows` write; set each role's `may` grants in the config; issue the role tokens and the first worker tokens as admin, and again after migration step 5; run `yard review trust-on`; `tailscale serve` for the console; enrol the passkey; while `signed_writes` is off, sign in to the console only from a browser or profile that no agent tool drives; the force-push and deletion ruleset.
+Credentials and settings this design needs, all on the keep list: create `yard`, `yard-worker`, `yard-lane`, `yard-review`, `yard-review-run` and one `yard-role-<name>` per role on yardd's host, and the socket group; log the lane, review-runner and role users in to each harness they use; move both App keys to the root-owned credentials directory and delete them elsewhere; grant the agents App `workflows` write; set each role's `may` grants in the config; issue the role tokens and the first worker tokens as admin, and an owner token for each place the owner's sessions run `yard job run`, and again after migration step 5; run `yard review trust-on`; `tailscale serve` for the console; enrol the passkey; while `signed_writes` is off, sign in to the console only from a browser or profile that no agent tool drives; the force-push and deletion ruleset.
 
 ## Old amendment numbers
 

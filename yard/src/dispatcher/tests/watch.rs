@@ -8,6 +8,8 @@ use serde_json::json;
 
 use super::*;
 
+mod currency;
+
 struct Watched {
     fake: Arc<crate::ports::clock::fake::FakeClock>,
     dispatcher: Dispatcher,
@@ -43,6 +45,14 @@ impl Watched {
     fn tick_after(&mut self, minutes: u64) {
         self.fake.advance(Duration::from_secs(minutes * 60));
         self.dispatcher.tick().unwrap();
+    }
+
+    /// Model successive post-claim readings while these fixtures deliberately
+    /// leave a lane available instead of letting launch refill it.
+    fn idle_claim_ticks(&mut self) {
+        self.dispatcher.note_idle_tick(self.fake.now()).unwrap();
+        self.fake.advance(Duration::from_secs(30));
+        self.dispatcher.note_idle_tick(self.fake.now()).unwrap();
     }
 
     /// The alerts flywheel, the default route of the watch's keys, has.
@@ -296,6 +306,69 @@ fn a_running_job_whose_stored_session_log_is_fresh_is_not_a_stall() {
         .unwrap();
     watched.tick_after(6);
     assert_eq!(watched.alerts(), Vec::<String>::new());
+}
+
+/// A running job for `id` whose job dir holds a supervisor `lock`, and
+/// whose session log stored a turn at `logged` ms, as a long model turn
+/// leaves it: no ticket event and no `events.jsonl` write since its claim.
+fn job_with_lock(watched: &Watched, dir: &TempDir, id: TicketId, lock: &str, logged: i64) {
+    let run = watched.store.start_run(id, "mac").unwrap();
+    let job = watched
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let jobdir = dir.path().join("jobs").join(&job.key);
+    std::fs::create_dir_all(&jobdir).unwrap();
+    std::fs::write(jobdir.join("lock"), lock).unwrap();
+    watched.store.set_job_handle(job.id, &job.key).unwrap();
+    watched
+        .store
+        .log_append(&job.key, 0, &[json!({"kind": "usage", "at": logged})])
+        .unwrap();
+}
+
+/// t-1266: a job whose ticket has had no event for 45 minutes, whose
+/// supervisor is up and whose session logged a turn 2 minutes ago, is alive
+/// in a long model turn: no stall.
+#[test]
+fn a_live_job_whose_session_logged_a_turn_2_minutes_ago_is_not_a_stall() {
+    let (mut watched, dir) = Watched::new("watch-live-turn");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    watched.tick_after(0);
+    // This test's own process stands in for the job's supervisor.
+    let lock = std::process::id().to_string();
+    job_with_lock(&watched, &dir, id, &lock, 1_000 + 44 * 60_000);
+    watched.tick_after(46);
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+}
+
+/// t-1266: a job whose supervisor is gone is dead, however fresh its session
+/// log: its ticket's 46 quiet minutes raise the stall.
+#[test]
+fn a_dead_job_with_a_fresh_session_log_is_a_stall() {
+    let (mut watched, dir) = Watched::new("watch-dead-job");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    watched.tick_after(0);
+    // A process that ran and was reaped: its pid names no process now.
+    let mut child = crate::testing::command("true").spawn().unwrap();
+    child.wait().unwrap();
+    let lock = child.id().to_string();
+    job_with_lock(&watched, &dir, id, &lock, 1_000 + 44 * 60_000);
+    watched.tick_after(46);
+    let alerts = watched.alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains(&format!("stall:{id}")), "{alerts:?}");
+    assert!(!alerts[0].contains("Its running job"), "{alerts:?}");
 }
 
 /// t-1163: a ticket held with a stale claim and its PR open runs no job and
@@ -624,6 +697,7 @@ fn idle_counts_only_a_ticket_the_host_could_take() {
     watched.store.wait_set(pinned_a, &wait).unwrap();
     watched.fake.advance(Duration::from_secs(11 * 60));
     // Both hosts have lanes free; A's ticket is pinned to A, so only A is idle.
+    watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     let names = watched.open();
     assert!(names.contains(&format!("idle:{a}")), "{names:?}");
@@ -713,6 +787,7 @@ fn idle_detail_at(name: &str, jobs: usize, check: bool, build_taken: bool) -> Op
     let wait = Waiting::new(crate::store::Reason::LaneCap).on(a.clone());
     watched.store.wait_set(waiting, &wait).unwrap();
     watched.fake.advance(Duration::from_secs(11 * 60));
+    watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     watched
         .store
@@ -773,6 +848,7 @@ fn idle_counts_free_job_slots_when_fewer_than_free_lanes() {
     let wait = Waiting::new(crate::store::Reason::LaneCap).on(a.clone());
     watched.store.wait_set(waiting, &wait).unwrap();
     watched.fake.advance(Duration::from_secs(11 * 60));
+    watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     let open = watched.store.open_conditions().unwrap();
     let detail = open
@@ -823,8 +899,9 @@ fn idle_waits_for_the_lane_to_stay_free_not_just_the_queue_to_be_old() {
     watched.dispatcher.watch_now().unwrap();
     assert_eq!(watched.open(), Vec::<String>::new(), "freed 20 s ago");
     assert_eq!(watched.alerts(), Vec::<String>::new());
-    // Still free 10 minutes on: now the host is idle.
+    // Still free 10 minutes on, then a full tick after the claim attempt.
     watched.fake.advance(Duration::from_secs(10 * 60));
+    watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     assert!(watched.open().contains(&format!("idle:{host}")));
 }
@@ -879,6 +956,7 @@ fn idle_clock_restarts_when_the_job_cap_fills_and_frees() {
     watched.dispatcher.watch_now().unwrap();
     assert!(!watched.open().contains(&format!("idle:{host}")));
     watched.fake.advance(Duration::from_secs(1));
+    watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     assert!(watched.open().contains(&format!("idle:{host}")));
 }
@@ -936,6 +1014,7 @@ fn a_lane_that_fills_and_frees_between_two_watch_passes_starts_its_clock_again()
     watched.dispatcher.watch_now().unwrap();
     assert_eq!(watched.open(), Vec::<String>::new(), "freed 20 s ago");
     watched.fake.advance(Duration::from_secs(10 * 60));
+    watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     assert!(watched.open().contains(&format!("idle:{host}")));
 }
@@ -995,4 +1074,54 @@ fn three_main_merges_with_no_green_head_are_alerted_as_churn() {
         .unwrap();
     watched.tick_after(2);
     assert!(!watched.open().contains(&churn), "{:?}", watched.open());
+}
+
+/// t-1267: a churn alert on a ticket a role has ruled on since its last
+/// green head wakes nobody until the ticket churns again after the ruling.
+#[test]
+fn churn_after_a_roles_ruling_newer_than_the_green_head_does_not_alert() {
+    let (mut watched, _dir) = Watched::new("watch-churn-ruled");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "wait_ci.done", &json!({"commit": "abc"}))
+        .unwrap();
+    watched
+        .store
+        .record_decision(
+            id,
+            crate::store::DecisionKind::Team,
+            "the merges are expected",
+            None,
+            Some("coordinator"),
+            None,
+        )
+        .unwrap();
+    for name in [
+        "wait_ci.merged_main",
+        "merge.repair_started",
+        "wait_ci.merged_main_before_rerun",
+    ] {
+        watched.store.append_event(id, name, &json!({})).unwrap();
+    }
+    // The three merges came before the ruling would be newer only if the
+    // events are older; give the ruling the later time by recording it last.
+    watched
+        .store
+        .record_decision(
+            id,
+            crate::store::DecisionKind::Team,
+            "ruled again",
+            None,
+            Some("coordinator"),
+            None,
+        )
+        .unwrap();
+    watched.tick_after(2);
+    assert_eq!(
+        watched.alerts(),
+        Vec::<String>::new(),
+        "{:?}",
+        watched.alerts()
+    );
 }

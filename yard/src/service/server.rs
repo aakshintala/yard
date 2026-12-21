@@ -514,6 +514,15 @@ impl Server {
             let only = authz::REVIEWER_ONLY;
             return Err(CliError::Service(format!("{name} may not {only}")));
         }
+        // The owner token runs its own helper jobs and a role's reads, and
+        // nothing else, under every `enforce` value (identities.md, section
+        // 1). Not the console's passkey owner, who is `Actor::Owner`.
+        if matches!(&caller.actor, actor::Actor::Identity(identity) if identity == actor::OWNER_IDENTITY)
+            && !authz::owner_token_may(command)
+        {
+            let only = authz::OWNER_TOKEN_ONLY;
+            return Err(CliError::Service(format!("{name} may not {only}")));
+        }
         // A lane sets no priority, whatever `--by` it types, under every
         // `enforce` value.
         if name.starts_with("lane:") && authz::sets_priority(command) {
@@ -710,16 +719,51 @@ impl Server {
                         model,
                         cwd,
                         slot,
+                        edit,
                         repo,
+                        base,
+                        gate,
                         ..
                     },
             } => {
-                let slot = slot.then_some(repo.as_deref());
-                self.job_run(model, cwd.as_deref(), slot, request, caller)
+                if *slot && *edit {
+                    return Err(CliError::Usage(
+                        "yard job run --slot conflicts with --edit".to_string(),
+                    ));
+                }
+                if repo.is_some() && !*slot && !*edit {
+                    return Err(CliError::Usage(
+                        "yard job run --repo needs --slot or --edit".to_string(),
+                    ));
+                }
+                let edit = match (edit, repo) {
+                    (false, _) => None,
+                    (true, Some(repo)) => Some(crate::activations::EditAsk {
+                        repo: repo.clone(),
+                        base: base.clone(),
+                        gate: gate.clone(),
+                    }),
+                    (true, None) => {
+                        return Err(CliError::Usage(
+                            "yard job run --edit needs --repo <owner/name>".to_string(),
+                        ));
+                    }
+                };
+                self.job_run(
+                    model,
+                    cwd.as_deref(),
+                    slot.then_some(repo.as_deref()),
+                    edit.as_ref(),
+                    request,
+                    caller,
+                )
             }
             Command::Job {
                 command: JobCommand::Wait { job },
             } => self.job_wait(*job, caller, gone),
+            Command::Job {
+                command: JobCommand::Kill { job },
+            } => self.job_kill(*job, caller),
             Command::Job {
                 command: JobCommand::Stop { ticket, by, why },
             } => {

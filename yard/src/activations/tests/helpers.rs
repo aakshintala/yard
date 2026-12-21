@@ -23,14 +23,14 @@ fn run(h: &Harness, model: &str) -> Result<Helper, String> {
 }
 
 fn wait(h: &Harness, helper: &Helper) -> Helper {
-    wait_helper(&h.store, &h.jobs, helper.id, ROLE, &mut || false).unwrap()
+    wait_helper(&h.store, &h.jobs, helper.id, Some(ROLE), &mut || false).unwrap()
 }
 
 #[test]
 fn an_activation_starts_a_helper_of_its_own_with_no_token() {
     let (h, id) = running();
     let helper = run(&h, "model-a").unwrap();
-    assert_eq!(helper.parent, id);
+    assert_eq!(helper.parent, Some(id));
     assert_eq!(helper.role, ROLE);
     assert_eq!(helper.state, None);
     assert!(helper.key.starts_with("t-0-helper-"), "{}", helper.key);
@@ -161,10 +161,13 @@ fn a_failure_reason_in_the_harness_errors_is_the_recorded_reason() {
 fn only_the_helpers_own_role_waits_for_it() {
     let (h, _) = running();
     let helper = run(&h, "model-a").unwrap();
-    let error = wait_helper(&h.store, &h.jobs, helper.id, "surveyor", &mut || false).unwrap_err();
+    let error = wait_helper(&h.store, &h.jobs, helper.id, Some("surveyor"), &mut || {
+        false
+    })
+    .unwrap_err();
     assert!(error.contains("not surveyor's"), "{error}");
     // A job that is not a helper is no helper to wait for.
-    let error = wait_helper(&h.store, &h.jobs, JobId(999), ROLE, &mut || false).unwrap_err();
+    let error = wait_helper(&h.store, &h.jobs, JobId(999), Some(ROLE), &mut || false).unwrap_err();
     assert!(error.contains("no helper job 999"), "{error}");
 }
 
@@ -172,7 +175,7 @@ fn only_the_helpers_own_role_waits_for_it() {
 fn a_waiter_that_leaves_stops_waiting_and_the_helper_runs_on() {
     let (h, _) = running();
     let helper = run(&h, "model-a").unwrap();
-    let error = wait_helper(&h.store, &h.jobs, helper.id, ROLE, &mut || true).unwrap_err();
+    let error = wait_helper(&h.store, &h.jobs, helper.id, Some(ROLE), &mut || true).unwrap_err();
     assert!(error.contains("stopped waiting"), "{error}");
     assert_eq!(h.store.helper(helper.id).unwrap().state, None);
 }
@@ -384,7 +387,7 @@ fn a_slot_helper_is_placed_with_a_token_of_its_own_and_its_worktree_removed_once
     };
     let started = h.jobs.started().len();
     let helper = run_slot_helper(&h.store, &h.config, &place, "model-a", "Walk.").unwrap();
-    assert_eq!((helper.parent, helper.state), (id, None));
+    assert_eq!((helper.parent, helper.state), (Some(id), None));
     assert!(helper.handle.is_some());
     assert_eq!(*made.borrow(), vec![slot_checkout(helper.id)]);
     // Not on the activation's runner.

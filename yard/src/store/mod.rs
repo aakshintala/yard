@@ -32,10 +32,13 @@ pub use decision_life::{
 };
 mod decisions;
 mod descriptions;
+mod edit_jobs;
+pub use edit_jobs::{EditJob, EditResult, GateResult};
 mod dispatch_stops;
 pub use dispatch_stops::{DispatchStop, STOPPED as DISPATCH_STOPPED, error_key, stopped_why};
 mod events;
 mod experiment;
+mod fact_triggers;
 mod files;
 mod finding_causes;
 pub use finding_causes::{CauseReason, CauseSet};

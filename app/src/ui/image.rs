@@ -198,6 +198,15 @@ pub fn held() -> (usize, usize) {
     })
 }
 
+/// How many held tiles are still being read: each holds no bytes yet, and its landing queues a
+/// trim on a later update.
+#[cfg(test)]
+pub fn reading() -> usize {
+    TILES.with(|t| {
+        t.borrow().held.iter().filter(|(_, i)| i.size().is_none() && i.error().is_none()).count()
+    })
+}
+
 /// The width and height the tile of image `id` of `origin` was decoded at.
 #[cfg(test)]
 pub fn tile_size(origin: &str, id: u64) -> Option<(u32, u32)> {

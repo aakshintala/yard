@@ -125,7 +125,7 @@ fn two_activations_on_different_subjects_share_the_stable_part() {
 }
 
 #[test]
-fn two_parks_on_one_ticket_run_in_turn_and_two_tickets_run_together() {
+fn only_the_current_park_on_each_ticket_starts_and_two_tickets_run_together() {
     let h = harness("");
     let (t1, t2) = (
         ticket(&h.store, "one", &[]).id,
@@ -140,13 +140,15 @@ fn two_parks_on_one_ticket_run_in_turn_and_two_tickets_run_together() {
         (a.ticket, b.ticket, c.ticket),
         (Some(t1), Some(t1), Some(t2))
     );
-    assert_eq!(h.tick(), vec![a.id, c.id]);
-    assert_eq!(h.row(b.id).state, ActivationState::Queued);
-    // The first ends (its park was released), then the second starts;
-    // the park on the other ticket is still there, so it restarts.
-    let next = h.tick();
-    assert_eq!(next[0], b.id);
+    assert_eq!(h.tick(), vec![b.id, c.id]);
+    assert_eq!(h.row(a.id).state, ActivationState::Ended);
     assert_eq!(h.row(a.id).end_reason, Some(EndReason::Settled));
+    assert_eq!(h.row(a.id).started_at, None, "a released park never starts");
+    assert_eq!(h.row(b.id).state, ActivationState::Running);
+    // Both current parks remain open, so only those two may restart.
+    let next = h.tick();
+    assert_eq!(next.len(), 2);
+    assert_eq!(h.row(next[0]).retry_of, Some(b.id));
     assert_eq!(h.row(next[1]).retry_of, Some(c.id));
 }
 
@@ -230,6 +232,8 @@ fn a_start_whose_reply_was_lost_is_found_by_its_key_and_not_started_twice() {
     h.store.resolve_topic(root, "yardd", Some("done")).unwrap();
     h.tick();
     assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
+    let log = h.row(row.id).log.unwrap();
+    assert!(!log.contains("activation-start-errors"), "{log}");
     assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
 }
 
@@ -244,8 +248,25 @@ fn a_start_that_launched_nothing_stops_its_key_before_it_ends_failed_and_restart
     assert!(h.jobs.stopped().is_empty());
     let [retry] = h.tick().try_into().unwrap();
     assert_eq!(h.jobs.stopped(), vec![row.job_key()]);
-    assert_eq!(h.row(row.id).end_reason, Some(EndReason::Failed));
+    let ended = h.row(row.id);
+    assert_eq!(ended.end_reason, Some(EndReason::Failed));
+    let text = std::fs::read_to_string(ended.log.expect("the startup error is kept")).unwrap();
+    assert!(text.contains("the worker dropped"), "{text}");
     assert_eq!(h.row(retry).retry_of, Some(row.id));
+}
+
+#[test]
+fn a_start_that_cannot_build_its_brief_keeps_the_error_in_its_log() {
+    let h = harness("");
+    let charter = h.config.role(ROLE).charter.unwrap();
+    std::fs::remove_file(&charter).unwrap();
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    assert!(h.tick().is_empty());
+    let ended = h.rows().remove(0);
+    assert_eq!(ended.end_reason, Some(EndReason::Failed));
+    assert!(h.jobs.started().is_empty());
+    let text = std::fs::read_to_string(ended.log.expect("the startup error is kept")).unwrap();
+    assert!(text.contains("charter.md"), "{text}");
 }
 
 #[test]

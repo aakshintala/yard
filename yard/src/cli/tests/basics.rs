@@ -26,6 +26,38 @@ fn a_delegated_job_may_read_and_is_refused_every_write() {
     }
 }
 
+/// An edit job (t-1211) runs as a helper with `YARD_DELEGATED`, as every
+/// other: it is refused git's credentials, so it cannot push its worktree
+/// itself, and refused a job of its own, an edit job or any other.
+#[test]
+fn an_edit_jobs_helper_still_cannot_take_credentials_or_start_a_job() {
+    let flag = std::ffi::OsStr::new("1");
+    let parse = |args: &[&str]| {
+        let mut full = vec!["yard"];
+        full.extend(args);
+        Cli::try_parse_from(full).unwrap().command
+    };
+    for command in [
+        parse(&["credential", "get"]),
+        parse(&["job", "run", "--model", "m", "--prompt-file", "-"]),
+        parse(&[
+            "job",
+            "run",
+            "--model",
+            "m",
+            "--prompt-file",
+            "-",
+            "--edit",
+            "--repo",
+            "o/r",
+        ]),
+        parse(&["job", "kill", "3"]),
+    ] {
+        let error = delegated_refuses_writes(&command, Some(flag)).unwrap_err();
+        assert!(error.to_string().contains("YARD_DELEGATED"), "{error}");
+    }
+}
+
 /// Clap builds the whole command tree on every parse, and a debug build
 /// gives each derived builder a frame as large as all its flags: before
 /// t-470 `Command`'s and `TicketCommand`'s took 1.8 MiB of a test
