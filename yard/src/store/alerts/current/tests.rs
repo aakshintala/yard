@@ -253,6 +253,44 @@ fn plain_posts_do_not_acknowledge_churn_but_notes_do_until_the_next_churn() {
 }
 
 #[test]
+fn owner_decision_acknowledges_churn_until_further_churn() {
+    let store = setup();
+    let ticket = store
+        .new_ticket(&new_ticket("owner ruling", &[]))
+        .unwrap()
+        .id;
+    store
+        .append_event(ticket, "wait_ci.done", &json!({"commit": "abc"}))
+        .unwrap();
+    store
+        .append_event(ticket, "merge.repair_started", &json!({}))
+        .unwrap();
+    store
+        .record_decision(
+            ticket,
+            crate::store::DecisionKind::Owner,
+            "Merges are expected",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(
+        store
+            .churn_acknowledged(ticket, &store.events(ticket).unwrap())
+            .unwrap()
+    );
+    store
+        .append_event(ticket, "merge.repair_started", &json!({}))
+        .unwrap();
+    assert!(
+        !store
+            .churn_acknowledged(ticket, &store.events(ticket).unwrap())
+            .unwrap()
+    );
+}
+
+#[test]
 fn a_legacy_role_note_uses_its_time_without_counting_later_churn() {
     let (store, clock) = store();
     let ticket = store

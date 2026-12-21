@@ -37,7 +37,6 @@ impl Store {
             .map_or(0, |e| e.seq);
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM decisions WHERE ticket_id = ?1
-             AND decided_by IS NOT NULL AND decided_by NOT IN ('owner', 'yardd')
              AND retracted_at IS NULL AND after_seq >= ?2 AND after_seq >= ?3)
              OR EXISTS (SELECT 1 FROM ticket_note_sequences n JOIN posts p ON p.id = n.post
              WHERE p.ticket = ?1 AND p.sender NOT IN ('owner', 'yardd')
