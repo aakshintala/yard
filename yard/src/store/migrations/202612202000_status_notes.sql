@@ -58,7 +58,7 @@ CREATE TABLE activations (
     again              INTEGER NOT NULL DEFAULT 0 CHECK (again IN (0, 1)),
     uncapped           INTEGER NOT NULL DEFAULT 0 CHECK (uncapped IN (0, 1)),
     started_by         TEXT    NOT NULL DEFAULT 'yardd',
-    stop_requested_at  INTEGER, cost_usd REAL, cost_per_session INTEGER CHECK (cost_per_session IN (0, 1)), session_id INTEGER REFERENCES sessions (id), standup INTEGER REFERENCES standups(id), permissions_refused INTEGER NOT NULL DEFAULT 0, last_context INTEGER,
+    stop_requested_at  INTEGER, cost_usd REAL, cost_per_session INTEGER CHECK (cost_per_session IN (0, 1)), session_id INTEGER REFERENCES sessions (id), standup INTEGER REFERENCES standups(id), last_context INTEGER,
     pass_post          INTEGER,
     wait_ticket        INTEGER,
     wait_why           TEXT,

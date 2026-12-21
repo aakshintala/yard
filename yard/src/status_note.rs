@@ -103,8 +103,7 @@ pub fn refusal(store: &Store, id: i64, command: &Command) -> Option<String> {
                 | ActivationCommand::Brief { .. }
                 | ActivationCommand::CompactNote
                 | ActivationCommand::Restore
-                | ActivationCommand::Restored { .. }
-                | ActivationCommand::Permission { .. },
+                | ActivationCommand::Restored { .. },
         } => None,
         Command::Post(PostArgs {
             to,
