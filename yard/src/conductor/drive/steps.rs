@@ -131,8 +131,15 @@ impl Conductor<'_> {
                         .unfinished_job(ticket.id, JobKind::Build)?
                         .is_none()
                 {
+                    // An open overlap wait owns this merge until it ends.
+                    // Check it before touching the worktree or recording
+                    // another preflight head.
+                    if let Some(Position::Wait { step, on }) =
+                        self.overlap_holds(ticket.id, step)?
+                    {
+                        return Err(Halt::Wait(step, on));
+                    }
                     let before = self.git.current_head(worktree)?;
-                    self.settle_overlap(ticket.id)?;
                     match self.git.merge_main(worktree)? {
                         MergeMain::Merged(commit) => {
                             self.append_new_merge(
