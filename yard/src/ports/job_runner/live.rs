@@ -966,8 +966,10 @@ pub struct LiveJobRunner {
 
 /// Lane tokens in memory, by job key.
 pub type Tokens = Arc<Mutex<HashMap<String, LaneToken>>>;
-/// Output identities are deliberately never persisted in job-writable state.
-pub type OutputRoots = Arc<Mutex<HashMap<String, (u64, u64)>>>;
+/// Output policy and identities are never persisted in job-writable state.
+/// A present `None` records a helper that did not opt in.
+pub type OutputRoots = Arc<Mutex<HashMap<PathBuf, Option<((u64, u64), super::OutputLimits)>>>>;
+static LOCAL_OUTPUT_ROOTS: LazyLock<OutputRoots> = LazyLock::new(OutputRoots::default);
 
 fn failed(message: String) -> PortError {
     PortError::Failed {

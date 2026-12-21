@@ -281,12 +281,18 @@ impl LiveJobRunner {
                 self.resumable_id(from)?;
             }
             self.write_order(key, order)?;
-            if order.kind == JobKind::Helper && order.outputs.is_some() {
-                let identity = outputs::root_identity(&dir).map_err(io_failed(&dir))?;
+            if order.kind == JobKind::Helper {
+                let policy = match &order.outputs {
+                    Some(limits) => Some((
+                        outputs::root_identity(&dir).map_err(io_failed(&dir))?,
+                        limits.clone(),
+                    )),
+                    None => None,
+                };
                 self.output_roots
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner)
-                    .insert(key.to_string(), identity);
+                    .insert(dir.clone(), policy);
             }
         }
         // The inputs on disk decide, whoever wrote them: the order a job dir

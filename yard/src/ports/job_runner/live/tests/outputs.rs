@@ -73,6 +73,62 @@ fn helpers_get_output_directory_and_manifest_only_when_opted_in() {
 }
 
 #[test]
+fn local_runners_share_policy_and_ignore_job_written_orders() {
+    for case in ["limits", "delete", "forge"] {
+        let setup = Setup::new("helper-output-policy");
+        let runner = setup.runner();
+        setup.record("DONE", "Collected.");
+        fs::write(setup.bin("hold"), "").unwrap();
+        fs::write(setup.bin("claude.pre"), "if [ -n \"${YARD_OUTPUT_DIR-}\" ]; then printf a > \"$YARD_OUTPUT_DIR/a\"; printf b > \"$YARD_OUTPUT_DIR/b\"; fi\n").unwrap();
+        let opted = case != "forge";
+        let spec = JobSpec {
+            kind: JobKind::Helper,
+            activation: Some(crate::ports::job_runner::ActivationJob {
+                outputs: opted.then_some(OutputLimits {
+                    files: 1,
+                    mb: 1,
+                    total_mb: 1,
+                }),
+                id: 9,
+                model: "example/reader".into(),
+                timeout_ms: 60_000,
+                token: String::new(),
+                compact_window_tokens: 0,
+                auto_mode_settings: None,
+            }),
+            ..setup.spec(JobKind::Helper)
+        };
+        let key = "t-0-helper-1000-1";
+        let job = runner.start(key, &spec).unwrap();
+        wait_for_file(&setup.bin("run-started"));
+        let dir = setup.root.join("state").join(key);
+        if case == "delete" {
+            fs::remove_file(dir.join(ORDER)).unwrap();
+        } else {
+            let mut order: serde_json::Value =
+                serde_json::from_slice(&fs::read(dir.join(ORDER)).unwrap()).unwrap();
+            order["outputs"] = serde_json::json!({"files": 100, "mb": 100, "total_mb": 100});
+            fs::write(dir.join(ORDER), serde_json::to_vec(&order).unwrap()).unwrap();
+        }
+        fs::write(setup.bin("release"), "").unwrap();
+        assert_eq!(
+            runner.wait_for(&job, MINUTE).unwrap(),
+            Some(JobState::Succeeded)
+        );
+        // A different local runner is what the service uses to read results.
+        setup.runner().result(&job).unwrap();
+        if opted {
+            let manifest: Manifest =
+                serde_json::from_slice(&fs::read(dir.join(MANIFEST)).unwrap()).unwrap();
+            assert_eq!(manifest.kept.len(), 1, "{case}");
+            assert_eq!(manifest.skipped[0].reason, "over file count");
+        } else {
+            assert!(!dir.join(MANIFEST).exists());
+        }
+    }
+}
+
+#[test]
 fn a_helper_removing_out_still_succeeds_with_an_empty_manifest() {
     let setup = Setup::new("helper-output-missing");
     let runner = setup.runner();

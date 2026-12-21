@@ -251,6 +251,15 @@ pub(super) fn finish(
     limits: &OutputLimits,
     expected: Option<(u64, u64)>,
 ) -> io::Result<()> {
+    finish_with_hook(dir, limits, expected, || {})
+}
+
+fn finish_with_hook(
+    dir: &Path,
+    limits: &OutputLimits,
+    expected: Option<(u64, u64)>,
+    before_rename: impl FnOnce(),
+) -> io::Result<()> {
     let root = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -275,6 +284,7 @@ pub(super) fn finish(
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
+        before_rename();
         // SAFETY: both names are valid C strings rooted at the job directory.
         if unsafe {
             libc::renameat(

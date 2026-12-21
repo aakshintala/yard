@@ -46,6 +46,26 @@ fn collect(job: &Job, limits: &OutputLimits, listed: impl FnOnce()) -> Manifest 
 }
 
 #[test]
+fn rename_failure_is_returned_and_temporary_file_is_removed() {
+    let job = Job::new();
+    let error = finish_with_hook(&job.0, &limits(), Some(job.1), || {
+        fs::create_dir(job.0.join(MANIFEST)).unwrap();
+    })
+    .unwrap_err();
+    assert!(matches!(
+        error.raw_os_error(),
+        Some(libc::EISDIR) | Some(libc::ENOTDIR)
+    ));
+    assert!(!fs::read_dir(&job.0).unwrap().any(|entry| {
+        entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")
+    }));
+}
+
+#[test]
 fn publishing_replaces_planted_directories_and_returns_errors() {
     for populated in [false, true] {
         let job = Job::new();

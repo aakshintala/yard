@@ -31,7 +31,7 @@ impl LiveJobRunner {
             config,
             git,
             tokens: Tokens::default(),
-            output_roots: OutputRoots::default(),
+            output_roots: LOCAL_OUTPUT_ROOTS.clone(),
             through_tool: false,
             send_mid_run: true,
             build_threads: None,

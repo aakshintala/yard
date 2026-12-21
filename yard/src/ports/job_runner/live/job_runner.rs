@@ -348,20 +348,25 @@ impl JobRunner for LiveJobRunner {
             usage
         };
         let ended = self.ended_record(key, Duration::ZERO)?;
-        if ended.is_some()
-            && kind == JobKind::Helper
-            && let Some(order) = fs::read_to_string(dir.join(ORDER))
-                .ok()
-                .and_then(|text| serde_json::from_str::<Order>(&text).ok())
-            && let Some(limits) = order.outputs
-        {
-            let expected = self
+        if ended.is_some() && kind == JobKind::Helper {
+            let policy = self
                 .output_roots
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .get(key)
-                .copied();
-            if let Err(error) = outputs::finish(&dir, &limits, expected) {
+                .get(&dir)
+                .cloned();
+            let collect = match policy {
+                Some(Some((identity, limits))) => Some((limits, Some(identity))),
+                Some(None) => None,
+                None => fs::read_to_string(dir.join(ORDER))
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<Order>(&text).ok())
+                    .and_then(|order| order.outputs)
+                    .map(|limits| (limits, None)),
+            };
+            if let Some((limits, expected)) = collect
+                && let Err(error) = outputs::finish(&dir, &limits, expected)
+            {
                 eprintln!("could not publish helper output manifest: {error}");
             }
         }
