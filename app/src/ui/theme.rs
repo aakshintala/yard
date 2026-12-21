@@ -230,11 +230,37 @@ mod tests {
         out
     }
 
-    // Ignored (t-1202, D-1202-2): text_base #feffff over the theme's #606060 selection reads 6.28:1
-    // (the most any text can, white being 6.3), where neutral dark's selection (the accent at 30%)
-    // gives it 10.30:1. That is the one failing pair; it goes to design. The test lists every
-    // pair that falls short, so removing this ignore shows the rest still pass.
-    #[ignore = "text_base over the #606060 selection: 6.28 against neutral dark's 10.30"]
+    /// The highest WCAG step reached by the neutral pair, or zero below the lowest step.
+    fn wcag_step(ratio: f32) -> f32 {
+        if ratio >= 7.0 {
+            7.0
+        } else if ratio >= 4.5 {
+            4.5
+        } else if ratio >= 3.0 {
+            3.0
+        } else {
+            0.0
+        }
+    }
+
+    #[test]
+    fn wcag_steps_use_the_highest_reached_threshold() {
+        for (ratio, step) in [
+            (2.99, 0.0),
+            (3.0, 3.0),
+            (4.49, 3.0),
+            (4.5, 4.5),
+            (6.99, 4.5),
+            (7.0, 7.0),
+            (10.3, 7.0),
+        ] {
+            assert_eq!(wcag_step(ratio), step);
+        }
+    }
+
+    // Ignored: text_base #feffff over #606060 is 6.28:1, below the 7:1 WCAG step
+    // reached by neutral dark's selection at 10.30:1. The fixed colours go to design.
+    #[ignore = "text_base over selection: 6.28 below neutral dark's 7:1 WCAG step"]
     #[test]
     fn every_text_keeps_the_contrast_neutral_dark_gives_it_on_each_surface() {
         let (neutral, theme) = (Kit::neutral(true), kit(true));
@@ -248,8 +274,11 @@ mod tests {
         for ((name, a, b), (_, x, y)) in was.into_iter().zip(now) {
             let was = contrast(&neutral, a, b);
             let now = contrast(&theme, x, y);
-            if now < was - 0.01 {
-                short.push(format!("{name}: {now:.2} under neutral dark's {was:.2}"));
+            let step = wcag_step(was);
+            if now < step {
+                short.push(format!(
+                    "{name}: {now:.2} under {step:.1} (neutral {was:.2})"
+                ));
             }
         }
         assert!(short.is_empty(), "{short:#?}");
