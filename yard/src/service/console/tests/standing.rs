@@ -498,6 +498,73 @@ fn a_standing_topic_stays_direct_with_a_third_subscriber_or_a_triage_note_root()
     );
 }
 
+#[test]
+fn a_split_with_three_subscribers_stays_direct_until_channelled() {
+    let (world, _) = enrolled_with("split-three-direct", false);
+    world
+        .store
+        .open_standing_topics(&world.config.role_names())
+        .unwrap();
+    let standing = world.store.standing_topic("flywheel").unwrap().unwrap();
+    let message = world
+        .store
+        .new_post(&NewPost {
+            addressee: None,
+            reply_to: Some(standing),
+            ..post("owner", "all", PostKind::Post, Some(standing), "A subject")
+        })
+        .unwrap()
+        .id;
+    world
+        .store
+        .new_post(&NewPost {
+            addressee: None,
+            reply_to: Some(message),
+            ..post(
+                "switchyard",
+                "all",
+                PostKind::Post,
+                Some(standing),
+                "A reply",
+            )
+        })
+        .unwrap();
+    assert_eq!(world.store.topic(standing).unwrap().subscribers.len(), 3);
+    world.store.place_topic(message, None, "owner").unwrap();
+    let read = json_of(&world, &format!("/api/topics/{message}"));
+    assert_eq!(read["place"], "flywheel", "{read}");
+    assert_eq!(read["direct_role"], "flywheel", "{read}");
+    assert_eq!(read["direct_split"], true, "{read}");
+    assert!(listed(&json_of(&world, "/api/direct/flywheel"), message).is_some());
+    assert!(listed(&json_of(&world, "/api/topics?general=1&state=any"), message).is_none());
+    let nav = json_of(&world, "/api/nav");
+    let direct = nav["direct"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["role"] == "flywheel")
+        .unwrap();
+    assert!(direct["unread"].as_u64().unwrap() >= 1, "{nav}");
+    world
+        .store
+        .open_work(&crate::store::NewWork {
+            slug: "work".into(),
+            name: "Work".into(),
+            scope: "A channel".into(),
+            keeper: None,
+            by: "owner".into(),
+        })
+        .unwrap();
+    world
+        .store
+        .place_topic(message, Some("work"), "owner")
+        .unwrap();
+    let read = json_of(&world, &format!("/api/topics/{message}"));
+    assert_eq!(read["place"], "#work", "{read}");
+    assert!(listed(&json_of(&world, "/api/direct/flywheel"), message).is_none());
+    assert!(listed(&json_of(&world, "/api/topics?general=1&state=any"), message).is_none());
+}
+
 /// A thread inside a standing topic keeps its own title and is placed
 /// "Direct · <role>"; the standing topic itself is named by its role in
 /// the inbox, search and a ticket's page (t-1257).

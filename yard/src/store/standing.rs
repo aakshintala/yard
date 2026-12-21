@@ -89,6 +89,14 @@ impl Store {
             .optional()?)
     }
 
+    /// The role of an unchannelled topic split from a standing conversation.
+    pub fn split_direct_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT s.role FROM direct_splits s JOIN posts p ON p.id = s.root WHERE s.root = ?1 AND p.work IS NULL",
+            [topic], |row| row.get(0),
+        ).optional()?)
+    }
+
     /// The role whose standing topic has root `topic`, if it is one.
     pub fn standing_role(&self, topic: i64) -> Result<Option<String>, StoreError> {
         Ok(self

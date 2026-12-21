@@ -394,6 +394,11 @@ impl Store {
             )));
         }
         check_name(by)?;
+        if let Some(role) = self.standing_role(id)? {
+            return Err(StoreError::Board(format!(
+                "this is {role}'s Direct conversation; place one of its messages instead"
+            )));
+        }
         let tx = self.join()?;
         // A thread inside a Direct conversation leaves it first (D-998-1).
         self.split_dm_thread(id, by)?;

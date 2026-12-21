@@ -531,6 +531,8 @@ struct Thread {
     /// The role it is Direct with by what it is, not by who subscribes
     /// (t-1257): the role of the standing topic it is, or a thread inside.
     standing: Option<String>,
+    /// Role recorded for an unchannelled split, which is not itself a conversation.
+    split_role: Option<String>,
     /// It is a thread inside a standing topic (D-998-1), not the topic.
     inside: bool,
 }
@@ -542,9 +544,11 @@ impl Thread {
         let dm = store.dm_marks(root, &topic.replies)?;
         let inside = dm::standing_of(store, &topic)?;
         let standing = store.standing_role(inside.unwrap_or(root))?;
+        let split_role = store.split_direct_role(root)?;
         let topic = without_events(topic);
         Ok(Thread {
             standing,
+            split_role,
             inside: inside.is_some(),
             work: store.work_of(root)?,
             key: store.key_of(root)?,
@@ -569,6 +573,9 @@ impl Thread {
         }
         if let Some(work) = &self.work {
             return format!("#{}", work.slug);
+        }
+        if let Some(role) = &self.split_role {
+            return role.clone();
         }
         self.topic
             .subscribers
@@ -609,6 +616,9 @@ impl Thread {
         if let Some(standing) = &self.standing {
             return standing == role;
         }
+        if let Some(split) = &self.split_role {
+            return split == role;
+        }
         direct_with(
             self.work.is_none(),
             &self.topic.subscribers,
@@ -627,12 +637,15 @@ impl Thread {
     /// The role it is Direct with: its standing topic's, else the first of
     /// `roles` its subscribers make it Direct with.
     fn direct_role(&self, roles: &[&str]) -> Option<String> {
-        self.standing.clone().or_else(|| {
-            roles
-                .iter()
-                .find(|role| self.direct_with(role))
-                .map(|role| role.to_string())
-        })
+        self.standing
+            .clone()
+            .or_else(|| self.split_role.clone())
+            .or_else(|| {
+                roles
+                    .iter()
+                    .find(|role| self.direct_with(role))
+                    .map(|role| role.to_string())
+            })
     }
 
     /// Whether `post` is a standing topic's root: `yardd`'s note, never
@@ -1208,7 +1221,8 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         // Where it is placed, as the inbox gives it (t-1257).
         "place": thread.place(),
         // The role of the standing topic it is, or is in: whom a reply in it is to (t-1147).
-        "direct_role": store.standing_role(direct_in.unwrap_or(topic.root.id))?,
+        "direct_role": thread.standing.clone().or_else(|| thread.split_role.clone()),
+        "direct_split": thread.split_role.is_some(),
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],
         "refs": super::refs::of(store, &topic)?,
