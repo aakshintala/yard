@@ -54,6 +54,7 @@ pub fn fake_worker_jobs(
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     assert!(shared.workers.insert(connection));
     peer

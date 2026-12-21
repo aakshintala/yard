@@ -199,6 +199,15 @@ impl Lanes for LiveLanes {
         Ok(live.git.exists_on_base(repo, path)?)
     }
 
+    fn base_dir(
+        &self,
+        repo: &str,
+        dir: &str,
+    ) -> Result<Vec<crate::ports::git::DirFile>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.git.base_dir(repo, dir)?)
+    }
+
     fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(live.git.commit_on_base(repo, commit)?)

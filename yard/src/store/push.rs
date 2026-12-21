@@ -52,8 +52,7 @@ impl PushDevice {
     }
 }
 
-/// The three switches, under More, "Notifications". `push_settings` still
-/// has a `permission` column, read by nothing (t-1185 drops it).
+/// The three switches, under More, "Notifications".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PushSwitches {

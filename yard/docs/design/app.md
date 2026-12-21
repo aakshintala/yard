@@ -196,7 +196,7 @@ At first launch the app shows one field: the console's address.
 
 ## Sign-in
 
-The app signs in with the passkey the console already holds. Reads need no sign-in, as on the page.
+The app signs in with the passkey the console already holds. Every read wants a reader, as on the page (`console-api.md`, "Every read wants a reader"): every request to the console carries the kept session's token, and a read that answers 401 `sign_in` opens the sheet below, as a write does. A 403 `forbidden` opens none.
 
 - The app asks `POST /auth/login/options`, has the device produce the assertion, and posts it as the page does. A signed write uses `POST /auth/challenge` the same way.
 - `yardd` answers a sign-in from the app with a session token. The app keeps it in the Keychain and sends it as `Authorization: Bearer`. A request that carries one is not held to the `Origin` rule, which exists for browsers; every other rule on a write stands.
@@ -223,14 +223,16 @@ The owner signed in once on each device; on the Mac, the owner first ran `sudo s
 
 ### The sign-in sheet
 
-- It opens when a write is answered 401 `sign_in`. Title "Sign in to Yard", the line "Use your passkey to continue.", and the buttons "Sign in" and "Cancel", with "Enrol with a code" under them. That button is always offered: a device cannot know whether another device's passkey syncs to it, so one rule covers a device with no passkey and a device whose passkey is not among the others.
+- It opens when a write or a read is answered 401 `sign_in`: no credential, or an expired session. A 403 `forbidden` (a token whose scope does not reach the read) opens no sheet. Title "Sign in to Yard", the line "Use your passkey to continue.", and the buttons "Sign in" and "Cancel", with "Enrol with a code" under them. That button is always offered: a device cannot know whether another device's passkey syncs to it, so one rule covers a device with no passkey and a device whose passkey is not among the others.
 - "Sign in" asks `POST /auth/login/options` and then the device: the sign-in route above, which `console-api.md` (Sign in) gives. `POST /auth/challenge` is not used here: it is the signed write's route (Each signed write) and answers 401 `sign_in` to a request with no live session (`console-api.md`), so it cannot start one.
 - The owner cancels the device's prompt: the sheet stays, with "Sign-in was cancelled."
 - 409: "No passkey is registered for Yard yet.", and "Sign in" is not offered; "Enrol with a code" is.
 - 503: "Yard cannot sign you in right now. Try again in a moment."
 - No answer: "Cannot reach Yard. Check that this device is on the tailnet."
 - Success: the sheet closes and the write that was refused is sent once more, by itself, once. If that is also refused, nothing is sent again and "Not sent: sign in to Yard first" shows.
-- "Cancel": the sheet closes, the draft is kept, and "Not sent: sign in to Yard first" shows. That line shows in no other case. A sign-in still waiting on the device's prompt when the owner cancels is ended with the sheet: its answer, when it comes, changes nothing, and a sheet opened since is not closed by it.
+- "Cancel": the sheet closes, the draft is kept, and "Not sent: sign in to Yard first" shows. That line shows in no other case.
+- A sheet a read opened: success closes it and Home reads again; the other screens read again on their own schedule. "Cancel" closes it, and no read opens it again until the app comes back to the front or the address changes, so a read on Home's schedule does not ask every 10 seconds. A read refused while the kept session is still being read back from the Keychain at launch opens no sheet: Home reads again once it is back.
+- A ticket's sessions and their search keep their own "Sign in" button (Sessions) and open no sheet by themselves. A sign-in still waiting on the device's prompt when the owner cancels is ended with the sheet: its answer, when it comes, changes nothing, and a sheet opened since is not closed by it.
 - Each failure line is announced to VoiceOver when it appears. The sheet's buttons are reached by the keyboard on the Mac.
 
 ### When the console moved
@@ -481,6 +483,19 @@ The Tickets place (console-api.md, Tickets) is built from `GET /api/tickets` (t-
 System and Tickets keep their last read that landed, by origin, for as long as the app runs (t-1178). Opening either again draws that read at once while its own read is under way, and the read replaces it in place when it lands; until then System's ages run on from the kept read as they do between polls. A read that fails keeps the kept one drawn, System marking `yardd` not answering as of when it was read, so "Could not read System" or "Could not read the tickets" shows only when no read has landed since the app started. The copy is in memory only: a launch starts with none.
 
 The System and Tickets reads wait up to 30 seconds for an answer, where every other read waits 10 (D-1178-2): the server's heavy reads were measured at 9.4 s, and the cache does not help a first open.
+
+## When Home shows Down
+
+Home reads the nav, Needs you and the inbox every 10 s (t-1258). The health dot shows Down, and the System row its word, when three reads in a row fail (the first and two retries), at launch or after a read that landed. One failed or slow read shows no Down: before any read has landed Home shows Loading, and after one it keeps the board as it was.
+
+How the app recovers, with no relaunch:
+
+- A failed read (an error status, no answer, or the client's 10 s timeout) is read again after 1 s, then 2, 4 and 8 s, then every 10 s, the page's own schedule. The first read that lands clears Down and returns to the 10 s schedule.
+- A read whose answer never lands (a connection a `yardd` restart or a network change dropped mid-read) is given up 35 s after it started, the three requests at the client's limit each and some. It counts as a failed read and a new read starts; the lost answer, if it ever lands, is dropped.
+- Coming back to the screen or the front reads at once, whatever Home's health, giving up the read that is out.
+- With the Mac's window closed no frame runs, so the nav read's 35 s is counted in the closed 10 s ticks that find it still out: the fourth gives it up and reads again.
+
+The app holds no stream or socket open: each read is its own request on a pooled client, so nothing held from before a restart is reused past its timeout.
 
 ## Reports in the app
 

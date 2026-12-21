@@ -836,7 +836,7 @@ fn state_any_pages_open_and_closed_together_by_the_last_post() {
     let mut seen: Vec<i64> = page.into_iter().chain(ids(&rest)).collect();
     seen.sort_unstable();
     assert_eq!(seen, made);
-    assert_eq!(status(&get(world.addr, "/api/topics?state=some")), "400");
+    assert_eq!(status(&owner_get(&world, "/api/topics?state=some")), "400");
 }
 
 #[test]
@@ -895,9 +895,9 @@ fn direct_reads_the_owners_threads_with_a_role_as_rows_30_to_a_page_in_started_o
         json_of(&world, "/api/direct/switchyard")["topics"],
         json!([])
     );
-    assert_eq!(status(&get(world.addr, "/api/direct/nobody")), "404");
+    assert_eq!(status(&owner_get(&world, "/api/direct/nobody")), "404");
     assert_eq!(
-        status(&get(world.addr, "/api/direct/flywheel?before=x")),
+        status(&owner_get(&world, "/api/direct/flywheel?before=x")),
         "400"
     );
 }
@@ -958,7 +958,10 @@ fn rows_carry_the_root_text_and_repliers_and_order_started_pages_by_before() {
         (&short["root_text"], &short["root_more"], &short["repliers"]),
         (&json!("Short 3."), &json!(false), &json!([]))
     );
-    assert_eq!(status(&get(world.addr, "/api/topics?order=newest")), "400");
+    assert_eq!(
+        status(&owner_get(&world, "/api/topics?order=newest")),
+        "400"
+    );
 }
 
 /// Started order is the order roots were made, by root id, the same as the
@@ -2694,23 +2697,6 @@ fn a_ticket_read_lists_the_threads_that_name_it() {
         ))
         .unwrap()
         .id;
-    // A permission request's thread is shown nowhere (D-1184-1), even when
-    // its reason names the ticket.
-    let activation =
-        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
-    let ask = crate::store::PermissionAsk {
-        activation,
-        tool: "Bash".to_string(),
-        input: "git push".to_string(),
-        removed: 0,
-        reason: "t-45 needs the push".to_string(),
-        session: None,
-        input_hash: "h".to_string(),
-    };
-    assert!(matches!(
-        world.store.ask_permission(&ask, 600_000, 5).unwrap(),
-        crate::store::Asked::Waiting(_)
-    ));
     let read = json_of(&world, &format!("/api/tickets/{ticket}"));
     assert_eq!(
         read["threads"],

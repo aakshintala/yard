@@ -214,7 +214,7 @@ fn generals_shelf_holds_threads_in_no_channel_and_an_unknown_slug_is_404() {
         "/api/works//shelf",
         "/api/works/a/b/shelf",
     ] {
-        assert_eq!(status(&get(world.addr, path)), "404", "{path}");
+        assert_eq!(status(&owner_get(&world, path)), "404", "{path}");
     }
 }
 

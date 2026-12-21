@@ -19,7 +19,7 @@ fn pushed(world: &World, destination: &str, ok: bool, at: i64) {
 }
 
 fn system(world: &World) -> Value {
-    serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap()
+    serde_json::from_str(body(&owner_get(world, "/api/system"))).unwrap()
 }
 
 fn pushes(value: &Value) -> Vec<(String, Value, Value)> {

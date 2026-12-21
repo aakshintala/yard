@@ -665,12 +665,12 @@ pub(super) fn top_shown(st: &mut State) {
     }
 }
 
-fn edit(st: &mut State) -> &mut TextEdit {
+/// The box's hook: `None` while its channel slides off the stack, still drawn (t-1255).
+fn edit(st: &mut State) -> Option<&mut TextEdit> {
     let phone = st.device.phone;
-    // The box is drawn only on its screen, which is on the stack while it is drawn.
-    let edit = &mut find(st).expect("the box is drawn on its channel").draft.edit;
+    let edit = &mut find(st)?.draft.edit;
     rich::ensure(edit, phone);
-    edit
+    Some(edit)
 }
 
 /// The box's text, while its channel is open.
@@ -2387,5 +2387,29 @@ pub(crate) mod tests {
         assert_eq!(held(&mut rt), (0, 0), "it was there: the file left the draft");
         assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
         assert_eq!(sent(&fake).len(), 1, "nothing is sent again");
+    }
+
+    /// t-1255: while a pop slides, the leaving channel is drawn but off the stack, and Rune calls
+    /// the focused box's edit hook as focus moves to the screen below. The hook must not assume
+    /// its channel is open.
+    #[test]
+    fn the_box_edit_hook_survives_its_channel_sliding_off_the_stack() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        // The tests' stack finishes a pop at once; the app's slides.
+        rt.update(|st, _| st.nav.set_transition_duration(rune_kit::shell::DEFAULT_TRANSITION_SECS));
+        crate::ui_tests::tap(&mut rt, "compose-text");
+        rt.frame(1.0 / 60.0);
+        rt.update(|st, _| crate::ui::back(st));
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    /// t-1255: the box's edit hook gives nothing, and does not panic, with no channel open.
+    #[test]
+    fn the_box_edit_hook_is_none_with_no_channel_open() {
+        let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
+        assert!(edit(&mut rt.state).is_none());
     }
 }

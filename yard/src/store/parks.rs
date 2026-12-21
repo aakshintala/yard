@@ -1561,6 +1561,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "pipeline_changed" => "Its pipeline changed under it: place it at a node",
         "evicted" => "Its lane went to the fix of a red main; yardd gives it back",
         "too_big" => "The change is too big: split it, or rule that it stays whole",
+        "plan_review" => "Its plan waits on your review: accept, rule, split or replan",
         _ => "Work stopped and needs a decision",
     }
 }

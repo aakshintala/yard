@@ -151,3 +151,48 @@ fn plan_verify_takes_the_planner_s_family_only_as_its_last_entry() {
     let then_c = models(&format!("[{}, {}]", entry("b"), entry("c")));
     has(&loaded.plan_family_refusals(&then_c), "v-b is of family b");
 }
+
+/// `PLANNED` with a `plan_review` park between `plan_verify` and `build`,
+/// for needs-plan tickets (t-1260).
+fn reviewed() -> String {
+    PLANNED
+        .replace(
+            "limit = { park = 3, reason = \"round_limit\" }\ndone = \"build\"",
+            "limit = { park = 3, reason = \"round_limit\" }\ndone = \"plan_review\"",
+        )
+        .replace(
+            "[pipeline.p.build]",
+            "[pipeline.p.plan_review]\ntype = \"park\"\nreason = \"plan_review\"\n\
+             when = { label = \"needs-plan\" }\nreleased = \"build\"\n\n[pipeline.p.build]",
+        )
+}
+
+/// A `plan_review` park after the plan nodes loads, with its `when`.
+#[test]
+fn a_plan_review_park_after_plan_verify_loads_with_its_when() {
+    let loaded = load(&reviewed()).unwrap();
+    let review = loaded.get("p").unwrap().node("plan_review").unwrap();
+    assert_eq!(review.kind, NodeType::Park);
+    assert_eq!(review.reason, Some(ParkReason::PlanReview));
+    assert!(
+        matches!(review.when, Some(When::Label(label)) if label == "needs-plan"),
+        "{:?}",
+        review.when
+    );
+    assert_eq!(review.edge("released"), Some("build"));
+}
+
+/// Load refuses a `plan_review` park a path from the start reaches with no
+/// plan node before it.
+#[test]
+fn load_refuses_a_plan_review_park_with_no_plan_node_before_it() {
+    let first = PLANNED.replace(
+        "[pipeline.p.plan]",
+        "[pipeline.p.plan_review]\ntype = \"park\"\nreason = \"plan_review\"\n\
+         released = \"plan\"\n\n[pipeline.p.plan]",
+    );
+    has(
+        &refused(&first),
+        "plan_review: a plan_review park comes after a plan node on every path",
+    );
+}

@@ -383,6 +383,7 @@ impl Connection {
                 check_env,
                 test_threads,
                 os,
+                ..
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
@@ -492,9 +493,9 @@ pub struct Workers {
     /// What each host's worker last sent of itself in this run, kept after
     /// it drops: `worker` on `GET /api/system`.
     sent: Mutex<HashMap<String, WorkerSent>>,
-    /// Each host's latest `only_marked` in this run, kept after its worker
-    /// drops: a stop while it is down reads it (worker.md section 5).
-    marked: Mutex<HashMap<String, bool>>,
+    /// Each host's latest `split` in this run, kept after its worker drops:
+    /// a stop while it is down reads it (worker.md section 5).
+    split: Mutex<HashMap<String, bool>>,
     /// Where connect and disconnect times come from; the wall clock unless a
     /// test sets one.
     stamp: Mutex<Option<Arc<dyn Fn() -> i64 + Send + Sync>>>,
@@ -529,7 +530,7 @@ impl Default for Workers {
             addrs: Mutex::default(),
             up: Mutex::default(),
             sent: Mutex::default(),
-            marked: Mutex::default(),
+            split: Mutex::default(),
             stamp: Mutex::new(None),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
@@ -632,30 +633,31 @@ impl Workers {
     pub fn heard(&self, host: &str, message: &Message) {
         if let Message::Capacity {
             test_threads,
-            only_marked,
+            split,
             ..
         } = *message
         {
-            self.note_capacity(host, test_threads, only_marked);
+            self.note_capacity(host, test_threads, split);
         }
     }
 
-    /// Note the `test_threads` and `only_marked` of `host`'s worker's latest
+    /// Note the `test_threads` and `split` of `host`'s worker's latest
     /// `capacity`.
-    pub fn note_capacity(&self, host: &str, threads: Option<u32>, only_marked: bool) {
+    pub fn note_capacity(&self, host: &str, threads: Option<u32>, split: bool) {
         if let Some(entry) = self.lock_sent().get_mut(host) {
             entry.threads = threads;
         }
-        self.marked
+        self.split
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(host.to_string(), only_marked);
+            .insert(host.to_string(), split);
     }
 
-    /// The `only_marked` of `host`'s worker's latest `capacity` in this run,
-    /// connected or not; `None` if none was heard.
-    pub fn marked(&self, host: &str) -> Option<bool> {
-        self.marked
+    /// The `split` of `host`'s worker's latest `capacity` in this run,
+    /// connected or not: whether its jobs run as a user other than the
+    /// worker's. `None` if none was heard.
+    pub fn split(&self, host: &str) -> Option<bool> {
+        self.split
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(host)

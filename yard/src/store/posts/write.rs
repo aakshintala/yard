@@ -365,7 +365,6 @@ impl Store {
                     "only yardd writes a post of kind event, inside a topic".into(),
                 ));
             }
-            (PostKind::Permission, _) => return Err(StoreError::PermissionByPost),
             (PostKind::Answer, None) => return Err(StoreError::AnswerWithoutQuestion),
             (PostKind::Answer, Some(id)) => {
                 let (addressee, root) = self.answer_rules(new, id, seen)?;

@@ -847,6 +847,20 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// The files directly in `dir` on `repo`'s base branch, read in this
+    /// box's own clone after a fetch (the quarantine read, t-1228).
+    fn base_dir(
+        &self,
+        repo: &str,
+        dir: &str,
+    ) -> Result<Vec<crate::ports::git::DirFile>, ConductorError> {
+        let _ = (repo, dir);
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: "this yardd has no git, so cannot read the base branch".to_string(),
+        }))
+    }
+
     /// Whether `commit` is on `repo`'s base branch, read in this box's own
     /// clone after a fetch (`yard tools deploy`).
     fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, ConductorError> {

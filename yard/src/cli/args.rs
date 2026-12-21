@@ -1257,16 +1257,6 @@ pub enum ActivationCommand {
         #[arg(long, requires = "quality")]
         day: Option<String>,
     },
-    /// A tool call a role's session asks the owner for: run by `yard
-    /// supervise` with the activation's token (harness.md, H12). It sits
-    /// here, not at the top: a variant of the root `Command` adds its
-    /// builder's whole frame to the one clap builds the parser in, and a
-    /// debug test thread's stack has no room left for it.
-    #[command(hide = true)]
-    Permission {
-        #[command(subcommand)]
-        command: permission::PermissionCommand,
-    },
 }
 
 /// An activation id: `A-<n>` or `<n>`.

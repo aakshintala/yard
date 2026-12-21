@@ -225,7 +225,6 @@ fn start_helper(
             token: String::new(),
             // Nor does it compact: its environment carries no window.
             compact_window_tokens: 0,
-            permission_wait_secs: None,
             // Nor does it ratify: no auto-mode rules.
             auto_mode_settings: None,
         }),

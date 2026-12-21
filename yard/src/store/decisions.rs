@@ -282,6 +282,13 @@ impl Decision {
 }
 
 impl Store {
+    /// Whether the ticket's open park is `plan_review`: a role's plain
+    /// unpark of it accepts the plan, and needs no reason (pipeline.md,
+    /// the plan step; t-1260).
+    pub fn parked_plan_review(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(open_park(&self.events(ticket)?) == Some(ParkReason::PlanReview))
+    }
+
     /// Record a decision on `ticket`, made by `decided_by`, and return it
     /// with its number. A decision given `ratified_by` is ratified now.
     pub fn record_decision(
@@ -400,8 +407,8 @@ impl Store {
 
     /// `yard ticket place`: append `ticket.placed` with `node`, `by` and
     /// `decision`, after `check` reads the record, in one transaction. When
-    /// the open park is a `pipeline_changed` one the placement is its
-    /// remedy, and it is released in the same transaction, as a bare
+    /// the open park is a `pipeline_changed` one, or a `plan_review` one a
+    /// replan answers (t-1260), the placement is its remedy, and it is released in the same transaction, as a bare
     /// unpark by `by` releases it.
     pub fn place_ticket(
         &self,
@@ -421,7 +428,10 @@ impl Store {
         };
         let (name, payload) = placed.to_record()?;
         let mut written = vec![self.append_event(ticket, &name, &payload)?];
-        if open_park(&rows) == Some(ParkReason::PipelineChanged) {
+        if matches!(
+            open_park(&rows),
+            Some(ParkReason::PipelineChanged | ParkReason::PlanReview)
+        ) {
             written.push(self.unpark(ticket, by, || Ok(()))?);
         }
         if let Some(tx) = tx {

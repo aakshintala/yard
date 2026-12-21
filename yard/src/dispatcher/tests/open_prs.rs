@@ -255,6 +255,7 @@ fn a_host_that_disconnects_lowers_the_limit_at_once() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     assert!(rig.shared.workers.insert(connection.clone()));
     for (title, pr) in [("a", 1), ("b", 2), ("c", 3)] {

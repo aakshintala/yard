@@ -111,6 +111,11 @@ fn before(config: &Config, repo: &str, reason: &str, case: &Case) -> String {
             }
         }
     }
+    // Added after the repo's role (t-1260): it had no route before, so it
+    // goes where it goes now.
+    if reason == "plan_review" {
+        return routing.taker(reason, None, None, Some(repo));
+    }
     if !matches!(reason, "spec_gap" | "host_fit")
         && let Some(role) = routing.parks.get(reason)
     {

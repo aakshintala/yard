@@ -262,8 +262,7 @@ impl Store {
         }
     }
 
-    /// Whether `post`, in no topic, is a root: a question or a permission
-    /// request, or a post, decision, alert or park recorded as a root when
+    /// Whether `post`, in no topic, is a root: a question, or a post, decision, alert or park recorded as a root when
     /// written (an alert to the owner written since topics had members, one
     /// from `yardd` to a role written since Amendment 15, a park written
     /// before a park's notice went in no thread). A post recording a press
@@ -271,7 +270,7 @@ impl Store {
     pub fn is_root(&self, post: &Post) -> Result<bool, StoreError> {
         Ok(post.topic.is_none()
             && match post.kind {
-                PostKind::Question | PostKind::Permission => true,
+                PostKind::Question => true,
                 // A decision written since R19 (roles.md section 2b) is a
                 // root: its ratification and objections reply in it.
                 PostKind::Post | PostKind::Decision | PostKind::Alert | PostKind::Park => {
@@ -297,7 +296,7 @@ impl Store {
     /// Resolve the thread `id` is in: `yardd`'s `event` with detail
     /// [`RESOLVED_DETAIL`] and `text` (when given) as its clearing line,
     /// replying to `id`. A thread is never closed (console-api.md, The
-    /// board): this settles it, so its park, permission request or alert
+    /// board): this settles it, so its park or alert
     /// leaves Needs you and the thread reads as resolved, and posts into it
     /// go on. `yardd` resolves by its own rules when a cause ends. Beside
     /// it, a stand-up's chair (and the owner) resolves the stand-up, which

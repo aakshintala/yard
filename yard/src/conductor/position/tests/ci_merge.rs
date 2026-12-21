@@ -185,6 +185,7 @@ fn a_merge_before_a_rerun_keeps_the_lane_s_job_with_a_repair_of_its_own() {
     events.push(Event::MainMergedBeforeRerun {
         commit: sha("m1"),
         failed: Vec::new(),
+        check_failed: Vec::new(),
     });
     let facts = Facts::fold(&events);
     assert_eq!(facts.head, Some(sha("m1")));
@@ -464,6 +465,7 @@ fn a_merge_of_main_edited_by_hand_gets_a_resolution_review_whose_findings_are_fi
         Event::MainMergedBeforeRerun {
             commit: sha("h1"),
             failed: Vec::new(),
+            check_failed: Vec::new(),
         },
     ] {
         let mut events = up_to_review(&[]);
@@ -757,6 +759,7 @@ fn a_check_repair_after_the_verify_is_reviewed_before_merge() {
     events.push(Event::MainMergedBeforeRerun {
         commit: sha("m1"),
         failed: Vec::new(),
+        check_failed: Vec::new(),
     });
     events.push(Event::CheckFailed {
         job: JobId(7),
@@ -959,6 +962,7 @@ fn merged_after_a_failure(tests: &[&str]) -> Vec<Event> {
     events.push(Event::MainMergedBeforeRerun {
         commit: sha("m1"),
         failed: tests.iter().map(|test| test.to_string()).collect(),
+        check_failed: Vec::new(),
     });
     events
 }

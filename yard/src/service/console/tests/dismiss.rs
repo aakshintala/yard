@@ -5,7 +5,7 @@ use super::passkey::{Authenticator, enrolled_with, request};
 use super::tickets::{json_of, ticket};
 use super::*;
 use crate::store::cards::Card;
-use crate::store::{Asked, NewPost, PermissionAsk, PostFilter, PostKind};
+use crate::store::{NewPost, PostFilter, PostKind};
 
 fn dismiss(world: &World, phone: &Authenticator, body: &str) -> (String, Value) {
     let answer = request(
@@ -151,35 +151,13 @@ fn a_park_or_a_permission_is_refused_and_nothing_is_written() {
         .unwrap()
         .expect("the park's notice")
         .id;
-    // A permission request's thread.
-    let activation =
-        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
-    let ask = PermissionAsk {
-        activation,
-        tool: "Bash".to_string(),
-        input: "git push origin v1.2".to_string(),
-        removed: 1,
-        reason: "The release needs the tag pushed.".to_string(),
-        session: None,
-        input_hash: "h".to_string(),
-    };
-    let Asked::Waiting(request) = world.store.ask_permission(&ask, 600_000, 5).unwrap() else {
-        panic!("over the limit");
-    };
-    let permission = request.post.unwrap();
     let before = needs_you(&world);
     assert!(before.contains(&alert), "{alert} in {before:?}");
-    // A permission request is in no read (D-1184-1), yet still refused.
-    assert!(!before.contains(&permission), "{before:?}");
     let posts = all_posts(&world);
 
     for (what, body) in [
         ("empty", r#"{"topics": []}"#.to_string()),
         ("park", format!(r#"{{"topics": [{alert}, {park}]}}"#)),
-        (
-            "permission",
-            format!(r#"{{"topics": [{alert}, {permission}]}}"#),
-        ),
         ("no post", format!(r#"{{"topics": [{alert}, 9999]}}"#)),
     ] {
         let (code, value) = dismiss(&world, &phone, &body);

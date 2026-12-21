@@ -332,6 +332,201 @@ fn a_held_ticket_with_a_stale_claim_is_not_a_stall() {
     assert!(!watched.open().contains(&format!("stall:{id}")));
 }
 
+/// The wait of a pass that ended at merge on `wait`, as the pass records it.
+fn at_merge(watched: &Watched, id: TicketId, wait: &Wait) {
+    let waiting = crate::dispatcher::wait_waiting(wait, false, None);
+    watched.store.wait_set(id, &waiting).unwrap();
+}
+
+/// A green ticket with its PR open.
+fn green(watched: &mut Watched) -> TicketId {
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
+    // A wait row is written only once the run has ticked.
+    watched.tick_after(0);
+    id
+}
+
+/// A watch pass `minutes` on, with no tick: the passes of a tick would
+/// replace the wait rows these tests set.
+fn watch_after(watched: &mut Watched, minutes: u64) {
+    watched.fake.advance(Duration::from_secs(minutes * 60));
+    watched.dispatcher.watch_now().unwrap();
+}
+
+/// t-1227: a green ticket with its PR open that waits at merge on a merge
+/// hold, an overlap or a second review's approval runs no job and waits on
+/// that: no stall past 12 hours. One whose merge hold was set while it still
+/// waits on CI is stalled as before, as that wait is not the hold's.
+#[test]
+fn a_merge_held_ticket_is_not_a_stall() {
+    let waits = [
+        Wait::MergeHeld("held by admin: ship order".into()),
+        Wait::Overlap("t-1 is ahead".into()),
+        Wait::SecondReview("surveyor has not approved".into()),
+    ];
+    for (at, wait) in waits.iter().enumerate() {
+        let (mut watched, _dir) = Watched::new(&format!("watch-held-{at}"));
+        let id = green(&mut watched);
+        at_merge(&watched, id, wait);
+        watch_after(&mut watched, 12 * 60 + 1);
+        assert!(!watched.open().contains(&format!("stall:{id}")), "{at}");
+        assert_eq!(watched.alerts(), Vec::<String>::new(), "{at}");
+    }
+    let (mut watched, _dir) = Watched::new("watch-hold-at-ci");
+    let id = green(&mut watched);
+    watched
+        .store
+        .set_merge_hold(id, true, "admin", Some("ship order: behind t-1"))
+        .unwrap();
+    at_merge(&watched, id, &Wait::ChecksPending);
+    watch_after(&mut watched, 46);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
+/// t-1227 (P-9609): a green ticket waiting only on a second review's
+/// approval is no stall; after 12 hours the second-review role is reminded
+/// once, the lane and the coordinator never, and an approval resolves it.
+#[test]
+fn a_second_review_wait_reminds_its_role_after_12_hours_only() {
+    let (mut watched, _dir) = Watched::new("watch-second-review");
+    let id = green(&mut watched);
+    watched
+        .store
+        .append_event(
+            id,
+            "second_review.due",
+            &json!({"head": "abc123", "paths": ["src/x"], "role": "surveyor"}),
+        )
+        .unwrap();
+    at_merge(
+        &watched,
+        id,
+        &Wait::SecondReview("surveyor's approval".into()),
+    );
+    let reminders = |watched: &Watched| {
+        watched
+            .store
+            .open_cards_to(Some("surveyor"), "second-review-late ")
+            .unwrap()
+            .len()
+    };
+    watch_after(&mut watched, 11 * 60);
+    assert_eq!(reminders(&watched), 0, "not yet 12 hours");
+    // A pass that rechecks the wait writes a fresh row: the 12 hours count
+    // from the head's due event, not from the row.
+    at_merge(
+        &watched,
+        id,
+        &Wait::SecondReview("surveyor's approval".into()),
+    );
+    watch_after(&mut watched, 61);
+    assert_eq!(reminders(&watched), 1);
+    watch_after(&mut watched, 60);
+    assert_eq!(reminders(&watched), 1, "once per head");
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched
+        .store
+        .resolve_second_review_of(id, "abc123", "surveyor approved")
+        .unwrap();
+    assert_eq!(reminders(&watched), 0, "an approval resolves it");
+}
+
+/// t-1227 (P-9492, P-9604): a green ticket held at merge, by a hold or an
+/// overlap, behind a blocker raises no alert past 12 hours, while the
+/// blocker, quiet as long, is stalled.
+#[test]
+fn a_merge_held_waiter_stays_quiet_and_its_blocker_stalls() {
+    let waits = [
+        Wait::MergeHeld("held by admin: ship order".into()),
+        Wait::Overlap("the blocker is ahead".into()),
+    ];
+    for (at, wait) in waits.iter().enumerate() {
+        let (mut watched, _dir) = Watched::new(&format!("watch-blocker-{at}"));
+        let blocker = green(&mut watched);
+        let waiter = green(&mut watched);
+        at_merge(&watched, blocker, &Wait::ChecksPending);
+        at_merge(&watched, waiter, wait);
+        watch_after(&mut watched, 12 * 60 + 1);
+        let open = watched.open();
+        assert!(open.contains(&format!("stall:{blocker}")), "{at}: {open:?}");
+        assert!(!open.contains(&format!("stall:{waiter}")), "{at}: {open:?}");
+        let alerts = watched.alerts();
+        assert_eq!(alerts.len(), 1, "{alerts:?}");
+        assert!(
+            alerts[0].contains(&format!("stall:{blocker}")),
+            "{alerts:?}"
+        );
+    }
+}
+
+/// t-1227: a wait at merge on an overlapping ticket ahead, a merge hold or
+/// a second review is a deliberate merge wait; one on CI, or at merge on
+/// nothing deliberate, is not.
+#[test]
+fn a_merge_wait_on_an_overlap_or_a_hold_is_merge_held() {
+    use crate::dispatcher::watch::merge_held;
+    use crate::store::{Reason, Waiting};
+    let (mut watched, _dir) = Watched::new("watch-overlap");
+    let id = ticket(&watched.store, "a", &[]).id;
+    // A wait row is written only once the run has ticked.
+    watched.tick_after(0);
+    let wait = |reason, cause: Option<&str>| {
+        let mut waiting = Waiting::new(reason);
+        if let Some(cause) = cause {
+            waiting = waiting.cause(cause);
+        }
+        watched.store.wait_set(id, &waiting).unwrap();
+        merge_held(watched.store.open_wait(id).unwrap().as_ref())
+    };
+    assert!(wait(Reason::Merge, Some(crate::dispatcher::OVERLAP)));
+    assert!(wait(Reason::Merge, Some("merge_hold")));
+    assert!(wait(Reason::Merge, Some("second_review")));
+    assert!(!wait(Reason::Merge, None));
+    assert!(!wait(Reason::Ci, None));
+    assert!(!merge_held(None));
+}
+
+/// t-1227 (P-9492): a stall already open closes when the ticket's pass
+/// waits on a merge hold, and the clock starts again from the hold's clear.
+#[test]
+fn a_merge_hold_closes_a_stall_and_its_clear_restarts_the_clock() {
+    let (mut watched, _dir) = Watched::new("watch-merge-hold-clear");
+    let id = green(&mut watched);
+    at_merge(&watched, id, &Wait::ChecksPending);
+    watch_after(&mut watched, 50);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+    at_merge(
+        &watched,
+        id,
+        &Wait::MergeHeld("held by admin: ship order".into()),
+    );
+    watched
+        .store
+        .set_merge_hold(id, true, "admin", Some("ship order: behind t-1"))
+        .unwrap();
+    watch_after(&mut watched, 2);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watch_after(&mut watched, 120);
+    assert!(!watched.open().contains(&format!("stall:{id}")));
+    watched
+        .store
+        .set_merge_hold(id, false, "admin", None)
+        .unwrap();
+    at_merge(&watched, id, &Wait::ChecksPending);
+    watch_after(&mut watched, 30);
+    assert!(
+        !watched.open().contains(&format!("stall:{id}")),
+        "the clock counts from the clear"
+    );
+    watch_after(&mut watched, 20);
+    assert!(watched.open().contains(&format!("stall:{id}")));
+}
+
 /// t-1160: a hand-run ticket holds a claim but has no running job and no
 /// open PR; that is no dead job, so it is no stall.
 #[test]
@@ -437,6 +632,158 @@ fn idle_counts_only_a_ticket_the_host_could_take() {
     assert_eq!(alerts.len(), 1, "{alerts:?}");
 }
 
+/// The ticket's host: 6 lanes, 5 taken, job cap 4, `jobs` jobs in use, and a
+/// ticket waiting 11 minutes on lane_cap. Returns the open `idle:` detail.
+fn idle_detail(name: &str, jobs: usize) -> Option<String> {
+    idle_detail_at(name, jobs, false, false)
+}
+
+/// [`idle_detail`] with the build slot (cap 1) taken or not, for a ticket
+/// whose next step is the check (`check`) or a build job.
+fn idle_detail_at(name: &str, jobs: usize, check: bool, build_taken: bool) -> Option<String> {
+    let dir = TempDir::new("disp", name);
+    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let a = config.hosts.keys().next().unwrap().clone();
+    config.hosts.get_mut(&a).unwrap().lanes = 6;
+    let mut watched = Watched::with(config, name);
+    let waiting = ticket(&watched.store, "a", &[]).id;
+    watched.tick_after(0);
+    if check {
+        let built = crate::conductor::Event::Built {
+            job: crate::types::JobId(1),
+            commit: crate::types::CommitSha("c1".to_string()),
+            node: None,
+        };
+        let claimed = crate::conductor::Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: crate::ports::git::Worktree {
+                path: "worktrees/t-1".into(),
+                branch: "yard/t-1".to_string(),
+            },
+        };
+        let (name, payload) = claimed.to_row().unwrap();
+        watched
+            .store
+            .append_event(waiting, &name, &payload)
+            .unwrap();
+        let asked = crate::conductor::Event::QuestionsAsked {
+            job: crate::types::JobId(9),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        };
+        let (name, payload) = asked.to_row().unwrap();
+        watched
+            .store
+            .append_event(waiting, &name, &payload)
+            .unwrap();
+        let (name, payload) = built.to_row().unwrap();
+        watched
+            .store
+            .append_event(waiting, &name, &payload)
+            .unwrap();
+    }
+    // The tick already claimed the waiting ticket: four more make five taken.
+    for _ in 0..4 {
+        let id = ticket(&watched.store, "held", &[]).id;
+        watched
+            .store
+            .claim(id, &holder(&a), Duration::from_secs(3600))
+            .unwrap();
+    }
+    watched.store.set_job_cap(&a, 4).unwrap();
+    for n in 0..jobs {
+        let ask = crate::service::gate::JobAsk {
+            ticket: None,
+            repo: "other".to_string(),
+            fix: false,
+        };
+        watched
+            .dispatcher
+            .shared
+            .slots(&a)
+            .reserve_job(&format!("held-{n}"), None, ask);
+    }
+    let slots = watched.dispatcher.shared.slots(&a);
+    slots.set_cap(1);
+    if build_taken {
+        slots.reserve("build-held", None);
+    }
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(a.clone());
+    watched.store.wait_set(waiting, &wait).unwrap();
+    watched.fake.advance(Duration::from_secs(11 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    watched
+        .store
+        .open_conditions()
+        .unwrap()
+        .into_iter()
+        .find(|open| open.name == format!("idle:{a}"))
+        .map(|open| open.detail.unwrap_or_default())
+}
+
+/// t-1251: a host with a lane free but every job slot taken (or over the
+/// cap) cannot take the waiting ticket, so it is not idle.
+#[test]
+fn idle_does_not_count_a_lane_when_the_job_cap_is_full() {
+    assert_eq!(idle_detail("watch-idle-jobs-full", 4), None);
+    assert_eq!(idle_detail("watch-idle-jobs-over", 5), None);
+}
+
+/// t-1251: with one job slot free the host is idle, and the alert counts
+/// the free job slots, not the free lanes.
+#[test]
+fn idle_counts_a_lane_while_a_job_slot_is_free() {
+    let detail = idle_detail("watch-idle-jobs-free", 3).expect("idle");
+    assert!(detail.starts_with("1 lanes free"), "{detail}");
+}
+
+/// D-1251-1: 3 of 4 job slots free and a lane free, but the one build slot is
+/// taken: a ticket whose next step is the check cannot start, so no idle alert;
+/// the same state with the build slot free, or with a build job next, is idle.
+#[test]
+fn idle_needs_a_build_slot_only_for_a_step_that_runs_in_one() {
+    assert_eq!(idle_detail_at("watch-idle-check-full", 1, true, true), None);
+    assert!(idle_detail_at("watch-idle-check-free", 1, true, false).is_some());
+    assert!(idle_detail_at("watch-idle-build-full", 1, false, true).is_some());
+}
+
+/// t-1251: lanes free beyond the free job slots are not counted.
+#[test]
+fn idle_counts_free_job_slots_when_fewer_than_free_lanes() {
+    let dir = TempDir::new("disp", "watch-idle-min");
+    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let a = config.hosts.keys().next().unwrap().clone();
+    config.hosts.get_mut(&a).unwrap().lanes = 6;
+    let mut watched = Watched::with(config, "watch-idle-min");
+    let waiting = ticket(&watched.store, "a", &[]).id;
+    watched.tick_after(0);
+    watched.store.set_job_cap(&a, 4).unwrap();
+    let ask = crate::service::gate::JobAsk {
+        ticket: None,
+        repo: "other".to_string(),
+        fix: false,
+    };
+    watched
+        .dispatcher
+        .shared
+        .slots(&a)
+        .reserve_job("held", None, ask);
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(a.clone());
+    watched.store.wait_set(waiting, &wait).unwrap();
+    watched.fake.advance(Duration::from_secs(11 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    let open = watched.store.open_conditions().unwrap();
+    let detail = open
+        .iter()
+        .find(|open| open.name == format!("idle:{a}"))
+        .and_then(|open| open.detail.clone())
+        .expect("idle");
+    // 6 lanes free, 3 job slots free.
+    assert!(detail.starts_with("3 lanes free"), "{detail}");
+}
+
 /// t-1235: a lane freed by a merge seconds ago, with a queue 30 minutes old,
 /// raises no idle alert; the same lane still free 10 minutes on does.
 #[test]
@@ -497,6 +844,43 @@ fn idle_rig(name: &str) -> (Watched, TempDir, String, TicketId) {
     let wait = Waiting::new(crate::store::Reason::LaneCap).on(host.clone());
     watched.store.wait_set(waiter, &wait).unwrap();
     (watched, dir, host, filler)
+}
+
+/// D-1251-2: a job cap that fills between watch passes resets the clock,
+/// even when a lane stays free throughout.
+#[test]
+fn idle_clock_restarts_when_the_job_cap_fills_and_frees() {
+    let (mut watched, _dir, host, filler) = idle_rig("watch-idle-job-cycle");
+    watched.store.release_claim(filler, &holder(&host)).unwrap();
+    watched.dispatcher.shared.lock().running.remove(&filler);
+    watched.store.set_job_cap(&host, 1).unwrap();
+    let now = watched.fake.now();
+    watched.dispatcher.note_lanes(now).unwrap();
+    watched.fake.advance(Duration::from_secs(30 * 60));
+
+    let slots = watched.dispatcher.shared.slots(&host);
+    slots.reserve_job(
+        "held",
+        None,
+        crate::service::gate::JobAsk {
+            ticket: None,
+            repo: "other".to_string(),
+            fix: false,
+        },
+    );
+    let now = watched.fake.now();
+    watched.dispatcher.note_lanes(now).unwrap();
+    assert!(!watched.dispatcher.lanes_free_since.contains_key(&host));
+    slots.retain_job("held");
+    slots.reconcile_jobs(&[]);
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("idle:{host}")));
+    watched.fake.advance(Duration::from_secs(9 * 60 + 59));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("idle:{host}")));
+    watched.fake.advance(Duration::from_secs(1));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(watched.open().contains(&format!("idle:{host}")));
 }
 
 /// t-1235: a lane free for 30 minutes that a tick's launch fills and a merge

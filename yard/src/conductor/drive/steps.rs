@@ -234,7 +234,7 @@ impl Conductor<'_> {
                 );
                 return Err(Halt::Wait(step, Wait::MainRed(what)));
             }
-            if self.merge_main_before_rerun(ticket.id, step, worktree, Vec::new())? {
+            if self.merge_main_before_rerun(ticket.id, step, worktree, Vec::new(), Vec::new())? {
                 return Ok(());
             }
         }
@@ -421,6 +421,25 @@ impl Conductor<'_> {
         // for this failure, so it goes to the fix, with no second merge of
         // main and no rerun (t-1104).
         let failures = self.ci_failures(ticket, facts, pr, None)?;
+        // A stale quarantine entry is the branch's own to rename or delete:
+        // no merge of main or rerun changes it, so it goes to the fix
+        // (t-1252).
+        let stale: Vec<&str> = failures
+            .iter()
+            .map(String::as_str)
+            .filter(|failure| crate::conductor::verdict::is_stale_quarantine(failure))
+            .collect();
+        if !stale.is_empty() {
+            let seen = format!(
+                "CI failed on {}: each names no test, so rename it to the test's new full \
+                 name or delete it; main is not merged or CI rerun for it",
+                stale.join(", ")
+            );
+            if self.ci_failed(ticket, facts, pr)? {
+                return Ok(());
+            }
+            return self.ci_fix_or_park(ticket, facts, pr, seen, None);
+        }
         if let Some((before, both)) = ci_repeat::repeated(facts, &failures) {
             let short = |commit: &CommitSha| commit.0.chars().take(7).collect::<String>();
             let seen = format!(
@@ -435,7 +454,7 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        if self.merge_main_before_rerun(ticket.id, step, worktree, failures)? {
+        if self.merge_main_before_rerun(ticket.id, step, worktree, failures, Vec::new())? {
             return Ok(());
         }
         // Main is in the branch: a check no rerun can help goes to its
