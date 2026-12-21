@@ -282,7 +282,7 @@ check_env = []
 # looked up on. Required: nothing of yardd's own PATH reaches a job, and a
 # config without it does not load. Name every directory a check's programs
 # (cargo, gh) and the harnesses live in.
-path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
 # Optional: how long a model job's harness may give no output
 # before it is stopped and fails, in seconds. Default 300.
 # idle_secs = 300

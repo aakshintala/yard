@@ -2,7 +2,9 @@
 //! tools it calls are stand-ins in a directory ahead of `PATH`; a `sudo` that
 //! refuses everything makes each negative probe pass, so what these tests
 //! read is which path the script probes, and that it stops when the owner's
-//! home is not a directory. The live run, on a Mac, is the owner's.
+//! home is not a directory. Fiber's hub status and the Mac's JSON extraction
+//! tool are stand-ins too: the check must run as the lane user, require a live
+//! reply, and skip only a refused Fiber. The live run is the owner's.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
@@ -20,19 +22,56 @@ fn tool(bin: &Path, name: &str, body: &str) {
 /// The script run as "root" for the owner `owner`, whose `dscl` answer is
 /// `dscl_body`: its exit code and its output.
 fn run(name: &str, dscl_body: &str) -> (Option<i32>, String) {
+    let (code, text, _) = run_with_hub(name, dscl_body, Some(""), "exit 1");
+    (code, text)
+}
+
+/// Run with a worker config and a status-command body. The returned trace
+/// records only hub probes made with the exact user, group, home and binary.
+fn run_with_hub(
+    name: &str,
+    dscl_body: &str,
+    config: Option<&str>,
+    hub_body: &str,
+) -> (Option<i32>, String, String) {
     let dir = hermetic::TempDir::new("check-lane", name);
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     tool(&bin, "id", "[ \"$1\" = -u ] && echo 0; exit 0");
     tool(&bin, "dscl", dscl_body);
-    tool(&bin, "sudo", "exit 1");
+    tool(
+        &bin,
+        "sudo",
+        &format!(
+            "if [ \"$*\" = '-u yard-lane -g yard-worker -H env FIBER_HOME=/var/lib/yard-lane/.fiber /var/lib/yard-lane/.local/bin/fiber hub status --json' ]; then\n  echo hub >> \"$PROBE_LOG\"\n  {hub_body}\nfi\nexit 1"
+        ),
+    );
+    tool(
+        &bin,
+        "plutil",
+        r#"[ "$*" = '-extract running raw -expect bool -o - -' ] || exit 2
+case $(cat) in
+  '{"running":true}') echo true ;;
+  '{"running":false}') echo false ;;
+  *) exit 1 ;;
+esac"#,
+    );
     for name in ["launchctl", "dseditgroup", "ps", "stat"] {
         tool(&bin, name, "exit 1");
     }
     let path = format!("{}:{}", bin.display(), hermetic::SYSTEM_PATH);
+    let config_path = dir.path().join("worker.toml");
+    if let Some(config) = config {
+        std::fs::write(&config_path, config).unwrap();
+    }
+    let probe_log = dir.path().join("probes");
+    std::fs::write(&probe_log, "").unwrap();
     let output = hermetic::command("sh")
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/macos/check-lane.sh"))
         .arg("owner")
+        .arg("--worker-config")
+        .arg(&config_path)
+        .env("PROBE_LOG", &probe_log)
         .env("PATH", path)
         .output()
         .unwrap();
@@ -41,7 +80,11 @@ fn run(name: &str, dscl_body: &str) -> (Option<i32>, String) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    (output.status.code(), text)
+    (
+        output.status.code(),
+        text,
+        std::fs::read_to_string(probe_log).unwrap(),
+    )
 }
 
 /// A home whose path holds a space is probed whole, not cut at the space.
@@ -105,6 +148,70 @@ fn a_missing_keychain_is_not_an_isolation_pass() {
     );
     assert!(
         !text.contains("ok    yard-lane cannot read the owner's login Keychain"),
+        "{text}"
+    );
+}
+
+/// A successful status command must actually report a running hub. Neither a
+/// stopped hub (exit 0), a failed command, nor a malformed answer is ready.
+#[test]
+fn fiber_requires_a_running_hub_answer_as_the_lane_user() {
+    let dir = hermetic::TempDir::new("check-lane", "hub-owner");
+    let dscl = format!("echo 'NFSHomeDirectory: {}'", dir.path().display());
+    for (name, body, ready) in [
+        ("running", "echo '{\"running\":true}'; exit 0", true),
+        ("stopped", "echo '{\"running\":false}'; exit 0", false),
+        ("no-socket", "exit 1", false),
+        ("no-program", "exit 127", false),
+        ("bad-answer", "echo not-json; exit 0", false),
+        ("wrong-type", "echo '{\"running\":\"true\"}'; exit 0", false),
+        ("failed-command", "echo '{\"running\":true}'; exit 1", false),
+    ] {
+        let (_, text, trace) = run_with_hub(name, &dscl, Some("refuse_harness = [\"muse\"]"), body);
+        assert_eq!(trace, "hub\n", "{name}: {text}");
+        let verdict = if ready { "ok    " } else { "FAIL  " };
+        assert!(
+            text.contains(&format!("{verdict}Fiber hub answers as yard-lane")),
+            "{name}: {text}"
+        );
+    }
+}
+
+#[test]
+fn only_a_refused_fiber_skips_the_hub_probe() {
+    let dir = hermetic::TempDir::new("check-lane", "refused-hub-owner");
+    let dscl = format!("echo 'NFSHomeDirectory: {}'", dir.path().display());
+    for config in [
+        "refuse_harness = [\"fiber\", \"muse\"]\n",
+        "refuse_harness = [\n # a comment\n 'fiber', # another comment\n \"muse\",\n]\n",
+    ] {
+        let (_, text, trace) = run_with_hub("refused", &dscl, Some(config), "exit 1");
+        assert!(trace.is_empty(), "{text}");
+        assert!(text.contains("skip  Fiber hub"), "{text}");
+        assert!(!text.contains("FAIL  Fiber hub"), "{text}");
+    }
+    for config in [
+        "",
+        "# refuse_harness = [\"fiber\"]\n",
+        "refuse_harness = [\"muse\"] # fiber\n",
+        "refuse_harness = [\"not-fiber\"]\n",
+        "[skills]\nfiber = \"\"\n",
+    ] {
+        let (_, text, trace) = run_with_hub("allowed", &dscl, Some(config), "exit 1");
+        assert_eq!(trace, "hub\n", "{config:?}: {text}");
+        assert!(text.contains("FAIL  Fiber hub answers"), "{text}");
+    }
+}
+
+#[test]
+fn an_unreadable_worker_config_is_not_a_hub_pass() {
+    let dir = hermetic::TempDir::new("check-lane", "no-config-owner");
+    let dscl = format!("echo 'NFSHomeDirectory: {}'", dir.path().display());
+    let (code, text, trace) = run_with_hub("no-config", &dscl, None, "exit 0");
+    assert_eq!(code, Some(1), "{text}");
+    assert!(trace.is_empty(), "{text}");
+    assert!(
+        text.contains("FAIL  Fiber hub check cannot read worker config"),
         "{text}"
     );
 }
