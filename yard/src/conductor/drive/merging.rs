@@ -147,7 +147,7 @@ impl Conductor<'_> {
         failed: Vec<String>,
         check_failed: Vec<String>,
     ) -> Result<bool, Halt> {
-        self.merge_main_recording(ticket, step, worktree, before, failed, check_failed, None)
+        self.merge_main_recording(ticket, step, worktree, before, (failed, check_failed), None)
     }
 
     /// As [`Conductor::merge_main_before_rerun`], with `failure` (the
@@ -161,10 +161,10 @@ impl Conductor<'_> {
         step: Step,
         worktree: &Worktree,
         before: &CommitSha,
-        failed: Vec<String>,
-        check_failed: Vec<String>,
+        failures: (Vec<String>, Vec<String>),
         failure: Option<Event>,
     ) -> Result<bool, Halt> {
+        let (failed, check_failed) = failures;
         self.settle_overlap(ticket)?;
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
