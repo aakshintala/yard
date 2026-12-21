@@ -559,18 +559,18 @@ fn pill(t: &Tickets, pick: Pick, k: &Kit) -> El {
         .build_trigger(k)
 }
 
+/// The filter's text of list `uid`, or `None` once that list has gone (t-1255).
+fn filter_edit(st: &mut State, uid: u64) -> Option<&mut TextEdit> {
+    find(st, uid).map(|t| &mut t.edit)
+}
+
 fn field(t: &Tickets, width: Option<f32>, k: &Kit) -> El {
     let uid = t.uid;
     let input = TextField::new("Filter tickets", &t.edit)
         .placeholder("Filter")
         .hide_label()
         .ghost()
-        .on_edit(move |st: &mut State| {
-            if find(st, uid).is_none() {
-                return &mut st.spare;
-            }
-            &mut find(st, uid).expect("the list is open").edit
-        })
+        .on_edit_opt(move |st: &mut State| filter_edit(st, uid))
         .build(k)
         .key("tickets-filter");
     let capsule = row()
