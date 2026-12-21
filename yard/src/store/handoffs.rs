@@ -293,6 +293,8 @@ pub fn form(node: &str) -> Option<Form> {
                 json_field("causes", Need::No, &[Role]),
                 json_field("elsewhere", Need::No, &[Role]),
                 json_field("quotes", Need::No, &[Role]),
+                json_field("failed", Need::No, &[Role]),
+                json_field("titles", Need::No, &[Role]),
             ],
         },
         _ => return None,
@@ -1923,5 +1925,38 @@ mod tests {
             }
         }
         assert!(form("check").is_none());
+    }
+    /// t-1263: `reviewer_forms` accepts `failed` and `titles` on a verify,
+    /// so the verify form lists them too.
+    #[test]
+    fn a_verify_form_takes_failed_and_titles() {
+        use crate::ports::job_runner::JobOutput;
+        use crate::store::reviewer_forms::verify_verdict;
+        use crate::types::FindingId;
+
+        let form = json!({
+            "findings": {"7": "open"},
+            "causes": {"7": "environment"},
+            "failed": {"7": {"command": "cargo test", "error": "no space left"}},
+            "elsewhere": ["An old bug in b"],
+            "titles": {"elsewhere:0": "An old bug in b stops"}
+        });
+        // The form is accepted whole, and the verdict keeps both fields.
+        let checked = validate("verify", "findings", &form.to_string());
+        assert!(checked.is_ok(), "{checked:?}");
+        let verdict = verify_verdict(&checked.unwrap(), &[FindingId(7)]).unwrap();
+        let JobOutput::Verify { failed, titles, .. } = verdict else {
+            panic!("not a verify verdict");
+        };
+        assert_eq!(failed.len(), 1, "{failed:?}");
+        assert_eq!(titles["elsewhere:0"], "An old bug in b stops");
+
+        // Each field still has its object shape: text is refused.
+        for (field, text) in [("failed", "cargo test"), ("titles", "a title")] {
+            let mut bad = form.clone();
+            bad[field] = json!(text);
+            let refused = verify_verdict(&bad, &[FindingId(7)]);
+            assert!(refused.is_err(), "{field} as text was taken");
+        }
     }
 }
