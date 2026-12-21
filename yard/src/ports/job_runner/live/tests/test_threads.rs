@@ -56,6 +56,7 @@ fn an_activation_does_not_get_the_hosts_test_threads() {
         head: None,
         kind: JobKind::Activation,
         activation: Some(crate::ports::job_runner::ActivationJob {
+            outputs: None,
             id: 9,
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,

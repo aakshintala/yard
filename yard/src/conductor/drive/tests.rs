@@ -856,6 +856,7 @@ fn t849_runner(
 fn t849_ended(files: Vec<crate::worker::protocol::JobFile>) -> crate::worker::protocol::Ended {
     use crate::ports::job_runner::{JobOutput, JobState, Usage};
     crate::worker::protocol::Ended {
+        manifest: None,
         state: JobState::Failed,
         exit: "stopped".to_string(),
         log: "text".to_string(),

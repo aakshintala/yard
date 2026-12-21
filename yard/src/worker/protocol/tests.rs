@@ -84,6 +84,7 @@ fn round_trip(message: Message, kind: &str) {
 
 fn ended() -> Ended {
     Ended {
+        manifest: None,
         state: JobState::Failed,
         exit: "exit 1".to_string(),
         log: "stdout".to_string(),
@@ -228,6 +229,7 @@ fn refused_round_trips() {
 #[test]
 fn launch_round_trips() {
     let order = Order {
+        outputs: None,
         edit: false,
         kind: JobKind::Check,
         ticket: Some(TicketId(1)),
@@ -281,6 +283,33 @@ fn launch_round_trips() {
         token_limit: None,
         measure_build: false,
     };
+    assert!(
+        serde_json::to_value(&order)
+            .unwrap()
+            .get("outputs")
+            .is_none()
+    );
+    let mut helper = order.clone();
+    helper.kind = JobKind::Helper;
+    helper.check = None;
+    helper.outputs = Some(crate::ports::job_runner::OutputLimits {
+        files: 40,
+        mb: 4,
+        total_mb: 32,
+    });
+    assert_eq!(
+        serde_json::to_value(&helper).unwrap()["outputs"],
+        serde_json::json!({"files": 40, "mb": 4, "total_mb": 32})
+    );
+    round_trip(
+        Message::Launch {
+            id: 2,
+            key: "t-0-helper-1-1".into(),
+            order: Box::new(helper),
+            token: None,
+        },
+        "launch",
+    );
     let key = "t-1-check-1-1".to_string();
     let token = Some("yard_lane_x".to_string());
     round_trip(
@@ -408,12 +437,21 @@ fn tokens_round_trips() {
 }
 
 #[test]
+fn older_finished_without_manifest_still_decodes() {
+    let mut value = serde_json::to_value(ended()).unwrap();
+    value.as_object_mut().unwrap().remove("manifest");
+    let decoded: Ended = serde_json::from_value(value).unwrap();
+    assert!(decoded.manifest.is_none());
+}
+
+#[test]
 fn fetch_round_trips() {
     let (key, file) = ("t-1-check-1-1".to_string(), "base/stdout".to_string());
     let message = Message::Fetch {
         id: 6,
         key,
-        file,
+        file: Some(file),
+        output: None,
         offset: 3,
         max: 1024,
     };

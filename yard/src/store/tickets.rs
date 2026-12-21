@@ -1490,6 +1490,91 @@ impl Store {
         Ok(tickets)
     }
 
+    /// Every open ticket, by id: what a read bounded by the open work takes
+    /// instead of [`Store::list_tickets`] (t-1189).
+    pub fn open_tickets(&self) -> Result<Vec<Ticket>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM tickets WHERE state <> 'closed' ORDER BY id"
+        ))?;
+        let tickets = statement
+            .query_map([], ticket_from)?
+            .collect::<Result<_, _>>()?;
+        Ok(tickets)
+    }
+
+    /// Up to `count` closed tickets, newest closed first: by the time of the
+    /// last `after_merge.done` or `close.requested` event, a ticket with
+    /// neither last, then by id downward. `before` starts the page after that
+    /// ticket in the same order; `None` when it names no closed ticket.
+    pub fn closed_page(
+        &self,
+        before: Option<TicketId>,
+        count: usize,
+    ) -> Result<Option<Vec<Ticket>>, StoreError> {
+        if let Some(before) = before {
+            match self.ticket(before) {
+                Ok(ticket) if ticket.state == TicketState::Closed => {}
+                Ok(_) | Err(StoreError::NoTicket(_)) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        // The close time of a ticket is that of its last closing event. The page walks
+        // the closing events newest first on `events_close` and stops at `count`
+        // tickets, so its work follows the page, not the closed tickets there are.
+        const CLOSING: &str = "e.name IN ('after_merge.done', 'close.requested')";
+        let (cursor_at, cursor_id) = match before {
+            Some(id) => {
+                let at: i64 = self.conn.query_row(
+                    &format!(
+                        "SELECT COALESCE((SELECT e.at FROM events e
+                           WHERE e.ticket_id = ?1 AND {CLOSING} ORDER BY e.seq DESC LIMIT 1), 0)"
+                    ),
+                    [id.0],
+                    |row| row.get(0),
+                )?;
+                (at, id.0)
+            }
+            None => (i64::MAX, i64::MAX),
+        };
+        let mut ids = self
+            .conn
+            .prepare(&format!(
+                "SELECT e.ticket_id FROM events e INDEXED BY events_close
+                 CROSS JOIN tickets t ON t.id = e.ticket_id
+                 WHERE {CLOSING} AND t.state = 'closed'
+                   AND (e.at, e.ticket_id) < (?1, ?2)
+                   AND e.seq = (SELECT MAX(e2.seq) FROM events e2
+                                WHERE e2.ticket_id = e.ticket_id
+                                  AND e2.name IN ('after_merge.done', 'close.requested'))
+                 ORDER BY e.at DESC, e.ticket_id DESC LIMIT ?3"
+            ))?
+            .query_map(params![cursor_at, cursor_id, count as i64], |row| {
+                row.get::<_, i64>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        // Closed tickets with neither event come last, by id downward.
+        if ids.len() < count {
+            let tail = self
+                .conn
+                .prepare(
+                    "SELECT u.ticket_id FROM closed_unstamped u
+                     WHERE ?1 > 0 OR (?1 = 0 AND u.ticket_id < ?2)
+                     ORDER BY u.ticket_id DESC LIMIT ?3",
+                )?
+                .query_map(
+                    params![cursor_at, cursor_id, (count - ids.len()) as i64],
+                    |row| row.get::<_, i64>(0),
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            ids.extend(tail);
+        }
+        let tickets = ids
+            .into_iter()
+            .map(|id| self.ticket(TicketId(id)))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(tickets))
+    }
+
     /// Every ticket `id` waits on, open or closed: the open ones first,
     /// then by id.
     pub fn blocked_by(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
@@ -3032,5 +3117,63 @@ mod tests {
         store.set_fixes_main(id, false, "surveyor", None).unwrap();
         assert!(store.record_hold_passed(id, "merge").unwrap().is_none());
         assert_eq!(steps(&store), 1);
+    }
+
+    /// P-9450: a Done page costs what it returns: ten times the closed
+    /// tickets behind it add no statements and (almost) no SQL steps.
+    #[test]
+    fn a_closed_page_costs_the_same_with_ten_times_the_closed_tickets() {
+        let work = |closed: usize| {
+            let (mut store, clock) = store();
+            for n in 0..closed {
+                let id = ticket(&store, &format!("t{n}"), &[]).id;
+                store
+                    .append_event(
+                        id,
+                        "after_merge.done",
+                        &serde_json::json!({"unblocked": []}),
+                    )
+                    .unwrap();
+                store.close_ticket(id).unwrap();
+                clock.advance(Duration::from_secs(1));
+            }
+            let oldest = store.closed_page(None, closed).unwrap().unwrap();
+            let oldest = oldest.last().unwrap().id;
+            let counted = crate::store::testing::count_work(&mut store);
+            let page = store.closed_page(None, 50).unwrap().unwrap();
+            let next = store.closed_page(Some(page[49].id), 50).unwrap().unwrap();
+            assert_eq!((page.len(), next.len()), (50, 50));
+            // The end of the list: the oldest closed ticket has nothing after it,
+            // and that empty page costs no more than a full one.
+            let end = store.closed_page(Some(oldest), 50).unwrap().unwrap();
+            assert!(end.is_empty());
+            counted.taken()
+        };
+        let (small, big) = (work(100), work(1000));
+        assert!(big.0 * 5 <= small.0 * 6, "{small:?} statements, {big:?}");
+        // Thousands of steps: the 10x store adds no more than 20%.
+        assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} steps, {big:?}");
+    }
+    #[test]
+    fn stamped_cursor_keeps_all_unstamped_tickets_after_it() {
+        let (store, clock) = store();
+        for n in 0..52 {
+            let id = ticket(&store, &format!("stamped {n}"), &[]).id;
+            store
+                .append_event(
+                    id,
+                    "after_merge.done",
+                    &serde_json::json!({"unblocked": []}),
+                )
+                .unwrap();
+            store.close_ticket(id).unwrap();
+            clock.advance(Duration::from_secs(1));
+        }
+        let unstamped = ticket(&store, "unstamped", &[]).id;
+        store.close_ticket(unstamped).unwrap();
+        let page = store.closed_page(None, 50).unwrap().unwrap();
+        let next = store.closed_page(Some(page[49].id), 50).unwrap().unwrap();
+        assert_eq!(next.len(), 3);
+        assert_eq!(next.last().unwrap().id, unstamped);
     }
 }

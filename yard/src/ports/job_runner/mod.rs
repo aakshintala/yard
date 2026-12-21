@@ -70,9 +70,19 @@ pub enum JobKind {
     Summarise,
 }
 
+/// Collection limits resolved by yardd, in MiB as for the jobs config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputLimits {
+    pub files: u64,
+    pub mb: u64,
+    pub total_mb: u64,
+}
+
 /// What an activation's job needs beyond its brief.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ActivationJob {
+    /// Resolved limits for an opted-in slot helper only.
+    pub outputs: Option<OutputLimits>,
     /// The activation's id, set in the job's environment as
     /// `YARD_ACTIVATION`.
     pub id: i64,

@@ -81,6 +81,17 @@ impl Store {
         Ok(order)
     }
 
+    /// Milestone ranks without the ticket counts used by the milestone listing.
+    pub fn milestone_ranks(&self) -> Result<Vec<(String, String, i64)>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT repo, name, rank FROM milestones ORDER BY repo, rank")?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
     /// Every milestone in order, of `repo` when given: by repo, then rank,
     /// with its open and done ticket counts.
     pub fn milestone_list(&self, repo: Option<&str>) -> Result<Vec<MilestoneRow>, StoreError> {

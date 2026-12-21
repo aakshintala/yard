@@ -39,6 +39,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
             let reply = match message {
                 Message::Result { id, .. } => {
                     let ended = Ended {
+                        manifest: None,
                         state: JobState::Failed,
                         exit: "exit 1".to_string(),
                         log: log.clone(),

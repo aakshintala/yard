@@ -13,6 +13,9 @@
 //! - `prompt.md`: the prompt a model job is started with.
 //! - `findings`: the ids of the findings the job was sent, as a JSON list. A
 //!   verify job may only report these as open.
+//! - Opted-in helpers get `out/`. Its identity is held in memory only.
+//!   At completion `output-manifest.json` records kept names and
+//!   sizes and skipped names and reasons; output transfer is separate.
 //!
 //! The supervisor writes `lock`, `stdout`, `stderr` and `exit` (see
 //! [`supervise`]); its own errors go to `supervise.log`. A model job's
@@ -512,6 +515,9 @@ fn split_effort(name: &str) -> (&str, Option<&str>) {
 /// reads the check's settings from there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
+    /// Resolved bounded helper output limits; absent unless opted in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outputs: Option<OutputLimits>,
     pub kind: JobKind,
     /// Whether this is an edit job, absent on orders from older senders.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -934,6 +940,8 @@ pub struct LiveJobRunner {
     /// The lane token each launched check was given, by key, so its base run
     /// gets the same one. Held in memory only: never written to the job dir.
     tokens: Tokens,
+    /// Original output directories, shared by this worker's live runners.
+    output_roots: OutputRoots,
     /// Whether the jobs it starts can run `yard job end`: set for `yardd`,
     /// whose jobs get a lane token. A `--direct` run has no service to take
     /// the call.
@@ -958,6 +966,10 @@ pub struct LiveJobRunner {
 
 /// Lane tokens in memory, by job key.
 pub type Tokens = Arc<Mutex<HashMap<String, LaneToken>>>;
+/// Output policy and identities are never persisted in job-writable state.
+/// A present `None` records a helper that did not opt in.
+pub type OutputRoots = Arc<Mutex<HashMap<PathBuf, Option<((u64, u64), super::OutputLimits)>>>>;
+static LOCAL_OUTPUT_ROOTS: LazyLock<OutputRoots> = LazyLock::new(OutputRoots::default);
 
 fn failed(message: String) -> PortError {
     PortError::Failed {
@@ -1076,6 +1088,9 @@ fn build_share(check: &CheckOrder, cores: usize) -> Vec<(&'static str, String)> 
 
 /// Write a job's inputs from its order into `temp`.
 fn fill_inputs(temp: &Path, order: &Order) -> Result<(), PortError> {
+    if order.kind == JobKind::Helper && order.outputs.is_some() {
+        outputs::prepare(temp).map_err(io_failed(temp))?;
+    }
     let kind_path = temp.join("kind");
     fs::write(&kind_path, order.kind.to_string()).map_err(io_failed(&kind_path))?;
     let sent_path = temp.join("findings");
@@ -1193,6 +1208,8 @@ fn rerun_key(key: &str) -> String {
 mod cgroup;
 mod job_runner;
 mod launch;
+pub mod outputs;
+pub use outputs::OutputLimits;
 mod pick;
 mod process;
 mod record;

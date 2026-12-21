@@ -1,0 +1,186 @@
+//! Server wiring from helper requests to worker orders.
+use super::slot_host_tests;
+use super::*;
+use crate::conductor::ConductorError;
+use crate::ports::{
+    PortError,
+    job_runner::{
+        JobHandle, JobResult, JobRunner, JobSpec, JobState,
+        live::{LiveJobRunner, Order, OutputLimits},
+    },
+};
+use crate::store::Activating;
+use crate::types::Timestamp;
+use std::{path::PathBuf, sync::Mutex};
+
+struct Capture {
+    orders: Arc<Mutex<Vec<Order>>>,
+    runner: LiveJobRunner,
+}
+impl JobRunner for Capture {
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.orders
+            .lock()
+            .unwrap()
+            .push(self.runner.prepare_order(spec, &[])?);
+        Ok(JobHandle(key.to_string()))
+    }
+    fn find(&self, _: &str) -> Result<Option<JobHandle>, PortError> {
+        Ok(None)
+    }
+    fn stop(&self, _: &str) -> Result<(), PortError> {
+        unreachable!()
+    }
+    fn wait(&self, _: &JobHandle) -> Result<JobState, PortError> {
+        unreachable!()
+    }
+    fn result(&self, _: &JobHandle) -> Result<JobResult, PortError> {
+        unreachable!()
+    }
+}
+struct LanesCapture {
+    orders: Arc<Mutex<Vec<Order>>>,
+    dir: PathBuf,
+}
+impl Lanes for LanesCapture {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<crate::conductor::Report, ConductorError> {
+        unreachable!()
+    }
+    fn main_ci(&self, _: &str) -> Result<crate::ports::github::BaseCi, ConductorError> {
+        unreachable!()
+    }
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!()
+    }
+    fn activation_jobs(&self) -> Result<Box<dyn JobRunner>, PortError> {
+        Ok(Box::new(
+            crate::ports::job_runner::fake::FakeJobRunner::new(),
+        ))
+    }
+    fn base_head(&self, _: &str) -> Result<Option<crate::types::CommitSha>, PortError> {
+        Ok(Some(crate::types::CommitSha("abc".into())))
+    }
+    fn slot_helper_place(
+        &self,
+        _: &str,
+        _: &str,
+        _: TicketId,
+        _: &crate::types::CommitSha,
+    ) -> Result<(PathBuf, Box<dyn JobRunner>), PortError> {
+        let config = crate::worker::tests::worker_config(&self.dir, "127.0.0.1:1", "test");
+        Ok((
+            self.dir.clone(),
+            Box::new(Capture {
+                orders: self.orders.clone(),
+                runner: LiveJobRunner::new(config.live()),
+            }),
+        ))
+    }
+}
+#[test]
+fn job_run_resolves_slot_output_limits_into_worker_orders() {
+    let dir = crate::testing::TempDir::new("slot-host", "outputs");
+    let text = crate::config::testing::text("yard.db").replacen(
+        "[jobs]",
+        "[jobs]\noutput_max_files = 7\noutput_max_mb = 3\noutput_total_mb = 11",
+        1,
+    );
+    let mut config = crate::config::Config::parse(&text, dir.path()).unwrap();
+    config.hosts = slot_host_tests::config(&dir, &["box"], 2).hosts;
+    let repo = config.repos.keys().next().unwrap().clone();
+    let (mut server, _peers) = slot_host_tests::server(config.clone(), &[("box", &[&repo], false)]);
+    let orders = Arc::new(Mutex::new(Vec::new()));
+    server.lanes = Arc::new(LanesCapture {
+        orders: orders.clone(),
+        dir: dir.path().to_path_buf(),
+    });
+    let store = Store::open_configured(&config, server.clock.clone()).unwrap();
+    let mut routing = crate::store::testing::routing();
+    routing.activating.insert(
+        "flywheel".into(),
+        Activating {
+            wake_on: Vec::new(),
+            max_parallel: 4,
+            max_minutes: 60,
+            max_tokens_per_day: None,
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        },
+    );
+    let store = store.with_routing(routing);
+    let activation = store.note_status("example/widgets", "owner").unwrap();
+    crate::store::testing::execute(
+        &store,
+        "UPDATE activations SET state = 'running' WHERE id = ?1",
+        [activation],
+    );
+    let token = "yard_role_test_output";
+    store
+        .issue_activation_token(
+            activation,
+            "flywheel",
+            &actor::hash(token),
+            Timestamp(i64::MAX),
+        )
+        .unwrap();
+    let caller = Caller {
+        actor: actor::Actor::Identity("role:flywheel".into()),
+        token: Presented::Valid(Box::new(
+            store.token_by_hash(&actor::hash(token)).unwrap().unwrap(),
+        )),
+    };
+    let request = |output: bool, slot: bool| {
+        let mut command = crate::cli::Cli::try_parse_from([
+            "yard",
+            "job",
+            "run",
+            "--model",
+            "model-a",
+            "--prompt-file",
+            "-",
+            "--slot",
+        ])
+        .unwrap()
+        .command;
+        if let Command::Job {
+            command: JobCommand::Run {
+                output: o, slot: s, ..
+            },
+        } = &mut command
+        {
+            *o = output;
+            *s = slot;
+        }
+        Request {
+            command,
+            stdin: "Read.".into(),
+            token: None,
+        }
+    };
+    for output in [true, false] {
+        let req = request(output, true);
+        server
+            .job_run("model-a", None, Some(None), None, &req, &caller)
+            .unwrap();
+    }
+    let orders = orders.lock().unwrap();
+    assert_eq!(
+        orders[0].outputs,
+        Some(OutputLimits {
+            files: 7,
+            mb: 3,
+            total_mb: 11
+        })
+    );
+    assert_eq!(orders[1].outputs, None);
+    let err = server
+        .execute(&request(true, false), &caller, None, &mut || false)
+        .unwrap_err();
+    assert!(matches!(err, CliError::Usage(_)) && err.to_string().contains("--output needs --slot"));
+}

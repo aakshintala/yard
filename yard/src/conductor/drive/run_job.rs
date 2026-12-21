@@ -22,6 +22,35 @@ impl Conductor<'_> {
         Ok(Box::new(Facts::fold(&self.events(ticket)?)))
     }
 
+    /// Record the first build's baseline outside the large job runner frame.
+    #[inline(never)]
+    fn ensure_build_baseline(&self, step: Step, spec: &JobSpec) -> Result<(), Halt> {
+        if step == Step::Build
+            && spec.kind == JobKind::Build
+            && build_baseline(&self.store.events(spec.ticket)?).is_none()
+            && self.store.unfinished_job(spec.ticket, spec.kind)?.is_none()
+        {
+            let worktree = self.worktree_of(spec.ticket)?;
+            let head = self.git.current_head(need(&worktree, "a worktree")?)?;
+            self.append(
+                spec.ticket,
+                &Event::Other {
+                    name: "build.baseline".to_string(),
+                    payload: json!({"head": head}),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Keep the mutable job inputs off `run_job`'s stack.
+    #[inline(never)]
+    fn filled_job(&self, spec: &JobSpec, step: Step, run: RunId) -> Result<Box<JobSpec>, Halt> {
+        let mut filled = Box::new(spec.clone());
+        self.fill_pick(&mut filled, step, run)?;
+        Ok(filled)
+    }
+
     pub(super) fn run_job(
         &self,
         step: Step,
@@ -43,8 +72,7 @@ impl Conductor<'_> {
         // job's start, and never before a step of yardd's (parks.md section
         // 3, t-747).
         self.restore_kept_save(spec)?;
-        let mut filled = spec.clone();
-        self.fill_pick(&mut filled, step, run)?;
+        let mut filled = self.filled_job(spec, step, run)?;
         // The head the job judges: a review runner fetches it by itself.
         filled.head = on.cloned();
         // A `command` node runs in the lane's worktree, the tree whose
@@ -91,7 +119,10 @@ impl Conductor<'_> {
                  {why}. What it left uncommitted:\n\n{left}\n\nCarry on from there{ending}.\n"
             ));
         }
-        let spec = &filled;
+        let spec = filled.as_ref();
+        // Write before reserving the first job: an unfinished job without an
+        // event belongs to a legacy build and must keep its old recovery rule.
+        self.ensure_build_baseline(step, spec)?;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
                 let (job, left_behind) =
