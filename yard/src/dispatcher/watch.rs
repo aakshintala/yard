@@ -326,16 +326,24 @@ impl Dispatcher {
 
     /// Read each host's free lanes into `lanes_free_since`: a connected host
     /// with a free lane keeps its entry or gets `now`; a full or
-    /// disconnected host loses it. The tick calls this after it launches, so a
-    /// lane that frees and refills between two watch passes still clears the
-    /// entry (t-1235).
+    /// disconnected host loses it, and a connected host with a free lane or
+    /// build slot fires its `host:<name>:free` commitments. The tick calls
+    /// this after it launches, so a lane that frees and refills between two
+    /// watch passes still clears the entry (t-1235).
     pub(super) fn note_lanes(&mut self, now: Timestamp) -> Result<(), StoreError> {
         let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
         for host in hosts {
-            let free = match connected(&self.config, &self.shared, &host) {
+            let up = connected(&self.config, &self.shared, &host);
+            let free = match up {
                 true => self.free_lanes(&host)?,
                 false => 0,
             };
+            // A free lane or build slot fires `host:<name>:free` (roles.md
+            // section 2a).
+            let slots = self.shared.slots(&host);
+            if up && (free > 0 || slots.in_use() < slots.cap() as usize) {
+                self.store.fire_host_free(&host)?;
+            }
             match free {
                 0 => {
                     self.lanes_free_since.remove(&host);
