@@ -498,6 +498,18 @@ impl Store {
         Ok(topic)
     }
 
+    /// The id before the first post written at or after `at`, or the newest
+    /// post's: a lower bound for reading the posts of a recent window by
+    /// key, not by a scan of every post.
+    pub fn post_id_before(&self, at: Timestamp) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT MIN(id) FROM posts WHERE at >= ?1) - 1,
+                             (SELECT COALESCE(MAX(id), 0) FROM posts))",
+            [at.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// The open topics `name` is subscribed to, oldest first.
     pub fn open_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
         self.topics_of(name, true)
@@ -526,11 +538,17 @@ impl Store {
             .map(|column| format!("r.{column}"))
             .collect::<Vec<_>>()
             .join(", ");
+        // The open ones are among `live_roots` (a root leaves it only when
+        // settled or not listable): the read costs no closed topic (t-1189).
+        let from = match open {
+            true => "live_roots l CROSS JOIN posts r ON r.id = l.root",
+            false => "posts r",
+        };
         let roots: Vec<Post> = self
             .conn
             .prepare(&format!(
                 "SELECT {columns}
-                 FROM posts r JOIN subscriptions m ON m.topic = r.id AND m.name = ?1
+                 FROM {from} JOIN subscriptions m ON m.topic = r.id AND m.name = ?1
                  WHERE r.topic IS NULL
                    AND ?2 = NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                  ORDER BY r.id"
@@ -572,13 +590,10 @@ impl Store {
         };
         let (settled_id, settled_at) = (settled("id"), settled("at"));
         let (read_post, read_at) = (mark("post"), mark("at"));
-        let roots: Vec<Post> = self
-            .conn
-            .prepare(&format!(
-                "SELECT {COLUMNS} FROM posts r
-                 WHERE r.topic IS NULL
-                   AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
-                   AND (NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
+        // The candidates are `live_roots`, kept by triggers (migration
+        // 202612201200), so no closed root is looked at.
+        let listable = format!(
+            "(NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                      OR EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = r.id)
                      OR (EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = ?1)
                        AND (EXISTS (SELECT 1 FROM posts p WHERE p.topic = r.id
@@ -591,49 +606,81 @@ impl Store {
                      OR (r.kind = 'permission'
                        AND {read_post} < (SELECT MAX(p.id) FROM posts p WHERE p.topic = r.id)
                        AND EXISTS (SELECT 1 FROM permission_requests q
-                                   WHERE q.post = r.id AND q.state = 'expired')))
+                                   WHERE q.post = r.id AND q.state = 'expired')))"
+        );
+        let roots: Vec<Post> = self
+            .conn
+            .prepare(&format!(
+                "SELECT {COLUMNS} FROM live_roots l CROSS JOIN posts r ON r.id = l.root
+                 WHERE r.topic IS NULL AND {listable}
                  ORDER BY r.id"
             ))?
             .query_map([OWNER], row_post)?
             .collect::<Result<_, _>>()?;
+        // A candidate no longer listable leaves the set; a later post,
+        // reaction, subscription or expiry puts it back. Best effort: a
+        // busy store keeps it for the next read.
+        let _ = self.conn.execute(
+            &format!(
+                "DELETE FROM live_roots WHERE root IN
+                   (SELECT r.id FROM live_roots l CROSS JOIN posts r ON r.id = l.root
+                    WHERE NOT (r.topic IS NULL AND {listable}))"
+            ),
+            [OWNER],
+        );
         roots
             .into_iter()
             .map(|root| self.read_topic(root))
             .collect()
     }
 
-    /// Each topic in a channel or that the owner is subscribed to, as the
-    /// lean row nav takes the newest post of a place from, closed topics
-    /// included, without reading the topics' posts. Oldest first.
-    pub fn topic_lasts(&self) -> Result<Vec<TopicLast>, StoreError> {
-        let mut statement = self.conn.prepare(
-            "SELECT r.id, r.work, r.tags,
-               COALESCE((SELECT p.at FROM posts p WHERE p.topic = r.id
-                           AND p.kind NOT IN ('event', 'closed') ORDER BY p.id DESC LIMIT 1), r.at),
-               (SELECT group_concat(m.name, char(10)) FROM subscriptions m WHERE m.topic = r.id),
-               EXISTS (SELECT 1 FROM triage_notes n WHERE n.post = r.id)
-             FROM posts r
-             WHERE r.topic IS NULL
-               AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
-               AND (r.work IS NOT NULL
-                 OR EXISTS (SELECT 1 FROM subscriptions m WHERE m.topic = r.id AND m.name = ?1))
-             ORDER BY r.id",
+    /// When the newest post of channel `work` was written, closed topics
+    /// included: none with no topic in it. From `topic_last`, so it costs
+    /// no more with more closed topics (t-1189).
+    pub fn work_last(&self, work: i64) -> Result<Option<i64>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT MAX(last_at) FROM topic_last WHERE work = ?1",
+            [work],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// When the newest post of a Direct thread with `role` was written.
+    pub fn direct_last(&self, role: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT MAX(last_at) FROM topic_last WHERE direct_role = ?1",
+            [role],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// When the newest post of a thread of the owner's with no channel that
+    /// is Direct with none of `roles` was written.
+    pub fn general_last(&self, roles: &[&str]) -> Result<Option<i64>, StoreError> {
+        let mut newest: Option<i64> = self.conn.query_row(
+            "SELECT MAX(last_at) FROM topic_last
+             WHERE work IS NULL AND owner_sub = 1 AND direct_role IS NULL",
+            [],
+            |row| row.get(0),
         )?;
-        let rows = statement.query_map([OWNER], |row| {
-            let tags: String = row.get(2)?;
-            let subscribers: Option<String> = row.get(4)?;
-            Ok(TopicLast {
-                root: row.get(0)?,
-                work: row.get(1)?,
-                tags: serde_json::from_str(&tags).unwrap_or_default(),
-                last_at: row.get(3)?,
-                subscribers: subscribers
-                    .map(|names| names.split('\n').map(str::to_string).collect())
-                    .unwrap_or_default(),
-                triage_note: row.get(5)?,
-            })
-        })?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        // The Direct threads with a name that is no configured role: hop
+        // from one such name to the next on the index.
+        let mut after = String::new();
+        loop {
+            let next: Option<String> = self.conn.query_row(
+                "SELECT MIN(direct_role) FROM topic_last WHERE direct_role > ?1",
+                [&after],
+                |row| row.get(0),
+            )?;
+            let Some(name) = next else {
+                return Ok(newest);
+            };
+            if !roles.contains(&name.as_str()) {
+                let last = self.direct_last(&name)?;
+                newest = newest.max(last);
+            }
+            after = name;
+        }
     }
 
     /// The root of the topic `id` is in: the post itself when it is a root,

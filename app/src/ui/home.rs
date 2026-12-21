@@ -1539,6 +1539,26 @@ mod tests {
     }
 
     #[test]
+    fn the_nav_draws_while_needs_you_and_the_inbox_are_still_held_back() {
+        let fake = Arc::new(Fake::console());
+        // The two optional reads hang: the nav alone must land and settle Home (t-1189, F-5460).
+        fake.hold_reads("/api/needs-you");
+        fake.hold_reads_also("/api/inbox");
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, home_settled);
+        assert!(
+            read(&mut rt, |st| matches!(
+                st.top(),
+                Screen::Home(h) if matches!(h.read, Read::Ready(_))
+            )),
+            "the nav's lists are drawn without the other two reads"
+        );
+        assert!(has(&rt, "home-health"));
+        fake.release_reads();
+    }
+
+    #[test]
     fn no_health_dot_is_drawn_before_a_read_has_answered() {
         let fake = Arc::new(Fake::console());
         let mut rt = runtime(&fake, kept(KEPT), PHONE);

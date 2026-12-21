@@ -83,6 +83,15 @@ The page's places are Chat (Inbox, channels, Direct), Tickets, System and Report
 
 The thread reads have their own fixtures (`nav.json`, `threads.json`, `threads/*.json`, `direct/*.json`), which the page reads in fixtures mode for `nav`, `topics?…`, `topics/{id}` and `direct/{role}`.
 
+A read costs what it returns, not what the store holds (P-9450, t-1189). Every console read is bounded by the open items or the one page it answers with; the store's closed history adds no statements and no more than 20% to its SQL work. `yard/src/service/console/topics/cost_tests.rs` seeds ten times the closed threads and holds nav, needs-you and inbox to that, and `a_closed_page_costs_the_same_with_ten_times_the_closed_tickets` in `store/tickets.rs` holds the Done page to it, an empty last page included. What makes it so:
+
+- `live_roots` (migration `202612201200_topic_badges`) holds a superset of the roots `live_topics` can list: open, standing, permission, reacted to or subscribed, kept by triggers on `topic_roots`, `posts`, `subscriptions`, `reactions` and standing topics. A read starts from it and still applies the exact test to each row; a root the test drops is pruned.
+- `topic_last` holds each channel and Direct topic's newest post time, with the owner's subscription and Direct role, so nav's badges are one `MAX` per place (`work_last`, `direct_last`, `general_last`), not a row per topic.
+- `events_close` and `closed_unstamped` (`202612201100`, `202612201300`) give the Done page its order and its tail of closed tickets with no closing event.
+- Alerts are read from the posts since the alert window began, by `posts_kind`.
+
+A new read, or a change to one, adds an index or a maintained table when its filter would scan history, and a case to those tests.
+
 ### GET /api/needs-you
 
 What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.

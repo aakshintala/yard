@@ -11,13 +11,6 @@ use crate::store::{NewPost, OWNER, PostKind, Store, YARDD};
 
 const ROLES: [&str; 2] = ["flywheel", "switchyard"];
 
-/// The closed threads the big store has over the small one.
-const EXTRA_CLOSED: usize = 360;
-
-/// The SQL steps a closed root may add: the open-or-unread filter's look
-/// at it, not a read of its posts.
-const STEPS_PER_ROOT: usize = 300;
-
 fn post(store: &Store, sender: &str, to: &str, reply_to: Option<i64>) -> i64 {
     said(store, PostKind::Post, sender, to, reply_to)
 }
@@ -83,11 +76,9 @@ fn badge_reads_cost_the_same_with_ten_times_the_closed_threads() {
             *big_selects * 5 <= *selects * 6,
             "{name}: {selects} statements with 40 closed threads, {big_selects} with 400"
         );
-        // One statement still looks at each root to tell open from closed
-        // (no stored state to index), about 250 VM steps a closed root:
-        // allowed, as a scan that reads no posts of a closed topic.
+        // 20%, with the thousand-step rounding of the count.
         assert!(
-            *big_steps * 5 <= (*steps).max(1) * 6 + EXTRA_CLOSED * STEPS_PER_ROOT * 5 / 1000,
+            *big_steps * 5 <= (*steps).max(1) * 6,
             "{name}: {steps}k SQL steps with 40 closed threads, {big_steps}k with 400"
         );
         let shown = |reply: &Value| {

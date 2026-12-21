@@ -1457,13 +1457,11 @@ impl Store {
         if ids.len() < count {
             let tail = self
                 .conn
-                .prepare(&format!(
-                    "SELECT t.id FROM tickets t
-                     WHERE t.state = 'closed' AND (0, t.id) < (?1, ?2)
-                       AND NOT EXISTS (SELECT 1 FROM events e
-                                       WHERE e.ticket_id = t.id AND {CLOSING})
-                     ORDER BY t.id DESC LIMIT ?3"
-                ))?
+                .prepare(
+                    "SELECT u.ticket_id FROM closed_unstamped u
+                     WHERE (0, u.ticket_id) < (?1, ?2)
+                     ORDER BY u.ticket_id DESC LIMIT ?3",
+                )?
                 .query_map(
                     params![cursor_at, cursor_id, (count - ids.len()) as i64],
                     |row| row.get::<_, i64>(0),
@@ -2931,10 +2929,16 @@ mod tests {
                 store.close_ticket(id).unwrap();
                 clock.advance(Duration::from_secs(1));
             }
+            let oldest = store.closed_page(None, closed).unwrap().unwrap();
+            let oldest = oldest.last().unwrap().id;
             let counted = crate::store::testing::count_work(&mut store);
             let page = store.closed_page(None, 50).unwrap().unwrap();
             let next = store.closed_page(Some(page[49].id), 50).unwrap().unwrap();
-            assert_eq!((page.len(), next.len()), (50, closed.min(100) - 50));
+            assert_eq!((page.len(), next.len()), (50, 50));
+            // The end of the list: the oldest closed ticket has nothing after it,
+            // and that empty page costs no more than a full one.
+            let end = store.closed_page(Some(oldest), 50).unwrap().unwrap();
+            assert!(end.is_empty());
             counted.taken()
         };
         let (small, big) = (work(100), work(1000));

@@ -12,7 +12,7 @@ use super::tickets::repo_name;
 use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
 use crate::store::{
     DmMarks, OWNER, PermissionRequest, Pickup, Post, PostFilter, PostKind, QuestionBody, Store,
-    StoreError, TicketState, Topic, TopicLast, Work,
+    StoreError, TicketState, Topic, Work,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -343,7 +343,7 @@ fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
     let since = Timestamp(store.now().0 - ALERT_WINDOW_MS);
     let posts = store.read_posts(&PostFilter {
         addressee: OWNER,
-        after: 0,
+        after: store.post_id_before(since)?,
         kind: Some(PostKind::Alert),
         open_questions: false,
     })?;
@@ -1309,18 +1309,8 @@ pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
 pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreError> {
     let live = live_threads(store)?;
     let open: Vec<&Thread> = live.iter().filter(|thread| thread.listed_open()).collect();
-    // The newest post of a place counts its closed threads too: from lean
-    // rows, so no closed thread is read whole (t-1189).
-    let lasts = store.topic_lasts()?;
-    let last_direct = |last: &TopicLast, role: &str| {
-        direct_with(
-            last.work.is_none(),
-            &last.subscribers,
-            last.triage_note,
-            &last.tags,
-            role,
-        )
-    };
+    // The newest post of a place counts its closed threads too: from
+    // `topic_last`, so no closed thread is read (t-1189).
     // A record of the owner's words that waits to be confirmed needs the
     // owner too (identities.md section 4a).
     let pending_answers = store.pending_answers()?.len();
@@ -1333,7 +1323,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
         .iter()
         .filter(|row| row.name == "merge.done")
         .count();
-    let works: Vec<Value> = store
+    let works = store
         .works()?
         .iter()
         .map(|work| {
@@ -1349,12 +1339,8 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                         .all(|name| name == OWNER || thread.topic.waiting_on(name).is_none())
                 });
             let unread = held.iter().filter(|thread| thread.unread()).count();
-            let last_at = lasts
-                .iter()
-                .filter(|last| last.work == Some(work.id))
-                .map(|last| last.last_at)
-                .max();
-            json!({
+            let last_at = store.work_last(work.id)?;
+            Ok(json!({
                 "slug": work.slug,
                 "name": work.name,
                 // Not in the contract: the app still sorts its channels by it
@@ -1370,21 +1356,13 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 "unread": if work.hidden { 0 } else { unread },
                 "hidden": work.hidden,
                 "last_at": last_at,
-            })
+            }))
         })
-        .collect();
+        .collect::<Result<Vec<Value>, StoreError>>()?;
     let is_general =
         |thread: &Thread| thread.mine() && thread.work.is_none() && !thread.direct(roles);
     let general: Vec<&&Thread> = open.iter().filter(|thread| is_general(thread)).collect();
-    let general_last = lasts
-        .iter()
-        .filter(|last| {
-            last.work.is_none()
-                && last.subscribers.iter().any(|name| name == OWNER)
-                && !roles.iter().any(|role| last_direct(last, role))
-        })
-        .map(|last| last.last_at)
-        .max();
+    let general_last = store.general_last(roles)?;
     let marks = store.marks(roles)?;
     let direct: Vec<Value> = roles
         .iter()
@@ -1411,11 +1389,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
             }
             // The newest post in any Direct thread with the role, open or
             // closed: none, and the role has no thread with the owner.
-            let last_at = lasts
-                .iter()
-                .filter(|last| last_direct(last, role))
-                .map(|last| last.last_at)
-                .max();
+            let last_at = store.direct_last(role)?;
             // Until live sessions are recorded, nobody reads.
             Ok(json!({
                 "role": role,
