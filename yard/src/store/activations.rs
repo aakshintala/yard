@@ -1840,30 +1840,17 @@ impl Store {
         )?)
     }
 
-    /// Resolve the alert `id` that `row`'s role answered, when it is one a
-    /// role resolves (an activation that ended badly twice): its answer is
-    /// the role's mark that it has the fault (D-1269-1). A condition alert,
-    /// whose end `yardd` sees, is left open.
+    /// Resolve an answered alert when its role may close it. A condition
+    /// alert whose cause is still open stays open (D-1269-1).
     fn resolve_answered_alert(&self, row: &Activation, id: i64) -> Result<(), StoreError> {
         let post = self.post(id)?;
-        let copy_of: Option<String> = self
-            .conn
-            .query_row(
-                "SELECT key FROM alert_copies WHERE post = ?1",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let alert = match copy_of {
-            Some(key) => self.open_alert(&key)?,
-            None => self.alert_of_post(id)?,
-        };
-        let role_resolves = alert.is_some_and(|alert| {
-            alert.ended_at.is_none()
-                && alert.kind == super::alerts::AlertKind::ActivationFailed.word()
-        });
-        if !role_resolves || post.topic.is_some() || self.refuse_settled(id).is_err() {
+        if post.topic.is_some() || self.refuse_settled(id).is_err() || row.role == OWNER {
             return Ok(());
+        }
+        match self.check_alert_close(&post, &row.role) {
+            Ok(()) => {}
+            Err(StoreError::Board(_)) => return Ok(()),
+            Err(error) => return Err(error),
         }
         let latest: i64 = self.conn.query_row(
             "SELECT COALESCE(MAX(id), 0) FROM posts WHERE topic = ?1 OR id = ?1",

@@ -151,6 +151,39 @@ fn a_post_on_its_ticket_resolves_a_failed_activation_alert() {
     assert!(h.store.open_alert("failed surveyor").unwrap().is_none());
 }
 
+/// A tools deployment failure has no ticket or role_alerts row. Both a
+/// direct reply and a post elsewhere by its activation resolve its thread.
+#[test]
+fn an_answer_resolves_a_tools_failed_alert() {
+    for reply in [true, false] {
+        let mut h = harness("");
+        h.jobs.hold(true);
+        let alert = h
+            .store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some(ROLE.to_string()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body: "Tools deploy 1 failed on a worker".to_string(),
+            })
+            .unwrap()
+            .id;
+        let [id] = h.tick().try_into().unwrap();
+        h.writing(Some(id));
+        if reply {
+            h.post(ROLE, "", PostKind::Post, Some(alert));
+        } else {
+            h.post(ROLE, "surveyor", PostKind::Post, None);
+        }
+        h.writing(None);
+        assert_eq!(h.exit(id), EndReason::Settled);
+        assert!(!h.store.topic(alert).unwrap().open, "reply={reply}");
+        assert!(h.tick().is_empty());
+    }
+}
+
 /// A condition alert, here a host's, sent to the role as a copy: the
 /// copy's role answers it on its ticket and is woken no more, but the
 /// alert stays open until `yardd` sees the host back.
