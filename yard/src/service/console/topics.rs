@@ -905,12 +905,15 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
     })?;
     let next_before = match query.state {
         _ if query.started => {
-            let next = more.then(|| listed.last().unwrap().topic.root.id);
+            let next = listed
+                .last()
+                .filter(|_| more)
+                .map(|thread| thread.topic.root.id);
             listed.reverse();
             next
         }
         State::Open => None,
-        State::Closed | State::Any => more.then(|| cursor(listed.last().unwrap())),
+        State::Closed | State::Any => listed.last().filter(|_| more).map(cursor),
     };
     open_rows.sort_by_key(|(at, root, _)| (*at, *root));
     let topics = if query.state == State::Open && !query.started {
@@ -1216,7 +1219,10 @@ pub fn direct(
     })?;
     activity.sort_by(|a, b| (a.0, Reverse(a.1), &a.2).cmp(&(b.0, Reverse(b.1), &b.2)));
     let activity: Vec<Value> = activity.iter().map(entry_json).collect();
-    let next_before = more.then(|| listed.last().unwrap().topic.root.id);
+    let next_before = listed
+        .last()
+        .filter(|_| more)
+        .map(|thread| thread.topic.root.id);
     listed.reverse();
     let topics = listed
         .iter()
