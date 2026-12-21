@@ -1278,6 +1278,9 @@ pub enum ActivationCommand {
         /// How many days back, today included. Default: 7.
         #[arg(long, default_value_t = 7)]
         days: u32,
+        /// Window in hours for the fresh-activation first-call average.
+        #[arg(long, default_value_t = 24)]
+        call1_hours: u32,
         /// Print the ruling-quality figures instead (roles.md section 9):
         /// review rounds after the role's answers and unparks, its decisions
         /// replaced or corrected within 7 days, and those the owner replaced.

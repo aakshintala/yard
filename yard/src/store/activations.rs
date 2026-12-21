@@ -210,6 +210,10 @@ pub struct Activation {
     pub tokens_in: Option<i64>,
     pub cache_read: Option<i64>,
     pub cache_write: Option<i64>,
+    /// First response usage for a fresh activation, or unknown.
+    pub call1_input: Option<i64>,
+    pub call1_cache_read: Option<i64>,
+    pub call1_cache_write: Option<i64>,
     pub tokens_out: Option<i64>,
     pub wall_ms: Option<i64>,
     pub cost_usd: Option<f64>,
@@ -299,7 +303,7 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
-     pass_post, wait_ticket, wait_why";
+     pass_post, wait_ticket, wait_why, call1_input, call1_cache_read, call1_cache_write";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -356,6 +360,9 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         tokens_in: row.get(29)?,
         cache_read: row.get(30)?,
         cache_write: row.get(31)?,
+        call1_input: row.get(48)?,
+        call1_cache_read: row.get(49)?,
+        call1_cache_write: row.get(50)?,
         tokens_out: row.get(32)?,
         wall_ms: row.get(33)?,
         cost_usd: row.get(34)?,
@@ -974,6 +981,23 @@ impl Store {
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// Average first-call cache writes per role among fresh activations started
+    /// in the last `hours`; unknown values are excluded from average and count.
+    pub fn call1_cache_write_stats(
+        &self,
+        hours: u32,
+    ) -> Result<Vec<(String, Option<f64>, i64)>, StoreError> {
+        let since = self.now().0.saturating_sub(i64::from(hours) * 3_600_000);
+        let mut statement = self.conn.prepare(
+            "SELECT role, AVG(call1_cache_write), COUNT(call1_cache_write)
+             FROM activations WHERE resumed = 0 AND started_at >= ?1
+             GROUP BY role ORDER BY role",
+        )?;
+        let rows =
+            statement.query_map([since], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn activation(&self, id: i64) -> Result<Activation, StoreError> {
