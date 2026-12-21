@@ -16,7 +16,10 @@
 # test list in <list.json>, the output of `cargo nextest list --message-format
 # json` (which lists the tests a filterset leaves out too), and fails naming
 # each entry that is no test there: a renamed or moved test would otherwise
-# run again, unquarantined, with no one told (t-983). Needs jq.
+# run again, unquarantined, with no one told (t-983). Needs jq. <list.json>
+# may instead be libtest's list, the output of `cargo test -- --list --format
+# terse` (one `<name>: test` line per test), which the local check writes as
+# it builds with cargo test, not nextest (t-1252).
 #
 # Usage: quarantine-skips.sh yard|app [--nextest | --check-listed <list.json>]
 set -euo pipefail
@@ -49,7 +52,11 @@ case "${2:-}" in
     ;;
   --check-listed)
     list="${3:?--check-listed needs the nextest list file}"
-    listed="$(jq -r '."rust-suites"[].testcases | keys[]' "$list")"
+    if [ "$(head -c 1 "$list")" = "{" ]; then
+      listed="$(jq -r '."rust-suites"[].testcases | keys[]' "$list")"
+    else
+      listed="$(sed -n -e 's/: test$//p' -e 's/: bench$//p' "$list")"
+    fi
     stale=0
     for name in ${names[@]+"${names[@]}"}; do
       if ! grep -qxF -- "$name" <<<"$listed"; then
