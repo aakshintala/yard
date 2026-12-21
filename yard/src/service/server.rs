@@ -775,6 +775,9 @@ impl Server {
                 command: JobCommand::Wait { job },
             } => self.job_wait(*job, caller, gone),
             Command::Job {
+                command: JobCommand::Output { job, file },
+            } => self.job_output(*job, file.as_deref(), caller),
+            Command::Job {
                 command: JobCommand::Kill { job },
             } => self.job_kill(*job, caller),
             Command::Job {

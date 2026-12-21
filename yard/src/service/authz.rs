@@ -521,7 +521,7 @@ pub fn authorize(
             }
         },
         Command::Job {
-            command: JobCommand::Wait { .. } | JobCommand::Kill { .. },
+            command: JobCommand::Wait { .. } | JobCommand::Kill { .. } | JobCommand::Output { .. },
         } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
@@ -1010,7 +1010,10 @@ pub fn owner_token_may(command: &Command) -> bool {
     match command {
         Command::Job { command } => matches!(
             command,
-            JobCommand::Run { .. } | JobCommand::Wait { .. } | JobCommand::Kill { .. }
+            JobCommand::Run { .. }
+                | JobCommand::Wait { .. }
+                | JobCommand::Kill { .. }
+                | JobCommand::Output { .. }
         ),
         Command::Token { command } => matches!(command, TokenCommand::Rotate),
         Command::Ticket { command } => matches!(
