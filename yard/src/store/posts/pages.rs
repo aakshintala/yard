@@ -32,7 +32,7 @@ impl Store {
     /// separate set of lookups for every row. Standing topics use their
     /// richer thread marks and are handled separately by the caller.
     pub(crate) fn direct_topics(&self, roots: &[i64]) -> Result<Vec<DirectTopic>, StoreError> {
-        let ids = serde_json::to_string(roots).expect("integer ids");
+        let ids = serde_json::to_string(roots)?;
         let select = "SELECT value FROM json_each(?1)";
         let root_posts = self
             .conn
@@ -91,29 +91,27 @@ impl Store {
         }
         let mut replies_by_root: HashMap<i64, Vec<Post>> = HashMap::new();
         for reply in replies {
-            replies_by_root
-                .entry(reply.topic.expect("reply"))
-                .or_default()
-                .push(reply);
+            let Some(topic) = reply.topic else { continue };
+            replies_by_root.entry(topic).or_default().push(reply);
         }
         Ok(root_posts
             .into_iter()
-            .map(|root| {
+            .filter_map(|root| {
                 let id = root.id;
-                let (title, key, read, triage_note) = facts.remove(&id).expect("selected root");
+                let (title, key, read, triage_note) = facts.remove(&id)?;
                 let mut topic = Topic::new(
                     root,
                     replies_by_root.remove(&id).unwrap_or_default(),
                     subscriptions.remove(&id).unwrap_or_default(),
                 );
                 topic.stored_title = title;
-                DirectTopic {
+                Some(DirectTopic {
                     topic,
                     key,
                     read,
                     reacted: reacted.remove(&id),
                     triage_note,
-                }
+                })
             })
             .collect())
     }
