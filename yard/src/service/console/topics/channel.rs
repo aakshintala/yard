@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Thread, threads};
+use super::{Thread, visit_threads};
 use crate::store::{OWNER, Store, StoreError};
 
 /// The page a read or `POST /api/seen?in=` names.
@@ -72,31 +72,42 @@ impl On {
     }
 }
 
-/// `unread: {count, oldest}` over every thread on the page among `all`, not
-/// the page of rows returned: `count` the threads the owner is subscribed
-/// to that are unread by the rule the rows use, `oldest` the smallest root
-/// id of them, or null. In a Direct conversation each message's thread
-/// counts on its own, by its message's id, and the conversation counts once
-/// for its messages outside a thread (D-998-1). A channel that does not
-/// exist has none.
-pub(super) fn unread(
-    store: &Store,
-    roles: &[&str],
-    channel: Channel,
-    all: &[Thread],
-) -> Result<Value, StoreError> {
-    let Some(on) = On::of(store, roles, channel)? else {
-        return Ok(json!({ "count": 0, "oldest": null }));
-    };
-    let unread: Vec<i64> = all
-        .iter()
-        .filter(|thread| on.holds(thread))
-        .flat_map(Thread::unread_roots)
-        .collect();
-    Ok(json!({
-        "count": unread.len(),
-        "oldest": unread.iter().min(),
-    }))
+/// Unread counters accumulated while streaming a page's topics. No topic
+/// or post payload survives `add`.
+pub(super) struct Unread {
+    on: Option<On>,
+    count: usize,
+    oldest: Option<i64>,
+}
+
+impl Unread {
+    pub(super) fn new(
+        store: &Store,
+        roles: &[&str],
+        channel: Option<Channel>,
+    ) -> Result<Self, StoreError> {
+        Ok(Self {
+            on: match channel {
+                Some(channel) => On::of(store, roles, channel)?,
+                None => None,
+            },
+            count: 0,
+            oldest: None,
+        })
+    }
+
+    pub(super) fn add(&mut self, thread: &Thread) {
+        if self.on.as_ref().is_some_and(|on| on.holds(thread)) {
+            for root in thread.unread_roots() {
+                self.count += 1;
+                self.oldest = Some(self.oldest.map_or(root, |held| held.min(root)));
+            }
+        }
+    }
+
+    pub(super) fn json(&self) -> Value {
+        json!({"count": self.count, "oldest": self.oldest})
+    }
 }
 
 /// `POST /api/seen?in=`: move the `reads` row of every thread on the page
@@ -107,22 +118,25 @@ pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<us
     let Some(on) = On::of(store, roles, channel)? else {
         return Ok(None);
     };
-    let mut marked = 0;
-    for thread in threads(store)? {
-        if !on.holds(&thread) || !thread.subscribed(OWNER) {
-            continue;
-        }
-        let newest = thread.last().id;
-        let behind = thread.read.is_none_or(|(post, _)| post < newest);
-        if behind || thread.unread() {
-            store.mark_read(thread.topic.root.id, newest)?;
-            marked += 1;
-        }
-        // Each thread inside a standing topic is read too (D-998-1).
-        let tops = thread.dm.iter().flat_map(|dm| dm.tops.values());
-        for top in std::collections::BTreeSet::from_iter(tops) {
-            store.mark_read(*top, newest)?;
-        }
-    }
-    Ok(Some(marked))
+    store.joined(|| {
+        let mut marked = 0;
+        visit_threads(store, |thread| {
+            if !on.holds(&thread) || !thread.subscribed(OWNER) {
+                return Ok(());
+            }
+            let newest = thread.last().id;
+            let behind = thread.read.is_none_or(|(post, _)| post < newest);
+            if behind || thread.unread() {
+                store.mark_read(thread.topic.root.id, newest)?;
+                marked += 1;
+            }
+            // Each thread inside a standing topic is read too (D-998-1).
+            let tops = thread.dm.iter().flat_map(|dm| dm.tops.values());
+            for top in std::collections::BTreeSet::from_iter(tops) {
+                store.mark_read(*top, newest)?;
+            }
+            Ok(())
+        })?;
+        Ok(Some(marked))
+    })
 }

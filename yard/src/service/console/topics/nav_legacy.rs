@@ -1,0 +1,327 @@
+//! Pre-change navigation, kept only as a differential test oracle.
+
+use super::*;
+
+#[test]
+fn metadata_fold_matches_the_payload_reader_through_board_changes() {
+    use crate::store::testing::store;
+    use crate::store::{NewPost, NewWork};
+    let (store, clock) = store();
+    let roles = ["flywheel", "switchyard"];
+    let same = || {
+        assert_eq!(
+            nav(&store, &roles, false).unwrap(),
+            legacy_nav(&store, &roles, false).unwrap()
+        )
+    };
+    let post = |sender: &str, to: &str, kind: PostKind, reply_to, body: &str| {
+        store
+            .insert_old_post(&NewPost {
+                sender: sender.into(),
+                addressee: Some(to.into()),
+                kind,
+                ticket: None,
+                reply_to,
+                body: body.into(),
+            })
+            .unwrap()
+            .id
+    };
+    same();
+    store
+        .open_work(&NewWork {
+            slug: "changes".into(),
+            name: "Changes".into(),
+            scope: "Pending changes".into(),
+            keeper: None,
+            by: OWNER.into(),
+        })
+        .unwrap();
+    let root = post(OWNER, "flywheel", PostKind::Post, None, "Check this.");
+    same();
+    let reply = post("flywheel", "all", PostKind::Post, Some(root), "Checked.");
+    same();
+    store.mark_read(root, reply).unwrap();
+    same();
+    clock.advance(std::time::Duration::from_secs(1));
+    store.react(root, "flywheel", "+1").unwrap();
+    same();
+    store.place_topic(root, Some("changes"), OWNER).unwrap();
+    same();
+    let question = post(
+        "flywheel",
+        OWNER,
+        PostKind::Question,
+        None,
+        "Which approach?",
+    );
+    same();
+    let embedded = post(
+        "flywheel",
+        OWNER,
+        PostKind::Question,
+        Some(root),
+        "An embedded question?",
+    );
+    same();
+    post(
+        OWNER,
+        "flywheel",
+        PostKind::Answer,
+        Some(embedded),
+        "The first.",
+    );
+    same();
+    post(
+        OWNER,
+        "flywheel",
+        PostKind::Answer,
+        Some(question),
+        "The second.",
+    );
+    same();
+    let alert = post("yardd", OWNER, PostKind::Alert, None, "Check the service.");
+    same();
+    store.dismiss_waiting(&[alert]).unwrap();
+    same();
+    store.resolve_topic(root, "yardd", None).unwrap();
+    same();
+    post(
+        "flywheel",
+        "all",
+        PostKind::Post,
+        Some(root),
+        "After settling.",
+    );
+    same();
+    let standing = store.open_standing_topic("switchyard").unwrap();
+    let top = post(
+        OWNER,
+        "switchyard",
+        PostKind::Post,
+        Some(standing),
+        "A message.",
+    );
+    let nested = post(
+        "switchyard",
+        "all",
+        PostKind::Post,
+        Some(top),
+        "In its thread.",
+    );
+    let deep = post("switchyard", "all", PostKind::Post, Some(nested), "Deeper.");
+    same();
+    store.mark_read(standing, deep).unwrap();
+    same();
+    store.mark_read(top, deep).unwrap();
+    same();
+    post(
+        "switchyard",
+        "all",
+        PostKind::Post,
+        Some(top),
+        "Another unread reply.",
+    );
+    same();
+}
+
+#[test]
+fn metadata_navigation_keeps_legacy_park_activity() {
+    use crate::store::{NewPost, Started, Subject, testing};
+    let (store, _) = testing::store();
+    let ticket = testing::ticket(&store, "An old park", &[]).id;
+    let event = store
+        .append_event(
+            ticket,
+            "parked",
+            &json!({"step": "build", "reason": "round_limit", "seen": "", "logs": []}),
+        )
+        .unwrap();
+    let root = store
+        .insert_old_post(&NewPost {
+            sender: "yardd".into(),
+            addressee: Some("flywheel".into()),
+            kind: PostKind::Park,
+            ticket: Some(ticket),
+            reply_to: None,
+            body: "An old threaded park notice.".into(),
+        })
+        .unwrap().id;
+    store.insert_old_post(&NewPost {
+        sender: OWNER.into(),
+        addressee: Some("all".into()),
+        kind: PostKind::Post,
+        ticket: Some(ticket),
+        reply_to: Some(root),
+        body: "Please take this.".into(),
+    }).unwrap();
+    let job = store.start_activation(
+        "flywheel", Subject::parse(&format!("park:{}", event.seq)).unwrap(), OWNER,
+    ).unwrap();
+    store.mark_running(job.id, &Started { key: "legacy-park".into(), ..Started::default() }).unwrap();
+    let current = nav(&store, &["flywheel"], false).unwrap();
+    assert_eq!(current, legacy_nav(&store, &["flywheel"], false).unwrap());
+    assert_eq!(current["direct"][0]["activity"], "working");
+}
+
+/// The old whole-board read, only for differential tests of navigation.
+#[cfg(test)]
+fn threads(store: &Store) -> Result<Vec<Thread>, StoreError> {
+    store
+        .all_topics()?
+        .into_iter()
+        .map(|topic| Thread::read(store, topic))
+        .collect()
+}
+
+/// Whether `work` is the channel of `thread`.
+#[cfg(test)]
+fn in_work(thread: &Thread, work: &Work) -> bool {
+    thread.work.as_ref().is_some_and(|its| its.id == work.id)
+}
+
+/// `GET /api/nav`. `paused` is whether launching is paused.
+#[cfg(test)]
+fn legacy_nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreError> {
+    let all = threads(store)?;
+    let open: Vec<&Thread> = all.iter().filter(|thread| thread.topic.open).collect();
+    // A record of the owner's words that waits to be confirmed needs the
+    // owner too (identities.md section 4a).
+    let pending_answers = store.pending_answers()?.len();
+    let needs_you = open.iter().filter(|thread| thread.owed()).count()
+        + owner_parks(store)?.len()
+        + pending_answers;
+    let today = super::super::tickets::start_of_day(store);
+    let merged_today = store
+        .events_since(today)?
+        .iter()
+        .filter(|row| row.name == "merge.done")
+        .count();
+    let works: Vec<Value> = store
+        .works()?
+        .iter()
+        .map(|work| {
+            let held: Vec<&&Thread> = open.iter().filter(|thread| in_work(thread, work)).collect();
+            // Waiting: it holds open threads and no role is sent a post in
+            // any of them that it has not written after.
+            let waiting = !held.is_empty()
+                && held.iter().all(|thread| {
+                    thread
+                        .topic
+                        .subscribers
+                        .iter()
+                        .all(|name| name == OWNER || thread.topic.waiting_on(name).is_none())
+                });
+            let unread = held.iter().filter(|thread| thread.unread()).count();
+            let last_at = all
+                .iter()
+                .filter(|thread| in_work(thread, work))
+                .map(|thread| thread.last().at.0)
+                .max();
+            json!({
+                "slug": work.slug,
+                "name": work.name,
+                // Not in the contract: the app still sorts its channels by it
+                // until t-786. A channel with a keeper reads `stream`.
+                "kind": if work.keeper.is_some() { "stream" } else { "work" },
+                "scope": work.scope,
+                "keeper": work.keeper,
+                "open": held.len(),
+                "needs_you": held.iter().filter(|thread| thread.owed()).count(),
+                "waiting": waiting,
+                // A hidden channel's row is here, with no unread, for "Hidden channels", the box's
+                // # panel and a slug to resolve against (Amendment 2026-12-06 (10)).
+                "unread": if work.hidden { 0 } else { unread },
+                "hidden": work.hidden,
+                "last_at": last_at,
+            })
+        })
+        .collect();
+    let is_general = |thread: &Thread| thread.mine() && thread.general(roles);
+    let general: Vec<&&Thread> = open.iter().filter(|thread| is_general(thread)).collect();
+    let general_last = all
+        .iter()
+        .filter(|thread| is_general(thread))
+        .map(|thread| thread.last().at.0)
+        .max();
+    let marks = store.marks(roles)?;
+    let direct: Vec<Value> = roles
+        .iter()
+        .map(|role| {
+            let owed = open
+                .iter()
+                .filter(|thread| thread.direct_with(role) && thread.owed())
+                .count();
+            let unread = open
+                .iter()
+                .filter(|thread| thread.direct_with(role) && thread.unread())
+                .count();
+            // The role's own state over those threads: `working` before
+            // `has_it`, then the newest `since` (D-278-1).
+            let mut activity: Option<(u8, i64)> = None;
+            for thread in open.iter().filter(|thread| thread.direct_with(role)) {
+                for (state, since, who) in activity_entries(store, &thread.topic)? {
+                    if who == *role
+                        && activity.is_none_or(|(held, at)| (state, Reverse(since)) < (held, Reverse(at)))
+                    {
+                        activity = Some((state, since));
+                    }
+                }
+            }
+            // The newest post in any Direct thread with the role, open or
+            // closed: none, and the role has no thread with the owner.
+            let last_at = all
+                .iter()
+                .filter(|thread| thread.direct_with(role))
+                .map(|thread| thread.last().at.0)
+                .max();
+            // Until live sessions are recorded, nobody reads.
+            Ok(json!({
+                "role": role,
+                "needs_you": owed,
+                "last_at": last_at,
+                "reading": false,
+                "unread": unread,
+                "mark": marks[*role].mark,
+                "activity": activity.map(|(state, _)| if state == 0 { "working" } else { "has_it" }),
+            }))
+        })
+        .collect::<Result<Vec<Value>, StoreError>>()?;
+    let pictures = store.picture_hashes()?;
+    let role_marks: serde_json::Map<String, Value> = marks
+        .iter()
+        .map(|(role, mark)| {
+            (
+                role.clone(),
+                json!({ "mark": mark.mark, "picture": pictures.get(role) }),
+            )
+        })
+        .collect();
+    let alert = open.iter().any(|thread| {
+        thread.topic.root.kind == PostKind::Alert && thread.topic.root.sender == "yardd"
+    });
+    let state = if alert || !store.open_conditions()?.is_empty() {
+        "trouble"
+    } else if paused {
+        "paused"
+    } else {
+        "running"
+    };
+    Ok(json!({
+        "needs_you": needs_you,
+        "pending_answers": pending_answers,
+        "merged_today": merged_today,
+        "open_tickets": store.open_ticket_count()?,
+        "works": works,
+        "general": {
+            "open": general.len(),
+            "needs_you": general.iter().filter(|thread| thread.owed()).count(),
+            "unread": general.iter().filter(|thread| thread.unread()).count(),
+            "last_at": general_last,
+        },
+        "direct": direct,
+        "roles": role_marks,
+        "owner": { "picture": pictures.get(OWNER) },
+        "system": { "state": state },
+    }))
+}
