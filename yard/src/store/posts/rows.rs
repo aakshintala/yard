@@ -414,6 +414,11 @@ impl Store {
             true => Some(PostKind::Question.word()),
             false => filter.kind.map(PostKind::word),
         };
+        // A given kind is looked up on `posts_kind`, not by a scan of every post.
+        let kind_clause = match kind {
+            Some(_) => "p.kind = ?3",
+            None => "?3 IS NULL",
+        };
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
                     p.tags, p.cc, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
@@ -440,7 +445,7 @@ impl Store {
                AND p.id > ?2
                AND (?7 IS NULL OR p.at >= ?7)
                AND p.kind <> 'closed'
-               AND (?3 IS NULL OR p.kind = ?3)
+               AND {kind_clause}
                AND (?4 = 0 OR (p.topic IS NULL AND p.addressee = 'owner'
                     AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.id AND {CLOSES})))
              ORDER BY p.id"

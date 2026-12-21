@@ -113,6 +113,58 @@ fn a_post_is_stale_only_against_where_it_lands() {
 }
 
 #[test]
+fn a_read_closed_thread_stays_out_of_live_roots_after_an_event() {
+    let (store, _) = store();
+    let root = store.outside_standing(|| say(&store, OWNER, None));
+    store.resolve_topic(root.id, YARDD, None).unwrap();
+    let reply = say(&store, "flywheel", Some(root.id));
+    let present = || {
+        store
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM live_roots WHERE root = ?1)",
+                [root.id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(present());
+    store.mark_read(root.id, reply.id).unwrap();
+    assert!(!present());
+    store
+        .topic_event(&root, None, "A later event".into())
+        .unwrap();
+    assert!(!present());
+}
+
+#[test]
+fn moving_newest_direct_thread_updates_both_places_last_activity() {
+    use crate::store::NewWork;
+    use std::time::Duration;
+    let (store, clock) = store();
+    let standing = store.open_standing_topic("flywheel").unwrap();
+    let channel = store
+        .open_work(&NewWork {
+            slug: "work".into(),
+            name: "Work".into(),
+            scope: "A channel".into(),
+            keeper: None,
+            by: OWNER.into(),
+        })
+        .unwrap();
+    clock.advance(Duration::from_secs(1));
+    let remaining = say(&store, "flywheel", Some(standing));
+    clock.advance(Duration::from_secs(1));
+    let moved = say(&store, OWNER, None);
+    clock.advance(Duration::from_secs(1));
+    let reply = say(&store, "flywheel", Some(moved.id));
+    assert_eq!(store.direct_last("flywheel").unwrap(), Some(reply.at.0));
+    store.place_topic(reply.id, Some("work"), OWNER).unwrap();
+    assert_eq!(store.direct_last("flywheel").unwrap(), Some(remaining.at.0));
+    assert_eq!(store.work_last(channel.id).unwrap(), Some(reply.at.0));
+}
+
+#[test]
 fn placing_a_thread_splits_it_out_of_the_conversation() {
     let (store, _) = store();
     let standing = store.open_standing_topic("flywheel").unwrap();

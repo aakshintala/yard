@@ -84,6 +84,15 @@ The page's places are Chat (Inbox, channels, Direct), Tickets, System and Report
 
 The thread reads have their own fixtures (`nav.json`, `threads.json`, `threads/*.json`, `direct/*.json`), which the page reads in fixtures mode for `nav`, `topics?…`, `topics/{id}` and `direct/{role}`.
 
+A read costs what it returns, not what the store holds (P-9450, t-1189). Every console read is bounded by the open items or the one page it answers with; the store's closed history adds no statements and no more than 20% to its SQL work. `yard/src/service/console/topics/cost_tests.rs` seeds ten times the closed threads and holds nav, needs-you and inbox to that, and `a_closed_page_costs_the_same_with_ten_times_the_closed_tickets` in `store/tickets.rs` holds the Done page to it, an empty last page included. What makes it so:
+
+- `live_roots` (migration `202612210501_topic_badges`) holds a superset of the roots `live_topics` can list: open, standing, reacted to or subscribed, kept by triggers on `topic_roots`, `posts`, `subscriptions`, `reactions` and standing topics. A read starts from it and still applies the exact test to each row; a root the test drops is pruned.
+- `topic_last` holds each channel and Direct topic's newest post time, with the owner's subscription and Direct role, so nav's badges are one `MAX` per place (`work_last`, `direct_last`, `general_last`), not a row per topic. `console_general_last` (migration `202612211300`) maintains the eligible General roots and their newest times, excluding ended yardd notices before nav reads the newest one.
+- `events_close` and `closed_unstamped` (`202612210500`, `202612210502`) give the Done page its order and its tail of closed tickets with no closing event.
+- Alerts are read from the posts since the alert window began, by `posts_kind`.
+
+A new read, or a change to one, adds an index or a maintained table when its filter would scan history, and a case to those tests.
+
 ### GET /api/needs-you
 
 What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
@@ -279,7 +288,11 @@ The owner's Direct threads with one role: a row for every thread with no channel
 
 ### GET /api/tickets
 
-Every ticket, open or closed, blocked and held ones included (D-713-1). No paging: about 800 tickets is a few hundred KB; paging (`?before=t-<n>`) comes when the count passes 5,000. Fixture: `fixtures/tickets.json`.
+Every open ticket, blocked and held ones included (D-713-1); closed tickets come only on request (t-1189, D-1189-1). With no query the read gives every ticket whose state is not closed, `{"tickets": [...]}`; `?state=open` is the same. The open list stays well under 100 KB where every ticket was over 700 KB.
+
+`?state=closed` gives closed tickets, newest close first (the last `after_merge.done` or `close.requested`; ties newest id first), in a fixed page of 50 read from an index on those events, so a page costs its 50 rows, not the closed tickets there are, as `{"tickets": [...], "next_before": "t-<n>" or null}`. `next_before` is the page's last ticket while the page is full, else `null`; pass it as `?state=closed&before=t-<n>` for the next page. There is no limit parameter. A `before` that names an open or unknown ticket answers 404; any other key, a repeated key, an unparsable id, or `before` without `state=closed` answers 400. The app's Done tab reads the first page when the owner opens it and the next as the list's end scrolls into view.
+
+Why: the full list was 721 KB and up to 3.7 s, nearly all of it closed tickets whose history was read to draw them; the open list's cost grows with the open tickets only. Fixture: `fixtures/tickets.json`, which holds done rows beside the open ones, as the open list and a closed page drawn together.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -314,7 +327,7 @@ Every ticket, open or closed, blocked and held ones included (D-713-1). No pagin
 
 An open ticket that is blocked or held and unclaimed is in none of the groups: it is listed with `group` `null`.
 
-The app's open count on the Tickets row is the tickets here that are not `done`, those with `group` `null` included. The app keeps the last count while the read fails.
+The app's open count on the Tickets row is the tickets the open list gives, those with `group` `null` included. The app keeps the last count while the read fails.
 
 Priority is shown in one place: the "urgent" chip on a Tickets row while `priority_effective` is `urgent` ("The Tickets place" under "Tickets"). Its tooltip and accessible name say why, first that applies: the ticket's own `urgent`, "set by <by>: <why>"; its mark, "marked as the fix for main by <role>: <why>"; or the ticket in `priority_from`. No "low" or "fixes main" chip is drawn, and the console has no priority write: a role sets it with `yard ticket priority` (order.md, on priority).
 

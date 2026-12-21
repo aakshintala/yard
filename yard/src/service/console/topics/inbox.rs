@@ -3,11 +3,11 @@
 //! other thread the owner is subscribed to that holds an unread post.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 
-use super::{Thread, needs_you, thread_summary, visit_threads};
+use super::{Thread, live_threads, needs_you_with, thread_summary};
 use crate::store::{Store, StoreError};
 
 /// `GET /api/inbox`: `{needs, unread}`. `needs` is Needs you in the order
@@ -19,7 +19,10 @@ use crate::store::{Store, StoreError};
 /// `direct_role`, and `direct_thread` names the thread inside it its newest
 /// post is in (app.md, Inbox rows; t-1169).
 pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
-    let fill = needs_you(store)?;
+    // Build each live thread once for both parts of the inbox.
+    let all = live_threads(store)?;
+    let by_root: HashMap<i64, &Thread> = all.iter().map(|t| (t.topic.root.id, t)).collect();
+    let fill = needs_you_with(store, &all)?;
     let mut owed = BTreeSet::new();
     let mut needs = Vec::new();
     for entry in fill["topics"].as_array().into_iter().flatten() {
@@ -27,26 +30,27 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
             needs.push(entry.clone());
             continue;
         };
-        let thread = Thread::read(store, store.topic(root)?)?;
+        let Some(thread) = by_root.get(&root).copied() else {
+            continue;
+        };
         owed.insert(root);
-        let mut value = thread_summary(store, roles, &thread)?;
+        let mut value = thread_summary(store, roles, thread)?;
         value["place"] = json!(thread.place());
         value["asked_by"] = entry["asked_by"].clone();
-        direct(store, &thread, false, &mut value)?;
+        direct(store, thread, false, &mut value)?;
         needs.push(value);
     }
     let mut unread = Vec::new();
-    visit_threads(store, |thread| {
+    for thread in &all {
         if thread.unread() && !thread.owed() && !owed.contains(&thread.topic.root.id) {
             let last = thread.last();
-            let mut value = thread_summary(store, roles, &thread)?;
+            let mut value = thread_summary(store, roles, thread)?;
             value["place"] = json!(thread.place());
             value["last"] = json!({ "by": last.sender, "line": thread.line_of(last) });
-            direct(store, &thread, true, &mut value)?;
+            direct(store, thread, true, &mut value)?;
             unread.push((last.at, last.id, value));
         }
-        Ok(())
-    })?;
+    }
     unread.sort_by_key(|(at, id, _)| Reverse((*at, *id)));
     let unread: Vec<Value> = unread.into_iter().map(|(_, _, row)| row).collect();
     Ok(json!({ "needs": needs, "unread": unread }))
