@@ -424,7 +424,7 @@ fn refreshed(st: &mut State, uid: u64, page: Option<(Vec<Ticket>, Option<String>
         .collect();
     if next.is_none() {
         t.next_before = None;
-    } else if kept.is_empty() || old_cursor.as_ref().is_some_and(|cursor| !kept.iter().any(|x| &x.id == cursor)) {
+    } else if kept.is_empty() || old_cursor.as_ref().is_none_or(|cursor| !kept.iter().any(|x| &x.id == cursor)) {
         t.next_before = next;
         list.extend(kept);
     } else {
@@ -450,8 +450,11 @@ fn apply(st: &mut State, uid: u64, act: Act) {
     }
     t.picker = None;
     if done {
-        more(st, uid);
-        refresh(st, uid);
+        if top(st).is_some_and(|t| t.closed_read) {
+            refresh(st, uid);
+        } else {
+            more(st, uid);
+        }
     }
 }
 

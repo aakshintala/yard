@@ -488,6 +488,51 @@ fn the_filter_hook_is_none_with_no_list_open() {
 }
 
 #[test]
+fn refreshed_first_page_restores_cursor_after_all_old_pages_were_read() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = home(&fake, WIDEST);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    let ticket = |n: u32| -> crate::client::tickets::Ticket {
+        serde_json::from_value(serde_json::json!({"id": format!("t-{n}"), "title": "Ticket", "state": "done"})).unwrap()
+    };
+    rt.update(|st, _| {
+        let uid = top(st).unwrap().uid;
+        let t = find(st, uid).unwrap();
+        t.closed = vec![ticket(1)];
+        t.closed_read = true;
+        t.next_before = None;
+        refreshed(st, uid, Some((vec![ticket(100), ticket(51)], Some("t-51".into()))));
+        assert_eq!(find(st, uid).unwrap().next_before.as_deref(), Some("t-51"));
+    });
+}
+
+#[test]
+fn reopening_done_refreshes_first_page_without_requesting_the_next() {
+    let fake = Arc::new(Fake::console());
+    fake.hold_reads("/api/tickets?state=closed");
+    let mut rt = home(&fake, WIDEST);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    rt.update(|st, _| {
+        let uid = top(st).unwrap().uid;
+        let t = find(st, uid).unwrap();
+        t.closed_read = true;
+        t.next_before = Some("t-8".into());
+        apply(st, uid, Act::Tab(Tab::Done));
+    });
+    let start = std::time::Instant::now();
+    while fake.blocked() == 0 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let asked = fake.asked();
+    assert!(asked.iter().any(|url| url.ends_with("/api/tickets?state=closed")), "{asked:?}");
+    assert!(!asked.iter().any(|url| url.contains("before=t-8")), "{asked:?}");
+    fake.release_reads();
+}
+
+#[test]
 fn refreshed_page_replaces_cursor_when_its_old_cursor_was_reopened() {
     let fake = Arc::new(Fake::console());
     let mut rt = home(&fake, WIDEST);

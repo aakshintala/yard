@@ -165,6 +165,7 @@ fn a_changed_origin_that_fails_leaves_the_kept_one() {
 /// later read is answered at once from the fixtures.
 struct GatedFirst {
     reads: AtomicUsize,
+    nav_reads: AtomicUsize,
     open: Mutex<bool>,
     opened: Condvar,
 }
@@ -173,6 +174,7 @@ impl GatedFirst {
     fn new() -> GatedFirst {
         GatedFirst {
             reads: AtomicUsize::new(0),
+            nav_reads: AtomicUsize::new(0),
             open: Mutex::new(false),
             opened: Condvar::new(),
         }
@@ -190,7 +192,8 @@ impl GatedFirst {
 
 impl Fetch for GatedFirst {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        if self.reads.fetch_add(1, Ordering::SeqCst) > 0 {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if !url.ends_with("/api/nav") || self.nav_reads.fetch_add(1, Ordering::SeqCst) > 0 {
             return Fake::console().get(url);
         }
         let open = self.open.lock().unwrap();
@@ -215,12 +218,10 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
         PHONE,
     );
     rt.frame(0.0);
-    // The first read is held at the gate; the second is answered at once. Each read runs on its
-    // own thread and the gate holds whichever reaches it first, so the second read starts only
-    // once the first is at the gate.
+    // Hold the first nav regardless of which parallel request arrives first.
     rt.update(|st, _| ui::home::refresh(st));
     let start = Instant::now();
-    while gate.reads() == 0 {
+    while gate.nav_reads.load(Ordering::SeqCst) == 0 {
         rt.frame(1.0 / 60.0);
         assert!(
             start.elapsed() < Duration::from_secs(10),
@@ -229,11 +230,11 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
         std::thread::sleep(Duration::from_millis(1));
     }
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, |st| st.landed == 1);
+    until(&mut rt, |st| st.landed >= 1);
     assert!(has(&rt, "channel-general"), "the newer read is shown");
     // Let the older read, which found no answer, land after it.
     gate.let_through();
-    until(&mut rt, |st| st.landed == 2);
+    until(&mut rt, |st| st.landed >= 2 && gate.reads() >= 6);
     // Each read asks the nav, Needs you and the inbox at once (t-1189): one of the first's three
     // failed at the gate, and the newer one asked all three.
     assert_eq!(gate.reads(), 6);

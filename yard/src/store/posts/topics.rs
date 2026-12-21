@@ -735,7 +735,13 @@ impl Store {
                 return Ok(newest);
             };
             if !roles.contains(&name.as_str()) {
-                let last = self.direct_last(&name)?;
+                let last: Option<i64> = self.conn.query_row(
+                    "SELECT MAX(l.last_at) FROM topic_last l
+                     WHERE l.direct_role = ?1 AND NOT EXISTS
+                       (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)",
+                    [&name],
+                    |row| row.get(0),
+                )?;
                 newest = newest.max(last);
             }
             after = name;

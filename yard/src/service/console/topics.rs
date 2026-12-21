@@ -2024,6 +2024,14 @@ mod tests {
         assert!(nav["general"]["last_at"].is_null());
     }
     #[test]
+    fn nav_general_last_excludes_standing_topic_of_removed_role() {
+        let (store, clock) = store();
+        let root = store.open_standing_topic("flywheel").unwrap();
+        clock.advance(Duration::from_secs(1));
+        post(&store, OWNER, "all", Some(root), &[]);
+        assert!(nav(&store, &["switchyard"], false).unwrap()["general"]["last_at"].is_null());
+    }
+    #[test]
     fn nav_general_last_excludes_resolved_yardd_notice() {
         let (store, clock) = store();
         let alert = store

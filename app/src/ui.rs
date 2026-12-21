@@ -935,11 +935,17 @@ fn part<T: Send + 'static>(
         return done(st, None);
     };
     let fetch = Arc::clone(&st.fetch);
+    let signed = signin::signed(st);
     let spawned = rune::task::spawn("read", move || {
-        let answer = get(&*fetch, &origin).ok();
+        let watch = signin::Watch::new(&*fetch);
+        let answer = get(&watch, &origin).ok();
+        let refused = watch.refused();
         handle.update(move |st, _| {
             if st.attempt == attempt {
                 done(st, answer);
+                if refused {
+                    signin::read_refused(st, signed);
+                }
             }
         });
         #[cfg(test)]

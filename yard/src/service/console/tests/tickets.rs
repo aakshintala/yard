@@ -1195,7 +1195,7 @@ fn closed_tickets_come_in_pages_of_fifty_after_a_cursor() {
         ("/api/tickets?state=gone".to_string(), "400"),
         (format!("/api/tickets?before={}", closed[0]), "400"),
     ] {
-        assert_eq!(status(&get(world.addr, &path)), want, "{path}");
+        assert_eq!(status(&owner_get(&world, &path)), want, "{path}");
     }
 }
 

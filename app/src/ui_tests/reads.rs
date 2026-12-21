@@ -250,6 +250,7 @@ fn the_deadline_moves_on_with_no_home_to_read() {
 /// A console whose first read waits at a gate, then answers from the fixtures like the rest.
 struct SlowFirst {
     reads: AtomicUsize,
+    nav_reads: AtomicUsize,
     open: Mutex<bool>,
     opened: Condvar,
 }
@@ -263,7 +264,8 @@ impl SlowFirst {
 
 impl Fetch for SlowFirst {
     fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
-        if self.reads.fetch_add(1, Ordering::SeqCst) == 0 {
+        self.reads.fetch_add(1, Ordering::SeqCst);
+        if url.ends_with("/api/nav") && self.nav_reads.fetch_add(1, Ordering::SeqCst) == 0 {
             let open = self.open.lock().unwrap();
             let (_open, timeout) = self
                 .opened
@@ -279,6 +281,7 @@ impl Fetch for SlowFirst {
 fn a_read_that_has_not_landed_is_not_superseded_by_the_schedule() {
     let slow = Arc::new(SlowFirst {
         reads: AtomicUsize::new(0),
+        nav_reads: AtomicUsize::new(0),
         open: Mutex::new(false),
         opened: Condvar::new(),
     });
@@ -292,12 +295,16 @@ fn a_read_that_has_not_landed_is_not_superseded_by_the_schedule() {
     );
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
-    while slow.reads.load(Ordering::SeqCst) == 0 {
+    let start = Instant::now();
+    while slow.reads.load(Ordering::SeqCst) < 3 || slow.nav_reads.load(Ordering::SeqCst) == 0 {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the first batch did not start"
+        );
         std::thread::sleep(Duration::from_millis(5));
     }
-    // Ten seconds pass with the first read still out.
+    // Ten seconds pass with the first nav still out.
     rt.frame(10.5);
-    std::thread::sleep(Duration::from_millis(300));
     // The first batch asks its three reads at once (t-1189); none of a second batch.
     assert_eq!(
         slow.reads.load(Ordering::SeqCst),

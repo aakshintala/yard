@@ -537,6 +537,37 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_parallel_home_read_opens_sign_in() {
+        struct RefusePart {
+            fake: Arc<Fake>,
+            path: &'static str,
+        }
+        impl Fetch for RefusePart {
+            fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+                if url.ends_with(self.path) {
+                    Ok(Answer {
+                        status: 401,
+                        body: r#"{"error":"sign_in"}"#.into(),
+                    })
+                } else {
+                    self.fake.get(url)
+                }
+            }
+        }
+        for path in ["/api/needs-you", "/api/inbox"] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = runtime(&fake, kept(KEPT), PHONE);
+            let fetch = Arc::new(RefusePart { fake, path });
+            rt.update(move |st, _| {
+                st.fetch = fetch;
+                forward(st);
+                super::super::home::refresh(st);
+            });
+            until(&mut rt, open);
+        }
+    }
+
+    #[test]
     fn a_refused_write_opens_the_sheet() {
         let fake = console();
         let mut rt = app(&fake, &Arc::new(Passkeys::signing()));
