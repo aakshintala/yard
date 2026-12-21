@@ -213,6 +213,7 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
             "job.started",
             "wip.saved",
             "questions.done",
+            "build.baseline",
             "job.started"
         ]
     );
@@ -221,7 +222,7 @@ fn a_wait_whose_claim_lapsed_and_was_taken_ends_the_pass_with_claim_lost() {
     // in the worktree lane B now holds.
     assert_eq!(world.store.unfinished_jobs(ticket).unwrap().len(), 1);
     let worktree = world.git.worktree("example/widgets", ticket).unwrap();
-    assert!(world.git.current_head(&worktree).is_err());
+    assert!(!world.git.ahead_of_main(&worktree).unwrap());
     // Not an error: the run counts toward no pass_failed park.
     let run = world.store.runs(ticket).unwrap().pop().unwrap();
     assert_eq!(run.outcome.as_deref(), Some("claim_lost"));

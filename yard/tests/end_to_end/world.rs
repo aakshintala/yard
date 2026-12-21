@@ -241,8 +241,8 @@ impl World {
 
     /// The names in the ticket's record, oldest first.
     /// The ticket's record, less its `placed`, which says where it runs, and
-    /// the queue sightings, which time a wait: neither says how far it got.
-    /// The first test checks `placed`.
+    /// the queue sightings and build baseline, which do not advance the step.
+    /// The first test checks `placed`; the adoption test checks the baseline.
     pub(crate) fn record(&self, ticket: TicketId) -> Vec<String> {
         let events = self.store.events(ticket).unwrap();
         let names = events.into_iter().map(|event| event.name);
@@ -250,7 +250,10 @@ impl World {
         // starts is a `job.started`; production appends one only for a check.
         names
             .filter(|name| {
-                name != "placed" && name != "job.started" && !name.starts_with("ci.queued_")
+                name != "placed"
+                    && name != "job.started"
+                    && name != "build.baseline"
+                    && !name.starts_with("ci.queued_")
             })
             // A wip save follows every job; `wip_saves` reads them.
             .filter(|name| !name.starts_with("wip."))
