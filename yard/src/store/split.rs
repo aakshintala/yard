@@ -183,12 +183,13 @@ impl Store {
         })
     }
 
-    /// The triage role's split by hand, at a `too_big` park: the same filing
+    /// The triage role's split by hand, at a `too_big` or `plan_review`
+    /// park: the same filing
     /// as [`Store::file_split`], in one transaction with the parent's close
     /// request, so the slices are recorded as slices (no questions step
     /// splits them again), the parent's dependents wait on the last slice,
     /// and the parent closes "split into ...". Only the repo's triage role
-    /// may, and only while `ticket` is parked `too_big`. `slices` is the
+    /// may, and only while `ticket` is parked `too_big` or `plan_review`. `slices` is the
     /// questions form's `split` list. Returns the slices in order.
     pub fn split_by_hand(
         &self,
@@ -204,24 +205,31 @@ impl Store {
         let slices: Vec<Slice> = serde_json::from_value(slices.clone())?;
         let tx = self.transaction()?;
         let rows = self.events(ticket)?;
-        if super::decisions::open_park(&rows) != Some(crate::conductor::ParkReason::TooBig) {
-            return Err(refuse(format!(
-                "{ticket} is not parked too_big: only a ticket parked too_big is split by hand"
-            )));
-        }
+        use crate::conductor::ParkReason;
+        let parked = match super::decisions::open_park(&rows) {
+            Some(ParkReason::TooBig) => "too_big",
+            // A role's plan review splits as a too-big park does (t-1260).
+            Some(ParkReason::PlanReview) => "plan_review",
+            _ => {
+                return Err(refuse(format!(
+                    "{ticket} is not parked too_big or plan_review: only a ticket parked at \
+                     one of them is split by hand"
+                )));
+            }
+        };
         // The recorded taker: a park moved by hand, or opened before a
         // routing change, is split by the role holding it.
         let taker = match self.open_park(ticket)? {
             Some(park) => park.addressee,
             None => {
                 let repo = self.ticket(ticket)?.repo;
-                self.routing.taker_in("too_big", None, Some(&repo))
+                self.routing.taker_in(parked, None, Some(&repo))
             }
         };
         // Admin passes every role check (identities.md, section 1).
         if by != taker && by != super::ADMIN {
             return Err(refuse(format!(
-                "{ticket} is parked too_big: only {taker}, its park's taker, splits it"
+                "{ticket} is parked {parked}: only {taker}, its park's taker, splits it"
             )));
         }
         let filed = self.file_slices(ticket, &[], &slices, 0, |filed| {
