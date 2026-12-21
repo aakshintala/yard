@@ -118,11 +118,22 @@ fn a_read_closed_thread_stays_out_of_live_roots_after_an_event() {
     let root = store.outside_standing(|| say(&store, OWNER, None));
     store.resolve_topic(root.id, YARDD, None).unwrap();
     let reply = say(&store, "flywheel", Some(root.id));
-    let present = || store.conn.query_row("SELECT EXISTS (SELECT 1 FROM live_roots WHERE root = ?1)", [root.id], |r| r.get::<_, bool>(0)).unwrap();
+    let present = || {
+        store
+            .conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM live_roots WHERE root = ?1)",
+                [root.id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
     assert!(present());
     store.mark_read(root.id, reply.id).unwrap();
     assert!(!present());
-    store.topic_event(&root, None, "A later event".into()).unwrap();
+    store
+        .topic_event(&root, None, "A later event".into())
+        .unwrap();
     assert!(!present());
 }
 
