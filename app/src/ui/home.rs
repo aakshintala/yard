@@ -585,6 +585,11 @@ fn header(home: &Home, phone: bool, k: &Kit) -> El {
 
 /// A row that opens what it names.
 pub(super) fn press_row(key: String, label: String, open: impl Fn(&mut State) + 'static) -> El {
+    list_row(key, label).on_press(open)
+}
+
+/// The shared full-width list row, with its action attached by the caller.
+pub(super) fn list_row(key: String, label: String) -> El {
     row()
         .key(key)
         .w_full()
@@ -594,7 +599,6 @@ pub(super) fn press_row(key: String, label: String, open: impl Fn(&mut State) + 
         .center_y()
         .role("button")
         .label(label)
-        .on_press(open)
 }
 
 fn count(n: u32, k: &Kit) -> El {
