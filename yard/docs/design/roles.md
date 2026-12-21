@@ -253,7 +253,12 @@ Trigger forms. Each names something `yardd` already records.
 | `question:<id>:answered` | The `answer` to that question |
 | `ticket:<id>:unparked` | The ticket's park released: the next `unparked` on it |
 | `alert:<id>:resolved` | That alert resolved, by the line that clears it (console-api.md, Alerts a role acts on) |
-| `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick |
+| `live:<ticket>` | The start of the first `yardd` run whose build carries the ticket's merge commit: the run's version names a commit (`<version>+<hex>`) that is the merge commit of a `merge.done` on the same repo no earlier than the ticket's. Main is linear (squash merges), so an earlier merge is in a later build. A build of a commit no `merge.done` names, as a hand push, makes nothing live until the next deploy of a yard merge. Waited after the close: a merged ticket's close does not fire it |
+| `job:<id>:ended` | The end of that job, in the store call that writes it |
+| `ticket:<id>:job_ended` | The end of the next job on the ticket |
+| `host:<name>:free` | The dispatcher's first tick that finds a lane or build slot free on that host, connected |
+| `deploy:done` | The start of a `yardd` run on another version than the last run's: a restart onto a new build |
+| `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick. For a real deadline only (below) |
 | `in:<n>m`, `in:<n>h`, `in:<n>d` | Stored as `at:` at add time |
 | `every:<n>h`, `every:<n>d` | Each `n` hours or days from add time (repeating commitments only); at least 1 hour |
 
@@ -263,9 +268,10 @@ Rules:
   - `every:` is at least one hour, so a role cannot rebuild a polling loop (Evidence: 34% of the scheduling role's calls were polls).
   - A role holds at most 10 repeating commitments. The eleventh `add` is refused, naming them.
   - Each one shows on the role sheet with its fire count and tokens, and the self-improvement run sees the same with the count of fires that ended with no write (section 4), and drops the ones that do nothing.
+- `at:` (and `in:`) is for a deadline: a time that matters by itself, such as "at 09:00 send the day's report". It is not for "check whether X happened": a role that waits on a merge, a deploy, a job's end or a free host names that trigger, which fires when it happens, and does not wake on the clock to look (Evidence: 34 of the coordinator's 288 activations in a day, 12-19 to 12-20, came from `at:` checks like "at 03:00 check whether t-1165 merged and the live sha carries it" or "if job 24909 still has not ended, stop it", and 11 of them set another `at:` to look again; t-1270).
 - A ticket or post trigger fires in the same transaction as the write that matches it. The match runs inside the store call that appends the event or the post, so no write is missed and none fires twice.
-- `add` is refused when the trigger can no longer happen: the ticket is closed, the question answered, the alert resolved, or the time is past. The error names the reason, so the role acts now instead.
-- When a ticket closes, each open commitment with a trigger on that ticket other than `closed` fires anyway, with the line "ticket closed before <trigger>". Nothing is left waiting on a ticket that is gone.
+- `add` is refused when the trigger can no longer happen or has happened: the ticket is closed, the question answered, the alert resolved, the time is past, the job has ended or does not exist, the ticket of a `live:` closed unmerged, or it is live in the running build already. The error names the reason, so the role acts now instead. `live:` takes a closed ticket that merged.
+- When a ticket closes, each open commitment with a trigger on that ticket other than `closed` fires anyway, with the line "ticket closed before <trigger>". Nothing is left waiting on a ticket that is gone. A `live:` on a merged ticket stays open: its ticket goes live after it closes.
 - Firing writes a post of the new kind `due`, from `yardd` to the role, with the ticket, the commitment's id and text, the trigger and what matched it. A fired commitment also starts an activation (section 3).
 - A fired commitment stays `fired` until the role runs `done` or `drop`. One left `fired` for 24 hours counts as missed (section 9).
 
