@@ -352,56 +352,7 @@ impl Conductor<'_> {
                 self.post_earlier_notes(ticket, pr)?;
                 Event::PrOpened { pr }
             }
-            // The position is "run wait-CI" only once the PR read shows every
-            // check green on the pushed commit, so all that is left is to say so.
-            Step::WaitCi => {
-                // A merge of main that a pass made and died before recording
-                // is not in the commit CI ran on: it is recorded first, and
-                // the check, push and CI wait run on it.
-                let worktree = need(&facts.worktree, "a worktree")?;
-                if self.unrecorded_head(ticket.id, worktree, need(&facts.head, "a commit")?)? {
-                    return Ok(());
-                }
-                let commit = need(&facts.pushed, "a pushed commit")?.clone();
-                // A pass that died after GitHub accepted a rerun and before
-                // `wait_ci.rerun` left green checks and no rerun in the
-                // record. `GitHub::past_reruns` only reads: any run already past
-                // its first attempt is the rerun of a pass that died, so it
-                // is recorded now and the pass after it takes the
-                // passed-on-rerun path. A failed run nobody reran is not one.
-                if facts.rerun.as_ref() != Some(&commit) {
-                    let github = self.github.for_ticket(ticket.id);
-                    let Reruns { runs, tests } = github.past_reruns(&ticket.repo, &commit)?;
-                    if !runs.is_empty() {
-                        let event = Event::RerunRequested {
-                            commit,
-                            tests,
-                            checks: Vec::new(),
-                            runs,
-                        };
-                        self.append(ticket.id, &event)?;
-                        return Ok(());
-                    }
-                }
-                if facts.rerun.as_ref() == Some(&commit) {
-                    let tests = self.rerun_passed_tests(ticket, &commit, &facts.rerun_tests)?;
-                    // With no names at all, retain the old fail policy: CI
-                    // itself passed only on a rerun. When all named tests are
-                    // still failing under a verdict, none is a flake.
-                    let all_still_failed = !facts.rerun_tests.is_empty() && tests.is_empty();
-                    if !all_still_failed && self.settings().flake() == FlakePolicy::Fail {
-                        return self.rerun_pass_parks(ticket, facts, commit, &tests);
-                    }
-                    if !tests.is_empty() {
-                        let passed = Event::CiPassed {
-                            commit: commit.clone(),
-                        };
-                        self.flakes_seen(ticket, &commit, &tests, Seen::Ci, Some(passed))?;
-                        return Ok(());
-                    }
-                }
-                Event::CiPassed { commit }
-            }
+            Step::WaitCi => return self.wait_ci_step(ticket, facts),
             // CI builds the merge with main. When main moved, a rerun cannot
             // help: merge main and let the check, push and CI wait run on the
             // merged head, with its own check repair. Only a branch that has
