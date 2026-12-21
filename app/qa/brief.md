@@ -26,11 +26,12 @@ The run is the role's activation and one helper job it starts (t-1224, D-1224; `
 
 ## Running the driver
 
-In the helper, from `app/` in its checkout, with scratch files under `$TMPDIR` and none in the checkout. The worker supplies `YARD_OUTPUT_DIR` for the opted-in helper; screenshots go directly there, not in a subdirectory, so they can be collected:
+In the helper, from `app/` in its checkout, with scratch files under `$TMPDIR` and none in the checkout. The worker supplies `YARD_OUTPUT_DIR` for the opted-in helper. Keep all driver screenshots under `$TMPDIR/qa-shots`; copy only the PNGs for findings into `YARD_OUTPUT_DIR` so ordinary flow shots cannot use the bounded output quota:
 
 ```sh
+mkdir -p "$TMPDIR/qa-shots"
 : > "$TMPDIR/qa.in"
-tail -f "$TMPDIR/qa.in" | yard slot run -- env QA_SHOTS="$YARD_OUTPUT_DIR" \
+tail -f "$TMPDIR/qa.in" | yard slot run -- env QA_SHOTS="$TMPDIR/qa-shots" \
   cargo test --lib qa::drive_from_stdin -- --ignored --exact --nocapture > "$TMPDIR/qa.out" 2>&1 &
 ```
 
@@ -38,7 +39,7 @@ Wait for `{"ok":true,"ready":true}` in `$TMPDIR/qa.out` (the first build takes m
 
 ## The run
 
-1. Walk every flow of `flows.md` in order, at the sizes it names. At each step compare the `elements` reply and other driver replies with the lines the flow cites and the drawing it names. A step that cannot be done (a key missing, a reply refused) is a finding too, unless the driver itself is at fault (below). For each finding, use `shot <name>` at the failing step with a distinct name, and record the resulting `<name>.png` for the handoff. Do not claim visual evidence that the screenshot and text do not establish.
+1. Walk every flow of `flows.md` in order, at the sizes it names. At each step compare the `elements` reply and other driver replies with the lines the flow cites and the drawing it names. A step that cannot be done (a key missing, a reply refused) is a finding too, unless the driver itself is at fault (below). For each finding, use `shot <name>` at the failing step with a distinct name, and record the resulting `<name>.png` for the handoff. Copy that finding PNG from `$TMPDIR/qa-shots/<name>.png` to `$YARD_OUTPUT_DIR/<name>.png`; do not copy routine flow screenshots. Do not claim visual evidence that the screenshot and text do not establish.
 2. With the budget left, explore off the list: screens and controls no flow names, odd orders of taps, Back at every depth, a store change while a screen is open, long text in a box, each size again. Look for:
    - a control that does nothing, or opens the wrong screen;
    - text cut, overlapping, or drawn in its background's colour;
