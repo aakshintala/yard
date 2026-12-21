@@ -125,7 +125,7 @@ fn two_activations_on_different_subjects_share_the_stable_part() {
 }
 
 #[test]
-fn two_parks_on_one_ticket_run_in_turn_and_two_tickets_run_together() {
+fn only_the_current_park_on_each_ticket_starts_and_two_tickets_run_together() {
     let h = harness("");
     let (t1, t2) = (
         ticket(&h.store, "one", &[]).id,
@@ -140,13 +140,15 @@ fn two_parks_on_one_ticket_run_in_turn_and_two_tickets_run_together() {
         (a.ticket, b.ticket, c.ticket),
         (Some(t1), Some(t1), Some(t2))
     );
-    assert_eq!(h.tick(), vec![a.id, c.id]);
-    assert_eq!(h.row(b.id).state, ActivationState::Queued);
-    // The first ends (its park was released), then the second starts;
-    // the park on the other ticket is still there, so it restarts.
-    let next = h.tick();
-    assert_eq!(next[0], b.id);
+    assert_eq!(h.tick(), vec![b.id, c.id]);
+    assert_eq!(h.row(a.id).state, ActivationState::Ended);
     assert_eq!(h.row(a.id).end_reason, Some(EndReason::Settled));
+    assert_eq!(h.row(a.id).started_at, None, "a released park never starts");
+    assert_eq!(h.row(b.id).state, ActivationState::Running);
+    // Both current parks remain open, so only those two may restart.
+    let next = h.tick();
+    assert_eq!(next.len(), 2);
+    assert_eq!(h.row(next[0]).retry_of, Some(b.id));
     assert_eq!(h.row(next[1]).retry_of, Some(c.id));
 }
 

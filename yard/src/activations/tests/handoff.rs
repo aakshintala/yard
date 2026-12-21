@@ -351,23 +351,24 @@ fn a_resume_on_a_second_park_sends_only_the_events_since_and_the_new_park() {
     assert_eq!(listed, 2, "{prompt}");
 }
 
-/// A park's report is sent to a session that was never on that park,
-/// even when the event cursor is past it: the first prompt listed the
-/// park as one event line.
+/// A current park's report is sent to a session that began on a post,
+/// even when its event cursor already listed that park in the first prompt.
 #[test]
-fn a_second_park_that_existed_at_the_first_prompt_still_gets_its_report() {
+fn a_park_that_existed_at_the_first_post_prompt_still_gets_its_report() {
     let h = harness("");
     h.jobs.resumable();
     let t1 = ticket(&h.store, "one", &[]).id;
     h.jobs.hold(true);
-    h.park_saying(t1, "FIRST-REPORT");
+    let root = h.post_on("surveyor", ROLE, t1);
     let second = h.park_saying(t1, "SECOND-REPORT");
     let [first] = h.tick().try_into().unwrap();
-    h.store.append_event(t1, "unparked", &json!({})).unwrap();
+    assert_eq!(h.row(first).subject, format!("topic:{root}"));
+    h.post(ROLE, "", PostKind::Post, Some(root));
     h.jobs.hold(false);
-    h.tick();
-    assert_eq!(h.row(first).end_reason, Some(EndReason::Settled));
-    // The second park's activation follows the first and resumes it.
+    let [park] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
+    assert_eq!(h.row(park).subject, format!("park:{second}"));
+    // The still-current park follows the post activation and resumes it.
     let prompt = h.jobs.resumed().last().unwrap().1.clone();
     let subject = section(&prompt, "Subject");
     assert!(subject.contains(&format!("Park E-{second}")), "{prompt}");

@@ -39,7 +39,11 @@ impl Dispatcher {
     /// `[service] host`'s job runner, while that host is connected.
     /// With no role that activates, still record the ends of the jobs the
     /// chief or an `owner` token ran (harness.md, section 1; t-1211).
-    pub(super) fn activate(&self) {
+    pub(super) fn activate(&mut self) {
+        if let Err(error) = self.recheck_watch() {
+            eprintln!("yardd: rechecking alerts: {error}");
+            return;
+        }
         let host = &self.config.service.host;
         let activating = !self.config.activating_roles().is_empty();
         let callers = || {
