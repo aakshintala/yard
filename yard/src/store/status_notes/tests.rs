@@ -57,6 +57,58 @@ fn status_subjects(store: &Store) -> Vec<String> {
 fn the_status_slug_is_the_repo_name_then_status() {
     assert_eq!(status_slug("example/Widgets"), "widgets-status");
     assert_eq!(status_slug("yard"), "yard-status");
+    assert_eq!(status_slug("owner/my_repo"), "my-repo-status");
+    assert_eq!(status_slug("owner/foo.js"), "foo-js-status");
+    assert_eq!(status_slug("owner/123"), "repo-123-status");
+}
+
+#[test]
+fn valid_repo_names_open_channels_on_demand_and_on_schedule() {
+    let (store, clock) = activating();
+    let mut routing = crate::store::testing::routing();
+    routing.activating = store.routing.activating.clone();
+    let long = format!("owner/{}", "a".repeat(134));
+    for repo in ["owner/my_repo", "owner/foo.js", "owner/123", long.as_str()] {
+        routing
+            .repo_roles
+            .insert(repo.to_string(), ROLE.to_string());
+    }
+    let store = store.with_routing(routing);
+    for repo in ["owner/my_repo", "owner/foo.js", "owner/123", long.as_str()] {
+        let activation = store.note_status(repo, OWNER).unwrap();
+        let work = store.work(&status_slug(repo)).unwrap();
+        assert!(work.name.len() <= 140 && work.scope.len() <= 140);
+        end(&store, activation);
+    }
+    let id = ticket(&store, "Scheduled", &[]).id;
+    execute(
+        &store,
+        "UPDATE tickets SET repo = ?1 WHERE id = ?2",
+        rusqlite::params![long, id.0],
+    );
+    park(&store, id);
+    clock.step(Timestamp(10 * DAY_MS + 4 * HOUR_MS));
+    let queued = store.queue_due_status(4).unwrap();
+    assert_eq!(queued.len(), 1);
+}
+
+#[test]
+fn repeated_test_failures_and_spend_stops_show_in_the_pack() {
+    let (store, _) = activating();
+    let id = ticket(&store, "Repeated", &[]).id;
+    for name in ["ci.tests_failed", "spend.stopped"] {
+        for _ in 0..2 {
+            store.append_event(id, name, &json!({})).unwrap();
+        }
+    }
+    let activation = store.note_status(REPO, OWNER).unwrap();
+    let subject = store.activation(activation).unwrap().subject;
+    let note = store
+        .status_note(subject.strip_prefix("status:").unwrap().parse().unwrap())
+        .unwrap();
+    let pack = store.status_facts(&note).unwrap();
+    assert!(pack.contains("ci.tests_failed 2 times"), "{pack}");
+    assert!(pack.contains("spend.stopped 2 times"), "{pack}");
 }
 
 #[test]

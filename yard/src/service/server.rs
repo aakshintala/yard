@@ -478,13 +478,13 @@ impl Server {
         }
         // An `improve` activation's token permits only the run's reads and
         // writes (roles.md section 4).
-        if on
-            && let Presented::Valid(token) = &caller.token
+        if let Presented::Valid(token) = &caller.token
             && let Some(activation) = token.activation_id
         {
             let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
             let row = store.activation(activation)?;
-            if row.subject == "improve"
+            if on
+                && row.subject == "improve"
                 && let Some(refusal) = crate::improve::refusal(&store, &name, command, stdin)
             {
                 return Err(CliError::Service(refusal));
@@ -500,7 +500,8 @@ impl Server {
             }
             // A `standup` activation's token permits a reply in its topic,
             // and the chair's the ledger, the summary and the close.
-            if row.subject != "improve"
+            if on
+                && row.subject != "improve"
                 && let Some(standup) = row.standup
                 && let Some(refusal) = crate::standup::refusal(&store, &name, standup, command)
             {

@@ -564,69 +564,72 @@ fn status_activation_token_is_held_to_its_note_by_the_server() {
     use crate::store::Activating;
     use crate::types::Timestamp;
 
-    let dir = crate::testing::temp_path("status-token-server");
-    std::fs::create_dir_all(&dir).unwrap();
-    let mut config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
-    config.identity.enforce = Enforce::On;
-    let mut server = quiet_server();
-    server.config = config.clone().into();
-    let store = Store::open_configured(&config, server.clock.clone()).unwrap();
-    let mut routing = crate::store::testing::routing();
-    routing.activating.insert(
-        "flywheel".to_string(),
-        Activating {
-            wake_on: Vec::new(),
-            max_parallel: 4,
-            max_minutes: 60,
-            max_tokens_per_day: None,
-            improve_every_hours: 0,
-            always_max_bytes: 8000,
-        },
-    );
-    let store = store.with_routing(routing);
-    let activation = store.note_status("example/widgets", "owner").unwrap();
-    crate::store::testing::execute(
-        &store,
-        "UPDATE activations SET state = 'running' WHERE id = ?1",
-        [activation],
-    );
-    let token = "yard_role_status_server_test";
-    store
-        .issue_activation_token(
-            activation,
-            "flywheel",
-            &actor::hash(token),
-            Timestamp(i64::MAX),
-        )
-        .unwrap();
-
-    let send = |words: &str| {
-        let command = crate::cli::Cli::try_parse_from(
-            std::iter::once("yard").chain(words.split_whitespace()),
-        )
-        .unwrap()
-        .command;
-        server.answer(&Request {
-            command,
-            stdin: String::new(),
-            token: Some(token.to_string()),
-        })
-    };
-    let read = send("read --for flywheel");
-    assert!(matches!(read, Response::Ok(_)), "{read:?}");
-    for words in [
-        "post --from flywheel --to owner --kind post --work yard-status --text x",
-        "ticket new --repo example/widgets --title x --summary x",
-    ] {
-        let response = send(words);
-        assert!(
-            matches!(&response, Response::Error(error) if error.contains("a status activation only reads")),
-            "{words}: {response:?}"
+    for enforce in [Enforce::Off, Enforce::Warn, Enforce::On] {
+        let dir = crate::testing::temp_path("status-token-server");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        config.identity.enforce = enforce;
+        let mut server = quiet_server();
+        server.config = config.clone().into();
+        let store = Store::open_configured(&config, server.clock.clone()).unwrap();
+        let mut routing = crate::store::testing::routing();
+        routing.activating.insert(
+            "flywheel".to_string(),
+            Activating {
+                wake_on: Vec::new(),
+                max_parallel: 4,
+                max_minutes: 60,
+                max_tokens_per_day: None,
+                improve_every_hours: 0,
+                always_max_bytes: 8000,
+            },
         );
+        let store = store.with_routing(routing);
+        let activation = store.note_status("example/widgets", "owner").unwrap();
+        crate::store::testing::execute(
+            &store,
+            "UPDATE activations SET state = 'running' WHERE id = ?1",
+            [activation],
+        );
+        let token = "yard_role_status_server_test";
+        store
+            .issue_activation_token(
+                activation,
+                "flywheel",
+                &actor::hash(token),
+                Timestamp(i64::MAX),
+            )
+            .unwrap();
+
+        let send = |words: &str| {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(words.split_whitespace()),
+            )
+            .unwrap()
+            .command;
+            server.answer(&Request {
+                command,
+                stdin: String::new(),
+                token: Some(token.to_string()),
+            })
+        };
+        let read = send("read --for flywheel");
+        assert!(matches!(read, Response::Ok(_)), "{read:?}");
+        for words in [
+            "post --from flywheel --to owner --kind post --work yard-status --text x",
+            "ticket new --repo example/widgets --title x --summary x",
+        ] {
+            let response = send(words);
+            assert!(
+                matches!(&response, Response::Error(error) if error.contains("a status activation only reads")),
+                "{words}: {response:?}"
+            );
+        }
+        let post =
+            send("post --from flywheel --to owner --kind post --work widgets-status --text x");
+        assert!(matches!(post, Response::Ok(_)), "{post:?}");
+        let _ = std::fs::remove_dir_all(dir);
     }
-    let post = send("post --from flywheel --to owner --kind post --work widgets-status --text x");
-    assert!(matches!(post, Response::Ok(_)), "{post:?}");
-    let _ = std::fs::remove_dir_all(dir);
 }
 
 /// t-825: a request that is not JSON is answered with the error and logged

@@ -602,7 +602,7 @@ A repo's role writes the repo's status note: one post that tells the owner where
 
 When it starts:
 
-- On schedule: every `[status] every_hours` (contracts.md; default `4`, `0` turns it off), at the activations tick, for each repo in `[repos]` whose role has activations on, when the repo's last note started at least that long ago and the repo has had pipeline activity since. A repo with no note yet is due once it has activity in the last `every_hours`.
+- On schedule: every `[status] every_hours` (contracts.md; default `4`, `0` turns it off), at the activations tick, for each repo in `[repos]` whose role has activations on, when the repo's last note started at least that long ago and the repo has had pipeline activity since. A repo with no settled note yet is due once it has any activity at all.
 - On demand: `yard status --note <repo>` (contracts.md), from a role, the owner or admin. It starts the activation and prints its id (`A-<id>`). It does not wait for the post or print it: the post shows in the channel, or, after a settled end with nothing to say, nothing does.
 - Activity counts only the events that change the pack: a ticket of the repo parked, wrote a `*.failed` event (`ci.tests_failed` included) or was stopped on spend; a merge hold set or lifted on one; a milestone gate ticket made; a question or alert to the owner about one of its tickets, or from its role about none; or the merge of a `visible` ticket. Any other merge does not count. A note is not started while the repo's last one is queued or running. A note, scheduled or on demand, resets the clock: its row in `status_notes` (`id`, `repo`, `role`, `by`, `at`) is written when it is queued, and the next one is due `every_hours` after it. What counts as activity is what came after the last note that ended `settled`, told by ids, not times: a note row also holds the newest event, post and ticket id it saw when queued (`through_event`, `through_post`, `through_ticket`; migration `202612210102_status_note_marks`), so activity of the same millisecond is counted once, before the note or after it; a note whose activation failed, was interrupted or is still live consumes nothing, so the next period counts its activity again. A repo with no settled note counts all it has, so a repo yardd could not note for longer than a period is noted once it can.
 - With no role for the repo, or the role's activations off, the schedule skips the repo silently, and `yard status --note` refuses, naming which. It also refuses while the repo's last note is queued or running, naming that activation.
@@ -616,7 +616,7 @@ The facts pack. `yardd` assembles it from the store when the brief is built, so 
 | Merge holds | Each held ticket, who held it, since when and why |
 | Parked (taken by a role) | Each other parked ticket with its park line: reason, taker, since when, cause |
 | Open milestone gates | Each open gate ticket an import made, with the count of open tickets behind it |
-| Stopped or failed the same way twice or more (7 days) | An open ticket that parked with one reason, or wrote one `*.failed` event, two or more times in 7 days, with the count |
+| Stopped or failed the same way twice or more (7 days) | An open ticket that parked with one reason, wrote one `*.failed` or `ci.tests_failed` event, or stopped on spend, two or more times in 7 days, with the count |
 | Cost | The cost of the repo's jobs started in the last 24 hours, with their count, and the daily mean of the 7 days before |
 | Merged and visible since the last note | Each `visible` ticket merged since the last settled note (or the last 7 days, for the first), with its summary line. Yard keeps no deploy record, so merged-not-deployed is read as merged since the owner last saw a note |
 | Milestones | One line per milestone with an open ticket, in rank order: open and done; then the open tickets with no milestone |
@@ -630,6 +630,8 @@ The template. One post, sections in this order, an empty section left out:
 3. `## Everything else`: one line of counts per milestone.
 
 When nothing belongs in sections 1 and 2, the role posts nothing and exits: a counts-only note is never posted. The post is a topic root in the repo's status channel (work slug `<repo-name>-status`, `yard-status` for this repo; `yardd` opens the channel in the role's name when the note is queued and the channel is missing), addressed to `owner`, kind `post`, with no card and no ticket. "Needs you" items are text in the post; cards stay for keep-list asks.
+
+For the channel slug, the repo basename is lowercased, runs of non-alphanumeric characters become hyphens, and leading and trailing hyphens are dropped. A name beginning with a digit gains `repo-`; an empty name becomes `repo-status`. The channel name and scope are limited to 140 bytes.
 
 How it ends. A clean exit ends `settled`, posted or not, since a note with nothing to say is a settled end; any other exit ends `failed`, and the usual restart and "second in a row" alert follow. A status activation's token may only read and post that one root (`yard post --to owner --kind post --work <repo-name>-status`); every other write is refused, naming this section.
 

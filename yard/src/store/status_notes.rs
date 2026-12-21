@@ -58,7 +58,36 @@ pub struct Through {
 /// `-status`, as `yard-status` is for `<owner>/yard` (D-1181-1, 1).
 pub fn status_slug(repo: &str) -> String {
     let name = repo.rsplit('/').next().unwrap_or(repo);
-    format!("{}-status", name.to_ascii_lowercase())
+    let mut slug = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug.trim_end_matches('-');
+    if slug.is_empty() {
+        "repo-status".to_string()
+    } else if !slug.starts_with(|c: char| c.is_ascii_lowercase()) {
+        format!("repo-{slug}-status")
+    } else {
+        format!("{slug}-status")
+    }
+}
+
+/// Fit a channel line to its byte limit without splitting UTF-8.
+fn status_line(text: &str) -> String {
+    if text.len() <= super::works::LINE_MAX_BYTES {
+        return text.to_string();
+    }
+    let end = text
+        .char_indices()
+        .map(|(i, _)| i)
+        .take_while(|&i| i <= super::works::LINE_MAX_BYTES)
+        .last()
+        .unwrap_or(0);
+    text[..end].to_string()
 }
 
 /// SQL: event `e` of a ticket `t` changes the facts pack (D-1181-1, 2): a
@@ -188,8 +217,8 @@ impl Store {
         if self.work(&slug).is_err() {
             self.open_work(&NewWork {
                 slug,
-                name: format!("{repo} status"),
-                scope: format!("Status notes from {role}, {repo}'s role"),
+                name: status_line(&format!("{repo} status")),
+                scope: status_line(&format!("Status notes from {role}, {repo}'s role")),
                 keeper: None,
                 by: role.to_string(),
             })?;
@@ -461,7 +490,7 @@ impl Store {
                     COUNT(*) AS n
              FROM events e JOIN tickets t ON t.id = e.ticket_id
              WHERE t.repo = ?1 AND t.state = 'open' AND e.at >= ?2
-               AND (e.name = 'parked' OR e.name LIKE '%.failed')
+               AND (e.name IN ('parked', 'ci.tests_failed', 'spend.stopped') OR e.name LIKE '%.failed')
              GROUP BY e.ticket_id, way HAVING COUNT(*) >= ?3
              ORDER BY n DESC, e.ticket_id",
         )?;

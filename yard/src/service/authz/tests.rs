@@ -274,12 +274,14 @@ fn the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else() {
         &["job", "kill", "7"],
         &["token", "rotate"],
         &["ticket", "show", "t-1"],
+        &["status"],
     ] {
         assert!(may(args), "{args:?}");
     }
     for args in [
         &["note", "t-1", "--text", "hi"][..],
         &["activation", "stop", "3"],
+        &["status", "--note", "example/widgets"],
         &["token", "issue", "--identity", "owner"],
     ] {
         assert!(!may(args), "{args:?}");
