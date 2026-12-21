@@ -330,6 +330,10 @@ pub enum JobCommand {
         #[arg(long, conflicts_with = "edit")]
         #[serde(default)]
         slot: bool,
+        /// Keep bounded files written to the job's YARD_OUTPUT_DIR for the caller to read.
+        #[arg(long)]
+        #[serde(default)]
+        output: bool,
         /// The repo to build or edit.
         #[arg(long, requires = "job_mode")]
         #[serde(default)]
