@@ -179,5 +179,6 @@
   "work": null,
   "place": "General",
   "direct_in": null,
-  "direct_role": null
+  "direct_role": null,
+  "direct_split": false
 }
