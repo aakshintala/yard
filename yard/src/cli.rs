@@ -208,7 +208,22 @@ impl Cli {
         I: IntoIterator<Item = T>,
         T: Into<std::ffi::OsString> + Clone,
     {
-        let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+        let mut args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+        // `post edit` is a spelling of the existing edit command, not a post
+        // creation request. Skip only root options, never another command's text.
+        let mut i = 1;
+        while let Some(arg) = args.get(i).and_then(|arg| arg.to_str()) {
+            match arg {
+                "--config" | "--backup" => i += 2,
+                "--json" | "--direct" => i += 1,
+                _ if arg.starts_with("--config=") || arg.starts_with("--backup=") => i += 1,
+                "post" if args.get(i + 1).is_some_and(|arg| arg == "edit") => {
+                    args.remove(i);
+                    break;
+                }
+                _ => break,
+            }
+        }
         on_parser_stack(move || <Self as Parser>::try_parse_from(args))
     }
 
@@ -302,6 +317,7 @@ pub enum Command {
         command: FindingCommand,
     },
     /// Write a post to a name, or to `all`. Prints the post's id.
+    /// Use `yard post edit` to edit an existing post.
     Post(PostArgs),
     /// Edit your post's text at the revision you read. Keeps its history.
     Edit(PostEditArgs),

@@ -810,7 +810,8 @@ The board's threads are a chat between peers. Anyone posts in any thread, a subs
 
 ### Post edits
 
-`yard edit <post> --at <revision> [--by <author>] --text <text>` replaces a post's text.
+`yard post edit <post> --at <revision> [--by <author>] --text <text>` replaces a post's text.
+The older spelling `yard edit` remains available.
 `--text-file <path>` (or `-` for stdin) may replace `--text`.
 Only the author may edit, even when identity enforcement is off.
 An edit keeps attachments and every other post field.

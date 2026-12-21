@@ -139,6 +139,37 @@ mod tests {
     }
 
     #[test]
+    fn post_edit_spelling_uses_the_edit_command() {
+        let command = command(&["post", "edit", "1", "--at", "1", "--text", "x"]);
+        let Command::Edit(args) = command else {
+            panic!("expected edit")
+        };
+        assert_eq!(
+            (args.post, args.at, args.text.as_deref()),
+            (1, 1, Some("x"))
+        );
+        let parsed = Cli::try_parse_from([
+            "yard",
+            "--json",
+            "--config=post",
+            "post",
+            "edit",
+            "1",
+            "--at",
+            "1",
+            "--text",
+            "x",
+        ])
+        .unwrap();
+        let request = super::super::request(&parsed.command).unwrap();
+        assert!(matches!(
+            request.command,
+            Command::Edit(PostEditArgs { post: 1, at: 1, .. })
+        ));
+        assert!(Cli::try_parse_from(["yard", "post", "edit", "1", "--text", "x"]).is_err());
+    }
+
+    #[test]
     fn edit_requires_a_revision_and_history_requires_a_post() {
         assert!(Cli::try_parse_from(["yard", "edit", "1", "--text", "changed"]).is_err());
         assert!(Cli::try_parse_from(["yard", "read", "--for", "surveyor", "--history"]).is_err());
