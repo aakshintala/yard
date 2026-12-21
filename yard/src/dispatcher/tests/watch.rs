@@ -632,6 +632,158 @@ fn idle_counts_only_a_ticket_the_host_could_take() {
     assert_eq!(alerts.len(), 1, "{alerts:?}");
 }
 
+/// The ticket's host: 6 lanes, 5 taken, job cap 4, `jobs` jobs in use, and a
+/// ticket waiting 11 minutes on lane_cap. Returns the open `idle:` detail.
+fn idle_detail(name: &str, jobs: usize) -> Option<String> {
+    idle_detail_at(name, jobs, false, false)
+}
+
+/// [`idle_detail`] with the build slot (cap 1) taken or not, for a ticket
+/// whose next step is the check (`check`) or a build job.
+fn idle_detail_at(name: &str, jobs: usize, check: bool, build_taken: bool) -> Option<String> {
+    let dir = TempDir::new("disp", name);
+    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let a = config.hosts.keys().next().unwrap().clone();
+    config.hosts.get_mut(&a).unwrap().lanes = 6;
+    let mut watched = Watched::with(config, name);
+    let waiting = ticket(&watched.store, "a", &[]).id;
+    watched.tick_after(0);
+    if check {
+        let built = crate::conductor::Event::Built {
+            job: crate::types::JobId(1),
+            commit: crate::types::CommitSha("c1".to_string()),
+            node: None,
+        };
+        let claimed = crate::conductor::Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: crate::ports::git::Worktree {
+                path: "worktrees/t-1".into(),
+                branch: "yard/t-1".to_string(),
+            },
+        };
+        let (name, payload) = claimed.to_row().unwrap();
+        watched
+            .store
+            .append_event(waiting, &name, &payload)
+            .unwrap();
+        let asked = crate::conductor::Event::QuestionsAsked {
+            job: crate::types::JobId(9),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        };
+        let (name, payload) = asked.to_row().unwrap();
+        watched
+            .store
+            .append_event(waiting, &name, &payload)
+            .unwrap();
+        let (name, payload) = built.to_row().unwrap();
+        watched
+            .store
+            .append_event(waiting, &name, &payload)
+            .unwrap();
+    }
+    // The tick already claimed the waiting ticket: four more make five taken.
+    for _ in 0..4 {
+        let id = ticket(&watched.store, "held", &[]).id;
+        watched
+            .store
+            .claim(id, &holder(&a), Duration::from_secs(3600))
+            .unwrap();
+    }
+    watched.store.set_job_cap(&a, 4).unwrap();
+    for n in 0..jobs {
+        let ask = crate::service::gate::JobAsk {
+            ticket: None,
+            repo: "other".to_string(),
+            fix: false,
+        };
+        watched
+            .dispatcher
+            .shared
+            .slots(&a)
+            .reserve_job(&format!("held-{n}"), None, ask);
+    }
+    let slots = watched.dispatcher.shared.slots(&a);
+    slots.set_cap(1);
+    if build_taken {
+        slots.reserve("build-held", None);
+    }
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(a.clone());
+    watched.store.wait_set(waiting, &wait).unwrap();
+    watched.fake.advance(Duration::from_secs(11 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    watched
+        .store
+        .open_conditions()
+        .unwrap()
+        .into_iter()
+        .find(|open| open.name == format!("idle:{a}"))
+        .map(|open| open.detail.unwrap_or_default())
+}
+
+/// t-1251: a host with a lane free but every job slot taken (or over the
+/// cap) cannot take the waiting ticket, so it is not idle.
+#[test]
+fn idle_does_not_count_a_lane_when_the_job_cap_is_full() {
+    assert_eq!(idle_detail("watch-idle-jobs-full", 4), None);
+    assert_eq!(idle_detail("watch-idle-jobs-over", 5), None);
+}
+
+/// t-1251: with one job slot free the host is idle, and the alert counts
+/// the free job slots, not the free lanes.
+#[test]
+fn idle_counts_a_lane_while_a_job_slot_is_free() {
+    let detail = idle_detail("watch-idle-jobs-free", 3).expect("idle");
+    assert!(detail.starts_with("1 lanes free"), "{detail}");
+}
+
+/// D-1251-1: 3 of 4 job slots free and a lane free, but the one build slot is
+/// taken: a ticket whose next step is the check cannot start, so no idle alert;
+/// the same state with the build slot free, or with a build job next, is idle.
+#[test]
+fn idle_needs_a_build_slot_only_for_a_step_that_runs_in_one() {
+    assert_eq!(idle_detail_at("watch-idle-check-full", 1, true, true), None);
+    assert!(idle_detail_at("watch-idle-check-free", 1, true, false).is_some());
+    assert!(idle_detail_at("watch-idle-build-full", 1, false, true).is_some());
+}
+
+/// t-1251: lanes free beyond the free job slots are not counted.
+#[test]
+fn idle_counts_free_job_slots_when_fewer_than_free_lanes() {
+    let dir = TempDir::new("disp", "watch-idle-min");
+    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let a = config.hosts.keys().next().unwrap().clone();
+    config.hosts.get_mut(&a).unwrap().lanes = 6;
+    let mut watched = Watched::with(config, "watch-idle-min");
+    let waiting = ticket(&watched.store, "a", &[]).id;
+    watched.tick_after(0);
+    watched.store.set_job_cap(&a, 4).unwrap();
+    let ask = crate::service::gate::JobAsk {
+        ticket: None,
+        repo: "other".to_string(),
+        fix: false,
+    };
+    watched
+        .dispatcher
+        .shared
+        .slots(&a)
+        .reserve_job("held", None, ask);
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(a.clone());
+    watched.store.wait_set(waiting, &wait).unwrap();
+    watched.fake.advance(Duration::from_secs(11 * 60));
+    watched.dispatcher.watch_now().unwrap();
+    let open = watched.store.open_conditions().unwrap();
+    let detail = open
+        .iter()
+        .find(|open| open.name == format!("idle:{a}"))
+        .and_then(|open| open.detail.clone())
+        .expect("idle");
+    // 6 lanes free, 3 job slots free.
+    assert!(detail.starts_with("3 lanes free"), "{detail}");
+}
+
 /// t-1235: a lane freed by a merge seconds ago, with a queue 30 minutes old,
 /// raises no idle alert; the same lane still free 10 minutes on does.
 #[test]
@@ -692,6 +844,43 @@ fn idle_rig(name: &str) -> (Watched, TempDir, String, TicketId) {
     let wait = Waiting::new(crate::store::Reason::LaneCap).on(host.clone());
     watched.store.wait_set(waiter, &wait).unwrap();
     (watched, dir, host, filler)
+}
+
+/// D-1251-2: a job cap that fills between watch passes resets the clock,
+/// even when a lane stays free throughout.
+#[test]
+fn idle_clock_restarts_when_the_job_cap_fills_and_frees() {
+    let (mut watched, _dir, host, filler) = idle_rig("watch-idle-job-cycle");
+    watched.store.release_claim(filler, &holder(&host)).unwrap();
+    watched.dispatcher.shared.lock().running.remove(&filler);
+    watched.store.set_job_cap(&host, 1).unwrap();
+    let now = watched.fake.now();
+    watched.dispatcher.note_lanes(now).unwrap();
+    watched.fake.advance(Duration::from_secs(30 * 60));
+
+    let slots = watched.dispatcher.shared.slots(&host);
+    slots.reserve_job(
+        "held",
+        None,
+        crate::service::gate::JobAsk {
+            ticket: None,
+            repo: "other".to_string(),
+            fix: false,
+        },
+    );
+    let now = watched.fake.now();
+    watched.dispatcher.note_lanes(now).unwrap();
+    assert!(!watched.dispatcher.lanes_free_since.contains_key(&host));
+    slots.retain_job("held");
+    slots.reconcile_jobs(&[]);
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("idle:{host}")));
+    watched.fake.advance(Duration::from_secs(9 * 60 + 59));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("idle:{host}")));
+    watched.fake.advance(Duration::from_secs(1));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(watched.open().contains(&format!("idle:{host}")));
 }
 
 /// t-1235: a lane free for 30 minutes that a tick's launch fills and a merge

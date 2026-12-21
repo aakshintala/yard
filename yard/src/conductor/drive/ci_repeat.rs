@@ -56,7 +56,8 @@ impl Conductor<'_> {
 }
 
 /// The identities of `failed`'s failures: each test the logs of a failed
-/// check's job name, and `job:<workflow>/<job>` for a check whose job's log
+/// check's job name, each stale quarantine entry they name
+/// (`verdict::stale_quarantine_entries`), and `job:<workflow>/<job>` for a check whose job's log
 /// names none (`job:<job>` where no log says its workflow). A log belongs to
 /// a check by its job's name and, where both give a run, by its run, so two
 /// workflows' jobs of one name stay two failures.
@@ -81,7 +82,9 @@ fn failure_ids(
                 continue;
             }
             workflow = from;
-            for test in log_failed_tests(pattern, log) {
+            // A stale quarantine entry is the failure, by its file (t-1252).
+            let stale = crate::conductor::verdict::stale_quarantine_entries(log);
+            for test in stale.into_iter().chain(log_failed_tests(pattern, log)) {
                 named = true;
                 if !failures.contains(&test) {
                     failures.push(test);
@@ -178,6 +181,19 @@ mod tests {
         assert_eq!(
             failure_ids(&[&a, &b], &logs, None),
             ["a::one", "job:B/test"]
+        );
+    }
+
+    /// A job that failed only on a stale quarantine entry names the entry,
+    /// not `job:<workflow>/<job>` (t-1252).
+    #[test]
+    fn a_stale_quarantine_entry_is_the_failure_of_its_job() {
+        let app = failed_check("app", 3);
+        let line = "quarantine-skips: error: scripts/quarantine/app/ui::x names no test \
+                    in the app workspace; rename it to the test's new full name or delete it";
+        assert_eq!(
+            failure_ids(&[&app], &[log(3, "app", "app", line)], None),
+            ["stale quarantine entry scripts/quarantine/app/ui::x"]
         );
     }
 }

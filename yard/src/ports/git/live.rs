@@ -26,6 +26,7 @@ use crate::types::{CommitSha, TicketId};
 pub mod bundle;
 mod clear;
 mod diff;
+mod jobs;
 mod plumbing;
 mod port;
 mod strays;

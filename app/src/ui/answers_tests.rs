@@ -789,3 +789,10 @@ fn an_end_with_no_reply_is_settled_by_the_read_that_follows() {
     assert!(error_under(&rt).is_none(), "{:?}", texts(&rt));
     assert!(shows(&rt, "Ended"));
 }
+
+/// t-1255: End's "Why" hook gives nothing, and does not panic, with no Answers section open.
+#[test]
+fn the_why_hook_is_none_with_no_answers_open() {
+    let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
+    assert!(why(&mut rt.state).is_none());
+}
