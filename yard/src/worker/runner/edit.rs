@@ -15,7 +15,6 @@ impl Runner {
             .map_err(|_| failed("edit job cwd is outside the runner's job-worktree root".into()))?;
         let parts: Vec<_> = relative.components().collect();
         if parts.len() != 3
-            || path != cwd
             || !parts[2].as_os_str().to_str().is_some_and(|name| {
                 name.strip_prefix("job-")
                     .and_then(|id| id.parse::<i64>().ok())

@@ -72,6 +72,26 @@ fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git
 }
 
 #[test]
+fn edit_cwd_accepts_a_symlinked_worktree_root() {
+    use std::os::unix::fs::symlink;
+
+    let dir = temp_dir("edit-symlink");
+    let actual = dir.join("actual");
+    let link = dir.join("linked");
+    fs::create_dir_all(actual.join("example/widgets/job-42")).unwrap();
+    symlink(&actual, &link).unwrap();
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.worktrees = link.clone();
+    let runner = runner_for(&config);
+    let mut order = check_order(&link.join("example/widgets/job-42"));
+    order.kind = JobKind::Helper;
+    let result = runner.launch_if("t-1-helper-1000-1", &order, None, Instant::now(), || true);
+    if let Err(error) = result {
+        assert!(!error.to_string().contains("edit job cwd"), "{error}");
+    }
+}
+
+#[test]
 fn edit_job_runner_refuses_a_cwd_outside_its_worktree_root() {
     let dir = temp_dir("edit-cwd");
     seed_repo(&dir);
