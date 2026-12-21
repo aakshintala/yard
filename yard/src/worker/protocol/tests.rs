@@ -228,6 +228,7 @@ fn refused_round_trips() {
 #[test]
 fn launch_round_trips() {
     let order = Order {
+        outputs: None,
         edit: false,
         kind: JobKind::Check,
         ticket: Some(TicketId(1)),
@@ -281,6 +282,33 @@ fn launch_round_trips() {
         token_limit: None,
         measure_build: false,
     };
+    assert!(
+        serde_json::to_value(&order)
+            .unwrap()
+            .get("outputs")
+            .is_none()
+    );
+    let mut helper = order.clone();
+    helper.kind = JobKind::Helper;
+    helper.check = None;
+    helper.outputs = Some(crate::ports::job_runner::OutputLimits {
+        files: 40,
+        mb: 4,
+        total_mb: 32,
+    });
+    assert_eq!(
+        serde_json::to_value(&helper).unwrap()["outputs"],
+        serde_json::json!({"files": 40, "mb": 4, "total_mb": 32})
+    );
+    round_trip(
+        Message::Launch {
+            id: 2,
+            key: "t-0-helper-1-1".into(),
+            order: Box::new(helper),
+            token: None,
+        },
+        "launch",
+    );
     let key = "t-1-check-1-1".to_string();
     let token = Some("yard_lane_x".to_string());
     round_trip(

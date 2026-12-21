@@ -7,6 +7,34 @@
 
 use super::*;
 
+#[cfg(test)]
+mod output_tests {
+    use super::*;
+
+    #[test]
+    fn output_requires_a_slot_and_defaults_off_for_older_requests() {
+        let base = ["yard", "job", "run", "--model", "m", "--prompt-file", "-"];
+        let parse =
+            |extra: &[&str]| Cli::try_parse_from(base.iter().copied().chain(extra.iter().copied()));
+        assert!(parse(&["--output"]).is_err());
+        assert!(parse(&["--edit", "--repo", "o/r", "--output"]).is_err());
+        let command = parse(&["--slot", "--output"]).unwrap().command;
+        assert!(matches!(
+            command,
+            Command::Job {
+                command: JobCommand::Run {
+                    output: true,
+                    slot: true,
+                    ..
+                }
+            }
+        ));
+        let old = serde_json::json!({"run": {"model": "m", "prompt_file": "-"}});
+        let command: JobCommand = serde_json::from_value(old).unwrap();
+        assert!(matches!(command, JobCommand::Run { output: false, .. }));
+    }
+}
+
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FlakeCommand {
@@ -330,6 +358,10 @@ pub enum JobCommand {
         #[arg(long, conflicts_with = "edit")]
         #[serde(default)]
         slot: bool,
+        /// Keep bounded files written to YARD_OUTPUT_DIR.
+        #[arg(long, requires = "slot", conflicts_with = "edit")]
+        #[serde(default)]
+        output: bool,
         /// The repo to build or edit.
         #[arg(long, requires = "job_mode")]
         #[serde(default)]

@@ -381,6 +381,7 @@ fn a_slot_helper_is_placed_with_a_token_of_its_own_and_its_worktree_removed_once
         ))
     };
     let place = SlotPlace {
+        outputs: None,
         repo: "example/widgets".to_string(),
         host: "box".to_string(),
         ready: &ready,
@@ -409,6 +410,7 @@ fn a_slot_helper_is_placed_with_a_token_of_its_own_and_its_worktree_removed_once
         Err("the remote does not hold main".to_string())
     };
     let refused = SlotPlace {
+        outputs: None,
         ready: &refuse,
         ..place
     };

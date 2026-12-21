@@ -147,6 +147,8 @@ fn charter_dir(config: &Config, name: &str) -> std::path::PathBuf {
 /// section 1): `repo` on `host`, a host that builds it, and how to make its
 /// fresh worktree there and reach that host's job runner.
 pub struct SlotPlace<'a> {
+    /// Limits resolved by yardd for --output; none otherwise.
+    pub outputs: Option<crate::ports::job_runner::live::OutputLimits>,
     pub repo: String,
     pub host: String,
     /// A fresh worktree of the repo's base branch on `host`, named by the
@@ -289,7 +291,18 @@ fn start_helper(
         (None, Start::Placed(_)) => unreachable!("a placed helper has its host's runner"),
     };
     launch_with_token(
-        store, jobs, &helper, model, prompt, worktree, timeout_ms, token,
+        store,
+        jobs,
+        &helper,
+        model,
+        prompt,
+        worktree,
+        timeout_ms,
+        token,
+        match &start {
+            Start::Placed(place) => place.outputs.clone(),
+            _ => None,
+        },
     )
 }
 
@@ -322,7 +335,7 @@ pub(super) fn launch(
     timeout_ms: u64,
 ) -> Result<Helper, String> {
     launch_with_token(
-        store, jobs, helper, model, prompt, worktree, timeout_ms, None,
+        store, jobs, helper, model, prompt, worktree, timeout_ms, None, None,
     )
 }
 
@@ -336,6 +349,7 @@ fn launch_with_token(
     worktree: PathBuf,
     timeout_ms: u64,
     token: Option<crate::ports::job_runner::LaneToken>,
+    outputs: Option<crate::ports::job_runner::live::OutputLimits>,
 ) -> Result<Helper, String> {
     let spec = JobSpec {
         models: None,
@@ -371,6 +385,7 @@ fn launch_with_token(
         lane: Default::default(),
         token_limit: None,
         activation: Some(ActivationJob {
+            outputs,
             // A caller's job has no activation: id 0 sets no
             // `YARD_ACTIVATION` in its environment.
             id: helper.parent.unwrap_or(0),
