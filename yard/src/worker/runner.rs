@@ -172,6 +172,7 @@ pub struct Runner {
     watching: Mutex<HashSet<String>>,
     /// The lane tokens of launched checks, in memory only, for their base runs.
     tokens: Tokens,
+    output_roots: crate::ports::job_runner::live::OutputRoots,
     /// Set by [`Runner::stop`]: `serve` takes no more connections.
     stopping: AtomicBool,
     /// Whether to take a connection only from another user than the
@@ -197,6 +198,7 @@ impl Runner {
             served: AtomicU64::new(0),
             watching: Mutex::new(HashSet::new()),
             tokens: Tokens::default(),
+            output_roots: Default::default(),
             stopping: AtomicBool::new(false),
             confined: false,
         }
@@ -495,6 +497,7 @@ impl Runner {
             None => config,
         })
         .with_tokens(self.tokens.clone())
+        .with_output_roots(self.output_roots.clone())
     }
 
     /// `order` with this host's `check_env` appended after the repo's, so
@@ -790,6 +793,7 @@ impl Runner {
             order.tools = self.pick_tools(key, &order)?;
             let started = LiveJobRunner::new(config)
                 .with_tokens(self.tokens.clone())
+                .with_output_roots(self.output_roots.clone())
                 .launch(key, &order)?;
             if held.is_some() {
                 self.unhold(key)?;

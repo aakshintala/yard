@@ -281,6 +281,11 @@ impl LiveJobRunner {
                 self.resumable_id(from)?;
             }
             self.write_order(key, order)?;
+            if order.kind == JobKind::Helper && order.outputs.is_some() {
+                let identity = outputs::root_identity(&dir).map_err(io_failed(&dir))?;
+                self.output_roots.lock().unwrap_or_else(PoisonError::into_inner)
+                    .insert(key.to_string(), identity);
+            }
         }
         // The inputs on disk decide, whoever wrote them: the order a job dir
         // recorded is the one that runs, so the settings the worker reads back

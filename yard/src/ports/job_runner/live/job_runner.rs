@@ -355,7 +355,8 @@ impl JobRunner for LiveJobRunner {
                 .and_then(|text| serde_json::from_str::<Order>(&text).ok())
             && let Some(limits) = order.outputs
         {
-            outputs::finish(&dir, &limits);
+            let expected = self.output_roots.lock().unwrap_or_else(PoisonError::into_inner).get(key).copied();
+            outputs::finish(&dir, &limits, expected);
         }
         let record = match ended {
             None => return Err(failed(format!("job {key} has not ended"))),

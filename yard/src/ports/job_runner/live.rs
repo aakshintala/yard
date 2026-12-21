@@ -13,8 +13,8 @@
 //! - `prompt.md`: the prompt a model job is started with.
 //! - `findings`: the ids of the findings the job was sent, as a JSON list. A
 //!   verify job may only report these as open.
-//! - Opted-in helpers get `out/` and `output-root.json` (its directory
-//!   identity). At completion `output-manifest.json` records kept names and
+//! - Opted-in helpers get `out/`. Its identity is held in memory only.
+//!   At completion `output-manifest.json` records kept names and
 //!   sizes and skipped names and reasons; output transfer is separate.
 //!
 //! The supervisor writes `lock`, `stdout`, `stderr` and `exit` (see
@@ -940,6 +940,8 @@ pub struct LiveJobRunner {
     /// The lane token each launched check was given, by key, so its base run
     /// gets the same one. Held in memory only: never written to the job dir.
     tokens: Tokens,
+    /// Original output directories, shared by this worker's live runners.
+    output_roots: OutputRoots,
     /// Whether the jobs it starts can run `yard job end`: set for `yardd`,
     /// whose jobs get a lane token. A `--direct` run has no service to take
     /// the call.
@@ -964,6 +966,8 @@ pub struct LiveJobRunner {
 
 /// Lane tokens in memory, by job key.
 pub type Tokens = Arc<Mutex<HashMap<String, LaneToken>>>;
+/// Output identities are deliberately never persisted in job-writable state.
+pub type OutputRoots = Arc<Mutex<HashMap<String, (u64, u64)>>>;
 
 fn failed(message: String) -> PortError {
     PortError::Failed {

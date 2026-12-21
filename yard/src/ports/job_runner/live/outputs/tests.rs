@@ -3,13 +3,14 @@
 use super::*;
 use std::os::unix::fs::symlink;
 
-struct Job(std::path::PathBuf);
+struct Job(std::path::PathBuf, (u64, u64));
 impl Job {
     fn new() -> Self {
         let path = crate::testing::temp_path("helper-outputs");
         fs::create_dir_all(&path).unwrap();
         prepare(&path).unwrap();
-        Self(path)
+        let identity = root_identity(&path).unwrap();
+        Self(path, identity)
     }
     fn put(&self, name: &str, bytes: &[u8]) {
         fs::write(self.0.join("out").join(name), bytes).unwrap();
@@ -35,13 +36,13 @@ fn skipped(manifest: &Manifest) -> Vec<(&str, &str)> {
         .collect()
 }
 
-fn collect(dir: &Path, limits: &OutputLimits, listed: impl FnOnce()) -> Manifest {
+fn collect(job: &Job, limits: &OutputLimits, listed: impl FnOnce()) -> Manifest {
     let root = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(dir)
+        .open(&job.0)
         .unwrap();
-    super::collect(&root, limits, listed)
+    super::collect(&root, limits, Some(job.1), listed)
 }
 
 #[test]
@@ -50,7 +51,7 @@ fn publishing_a_manifest_replaces_a_symlink_without_touching_its_target() {
     job.put("file", b"data");
     fs::write(job.0.join("untouched"), b"not a manifest").unwrap();
     symlink("untouched", job.0.join(MANIFEST)).unwrap();
-    finish(&job.0, &limits());
+    finish(&job.0, &limits(), Some(job.1));
     let m: Manifest = serde_json::from_slice(&fs::read(job.0.join(MANIFEST)).unwrap()).unwrap();
     assert_eq!(
         m.kept,
@@ -89,7 +90,7 @@ fn keeps_direct_regular_files_in_bytewise_order_and_preserves_reserved_names() {
     symlink("text", job.0.join("out/link")).unwrap();
     let fifo = CString::new(job.0.join("out/pipe").as_os_str().as_encoded_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-    let m = collect(&job.0, &limits(), || {});
+    let m = collect(&job, &limits(), || {});
     assert_eq!(
         m.kept,
         vec![
@@ -126,7 +127,7 @@ fn records_bad_names_and_entries_that_vanish_as_unreadable() {
         b"bad name",
     )
     .unwrap();
-    let m = collect(&job.0, &limits(), || {
+    let m = collect(&job, &limits(), || {
         fs::remove_file(job.0.join("out/gone")).unwrap()
     });
     assert!(m.kept.is_empty());
@@ -149,7 +150,7 @@ fn checks_size_then_count_then_total_and_continues_after_skips() {
         mb: 1,
         total_mb: 1,
     };
-    let m = collect(&job.0, &l, || {});
+    let m = collect(&job, &l, || {});
     assert_eq!(
         m.kept,
         vec![
@@ -172,7 +173,7 @@ fn checks_size_then_count_then_total_and_continues_after_skips() {
         ]
     );
     // Even after the count is exhausted, per-file size is checked first.
-    let m = collect(&job.0, &OutputLimits { files: 0, ..l }, || {});
+    let m = collect(&job, &OutputLimits { files: 0, ..l }, || {});
     assert_eq!(m.skipped[0].reason, "over file size");
     assert_eq!(m.skipped[1].reason, "over file count");
 }
@@ -182,7 +183,7 @@ fn a_symlink_swapped_in_after_listing_is_never_followed() {
     let job = Job::new();
     job.put("file", b"kept before swap");
     fs::write(job.0.join("secret"), b"not output").unwrap();
-    let m = collect(&job.0, &limits(), || {
+    let m = collect(&job, &limits(), || {
         fs::remove_file(job.0.join("out/file")).unwrap();
         symlink("../secret", job.0.join("out/file")).unwrap();
     });
@@ -206,7 +207,7 @@ fn missing_replaced_symlink_and_non_directory_roots_are_empty() {
             _ => {}
         }
         assert_eq!(
-            collect(&job.0, &limits(), || {}),
+            collect(&job, &limits(), || {}),
             Manifest::default(),
             "{replacement}"
         );
@@ -214,10 +215,25 @@ fn missing_replaced_symlink_and_non_directory_roots_are_empty() {
 }
 
 #[test]
+fn replacement_and_planted_identity_are_ignored_and_missing_memory_is_empty() {
+    let job = Job::new();
+    job.put("original", b"old");
+    fs::rename(job.0.join("out"), job.0.join("old")).unwrap();
+    fs::create_dir(job.0.join("out")).unwrap();
+    job.put("replacement", b"new");
+    let replacement = root_identity(&job.0).unwrap();
+    fs::write(job.0.join("output-root.json"), serde_json::to_vec(&replacement).unwrap()).unwrap();
+    assert_eq!(collect(&job, &limits(), || {}), Manifest::default());
+    finish(&job.0, &limits(), None);
+    let manifest: Manifest = serde_json::from_slice(&fs::read(job.0.join(MANIFEST)).unwrap()).unwrap();
+    assert_eq!(manifest, Manifest::default());
+}
+
+#[test]
 fn replacing_the_output_directory_during_collection_discards_the_manifest() {
     let job = Job::new();
     job.put("file", b"old");
-    let m = collect(&job.0, &limits(), || {
+    let m = collect(&job, &limits(), || {
         fs::rename(job.0.join("out"), job.0.join("old")).unwrap();
         fs::create_dir(job.0.join("out")).unwrap();
         job.put("file", b"replacement");
@@ -229,7 +245,7 @@ fn replacing_the_output_directory_during_collection_discards_the_manifest() {
 fn finish_persists_the_amended_manifest_without_trusting_preexisting_json() {
     let job = Job::new();
     job.put("file", b"data");
-    finish(&job.0, &limits());
+    finish(&job.0, &limits(), Some(job.1));
     let m: serde_json::Value =
         serde_json::from_slice(&fs::read(job.0.join(MANIFEST)).unwrap()).unwrap();
     assert_eq!(
@@ -241,7 +257,7 @@ fn finish_persists_the_amended_manifest_without_trusting_preexisting_json() {
         br#"{"kept":[{"name":"../outside","size":1}],"skipped":[]}"#,
     )
     .unwrap();
-    finish(&job.0, &limits());
+    finish(&job.0, &limits(), Some(job.1));
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&fs::read(job.0.join(MANIFEST)).unwrap())
             .unwrap(),

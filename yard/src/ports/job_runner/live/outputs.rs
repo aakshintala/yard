@@ -11,7 +11,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-const IDENTITY: &str = "output-root.json";
 pub const MANIFEST: &str = "output-manifest.json";
 
 pub use super::super::OutputLimits;
@@ -36,12 +35,14 @@ pub struct Skipped {
 
 /// Called while constructing a fresh job directory, before launch.
 pub(super) fn prepare(dir: &Path) -> io::Result<()> {
-    fs::create_dir(dir.join("out"))?;
-    let meta = fs::symlink_metadata(dir.join("out"))?;
-    fs::write(
-        dir.join(IDENTITY),
-        serde_json::to_vec(&(meta.dev(), meta.ino()))?,
-    )
+    fs::create_dir(dir.join("out"))
+}
+
+pub(super) fn root_identity(dir: &Path) -> io::Result<(u64, u64)> {
+    let out = fs::OpenOptions::new().read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir.join("out"))?;
+    identity(&out)
 }
 
 fn open_at(root: &File, name: &CStr, flags: i32) -> io::Result<File> {
@@ -117,16 +118,16 @@ fn names(dir: &File) -> io::Result<Vec<Vec<u8>>> {
 /// Collection is best-effort: a missing or replaced root is empty, and no
 /// collection error changes the job's outcome. The hook exercises listing
 /// races deterministically in tests, without timing or extra threads.
-fn collect(root: &File, limits: &OutputLimits, listed: impl FnOnce()) -> Manifest {
-    collect_inner(root, limits, listed).unwrap_or_default()
+fn collect(root: &File, limits: &OutputLimits, expected: Option<(u64, u64)>, listed: impl FnOnce()) -> Manifest {
+    expected.and_then(|expected| collect_inner(root, limits, expected, listed).ok()).unwrap_or_default()
 }
 
 fn collect_inner(
     root: &File,
     limits: &OutputLimits,
+    expected: (u64, u64),
     listed: impl FnOnce(),
 ) -> io::Result<Manifest> {
-    let expected: (u64, u64) = serde_json::from_reader(named(root, IDENTITY, libc::O_RDONLY)?)?;
     let out = named(root, "out", libc::O_RDONLY | libc::O_DIRECTORY)?;
     if identity(&out)? != expected {
         return Ok(Manifest::default());
@@ -237,7 +238,7 @@ fn inspect(
 
 /// Persist before reporting completion, so scratch checkout cleanup
 /// cannot precede collection. Stage 2 consumes this local manifest.
-pub(super) fn finish(dir: &Path, limits: &OutputLimits) {
+pub(super) fn finish(dir: &Path, limits: &OutputLimits, expected: Option<(u64, u64)>) {
     let Ok(root) = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -245,7 +246,7 @@ pub(super) fn finish(dir: &Path, limits: &OutputLimits) {
     else {
         return;
     };
-    let manifest = collect(&root, limits, || {});
+    let manifest = collect(&root, limits, expected, || {});
     // Publish whole: another result must never read half-written JSON.
     // Recollect rather than trust a manifest a job could have written.
     // renameat replaces a planted symlink itself, never its target.
