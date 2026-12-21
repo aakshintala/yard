@@ -6,6 +6,7 @@
 //! Edit it for: a helper two areas share; an area's own helpers stay in
 //! its file.
 
+mod alert_answers;
 mod attach;
 mod callers;
 mod compaction;
@@ -172,7 +173,8 @@ pub(super) fn build_chaired(role: &str, chair: &str) -> Harness {
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n{role}\n",
             charter.display().to_string()
         );
-    let config = Config::parse(&text, Path::new("")).unwrap();
+    let mut config = Config::parse(&text, Path::new("")).unwrap();
+    config.jobs.state = dir.join("jobs");
     let clock = Arc::new(FakeClock::new(crate::types::Timestamp(1_000)));
     let store = Store::in_memory(clock.clone())
         .unwrap()

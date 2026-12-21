@@ -207,6 +207,11 @@ pub struct Dispatcher {
     /// end of a tick or the watch saw it; no entry while the host is full or
     /// out of `[hosts]` (t-1235).
     lanes_free_since: HashMap<String, Timestamp>,
+    /// Idle conditions present after the last claim attempt and after two
+    /// consecutive claim attempts, respectively. Watch reads alone never
+    /// advance this guard.
+    idle_pending: BTreeSet<String>,
+    idle_ready: BTreeSet<String>,
     /// When each repo's issues were last polled, on the same clock.
     last_poll: HashMap<String, Duration>,
     /// The release hold's reads (order.md, Amendment 2026-12-09).
@@ -275,6 +280,8 @@ impl Dispatcher {
             last_span_delete: None,
             last_watch: None,
             lanes_free_since: HashMap::new(),
+            idle_pending: BTreeSet::new(),
+            idle_ready: BTreeSet::new(),
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
             hand_reads: hand_ci::HandReads::default(),
@@ -519,8 +526,6 @@ impl Dispatcher {
             &self.config.service.host,
         ));
         self.sweep_check_worktrees();
-        self.activate();
-        self.finish_edits();
         self.summarise();
         if let Err(error) = self.release_idle_holders() {
             eprintln!("yardd: releasing idle condition holders: {error}");
@@ -540,8 +545,8 @@ impl Dispatcher {
         self.group_failures();
         self.read_hosts();
         self.read_serving();
-        // The watch's conditions alert as they open (D-1148-1).
         self.watch();
+        // Idle alerts wait for the claim attempt below.
         // A harness wait on a host whose worker is not connected cannot be
         // told from a gap: that host's own wait alerts (D-164-2). A
         // `serves_none` sent its one alert when it opened (D-820-1).
@@ -600,6 +605,15 @@ impl Dispatcher {
             eprintln!("yardd: reading the free lanes: {error}");
         }
         self.read_guards();
+        // Only after placement has tried to claim the free lanes.
+        if let Err(error) = self.note_idle_tick(self.clock.now()) {
+            eprintln!("yardd: idle claim-attempt reading: {error}");
+        }
+        if let Err(error) = self.watch_idle() {
+            eprintln!("yardd: idle watch: {error}");
+        }
+        self.activate();
+        self.finish_edits();
         backup?;
         Ok(launched?)
     }

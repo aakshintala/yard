@@ -253,7 +253,12 @@ Trigger forms. Each names something `yardd` already records.
 | `question:<id>:answered` | The `answer` to that question |
 | `ticket:<id>:unparked` | The ticket's park released: the next `unparked` on it |
 | `alert:<id>:resolved` | That alert resolved, by the line that clears it (console-api.md, Alerts a role acts on) |
-| `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick |
+| `live:<ticket>` | The start of the first `yardd` run whose build carries the ticket's merge commit: the run's version names a commit (`<version>+<hex>`) that is the merge commit of a `merge.done` on the same repo no earlier than the ticket's. Main is linear (squash merges), so an earlier merge is in a later build. A build of a commit no `merge.done` names, as a hand push, makes nothing live until the next deploy of a yard merge. Waited after the close: a merged ticket's close does not fire it |
+| `job:<id>:ended` | The end of that job, in the store call that writes it |
+| `ticket:<id>:job_ended` | The end of the next job on the ticket |
+| `host:<name>:free` | The dispatcher's first tick that finds a lane or build slot free on that host, connected |
+| `deploy:done` | The start of a `yardd` run on another version than the last run's: a restart onto a new build |
+| `at:<YYYY-MM-DDTHH:MMZ>` | That time, on the dispatcher's tick. For a real deadline only (below) |
 | `in:<n>m`, `in:<n>h`, `in:<n>d` | Stored as `at:` at add time |
 | `every:<n>h`, `every:<n>d` | Each `n` hours or days from add time (repeating commitments only); at least 1 hour |
 
@@ -263,9 +268,10 @@ Rules:
   - `every:` is at least one hour, so a role cannot rebuild a polling loop (Evidence: 34% of the scheduling role's calls were polls).
   - A role holds at most 10 repeating commitments. The eleventh `add` is refused, naming them.
   - Each one shows on the role sheet with its fire count and tokens, and the self-improvement run sees the same with the count of fires that ended with no write (section 4), and drops the ones that do nothing.
+- `at:` (and `in:`) is for a deadline: a time that matters by itself, such as "at 09:00 send the day's report". It is not for "check whether X happened": a role that waits on a merge, a deploy, a job's end or a free host names that trigger, which fires when it happens, and does not wake on the clock to look (Evidence: 34 of the coordinator's 288 activations in a day, 12-19 to 12-20, came from `at:` checks like "at 03:00 check whether t-1165 merged and the live sha carries it" or "if job 24909 still has not ended, stop it", and 11 of them set another `at:` to look again; t-1270).
 - A ticket or post trigger fires in the same transaction as the write that matches it. The match runs inside the store call that appends the event or the post, so no write is missed and none fires twice.
-- `add` is refused when the trigger can no longer happen: the ticket is closed, the question answered, the alert resolved, or the time is past. The error names the reason, so the role acts now instead.
-- When a ticket closes, each open commitment with a trigger on that ticket other than `closed` fires anyway, with the line "ticket closed before <trigger>". Nothing is left waiting on a ticket that is gone.
+- `add` is refused when the trigger can no longer happen or has happened: the ticket is closed, the question answered, the alert resolved, the time is past, the job has ended or does not exist, the ticket of a `live:` closed unmerged, or it is live in the running build already. The error names the reason, so the role acts now instead. `live:` takes a closed ticket that merged.
+- When a ticket closes, each open commitment with a trigger on that ticket other than `closed` fires anyway, with the line "ticket closed before <trigger>". Nothing is left waiting on a ticket that is gone. A `live:` on a merged ticket stays open: its ticket goes live after it closes.
 - Firing writes a post of the new kind `due`, from `yardd` to the role, with the ticket, the commitment's id and text, the trigger and what matched it. A fired commitment also starts an activation (section 3).
 - A fired commitment stays `fired` until the role runs `done` or `drop`. One left `fired` for 24 hours counts as missed (section 9).
 
@@ -493,10 +499,52 @@ An activation is one session `yardd` starts for one subject.
 | Subject kind | Starts when | Subject id | Ticket |
 |---|---|---|---|
 | `topic` | Another name posts in a thread the role is subscribed to: a thread opened to the role, a post in one it is in, or a tag (console-api.md, Who gets a post) | Root post id | The topic's ticket |
-| `post` | A `post` from `owner`, or an `alert` or `decision` post (a decision to ratify), is addressed to the role outside a thread (`yardd`'s alerts include a merge waiting on the role's second review of a head, move.md, "A second review for named paths"; t-1158); or an `answer` or `decision` from `owner` is addressed to the role, in a thread or not | Post id | The post's ticket |
+| `post` | A `post` from `owner`, or an `alert` (except batched yardd alerts, below) or `decision` post (a decision to ratify), is addressed to the role outside a thread (`yardd`'s alerts include a merge waiting on the role's second review of a head, move.md, "A second review for named paths"; t-1158); or an `answer` or `decision` from `owner` is addressed to the role, in a thread or not | Post id | The post's ticket |
 | `park` | A ticket parks with a reason in the role's `parks` | The `parked` event's seq | The ticket |
 | `due` | A commitment fires, or a `wake_on` trigger matches | Commitment id, or the matched record; for a match of a repeating commitment's trigger, its `due` post, written `due:F-<post id>`, so two matches before the role starts are two activations, each with its own ticket (an `every:` fire has no match and keeps the commitment id) | The trigger's ticket |
+| `alerts` | The fixed 10-minute sweep finds pending yardd alerts for the role (below) | Batch id | None; each member names its ticket |
 | `improve` | The self-improvement run is due (section 4) | None | None |
+
+### Alert sweeps (t-1281, D-1281-1 and D-1281-3)
+
+This is the delivery design; t-1282 prepares storage only, leaving existing
+activation routing unchanged until the delivery slice lands. Prepared tables:
+`alert_delivery` keeps each alert post, recipient role and answering reply;
+`alert_batches` keeps the role, fixed sweep time and end time;
+`alert_batch_members` keeps the original post membership. Registration is
+explicit, so migration neither enrolls existing alerts nor changes their wakes.
+Replies update only delivery state, not the alert's condition or resolution.
+
+Every yardd alert to a role is batched except an alert for a merge waiting on
+that role's second review (move.md, "A second review for named paths"), including
+its reminder card. Each such exception starts its own activation immediately
+and pulls no pending alert forward. Owner, role and lane posts keep their
+existing immediate wake rules.
+
+Sweeps run at fixed 10-minute clock boundaries (:00, :10, :20, :30, :40, :50),
+not ten minutes after an alert. At a sweep, recheck pending alerts, resolve those
+whose causes cleared (including an undelivered alert whose ticket closed), and
+queue one `alerts` activation per role with any left. Its frozen membership
+lists each alert's ticket, kind and post id. Alerts arriving while a batch is
+queued or running never join it; they wait for the next sweep.
+
+Immediately before launch recheck only those members: omit cleared or answered
+alerts, resolve cleared ones, and launch nothing if none remain. Never rebuild
+the batch or add new members at launch. Each batch gets a fresh `alerts` session,
+one per sweep, never resumed, just as each fired commitment has its own session.
+
+An alert is delivered only when its role replies naming that alert post with
+`--reply-to <post id>`. A general post answers none. A reply marks it answered
+for wake purposes, not resolved: a condition alert remains open until its cause
+ends. Answered alerts never enter a later sweep. When the batch ends for any
+reason, including failure, timeout, stop or yardd restart, each listed alert
+that has no reply and still holds returns to the next sweep. There is no retry
+inside the batch and no resume of its session.
+
+Evidence: on 12-19/20, 71 of the coordinator's 288 activations were yardd alerts,
+costing $26.42 of $95.39. Replaying fixed 10-minute windows saved an estimated
+$10.82; this is an estimate, not a measured post-deploy saving. Batching unrelated
+conversation subjects was rejected because a session is memory of one subject.
 
 A post from `owner` wakes the role (spec 4.8), and it is how the owner asks for a change to the role's lessons or commitments (section 2, "What the owner sees").
 
@@ -565,13 +613,15 @@ The session ends when its process exits. The preamble tells it to stop once the 
 |---|---|
 | `settled`, declared | On a clean exit, the activation's last `yard activation end --settled --why <line>`, whatever it wrote after it. Refused, saying what is open, while the store holds the subject open: a park still parked, an alert not ended, a commitment, repeating or not (a fire of one included), not done or dropped; and on a self-improvement run, which ends by its report. On a post or thread subject, which the store cannot judge, the declaration wins. `yard topic pass <post> --why <line>` (below) is the same declaration, with the post it was made on |
 | `waiting`, declared | On a clean exit, the activation's last `yard activation end --waiting-on <name> --why <line>`: `<name>` is a configured role (its own too) or the owner, and no post to it is needed. A later post from that name starts an activation as usual |
-| `settled` | The post answered or ratified, the owner's post answered by a post that replies to it, the alert resolved (a second review's alert is resolved when its head is approved or replaced, t-1158), the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
+| `settled` | The post answered or ratified, the owner's post answered by a post that replies to it, the alert resolved (a second review's alert is resolved when its head is approved or replaced, t-1158) or answered (below), the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
 | `waiting` | The subject is a thread the role has posted in, nothing after its last post there is addressed to it or tags it, and another name is subscribed to it; or the activation opened a thread to another role about its subject's ticket and the same holds there; or, about its subject (its ticket, or no ticket), the activation posted to another name or added a commitment, and nothing addressed to the role has arrived since its last such write (D-1071-1), or the subject is a park still parked and the activation recorded a wait on another ticket with `yard activation end --waiting-on <ticket>` (below; D-1174-1). A post to `all` counts as one to another name only when it carries the subject's ticket and a name other than the role is subscribed to its thread, such as a role it tagged (t-1156) |
 | `unsettled` | None of these. With no declaration, the undeclared rows decide as before |
 | `timeout` | Stopped at `activation_max_minutes` |
 | `failed` | The job failed: a non-zero exit, or an error the harness reported. Its final text is never read for a status: one that exits 0 with a last line `STATUS: BLOCKED` ends by the rows above, `settled` when it unparked its ticket, `unsettled` when it wrote nothing (t-1074) |
 | `compacted` | The harness compacted the session and `yard activation restore` did not record it (section 10); the session is reset |
 | `interrupted` | `yardd` found it still running when it started (the new run never saw it alive), and its job had ended `lost` (its supervisor went with no exit recorded) because `yardd` stopped or restarted. A job that ends `lost` while `yardd` stays up is a real fault and ends `failed` (D-1114-1) |
+
+An alert `yardd` sent the role, the first or a copy, is answered once the role, after the alert, replies to it with `--reply-to`, posts on the alert's ticket, or records an unpark, a job stop, a settle or a close request on that ticket; or once the activation woken on it posts anywhere, such as in a related ticket's thread (t-1269, D-1269-1). An answered alert ends its activation `settled`, so it is not resumed and starts no restart: it wakes that role no more. Another role's post or action answers no alert it was never sent. Answering is not resolving: a condition alert (a host down, a stall, churn, a token cap) stays open until `yardd` sees its cause end, and the owner's time limit keeps running on it. An alert a role resolves, such as an activation that ended badly twice or a `tools_failed` alert, is resolved by the answer at the activation's end, with the line "answered on t-<n>" when it has a ticket, or "answered" otherwise. The activation brief says how a reply answers an alert.
 
 A role woken on a post it has nothing to add to, such as a thread another role owns, ends settled without posting by recording a pass: `yard topic pass <post> --why <one line>`, from its activation's token (D-1142-1). The post is the activation's `post` subject, or for a `topic` subject a post by another writer since the role last posted in that topic (the posts that woke it); a pass on any other post is refused. A pass is refused, with that reason, whichever of those posts it names, when one of them is a post the owner addressed to the role by name (`--to <role>`) or wrote in the role's standing topic (section 10): those need a reply. A pass is an alias of `yard activation end --settled --why` that checks those rules: it writes the same declaration (one store path, so `declared`, `declared_why` and `declared_at` hold it, and `pass_post` the post), the last declaration of either command stands, and `yard activation show` and `list` print it as a declared end with the post; it is drawn as no row on the topic, so the owner's threads carry no "nothing to add" lines. A clean exit with a pass ends `settled` as any declared end does, before the rows above are read; an exit that fails still ends `failed`.
 
@@ -632,7 +682,7 @@ Table `activations`:
 | `seen_at` | Ms: the latest point the activation has read decisions to (section 5) |
 | `queued_at`, `started_at`, `ended_at` | Ms |
 | `tokens_in`, `cache_read`, `cache_write`, `tokens_out`, `wall_ms` | Section 6; NULL when the job record lacks them |
-| `log` | Path of the final text |
+| `log` | Path of the final text, or the startup error when no job launched. Startup errors are kept under `[jobs] state` in `activation-start-errors/A-<id>.log`; a recovered job's result takes precedence |
 | `declared`, `declared_on`, `declared_why`, `declared_at`, `pass_post` | The last `yard activation end` or `yard topic pass`: `settled` or `waiting`, the name it waits on, its `--why` line (one line, 300 bytes at most), ms, and for a pass the post it named; NULL when it declared nothing (migrations `202612201001_activation_declared`, and `202612201002_pass_is_a_declaration`, which folded t-1142's `pass_why` into `declared_why`) |
 | `wait_ticket`, `wait_why` | The ticket `yard activation end --waiting-on` named and its `--why`, or NULL (section 3, How an activation ends; D-1174-1) |
 
@@ -930,7 +980,8 @@ A session is a role's memory of one subject: one conversation in the harness tha
 
 | Subject | Its session |
 |---|---|
-| Any subject with a ticket | The ticket |
+| `alerts` | Each sweep batch has a new session, even with ticketed members; never resumed or reused across sweeps |
+| Any subject with a ticket | The ticket (except an `alerts` batch) |
 | A topic with no ticket | The topic |
 | A post with neither | The post |
 | The role's standing topic with the owner (below) | One session |
@@ -938,11 +989,11 @@ A session is a role's memory of one subject: one conversation in the harness tha
 | `improve` | Each run is its own session |
 | A stand-up topic | The topic, as any topic. Its first turn, when the session has not been reset (`yard session reset` and an unrestored compaction each ask for a fresh start), adopts the role's `improve` run conversation as its job when that run ended `settled` within the cache TTL (section 4), and records the run's fixed-part hash, so a later turn sends the activation's fixed part as changed |
 
-Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improve`; and `lane`, a lane's author session with no role, pipeline.md section 4), `key`, `job` (the harness conversation, or NULL before the first activation), `fixed_hash`, `shown_seq` (the store sequence number the session's last prompt was built at), `shown_event` (the newest ticket event seq the session's last prompt listed, kept as it was by a prompt that lists none; events keep their own sequence, apart from the store's writes), `last_ended_at`, `transcript_tokens` and `transcript_estimated` (the session-age rule's size), `compactions`, `reset_at`, `reset_why`. `activations` gains `session_id`. Activations of one session run one at a time (section 5).
+Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improve`, `alerts`; and `lane`, a lane's author session with no role, pipeline.md section 4), `key`, `job` (the harness conversation, or NULL before the first activation), `fixed_hash`, `shown_seq` (the store sequence number the session's last prompt was built at), `shown_event` (the newest ticket event seq the session's last prompt listed, kept as it was by a prompt that lists none; events keep their own sequence, apart from the store's writes), `last_ended_at`, `transcript_tokens` and `transcript_estimated` (the session-age rule's size), `compactions`, `reset_at`, `reset_why`. `activations` gains `session_id`. Activations of one session run one at a time (section 5).
 
 - A session's first activation starts a conversation in the harness with the full brief (section 6).
 - Every later activation resumes that conversation when the session-age rule allows it (pipeline.md section 4, "The session-age rule": a different model or harness goes fresh; inside the harness's cache TTL it resumes; past it, only under `[jobs] resume_max_tokens`, and over it the activation starts fresh with the earlier activation's final text whole and its ticket's unsettled findings). Its prompt is the boundary prompt below.
-- A session starts a new conversation from a full brief only when the harness cannot resume the old one, when the role's `model` changed, or after `yard session reset <id> --by <role|owner> --why <s>`. Work built in parts, each with its own pull request, is not one session: the ticket is split into one ticket per part, and the original stays open as their tracker, blocked by each of them. Each part then has a session of its own, and the blocker edges put the other parts' decisions first in its headlines. The full brief carries the returning-subject block (section 3) and, as every brief does, the session's posts in part 6; for a `dm` session part 6 is the newest posts to its budget, since the oldest are the least likely to matter. A failed resume should not show in the reply.
+- A session starts a new conversation from a full brief only when the harness cannot resume the old one, when the role's `model` changed, or after `yard session reset <id> --by <role|owner> --why <s>`. Work built in parts, each with its own pull request, is not one session: the ticket is split into one ticket per part, and the original stays open as their tracker, blocked by each of them. Each part then has a session of its own, and the blocker edges put the other parts' decisions first in its headlines. Every slice's first brief also carries every decision recorded on its split parent, marked with the parent's ticket id, just as its own decisions are carried. A decision recorded on the parent after the split reaches every open slice at its next boundary, including a running model job's delivery boundary; the parent need not be a blocker. The full brief carries the returning-subject block (section 3) and, as every brief does, the session's posts in part 6; for a `dm` session part 6 is the newest posts to its budget, since the oldest are the least likely to matter. A failed resume should not show in the reply.
 
 ### Two kinds of state
 
