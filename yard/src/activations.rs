@@ -773,7 +773,6 @@ fn start(
             timeout_ms: (role.activation_max_minutes + 1) * 60_000,
             token,
             compact_window_tokens: role.compact_window_tokens,
-            permission_wait_secs: Some(config.owner.permission_wait_secs),
             auto_mode_settings: Some(auto_mode_settings),
         }),
         slot: None,

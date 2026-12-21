@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 
 use super::{Held, Moved, NewTicket, Store, StoreError};
 use crate::ports::job_runner::Slice;
+use crate::service::console::{intro, section};
 use crate::types::TicketId;
 
 /// The event a split records on its parent and on each slice.
@@ -248,17 +249,32 @@ impl Store {
         {
             let held_ticket = parent;
             let parent = self.ticket(parent)?;
+            let problem = parent_problem(&parent.body);
             let mut filed: Vec<TicketId> = Vec::new();
             for (n, slice) in slices.iter().enumerate() {
-                let body = format!(
+                // A slice states its parent's problem (t-1250), so the
+                // question pass on it finds one.
+                let (text, own) = match problem.as_deref() {
+                    Some(_) => without_problem(&slice.body),
+                    None => (slice.body.clone(), String::new()),
+                };
+                let mut body = format!(
                     "{}\n\nSlice {} of {} of {}: {}. It leaves working: {}",
-                    slice.body.trim_end(),
+                    text.trim_end(),
                     n + 1,
                     slices.len(),
                     parent.id,
                     parent.title,
                     slice.leaves.trim(),
                 );
+                if let Some(problem) = problem.as_deref() {
+                    body.push_str("\n\n## Problem\n\n");
+                    body.push_str(problem);
+                    if !own.is_empty() {
+                        body.push_str("\n\n");
+                        body.push_str(&own);
+                    }
+                }
                 let new = NewTicket {
                     github_issue: None,
                     repo: parent.repo.clone(),
@@ -271,6 +287,7 @@ impl Store {
                 };
                 let moved = Moved {
                     milestone: parent.milestone.clone(),
+                    labels: parent.labels.clone(),
                     ..Moved::default()
                 };
                 let ticket = self.new_ticket_moved_by(Some(&parent.filed_by), &new, &moved)?;
@@ -329,9 +346,99 @@ impl Store {
     }
 }
 
+/// The problem a parent states, for its slices: its `## Problem` section
+/// when it has one with text, else its prose before `Done when`, either as a
+/// `## Done when` heading or a line opening `Done when`, without the
+/// headings in it.
+fn parent_problem(body: &str) -> Option<String> {
+    if let Some(problem) = section(body, "problem").filter(|text| !text.is_empty()) {
+        return Some(problem);
+    }
+    let text = intro(body)?;
+    let prose: Vec<&str> = text
+        .lines()
+        .take_while(|line| !line.trim_start().starts_with("Done when"))
+        .filter(|line| !line.starts_with('#'))
+        .collect();
+    let prose = prose.join("\n").trim().to_string();
+    (!prose.is_empty()).then_some(prose)
+}
+
+/// A slice's body without its own `## Problem` section, and that section's
+/// text (empty when it has none or it is blank). The slice's problem is the
+/// parent's, then this text, under one heading.
+fn without_problem(body: &str) -> (String, String) {
+    let own = section(body, "problem").unwrap_or_default();
+    let mut kept: Vec<&str> = Vec::new();
+    let mut skipping = false;
+    let mut found = false;
+    for line in body.lines() {
+        let heading = line
+            .trim()
+            .strip_prefix("## ")
+            .is_some_and(|title| title.trim().eq_ignore_ascii_case("problem"));
+        if !found && heading {
+            found = true;
+            skipping = true;
+        } else if skipping && (line.starts_with("# ") || line.starts_with("## ")) {
+            skipping = false;
+        }
+        if !skipping {
+            kept.push(line);
+        }
+    }
+    (kept.join("\n"), own)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// t-1250: a slice takes its parent's `## Problem`, else the prose
+    /// before `Done when`, else nothing.
+    #[test]
+    fn a_parents_problem_is_its_section_else_its_opening_prose() {
+        let headed = "## Problem\n\nIt breaks.\n\n## After\n\nIt works.\n";
+        assert_eq!(parent_problem(headed).as_deref(), Some("It breaks."));
+        let prose = "The file is too long.\n\nEvery ticket conflicts.\n\nDone when: split.\n";
+        assert_eq!(
+            parent_problem(prose).as_deref(),
+            Some("The file is too long.\n\nEvery ticket conflicts.")
+        );
+        let heading = "It is slow.\n\n## Done when\n\n- [ ] fast\n";
+        assert_eq!(parent_problem(heading).as_deref(), Some("It is slow."));
+        assert_eq!(parent_problem("## Done when\n\n- [ ] x\n"), None);
+        // Prose under another heading is the problem without the heading.
+        let background = "## Background\n\nThe tests conflict.\n\n## Done when\n\n- [ ] x\n";
+        assert_eq!(
+            parent_problem(background).as_deref(),
+            Some("The tests conflict.")
+        );
+    }
+
+    /// t-1250: a slice's own `## Problem` section, empty or not, is lifted
+    /// out of its body to follow the parent's problem.
+    #[test]
+    fn a_slice_problem_section_is_lifted_out_of_its_body() {
+        let empty = "## Problem\n\n## Done when\n\n- [ ] Extract tests.";
+        assert_eq!(
+            without_problem(empty),
+            (
+                "## Done when\n\n- [ ] Extract tests.".to_string(),
+                String::new()
+            )
+        );
+        let own = "Intro.\n\n## Problem\n\nThis part is slow.\n\n## Done when\n\n- [ ] x";
+        assert_eq!(
+            without_problem(own),
+            (
+                "Intro.\n\n## Done when\n\n- [ ] x".to_string(),
+                "This part is slow.".to_string()
+            )
+        );
+        let none = "Do part.";
+        assert_eq!(without_problem(none), (none.to_string(), String::new()));
+    }
 
     fn slice(title: &str) -> Value {
         json!({"title": title, "body": "Do part.", "leaves": "main green"})

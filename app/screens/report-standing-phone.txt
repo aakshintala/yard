@@ -18,7 +18,7 @@ finding-0 "" 16 287 358 20 bg=#e0e0e0 ink=#202020 label="One flaky test sends do
 - "One flaky test sends done tickets back for another round." 40 287 245 20 bg=#e0e0e0 ink=#202020
 - "26 checks" 295 291 54 12 bg=#e0e0e0 ink=#202020
 finding-0-doing "" 16 311 358 22 bg=#e0e0e0 ink=#202020
-- "Doing: Quarantining it in \u{2066}t-479\u{2069}." 40 311 334 22 bg=#e0e0e0 ink=#202020
+- "Doing: Quarantining it in t-479." 40 311 334 22 bg=#e0e0e0 ink=#202020
 finding-1 "" 16 349 358 20 bg=#e0e0e0 ink=#202020 label="Parks per merge rose to 1.9."
 - "Parks per merge rose to 1.9." 40 349 210 20 bg=#e0e0e0 ink=#202020
 - "1.9 parks a merge" 260 353 93 12 bg=#e0e0e0 ink=#202020

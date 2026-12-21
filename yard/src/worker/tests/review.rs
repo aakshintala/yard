@@ -763,6 +763,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     assert!(router.review.workers.insert(connection));
     router
@@ -845,6 +846,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));

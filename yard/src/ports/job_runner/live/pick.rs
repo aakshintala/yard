@@ -4,7 +4,9 @@ use super::*;
 
 /// Walk `list` and take the first entry the rules of `docs/design/models.md`
 /// section 3 allow. The family rules: a review, behaviour or verify job never
-/// runs on a family recorded on the ticket's build and fix jobs; a fix job
+/// runs on a family recorded on the ticket's build and fix jobs; a
+/// plan-verify job never runs on a family recorded on its plan jobs (the
+/// spec's `authors`) unless the list reaches its last entry, its fallback; a fix job
 /// takes the build's family when the list has an entry of it. An entry whose
 /// `harness` the ticket is marked `not-harness:` for is passed over
 /// (move.md section 9). The quota rules: an entry whose provider is out is
@@ -13,10 +15,23 @@ use super::*;
 /// provider's `min_left`; of those left, an entry whose reading is known to
 /// have room is taken before one with no reading, each in list order.
 pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
+    pick_with_fallback(list, spec, list.last().map(Model::name).as_deref())
+}
+
+/// [`pick_from`], the entry named `fallback` being the list's fallback: the
+/// last entry of the list as configured, which a host's refusals do not move.
+fn pick_with_fallback(list: &[Model], spec: &JobSpec, fallback: Option<&str>) -> Pick {
     let reviews = matches!(
         spec.kind,
-        JobKind::Review | JobKind::Behaviour | JobKind::Verify
+        JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::PlanVerify
     );
+    // A plan-verify job takes the planner's family only on the list's
+    // fallback (`docs/design/models.md`, section 3).
+    let family_barred = |entry: &Model| {
+        reviews
+            && spec.authors.contains(&entry.family)
+            && !(spec.kind == JobKind::PlanVerify && fallback == Some(entry.name().as_str()))
+    };
     let quota = &spec.quota;
     // Quota's own reason an entry may not run: its provider is out, or this
     // job already hit its limit on it.
@@ -63,7 +78,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
                 "{MARKED_OFF}{}",
                 entry.harness.as_deref().unwrap_or_default()
             )),
-            _ if reviews && spec.authors.contains(&entry.family) => Some(family_why(&entry.family)),
+            _ if family_barred(entry) => Some(family_why(&entry.family)),
             Some(family) if *family != entry.family => {
                 Some(format!("not the build's family {family}"))
             }
@@ -80,7 +95,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
         let rules = match builder {
             _ if marked_off(&list[at], spec) => false,
             _ if quota.stopped.contains_key(name) => false,
-            _ if reviews && spec.authors.contains(&list[at].family) => false,
+            _ if family_barred(&list[at]) => false,
             Some(family) => *family == list[at].family,
             None => true,
         };
@@ -171,12 +186,24 @@ pub fn pick_refused(
     spec: &JobSpec,
     refuses: impl Fn(&Model) -> Option<String>,
 ) -> Pick {
+    let fallback = list.last().map(Model::name);
+    pick_refused_with(list, spec, fallback, refuses)
+}
+
+/// [`pick_refused`] with the list's fallback named: the last entry of the
+/// list as configured, which a role's pin (a one-entry `list`) does not move.
+pub fn pick_refused_with(
+    list: &[Model],
+    spec: &JobSpec,
+    fallback: Option<String>,
+    refuses: impl Fn(&Model) -> Option<String>,
+) -> Pick {
     let usable: Vec<Model> = list
         .iter()
         .filter(|entry| refuses(entry).is_none())
         .cloned()
         .collect();
-    let mut pick = pick_from(&usable, spec);
+    let mut pick = pick_with_fallback(&usable, spec, fallback.as_deref());
     pick.harness_gap = pick.chosen.is_none()
         && !list.is_empty()
         && usable.iter().all(|entry| marked_off(entry, spec));

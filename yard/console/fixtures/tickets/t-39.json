@@ -241,8 +241,10 @@
       }
     ]
   },
+  "summary": null,
   "threads": [],
   "title": "Base-commit check",
   "tone": "good",
+  "visible": false,
   "waiting": null
 }

@@ -468,6 +468,10 @@ fn summary(read: &Read, effective: &BTreeMap<TicketId, Effective>) -> Value {
         "id": read.ticket.id.to_string(),
         "repo": repo_name(&read.ticket.repo),
         "title": read.ticket.title,
+        // The owner-facing line under the title (descriptions.md, section
+        // 3), or null for a ticket not given one yet: then no line shows.
+        "summary": read.ticket.summary,
+        "visible": read.ticket.visible,
         "group": read.group.map(Group::word),
         "position": position,
         "tone": tone,
@@ -583,10 +587,6 @@ fn threads(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
     let mut threads = Vec::new();
     for root in store.topics_naming(ticket)? {
         let topic = store.topic(root)?;
-        // A permission request's thread is shown nowhere (D-1184-1).
-        if topic.root.kind == PostKind::Permission {
-            continue;
-        }
         let place = super::topics::place_of(store, root)?;
         threads.push(json!({ "topic": root, "title": topic.title(), "place": place }));
     }
@@ -952,6 +952,8 @@ fn doing(read: &Read) -> String {
         Step::Verify => format!("review round {}", facts.fixes),
         Step::Merge => "merging".to_string(),
         Step::AfterMerge => "closing".to_string(),
+        Step::Plan => "planning".to_string(),
+        Step::PlanVerify => "verifying the plan".to_string(),
     }
 }
 
@@ -999,6 +1001,11 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         Event::TicketReopened { .. } => "Reopened by a sighting after a quiet close".to_string(),
         Event::IssueReopened { issue } => format!("Issue #{issue} reopened"),
         Event::Built { .. } => "Built".to_string(),
+        Event::Planned { .. } => "Planned".to_string(),
+        Event::PlanVerified { findings, .. } if findings.is_empty() => "Plan verified".to_string(),
+        Event::PlanVerified { findings, .. } => {
+            format!("Plan sent back with {} finding(s)", findings.len())
+        }
         Event::Checked {
             receipt: Some(job), ..
         } => format!("Checked locally: passed before on the same files (check job {job})"),
@@ -1116,6 +1123,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         }
         Event::Fixed { round, .. } => format!("Fixed, round {round}"),
         Event::FindingEvidence { finding, .. } => format!("Evidence given for finding {finding}"),
+        Event::FixEvidence { .. } => "Evidence given for the fix".to_string(),
         Event::PipelineSmell { finding, .. } => {
             format!("Fix answered finding {finding} without quoting the verify's reason")
         }

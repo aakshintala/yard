@@ -176,10 +176,11 @@ fn a_wrong_token_is_refused_and_other_roots_are_not() {
 /// The Mac's `worker.toml` as INSTALL.md section 11 gives it, pointed at a
 /// test listener, registers with the token `yardd issue` makes (the same
 /// string `yard credential` sends to the network API as `YARD_TOKEN`), and
-/// yardd then hears that the host takes only marked tickets. A different
-/// token of the same shape is refused.
+/// yardd then hears that the host takes unmarked tickets too (t-1254: the
+/// Mac is a regular lane host). A different token of the same shape is
+/// refused.
 #[test]
-fn the_macs_documented_worker_toml_registers_with_an_issued_token_and_takes_only_marked_tickets() {
+fn the_macs_documented_worker_toml_registers_with_an_issued_token_and_takes_any_ticket() {
     const ISSUED: &str = "yard_worker_testtokenforthemac0123456789";
     let dir = temp_dir("mac-register");
     let shared = Arc::new(Shared::new(1));
@@ -190,23 +191,42 @@ fn the_macs_documented_worker_toml_registers_with_an_issued_token_and_takes_only
 
     let doc = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/INSTALL.md"))
         .unwrap();
-    let section = &doc[doc.find("## 11. The Mac as a second lane host").unwrap()..];
+    let section = &doc[doc.find("## 11. The Mac as a lane host").unwrap()..];
     let text = section
         .split("```toml\n")
         .filter_map(|block| block.split_once("```").map(|(body, _)| body))
+        // The block sits in a numbered step, indented under it.
+        .map(|body| {
+            body.lines()
+                .map(|line| line.strip_prefix("   ").unwrap_or(line))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
         .find(|body| body.starts_with("yardd = "))
         .unwrap()
         .replacen("100.64.0.1:7879", &addr, 1)
         .replacen("host = \"mac\"", "host = \"lane-host\"", 1);
     let mut mac = WorkerConfig::parse(&text, &dir).unwrap();
-    // The one file the Mac's git (`YARD_TOKEN="$(cat ~/yard/worker.token)"`)
-    // and its worker both read.
-    assert!(doc.contains("YARD_TOKEN=\"$(cat ~/yard/worker.token)\""));
-    assert_eq!(mac.token_file, dir.join("worker.token"));
-    fs::write(&mac.token_file, format!("{ISSUED}\n")).unwrap();
+    // fiber and muse log in only where a login session is (D-1254-1).
+    assert_eq!(mac.refuse_harness, ["fiber", "muse"]);
+    // The one file the worker's user mints the clone's token with
+    // (`YARD_TOKEN="$(cat /var/lib/yard-worker/worker.token)"`) and the
+    // worker reads.
+    assert_eq!(
+        mac.token_file,
+        Path::new("/var/lib/yard-worker/worker.token")
+    );
+    assert!(section.contains("YARD_TOKEN=\"$(cat /var/lib/yard-worker/worker.token)\""));
     // The paths a test host has, not the Mac's.
     let local = worker_config(&dir, &addr, ISSUED);
+    mac.token_file = dir.join("worker.token");
+    fs::write(&mac.token_file, format!("{ISSUED}\n")).unwrap();
     mac.yard = local.yard;
+    mac.state = local.state;
+    mac.check_tmp = local.check_tmp;
+    mac.clones = local.clones;
+    mac.worktrees = local.worktrees;
+    mac.lease = local.lease;
     mac.runner = local.runner;
     mac.disks = local.disks;
     mac.bare = local.bare;
@@ -216,13 +236,13 @@ fn the_macs_documented_worker_toml_registers_with_an_issued_token_and_takes_only
     wait_until("the Mac's worker to register", || {
         worker.live.load(Ordering::SeqCst) != 0
     });
-    wait_until("yardd to hear the host takes only marked tickets", || {
-        crate::dispatcher::only_marked(&config, &shared, "lane-host")
+    wait_until("yardd to hear the host takes any ticket", || {
+        !crate::dispatcher::only_marked(&config, &shared, "lane-host")
             && shared
                 .workers
                 .get("lane-host")
                 .and_then(|connection| connection.capacity())
-                .is_some_and(|capacity| capacity.only_marked)
+                .is_some_and(|capacity| !capacity.only_marked)
     });
 
     let other = Arc::new(

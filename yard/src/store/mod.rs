@@ -21,7 +21,7 @@ mod builds;
 pub mod cards;
 mod claims;
 mod close_now;
-pub use close_now::CloseDone;
+pub use close_now::{CloseDone, withdrawn_line};
 mod commitments;
 mod conditions;
 mod cpu_readings;
@@ -58,6 +58,8 @@ pub use main_fixes::{MAIN_FIX_FILED, MAIN_FIX_NOTED, MainFix};
 pub mod reviewer_forms;
 pub use improve::{IMPROVE_LABEL, ImprovePeriod, SHARED_WORDS, normal_words, shared_run};
 mod entries;
+mod error;
+pub use error::StoreError;
 mod issue_sync;
 pub use entries::{
     ENTRY_NAME_MAX, ENTRY_TEXT_MAX, Entry, EntryRow, EntryRowKind, EntryScope, check_entry_name,
@@ -78,6 +80,7 @@ pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
 pub use model_pins::ModelPin;
 mod milestones;
 pub use milestones::{MILESTONE_RANKED, MilestoneRow, Ranked, series_label};
+mod fuel;
 #[cfg(test)]
 mod migration_checks;
 mod overrides;
@@ -86,13 +89,10 @@ mod owner_rulings;
 pub use owner_rulings::OwnerRuling;
 mod owner_said;
 mod park_offers;
-mod parks;
-mod pause;
-mod permissions;
-pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
-mod fuel;
 mod park_waits;
+mod parks;
 mod passes;
+mod pause;
 mod pickups;
 mod pictures;
 pub mod pipeline_stats;
@@ -120,6 +120,7 @@ mod service;
 mod session_log;
 mod session_read;
 mod shelf;
+mod stale_quarantine;
 pub use shelf::{ShelfItem, ShelfKind, ShelfPut};
 mod severity;
 mod supersede;
@@ -171,7 +172,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::ports::clock::Clock;
-use crate::types::{TicketId, Timestamp};
+use crate::types::Timestamp;
 
 pub use activations::{
     ATTACH_STALE_SECS, Activating, Activation, ActivationState, DECLARED_WHY_MAX, Declare,
@@ -288,12 +289,13 @@ pub use service::{
 };
 pub use severity::{Marks, Severity};
 pub use slots::{Caps, SlotHold};
+pub use stale_quarantine::{StaleQuarantine, entry_ticket};
 pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{
     Effective, HOLD_MAIN, HOLD_RELEASE, Hold, Milestones, Moved, NewTicket, PRIORITY_WHY_MAX,
-    RETURNED, TICKET_BODY_CHANGED, TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED,
-    TICKET_NOT_HARNESS, TICKET_RETURNED, TICKET_RUN_MARKED, Ticket, TicketEdit, TicketKind,
-    TicketState, UNKNOWN_FILER, mark_bar, run_bar,
+    RETURNED, SUMMARY_MAX, TICKET_BODY_CHANGED, TICKET_EDITED, TICKET_FIXES_MAIN, TICKET_MARKED,
+    TICKET_NOT_HARNESS, TICKET_RETURNED, TICKET_RUN_MARKED, TICKET_SUMMARY, Ticket, TicketEdit,
+    TicketKind, TicketState, UNKNOWN_FILER, bad_summary, mark_bar, run_bar,
 };
 pub use tokens::{NewToken, Revoke, Token};
 pub use triage::{TriageFacts, Untriaged, WorkFacts};
@@ -310,290 +312,6 @@ pub use works::{NewWork, Work};
 /// `## squash` line in `migrations/replaced.txt`; replace the `testdata/pre_squash*`
 /// fixtures with ones the build before writes (contracts.md, Migrations).
 const MIGRATIONS: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/migrations.rs"));
-
-#[derive(Debug, thiserror::Error)]
-pub enum StoreError {
-    #[error("sqlite: {0}")]
-    Sqlite(#[from] rusqlite::Error),
-    #[error(
-        "yardd{} owns the store {}: it is the one writer, so run this without --direct, \
-         or stop yardd first",
-        .pid.map(|pid| format!(" (pid {pid})")).unwrap_or_default(),
-        .path.display()
-    )]
-    Owned {
-        path: std::path::PathBuf,
-        pid: Option<u32>,
-    },
-    #[error(
-        "another process has the store {} open for writing, such as a `yard --direct` command: \
-         wait for it to end, then start yardd",
-        .path.display()
-    )]
-    OpenElsewhere { path: std::path::PathBuf },
-    #[error("the store's owner lock {} cannot be used: {source}", path.display())]
-    OwnerLock {
-        path: std::path::PathBuf,
-        source: std::io::Error,
-    },
-    #[error("json: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error("the backup before a migration could not be made in {}: {source}", path.display())]
-    PreMigrationBackup {
-        path: std::path::PathBuf,
-        source: std::io::Error,
-    },
-    #[error(
-        "the database {} has a migration pending: open it with yardd or the yard CLI first, which keep a copy",
-        .0.display()
-    )]
-    MigrationPending(std::path::PathBuf),
-    #[error("the database could not be put in WAL mode (journal mode is {0})")]
-    NotWal(String),
-    #[error(
-        "the database is older than migration 0000_baseline ({0}): open it first with a build from before the squash, then with this one"
-    )]
-    BeforeBaseline(String),
-    #[error("the database has migration {0} applied, which this build does not know: it is newer")]
-    UnknownMigration(String),
-    /// A ticket's event row that does not parse, read by a brake or a stop
-    /// (t-1090).
-    #[error("ticket {ticket}'s event {seq} ({name}) cannot be read: {source}")]
-    BadEvent {
-        ticket: TicketId,
-        seq: i64,
-        name: String,
-        source: serde_json::Error,
-    },
-    #[error("ticket {0} does not exist")]
-    NoTicket(TicketId),
-    #[error("ticket {0} is closed")]
-    Closed(TicketId),
-    #[error("ticket {ticket} is blocked by {}", list(.by))]
-    Blocked { ticket: TicketId, by: Vec<TicketId> },
-    #[error("ticket {0} is held: `yard ticket hold {0} --clear` lifts it")]
-    Held(TicketId),
-    #[error("ticket {ticket} is claimed by {holder} until {}", .expires_at.0)]
-    AlreadyClaimed {
-        ticket: TicketId,
-        holder: String,
-        expires_at: Timestamp,
-    },
-    #[error("ticket {ticket} cannot be blocked by {by}: {by} already waits on {ticket}")]
-    Cycle { ticket: TicketId, by: TicketId },
-    #[error("{holder} no longer holds the claim on ticket {ticket}")]
-    ClaimLost { ticket: TicketId, holder: String },
-    #[error("finding {finding} is not an open finding of ticket {ticket}")]
-    NotOpen {
-        ticket: TicketId,
-        finding: crate::types::FindingId,
-    },
-    #[error("{reason}")]
-    Refused { ticket: TicketId, reason: String },
-    /// An owner answer recorded in session, or its retraction, refused.
-    #[error("{0}")]
-    OwnerSaid(String),
-    #[error(
-        "\"{0}\" is not a name: use lowercase letters, digits, hyphens and underscores, starting with a letter"
-    )]
-    BadName(String),
-    #[error("all names everyone, so it cannot be a sender")]
-    ReservedSender,
-    #[error("the body is blank")]
-    BlankPost,
-    #[error("--major, --reach, --repo, --doc, --doc-ticket and --replaces are for a decision only")]
-    ReachNotDecision,
-    #[error("{0}")]
-    ReachRefused(String),
-    #[error("post {0} does not exist")]
-    NoPost(i64),
-    #[error("an answer must name the question it replies to, with --reply-to")]
-    AnswerWithoutQuestion,
-    #[error("post {0} is not a question, so an answer cannot reply to it")]
-    NotAQuestion(i64),
-    #[error("open questions are questions: no other kind can be filtered as open")]
-    OpenNotQuestion,
-    #[error("post {0} is in no topic: a topic starts at a root post")]
-    NotInTopic(i64),
-    #[error("thread {0} is settled already: its question is answered or yardd resolved it")]
-    Settled(i64),
-    /// A post into a topic written against a stale read: `newer` are the
-    /// topic's posts after `seen`, `newest` the topic's newest post.
-    #[error("newer posts since {seen}; read them and post again with --seen {newest}")]
-    Stale {
-        seen: i64,
-        newest: i64,
-        newer: Vec<Post>,
-    },
-    /// A `--seen` that names no post of the topic, or is on a root post.
-    #[error("{0}")]
-    BadSeen(String),
-    #[error("{name} is not a party to topic {topic}, so cannot write in it")]
-    NotAParty { name: String, topic: i64 },
-    #[error("a post in topic {topic} by this sender goes to {derived}, not {given}")]
-    WrongAddressee {
-        given: String,
-        derived: String,
-        topic: i64,
-    },
-    #[error("name who the post is for, with --to")]
-    NoAddressee,
-    #[error("only yardd writes a post of kind due, when a commitment fires")]
-    DueByPost,
-    #[error("only yardd writes a post of kind park, when a ticket parks")]
-    ParkByPost,
-    #[error("only yardd writes a post of kind permission, when a role's session asks the owner")]
-    PermissionByPost,
-    #[error("permission request {0} does not exist")]
-    NoPermission(i64),
-    /// The request was answered or expired already (D-283-1, 3).
-    #[error("permission request {0} is answered or expired already")]
-    PermissionAnswered(i64),
-    /// A board rule of threads with several members refused the post.
-    #[error("{0}")]
-    Board(String),
-    /// A picture was refused: `code` is `type`, `size` or `dimensions`.
-    #[error("{reason}")]
-    Picture { code: &'static str, reason: String },
-    /// A file was refused: `code` is `kind`, `size`, `files` or `missing`.
-    #[error("{reason}")]
-    File { code: &'static str, reason: String },
-    /// A shelf write was refused (console-api.md, The channel's shelf):
-    /// `code` is `ref`, `title`, `duplicate`, `work` or `missing`.
-    #[error("{reason}")]
-    Shelf { code: &'static str, reason: String },
-    /// `files/` beside the database could not be read or written.
-    #[error("files: {0}")]
-    Files(String),
-    #[error("\"{0}\" is not a trigger; the forms are: {forms}", forms = commitments::TRIGGER_FORMS)]
-    BadTrigger(String),
-    #[error("{0} is not in the future: act now instead")]
-    PastTime(String),
-    #[error("{role} has {cap} open commitments, the cap: mark one done or drop it first")]
-    CommitmentCap { role: String, cap: u32 },
-    /// A limit on repeating commitments (roles.md section 2a) refused it.
-    #[error("{0}")]
-    Repeat(String),
-    /// `done` on a commitment with a time trigger that has not fired
-    /// (roles.md section 2a).
-    #[error("{0}")]
-    NotFired(String),
-    #[error("the text is blank")]
-    BlankCommitmentText,
-    #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
-    CommitmentTextTooLong(usize),
-    #[error("commitment C-{0} does not exist")]
-    NoCommitment(i64),
-    #[error(
-        "commitment C-{id} is {state}: only an open or fired one can be marked done or dropped"
-    )]
-    CommitmentNotLive { id: i64, state: String },
-    #[error("\"{0}\" is not a scope; the forms are: {forms}", forms = lessons::SCOPE_FORMS)]
-    BadScope(String),
-    #[error(
-        "\"park:{0}\" names no park reason; the reasons are: {reasons}",
-        reasons = lessons::park_reasons().join(", ")
-    )]
-    BadParkReason(String),
-    #[error("name at least one scope with --scope")]
-    NoScope,
-    #[error("the scope always cannot be combined with another scope")]
-    AlwaysWithOthers,
-    #[error(
-        "\"{0}\" is not evidence: name a post P-<id>, an event E-<seq>, a miss M-<id>, an \
-         activation A-<id>, a journal line J-<id> or a refusal R-<id>"
-    )]
-    BadEvidence(String),
-    #[error("evidence {0} does not exist")]
-    NoEvidence(String),
-    /// `yard host resume` named no dispatch stop in force.
-    #[error("{0}")]
-    NoDispatchStop(String),
-    #[error("a command lesson holds its command in a code span: `like this`")]
-    NoCodeSpan,
-    #[error("the text is blank")]
-    BlankLessonText,
-    #[error("the text is {0} bytes; at most {max} are allowed", max = commitments::TEXT_MAX_BYTES)]
-    LessonTextTooLong(usize),
-    #[error("a lesson is one paragraph on one line: the text has a line break")]
-    LessonTextLines,
-    #[error("lesson L-{0} does not exist")]
-    NoLesson(i64),
-    #[error("lesson L-{0} is retired: only a live lesson can be replaced, rescoped or retired")]
-    LessonNotLive(i64),
-    #[error("lesson L-{id} is {owner}'s, not {role}'s")]
-    NotOwnLesson {
-        id: i64,
-        role: String,
-        owner: String,
-    },
-    #[error(
-        "lessons_always_max_bytes is {max}: the always part of a brief is {size} bytes now and \
-         would be {with} bytes with this one; retire or narrow one first"
-    )]
-    AlwaysBudget {
-        max: usize,
-        size: usize,
-        with: usize,
-    },
-    #[error(
-        "\"{0}\" is not a subject: write topic:<id>, post:<id>, park:<seq>, due:<id> or improve"
-    )]
-    BadSubject(String),
-    #[error("event E-{0} is not a parked event")]
-    NoParkEvent(i64),
-    #[error("no activation A-{0}")]
-    NoActivation(i64),
-    #[error("no session S-{0}")]
-    NoSession(i64),
-    #[error("journal line J-{0} does not exist")]
-    NoJournalLine(i64),
-    /// A journal rule refused the call (roles.md, section 10).
-    #[error("{0}")]
-    Journal(String),
-    /// An entry rule refused the call (roles.md, section 2d).
-    #[error("{0}")]
-    Entry(String),
-    #[error("no entry {0}")]
-    NoEntry(String),
-    /// `yard search` or `yard query` refused or stopped the call
-    /// (roles.md, section 10, Looking things up).
-    #[error("{0}")]
-    Lookup(String),
-    /// `yard milestone rank` refused (console-api.md, Amendment 25).
-    #[error("{0}")]
-    Milestone(String),
-    /// The session log's readers (harness.md section 3) refused the call.
-    #[error("{0}")]
-    SessionRefused(String),
-    /// `yard set` refused: the value is out of bounds, fails the load
-    /// check, or was set by admin (`docs/design/settings.md`).
-    #[error("{0}")]
-    SettingRefused(String),
-    /// An activation or topic attach rule refused the call.
-    #[error("{0}")]
-    Activation(String),
-    /// The decision guard refused a decision (roles.md section 5).
-    #[error("{0}")]
-    UnreadDecisions(String),
-    #[error("\"{0}\" is not a kind of miss: context or commitment")]
-    BadMissKind(String),
-    #[error("say why, with --why")]
-    BlankWhy,
-    #[error("\"{0}\" is not a day: write YYYY-MM-DD")]
-    BadDay(String),
-    #[error("a count cannot be negative")]
-    NegativeCount,
-    #[error("{0} is not a role: the roles are surveyor, flywheel and switchyard")]
-    UnknownRole(String),
-    #[error("say what the role is doing: --doing is blank")]
-    BlankDoing,
-}
-
-fn list(tickets: &[TicketId]) -> String {
-    let names: Vec<String> = tickets.iter().map(TicketId::to_string).collect();
-    names.join(", ")
-}
 
 /// The one handle on the database. Every method is one transaction.
 pub struct Store {
@@ -1183,396 +901,4 @@ pub(crate) mod testing {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::*;
-    use crate::ports::clock::SystemClock;
-
-    #[test]
-    fn open_uses_wal_and_reopening_keeps_the_data() {
-        let path = crate::testing::temp_path("store-test.db");
-        let _ = std::fs::remove_file(&path);
-        {
-            let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
-            let mode: String = store
-                .conn
-                .query_row("PRAGMA journal_mode", [], |row| row.get(0))
-                .unwrap();
-            assert_eq!(mode, "wal");
-            store.new_ticket(&testing::new_ticket("kept", &[])).unwrap();
-        }
-        let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
-        assert_eq!(store.list_tickets().unwrap().len(), 1);
-        drop(store);
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-        }
-    }
-
-    #[test]
-    fn opening_a_migrated_store_takes_no_write_lock() {
-        let path = crate::testing::temp_path("store-busy.db");
-        let _ = std::fs::remove_file(&path);
-        drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
-        // Another connection holds the write lock for the whole open.
-        let writer = Connection::open(&path).unwrap();
-        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
-
-        let begun = std::time::Instant::now();
-        let opened = Store::open(&path, Arc::new(SystemClock));
-        assert!(opened.is_ok(), "{:?}", opened.err());
-        assert!(begun.elapsed() < Duration::from_secs(1));
-
-        writer.execute_batch("ROLLBACK").unwrap();
-        drop((opened, writer));
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = std::fs::remove_file(format!("{}{suffix}", path.display()));
-        }
-    }
-
-    pub(super) fn names(store: &Store) -> Vec<String> {
-        recorded(&store.conn)
-    }
-
-    /// The names `conn`'s `migrations` table records, in name order.
-    pub(super) fn recorded(conn: &Connection) -> Vec<String> {
-        let mut statement = conn
-            .prepare("SELECT name FROM migrations ORDER BY name")
-            .unwrap();
-        statement
-            .query_map([], |row| row.get(0))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap()
-    }
-
-    pub(super) fn known() -> Vec<String> {
-        MIGRATIONS
-            .iter()
-            .map(|(name, _)| name.to_string())
-            .collect()
-    }
-
-    /// A copy of `testdata/pre_squash.db`, which the migrations
-    /// `0000_baseline` replaced wrote: all of them recorded, and one ticket.
-    pub(super) fn store_from_before(dir: &Path) -> std::path::PathBuf {
-        let _ = std::fs::remove_dir_all(dir);
-        std::fs::create_dir_all(dir).unwrap();
-        let path = dir.join("yard.db");
-        std::fs::copy(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/testdata/pre_squash.db"),
-            &path,
-        )
-        .unwrap();
-        path
-    }
-
-    #[test]
-    fn a_fresh_store_records_every_migration_once() {
-        let (store, _) = testing::store();
-        assert_eq!(names(&store), known());
-        store.migrate().unwrap();
-        assert_eq!(names(&store), known());
-    }
-
-    #[test]
-    fn the_list_is_every_file_in_the_directory_in_name_order() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/migrations");
-        let mut files: Vec<String> = std::fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter_map(|name| name.strip_suffix(".sql").map(str::to_string))
-            .collect();
-        files.sort();
-        assert_eq!(known(), files);
-    }
-
-    pub(super) fn backups(dir: &Path) -> Vec<String> {
-        let mut found: Vec<String> = std::fs::read_dir(dir)
-            .map(|entries| {
-                entries
-                    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-                    .filter(|name| name.ends_with(".db.gz"))
-                    .collect()
-            })
-            .unwrap_or_default();
-        found.sort();
-        found
-    }
-
-    /// The gzipped copy at `path`, gunzipped beside it: the file to open.
-    pub(super) fn unzipped(path: &Path) -> std::path::PathBuf {
-        let to = path.with_extension("restored");
-        let _ = std::fs::remove_file(&to);
-        crate::store::gunzip_copy(path, &to).unwrap();
-        to
-    }
-
-    /// 2026-12-03T12:00:00Z.
-    const NOON: Timestamp = Timestamp(1_796_299_200_000);
-
-    #[test]
-    fn a_pending_migration_is_preceded_by_a_copy_that_the_old_list_opens() {
-        let dir = crate::testing::temp_path("pre-migration");
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("yard.db");
-        let backup_dir = dir.join("backups");
-        std::fs::create_dir_all(&dir).unwrap();
-        {
-            let store = Store::open(&path, Arc::new(SystemClock)).unwrap();
-            store.new_ticket(&testing::new_ticket("kept", &[])).unwrap();
-        }
-        let last = known().pop().unwrap();
-        let mut list = MIGRATIONS.to_vec();
-        list.push(("299912312359_next", "CREATE TABLE next (x INTEGER) STRICT;"));
-        let conn = Store::connect(&path).unwrap();
-        back_up_before_migrating(&conn, &list, &backup_dir, NOON).unwrap();
-        let store = Store::prepare(conn, Arc::new(SystemClock)).unwrap();
-        store.migrate_with(&list).unwrap();
-        drop(store);
-        let copy = format!("yard-before-{last}-20261203T120000Z.db.gz");
-        assert_eq!(backups(&backup_dir), std::slice::from_ref(&copy));
-        let old = Store::open(&unzipped(&backup_dir.join(copy)), Arc::new(SystemClock)).unwrap();
-        assert_eq!(names(&old), known());
-        assert_eq!(old.list_tickets().unwrap().len(), 1);
-        drop(old);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_crash_between_two_pending_migrations_keeps_the_copy_from_before_both() {
-        let dir = crate::testing::temp_path("crash-between");
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("yard.db");
-        let backup_dir = dir.join("backups");
-        std::fs::create_dir_all(&dir).unwrap();
-        drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
-        let last = known().pop().unwrap();
-        // Both sort before the last recorded migration, so the name of the
-        // last applied one does not change when the first is applied.
-        let first = (
-            "000000000001_first",
-            "CREATE TABLE first (x INTEGER) STRICT;",
-        );
-        let second = (
-            "000000000002_second",
-            "CREATE TABLE second (x INTEGER) STRICT;",
-        );
-        let mut upgrade = MIGRATIONS.to_vec();
-        upgrade.extend([first, second]);
-        // The first start copies, applies `first` and crashes before `second`.
-        let conn = Store::connect(&path).unwrap();
-        back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
-        let store = Store::prepare(conn, Arc::new(SystemClock)).unwrap();
-        let mut crashed = MIGRATIONS.to_vec();
-        crashed.push(first);
-        store.migrate_with(&crashed).unwrap();
-        drop(store);
-        // The next start, in the same second, copies the half-migrated store.
-        let conn = Store::connect(&path).unwrap();
-        back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
-        drop(conn);
-        let before = format!("yard-before-{last}-20261203T120000Z.db.gz");
-        assert_eq!(
-            backups(&backup_dir),
-            [
-                before.clone(),
-                format!("yard-before-{last}-20261203T120001Z.db.gz")
-            ]
-        );
-        let old = Store::open(&unzipped(&backup_dir.join(before)), Arc::new(SystemClock)).unwrap();
-        assert_eq!(names(&old), known());
-        drop(old);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_wall_clock_stepped_back_still_sorts_the_later_copy_last() {
-        let dir = crate::testing::temp_path("step-back");
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("yard.db");
-        let backup_dir = dir.join("backups");
-        std::fs::create_dir_all(&dir).unwrap();
-        drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
-        let mut upgrade = MIGRATIONS.to_vec();
-        upgrade.push(("299912312359_next", "CREATE TABLE next (x INTEGER) STRICT;"));
-        let conn = Store::connect(&path).unwrap();
-        let later = Timestamp(NOON.0 + 3_600_000);
-        back_up_before_migrating(&conn, &upgrade, &backup_dir, later).unwrap();
-        // The clock is an hour back: the copy must still be the newest.
-        back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
-        drop(conn);
-        let mut times: Vec<_> = backups(&backup_dir)
-            .iter()
-            .map(|name| pre_migration_copy_time(name).unwrap())
-            .collect();
-        times.sort();
-        assert_eq!(times, [later, Timestamp(later.0 + 1_000)]);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_copy_cut_short_is_removed_and_never_counted_as_a_backup() {
-        let dir = crate::testing::temp_path("cut-short");
-        let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("yard.db");
-        let backup_dir = dir.join("backups");
-        std::fs::create_dir_all(&backup_dir).unwrap();
-        drop(Store::open(&path, Arc::new(SystemClock)).unwrap());
-        let last = known().pop().unwrap();
-        let cut = backup_dir.join(format!("yard-before-{last}-20261203T115959Z.db.partial"));
-        std::fs::write(&cut, "half").unwrap();
-        let zipped = backup_dir.join(format!("yard-before-{last}-20261203T115959Z.db.gz.partial"));
-        std::fs::write(&zipped, "half").unwrap();
-        let mut upgrade = MIGRATIONS.to_vec();
-        upgrade.push(("299912312359_next", "CREATE TABLE next (x INTEGER) STRICT;"));
-        let conn = Store::connect(&path).unwrap();
-        back_up_before_migrating(&conn, &upgrade, &backup_dir, NOON).unwrap();
-        drop(conn);
-        assert!(!cut.exists() && !zipped.exists());
-        let mut left: Vec<String> = std::fs::read_dir(&backup_dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        assert_eq!(left, [format!("yard-before-{last}-20261203T120000Z.db.gz")]);
-        assert_eq!(
-            pre_migration_copy_time("yard-before-x-20261203T120000Z.db.partial"),
-            None
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_up_to_date_or_fresh_store_makes_no_copy() {
-        let dir = crate::testing::temp_path("no-copy");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("yard.db");
-        let backup_dir = dir.join("backups");
-        drop(Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap());
-        drop(Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).unwrap());
-        assert!(backups(&backup_dir).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn openers_that_race_to_upgrade_leave_a_copy_from_before_the_upgrade() {
-        for round in 0..20 {
-            let dir = crate::testing::temp_path(&format!("race-{round}"));
-            let path = store_from_before(&dir);
-            // A real store is in WAL mode already; switching modes is a
-            // separate race that the fixture would otherwise hit.
-            drop(Store::connect(&path).unwrap());
-            let backup_dir = dir.join("backups");
-            let start = Arc::new(std::sync::Barrier::new(6));
-            let openers: Vec<_> = (0..6)
-                .map(|_| {
-                    let (path, backup_dir, start) =
-                        (path.clone(), backup_dir.clone(), start.clone());
-                    std::thread::spawn(move || {
-                        start.wait();
-                        drop(
-                            Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir)
-                                .unwrap(),
-                        );
-                    })
-                })
-                .collect();
-            for opener in openers {
-                opener.join().unwrap();
-            }
-            let found = backups(&backup_dir);
-            assert_eq!(found.len(), 1, "round {round}: {found:?}");
-            let copy = Connection::open(unzipped(&backup_dir.join(&found[0]))).unwrap();
-            assert!(
-                !recorded(&copy).contains(&baseline::BASELINE.to_string()),
-                "round {round}: the copy was taken after the upgrade"
-            );
-            drop(copy);
-            let _ = std::fs::remove_dir_all(&dir);
-        }
-    }
-
-    #[test]
-    fn a_copy_that_cannot_be_written_leaves_the_store_unmigrated() {
-        let dir = crate::testing::temp_path("copy-fails");
-        let path = store_from_before(&dir);
-        // A file where the backup directory should be.
-        let backup_dir = dir.join("backups");
-        std::fs::write(&backup_dir, "").unwrap();
-        let error = Store::open_backed_up(&path, Arc::new(SystemClock), &backup_dir).err();
-        assert!(matches!(error, Some(StoreError::PreMigrationBackup { .. })));
-        let conn = Connection::open(&path).unwrap();
-        assert!(!recorded(&conn).contains(&baseline::BASELINE.to_string()));
-        drop(conn);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_migration_that_sorts_before_an_applied_one_is_still_applied() {
-        let (store, _) = testing::store();
-        let mut list = MIGRATIONS.to_vec();
-        list.push((
-            "202612021200_later",
-            "CREATE TABLE later (x INTEGER) STRICT;",
-        ));
-        store.migrate_with(&list).unwrap();
-        list.insert(
-            MIGRATIONS.len(),
-            (
-                "202612011200_earlier",
-                "CREATE TABLE earlier (x INTEGER) STRICT;",
-            ),
-        );
-        store.migrate_with(&list).unwrap();
-        let recorded = names(&store);
-        assert!(recorded.contains(&"202612011200_earlier".to_string()));
-        store
-            .conn
-            .execute("INSERT INTO earlier (x) VALUES (1)", [])
-            .unwrap();
-        store.migrate_with(&list).unwrap();
-        assert_eq!(names(&store).len(), MIGRATIONS.len() + 2);
-    }
-
-    #[test]
-    fn a_recorded_name_this_build_does_not_know_is_refused() {
-        let (store, _) = testing::store();
-        store
-            .conn
-            .execute(
-                "INSERT INTO migrations (name, applied_at) VALUES ('209901010000_future', 0)",
-                [],
-            )
-            .unwrap();
-        let error = store.migrate().unwrap_err();
-        assert!(
-            matches!(&error, StoreError::UnknownMigration(name) if name == "209901010000_future")
-        );
-        assert!(error.to_string().contains("209901010000_future"));
-    }
-
-    #[test]
-    fn a_name_recorded_between_two_migrations_stops_the_rest() {
-        let (store, _) = testing::store();
-        // The first migration stands in for a newer build committing its own
-        // record just before our next transaction begins.
-        let list = [
-            (
-                "202612021200_first",
-                "INSERT INTO migrations (name, applied_at) VALUES ('209901010000_future', 0);",
-            ),
-            ("202612021300_second", "CREATE TABLE second (x INTEGER);"),
-        ];
-        let mut all = MIGRATIONS.to_vec();
-        all.extend(list);
-        // `future` is unknown to `all`, so the check in the second transaction fails.
-        let error = store.migrate_with(&all).unwrap_err();
-        assert!(
-            matches!(&error, StoreError::UnknownMigration(name) if name == "209901010000_future")
-        );
-        assert!(!names(&store).contains(&"202612021300_second".to_string()));
-    }
-}
+mod tests;

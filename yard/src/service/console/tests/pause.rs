@@ -35,7 +35,7 @@ fn press(world: &World, phone: &Authenticator, path: &str, body: &str) -> (Strin
 }
 
 fn launching(world: &World) -> Value {
-    let system: Value = serde_json::from_str(body(&get(world.addr, "/api/system"))).unwrap();
+    let system: Value = serde_json::from_str(body(&owner_get(world, "/api/system"))).unwrap();
     system["launching"].clone()
 }
 
