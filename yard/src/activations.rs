@@ -25,7 +25,7 @@ use crate::store::{
 };
 use crate::types::{TicketId, Tier};
 
-mod edit;
+pub(crate) mod edit;
 mod helpers;
 mod start_failure;
 
