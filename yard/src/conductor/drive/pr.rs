@@ -375,14 +375,35 @@ impl Conductor<'_> {
         Ok(facts.tier(set))
     }
 
-    /// What every model job is started with: the ticket, then its settled
-    /// decisions and amendments, which override the ticket text.
+    /// What every model job is started with: the ticket, its split parent's
+    /// current body and rulings, then its own settled decisions and amendments.
     pub(super) fn brief(
         &self,
         ticket: &Ticket,
         existing: Option<&str>,
     ) -> Result<String, StoreError> {
         let mut brief = ticket_text(&ticket.title, &ticket.body);
+        for row in self.store.events(ticket.id)? {
+            if row.name != crate::store::TICKET_SPLIT {
+                continue;
+            }
+            let Some(parent) = row.payload["parent"]
+                .as_str()
+                .and_then(|id| id.parse::<TicketId>().ok())
+                .filter(|parent| *parent != ticket.id)
+            else {
+                continue;
+            };
+            let parent = self.store.ticket(parent)?;
+            brief.push_str(&format!(
+                "\n\n## Parent ticket {}\n\n{}\n\n### Parent decisions ({})\n\n{}",
+                parent.id,
+                ticket_text(&parent.title, &parent.body),
+                parent.id,
+                amendments(self.store, parent.id)?,
+            ));
+            break;
+        }
         if let Some(existing) = existing {
             brief.push_str(&format!("\n\n{existing}"));
         }

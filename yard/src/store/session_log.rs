@@ -176,12 +176,18 @@ impl Store {
         let ticket = crate::worker::key_ticket(job)
             .and_then(|t| t.trim_start_matches("t-").parse::<i64>().ok())
             .filter(|t| *t > 0);
-        let row: Option<(Option<String>, Option<String>, Option<String>)> = self
+        type JobRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Option<JobRow> = self
             .conn
             .query_row(
-                "SELECT model, harness, session_id FROM jobs WHERE key = ?1",
+                "SELECT model, harness, session_id, caller FROM jobs WHERE key = ?1",
                 [job],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
         let activation: Option<(String, Option<String>, Option<i64>)> = self
@@ -194,8 +200,10 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let (model, harness, session_id) = row.unwrap_or_default();
-        let role = activation.as_ref().map(|a| a.0.clone());
+        let (model, harness, session_id, caller) = row.unwrap_or_default();
+        // A job the chief or the owner ran outside any activation is listed
+        // under its caller (t-1211).
+        let role = activation.as_ref().map(|a| a.0.clone()).or(caller);
         let model = model.or_else(|| activation.as_ref().and_then(|a| a.1.clone()));
         let ticket = ticket.or_else(|| activation.as_ref().and_then(|a| a.2));
         let outside: bool = match ticket {
