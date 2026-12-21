@@ -17,6 +17,7 @@ The coordinator adds a file the day a test is seen to flake; the fixing PR
 deletes it. One file per entry, so parallel adds and removals never conflict.
 
 scripts/quarantine-skips.sh <workspace> reads that workspace's folder for CI
-and local-check.sh, and its --check-listed mode is the CI check above.
+and local-check.sh, and its --check-listed mode is the CI check above, which local-check.sh
+runs too over libtest's list of each workspace it checks.
 scripts/quarantine-check.sh fails a branch that has an entry file main's
 history deleted.

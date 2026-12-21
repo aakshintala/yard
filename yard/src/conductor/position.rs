@@ -394,14 +394,17 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             }
             // A `park` node parks the ticket with its reason.
             Step::Park => match shape.pipeline.park_due(shape, facts) {
-                Some(node) => park(
-                    Step::Park,
-                    node.reason.unwrap_or(ParkReason::JobFailed),
-                    format!(
+                Some(node) => {
+                    let reason = node.reason.unwrap_or(ParkReason::JobFailed);
+                    let mut seen = format!(
                         "the {} node of pipeline {} parks the ticket; an unpark continues it",
                         node.name, shape.pipeline.name
-                    ),
-                ),
+                    );
+                    if reason == ParkReason::PlanReview {
+                        seen.push_str(&plan_review_seen(facts));
+                    }
+                    park(Step::Park, reason, seen)
+                }
                 None => Position::Run(Step::Park),
             },
             // A node's own `limit` parks the ticket when its work has run
@@ -413,6 +416,18 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
         }
     };
     Derived { position, rounds }
+}
+
+/// What a `plan_review` park adds to its `seen`: the plan as posted and
+/// `plan_verify`'s last result (t-1260).
+fn plan_review_seen(facts: &Facts) -> String {
+    let verify = match facts.plan_verdicts.last() {
+        None => "no plan_verify ran".to_string(),
+        Some(true) => "plan_verify passed".to_string(),
+        Some(false) => format!("plan_verify found: {}", facts.plan_findings.join("; ")),
+    };
+    let plan = facts.plan.as_deref().unwrap_or("(no plan on record)");
+    format!("\n\n{verify}\n\nThe plan:\n{plan}")
 }
 
 /// The first step the record does not show as done: the walk of the default

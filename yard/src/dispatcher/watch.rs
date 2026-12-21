@@ -4,7 +4,7 @@
 //!
 //! | Condition | Holds while |
 //! |---|---|
-//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events, or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
+//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
 //!
@@ -100,7 +100,10 @@ pub(super) fn stall(
 /// time its job dir's `events.jsonl` was last written, for a job whose
 /// handle (a key under `state`, the `[jobs] state` dir, as the runner returns
 /// it) names a dir this process can read, or of the last event its session
-/// log stored, for a job on a worker. `None` when none can be read.
+/// log stored, for a job on a worker. A job whose supervisor is gone counts
+/// no activity, however fresh its log (t-1266): see [`supervisor_gone`].
+/// `None` when none can be read, or every running job's supervisor is gone,
+/// so the ticket's own events decide.
 pub(super) fn job_activity(
     store: &Store,
     state: &std::path::Path,
@@ -112,8 +115,12 @@ pub(super) fn job_activity(
         .into_iter()
         .filter(|job| job.state.is_none())
     {
-        let written = job.handle.as_deref().and_then(|handle| {
-            let modified = std::fs::metadata(state.join(handle).join("events.jsonl"))
+        let dir = job.handle.as_deref().map(|handle| state.join(handle));
+        if dir.as_deref().is_some_and(supervisor_gone) {
+            continue;
+        }
+        let written = dir.and_then(|dir| {
+            let modified = std::fs::metadata(dir.join("events.jsonl"))
                 .and_then(|meta| meta.modified())
                 .ok()?;
             let ms = modified
@@ -126,6 +133,24 @@ pub(super) fn job_activity(
         newest = newest.max(written).max(stored);
     }
     Ok(newest)
+}
+
+/// Whether the job dir `dir`, on this host, holds a job whose supervisor
+/// died: a `lock` naming a process that no longer holds it and no `exit`
+/// (t-1266). A dir with no lock, an empty one (a supervisor on its way to
+/// writing its pid) or a stop's lock says nothing, nor does a dir this
+/// process cannot read, as a worker's job's is: those count their activity.
+pub(super) fn supervisor_gone(dir: &std::path::Path) -> bool {
+    if dir.join("exit").exists() {
+        return false;
+    }
+    let Ok(lock) = std::fs::read_to_string(dir.join("lock")) else {
+        return false;
+    };
+    let lock = lock.trim();
+    !lock.is_empty()
+        && lock != crate::ports::job_runner::supervise::STOPPED
+        && !crate::ports::job_runner::live::lock_held(lock)
 }
 
 /// Whether a ticket's open `wait` is a deliberate wait at its merge (t-1227):
@@ -347,13 +372,19 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// The lanes `host` has free now.
+    /// The lanes `host` has free now, counted only up to its free job slots
+    /// (t-1251): admission skips a host whose job cap is full.
     fn free_lanes(&self, host: &str) -> Result<usize, StoreError> {
-        let lanes = caps(&self.store, &self.config, &self.shared, host)?.lanes as usize;
+        let lanes = caps(&self.store, &self.config, &self.shared, host)?.lanes;
         let taking = host_lanes(&self.store, &self.config, &self.shared, host)?
             .taking
             .len();
-        Ok(lanes.saturating_sub(taking))
+        let mut free = (lanes as usize).saturating_sub(taking);
+        if let Some(cap) = job_caps(&self.store, &self.config, &self.shared, host, lanes)?.cap {
+            let used = self.shared.slots(host).jobs_in_use();
+            free = free.min((cap as usize).saturating_sub(used));
+        }
+        Ok(free)
     }
 
     /// Drop the free-since entry of each host a reload took out of `[hosts]`,
@@ -483,6 +514,9 @@ impl Dispatcher {
                     && serves(&self.config, &self.shared, host, &ticket.repo)
                     && kinds::kind_rule(&self.config, ticket).admits(kind)
                     && pin.is_none_or(|pin| pin == *host)
+                    && !(self.next_needs_build_slot(ticket, host)?
+                        && self.shared.slots(host).in_use()
+                            >= self.shared.slots(host).cap() as usize)
                 {
                     placeable.push((wait.ticket, wait.since));
                 }
@@ -492,6 +526,30 @@ impl Dispatcher {
             }
         }
         Ok(holds)
+    }
+}
+
+impl Dispatcher {
+    /// Whether the step `ticket` runs next takes a build slot on `host`: the
+    /// check, a command node, or a merge that waits on one of the repo's host
+    /// checks there. A job node (build, fix, review, verify...) needs only a
+    /// lane and a job slot (t-1251).
+    fn next_needs_build_slot(&self, ticket: &Ticket, host: &str) -> Result<bool, StoreError> {
+        use crate::conductor::{Facts, Position, Step, place};
+        let events = crate::conductor::event_read::lenient(&self.store.events(ticket.id)?);
+        let step = match place(self.config.shape(ticket), &Facts::fold(&events), None).position {
+            Position::Run(step) | Position::Wait { step, .. } => step,
+            _ => return Ok(false),
+        };
+        Ok(match step {
+            Step::Check | Step::Command => true,
+            Step::Merge => self
+                .config
+                .repos
+                .get(&ticket.repo)
+                .is_some_and(|repo| repo.host_checks.iter().any(|check| check.host == host)),
+            _ => false,
+        })
     }
 }
 

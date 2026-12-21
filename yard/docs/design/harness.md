@@ -120,24 +120,41 @@ Every model session yardd starts, whatever its job kind, activations and helpers
 
 A model job's `RUST_TEST_THREADS`, on a harness that does not carry the environment too, is worker.md section 6c's: Fiber gets it in `start`'s `env`.
 
-`delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo. roles.md (An activation delegates) is built on the helper jobs below, not on `DELEGATE_TAG` or `DELEGATE_NO_FIBER`.
+The owner retired `delegate` on 2026-12-20: the chief and the owner's own sessions, which used it for ad hoc jobs, run them through `yard job run` (A role's helper jobs). Nothing here asks for a change in its repo. roles.md (An activation delegates) is built on the helper jobs below, not on `DELEGATE_TAG` or `DELEGATE_NO_FIBER`.
 
 ### A role's helper jobs
 
-roles.md section 3 lets an activation hand reading and computing to helper jobs. They are yard jobs.
+roles.md section 3 lets an activation hand reading and computing to helper jobs. They are yard jobs. The chief of staff and the owner's own sessions run the same jobs outside any activation, in place of the retired `delegate` runner, so their spend shows in yard's figures (t-1211, D-1211-1).
 
 | Rule | Detail |
 |---|---|
-| The command | `yard job run --model <m> --prompt-file <f> [--cwd <dir>]`, from an activation. It is refused for a lane's token and outside an activation. It prints a job id and returns. `yard job wait <id>`, for the role whose activation started it, blocks until the job ends. A helper that ended done prints its final text and exits 0, or with no text prints nothing and says "the helper ended with no text" on stderr. One that failed or was cancelled prints nothing, exits 1 and says `failed: <reason>` or `cancelled: <why>` on stderr. A helper's row has `run_id` NULL, `parent` set and `reason` saying why it did not end done. `briefs/activation.md` names the two commands |
-| What the job is | A job of kind `helper` whose parent is the activation. It runs on the control host through the worker, as the role's user, with `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN`. The rules of roles.md section 3 hold: it reads and computes, the activation makes every write |
-| Accounting | Its usage is on its own job row and counts against the role's day. `activations.delegated_jobs` and `delegated_tokens` are sums over its helper rows. A helper that reported no usage adds 0 to the day cap and is counted apart in the delegated sums, which show `at least <n> tokens (<k> of them unknown)` or `unknown tokens`, never 0. No tag and no second record |
-| The end | When the activation ends, `yardd` cancels its helper jobs by parent. A helper's result is given to nobody by `yardd`: the activation reads it with `yard job wait`. One that ended and was never read stays on its job row and in its session log, where a later activation of the subject can read it |
-| Visible | A helper job is listed with the activation that started it, and has a session log like any job (section 3) |
+| Who runs one | `yard job run` is taken from three callers: an activation (its token names it), the chief (the one role whose table says `chief = true`, which needs `activations = false`; by its role token, outside any activation) and an `owner` token (identities.md section 2, from wherever the owner's sessions run). It is refused for a lane's token, a worker's, a reviewer's, admin's and any other role's outside an activation, under every `[authz] enforce`. The job's caller is the activation's role, `chief`'s name or `owner` |
+| The command | `yard job run --model <m> --prompt-file <f> [--cwd <dir>]`. It prints a job id and returns. `yard job wait <id>`, for its caller (the role whose activation started it, the chief or the owner token) or admin, blocks until the job ends. `yard job kill <id>`, for the same callers, cancels it, and its waiter reads `cancelled: by <who>`. A helper that ended done prints its final text and exits 0, or with no text prints nothing and says "the helper ended with no text" on stderr. One that failed or was cancelled prints nothing, exits 1 and says `failed: <reason>` or `cancelled: <why>` on stderr. A helper's row has `run_id` NULL, `parent` set for an activation's or `caller` set for the chief's and the owner's (`jobs.caller`), and `reason` saying why it did not end done. `briefs/activation.md` names the two commands |
+| What the job is | A job of kind `helper` whose parent is the activation. It runs on the control host through the worker, as the role's user, with `YARD_ACTIVATION` and `YARD_DELEGATED=1` and no `YARD_TOKEN`. The rules of roles.md section 3 hold: it reads and computes, the activation makes every write. A caller's job is the same job with no `YARD_ACTIVATION`: the same safeguards (`YARD_DELEGATED=1`, no `YARD_TOKEN`, read and compute only, the control host only, `carries_env = false` refused), the same model rules, and it runs in `--cwd` or else the chief's charter directory, or yard's state directory for the owner |
+| Accounting | Its usage is on its own job row and counts against the role's day. A chief's job counts against the chief's `max_tokens_per_day`, and a chief at its cap is refused a new one; a chief with no cap set is uncapped, and its jobs are still counted. The owner's jobs are uncapped and counted. `yard activation cost` shows a caller's jobs under the caller (`owner` among the rows by default), on the day each job ended, as delegated jobs and as cost of kind `helper`; the console's `GET /api/roles` lists `owner` under `callers`, and `GET /api/roles/{name}/activations` takes the chief and `owner` and shows them as delegated jobs and tokens, with no dollars, as it shows none for any role. `activations.delegated_jobs` and `delegated_tokens` are sums over its helper rows. A helper that reported no usage adds 0 to the day cap and is counted apart in the delegated sums, which show `at least <n> tokens (<k> of them unknown)` or `unknown tokens`, never 0. No tag and no second record |
+| The end | When the activation ends, `yardd` cancels its helper jobs by parent. A caller's job has no activation to end with: nothing ends it but its own end, the normal job timeout (`[jobs] job_timeout_secs`, in place of an activation's limit) or `yard job kill` by its caller or admin. `yardd`'s tick records its end whether or not anyone waits, so its usage counts. A helper's result is given to nobody by `yardd`: the activation reads it with `yard job wait`. One that ended and was never read stays on its job row and in its session log, where a later activation of the subject can read it |
+| Visible | A helper job is listed with the activation that started it, and a caller's job under its caller (its session run's role is `chief`'s name or `owner`), and has a session log like any job (section 3) |
 | One harness refused | A harness whose jobs run in a daemon that does not get the caller's environment cannot carry `YARD_DELEGATED`. `[harness.<name>] carries_env = false` marks it, and `yard job run` refuses a model it serves, naming the reason. Such a harness still runs a ticket's jobs: only helper jobs are refused, because a helper's one safeguard is that variable. A ticket's job on such a harness learns its key and token from its prompt (t-483): the supervisor writes the lane's token to `token` in the job dir, mode 0600, removed when the run ends, and adds a section `Ending this job`, whose text is the brief `ending.md` (repos.md (A repo's own briefs)), giving the absolute path of the `yard` program, the job's key, `yardd`'s address (`YARD_URL`, else `YARD_CONFIG`) and the token file's path, with the one command that ends the job: `env -u YARD_CONFIG -u YARD_TOKEN YARD_URL=<address> YARD_TOKEN_FILE=<file> <yard> job end <outcome> --job <key> --form -`, the form on stdin. A second section, `Building in a slot`, gives the command a build goes through in place of `yard slot run -- <command>` (sy#2377), run from the job's worktree: `env -u YARD_CONFIG -u YARD_TOKEN YARD_URL=<address> YARD_TOKEN_FILE=<file> <yard> slot run --job <key> -- <command>`. The token's value is never in a prompt, a brief, an event or the session log. A harness that carries the environment gets neither the file nor the section |
 
 A subagent of the activation's own harness is still allowed and is inside the activation's own usage, as roles.md says.
 
 Helper jobs are in yard's sight, not private to the activation: their tokens are the role's spend, and a helper that ran a wrong command is found by reading what it did.
+
+### Edit mode
+
+The owner decided on 2026-12-20 that yard absorbs `delegate` whole: a caller's job may also edit code, not only read and compute, so a session never calls a harness directly (t-1211, P-9442).
+
+| Rule | Detail |
+|---|---|
+| Who | Only the chief and an `owner` token add `--edit`. An activation, a lane, a worker, a reviewer, admin and any other role are refused it, as they are refused a caller's job |
+| The command | `yard job run --edit --repo <owner/repo> [--base <ref>] [--gate "<command>"] --model <m> --prompt-file <f>`. `--repo` must be a repo the config names. `--base` defaults to the repo's `base_branch`, and is any ref the remote holds: a branch (`main` or `refs/heads/main`), a tag, a full ref or a commit id. Yard resolves it to a commit after its fetch, and the branch's diff and "nothing changed" are taken against that commit `--cwd` does not go with `--edit` |
+| The worktree | `yardd` fetches its own clone of the repo and makes a fresh worktree `<worktrees>/<owner>/<name>/job-<id>` on a new branch `job/<id>` from that commit, as a lane's worktree is made. A branch `job/<id>` already on the remote refuses it: a job's branch is never reused. A worktree that cannot be made ends the job failed. The job runs in it and may edit and build there |
+| What it may do | Every helper rule still holds (`YARD_DELEGATED=1`, no `YARD_TOKEN`, the control host only, `carries_env = false` refused, the same model rules, the chief's cap). So the job cannot write to the store, and it cannot push: the worktree has no credential helper of its own, and `yard credential` refuses a delegated job. Lane and helper permissions are otherwise unchanged |
+| After the job | Once the job ended, by itself, at the job timeout or by `yard job kill`, `yardd` runs the gate in the worktree if one was given (not for a cancelled job): `sh -c`, with the environment cleared to `[jobs] path`, `HOME`, `TMPDIR` and `YARD_DELEGATED=1`, for at most the job timeout. Then it commits whatever the job left (`--no-verify`) and pushes the branch `job/<id>` from its clone, a push of a new branch that must not exist on the remote (unless it is already at this very commit, which an earlier finish cut short by a restart pushed, and then nothing is pushed again) (a lease on an empty ref, so a branch made meanwhile is never fast-forwarded): never main, never forced, and nothing when the job changed nothing. It records the result, then removes the worktree and the branch stays; when the push fails the worktree is kept, so nothing the job left is lost, and the result says so |
+| The result | `yard job wait <id>` waits for that, then adds to the helper's own result the branch and commit pushed (or `branch: none pushed`), the diff stat against the base, `gate: passed` or `gate: failed` with the last 40 lines of its output, and any step that went wrong. It exits 1 when the job failed, the gate failed or a step went wrong. Yard opens no PR and merges nothing; the caller decides |
+| Where it is kept | `jobs.edit` holds what the job was asked and its worktree, `jobs.edit_result` what `yardd` did, `jobs.edit_claimed_at` when a tick took it in hand. The result is recorded before the worktree is removed, with `unremoved` set until it is; each tick claims ended edit jobs with no result and finishes them off the tick's thread, and claims those with `unremoved` set to remove the worktree again (a removal that fails is in the result's `error` and tried again); a claim made before this `yardd` started, or older than the job timeout and 10 minutes, is taken again |
+| Where it runs | Edit mode needs `[service] host` to run jobs in `yardd`'s own process: the worktree is `yardd`'s and its path is the job's cwd, so a service host that runs jobs through a worker (`worker_token` set) is refused `--edit` until the git port's worktree calls reach the worker (OPEN) |
+| Known limits | The gate runs on `yardd`'s host without a build slot, so a heavy gate competes with the host's slots. A job that ended while `yardd` was down is finished when it is back |
 
 ## 2. A message reaches a running session
 
@@ -265,16 +282,9 @@ API, for the console: `GET /api/tickets/{id}/sessions`, `GET /api/sessions/{run}
 - Nothing is copied. The events are a by-product of the parser yard now runs, cut to a tenth before they are stored.
 - Who can read is narrower than a file on a shared host, and is checked by identity.
 
-## 4. Permission prompts: removed
+## 4. Permission prompts
 
-Removed by t-1183. A role's session used to be started with a permission prompt tool, so that a call its harness would have asked a person about became a card for the owner. Nothing answers such a call now. The cards and their console endpoint went first (t-1184), and the service path went next (t-1185).
-
-- No session is started with `--permission-prompt-tool`, an MCP config for it, or `MCP_TOOL_TIMEOUT`. An activation and a lane job start alike in this respect. A call the harness would have prompted for is refused by the harness itself, and that refusal shows only in the session log. Whether a call is allowed is decided by the harness's own deny and allow rules, its permission mode (`--permission-mode auto`) and its hooks.
-- `yard supervise` serves no MCP server, and `yard activation permission` is gone.
-- Config: `[owner] permission_wait_secs` and `[owner] permission_open` are gone. The file and `yard set` refuse each by name, with a message naming t-1183, rather than as an unknown key.
-- Store: migration `202612201301_no_permissions` drops `permission_requests`, `activations.permissions_refused` and the unread `push_settings.permission`. No request stays to be answered: every one had expired, since nothing could answer after t-1184.
-- An old `permission` post stays on the board as a plain `post`. The migration rewrites its kind and makes it a topic root. Deleting it would mean deleting through every table that references a post, and its thread already ends in the "Not answered" resolution line, so it reads as resolved history. The `posts.kind` CHECK still allows the word `permission`, because SQLite cannot change a CHECK without rebuilding the table. No code writes or reads that kind.
-- The `permission.asked`, `permission.answered` and `permission.expired` records already in `audit` stay as history. Nothing writes new ones.
+A call the harness would ask a person about is decided by its permission mode (`--permission-mode auto`); nothing is put to a person mid-job. When a guard refuses a command the job needs, the job may end `blocked` of kind `denied`, which parks to the repo's role (parks.md section 2). The role rules on it, and asks the owner only if the answer is the owner's.
 
 ## An activation's launch
 
@@ -283,7 +293,7 @@ An activation runs on Claude Code with a stripped launch, whatever the role (t-1
 | Launch | Takes out |
 |---|---|
 | `--disable-slash-commands` | The skill listing |
-| `--strict-mcp-config` | Every MCP server: none is named, since the permission prompt tool is gone (section 4) |
+| `--strict-mcp-config` | Every MCP server: none is named |
 | `CLAUDE_CODE_DISABLE_CLAUDE_MDS=1` | The owner's global CLAUDE.md and any other CLAUDE.md |
 | `ENABLE_CLAUDEAI_MCP_SERVERS=false` | The claude.ai connectors and their deferred-tool lists |
 | `--append-system-prompt-file <job dir>/system.md` | Nothing: it adds the brief's fixed part to the system prompt (roles.md section 6, "The cached block") |
@@ -325,7 +335,8 @@ The harness crate's drivers are checked once a day with one real session each by
 | Where | What it says |
 |---|---|
 | spec 4.4 | Each step is a model job started by yard's own harness layer (this document) |
-| roles.md section 3, "An activation delegates" | Helper jobs are `yard job run` (section 1), with no change in `delegate` |
+| roles.md section 3, "An activation delegates" | Helper jobs are `yard job run` (section 1), from an activation, the chief or the owner token |
+| identities.md section 2 | The `owner` token, and who may run `yard job run` |
 | roles.md section 6, "The cached block" | The brief's fixed part is the system prompt of an activation on Claude Code, launched stripped (An activation's launch) |
 | roles.md section 1 | An activation on Claude Code launches with one `--settings` file holding the owner's auto-mode rules, the authority file and `cleanupPeriodDays` (An activation's launch) |
 | roles.md section 7 | Which harness runs a role's job is set by `[harness.<name>]` |
@@ -334,13 +345,14 @@ The harness crate's drivers are checked once a day with one real session each by
 | roles.md section 10, What the harness must do | Resume is the layer's; a compaction is reported by the parser |
 | worker.md section 2 | Adds `send` and `log.append` |
 | worker.md section 9 | A version is the commit alone. Harness programs are installed per host and are not pinned; the job row records the version that ran |
-| contracts.md Store | `session_runs`, `session_events`; jobs gain `session_id`, `harness`, `harness_version`, `model_reported`, `retries`, `parent`; kind `helper` |
+| contracts.md Store | `session_runs`, `session_events`; jobs gain `session_id`, `harness`, `harness_version`, `model_reported`, `retries`, `parent`, `caller`, `edit`, `edit_result`, `edit_claimed_at`; kind `helper` |
+| contracts.md Ports | Git's `job_worktree`, `push_job`, `remove_job_worktree` (Edit mode) |
 | `src/conductor/event.rs` | `message.delivered` |
 | contracts.md Config | `[harness.<name>]` (`program`, `models`, `carries_env`); `[jobs] idle_secs`, `tool_idle_secs`; `worker.toml` `refuse_harness`; `[hosts.<name>] send_mid_run`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
-| contracts.md CLI | `yard job run`, `yard job wait`, `yard session list`, `show`, `search`; `yard post --to lane` |
+| contracts.md CLI | `yard job run` (with `--edit`, `--repo`, `--base`, `--gate`), `yard job wait`, `yard job kill`, `yard session list`, `show`, `search`; `yard post --to lane` |
 
 ## Old amendment numbers
 
 | Old amendment | Now in |
 |---|---|
-| Amendment 2026-12-05: a permission prompt reaches the owner | Section 4, "Permission prompts: removed" |
+| Amendment 2026-12-05: a permission prompt reaches the owner | Section 4, "Permission prompts" |

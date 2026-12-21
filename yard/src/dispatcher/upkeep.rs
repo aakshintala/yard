@@ -4,6 +4,11 @@
 
 use super::*;
 
+/// How long past the job timeout an edit job's finish may hold its claim
+/// before another takes it up: the gate has the job timeout, the push and
+/// removal this.
+const EDIT_FINISH_MARGIN_MS: i64 = 10 * 60_000;
+
 impl Dispatcher {
     /// Ask each bug's repo triage role (`Config::repo_triage`, D-741-1,
     /// D-1064-1)
@@ -32,26 +37,95 @@ impl Dispatcher {
 
     /// End and start activations (`docs/design/roles.md`, section 3) on
     /// `[service] host`'s job runner, while that host is connected.
+    /// With no role that activates, still record the ends of the jobs the
+    /// chief or an `owner` token ran (harness.md, section 1; t-1211).
     pub(super) fn activate(&mut self) {
         if let Err(error) = self.recheck_watch() {
             eprintln!("yardd: rechecking alerts: {error}");
             return;
         }
         let host = &self.config.service.host;
-        if self.config.activating_roles().is_empty() || !connected(&self.config, &self.shared, host)
-        {
+        let activating = !self.config.activating_roles().is_empty();
+        let callers = || {
+            self.store
+                .running_caller_helpers()
+                .is_ok_and(|running| !running.is_empty())
+        };
+        if !(activating || callers()) || !connected(&self.config, &self.shared, host) {
             return;
         }
         let result = self
             .lanes
             .activation_jobs()
             .map_err(|error| error.to_string())
-            .and_then(|jobs| {
-                crate::activations::tick(&self.store, &self.config, &*jobs)
-                    .map_err(|error| error.to_string())
+            .and_then(|jobs| match activating {
+                true => crate::activations::tick(&self.store, &self.config, &*jobs)
+                    .map(drop)
+                    .map_err(|error| error.to_string()),
+                false => crate::activations::poll_caller_helpers(&self.store, &*jobs),
             });
         if let Err(error) = result {
             eprintln!("yardd: activations: {error}");
+        }
+    }
+
+    /// Finish each edit job that ended (harness.md, Edit mode; t-1211): its
+    /// gate, the push of `job/<id>` and the worktree's removal, each on its
+    /// own thread, since a gate may build for as long as a job may run. A
+    /// claim this run of yardd did not make, or older than the job timeout
+    /// and a margin, is taken again: the thread that held it is gone.
+    pub(super) fn finish_edits(&self) {
+        let now = self.clock.now().0;
+        let margin = i64::try_from(self.config.job_timeout().as_millis())
+            .unwrap_or(i64::MAX / 2)
+            .saturating_add(EDIT_FINISH_MARGIN_MS);
+        let stale_before = self.started_at.max(now.saturating_sub(margin));
+        let claimed = match self.store.claim_ended_edits(stale_before) {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                eprintln!("yardd: claiming the edit jobs that ended: {error}");
+                return;
+            }
+        };
+        // A result recorded whose worktree was not removed: a restart came
+        // between the two, or the removal failed.
+        match self.store.claim_unremoved_edits(stale_before) {
+            Ok(left) => {
+                for (id, edit) in left {
+                    match self.lanes.move_ports(&edit.repo) {
+                        Ok((git, _)) => {
+                            crate::activations::remove_edit_worktree(&self.store, &*git, id, &edit)
+                        }
+                        Err(error) => {
+                            eprintln!("yardd: removing edit job {}'s worktree: {error}", id.0)
+                        }
+                    }
+                }
+            }
+            Err(error) => eprintln!("yardd: claiming edit worktrees to remove: {error}"),
+        }
+        for (id, edit) in claimed {
+            let config = self.config.clone();
+            let lanes = self.lanes.clone();
+            let clock = self.clock.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("edit-job-{}", id.0))
+                .spawn(move || {
+                    let finished = Store::open(&config.database, clock)
+                        .map_err(|error| error.to_string())
+                        .and_then(|store| {
+                            let (git, _) = lanes
+                                .move_ports(&edit.repo)
+                                .map_err(|error| error.to_string())?;
+                            crate::activations::finish_edit(&store, &config, &*git, id, &edit)
+                        });
+                    if let Err(error) = finished {
+                        eprintln!("yardd: finishing edit job {}: {error}", id.0);
+                    }
+                });
+            if let Err(error) = spawned {
+                eprintln!("yardd: finishing edit job {}: {error}", id.0);
+            }
         }
     }
 

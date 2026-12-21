@@ -228,6 +228,9 @@ pub struct Dispatcher {
     /// The check-worktree removals that failed, each `(host, ticket)`, left
     /// out of the sweeps until one finds no other to remove.
     check_sweep_failed: BTreeSet<(String, TicketId)>,
+    /// When this run of yardd made its dispatcher (ms): an edit job's
+    /// finish claimed before it is no thread's now (`finish_edits`).
+    started_at: i64,
 }
 
 /// How many check worktrees a tick's sweep removes at most: each may take
@@ -258,6 +261,7 @@ impl Dispatcher {
         // A new run of yardd: rows the last left open end where it was last
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
+        let started_at = clock.now().0;
         let dispatcher = Dispatcher {
             live,
             config: crate::settings::in_force(&file, &store)?,
@@ -285,6 +289,7 @@ impl Dispatcher {
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
             check_sweep_failed: BTreeSet::new(),
+            started_at,
         };
         dispatcher.start_releases();
         Ok(dispatcher)
@@ -608,6 +613,7 @@ impl Dispatcher {
             eprintln!("yardd: idle watch: {error}");
         }
         self.activate();
+        self.finish_edits();
         backup?;
         Ok(launched?)
     }

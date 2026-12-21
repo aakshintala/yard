@@ -232,6 +232,8 @@ fn a_start_whose_reply_was_lost_is_found_by_its_key_and_not_started_twice() {
     h.store.resolve_topic(root, "yardd", Some("done")).unwrap();
     h.tick();
     assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
+    let log = h.row(row.id).log.unwrap();
+    assert!(!log.contains("activation-start-errors"), "{log}");
     assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
 }
 
@@ -246,8 +248,25 @@ fn a_start_that_launched_nothing_stops_its_key_before_it_ends_failed_and_restart
     assert!(h.jobs.stopped().is_empty());
     let [retry] = h.tick().try_into().unwrap();
     assert_eq!(h.jobs.stopped(), vec![row.job_key()]);
-    assert_eq!(h.row(row.id).end_reason, Some(EndReason::Failed));
+    let ended = h.row(row.id);
+    assert_eq!(ended.end_reason, Some(EndReason::Failed));
+    let text = std::fs::read_to_string(ended.log.expect("the startup error is kept")).unwrap();
+    assert!(text.contains("the worker dropped"), "{text}");
     assert_eq!(h.row(retry).retry_of, Some(row.id));
+}
+
+#[test]
+fn a_start_that_cannot_build_its_brief_keeps_the_error_in_its_log() {
+    let h = harness("");
+    let charter = h.config.role(ROLE).charter.unwrap();
+    std::fs::remove_file(&charter).unwrap();
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    assert!(h.tick().is_empty());
+    let ended = h.rows().remove(0);
+    assert_eq!(ended.end_reason, Some(EndReason::Failed));
+    assert!(h.jobs.started().is_empty());
+    let text = std::fs::read_to_string(ended.log.expect("the startup error is kept")).unwrap();
+    assert!(text.contains("charter.md"), "{text}");
 }
 
 #[test]

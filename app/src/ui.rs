@@ -118,6 +118,8 @@ pub mod split;
 mod system_page;
 
 #[cfg(test)]
+mod find_lint_tests;
+#[cfg(test)]
 mod foot_tests;
 #[cfg(test)]
 mod inbox_tests;
@@ -468,6 +470,7 @@ impl State {
         &self
             .screens
             .iter()
+            // find-ok: push adds a screen with its id and prune drops only ids off the stack.
             .find(|(i, _)| *i == id)
             .expect("every id on the stack has its screen")
             .1
@@ -483,6 +486,7 @@ impl State {
         &mut self
             .screens
             .iter_mut()
+            // find-ok: push adds a screen with its id and prune drops only ids off the stack.
             .find(|(i, _)| *i == id)
             .expect("every id on the stack has its screen")
             .1
@@ -676,6 +680,7 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
     if visible {
         signin::forward(st);
         notify::refresh(st);
+        home::foreground(st);
     }
     channel::direct::check(st);
 }
@@ -686,6 +691,7 @@ fn front(st: &mut State, focused: bool, _: &mut Tx) {
     if focused {
         signin::forward(st);
         notify::refresh(st);
+        home::foreground(st);
     }
     channel::direct::check(st);
 }
