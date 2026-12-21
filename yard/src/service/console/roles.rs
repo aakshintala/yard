@@ -179,9 +179,8 @@ fn commitments(store: &Store, name: &str) -> Result<Value, StoreError> {
 /// merged, oldest first.
 fn repo_decisions(store: &Store, name: &str) -> Result<Value, StoreError> {
     let decisions: Vec<Value> = store
-        .repo_decisions(None, Some(name))?
+        .live_role_repo_decisions(name)?
         .iter()
-        .filter(|decision| decision.state.live())
         .map(|decision| {
             let reach = decision.post.decision.as_ref();
             json!({

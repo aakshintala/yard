@@ -40,7 +40,8 @@ parser=$(sed -n '/^worker_path()/,/^clones=/{ /^clones=/!p; }' "$script")
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 printf '%s\n' 'clones = "/Volumes/Lane Disk/clones" # comment' "worktrees = '/Volumes/Lane Disk/worktrees'" '[other]' 'clones = "wrong"' > "$tmp/worker.toml"
-eval "$(printf '%s\n' "$parser" | sed "s|/etc/yard/worker.toml|$tmp/worker.toml|")"
+worker_config=$tmp/worker.toml
+eval "$parser"
 [ "$(worker_path clones)" = '/Volumes/Lane Disk/clones' ]
 [ "$(worker_path worktrees)" = '/Volumes/Lane Disk/worktrees' ]
 [ -z "$(worker_path missing)" ]

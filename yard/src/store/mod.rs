@@ -7,6 +7,7 @@
 //! else. `build.rs` lists them in name order at compile time, so there is no
 //! list to edit (see the Migrations section of `docs/contracts.md`).
 
+mod activation_host;
 mod activations;
 pub mod alerts;
 mod archive;
@@ -90,6 +91,8 @@ mod overrides;
 mod owner;
 mod owner_rulings;
 pub use owner_rulings::OwnerRuling;
+#[cfg(test)]
+mod board_memory_tests;
 mod owner_said;
 mod park_offers;
 mod park_waits;
@@ -100,6 +103,8 @@ mod pickups;
 mod pictures;
 pub mod pipeline_stats;
 mod posts;
+#[cfg(test)]
+pub(crate) use posts::measured_post_reads;
 mod push;
 mod question_card;
 mod quota;
@@ -141,6 +146,8 @@ mod slots;
 mod split;
 pub use split::{TICKET_SPLIT, TICKET_WHOLE, split_faults};
 mod stale_parks;
+mod status_notes;
+pub use status_notes::{StatusNote, status_slug};
 mod standing;
 mod standup;
 mod stop_notice;

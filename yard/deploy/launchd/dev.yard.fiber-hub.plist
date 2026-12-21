@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Fiber's hub for Mac lanes (deploy/INSTALL.md section 11). Install to
+  /Library/LaunchDaemons, owner root, mode 0644. No login session is needed.
+
+  Fiber 1.0.0 docs/invocation.md, "The hub", names `fiber hub serve`.
+  Its crates/cli/src/hub_unit.rs uses `hub serve --installed` for services:
+  --installed disables idle exit and waits for an existing hub's run lock.
+  Use this daemon instead of `fiber hub install`, which targets gui/<uid>.
+  No port is configured: yard connects to FIBER_HOME/run/hub locally.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.yard.fiber-hub</string>
+  <key>UserName</key>
+  <string>yard-lane</string>
+  <key>GroupName</key>
+  <string>yard-worker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/var/lib/yard-lane/.local/bin/fiber</string>
+    <string>hub</string>
+    <string>serve</string>
+    <string>--installed</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>/var/lib/yard-lane</string>
+    <key>FIBER_HOME</key>
+    <string>/var/lib/yard-lane/.fiber</string>
+    <key>TMPDIR</key>
+    <string>/var/lib/yard-lane/tmp</string>
+    <key>PATH</key>
+    <string>/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>/var/lib/yard-lane</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>AbandonProcessGroup</key>
+  <true/>
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>65536</integer>
+  </dict>
+  <key>HardResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>524288</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/var/lib/yard-lane/log/fiber-hub.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/lib/yard-lane/log/fiber-hub.log</string>
+</dict>
+</plist>

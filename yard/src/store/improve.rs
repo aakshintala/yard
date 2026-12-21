@@ -700,11 +700,7 @@ impl Store {
         role: &str,
         period: &ImprovePeriod,
     ) -> Result<Vec<String>, StoreError> {
-        let mut live: Vec<super::RepoDecision> = self
-            .repo_decisions(None, Some(role))?
-            .into_iter()
-            .filter(|decision| decision.state.live())
-            .collect();
+        let mut live: Vec<super::RepoDecision> = self.live_role_repo_decisions(role)?;
         live.sort_by_key(|decision| {
             (
                 decision.state != super::RepoDecisionState::Lapsed,

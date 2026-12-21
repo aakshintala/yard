@@ -559,6 +559,79 @@ fn quiet_server() -> Server {
     }
 }
 
+#[test]
+fn status_activation_token_is_held_to_its_note_by_the_server() {
+    use crate::store::Activating;
+    use crate::types::Timestamp;
+
+    for enforce in [Enforce::Off, Enforce::Warn, Enforce::On] {
+        let dir = crate::testing::temp_path("status-token-server");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        config.identity.enforce = enforce;
+        let mut server = quiet_server();
+        server.config = config.clone().into();
+        let store = Store::open_configured(&config, server.clock.clone()).unwrap();
+        let mut routing = crate::store::testing::routing();
+        routing.activating.insert(
+            "flywheel".to_string(),
+            Activating {
+                wake_on: Vec::new(),
+                max_parallel: 4,
+                max_minutes: 60,
+                max_tokens_per_day: None,
+                improve_every_hours: 0,
+                always_max_bytes: 8000,
+            },
+        );
+        let store = store.with_routing(routing);
+        let activation = store.note_status("example/widgets", "owner").unwrap();
+        crate::store::testing::execute(
+            &store,
+            "UPDATE activations SET state = 'running' WHERE id = ?1",
+            [activation],
+        );
+        let token = "yard_role_status_server_test";
+        store
+            .issue_activation_token(
+                activation,
+                "flywheel",
+                &actor::hash(token),
+                Timestamp(i64::MAX),
+            )
+            .unwrap();
+
+        let send = |words: &str| {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(words.split_whitespace()),
+            )
+            .unwrap()
+            .command;
+            server.answer(&Request {
+                command,
+                stdin: String::new(),
+                token: Some(token.to_string()),
+            })
+        };
+        let read = send("read --for flywheel");
+        assert!(matches!(read, Response::Ok(_)), "{read:?}");
+        for words in [
+            "post --from flywheel --to owner --kind post --work yard-status --text x",
+            "ticket new --repo example/widgets --title x --summary x",
+        ] {
+            let response = send(words);
+            assert!(
+                matches!(&response, Response::Error(error) if error.contains("a status activation only reads")),
+                "{words}: {response:?}"
+            );
+        }
+        let post =
+            send("post --from flywheel --to owner --kind post --work widgets-status --text x");
+        assert!(matches!(post, Response::Ok(_)), "{post:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// t-825: a request that is not JSON is answered with the error and logged
 /// as from `unix`, the peer's name before any token is read.
 #[test]
@@ -1013,15 +1086,15 @@ fn a_command_that_changes_a_ticks_work_wakes_the_dispatcher() {
     }
 }
 
-/// t-1211: edit mode makes its worktree with yardd's own git, so it is
-/// refused where the service host runs jobs through a worker, and no
-/// worktree is made.
+/// Gates reach normal edit admission even on a worker-backed service host.
 #[test]
-fn edit_mode_is_refused_when_the_service_host_runs_jobs_through_a_worker() {
+fn edit_mode_on_a_worker_backed_service_host_accepts_a_gate() {
     use crate::activations::EditAsk;
     use crate::service::actor::{Actor, Caller, Presented};
+    let dir = crate::testing::TempDir::new("server", "edit-service-gate");
     let mut server = quiet_server();
     let mut config = (*server.config.get()).clone();
+    config.database = dir.join("yard.db");
     let host = config.service.host.clone();
     config.hosts.get_mut(&host).unwrap().worker_token = Some("keys/worker.token".into());
     server.config = config.into();
@@ -1051,15 +1124,20 @@ fn edit_mode_is_refused_when_the_service_host_runs_jobs_through_a_worker() {
             activation_id: None,
         })),
     };
-    let edit = EditAsk {
+    let mut edit = EditAsk {
         repo: "example/widgets".to_string(),
         base: None,
-        gate: None,
+        gate: Some("cargo test".to_string()),
     };
-    let error = server
-        .job_run("model-a", None, Some(&edit), &request, &caller)
-        .unwrap_err();
-    assert!(error.to_string().contains("through a worker"), "{error}");
+    // This quiet server has no live adapters, so admission stops later.
+    for gate in [None, Some("  ".to_string()), Some("cargo test".to_string())] {
+        edit.gate = gate;
+        let error = server
+            .job_run("model-a", None, Some(&edit), &request, &caller)
+            .unwrap_err();
+        assert!(!error.to_string().contains("t-1280"), "{error}");
+        assert!(!error.to_string().contains("through a worker"), "{error}");
+    }
 }
 
 /// t-1204: a role that shares yardd's uid reaches the socket as admin and

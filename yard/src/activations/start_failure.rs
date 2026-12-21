@@ -32,11 +32,23 @@ pub(super) fn record(config: &Config, id: i64, error: &str) -> std::io::Result<(
 }
 
 /// No job result exists. Use its startup error, when one was recorded,
-/// without inventing token usage for a job that never ran.
+/// without inventing usage: a job that never launched used zero tokens.
 pub(super) fn ended(config: &Config, id: i64) -> Ended {
     let path = path(config, id);
     Ended {
+        startup_error: path.to_str().and_then(last_line),
         log: path.is_file().then(|| path.to_string_lossy().into_owned()),
+        tokens: Some(0),
         ..Ended::default()
     }
+}
+
+/// The last nonempty diagnostic line, never the model's stdout.
+pub(super) fn last_line(path: &str) -> Option<String> {
+    std::fs::read_to_string(path)
+        .ok()?
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .map(str::to_owned)
 }

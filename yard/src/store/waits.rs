@@ -314,6 +314,7 @@ impl Store {
     pub fn start_yardd_run_of(&self, version: &str) -> Result<(), StoreError> {
         self.seen_running.borrow_mut().clear();
         self.joined(|| {
+            self.resume_activations()?;
             let last: Option<(i64, Option<String>)> = self
                 .conn
                 .query_row(

@@ -35,11 +35,12 @@ pub struct EditAsk {
 /// Start an edit job `caller` runs (the chief or `owner`; `yard job run
 /// --edit`): the same admission as [`super::run_caller_helper`], then a
 /// fresh worktree of `ask.repo` on a new branch `job/<id>` from its base,
-/// made by `git` (yardd's own clone), and the job in it until the normal
-/// job timeout. The job keeps every helper rule (`YARD_DELEGATED`, no
-/// token), and its worktree holds no credential: only yardd pushes, after
-/// it ended. A repo the config does not name is refused; a worktree that
-/// cannot be made ends the job failed.
+/// made by `git` on the service host (its runner when worker-backed),
+/// and the job in it until the normal job timeout. The job keeps every
+/// helper rule (`YARD_DELEGATED`, no token), and its worktree holds no
+/// credential: only the service host's protected Git pushes after it ended.
+/// A repo the config does not name is refused; a worktree that cannot be
+/// made ends the job failed.
 #[allow(clippy::too_many_arguments)]
 pub fn run_edit_helper(
     store: &Store,
@@ -119,12 +120,14 @@ pub fn finish_edit(
     if let Some(gate) = &edit.gate
         && !helper.cancelled()
     {
-        result.gate = Some(match worktree.is_dir() {
-            true => run_gate(config, worktree, gate, config.job_timeout()),
-            false => GateResult {
-                passed: false,
-                tail: "the worktree is gone, so the gate did not run".to_string(),
-            },
+        result.gate = Some(if config.remote(&config.service.host) {
+            git.run_job_gate(&edit.repo, id.0, gate, config.job_timeout())
+                .unwrap_or_else(|error| GateResult {
+                    passed: false,
+                    tail: error.to_string(),
+                })
+        } else {
+            run_gate(&config.jobs.path, worktree, gate, config.job_timeout())
         });
     }
     let message = format!("job {}: {}'s edit job", id.0, helper.role);
@@ -192,8 +195,14 @@ const GATE_TAIL_LINES: usize = 40;
 /// is cleared to `[jobs] path`, `HOME`, `TMPDIR` and `YARD_DELEGATED=1`:
 /// the code it builds is the job's, and gets none of yardd's settings or
 /// credentials. Passed when it exits 0 in time.
-pub(super) fn run_gate(config: &Config, dir: &Path, gate: &str, timeout: Duration) -> GateResult {
-    match gate_output(config, dir, gate, timeout) {
+pub(crate) fn run_gate(path: &str, dir: &Path, gate: &str, timeout: Duration) -> GateResult {
+    if !dir.is_dir() {
+        return GateResult {
+            passed: false,
+            tail: "the worktree is gone, so the gate did not run".to_string(),
+        };
+    }
+    match gate_output(path, dir, gate, timeout) {
         Ok((passed, tail)) => GateResult { passed, tail },
         Err(error) => GateResult {
             passed: false,
@@ -203,7 +212,7 @@ pub(super) fn run_gate(config: &Config, dir: &Path, gate: &str, timeout: Duratio
 }
 
 fn gate_output(
-    config: &Config,
+    path: &str,
     dir: &Path,
     gate: &str,
     timeout: Duration,
@@ -222,7 +231,7 @@ fn gate_output(
         .arg(gate)
         .current_dir(dir)
         .env_clear()
-        .env("PATH", &config.jobs.path)
+        .env("PATH", path)
         .env("YARD_DELEGATED", "1")
         .env("LC_ALL", "C")
         .stdin(Stdio::null())

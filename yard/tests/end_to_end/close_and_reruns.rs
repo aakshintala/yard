@@ -144,6 +144,7 @@ fn abandoned_mid_build(world: &World) -> (TicketId, String) {
 /// The spec of a build job of `ticket` in the world's worktree.
 fn running_build_spec(world: &World, ticket: TicketId) -> JobSpec {
     JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

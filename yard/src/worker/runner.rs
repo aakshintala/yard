@@ -54,6 +54,7 @@ use crate::ports::job_runner::{
 use crate::types::TicketId;
 
 mod cargo;
+mod edit;
 mod remove;
 
 /// How long `watch` gives a job dir's supervisor to take its lock.
@@ -328,6 +329,13 @@ impl Runner {
                 call,
                 token,
             } => (id, self.git(peer, ticket, &base_branch, call, token)),
+            Message::JobGit {
+                id,
+                job,
+                base_branch,
+                call,
+                token,
+            } => (id, self.job_git(peer, job, &base_branch, call, token)),
             Message::Cache { id, call } => (id, self.cache(call)),
             Message::Jobs { id } => (
                 id,
@@ -694,6 +702,9 @@ impl Runner {
         open: impl FnOnce() -> bool,
     ) -> Result<Answer, PortError> {
         let ticket = order.key_ticket();
+        if order.edit {
+            self.check_edit_cwd(&order.worktree)?;
+        }
         if key_ticket(key) != Some(ticket.as_str()) {
             return Err(failed(format!("key {key} is not of {ticket}")));
         }

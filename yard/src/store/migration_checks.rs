@@ -488,6 +488,11 @@ fn seed(conn: &Connection) -> rusqlite::Result<()> {
 /// Rows the generic seed cannot write, by table: SQL run instead of it.
 const SEEDS: &[(&str, &str)] = &[
     (
+        // A sweep time is aligned to a ten-minute boundary.
+        "alert_batches",
+        "INSERT INTO alert_batches (role, sweep_at, ended_at) VALUES ('x', 600000, 1);",
+    ),
+    (
         // `ticket_id <> blocked_by` needs a second ticket.
         "deps",
         "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at)
