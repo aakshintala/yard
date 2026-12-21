@@ -1096,6 +1096,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
 }
 
 #[cfg(test)]
+mod output_tests;
+#[cfg(test)]
 mod reserve_tests;
 #[cfg(test)]
 mod slot_host_tests;

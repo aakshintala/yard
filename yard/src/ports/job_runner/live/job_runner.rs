@@ -355,7 +355,12 @@ impl JobRunner for LiveJobRunner {
                 .and_then(|text| serde_json::from_str::<Order>(&text).ok())
             && let Some(limits) = order.outputs
         {
-            let expected = self.output_roots.lock().unwrap_or_else(PoisonError::into_inner).get(key).copied();
+            let expected = self
+                .output_roots
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(key)
+                .copied();
             if let Err(error) = outputs::finish(&dir, &limits, expected) {
                 eprintln!("could not publish helper output manifest: {error}");
             }

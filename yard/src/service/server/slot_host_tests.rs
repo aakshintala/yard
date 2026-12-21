@@ -35,7 +35,7 @@ impl Lanes for NoLanes {
 
 /// Worker hosts `names`, each a copy of the test config's host with builds,
 /// and the test config's own host made one with no builds.
-fn config(dir: &crate::testing::TempDir, names: &[&str], builds: u32) -> Config {
+pub(super) fn config(dir: &crate::testing::TempDir, names: &[&str], builds: u32) -> Config {
     let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
     let template = config.hosts.values().next().unwrap().clone();
     config.hosts.clear();
@@ -49,7 +49,10 @@ fn config(dir: &crate::testing::TempDir, names: &[&str], builds: u32) -> Config 
 }
 
 /// A server whose workers are `connected`: each `(host, repos, only_marked)`.
-fn server(config: Config, connected: &[(&str, &[&str], bool)]) -> (Server, Vec<TcpStream>) {
+pub(super) fn server(
+    config: Config,
+    connected: &[(&str, &[&str], bool)],
+) -> (Server, Vec<TcpStream>) {
     let shared = Arc::new(Shared::new(1));
     let mut peers = Vec::new();
     for (host, repos, only_marked) in connected {

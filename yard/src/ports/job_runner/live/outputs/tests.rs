@@ -51,10 +51,19 @@ fn publishing_replaces_planted_directories_and_returns_errors() {
         let job = Job::new();
         job.put("file", b"data");
         fs::create_dir(job.0.join(MANIFEST)).unwrap();
-        if populated { fs::write(job.0.join(MANIFEST).join("planted"), b"data").unwrap(); }
+        if populated {
+            fs::write(job.0.join(MANIFEST).join("planted"), b"data").unwrap();
+        }
         finish(&job.0, &limits(), Some(job.1)).unwrap();
-        let manifest: Manifest = serde_json::from_slice(&fs::read(job.0.join(MANIFEST)).unwrap()).unwrap();
-        assert_eq!(manifest.kept, vec![Kept { name: "file".into(), size: 4 }]);
+        let manifest: Manifest =
+            serde_json::from_slice(&fs::read(job.0.join(MANIFEST)).unwrap()).unwrap();
+        assert_eq!(
+            manifest.kept,
+            vec![Kept {
+                name: "file".into(),
+                size: 4
+            }]
+        );
     }
     let job = Job::new();
     fs::remove_dir_all(&job.0).unwrap();
@@ -238,10 +247,15 @@ fn replacement_and_planted_identity_are_ignored_and_missing_memory_is_empty() {
     fs::create_dir(job.0.join("out")).unwrap();
     job.put("replacement", b"new");
     let replacement = root_identity(&job.0).unwrap();
-    fs::write(job.0.join("output-root.json"), serde_json::to_vec(&replacement).unwrap()).unwrap();
+    fs::write(
+        job.0.join("output-root.json"),
+        serde_json::to_vec(&replacement).unwrap(),
+    )
+    .unwrap();
     assert_eq!(collect(&job, &limits(), || {}), Manifest::default());
     finish(&job.0, &limits(), None).unwrap();
-    let manifest: Manifest = serde_json::from_slice(&fs::read(job.0.join(MANIFEST)).unwrap()).unwrap();
+    let manifest: Manifest =
+        serde_json::from_slice(&fs::read(job.0.join(MANIFEST)).unwrap()).unwrap();
     assert_eq!(manifest, Manifest::default());
 }
 

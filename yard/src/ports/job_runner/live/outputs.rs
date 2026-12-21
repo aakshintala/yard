@@ -39,7 +39,8 @@ pub(super) fn prepare(dir: &Path) -> io::Result<()> {
 }
 
 pub(super) fn root_identity(dir: &Path) -> io::Result<(u64, u64)> {
-    let out = fs::OpenOptions::new().read(true)
+    let out = fs::OpenOptions::new()
+        .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(dir.join("out"))?;
     identity(&out)
@@ -118,8 +119,15 @@ fn names(dir: &File) -> io::Result<Vec<Vec<u8>>> {
 /// Collection is best-effort: a missing or replaced root is empty, and no
 /// collection error changes the job's outcome. The hook exercises listing
 /// races deterministically in tests, without timing or extra threads.
-fn collect(root: &File, limits: &OutputLimits, expected: Option<(u64, u64)>, listed: impl FnOnce()) -> Manifest {
-    expected.and_then(|expected| collect_inner(root, limits, expected, listed).ok()).unwrap_or_default()
+fn collect(
+    root: &File,
+    limits: &OutputLimits,
+    expected: Option<(u64, u64)>,
+    listed: impl FnOnce(),
+) -> Manifest {
+    expected
+        .and_then(|expected| collect_inner(root, limits, expected, listed).ok())
+        .unwrap_or_default()
 }
 
 fn collect_inner(
@@ -238,7 +246,11 @@ fn inspect(
 
 /// Persist before reporting completion, so scratch checkout cleanup
 /// cannot precede collection. Stage 2 consumes this local manifest.
-pub(super) fn finish(dir: &Path, limits: &OutputLimits, expected: Option<(u64, u64)>) -> io::Result<()> {
+pub(super) fn finish(
+    dir: &Path,
+    limits: &OutputLimits,
+    expected: Option<(u64, u64)>,
+) -> io::Result<()> {
     let root = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -259,12 +271,20 @@ pub(super) fn finish(dir: &Path, limits: &OutputLimits, expected: Option<(u64, u
         match fs::symlink_metadata(&path) {
             Ok(meta) if meta.is_dir() => fs::remove_dir_all(&path)?,
             Ok(meta) if !meta.is_file() => fs::remove_file(&path)?,
-            Ok(_) => {},
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {},
+            Ok(_) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
         // SAFETY: both names are valid C strings rooted at the job directory.
-        if unsafe { libc::renameat(root.as_raw_fd(), temp.as_ptr(), root.as_raw_fd(), target.as_ptr()) } != 0 {
+        if unsafe {
+            libc::renameat(
+                root.as_raw_fd(),
+                temp.as_ptr(),
+                root.as_raw_fd(),
+                target.as_ptr(),
+            )
+        } != 0
+        {
             return Err(io::Error::last_os_error());
         }
         Ok(())
