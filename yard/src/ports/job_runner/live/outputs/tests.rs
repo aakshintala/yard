@@ -167,6 +167,8 @@ fn keeps_direct_regular_files_in_bytewise_order_and_preserves_reserved_names() {
 fn records_bad_names_and_entries_that_vanish_as_unreadable() {
     let job = Job::new();
     job.put("gone", b"gone");
+    // macOS filesystems reject non-UTF-8 names before collection can see them.
+    #[cfg(not(target_os = "macos"))]
     fs::write(
         job.0.join("out").join(OsString::from_vec(vec![0xff])),
         b"bad name",
@@ -176,10 +178,13 @@ fn records_bad_names_and_entries_that_vanish_as_unreadable() {
         fs::remove_file(job.0.join("out/gone")).unwrap()
     });
     assert!(m.kept.is_empty());
+    #[cfg(not(target_os = "macos"))]
     assert_eq!(
         skipped(&m),
         vec![("gone", "unreadable"), ("\u{fffd}", "bad name")]
     );
+    #[cfg(target_os = "macos")]
+    assert_eq!(skipped(&m), vec![("gone", "unreadable")]);
 }
 
 #[test]
