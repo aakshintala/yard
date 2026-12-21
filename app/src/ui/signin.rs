@@ -235,6 +235,7 @@ pub fn added(st: &mut State) {
 /// owner has left is still its own. Then it reads the notification permission (`notify::start`).
 pub fn restore(st: &mut State) {
     let Some(origin) = st.kept() else {
+        super::home::refresh(st);
         super::notify::start(st);
         return;
     };
