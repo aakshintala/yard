@@ -89,41 +89,17 @@ fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git
         path.join("widget.txt").exists(),
         "the real runner started the harness in its worktree"
     );
-    let failed = git
-        .run_job_gate(
-            REPO,
-            helper.id.0,
-            "echo failed; exit 1",
-            &config.jobs.path,
-            Duration::from_secs(10),
-        )
-        .unwrap();
-    assert!(!failed.passed);
-    assert_eq!(failed.tail, "failed");
-    let environment = git
-        .run_job_gate(
-            REPO,
-            helper.id.0,
-            "test \"$YARD_DELEGATED\" = 1 && test \"$PATH\" = /bin && test -z \"$YARD_TOKEN\"",
-            "/bin",
-            Duration::from_secs(10),
-        )
-        .unwrap();
-    assert!(environment.passed, "{}", environment.tail);
-    let timed_out = git
-        .run_job_gate(REPO, helper.id.0, "sleep 3", "/bin", Duration::from_secs(1))
-        .unwrap();
-    assert!(!timed_out.passed);
-    assert!(
-        timed_out.tail.contains("the gate was stopped after 1s"),
-        "{}",
-        timed_out.tail
-    );
+    config.jobs.path = "/yardd-only-path".into();
+    let expected_path = &lane.worker.config.path;
+    assert_ne!(&config.jobs.path, expected_path);
     let edit = crate::store::EditJob {
         repo: REPO.into(),
         base: "main".into(),
-        gate: Some("test -f widget.txt && echo passed".into()),
-        worktree: path.display().to_string(),
+        gate: Some(format!(
+            "test -f widget.txt && test \"$YARD_DELEGATED\" = 1 && test -z \"$YARD_TOKEN\" && test \"$PATH\" = '{}' && echo passed",
+            expected_path
+        )),
+        worktree: lane.dir.join("not-visible-to-yardd").display().to_string(),
     };
     let result =
         crate::activations::finish_edit(&lane.store, &config, &*git, helper.id, &edit).unwrap();
@@ -138,23 +114,77 @@ fn edit_job_on_a_worker_backed_service_host_runs_and_finishes_through_remote_git
         &format!("refs/heads/job/{}", helper.id.0)
     ));
     assert!(!path.exists());
-    let gone = git
-        .run_job_gate(
-            REPO,
-            helper.id.0,
-            "echo should-not-run",
-            &config.jobs.path,
-            Duration::from_secs(10),
-        )
-        .unwrap();
-    assert!(!gone.passed);
-    assert_eq!(gone.tail, "the worktree is gone, so the gate did not run");
     // The upkeep retry selects the same adapter, not yardd's local clone.
     lanes
         .edit_git(REPO)
         .unwrap()
         .remove_job_worktree(REPO, helper.id.0)
         .unwrap();
+}
+
+#[test]
+fn remote_finish_records_failed_timed_out_and_missing_worktree_gates() {
+    use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
+    let lane = Lane::new("edit-service-gate-failures", "true");
+    let mut config = lane.config.clone();
+    config.service.host = "lane-host".into();
+    let lanes = LiveLanes {
+        config: config.clone().into(),
+        yard: yard_binary(),
+        workers: lane.shared.workers.clone(),
+        tokens: Default::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    let jobs = lanes.activation_jobs().unwrap();
+    let git = lanes.edit_git(REPO).unwrap();
+    for (command, missing, expected) in [
+        ("echo failed; exit 1", false, "failed"),
+        ("sleep 3", false, "the gate was stopped after 1s"),
+        (
+            "echo should-not-run",
+            true,
+            "the worktree is gone, so the gate did not run",
+        ),
+    ] {
+        config.jobs.job_timeout_secs = 60;
+        let helper = crate::activations::run_edit_helper(
+            &lane.store,
+            &config,
+            &*jobs,
+            &*git,
+            "owner",
+            "model-a",
+            "Edit widgets.",
+            &crate::activations::EditAsk {
+                repo: REPO.into(),
+                base: None,
+                gate: None,
+            },
+        )
+        .unwrap();
+        let path = lane
+            .dir
+            .join(format!("worker/worktrees/{REPO}/job-{}", helper.id.0));
+        wait_until("the edit job to end", || {
+            crate::activations::poll_caller_helpers(&lane.store, &*jobs).unwrap();
+            lane.store.helper(helper.id).unwrap().state.is_some()
+        });
+        if missing {
+            fs::remove_dir_all(&path).unwrap();
+        }
+        config.jobs.job_timeout_secs = 1;
+        let edit = crate::store::EditJob {
+            repo: REPO.into(),
+            base: "main".into(),
+            gate: Some(command.into()),
+            worktree: lane.dir.join("not-visible-to-yardd").display().to_string(),
+        };
+        let result =
+            crate::activations::finish_edit(&lane.store, &config, &*git, helper.id, &edit).unwrap();
+        let gate = result.gate.unwrap();
+        assert!(!gate.passed, "{command}");
+        assert!(gate.tail.contains(expected), "{command}: {}", gate.tail);
+    }
 }
 
 #[test]

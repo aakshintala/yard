@@ -857,7 +857,6 @@ pub trait Git {
         repo: &str,
         job: i64,
         _gate: &str,
-        _path: &str,
         _timeout: std::time::Duration,
     ) -> Result<crate::store::GateResult, PortError> {
         Err(no_edit_jobs(repo, job, ""))

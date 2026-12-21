@@ -121,17 +121,11 @@ pub fn finish_edit(
         && !helper.cancelled()
     {
         result.gate = Some(if config.remote(&config.service.host) {
-            git.run_job_gate(
-                &edit.repo,
-                id.0,
-                gate,
-                &config.jobs.path,
-                config.job_timeout(),
-            )
-            .unwrap_or_else(|error| GateResult {
-                passed: false,
-                tail: error.to_string(),
-            })
+            git.run_job_gate(&edit.repo, id.0, gate, config.job_timeout())
+                .unwrap_or_else(|error| GateResult {
+                    passed: false,
+                    tail: error.to_string(),
+                })
         } else {
             run_gate(&config.jobs.path, worktree, gate, config.job_timeout())
         });

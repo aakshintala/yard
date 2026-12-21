@@ -149,7 +149,6 @@ impl Git for RemoteGit {
         repo: &str,
         job: i64,
         gate: &str,
-        path: &str,
         timeout: std::time::Duration,
     ) -> Result<crate::store::GateResult, PortError> {
         self.job_call(
@@ -157,7 +156,6 @@ impl Git for RemoteGit {
             JobGitCall::Gate {
                 repo: repo.into(),
                 command: gate.into(),
-                path: path.into(),
                 timeout_secs: timeout.as_secs(),
             },
         )

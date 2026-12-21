@@ -65,7 +65,6 @@ impl Runner {
                 JobGitCall::Gate {
                     repo,
                     command,
-                    path,
                     timeout_secs,
                 } => {
                     let relative = crate::ports::git::live::repo_path(&repo)?;
@@ -78,7 +77,7 @@ impl Runner {
                         self.check_edit_cwd(&dir)?;
                     }
                     serde_json::to_value(crate::activations::edit::run_gate(
-                        &path,
+                        &self.config.path,
                         &dir,
                         &command,
                         Duration::from_secs(timeout_secs),
