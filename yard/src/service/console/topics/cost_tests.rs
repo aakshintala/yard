@@ -103,8 +103,11 @@ fn mark_all_cost_ignores_closed_history() {
     fn work(closed: usize) -> (usize, usize) {
         let mut store = store(closed);
         let counted = count_work(&mut store);
-        super::channel::mark(&store, &ROLES, super::channel::Channel::Role("flywheel".into())).unwrap();
-        counted.taken()
+        let marked = super::channel::mark(&store, &ROLES, super::channel::Channel::Role("flywheel".into())).unwrap();
+        let cost = counted.taken();
+        assert_eq!(marked, Some(2));
+        assert_eq!(super::channel::mark(&store, &ROLES, super::channel::Channel::Role("flywheel".into())).unwrap(), Some(0));
+        cost
     }
     let (small, big) = (work(40), work(400));
     assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");

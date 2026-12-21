@@ -72,6 +72,13 @@ impl Store {
         }).collect())
     }
 
+    /// Only subscribed historical roots whose mark can move. The partial
+    /// index excludes settled history already at its newest visible post.
+    pub(crate) fn behind_topic_roots(&self) -> Result<Vec<i64>, StoreError> {
+        Ok(self.conn.prepare("SELECT root FROM topic_last WHERE owner_sub = 1 AND last_id > read_id ORDER BY root")?
+            .query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?)
+    }
+
     /// A Direct page is ordered by its roots, not by all historical posts.
     pub(crate) fn direct_page(&self, role: &str, before: Option<i64>, limit: usize) -> Result<Vec<i64>, StoreError> {
         Ok(self.conn.prepare("SELECT root FROM topic_last WHERE direct_role = ?1 AND root < ?2 ORDER BY root DESC LIMIT ?3")?
