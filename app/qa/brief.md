@@ -9,13 +9,13 @@ The run is the role's activation and one helper job it starts (t-1224, D-1224; `
 1. The activation writes this brief, from "What you have" to the end of "What is not a finding", as the helper's prompt, under `$TMPDIR`, and starts it (the part headed "Filing, activation only" stays out of it):
 
    ```sh
-   yard job run --slot --repo <yard's owner/name> --model <a model> --prompt-file "$TMPDIR/qa-helper.md"
+   yard job run --slot --output --repo <yard's owner/name> --model <a model> --prompt-file "$TMPDIR/qa-helper.md"
    yard job wait <the id it printed>
    ```
 
    `--slot` places the helper on a connected host that builds that repo, in a fresh checkout of its base branch, with `YARD_JOB` set, so the driver commands below work there as written. The helper may build and read, and nothing else: it cannot push, open a PR, file a ticket or post.
 2. The helper walks the flows and explores ("The run") and ends with its findings as its final text, in the form "What the helper returns".
-3. `yard job wait` prints that text. The activation then files from it ("Filing, activation only"). A run from a remote helper has no PNG shots available to the activation until t-1295 lands. The `elements` reply is text evidence, not a screenshot.
+3. `yard job wait` prints that text. The activation then files from it ("Filing, activation only"). A run from a remote helper returns its PNG shots through the bounded output path. The activation can read them with `yard job output` and attach them to findings.
 
 ## What you have
 
@@ -75,12 +75,12 @@ The helper's text is the evidence. The helper itself files and posts nothing.
 2. File each new finding, at most 5 a run, most severe first:
 
    ```sh
-   yard ticket new --repo <owner/name> --kind bug --label area:app \
-     --title "App: <what is wrong, where>" --body-file "$TMPDIR/bug.md" \
+   yard ticket new --repo <owner/name> --kind bug --label area:app \\
+     --title "App: <what is wrong, where>" --body-file "$TMPDIR/bug.md" \\
      --summary "<what the owner sees go wrong, one plain line, at most 140 bytes>" --visible
    ```
 
-   `<owner/name>` is this repo's, as `git remote get-url origin` names it. Write the helper's five parts into `$TMPDIR/bug.md` as it returned them, including the verbatim element dump, the expected `flows.md` line and the actual reply. Do not attach a PNG: the `yard post --file` step is restored by t-1295.
+   `<owner/name>` is this repo's, as `git remote get-url origin` names it. Write the helper's five parts into `$TMPDIR/bug.md` as it returned them, including the verbatim element dump, the expected `flows.md` line and the actual reply. Attach the PNG read from the helper with `yard post --file "$TMPDIR/<name>"` when posting the finding.
 3. Post the run's report once, at the end, to the owner: `yard post --from <the role running the run> --kind post --to owner --text-file "$TMPDIR/report.md"`. Its headline is "App QA run: <n> filed, <m> more". The body lists:
    - each flow walked, and whether it passed;
    - each ticket filed;
