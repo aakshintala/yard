@@ -1,6 +1,6 @@
 //! Drives clock-aligned alert sweeps, frozen membership and reply-only delivery.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use crate::store::{Post, Store, StoreError, Subject, SubjectKind, TicketState};
 
@@ -69,8 +69,19 @@ impl Store {
         if let Some(ticket) = p.ticket
             && self.ticket(ticket)?.state == TicketState::Closed
         {
-            if let Some(alert) = self.alert_of_post(post)? {
-                self.end_alerts(&alert.key, "The alert's ticket closed.")?;
+            let key = match self.alert_of_post(post)? {
+                Some(alert) => Some(alert.key),
+                None => self
+                    .conn
+                    .query_row(
+                        "SELECT key FROM alert_copies WHERE post = ?1",
+                        [post],
+                        |row| row.get(0),
+                    )
+                    .optional()?,
+            };
+            if let Some(key) = key {
+                self.end_alerts(&key, "The alert's ticket closed.")?;
             }
             self.close_if_open(post, "The alert's ticket closed.")?;
             return Ok(false);

@@ -206,6 +206,51 @@ fn closed_ticket_ends_role_alert_and_owner_card() {
 }
 
 #[test]
+fn closed_ticket_copy_ends_primary_alert_and_owner_card() {
+    for queued in [false, true] {
+        let h = routed("host = [\"switchyard\", \"flywheel\"]");
+        h.store.waiter_opened("switchyard", None).unwrap();
+        let t = ticket(&h.store, "closed copy ticket", &[]).id;
+        let primary = raise(&h, AlertKind::Host, "host copied ticket", Some(t));
+        let [copy] = to(&h, ROLE).try_into().unwrap();
+        assert_eq!(primary.addressee, "switchyard");
+        assert!(h.store.track_alert_delivery(copy.id, ROLE).unwrap());
+        let owner = h
+            .store
+            .hand_alert(primary.id, "switchyard", "needs hands")
+            .unwrap();
+        let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+        h.clock.advance(Duration::from_millis(ms as u64));
+        if queued {
+            h.store.sweep_alerts().unwrap();
+            assert_eq!(h.rows().len(), 1);
+        }
+        h.store.close_ticket(t).unwrap();
+        if queued {
+            let batch = h.rows()[0].subject().unwrap().id.unwrap();
+            assert!(
+                h.store
+                    .current_alert_batch_members(batch)
+                    .unwrap()
+                    .is_empty()
+            );
+        } else {
+            h.store.sweep_alerts().unwrap();
+            assert!(h.rows().is_empty());
+        }
+        assert!(h.store.open_alert("host copied ticket").unwrap().is_none());
+        for post in [primary.id, copy.id, owner.id] {
+            assert!(
+                !h.store.topic(post).unwrap().open,
+                "post {post}, queued={queued}"
+            );
+        }
+        h.clock.advance(Duration::from_secs(61 * 60));
+        assert!(h.store.alert_owner_quiet(60).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn a_running_role_gets_its_alert_as_a_root_and_one_activation() {
     let h = routed("host = \"flywheel\"");
     let alert = raise(&h, AlertKind::Host, "host box", None);
