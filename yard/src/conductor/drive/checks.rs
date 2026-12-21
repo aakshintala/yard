@@ -749,6 +749,7 @@ impl Conductor<'_> {
                 ticket.id,
                 Step::Check,
                 worktree,
+                &commit,
                 Vec::new(),
                 failures,
                 Some(recorded),

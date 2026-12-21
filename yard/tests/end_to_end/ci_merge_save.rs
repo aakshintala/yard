@@ -70,6 +70,42 @@ fn a_ci_merge_is_not_recorded_if_saving_it_fails() {
             .contains(&"wait_ci.merged_main_before_rerun".into())
     );
     assert_eq!(world.git.pushed(), [sha("c1")]);
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("c1")
+    );
+
+    world.jobs.fail_next_start(false);
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    let events = world.store.events(ticket).unwrap();
+    let merges: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "wait_ci.merged_main_before_rerun")
+        .collect();
+    assert_eq!(merges.len(), 1);
+    assert_eq!(
+        merges[0].payload["failed"],
+        serde_json::json!(["widgets::count"])
+    );
+    assert_eq!(world.git.wip_saves().last(), Some(&sha("m1")));
+
+    let mut worktree = world.git.worktree(REPO, ticket).unwrap();
+    worktree.path = "/elsewhere/worktrees/example/widgets/t-1".into();
+    world.git.locate_next(Located::Rerooted {
+        worktree,
+        commit: sha("c1"),
+    });
+    world.git.set_merge_main(MergeMain::Merged(sha("m2")));
+    world.run(ticket);
+    assert_eq!(
+        world
+            .record(ticket)
+            .iter()
+            .filter(|name| *name == "wait_ci.merged_main_before_rerun")
+            .count(),
+        1
+    );
+    assert!(world.record(ticket).contains(&"wait_ci.failed".into()));
 }
 
 #[test]
