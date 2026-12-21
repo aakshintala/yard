@@ -212,6 +212,19 @@ pub struct StatusArgs {
     /// Something the role waits on; repeat for each.
     #[arg(long, requires = "role")]
     pub waiting: Vec<String>,
+    /// `<owner/name>`: start the repo's status note now (roles.md section
+    /// 3): one `status` activation of the repo's role. Prints the
+    /// activation's id; it does not wait for the post. Refused, naming the
+    /// reason, when the repo has no role, the role has activations off, or a
+    /// note of the repo is queued or running.
+    #[arg(long, conflicts_with_all = ["role", "doing", "waiting"])]
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Who starts the note. Checked against the caller's token: it must be
+    /// the caller's own name. Default: the caller.
+    #[arg(long, requires = "note")]
+    #[serde(default)]
+    pub by: Option<String>,
 }
 
 /// The flags of `yard miss`.

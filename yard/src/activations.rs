@@ -40,14 +40,17 @@ pub use helpers::{
 };
 use helpers::{cancel_helpers, poll_helpers};
 
-/// One pass: queue the self-improvement runs that are due, end what
+/// One pass: queue the self-improvement runs and status notes that are due, end what
 /// ended, then start what may start. Returns the ids
 /// started. A row that cannot be ended or started is logged and left for
 /// the next tick; a start that fails before its job could launch ends the
 /// row `failed`, and one that fails after leaves it to be recovered by key.
 pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<i64>, StoreError> {
+    store.set_activation_host(&config.service.host)?;
     // Each role's self-improvement run, when one is due (section 4).
     store.queue_due_improve()?;
+    // Each repo's status note, when one is due (section 3).
+    store.queue_due_status(config.status.every_hours)?;
     // The stand-up: opened when its runs have ended, then its chair.
     store.standup_tick()?;
     for row in store.running_activations()? {
@@ -69,6 +72,10 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
     store.sweep_alerts()?;
     let mut started = Vec::new();
     for row in store.startable_activations()? {
+        // A previous launch in this same batch may have tripped the hold.
+        if store.activations_held()? {
+            break;
+        }
         match start(store, config, jobs, &row) {
             Ok(()) => started.push(row.id),
             Err(error) => {
@@ -258,6 +265,16 @@ fn read_cut(
         }
     };
     let ended = Ended {
+        startup_error: result
+            .errors
+            .as_deref()
+            .or_else(|| {
+                (Path::new(&result.log)
+                    .file_name()
+                    .is_some_and(|name| name == "stderr"))
+                .then_some(result.log.as_str())
+            })
+            .and_then(start_failure::last_line),
         log: Some(result.log),
         tokens: result.tokens,
         tokens_in: result.usage.input_tokens,
@@ -293,6 +310,15 @@ pub(crate) fn brief_of(
             let preamble = crate::briefs::improve_preamble(&config.jobs.briefs)?;
             crate::improve::build(store, name, &role, &preamble, &authority, &charter)
         }
+        // The status note has its own brief, ending on the facts pack.
+        SubjectKind::Status => crate::status_note::build(
+            store,
+            &config.jobs.briefs,
+            &role,
+            subject.id.unwrap_or_default(),
+            &authority,
+            &charter,
+        ),
         _ => {
             let preamble = crate::briefs::activation_preamble(&config.jobs.briefs)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;

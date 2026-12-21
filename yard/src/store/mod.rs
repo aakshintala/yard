@@ -7,6 +7,7 @@
 //! else. `build.rs` lists them in name order at compile time, so there is no
 //! list to edit (see the Migrations section of `docs/contracts.md`).
 
+mod activation_host;
 mod activations;
 pub mod alerts;
 mod archive;
@@ -141,6 +142,8 @@ mod slots;
 mod split;
 pub use split::{TICKET_SPLIT, TICKET_WHOLE, split_faults};
 mod stale_parks;
+mod status_notes;
+pub use status_notes::{StatusNote, status_slug};
 mod standing;
 mod standup;
 mod stop_notice;

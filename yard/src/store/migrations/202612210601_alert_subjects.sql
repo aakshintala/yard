@@ -6,7 +6,7 @@ DROP TABLE activations;
 CREATE TABLE activations (
     id INTEGER PRIMARY KEY,
     role TEXT NOT NULL,
-    subject_kind TEXT NOT NULL CHECK (subject_kind IN ('topic', 'post', 'park', 'due', 'improve', 'alerts')),
+    subject_kind TEXT NOT NULL CHECK (subject_kind IN ('topic', 'post', 'park', 'due', 'improve', 'status', 'alerts')),
     subject_id TEXT,
     ticket INTEGER REFERENCES tickets(id),
     resumes INTEGER REFERENCES activations(id),

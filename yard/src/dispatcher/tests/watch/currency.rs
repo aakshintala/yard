@@ -62,6 +62,12 @@ fn idle_needs_a_full_tick_after_a_claim_attempt() {
     for ticket in watched.store.list_tickets().unwrap() {
         watched
             .store
+            .release_claim(ticket.id, &holder(&host))
+            .unwrap();
+    }
+    for ticket in watched.store.list_tickets().unwrap() {
+        watched
+            .store
             .claim(ticket.id, &holder(&host), Duration::from_secs(3600))
             .unwrap();
     }

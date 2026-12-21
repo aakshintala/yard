@@ -25,6 +25,12 @@ fn the_mac_runs_its_own_users_under_launchd_with_a_config_that_parses() {
     for needed in [
         "sudo sh deploy/macos/install-users.sh",
         "deploy/launchd/dev.yard.runner.plist",
+        "deploy/launchd/dev.yard.fiber-hub.plist",
+        "sudo launchctl bootstrap system /Library/LaunchDaemons/dev.yard.fiber-hub.plist",
+        "fiber hub serve --installed",
+        "fiber login codex --device",
+        "sh -s -- --no-path'",
+        "~/.fiber/credentials/codex/",
         "sudo launchctl bootstrap system /Library/LaunchDaemons/dev.yard.worker.plist",
         "sudo sh deploy/macos/check-lane.sh --app",
         "worker_token = \"/etc/yard/mac-worker.token\"",
@@ -104,7 +110,13 @@ fn the_mac_runs_its_own_users_under_launchd_with_a_config_that_parses() {
         .expect("the Mac section has no worker.toml");
     let config = yard::worker::WorkerConfig::parse(toml, Path::new("/etc/yard")).unwrap();
     assert!(!config.only_marked);
-    assert_eq!(config.refuse_harness, ["fiber", "muse"]);
+    assert_eq!(config.refuse_harness, ["muse"]);
+    let path: Vec<_> = config.path.split(':').collect();
+    assert!(path.contains(&"/var/lib/yard-lane/.local/bin"));
+    assert!(
+        path.iter().position(|p| *p == "/usr/sbin").unwrap()
+            < path.iter().position(|p| *p == "/usr/bin").unwrap()
+    );
     assert!(config.url.is_some());
     assert_eq!(config.host, "mac");
     assert!(!config.runner.starts_with("/run"), "{:?}", config.runner);
@@ -121,4 +133,27 @@ fn the_mac_runs_its_own_users_under_launchd_with_a_config_that_parses() {
     // A clone made by the section's command keeps no helper, token or
     // password in its config: `-c` lasts for that one git process.
     assert!(!section.contains("git config credential"));
+}
+
+/// The hub stays in the foreground under launchd, as the lane account and
+/// with the same Fiber home the driver and readiness probe use.
+#[test]
+fn the_mac_hub_daemon_needs_no_login_session() {
+    let plist = include_str!("../deploy/launchd/dev.yard.fiber-hub.plist");
+    for required in [
+        "<key>Label</key>\n  <string>dev.yard.fiber-hub</string>",
+        "<key>UserName</key>\n  <string>yard-lane</string>",
+        "<key>GroupName</key>\n  <string>yard-worker</string>",
+        "<string>/var/lib/yard-lane/.local/bin/fiber</string>",
+        "<string>hub</string>\n    <string>serve</string>\n    <string>--installed</string>",
+        "<key>HOME</key>\n    <string>/var/lib/yard-lane</string>",
+        "<key>FIBER_HOME</key>\n    <string>/var/lib/yard-lane/.fiber</string>",
+        "<key>RunAtLoad</key>\n  <true/>",
+        "<key>KeepAlive</key>\n  <true/>",
+        "<key>AbandonProcessGroup</key>\n  <true/>",
+        "/usr/local/bin:/usr/sbin:/usr/bin:/bin",
+        "/var/lib/yard-lane/log/fiber-hub.log",
+    ] {
+        assert!(plist.contains(required), "hub plist lacks {required:?}");
+    }
 }

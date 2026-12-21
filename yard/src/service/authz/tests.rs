@@ -105,6 +105,12 @@ fn row(args: &[&str], facts: &Fixed, allowed: &str) {
     );
 }
 
+#[test]
+fn only_owner_and_admin_resume_the_activation_host() {
+    row(&["activation", "resume"], &Fixed::default(), "yy-------");
+    assert!(always_applied(&command(&["activation", "resume"])));
+}
+
 /// Facts under which a lane's and a worker's conditions hold for t-1.
 fn holding() -> Fixed {
     Fixed {
@@ -114,6 +120,18 @@ fn holding() -> Fixed {
         broken: false,
         review: false,
     }
+}
+
+#[test]
+fn status_note_is_restricted_to_roles_owner_and_admin() {
+    let note = command(&["status", "--note", "example/widgets"]);
+    row(
+        &["status", "--note", "example/widgets"],
+        &holding(),
+        "yyyyy----",
+    );
+    assert!(always_applied(&note));
+    assert!(!always_applied(&command(&["status"])));
 }
 
 /// Only a role records an owner answer given in its session: the
@@ -262,12 +280,14 @@ fn the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else() {
         &["job", "kill", "7"],
         &["token", "rotate"],
         &["ticket", "show", "t-1"],
+        &["status"],
     ] {
         assert!(may(args), "{args:?}");
     }
     for args in [
         &["note", "t-1", "--text", "hi"][..],
         &["activation", "stop", "3"],
+        &["status", "--note", "example/widgets"],
         &["token", "issue", "--identity", "owner"],
     ] {
         assert!(!may(args), "{args:?}");

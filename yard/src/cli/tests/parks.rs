@@ -11,6 +11,8 @@ fn the_cli_asks_the_client_url_when_the_config_sets_one() {
             role: None,
             doing: None,
             waiting: Vec::new(),
+            note: None,
+            by: None,
         }),
         stdin: String::new(),
         token: Some("yard_lane_x".to_string()),

@@ -302,9 +302,8 @@ fn a_host_alert_goes_to_the_role_when_its_only_waiter_is_on_that_host_and_it_can
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// console-api.md Amendment 15: when the control host's worker is down,
-/// no activation can start, so the host's alert goes to the owner at once
-/// even though the role has budget left.
+/// The control host's worker can be down while its local activation runner
+/// remains available, so the alert still reaches the role.
 #[test]
 fn a_host_alert_goes_to_the_owner_when_the_control_hosts_worker_is_down() {
     use crate::service::hosts::alert_down;
@@ -324,18 +323,18 @@ fn a_host_alert_goes_to_the_owner_when_the_control_hosts_worker_is_down() {
         &shared,
         started + config.service.host_alert_secs as i64 * 1000,
     );
-    let card = store
-        .open_card("host lane-host")
-        .unwrap()
-        .map(|root| store.post(root).unwrap())
-        .expect("an open host card");
-    assert_eq!(card.addressee, "owner");
-    assert!(
-        card.body
-            .contains("Switchyard would have had this and is not running."),
-        "{}",
-        card.body
-    );
+    assert_eq!(store.open_card("host lane-host").unwrap(), None);
+    let alerts = store
+        .read_posts(&crate::store::PostFilter {
+            addressee: "switchyard",
+            after: 0,
+            kind: Some(crate::store::PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0].body.contains("unreachable"));
+    assert_eq!(store.activations(None, None).unwrap().len(), 1);
     let _ = fs::remove_dir_all(&dir);
 }
 

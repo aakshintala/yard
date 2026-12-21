@@ -520,11 +520,7 @@ impl Dispatcher {
         if let Err(error) = self.store.close_token_caps() {
             eprintln!("yardd: closing token-cap cards of past days: {error}");
         }
-        self.store.set_runner_up(connected(
-            &self.config,
-            &self.shared,
-            &self.config.service.host,
-        ));
+        self.store.set_runner_up(true); // Activations use yardd's local runner, not a lane worker.
         self.sweep_check_worktrees();
         self.summarise();
         if let Err(error) = self.release_idle_holders() {

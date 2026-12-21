@@ -148,6 +148,9 @@ impl Store {
     /// for the same cause is open. Returns the post written.
     pub fn raise_alert(&self, raise: Raise) -> Result<Option<Post>, StoreError> {
         self.joined(|| {
+            if raise.kind == AlertKind::ActivationFailed && self.activations_held()? {
+                return Ok(None);
+            }
             if self.open_alert(&raise.key)?.is_some() {
                 return Ok(None);
             }
@@ -317,7 +320,7 @@ impl Store {
     /// closing the failed alert is not a restart). A role
     /// with no cap may not be started by `yardd`.
     pub fn can_start(&self, role: &str) -> Result<bool, StoreError> {
-        if !self.runner_up.get() {
+        if !self.runner_up.get() || self.activations_held()? {
             return Ok(false);
         }
         let prefix = super::activations::failed_prefix(role);
@@ -397,9 +400,9 @@ impl Store {
         Ok(())
     }
 
-    /// Whether the job runner that starts activations is up: `yardd`'s
-    /// dispatcher says each tick, from whether `[service] host` is
-    /// connected. A store that is never told reads it as up.
+    /// Whether the owner-side runner is available. Production activations
+    /// run locally in yardd, independently of any lane worker connection.
+    /// A store that is never told reads it as up.
     pub fn set_runner_up(&self, up: bool) {
         self.runner_up.set(up);
     }
