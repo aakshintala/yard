@@ -137,6 +137,8 @@ pub struct Parser {
     /// Each turn's message id and its latest usage. The stream repeats a
     /// message with a growing output count.
     turns: Vec<(String, Usage)>,
+    /// The first assistant response has been observed, even if it lacked usage.
+    first_response: bool,
     /// The last turn's result line.
     result: Option<Value>,
     /// The usage of every result line, summed: each covers its own turn.
@@ -220,6 +222,21 @@ impl Parser {
                 after: u64_at(&ev, "/compact_metadata/post_tokens"),
             }),
             (Some("assistant"), _) => {
+                if !self.first_response {
+                    self.first_response = true;
+                    let usage = ev.pointer("/message/usage");
+                    events.push(Event::Call1Usage {
+                        input: usage
+                            .and_then(|u| u.get("input_tokens"))
+                            .and_then(Value::as_u64),
+                        cache_read: usage
+                            .and_then(|u| u.get("cache_read_input_tokens"))
+                            .and_then(Value::as_u64),
+                        cache_write: usage
+                            .and_then(|u| u.get("cache_creation_input_tokens"))
+                            .and_then(Value::as_u64),
+                    });
+                }
                 for item in ev
                     .pointer("/message/content")
                     .and_then(Value::as_array)
@@ -517,7 +534,7 @@ mod tests {
             }
             sum
         });
-        assert_eq!((events.len(), sum.input, sum.output), (2, 3, 9));
+        assert_eq!((events.len(), sum.input, sum.output), (3, 3, 9));
         let out = p.finish(false, String::new(), None);
         assert_eq!(out.usage.output, 9);
         assert_eq!(out.error.as_deref(), Some(NO_RESULT));
@@ -537,6 +554,31 @@ mod tests {
         assert!(matches!(&repeat[..], [Event::Usage(u)] if u.cache_read == 0 && u.output == 8));
         let out = p.finish(false, String::new(), None);
         assert_eq!((out.last_turn.input, out.last_turn.cache_read), (3, 90_000));
+    }
+
+    #[test]
+    fn first_response_usage_is_emitted_once_and_not_replaced_by_later_calls() {
+        let mut p = Parser::new(false);
+        let first = p.line(r#"{"type":"assistant","message":{"id":"a","usage":{"input_tokens":7,"cache_read_input_tokens":8,"cache_creation_input_tokens":9}}}"#);
+        assert!(first.iter().any(|e| matches!(
+            e,
+            Event::Call1Usage {
+                input: Some(7),
+                cache_read: Some(8),
+                cache_write: Some(9)
+            }
+        )));
+        let later =
+            p.line(r#"{"type":"assistant","message":{"id":"b","usage":{"input_tokens":99}}}"#);
+        assert!(!later.iter().any(|e| matches!(e, Event::Call1Usage { .. })));
+        let mut missing = Parser::new(false);
+        missing.line(r#"{"type":"assistant","message":{"id":"a"}}"#);
+        assert!(
+            !missing
+                .line(r#"{"type":"assistant","message":{"id":"b","usage":{"input_tokens":99}}}"#)
+                .iter()
+                .any(|e| matches!(e, Event::Call1Usage { .. }))
+        );
     }
 
     #[test]
@@ -567,6 +609,11 @@ mod tests {
         assert_eq!(
             events,
             [
+                Event::Call1Usage {
+                    input: None,
+                    cache_read: None,
+                    cache_write: None,
+                },
                 Event::Tool {
                     name: "Bash".into(),
                     input: r#"{"command":"ls"}"#.into(),

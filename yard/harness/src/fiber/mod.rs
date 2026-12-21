@@ -600,6 +600,8 @@ struct FiberState {
     last_assistant: Option<String>,
     phase: Option<String>,
     usage_by_generation: HashMap<String, Tokens>,
+    /// Whether a first response or its usage has already been seen.
+    call1_seen: bool,
     /// Fiber's version: `fiber_started`'s, else the hub's hello.
     version: Option<String>,
     /// The first model id a `usage_recorded` gave.
@@ -878,6 +880,14 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
     let payload = ev.get("payload");
     match kind {
         "tool_call_requested" => {
+            if !state.call1_seen {
+                state.call1_seen = true;
+                state.log.push(Event::Call1Usage {
+                    input: None,
+                    cache_read: None,
+                    cache_write: None,
+                });
+            }
             record_request(&ev, state);
             if let Some(name) = payload.and_then(|p| p.get("name")).and_then(|n| n.as_str())
                 && !name.is_empty()
@@ -895,6 +905,14 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
             true
         }
         "text_completed" => {
+            if !state.call1_seen {
+                state.call1_seen = true;
+                state.log.push(Event::Call1Usage {
+                    input: None,
+                    cache_read: None,
+                    cache_write: None,
+                });
+            }
             if let Some(text) = payload.and_then(|p| p.get("text")).and_then(|t| t.as_str()) {
                 let truncated: String = text.chars().take(200).collect();
                 let id = ev.get("action_id").and_then(|a| a.as_str()).unwrap_or("");
@@ -920,6 +938,34 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
                 state.model = non_empty(payload, "model");
             }
             let tokens = payload.and_then(|p| p.get("tokens"));
+            if !state.call1_seen {
+                state.call1_seen = true;
+                let count = |key: &str| {
+                    tokens
+                        .and_then(|t| t.get(key))
+                        .and_then(Value::as_f64)
+                        .filter(|n| n.is_finite() && *n >= 0.0)
+                        .map(|n| n as u64)
+                };
+                let cache_write = tokens.and_then(|t| t.get("cache_write")).and_then(|v| {
+                    let valid = |n: f64| n.is_finite() && n >= 0.0;
+                    if let Some(n) = v.as_f64().filter(|n| valid(*n)) {
+                        Some(n as u64)
+                    } else {
+                        let values = v.as_object()?;
+                        let mut sum = 0.0;
+                        for value in values.values() {
+                            sum += value.as_f64().filter(|n| valid(*n))?;
+                        }
+                        valid(sum).then_some(sum as u64)
+                    }
+                });
+                state.log.push(Event::Call1Usage {
+                    input: count("input"),
+                    cache_read: count("cache_read"),
+                    cache_write,
+                });
+            }
             let seen = Tokens {
                 input_tokens: finite(tokens.and_then(|t| t.get("input"))),
                 output_tokens: finite(tokens.and_then(|t| t.get("output"))),
@@ -1272,6 +1318,11 @@ mod tests {
         assert_eq!(
             state.log,
             [
+                Event::Call1Usage {
+                    input: None,
+                    cache_read: None,
+                    cache_write: None
+                },
                 Event::Said("on it".into()),
                 Event::Tool {
                     name: "shell".into(),
@@ -1340,6 +1391,43 @@ mod tests {
         );
         assert_eq!(sub.cost_usd, Some(0.75));
         assert!(sub.cost_estimated);
+    }
+
+    #[test]
+    fn first_generation_usage_is_reported_once() {
+        let state = fold(&[
+            json!({"kind":"usage_recorded","payload":{"generation_id":"g1","tokens":{"input":10,"cache_read":4,"cache_write":{"x":3}}}}),
+            json!({"kind":"usage_recorded","payload":{"generation_id":"g1","tokens":{"input":11,"cache_read":4,"cache_write":{"x":3}}}}),
+            json!({"kind":"usage_recorded","payload":{"generation_id":"g2","tokens":{"input":50,"cache_read":5,"cache_write":{"x":7}}}}),
+        ]);
+        assert_eq!(
+            state.log,
+            [Event::Call1Usage {
+                input: Some(10),
+                cache_read: Some(4),
+                cache_write: Some(3)
+            }]
+        );
+        let missing = fold(&[
+            json!({"kind":"text_completed","payload":{"text":"first"}}),
+            json!({"kind":"usage_recorded","payload":{"generation_id":"g2","tokens":{"input":50,"cache_read":5,"cache_write":7}}}),
+        ]);
+        assert_eq!(
+            missing
+                .log
+                .iter()
+                .filter(|e| matches!(e, Event::Call1Usage { .. }))
+                .count(),
+            1
+        );
+        assert!(matches!(
+            missing.log[0],
+            Event::Call1Usage {
+                input: None,
+                cache_read: None,
+                cache_write: None
+            }
+        ));
     }
 
     #[test]
