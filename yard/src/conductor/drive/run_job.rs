@@ -22,6 +22,24 @@ impl Conductor<'_> {
         Ok(Box::new(Facts::fold(&self.events(ticket)?)))
     }
 
+    /// Save a build attempt's starting head without growing `run_job`'s frame.
+    #[inline(never)]
+    fn record_build_start(&self, ticket: TicketId, job: JobId) -> Result<(), Halt> {
+        let worktree = self.worktree_of(ticket)?;
+        let worktree = need(&worktree, "a worktree")?;
+        let head = self.git.current_head(worktree)?;
+        self.store.set_job_commit(job, &head)?;
+        Ok(())
+    }
+
+    /// Keep the mutable job inputs off `run_job`'s stack.
+    #[inline(never)]
+    fn filled_job(&self, spec: &JobSpec, step: Step, run: RunId) -> Result<Box<JobSpec>, Halt> {
+        let mut filled = Box::new(spec.clone());
+        self.fill_pick(&mut filled, step, run)?;
+        Ok(filled)
+    }
+
     pub(super) fn run_job(
         &self,
         step: Step,
@@ -43,8 +61,7 @@ impl Conductor<'_> {
         // job's start, and never before a step of yardd's (parks.md section
         // 3, t-747).
         self.restore_kept_save(spec)?;
-        let mut filled = spec.clone();
-        self.fill_pick(&mut filled, step, run)?;
+        let mut filled = self.filled_job(spec, step, run)?;
         // The head the job judges: a review runner fetches it by itself.
         filled.head = on.cloned();
         // A `command` node runs in the lane's worktree, the tree whose
@@ -91,7 +108,7 @@ impl Conductor<'_> {
                  {why}. What it left uncommitted:\n\n{left}\n\nCarry on from there{ending}.\n"
             ));
         }
-        let spec = &filled;
+        let spec = filled.as_ref();
         let (job, handle) = loop {
             let (job, left_behind) = loop {
                 let (job, left_behind) =
@@ -127,10 +144,7 @@ impl Conductor<'_> {
             // including after a conductor restart. The same column holds a
             // check's input head; it does not change the runner's checkout.
             if step == Step::Build && kind == JobKind::Build && !left_behind {
-                let worktree = self.worktree_of(spec.ticket)?;
-                let worktree = need(&worktree, "a worktree")?;
-                let head = self.git.current_head(worktree)?;
-                self.store.set_job_commit(job.id, &head)?;
+                self.record_build_start(spec.ticket, job.id)?;
             }
             // The host the job runs on: a host check keeps its lane's run,
             // and a close stops the job where it runs (t-1221).
@@ -201,10 +215,7 @@ impl Conductor<'_> {
                         && left_behind
                         && job.commit.is_none()
                     {
-                        let worktree = self.worktree_of(spec.ticket)?;
-                        let worktree = need(&worktree, "a worktree")?;
-                        let head = self.git.current_head(worktree)?;
-                        self.store.set_job_commit(job.id, &head)?;
+                        self.record_build_start(spec.ticket, job.id)?;
                     }
                     let Some(started) = self.pick(step, &job, spec)? else {
                         // Its inputs, written before the pass died, hold
