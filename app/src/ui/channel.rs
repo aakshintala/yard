@@ -1134,9 +1134,21 @@ pub(crate) mod tests {
         fake.hold_reads(path);
         let before = fake.asked().len();
         crate::ui_tests::pull_down(&mut rt);
-        until(&mut rt, |_| fake.blocked() > 0);
-        assert!(fake.asked().len() > before, "the gesture starts a channel read");
+        for _ in 0..10 {
+            if fake.blocked() > 0 {
+                break;
+            }
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(fake.blocked() > 0, "the gesture held its read within a few frames");
+        assert!(fake.asked().len() > before, "the gesture starts a channel read before its timer");
         assert!(has(&rt, "channel-pull-spinner"));
+        rt.update(|_, tx| tx.scroll_to_instant("channel-list", 0.0, 0.0));
+        for _ in 0..3 { rt.frame(1.0 / 60.0); }
+        let asked = fake.asked().len();
+        crate::ui_tests::pull_down(&mut rt);
+        for _ in 0..10 { rt.frame(1.0 / 60.0); }
+        assert_eq!(fake.asked().len(), asked, "a second pull while busy starts no read");
         fake.release_reads();
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.pull_busy));
         assert!(!has(&rt, "channel-pull-spinner"));

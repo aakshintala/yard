@@ -121,7 +121,7 @@ pub(super) fn pulled(st: &mut State) -> bool {
     let Some(n) = st.screens.iter_mut().find_map(|(_, s)| match s { Screen::Needs(n) => Some(n), _ => None }) else { return false };
     let changed = std::mem::replace(&mut n.pull_busy, busy) != busy;
     let pull = super::pull::pulled(n.pull.get(), &mut n.pull_armed);
-    if pull && home::pull_read(st) {
+    if pull && home::pull_inbox_read(st) {
         if let Screen::Needs(n) = st.top_mut() { n.pull_busy = true; }
         return true;
     }
@@ -921,17 +921,17 @@ pub fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
         Read::Ready(lists) => match &lists.needs {
             Some(n) => {
                 let unread = lists.unread.as_deref();
-                screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true, device, Some((Rc::clone(&home.pull), home.busy)))
+                screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true, device, Some((Rc::clone(&home.inbox_pull), home.inbox_busy)))
             }
-            None => waiting(true, Some(home::needs_failed(k)), k, device),
+            None => waiting(true, Some(home::needs_failed(k)), k, device, Some((Rc::clone(&home.inbox_pull), home.inbox_busy))),
         },
-        Read::Loading => waiting(false, None, k, device),
-        Read::Failed => waiting(true, None, k, device),
+        Read::Loading => waiting(false, None, k, device, Some((Rc::clone(&home.inbox_pull), home.inbox_busy))),
+        Read::Failed => waiting(true, None, k, device, Some((Rc::clone(&home.inbox_pull), home.inbox_busy))),
     }
 }
 
 /// Inbox's header with `Loading` or the failure as its quiet line, over `body`.
-fn waiting(failed: bool, body: Option<El>, k: &Kit, device: &Device) -> El {
+fn waiting(failed: bool, body: Option<El>, k: &Kit, device: &Device, pull: Option<(Rc<Cell<f32>>, bool)>) -> El {
     let title = card::title("Inbox", device, k).key("inbox-title").fit(k);
     let top = card::bar(device).child(card::words(title, card::waiting(failed, device, k)));
     col()
@@ -940,7 +940,7 @@ fn waiting(failed: bool, body: Option<El>, k: &Kit, device: &Device) -> El {
         .h_full()
         .child(top)
         .children(card::on(device).then(|| card::rule(device, k)))
-        .children(body)
+        .child(card::follow(finish(col().children(body), pull), device))
 }
 
 #[cfg(test)]

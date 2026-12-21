@@ -725,6 +725,9 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     if home::pulled(st) {
         changed |= home::pull_read(st);
     }
+    if home::inbox_pulled(st) {
+        changed |= home::pull_inbox_read(st);
+    }
     changed |= home::title_moved(st);
     changed |= channel::pulled(st);
     changed |= thread::pulled(st);

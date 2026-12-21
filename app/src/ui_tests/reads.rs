@@ -42,19 +42,24 @@ fn a_pull_past_the_top_reads_again() {
 
 /// A finger dragged down 360 points from near the top of the window, then lifted.
 pub(crate) fn pull_down(rt: &mut Runtime<State>) {
+    pull_down_at(rt, 200.0, 200.0);
+}
+
+/// A finger dragged 360 points from `(x, y)`, then lifted.
+pub(crate) fn pull_down_at(rt: &mut Runtime<State>, x: f32, y: f32) {
     let t = 1.0;
-    rt.touch(1, rune::TouchPhase::Started, 200.0, 200.0, t);
+    rt.touch(1, rune::TouchPhase::Started, x, y, t);
     for i in 1..=12 {
         rt.touch(
             1,
             rune::TouchPhase::Moved,
-            200.0,
-            200.0 + 30.0 * i as f32,
+            x,
+            y + 30.0 * i as f32,
             t + 0.02 * i as f64,
         );
         rt.frame(1.0 / 60.0);
     }
-    rt.touch(1, rune::TouchPhase::Ended, 200.0, 560.0, t + 0.3);
+    rt.touch(1, rune::TouchPhase::Ended, x, y + 360.0, t + 0.3);
 }
 
 /// Home with nothing owed and no channel or role listed, so its rows fit the phone.
