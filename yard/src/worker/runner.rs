@@ -43,6 +43,7 @@ use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::git::live::LiveGit;
 use crate::ports::job_runner::builtin;
+use crate::ports::job_runner::live::outputs::safe_output_name;
 use crate::ports::job_runner::live::{
     BASE_SUFFIX, BASE_WAIT, LiveConfig, LiveJobRunner, ORDER, Order, OrderTools, RERUN_SUFFIX,
     ReviewOrder, TOOLS_LINK, Tokens, check_key, lock_held,
@@ -320,9 +321,13 @@ impl Runner {
                 id,
                 key,
                 file,
+                output,
                 offset,
                 max,
-            } => (id, self.fetch(&key, &file, offset, max)),
+            } => (
+                id,
+                self.fetch(&key, file.as_deref(), output.as_deref(), offset, max),
+            ),
             Message::Cancel { id, key, kind } => (id, self.cancel(&key, kind)),
             Message::Git {
                 id,
@@ -1319,16 +1324,77 @@ impl Runner {
             output: result.output,
             cut: result.cut,
             files,
+            manifest: fs::read(
+                self.config
+                    .state
+                    .join(key)
+                    .join(crate::ports::job_runner::live::outputs::MANIFEST),
+            )
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok()),
         }
     }
 
     /// Up to `max` bytes of the job file `file` from `offset`.
-    fn fetch(&self, key: &str, file: &str, offset: u64, max: u64) -> Result<Answer, PortError> {
+    fn fetch(
+        &self,
+        key: &str,
+        file: Option<&str>,
+        output: Option<&str>,
+        offset: u64,
+        max: u64,
+    ) -> Result<Answer, PortError> {
         check_key(key)?;
-        let path = job_file(&self.config.state, key, file)
-            .ok_or_else(|| failed(format!("fetch {key}: {file:?} is not a job file")))?;
+        let path = match (file, output) {
+            (Some(file), None) => job_file(&self.config.state, key, file)
+                .ok_or_else(|| failed(format!("fetch {key}: {file:?} is not a job file")))?,
+            (None, Some(name)) => {
+                let dir = self.config.state.join(key);
+                let manifest: crate::ports::job_runner::live::outputs::Manifest =
+                    fs::read(dir.join(crate::ports::job_runner::live::outputs::MANIFEST))
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                        .ok_or_else(|| failed(format!("fetch {key}: no output manifest")))?;
+                if !safe_output_name(name) || !manifest.kept.iter().any(|entry| entry.name == name)
+                {
+                    return Err(failed(format!("fetch {key}: output {name:?} is not kept")));
+                }
+                dir.join("out").join(name)
+            }
+            _ => {
+                return Err(failed(
+                    "fetch requires exactly one of file or output".to_string(),
+                ));
+            }
+        };
         let io = |e: std::io::Error| failed(format!("fetch {}: {e}", path.display()));
-        let mut opened = fs::File::open(&path).map_err(io)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut opened = if output.is_some() {
+            use std::os::fd::FromRawFd;
+            let parent = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(path.parent().unwrap())
+                .map_err(io)?;
+            let name =
+                std::ffi::CString::new(output.unwrap()).map_err(|e| failed(e.to_string()))?;
+            let fd = unsafe {
+                libc::openat(
+                    parent.as_raw_fd(),
+                    name.as_ptr(),
+                    libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                )
+            };
+            if fd < 0 {
+                return Err(io(std::io::Error::last_os_error()));
+            }
+            unsafe { fs::File::from_raw_fd(fd) }
+        } else {
+            fs::File::open(&path).map_err(io)?
+        };
+        if !opened.metadata().map_err(io)?.is_file() {
+            return Err(failed("fetch: not a regular file".to_string()));
+        }
         let len = opened.metadata().map_err(io)?.len();
         opened.seek(SeekFrom::Start(offset)).map_err(io)?;
         let mut data = Vec::new();

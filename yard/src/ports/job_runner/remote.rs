@@ -1586,7 +1586,31 @@ impl RemoteJobRunner {
         // and every stop the same way.
         let dir = self.policy.state().join(key);
         for file in &ended.files {
-            copy(connection, key, file, &dir)?;
+            copy(connection, key, file, &dir, false)?;
+        }
+        if let Some(manifest) = &ended.manifest {
+            let outputs = dir.join("outputs");
+            let files_dir = outputs.join("files");
+            fs::create_dir_all(&files_dir).map_err(|e| failed(format!("output directory: {e}")))?;
+            for entry in &manifest.kept {
+                if !crate::ports::job_runner::live::outputs::safe_output_name(&entry.name) {
+                    return Err(failed(format!("invalid output name {:?}", entry.name)));
+                }
+                copy(
+                    connection,
+                    key,
+                    &JobFile {
+                        name: entry.name.clone(),
+                        bytes: entry.size,
+                    },
+                    &files_dir,
+                    true,
+                )?;
+            }
+            let bytes = serde_json::to_vec(manifest).map_err(|e| failed(e.to_string()))?;
+            let temp = outputs.join(format!(".outputs.{}.tmp", std::process::id()));
+            fs::write(&temp, bytes).and_then(|()| fs::rename(&temp, outputs.join("outputs.json")))
+                .map_err(|e| failed(format!("output manifest: {e}")))?;
         }
         // Last, so a copy made in part is not taken as whole: the mark that
         // the job ended, as its own dir has one, which the tick's removal of
@@ -1609,7 +1633,13 @@ impl RemoteJobRunner {
 /// into place. A file over [`KEEP`] keeps its last `KEEP` bytes, after a line
 /// saying so. A file that ends before the size `finished` gave fails the
 /// copy, so a short report is never taken for the whole one.
-fn copy(connection: &Connection, key: &str, file: &JobFile, dir: &Path) -> Result<(), PortError> {
+fn copy(
+    connection: &Connection,
+    key: &str,
+    file: &JobFile,
+    dir: &Path,
+    output: bool,
+) -> Result<(), PortError> {
     let to = dir.join(&file.name);
     let parent = to.parent().unwrap_or(dir);
     let io = |path: &Path, e: std::io::Error| failed(format!("{}: {e}", path.display()));
@@ -1620,7 +1650,11 @@ fn copy(connection: &Connection, key: &str, file: &JobFile, dir: &Path) -> Resul
         std::process::id()
     ));
     let mut out = fs::File::create(&temp).map_err(|e| io(&temp, e))?;
-    let mut offset = file.bytes.saturating_sub(KEEP);
+    let mut offset = if output {
+        0
+    } else {
+        file.bytes.saturating_sub(KEEP)
+    };
     if offset > 0 {
         let note = format!(
             "yard: {} is {} bytes; the first {offset} are dropped and the last {KEEP} follow\n",
@@ -1634,7 +1668,8 @@ fn copy(connection: &Connection, key: &str, file: &JobFile, dir: &Path) -> Resul
         let reply = connection.call(|id| Message::Fetch {
             id,
             key: asked,
-            file: name,
+            file: (!output).then_some(name.clone()),
+            output: output.then_some(name),
             offset,
             max,
         })?;
@@ -1646,6 +1681,9 @@ fn copy(connection: &Connection, key: &str, file: &JobFile, dir: &Path) -> Resul
         let data = STANDARD
             .decode(&fetched.data)
             .map_err(|e| failed(format!("a fetch reply: {e}")))?;
+        if data.len() as u64 > max {
+            return Err(failed(format!("fetch {key} {}: reply exceeds requested size", file.name)));
+        }
         out.write_all(&data).map_err(|e| io(&temp, e))?;
         offset += data.len() as u64;
         if offset < file.bytes && (fetched.eof || data.is_empty()) {

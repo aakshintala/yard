@@ -212,6 +212,7 @@ fn runner_with_usage(
             let reply = match message {
                 Message::Result { id, .. } => {
                     let ended = Ended {
+                        manifest: None,
                         state: JobState::Failed,
                         exit: "exit 1".to_string(),
                         log: "stdout".to_string(),
@@ -246,6 +247,7 @@ fn runner_with_usage(
                     max,
                     ..
                 } => {
+                    let file = file.expect("job file fetch");
                     let Some((_, data)) = files.iter().find(|(name, _)| *name == file) else {
                         let error = protocol::CallError {
                             kind: "failed".to_string(),
@@ -386,6 +388,7 @@ fn queue_finished(runner: &RemoteJobRunner, key: &str, files: &[(&str, u64)]) {
     use crate::ports::job_runner::{JobOutput, JobState};
     use protocol::{Ended, JobFile};
     let ended = Ended {
+        manifest: None,
         state: JobState::Failed,
         exit: "exit 1".to_string(),
         log: "stdout".to_string(),

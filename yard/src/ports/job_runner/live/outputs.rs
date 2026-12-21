@@ -11,23 +11,28 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+/// A manifest name must be one direct entry, never a path.
+pub fn safe_output_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\0')
+}
+
 pub const MANIFEST: &str = "output-manifest.json";
 
 pub use super::super::OutputLimits;
 
-#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub kept: Vec<Kept>,
     pub skipped: Vec<Skipped>,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Kept {
     pub name: String,
     pub size: u64,
 }
 
-#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Skipped {
     pub name: String,
     pub reason: String,
