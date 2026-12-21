@@ -69,7 +69,7 @@ Measured from the transcripts of four long role sessions, one week or less each.
 | Charter | Stable text: what the role is responsible for and what it may decide | The owner | A file named by `[roles.<name>] charter` |
 | Identity | The role's name in records and its token | Admin issues the token | `docs/design/identities.md`, unchanged |
 | Memory | Commitments, decisions and lessons (section 2) | The role, through `yard` commands | The store |
-| Activations | Short sessions `yardd` starts, one per subject (section 3) | `yardd` | The `activations` table; jobs through the worker |
+| Activations | Short sessions `yardd` starts, one per subject (section 3) | `yardd` | The `activations` table; jobs through yardd's local owner-side runner |
 
 Nothing else outlives an activation but the role's journal and the harness's own log of each session (section 10). A role keeps no state file.
 
@@ -872,13 +872,19 @@ A post is tied to its activation by the column `posts.activation`, stamped from 
 
 ## 7. How an activation runs
 
-- A new job kind `activation`, through the job runner and worker of `worker.md`. `prepare` builds the `Order`: `prompt` is the brief, and it takes the model and effort of the entry picked from the role's `[models]` step. `launch`, `find`, `result` and `cancel` are unchanged.
-- It runs on the control host: the order goes to the worker of `[service] host`. It never runs on a lane host.
+- A new job kind `activation`, through the local job runner. `prepare` builds the `Order`: `prompt` is the brief, and it takes the model and effort of the entry picked from the role's `[models]` step. `launch`, `find`, `result` and `cancel` are unchanged.
+- It always runs locally on `[service] host`, as yardd's owner-side user, with that user's harness login and role folders. A `worker_token` on that same host sends lanes, checks and lane git through the confined worker, never role activations. No separate `activation_host` setting is needed (t-1292).
 - It runs under the role's identity. At start, `yardd` issues a token with identity `<role>` and `activation_id` set; it is valid only while that activation is `running`, as a lane token is valid only while its claim lives. The job gets it as `YARD_TOKEN`, with `YARD_ACTIVATION=<id>`. `tokens` gains the column `activation_id`.
-- It runs as the role's Unix user, in a runner unit for roles (`deploy/systemd/yard-role-runner.service`), beside the lane and review runners of the identities design. Until that unit exists, it runs where jobs run today.
+- Role activations never run as the confined lane user. yardd must run as the owner-side user that can access the harness login and role folders.
 - Jobs outlive a `yardd` restart (worker.md section 5), so an activation that rebuilds and restarts `yardd` is found again by key and its end is recorded.
 - Which harness runs it is set by `model`, through `[harness.<name>]` (harness.md section 1).
 - An activation holds no build slot. It counts against `max_parallel` and `max_tokens_per_day` only. A job it delegates (section 3) holds no lane slot; one that builds or runs tests takes a build slot on the control host like any other job.
+
+### Startup-failure hold (t-1292, D-1292-1)
+
+Three consecutive activations that end `failed` with zero tokens hold the activation host, shared across every role. A known launch that never happened counts as zero; unknown usage alone is not evidence of zero. Any other activation end resets the streak. The end transaction records the streak before it raises a failure alert. A held host launches nothing, including manually queued activations; queued work waits and already running work can end. There is no timed retry.
+
+When the hold begins, one alert goes directly to the owner, never to a role. It names the host, the last nonempty stderr line (or says none was recorded), and `yard activation resume`. `activation_failed` alerts raised while held are dropped. The owner or admin can run `yard activation resume`; a yardd restart or successful config reload also clears the hold and streak. The shared singleton row `activation_host` stores the host, streak and hold across store connections.
 
 ## 8. What stays a long session
 

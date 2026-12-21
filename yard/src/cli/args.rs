@@ -1172,6 +1172,8 @@ pub enum ImproveCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivationCommand {
+    /// Clear the activation host's startup-failure hold and streak.
+    Resume,
     /// Print the brief an activation of the role would get for the subject,
     /// starting nothing and recording nothing.
     Brief {

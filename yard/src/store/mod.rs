@@ -7,6 +7,7 @@
 //! else. `build.rs` lists them in name order at compile time, so there is no
 //! list to edit (see the Migrations section of `docs/contracts.md`).
 
+mod activation_host;
 mod activations;
 pub mod alerts;
 mod archive;

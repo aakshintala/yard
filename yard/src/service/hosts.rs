@@ -282,7 +282,7 @@ fn down_key(host: &str) -> String {
 /// per time it went down, and close the card of each host whose worker
 /// has registered since (console-api.md Amendment 14).
 pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
-    store.set_runner_up(dispatcher::connected(config, shared, &config.service.host));
+    store.set_runner_up(true); // Activations do not depend on the lane worker.
     let review = REVIEW_WORKER.to_string();
     let hosts = config.hosts.keys().chain(std::iter::once(&review));
     for host in hosts {

@@ -448,7 +448,9 @@ Run it as root, while `yardd` runs: the socket exists only then. It prints one l
 
 ## 11. The Mac as a lane host
 
-The Mac is a lane host like a box (section 9, A lane host with `yardd` elsewhere). It has its own `yard-worker` and `yard-lane` users. The worker and the runner run as launchd daemons, and every job, check and git command runs as `yard-lane`. Neither user is in `staff` or `admin`, so a job cannot enter the owner's home or open the owner's Keychain. So the Mac sets `only_marked = false` and claims any ticket, with first claim on tickets marked `host:mac` (`docs/design/order.md`, t-1102). `yardd` stays on its own host.
+The Mac is a lane host like a box (section 9, A lane host with `yardd` elsewhere). It has its own `yard-worker` and `yard-lane` users. The worker and the runner run as launchd daemons, and every lane job, check and git command runs as `yard-lane`. Neither user is in `staff` or `admin`, so a lane job cannot enter the owner's home or open the owner's Keychain. So the Mac sets `only_marked = false` and claims any ticket, with first claim on tickets marked `host:mac` (`docs/design/order.md`, t-1102).
+
+The Mac may also be yardd's host. In that case yardd stays running as the owner-side user with the owner's harness login and role folders. Role activations always use yardd's local runner, never the confined worker: adding the Mac's `worker_token` confines lanes without moving or stopping roles. Do not run yardd as `yard-lane`. After three consecutive failed zero-token activation starts, all roles are held and the owner receives one alert naming the host and last stderr line. Repair the owner-side harness or permissions, then run `yard activation resume` as admin. Restarting yardd or successfully reloading config also clears the hold; queued activations wait, with no timed retry (roles.md, section 7).
 
 No GitHub credential is kept on the Mac or in its clones. Every git process yard starts on the Mac asks `yard credential` for a token. That command gets a 1-hour agents-App token from `yardd` over the network API: read-only for a job, and the conductor's set for the worker's push.
 

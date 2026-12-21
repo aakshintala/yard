@@ -105,6 +105,11 @@ fn row(args: &[&str], facts: &Fixed, allowed: &str) {
     );
 }
 
+#[test]
+fn only_owner_and_admin_resume_the_activation_host() {
+    row(&["activation", "resume"], &Fixed::default(), "yy-------");
+}
+
 /// Facts under which a lane's and a worker's conditions hold for t-1.
 fn holding() -> Fixed {
     Fixed {

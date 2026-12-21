@@ -3,6 +3,40 @@
 
 use super::*;
 
+#[test]
+fn three_zero_token_start_failures_hold_later_activations() {
+    let h = harness("");
+    h.jobs.use_tokens(Some(0));
+    for _ in 0..4 {
+        h.jobs.script_errors(
+            JobKind::Activation,
+            "earlier diagnostic\nclaude: Permission denied (os error 13)\n\n",
+        );
+    }
+    h.fail(4);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    let [second] = h.tick().try_into().unwrap();
+    assert!(h.tick().is_empty());
+    assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
+    assert_eq!(h.row(second).end_reason, Some(EndReason::Failed));
+    h.post("owner", ROLE, PostKind::Post, None);
+    let [third] = h.tick().try_into().unwrap();
+    let started = h.tick();
+    assert_eq!(h.row(third).end_reason, Some(EndReason::Failed));
+    assert!(
+        started.is_empty(),
+        "host should be held, but started {started:?}"
+    );
+    let hold = h
+        .alerts()
+        .into_iter()
+        .find(|text| text.contains("are held"))
+        .unwrap();
+    assert!(hold.contains("claude: Permission denied (os error 13)"));
+    assert!(!hold.contains("earlier diagnostic"));
+}
+
 /// t-1114: an activation left running across a restart of `yardd`,
 /// whose job the restart cut off, ends `interrupted`: after an
 /// unsettled one on the same subject it raises no "failed twice"
@@ -153,6 +187,113 @@ fn a_topic_closed_before_the_second_failure_raises_no_alert() {
     h.tick();
     let [alert] = h.alerts().try_into().unwrap();
     assert!(alert.contains("twice"), "{alert}");
+}
+
+#[test]
+fn a_hold_tripped_by_synchronous_launch_errors_stops_the_same_batch() {
+    let h = harness("max_parallel = 4");
+    for _ in 0..4 {
+        h.post("surveyor", ROLE, PostKind::Post, None);
+    }
+    let original = h.rows();
+    assert_eq!(original.len(), 4);
+    std::fs::remove_file(h.config.role(ROLE).charter.unwrap()).unwrap();
+    assert!(h.tick().is_empty());
+    assert!(h.store.activations_held().unwrap());
+    assert_eq!(
+        original
+            .iter()
+            .filter(|row| h.row(row.id).state == ActivationState::Ended)
+            .count(),
+        3
+    );
+    assert_eq!(h.row(original[3].id).state, ActivationState::Queued);
+    assert!(h.jobs.started().is_empty());
+}
+
+#[test]
+fn a_held_host_waits_without_retries_and_resume_releases_queued_work() {
+    let h = harness("");
+    h.jobs.use_tokens(Some(0));
+    h.fail(4);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    h.tick();
+    h.tick();
+    h.tick();
+    h.post("owner", ROLE, PostKind::Post, None);
+    h.tick();
+    h.tick();
+    assert!(h.store.activations_held().unwrap());
+    let holds: Vec<_> = h
+        .alerts()
+        .into_iter()
+        .filter(|text| text.contains("are held"))
+        .collect();
+    assert_eq!(holds.len(), 1);
+    assert!(holds[0].contains(&h.config.service.host));
+    assert!(holds[0].contains("yard activation resume"));
+    let queued = h
+        .rows()
+        .iter()
+        .filter(|row| row.state == ActivationState::Queued)
+        .count();
+    assert!(queued > 0);
+    h.clock.advance(Duration::from_secs(24 * 60 * 60));
+    assert!(h.tick().is_empty());
+    assert_eq!(
+        h.alerts()
+            .into_iter()
+            .filter(|text| text.contains("are held"))
+            .count(),
+        1
+    );
+    h.store.resume_activations().unwrap();
+    assert!(!h.store.activations_held().unwrap());
+    assert!(!h.tick().is_empty());
+}
+
+#[test]
+fn zero_token_failures_are_shared_across_roles_on_the_host() {
+    let h = harness(
+        "\n[roles.surveyor]\ncharter = {CHARTER}\nmax_tokens_per_day = 100000000\nmodel = { model = \"model-a\", effort = \"medium\", family = \"family-a\" }\n",
+    );
+    for (index, role) in [ROLE, "surveyor", ROLE].into_iter().enumerate() {
+        h.post("owner", role, PostKind::Post, None);
+        let row = h
+            .rows()
+            .into_iter()
+            .find(|row| row.role == role && row.state == ActivationState::Queued)
+            .expect("the role has queued work");
+        h.store
+            .end_activation(
+                row.id,
+                crate::store::Exit::Job { succeeded: false },
+                &crate::store::Ended {
+                    tokens: Some(0),
+                    ..crate::store::Ended::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(h.store.activations_held().unwrap(), index == 2);
+    }
+    assert!(h.tick().is_empty());
+}
+
+#[test]
+fn positive_or_unknown_usage_does_not_trip_the_zero_token_hold() {
+    for tokens in [Some(100), None] {
+        let h = harness("");
+        h.jobs.use_tokens(tokens);
+        h.fail(4);
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        h.tick();
+        h.tick();
+        h.tick();
+        h.post("owner", ROLE, PostKind::Post, None);
+        h.tick();
+        assert!(!h.tick().is_empty());
+        assert!(!h.store.activations_held().unwrap());
+    }
 }
 
 impl Harness {
