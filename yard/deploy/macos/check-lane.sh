@@ -94,7 +94,7 @@ worker_path() {
         print "$2\n"; last;
       }
     }
-  ' "$1" /etc/yard/worker.toml
+  ' "$1" "$worker_config"
 }
 clones=$(worker_path clones)
 worktrees=$(worker_path worktrees)

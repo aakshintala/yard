@@ -31,7 +31,11 @@ fn lane_perl(bin: &Path) {
     shift
     case "$1:$2" in
       ls:*/tmp|ls:*/clones) exit 0 ;;
-      env:FIBER_HOME=*) shift 2; exec "$@" ;;
+      env:FIBER_HOME=/var/lib/yard-lane/.fiber)
+        case "$3" in */fiber) ;; *) exit 1 ;; esac
+        echo "cmd:$*" >> "$PROBE_LOG"
+        shift 2
+        exec "$@" ;;
       *) exit 1 ;;
     esac ;;
   *) exec /usr/bin/perl "$@" ;;
@@ -206,6 +210,12 @@ fn a_missing_keychain_is_not_an_isolation_pass() {
 /// stopped hub (exit 0), a failed command, nor a malformed answer is ready.
 #[test]
 fn fiber_requires_a_running_hub_answer_as_the_lane_user() {
+    let script = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("deploy/macos/check-lane.sh"),
+    )
+    .unwrap();
+    assert!(script.contains("getpwnam(\"yard-lane\")"));
+    assert!(script.contains("getgrnam(\"yard-worker\")"));
     let dir = hermetic::TempDir::new("check-lane", "hub-owner");
     let dscl = format!("echo 'NFSHomeDirectory: {}'", dir.path().display());
     for (name, body, ready) in [
@@ -218,7 +228,11 @@ fn fiber_requires_a_running_hub_answer_as_the_lane_user() {
         ("failed-command", "echo '{\"running\":true}'; exit 1", false),
     ] {
         let (_, text, trace) = run_with_hub(name, &dscl, Some("refuse_harness = [\"muse\"]"), body);
-        assert_eq!(trace, "hub\n", "{name}: {text}");
+        assert!(
+            trace.starts_with("cmd:env FIBER_HOME=/var/lib/yard-lane/.fiber ")
+                && trace.contains("/bin/fiber hub status --json\nhub\n"),
+            "{name}: {text}; trace={trace:?}"
+        );
         let verdict = if ready { "ok    " } else { "FAIL  " };
         assert!(
             text.contains(&format!("{verdict}Fiber hub answers as yard-lane")),
@@ -248,7 +262,11 @@ fn only_a_refused_fiber_skips_the_hub_probe() {
         "[skills]\nfiber = \"\"\n",
     ] {
         let (_, text, trace) = run_with_hub("allowed", &dscl, Some(config), "exit 1");
-        assert_eq!(trace, "hub\n", "{config:?}: {text}");
+        assert!(
+            trace.starts_with("cmd:env FIBER_HOME=/var/lib/yard-lane/.fiber ")
+                && trace.contains("/bin/fiber hub status --json\nhub\n"),
+            "{config:?}: {text}; trace={trace:?}"
+        );
         assert!(text.contains("FAIL  Fiber hub answers"), "{text}");
     }
 }
