@@ -99,7 +99,7 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 | `topics[].ticket` | string or null | The ticket it is about | posts.ticket of the root |
 | `topics[].label` | string | Short label: the repo when there is a ticket, else a few words | question body `topic`; for a post, the ticket's repo or `note` |
 | `topics[].keep_list` | bool | It asks approval for a keep-list matter | question body; `false` for a post |
-| `topics[].title` | string | The stored title when one is set; else the question in one sentence, or the root's first line | topics' title; question body `title`; the root's body |
+| `topics[].title` | string | The stored title when one is set; else, for a role's standing topic, the role's name (its root is `yardd`'s note and is never a title, t-1257); else the question in one sentence, or the root's first line | topics' title; standing_topics; question body `title`; the root's body |
 | `topics[].replies` | integer | Posts after the root | posts with topic = id |
 | `topics[].last` | string | First line of the newest post | posts.body |
 | `topics[].asked_by` | string | Who asked: the role that wrote the question, or `yardd` for its own alert | posts.sender |
@@ -125,7 +125,7 @@ Inbox's two sections. Fixture: `fixtures/inbox.json`.
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `needs[].id`, `unread[].id` | integer | The thread's id, its root post's id; every other field of a thread list row is there too | posts.id |
-| `needs[].place`, `unread[].place` | string | Where the thread is placed: `#<slug>` for a channel, the role's name for Direct, else `General` | works, subscriptions |
+| `needs[].place`, `unread[].place` | string | Where the thread is placed, as the thread read's `place`: `#<slug>` for a channel, `Direct` for a role's standing topic, `Direct · <role>` for a thread inside one, the role's name for another Direct thread, else `General` | works, standing_topics, subscriptions |
 | `needs[].asked_by` | string | As in needs-you | posts.sender |
 | `unread[].last.by` | string | The newest post's sender; for a standing topic, its newest unread post's | posts.sender |
 | `unread[].last.line` | string | The newest post's first line; for a standing topic, its newest unread post's | posts.body |
@@ -186,7 +186,7 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 | `topics[].sightings_7d` | integer or null | For a thread with a key, its root and posts from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
 | `topics[].last_id` | integer | The newest post's id | posts.id |
 | `topics[].last_from` | string | The newest post's sender | posts.sender |
-| `topics[].root_text` | string | The root's text, cut at 600 bytes on a character boundary | posts.body |
+| `topics[].root_text` | string | The root's text, cut at 600 bytes on a character boundary; `""` for a role's standing topic, whose root is `yardd`'s note (t-1257) | posts.body |
 | `topics[].root_more` | bool | `root_text` was cut | posts.body |
 | `topics[].root_files[]` | array | The root's files, in the shape of `posts[].files[]` and the same order; `[]` for a root with none. A thread's entry draws them under `root_text` as the open thread draws them on the root: an image within the entry's width, a row for any other kind (t-775) | files |
 | `topics[].repliers` | string[] | Up to three configured roles that replied, latest first, each once | posts.sender |
@@ -219,9 +219,9 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `question.recommendation` | string | The recommendation and why | question body |
 | `posts[].id`, `posts[].at`, `posts[].sender` | integer, ms, string | Post id, when, who wrote it | posts |
 | `posts[].kind` | `question`, `answer`, `decision`, `alert`, `post`, `event` | Kind | posts.kind |
-| `posts[].text` | string | The post. For a question's root, its title | posts.body |
+| `posts[].text` | string | The post. For a question's root, its title; for a standing topic's root, `""` (its note is hidden) | posts.body |
 | `posts[].repo` | string or null | The `<owner>/<name>` a repo decision names; `null` on every other post. The app reads a bare `PR #<n>` in a thread with no ticket against it (app.md, Links in a post) | posts.repo |
-| `posts[].headline` | string | The post's first line | posts.body |
+| `posts[].headline` | string | The post's first line; for a standing topic's root, the topic's title | posts.body |
 | `posts[].detail` | string or null | What `yardd` keeps under "Show the detail" on a card (What `yardd` posts); `null` when none. The console draws it closed, in the fixed-width face, never as Markdown. Only this read carries it: `topics[].last`, the headline, a quote and search do not | posts.detail |
 | `posts[].card_rule` | boolean | `true` for a post `yardd` wrote by the card rule, whether or not it has a detail; `false` for every other post and for posts from before cards. The console draws a card's text open and its detail, if any, under "Show the detail"; any other post is drawn as before: its first line is the headline and the rest is the detail. A card with no detail is stored with an empty one, which is how this read knows it is a card | posts.detail is not null |
 | `posts[].card`, `posts[].card_text`, `posts[].card_answer` | object, string, object; each or null | A role's card on a question, its text form, and on the answer the owner's press of a button (`console-cards.md`, Reads) | posts.card, posts.card_text, posts.card_answer |
@@ -252,7 +252,8 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `park_offer` | string or null | On a park thread, what the owner's park bar offers (t-618): `plain` (let it continue, hand to a role); `push`, a `workflow_edit` park whose held push is not recorded (send back without the workflow change, hand to a role), unless the held head is already on the remote, which reads as `plain` (the push is done); `unknown`, the same park whose `push.held` was recorded before the remote head was kept, where a ruling is refused (hand to a role only); `close`, a `workflow_edit` park a close opened (hand to a role only, with the note to push to `refs/yard/closed/<ticket>`, D-618-1). Null off a park thread | events |
 | `refs[]` | array | Each ticket named in the thread or filed from it (its `topic` is this thread), once: `id`, `title`, `state`, `made_here` (bool, the ticket's `topic` is this thread), `waits_on_owner` (bool), and `ref`, the text to show (`t-<n>`, or `#<issue>` for a ticket with a GitHub issue). A post names a ticket by `t-<n>`, or by the address of its GitHub issue in a repo yard holds tickets for. A name the store does not hold is left out. Until a ticket records its `topic`, a ticket is filed from the thread when the activation that filed it (`tickets.activation`) has a post or topic of the thread, or the park of a park thread, as its subject (t-900) | tickets, posts |
 | `direct_in` | integer or null | For a message's thread in a standing topic, that standing topic's id, so the thread offers Move (Direct); `null` for every other thread | posts |
-| `direct_role` | string or null | For a standing topic or a message's thread in one, that topic's role: the `to` the app sends on a reply in it (t-1147); `null` for every other thread | posts |
+| `direct_role` | string or null | For a standing topic or a message's thread in one, that topic's role: the `to` the app sends on a reply in it (t-1147), and the role the thread's place names; `null` for every other thread | posts |
+| `place` | string | Where the thread is, the one string every surface shows (t-1257): `#<slug>` for a channel; `Direct` for a role's standing topic, which is titled by its role; `Direct · <role>` for a message's thread inside one, which keeps its own title; the role's name for another Direct thread (no work, the owner and one role, not a triage note tagging a role); else `General`. A standing topic is Direct because `standing_topics` records it, whoever else subscribes and whatever its root is; only a thread with no such record is Direct by the membership guess, because an owner's note with a ticket, tag or work and a role's post to the owner open topics of their own that nothing records as Direct | works, standing_topics, subscriptions |
 | `reading[].role` | string | A role with an activation running on this thread, or a live session attached. `reading[]` is empty until the tickets that record a running activation's subject and attach a live session land | activations, sessions |
 | `reading[].since` | ms | Since when | as above |
 
@@ -1398,7 +1399,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 | Item | Rule |
 |---|---|
 | From 900px | One row, pinned, level with the channel's header: "Thread" and the place, the subscribers, the rail's control, ⋯, Expand and Close. The place is "#<slug>" with no space, or the role's name, and is a link to it. No rule under the bar and no outline on its controls. A soft shadow under it appears once the thread is scrolled from its top |
-| The place | A thread with work shows its piece of work. A thread inside a Direct conversation (`direct_in` set) shows that conversation's role (`direct_role`) and links to it, whoever its replies were addressed to or subscribed (t-1146); its first post is still the thread's root, with no Reply. A server that sends no `direct_role` gives the app no role to name, so it shows General rather than guess one from the subscribers. Any other thread with no work that is a Direct thread (the owner and one role) shows the role's name and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows General and links to General |
+| The place | A thread with work shows its piece of work. A role's standing topic, and a thread inside one (`direct_in` set), show that conversation's role (`direct_role`) and link to it, whoever its replies were addressed to or subscribed (t-1146, t-1257), and never General; inside a thread its first post is still the thread's root, with no Reply. Inside a conversation with no `direct_role` the app has no role to name, so it shows General rather than guess one from the subscribers. Any other thread with no work that is a Direct thread (the owner and one role) shows the role's name and links to that role's Direct conversation. Any other thread with no work, one between two roles included, shows General and links to General |
 | The subscribers | Up to three subscribers' pictures, overlapped, the owner's first, and the subscriber count. Hovering or focusing them names every subscriber, and pressing them opens that list |
 | Below 900px | Back, "Thread" with its place, and ⋯. The subscribers are the first lines of the ⋯ sheet |
 | ⋯ | The one control for the thread's actions, at every width, with the accessible name "Thread actions": Rename, Move, Summarise (Hide summary while the summary is shown) and Unsubscribe. Summarise sends `POST /api/topics/{id}/summary` when the shown summary does not cover the newest post |
@@ -1744,7 +1745,7 @@ Each of the two kinds has a switch in the console, under Settings, "Notification
 
 | Item | Rule |
 |---|---|
-| Words | The title is the role's name. The body is the thread's title, cut at 120 bytes. The post's text and a card's fields are never in a notification: a lock screen is read by whoever holds the phone |
+| Words | The title is the role's name. The body is the thread's title, cut at 120 bytes: a standing topic's is its role's name, and a post in a thread inside one is sent with that thread's headline and id, the owner reached through the standing topic's subscription; the standing topic's root note is never the body (t-1257). The post's text and a card's fields are never in a notification: a lock screen is read by whoever holds the phone |
 | Opening | A press opens the thread. A notification has no buttons |
 | One per thread | A newer notification for a thread replaces the older one on the device. At most one is sent per thread in 60 seconds |
 | Console in view | A device whose installed console has been in view in the last 15 seconds is sent nothing: the page already shows it. Only that device is skipped; a tab open on a laptop does not silence the phone |

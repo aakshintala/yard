@@ -866,9 +866,8 @@ fn a_standing_topic_post_shows_direct_and_the_role_never_the_root_post() {
     fake.serve(
         "/api/inbox",
         r#"{"needs": [], "unread": [{"id": 77, "kind": "thread",
-          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
-          "place": "General", "work": null, "last_at": 1796219000000,
-          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design with no ticket land here, and a matter that grows gets a topic of its own.",
+          "title": "design", "place": "Direct", "work": null, "last_at": 1796219000000,
+          "root_text": "", "direct_role": "design", "direct_thread": null,
           "last": {"by": "design", "line": "Filed t-1166: the Inbox row."}}]}"#,
     );
     let rt = needs(&fake, PHONE);
@@ -876,29 +875,6 @@ fn a_standing_topic_post_shows_direct_and_the_role_never_the_root_post() {
     assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
     assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
     assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
-}
-
-#[test]
-fn an_older_server_names_the_role_and_opens_the_conversation_for_a_reply_inside_a_direct_thread() {
-    // No direct_role, no direct_thread: the root note alone says it is a standing topic (D-1169-2).
-    let fake = Arc::new(Fake::console());
-    fake.serve(
-        "/api/inbox",
-        r#"{"needs": [], "unread": [{"id": 77, "kind": "note",
-          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
-          "place": "General", "work": null, "last_at": 1796219000000,
-          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design.",
-          "last": {"by": "design", "line": "Filed t-1166: a reply inside a thread."}}]}"#,
-    );
-    let mut rt = needs(&fake, PHONE);
-    let shown = texts(&rt);
-    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
-    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
-    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
-    click(&mut rt, "unread-77");
-    until(&mut rt, |st| {
-        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
-    });
 }
 
 #[test]
@@ -922,9 +898,8 @@ fn a_thread_inside_a_direct_conversation_is_titled_by_its_headline_and_opens_it(
     fake.serve(
         "/api/inbox",
         r#"{"needs": [], "unread": [{"id": 80, "kind": "note",
-          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
-          "place": "Design", "work": null, "last_at": 1796219000000, "last_id": 86,
-          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design.",
+          "title": "design", "place": "Direct", "work": null, "last_at": 1796219000000,
+          "last_id": 86, "root_text": "",
           "direct_role": "design", "direct_thread": {"id": 82, "title": "The Inbox row for a Direct reply"},
           "last": {"by": "design", "line": "Filed t-1166: the Inbox row."}}]}"#,
     );
@@ -943,9 +918,8 @@ fn a_standing_topic_in_needs_you_reads_direct_and_the_role_never_the_root_post()
     // Needs you's row for a standing topic, which the server keeps out of Unread (t-1169).
     let fake = Arc::new(Fake::console());
     let mut needs_you = three();
-    let root = "The standing topic between the owner and design (roles.md section 10): the owner's notes";
     needs_you["topics"].as_array_mut().unwrap().push(serde_json::json!({
-        "id": 77, "kind": "question", "title": root, "label": root, "asked_by": "design",
+        "id": 77, "kind": "question", "title": "design", "label": "Which row first?", "asked_by": "design",
         "last_at": 1796219000000i64, "work": null, "last_id": 86,
         "direct_role": "design", "direct_thread": null}));
     let mut rt = needs(&fake, PHONE);

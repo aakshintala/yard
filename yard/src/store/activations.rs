@@ -905,6 +905,11 @@ impl Store {
                 self.commitment_ticket(&commitment)?
             }
             (SubjectKind::Improve, None) => None,
+            // A status note is about a repo, not a ticket (t-1181).
+            (SubjectKind::Status, Some(id)) => {
+                self.status_note(id)?;
+                None
+            }
             _ => return Err(bad()),
         })
     }
@@ -1175,6 +1180,7 @@ impl Store {
             (SubjectKind::Post, _) => vec![words("a post to it")],
             (SubjectKind::Due, _) => vec![words("something it had promised to do")],
             (SubjectKind::Improve, _) => vec![words("its improvement work")],
+            (SubjectKind::Status, _) => vec![words("its status note")],
             _ => vec![words("its work")],
         })
     }
@@ -1802,7 +1808,7 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Done | CommitmentState::Dropped
             ),
-            SubjectKind::Due | SubjectKind::Improve => false,
+            SubjectKind::Due | SubjectKind::Improve | SubjectKind::Status => false,
         })
     }
 
@@ -1907,6 +1913,15 @@ impl Store {
                 false => EndReason::Failed,
             });
         }
+        // A status note posts only when the owner has something to read:
+        // ending with no post is a settled end, so a clean exit settles it
+        // (section 3, "The status note"; t-1181).
+        if subject.kind == SubjectKind::Status {
+            return Ok(match succeeded {
+                true => EndReason::Settled,
+                false => EndReason::Failed,
+            });
+        }
         let wake = subject.kind == SubjectKind::Due && subject.wake.is_some();
         // A `wake_on` match has nothing to settle: a clean exit settles it,
         // any other is `unsettled` (D-169-1, 5).
@@ -1982,7 +1997,7 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Done | CommitmentState::Dropped
             ),
-            SubjectKind::Improve => true,
+            SubjectKind::Improve | SubjectKind::Status => true,
         };
         if !settled && (self.awaits_opened_topic(row)? || self.awaits_its_writes(row)?) {
             return Ok(EndReason::Waiting);

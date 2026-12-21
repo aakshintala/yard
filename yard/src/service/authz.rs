@@ -299,6 +299,13 @@ pub fn authorize(
         // pipeline.md, "Contract changes": every identity may read it; so
         // too where waiting went (worker.md section 6b) and the pipeline's
         // measures, token counts only (D-233-1).
+        // A status note on demand (roles.md section 3): a role, the owner
+        // or admin starts one.
+        Command::Status(StatusArgs { note: Some(_), .. }) => match who {
+            Owner | Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("start a status note: only a role, the owner or admin may"),
+        },
         Command::Events(_)
         | Command::Status(_)
         | Command::Pipeline { .. }
@@ -1000,7 +1007,7 @@ pub fn owner_token_may(command: &Command) -> bool {
         ),
         Command::Pipeline { command } => !matches!(command, PipelineCommand::Check { .. }),
         Command::Events(_)
-        | Command::Status(_)
+        | Command::Status(StatusArgs { note: None, .. })
         | Command::Card(_)
         | Command::Waits(_)
         | Command::Stats { .. }
@@ -1174,6 +1181,9 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Entry { .. }
             // New with the stand-up (roles.md, section 4).
             | Command::Ledger { .. }
+            // New with status notes (t-1181): starting one holds under
+            // every `enforce` value.
+            | Command::Status(StatusArgs { note: Some(_), .. })
             // New with search and query (roles.md, section 10): the same.
             | Command::Search(crate::cli::SearchArgs { .. })
             | Command::Query(_)

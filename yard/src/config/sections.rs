@@ -1,5 +1,5 @@
 //! The small config tables: `[tools]`, waits, the owner's settings, session
-//! logs, the store, quotas, parks and tickets.
+//! logs, the store, quotas, parks, status notes and tickets.
 
 use super::*;
 
@@ -314,6 +314,29 @@ impl Default for Parks {
             absent_minutes: default_absent_minutes(),
         }
     }
+}
+
+/// `[status]` (`docs/design/roles.md`, section 3, "The status note";
+/// t-1181): every `every_hours`, while a repo has had pipeline activity
+/// since its last note, `yardd` starts its role's `status` activation. 0
+/// turns the schedule off; `yard status --note <repo>` still starts one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatusNotes {
+    #[serde(default = "default_status_every_hours")]
+    pub every_hours: u64,
+}
+
+impl Default for StatusNotes {
+    fn default() -> StatusNotes {
+        StatusNotes {
+            every_hours: default_status_every_hours(),
+        }
+    }
+}
+
+fn default_status_every_hours() -> u64 {
+    4
 }
 
 fn default_stale_hours() -> u32 {

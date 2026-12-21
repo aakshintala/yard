@@ -129,7 +129,7 @@ Edit it. Set at least:
 | `[jobs] state` | `/var/lib/yard/jobs` |
 | `[jobs] briefs` | `/usr/local/share/yard/briefs` |
 | `[jobs] check_tmp` | `/var/lib/yard/tmp` |
-| `[jobs] path` | `/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin` |
+| `[jobs] path` | `/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin` |
 | `[service] socket` | `/run/yard/yardd.sock` |
 | `[service] backup_dir` | `/srv/backup/yard` |
 | `[service] host` | The `[hosts]` entry yardd runs passes on |
@@ -246,7 +246,7 @@ Edit it. Set at least:
 | `check_tmp` | `/var/lib/yard-lane/tmp` |
 | `clones` | `/var/lib/yard-lane/clones` |
 | `worktrees` | `/var/lib/yard-lane/worktrees` |
-| `path` | `/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin`. Required: the worker and the runner will not start without it, and print the `PATH` they were started with as a line to copy in. Every job and check on this host runs with it as its `PATH` |
+| `path` | `/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin`. Required: the worker and the runner will not start without it, and print the `PATH` they were started with as a line to copy in. Every job and check on this host runs with it as its `PATH` |
 
 If a harness must not run on this host, list it in `refuse_harness` now (section 4). Then add these three lines, which the example leaves commented out:
 
@@ -356,7 +356,7 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
 7. The lane user's tools. As `yard-lane`, install the toolchain (section 4, with its home in place of `/var/lib/yard`), each harness's program in `/usr/local/bin`, and log each harness in; keep its user session with `sudo loginctl enable-linger yard-lane`, as above. Jobs and checks get `worker.toml`'s `path` as their `PATH`, and nothing of the runner unit's. A harness installed per user, under `~/.local/bin`, needs that directory in `path`:
 
    ```toml
-   path = "/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+   path = "/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
    ```
 
    `TMPDIR` should be the lane user's own tmp directory, not the shared `/tmp`:
@@ -373,7 +373,7 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
 
    ```sh
    sudo -u yard-lane tee /var/lib/yard-lane/.profile >/dev/null <<'EOF'
-   export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+   export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
    EOF
    ```
 
@@ -520,11 +520,17 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
    sudo -u yard-lane -H sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal
    sudo -u yard-lane -H tee /var/lib/yard-lane/.zprofile >/dev/null <<'SH'
-   export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+   export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
    SH
    ```
 
-   Install each harness's program system-wide (`/opt/homebrew/bin` or `/usr/local/bin`) or as `yard-lane` under `~/.local/bin`. `cargo nextest`, which the macOS check runs, installs as `yard-lane` with `cargo install --locked cargo-nextest`.
+   Install each harness's program system-wide (`/opt/homebrew/bin` or `/usr/local/bin`) or as `yard-lane` under `~/.local/bin`. Install Fiber with its release installer, as `yard-lane`, without changing shell profiles:
+
+   ```sh
+   sudo -u yard-lane -H sh -c 'curl -fsSL https://github.com/aakshintala/fiber/releases/latest/download/install.sh | sh -s -- --no-path'
+   ```
+
+   The installer defaults to `~/.local/bin` (`FIBER_INSTALL_DIR` or `--dir` can change it). Keep its destination in `worker.toml`'s `path` and the lane user's login-shell `PATH`. If you choose another destination, change the Fiber executable in the hub plist and `check-lane.sh` too. `cargo nextest`, which the macOS check runs, installs as `yard-lane` with `cargo install --locked cargo-nextest`. Keep `/usr/sbin` before `/usr/bin`: nextest's build needs `/usr/sbin/dtrace`.
 
 5. Harness credentials. A daemon has no login session and no login Keychain, so each harness reads its credential from a file under `yard-lane`'s home, owner `yard-lane`, mode 0600 (`docs/design/worker.md`, section 7). Do not turn on auto-login for `yard-lane`: it would weaken the Mac for every user. Write the file the runner's plist reads, `/var/lib/yard-lane/.config/yard/harness.env`, one `NAME=value` a line; model jobs get these variables, and checks do not:
 
@@ -537,7 +543,7 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
    | `claude` | `CLAUDE_CODE_OAUTH_TOKEN=<token>` in `harness.env`. Make the token with `claude setup-token`, signed in as the owner; it lasts a year |
    | `cursor` | `CURSOR_API_KEY=<key>` in `harness.env`. UNVERIFIED as `yard-lane` |
    | codex, where a harness runs it | Its auth file, `~/.codex/auth.json` under `yard-lane`'s home, with `cli_auth_credentials_store = "file"` in `~/.codex/config.toml` there: `sudo -u yard-lane -H codex login --device-auth` |
-   | `fiber` | Unsupported on the Mac: its hub is a per-user daemon, which needs a login session that a hidden daemon user does not have. Runs on the boxes |
+   | `fiber` | Supported as `yard-lane`: `sudo -u yard-lane -H /var/lib/yard-lane/.local/bin/fiber login codex --device` stores its credential under `~/.fiber/credentials/codex/`, not in the Keychain. Its hub runs as a LaunchDaemon (step 9) |
    | `muse` | Unsupported on the Mac until its login is shown to live in a file: no file credential is known. Runs on the boxes |
 
    List the unsupported ones in `refuse_harness` (step 7), so `yardd` offers the Mac no job on them. Write the lane user's harness settings now too, with tool paths under `/var/lib/yard-lane/jobs/*/tools/bin/` where a harness allows tools by path (section 9).
@@ -565,12 +571,12 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
    check_tmp = "/var/lib/yard-lane/tmp"
    clones = "/var/lib/yard-lane/clones"
    worktrees = "/var/lib/yard-lane/worktrees"
-   path = "/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+   path = "/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
    runner = "/var/lib/yard-lane/run/runner.sock"
    lease = "/var/lib/yard-worker/lease"
    bare = "/var/lib/yard-worker/bare"
    only_marked = false
-   refuse_harness = ["fiber", "muse"]
+   refuse_harness = ["muse"]
    ```
 
    `yardd` is yardd's host's `worker_listen`, and `url` its network API (`[client] url`). `path` is the `PATH` of every job and check on the Mac: name the directories of `cargo`, `git` and each harness's program. Set no `socket`.
@@ -589,20 +595,25 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
 
 9. The daemons. The plists are the launchd form of the systemd units: `UserName` and `GroupName` in place of `User=` and `Group=`, `AbandonProcessGroup` in place of `KillMode=process` (a model job outlives a runner restart), and the same open-file limits. The runner's reads `harness.env`, so no secret is in a plist, which every user can read. Each daemon logs to `log` in its own home.
 
+   Yard's Fiber driver starts no hub: it connects to `/var/lib/yard-lane/.fiber/run/hub`. Install `dev.yard.fiber-hub.plist` to keep that hub running as `yard-lane`, with `FIBER_HOME=/var/lib/yard-lane/.fiber`. It runs `fiber hub serve --installed`: `serve` is named in Fiber 1.0.0's [invocation reference, “The hub”](https://github.com/aakshintala/fiber/blob/v1.0.0/docs/invocation.md#the-hub), linked from its `docs/user/hub-clients.md`. Fiber's [service template](https://github.com/aakshintala/fiber/blob/v1.0.0/crates/cli/src/hub_unit.rs) adds `--installed` to disable idle exit and wait for an existing hub's run lock. Do not use `fiber hub install` here: its macOS service targets `gui/<uid>`, not the hidden account's `user/<uid>` domain. No login or auto-login is needed for this system daemon. `fiber ask` alone does not test this socket.
+
    ```sh
    sudo install -o root -g wheel -m 644 deploy/launchd/dev.yard.runner.plist \
-     deploy/launchd/dev.yard.worker.plist /Library/LaunchDaemons/
+     deploy/launchd/dev.yard.worker.plist deploy/launchd/dev.yard.fiber-hub.plist /Library/LaunchDaemons/
+   sudo launchctl bootstrap system /Library/LaunchDaemons/dev.yard.fiber-hub.plist
    sudo launchctl bootstrap system /Library/LaunchDaemons/dev.yard.runner.plist
    sudo launchctl bootstrap system /Library/LaunchDaemons/dev.yard.worker.plist
    ```
 
-   Both start at boot with nobody logged in. To restart one after a change, `sudo launchctl kickstart -k system/dev.yard.worker` (or `dev.yard.runner`); jobs keep running through either. After an edit to a plist, `bootout` and `bootstrap` it again. The runner refuses to start while it can read the token or write the lease (`yard runner --confined`); `/var/lib/yard-lane/log/runner.log` names what it found.
+   All three start at boot with nobody logged in. To restart one after a change, `sudo launchctl kickstart -k system/dev.yard.worker` (or `dev.yard.runner` or `dev.yard.fiber-hub`); jobs keep running through a worker or runner restart. After an edit to a plist, `bootout` and `bootstrap` it again. The hub logs to `/var/lib/yard-lane/log/fiber-hub.log`. After a Fiber update, restart this hub through launchd: Fiber's updater manages its own login service, not this daemon. The runner refuses to start while it can read the token or write the lease (`yard runner --confined`); `/var/lib/yard-lane/log/runner.log` names what it found.
 
-10. Check. Start a job on the Mac first: the script fails while none runs. It checks that both daemons run, as their own users, that every running job runs as `yard-lane`, and that `yard-lane`, with a job's groups (primary group `yard-worker`), cannot list the owner's home, read or open the owner's login Keychain, read the worker's token or write the lease. A protected path that does not exist is a `FAIL`, not a refusal, and so is a home `dscl` does not name. With `--app`, it also runs `cargo test --locked --lib` in `app/` as `yard-lane`:
+10. Check. Start a job on the Mac first: the script fails while none runs. It checks that both daemons run, as their own users, that every running job runs as `yard-lane`, and that `yard-lane`, with a job's groups (primary group `yard-worker`), cannot list the owner's home, read the owner's login Keychain file, read the worker's token or write the lease. Before any refusal probes, the lane must be able to list its tmp folder and clones; a failed identity switch cannot count as confinement. The clones and worktrees paths come from the selected worker config (the default is `/etc/yard/worker.toml`), defaulting to `/var/lib/yard-lane/clones` and `/var/lib/yard-lane/worktrees`. A protected path that does not exist is a `FAIL`, not a refusal, and so is a home `dscl` does not name. With `--store <dir>`, name yardd's config folder: the lane must not be able to list it or read its `yard.db` (a private parent directory is sufficient). A missing store or database fails; without `--store`, that check is skipped. With `--app`, it also runs `cargo test --locked --lib` in `app/` as `yard-lane`:
 
     ```sh
     sudo sh deploy/macos/check-lane.sh --app /var/lib/yard-lane/clones/owner/name
     ```
+
+    When `fiber` is not in `/etc/yard/worker.toml`'s `refuse_harness`, the script also asks its hub for status as `yard-lane`, with the same primary group as a job. A missing, stale or unresponsive socket fails, as does a stopped hub reported by a successful status command. `--worker-config <file>` selects another worker config for both the clones/worktrees paths and Fiber refusal check. The script reads the top-level string array, including multiline arrays and comments; the worker validates the full TOML. A refused Fiber prints `skip` instead. This probe starts no session and calls no model.
 
     The script does not file tickets. To see the Mac claim, on yardd's host `yard status` lists `mac` connected with `only_marked false`; then file one unmarked ticket and one marked with `yard ticket mark <id> host:mac`, and read each ticket's host once its job starts: the marked one runs on the Mac first, the unmarked one runs on whichever host is free.
 
@@ -654,7 +665,7 @@ Config. Copy `worker.example.toml` to `/etc/yard/review-worker.toml` (owner root
 | `check_tmp` | `/var/lib/yard-review-run/tmp` |
 | `clones` | `/var/lib/yard-review-run/clones`, left empty |
 | `worktrees` | `/var/lib/yard-review-run/worktrees` |
-| `path` | The directories of `git` and each harness's program, such as `/usr/local/bin:/usr/bin:/bin`: every review job runs with it as its `PATH` |
+| `path` | The directories of `git` and each harness's program, such as `/usr/local/bin:/usr/sbin:/usr/bin:/bin`: every review job runs with it as its `PATH` |
 
 and add:
 

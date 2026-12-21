@@ -122,6 +122,18 @@ fn holding() -> Fixed {
     }
 }
 
+#[test]
+fn status_note_is_restricted_to_roles_owner_and_admin() {
+    let note = command(&["status", "--note", "example/widgets"]);
+    row(
+        &["status", "--note", "example/widgets"],
+        &holding(),
+        "yyyyy----",
+    );
+    assert!(always_applied(&note));
+    assert!(!always_applied(&command(&["status"])));
+}
+
 /// Only a role records an owner answer given in its session: the
 /// console owner, admin, a lane, a worker and the review worker are
 /// refused, under every `enforce` value.
@@ -268,12 +280,14 @@ fn the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else() {
         &["job", "kill", "7"],
         &["token", "rotate"],
         &["ticket", "show", "t-1"],
+        &["status"],
     ] {
         assert!(may(args), "{args:?}");
     }
     for args in [
         &["note", "t-1", "--text", "hi"][..],
         &["activation", "stop", "3"],
+        &["status", "--note", "example/widgets"],
         &["token", "issue", "--identity", "owner"],
     ] {
         assert!(!may(args), "{args:?}");

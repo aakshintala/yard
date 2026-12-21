@@ -234,7 +234,14 @@ impl Conductor<'_> {
                 );
                 return Err(Halt::Wait(step, Wait::MainRed(what)));
             }
-            if self.merge_main_before_rerun(ticket.id, step, worktree, Vec::new(), Vec::new())? {
+            if self.merge_main_before_rerun(
+                ticket.id,
+                step,
+                worktree,
+                commit,
+                Vec::new(),
+                Vec::new(),
+            )? {
                 return Ok(());
             }
         }
@@ -454,7 +461,14 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        if self.merge_main_before_rerun(ticket.id, step, worktree, failures, Vec::new())? {
+        if self.merge_main_before_rerun(
+            ticket.id,
+            step,
+            worktree,
+            need(&facts.head, "a commit")?,
+            failures,
+            Vec::new(),
+        )? {
             return Ok(());
         }
         // Main is in the branch: a check no rerun can help goes to its
@@ -638,8 +652,8 @@ impl Conductor<'_> {
         self.settle_overlap(ticket.id)?;
         let seen = match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
-                self.append_new_merge(ticket.id, worktree, &commit, |commit| Event::MainMerged {
-                    commit,
+                self.append_new_merge(ticket.id, worktree, recorded, &commit, |commit| {
+                    Event::MainMerged { commit }
                 })?;
                 return Ok(());
             }

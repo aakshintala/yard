@@ -21,6 +21,7 @@
   "closed_by": null,
   "resolution": null,
   "work": "fiber-cutover",
+  "place": "#fiber-cutover",
   "headline": null,
   "subscribers": [
     "owner",
