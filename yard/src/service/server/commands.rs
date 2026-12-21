@@ -555,17 +555,6 @@ impl Server {
                     caller.actor.name()
                 )));
             };
-            // The worktree is made by yardd's own git, and its path is the
-            // job's cwd: a service host run through a worker has other roots
-            // and users, so edit mode is refused there (harness.md).
-            if config.remote(&config.service.host) {
-                return Err(CliError::Service(
-                    "yard job run --edit needs [service] host to run jobs in yardd's own \
-                     process: its host runs them through a worker, where yardd's worktree \
-                     is not reachable"
-                        .to_string(),
-                ));
-            }
             let store = Store::open_configured(&config, self.clock.clone())?
                 .with_caller(&caller.actor.name());
             let jobs = self
@@ -573,15 +562,15 @@ impl Server {
                 .activation_jobs()
                 .map_err(|error| CliError::Service(error.to_string()))?;
             // The caller's admission comes first, so a refused caller makes
-            // no worktree; the git is yardd's own clone of the repo.
+            // no worktree; git and jobs run on the same service host.
             if !crate::activations::may_run_as_caller(&config, &name) {
                 return Err(CliError::Service(format!(
                     "{name} may not run yard job run --edit: only the chief and the owner token do"
                 )));
             }
-            let (git, _) = self
+            let git = self
                 .lanes
-                .move_ports(&edit.repo)
+                .edit_git(&edit.repo)
                 .map_err(|error| CliError::Service(error.to_string()))?;
             let helper = crate::activations::run_edit_helper(
                 &store,

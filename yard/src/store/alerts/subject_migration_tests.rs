@@ -17,7 +17,7 @@ fn alert_subject_upgrade_preserves_sessions_activations_and_foreign_keys() {
     let mut conn = Connection::open_in_memory().unwrap();
     conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
     for (name, sql) in crate::store::MIGRATIONS {
-        if *name == "202612210601_alert_subjects" {
+        if *name == "202612210603_alert_subjects" {
             break;
         }
         let tx = conn.transaction().unwrap();
@@ -43,7 +43,7 @@ fn alert_subject_upgrade_preserves_sessions_activations_and_foreign_keys() {
     let sessions = rows(&conn, "sessions");
     let tx = conn.transaction().unwrap();
     tx.execute_batch(include_str!(
-        "../migrations/202612210601_alert_subjects.sql"
+        "../migrations/202612210603_alert_subjects.sql"
     ))
     .unwrap();
     tx.commit().unwrap();

@@ -100,6 +100,7 @@ impl Conductor<'_> {
         let brief = self.with_answered_park(ticket.id, facts, brief)?;
         let brief = format!("{brief}{}", self.known_flakes_note(&failure.tests)?);
         let spec = JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),
@@ -266,6 +267,7 @@ impl Conductor<'_> {
                 }
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
+                    edit: false,
                     models: None,
                     command: None,
                     quota: Default::default(),

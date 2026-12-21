@@ -25,7 +25,7 @@ use crate::store::{
 };
 use crate::types::{TicketId, Tier};
 
-mod edit;
+pub(crate) mod edit;
 mod helpers;
 mod start_failure;
 
@@ -790,6 +790,7 @@ fn start(
     // launch (roles.md section 1). An activation never starts without them.
     let auto_mode_settings = crate::config::auto_mode::settings(&config.authority)?;
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

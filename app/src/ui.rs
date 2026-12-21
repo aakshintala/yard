@@ -1411,7 +1411,6 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     .on_ready(move |_| {
         ready.update(|st, _| {
             signin::restore(st);
-            home::refresh(st);
         });
         keep_clock_fresh(clock.clone());
         if cfg!(target_os = "macos") {

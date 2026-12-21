@@ -1086,15 +1086,15 @@ fn a_command_that_changes_a_ticks_work_wakes_the_dispatcher() {
     }
 }
 
-/// t-1211: edit mode makes its worktree with yardd's own git, so it is
-/// refused where the service host runs jobs through a worker, and no
-/// worktree is made.
+/// Gates reach normal edit admission even on a worker-backed service host.
 #[test]
-fn edit_mode_is_refused_when_the_service_host_runs_jobs_through_a_worker() {
+fn edit_mode_on_a_worker_backed_service_host_accepts_a_gate() {
     use crate::activations::EditAsk;
     use crate::service::actor::{Actor, Caller, Presented};
+    let dir = crate::testing::TempDir::new("server", "edit-service-gate");
     let mut server = quiet_server();
     let mut config = (*server.config.get()).clone();
+    config.database = dir.join("yard.db");
     let host = config.service.host.clone();
     config.hosts.get_mut(&host).unwrap().worker_token = Some("keys/worker.token".into());
     server.config = config.into();
@@ -1124,15 +1124,20 @@ fn edit_mode_is_refused_when_the_service_host_runs_jobs_through_a_worker() {
             activation_id: None,
         })),
     };
-    let edit = EditAsk {
+    let mut edit = EditAsk {
         repo: "example/widgets".to_string(),
         base: None,
-        gate: None,
+        gate: Some("cargo test".to_string()),
     };
-    let error = server
-        .job_run("model-a", None, Some(&edit), &request, &caller)
-        .unwrap_err();
-    assert!(error.to_string().contains("through a worker"), "{error}");
+    // This quiet server has no live adapters, so admission stops later.
+    for gate in [None, Some("  ".to_string()), Some("cargo test".to_string())] {
+        edit.gate = gate;
+        let error = server
+            .job_run("model-a", None, Some(&edit), &request, &caller)
+            .unwrap_err();
+        assert!(!error.to_string().contains("t-1280"), "{error}");
+        assert!(!error.to_string().contains("through a worker"), "{error}");
+    }
 }
 
 /// t-1204: a role that shares yardd's uid reaches the socket as admin and

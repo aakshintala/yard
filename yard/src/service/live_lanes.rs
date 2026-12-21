@@ -79,6 +79,10 @@ impl Lanes for LiveLanes {
         Ok((Box::new(live.git), Box::new(live.github)))
     }
 
+    fn edit_git(&self, repo: &str) -> Result<Box<dyn Git>, ConductorError> {
+        Ok(self.git_on(&self.config.get().service.host, repo)?)
+    }
+
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_ci(repo)?)
@@ -578,6 +582,7 @@ impl LiveLanes {
             None => &*jobs,
         };
         let spec = crate::ports::job_runner::JobSpec {
+            edit: false,
             models: None,
             command: None,
             ticket: ticket.id,

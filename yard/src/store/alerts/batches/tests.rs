@@ -84,7 +84,7 @@ fn upgrading_existing_alerts_leaves_them_unmodified_and_untracked() {
              DROP TABLE alert_batch_members;
              DROP TABLE alert_batches;
              DROP TABLE alert_delivery;
-             DELETE FROM migrations WHERE name IN ('202612210400_alert_batches', '202612210602_immediate_alert_delivery');",
+             DELETE FROM migrations WHERE name IN ('202612210400_alert_batches', '202612210604_immediate_alert_delivery');",
             )
             .unwrap();
         (id, original)

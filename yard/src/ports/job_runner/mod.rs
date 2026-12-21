@@ -142,6 +142,8 @@ pub struct JobSpec {
     /// section.
     pub ticket_kind: TicketKind,
     pub kind: JobKind,
+    /// Whether this helper is an edit job with a runner-owned worktree.
+    pub edit: bool,
     pub worktree: PathBuf,
     /// The ticket's text and, for a build, where the diagnosis report is.
     pub brief: String,

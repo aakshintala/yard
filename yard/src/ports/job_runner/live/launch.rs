@@ -43,6 +43,7 @@ impl LiveJobRunner {
     ) -> Result<Order, PortError> {
         let mut order = Order {
             kind: spec.kind,
+            edit: spec.edit,
             ticket: (spec.ticket.0 > 0).then_some(spec.ticket),
             worktree: spec.worktree.clone(),
             findings: spec.findings.iter().map(|finding| finding.id.0).collect(),
