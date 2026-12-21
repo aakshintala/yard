@@ -949,6 +949,46 @@ fn a_topic_for_all_takes_a_reply_from_anyone() {
 }
 
 #[test]
+fn removing_or_changing_a_settling_post_restores_the_live_root() {
+    let (store, _) = store();
+    let root = store
+        .new_post(&post("surveyor", "owner", PostKind::Question, "one?"))
+        .unwrap();
+    store.conn.execute("INSERT INTO posts (at, sender, addressee, kind, reply_to, body, topic, detail) VALUES (0, 'yardd', 'all', 'event', ?1, 'Resolved', ?1, 'card resolved')", [root.id]).unwrap();
+    let settled = store.conn.last_insert_rowid();
+    for delete in [false, true] {
+        store
+            .conn
+            .execute("DELETE FROM live_roots WHERE root = ?1", [root.id])
+            .unwrap();
+        if delete {
+            store
+                .conn
+                .execute("DELETE FROM posts WHERE id = ?1", [settled])
+                .unwrap();
+        } else {
+            store
+                .conn
+                .execute(
+                    "UPDATE posts SET detail = 'changed' WHERE id = ?1",
+                    [settled],
+                )
+                .unwrap();
+        }
+        assert_eq!(store.open_topics("owner").unwrap().len(), 1);
+        if !delete {
+            store
+                .conn
+                .execute(
+                    "UPDATE posts SET detail = 'card resolved' WHERE id = ?1",
+                    [settled],
+                )
+                .unwrap();
+        }
+    }
+}
+
+#[test]
 fn open_topics_reads_roots_and_replies_in_one_snapshot() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -990,6 +1030,7 @@ fn open_topics_reads_roots_and_replies_in_one_snapshot() {
     let total = calls.load(Ordering::SeqCst);
     assert!(total > 1);
     for k in 1..=total {
+        fire_at.store(usize::MAX, Ordering::SeqCst);
         store
             .conn
             .execute("DELETE FROM posts WHERE kind = 'event'", [])
@@ -1238,4 +1279,44 @@ fn posts_in_one_millisecond_are_ordered_by_id() {
         .unwrap();
     clock2.advance(minute * 200);
     assert_eq!(store2.silent(&["coordinator"], 120).unwrap(), []);
+}
+
+#[test]
+fn a_read_closed_thread_is_pruned_after_its_unread_reply_is_seen() {
+    let (store, _) = store();
+    let root = store
+        .new_post(&post(OWNER, "flywheel", PostKind::Post, "Root"))
+        .unwrap()
+        .id;
+    store
+        .resolve_topic(root, crate::store::YARDD, None)
+        .unwrap();
+    let reply = store
+        .new_post(&reply("flywheel", root, "Later"))
+        .unwrap()
+        .id;
+    assert!(
+        store
+            .live_topics()
+            .unwrap()
+            .iter()
+            .any(|t| t.root.id == root)
+    );
+    store.mark_read(root, reply).unwrap();
+    assert!(
+        !store
+            .live_topics()
+            .unwrap()
+            .iter()
+            .any(|t| t.root.id == root)
+    );
+    let count: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM live_roots WHERE root = ?1",
+            [root],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(count, 0);
 }

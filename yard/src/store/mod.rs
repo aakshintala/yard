@@ -684,11 +684,61 @@ fn parsed<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<
 #[cfg(test)]
 pub(crate) mod testing {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::Store;
     use crate::ports::clock::fake::FakeClock;
     use crate::store::{NewTicket, Ticket, TicketKind};
     use crate::types::{TicketId, Timestamp};
+
+    /// The work a store does from now on, as [`count_work`] counts it.
+    #[derive(Clone, Default)]
+    pub(crate) struct Work {
+        /// Each `SELECT` the store prepares, subqueries counted: its
+        /// statements.
+        pub selects: Arc<AtomicUsize>,
+        /// Its SQL steps, in thousands.
+        pub steps: Arc<AtomicUsize>,
+    }
+
+    impl Work {
+        /// `(selects, steps in thousands)` so far.
+        pub(crate) fn taken(&self) -> (usize, usize) {
+            (
+                self.selects.load(Ordering::SeqCst),
+                self.steps.load(Ordering::SeqCst),
+            )
+        }
+    }
+
+    /// Count the statements `store` prepares and the SQL steps it runs from
+    /// now on: the cost of a read, without timing it.
+    pub(crate) fn count_work(store: &mut Store) -> Work {
+        use rusqlite::hooks::{AuthAction, Authorization};
+        let work = Work::default();
+        let selects = work.selects.clone();
+        store
+            .conn
+            .authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
+                if matches!(context.action, AuthAction::Select) {
+                    selects.fetch_add(1, Ordering::SeqCst);
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let steps = work.steps.clone();
+        store
+            .conn
+            .progress_handler(
+                1000,
+                Some(move || {
+                    steps.fetch_add(1, Ordering::SeqCst);
+                    false
+                }),
+            )
+            .unwrap();
+        work
+    }
 
     /// Makes every later read of the stored settings fail.
     pub(crate) fn break_settings(store: &Store) {

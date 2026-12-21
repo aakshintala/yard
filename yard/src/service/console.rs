@@ -705,7 +705,10 @@ impl Console {
                     activity::list(store, all).map(Some)
                 })
             }
-            "/api/tickets" => self.read("/api/tickets", |store| tickets::list(store).map(Some)),
+            "/api/tickets" => match tickets::Filter::parse(query_of(target)) {
+                Some(filter) => self.read("/api/tickets", |store| tickets::list(store, filter)),
+                None => Answer::error(400, true),
+            },
             "/api/roles" => {
                 let config = self.config.get();
                 let names = config.role_names();
@@ -1115,6 +1118,15 @@ impl Console {
         let config = self.config.get();
         let store = Store::open_configured(&config, self.clock.clone())?;
         timing::mark("store open");
+        self.system_from_store(config, store)
+    }
+
+    /// Assemble the system response using the store opened for this request.
+    fn system_from_store(
+        &self,
+        config: Arc<crate::config::Config>,
+        store: Store,
+    ) -> Result<Value, crate::store::StoreError> {
         let state = self.shared.lock().clone();
         timing::mark("state lock");
         let run = store.yardd_run_now()?;
@@ -1292,6 +1304,7 @@ impl Console {
             .into_iter()
             .map(|silent| json!({"role": silent.role, "since": silent.since.0}))
             .collect();
+        timing::mark("silent");
         let mains: Vec<Value> = self
             .config
             .get()
@@ -1334,6 +1347,7 @@ impl Console {
                 })
             })
             .collect();
+        timing::mark("mains and passkeys");
         let since = Timestamp(self.clock.now().0 - RECORDED_ANSWERS_DAYS * 86_400_000);
         let recorded_answers: Vec<Value> = store
             .recorded_answers(since)?
@@ -1360,6 +1374,7 @@ impl Console {
                 })
             })
             .collect();
+        timing::mark("recorded answers");
         let conditions: Vec<Value> = store
             .open_conditions()?
             .into_iter()
@@ -1441,9 +1456,28 @@ impl Console {
             }));
         }
         let nightly = super::backup_push::nightly(&pushes, destinations);
+        timing::mark("conditions and trouble");
+        // Each figure below is marked on its own, so the slow-read log names
+        // the part a slow `GET /api/system` spent its time in (t-1189).
+        let repo_hosts = builds::repo_hosts(&store, &host_builds, &host_dirs)?;
+        timing::mark("repo hosts");
+        let merging = tickets::merging(&store)?;
+        timing::mark("merging");
+        let stuck = store.jobs_running_since(Timestamp(self.clock.now().0 - stuck_ms))?;
+        let waiting = tickets::waiting(&store)?;
+        timing::mark("stuck and waiting");
+        let quota = fuel::quota(&store)?;
+        timing::mark("quota");
+        let models = rounds::models(&store)?;
+        timing::mark("models");
+        let roles_running = topics::roles_running(&store)?;
+        timing::mark("roles running");
+        let backup_at = newest_backup(&config.service.backup_dir).map(|at| at.0);
+        let db_bytes = store.db_bytes()?;
+        timing::mark("backup and size");
         Ok(json!({
             "hosts": hosts,
-            "repo_hosts": builds::repo_hosts(&store, &host_builds, &host_dirs)?,
+            "repo_hosts": repo_hosts,
             "launching": {
                 "on": !state.paused,
                 "paused_by": if state.paused { state.paused_by.clone() } else { None },
@@ -1451,15 +1485,15 @@ impl Console {
                 "since": state.paused_since.map(|at| at.0),
             },
             "paused_repos": state.paused_repos_json(),
-            "merging": tickets::merging(&store)?,
-            "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - stuck_ms))?,
-            "waiting": tickets::waiting(&store)?,
+            "merging": merging,
+            "stuck": stuck,
+            "waiting": waiting,
             "mains": mains,
             "conditions": conditions,
-            "quota": fuel::quota(&store)?,
-            "models": rounds::models(&store)?,
+            "quota": quota,
+            "models": models,
             "backup": {
-                "last_at": newest_backup(&config.service.backup_dir).map(|at| at.0),
+                "last_at": backup_at,
                 "target": "a directory on the yardd host",
                 "nightly_at": nightly.at.map(|at| at.0),
                 "nightly_ok": nightly.ok,
@@ -1468,11 +1502,11 @@ impl Console {
             "recorded_answers": recorded_answers,
             "trouble": trouble,
             "running": running,
-            "roles_running": topics::roles_running(&store)?,
+            "roles_running": roles_running,
             "version": crate::worker::protocol::VERSION,
             "up_since": up_since,
             "deployed": run.map_or(Value::Null, |run| json!({"at": run.deployed_at.0})),
-            "db_bytes": store.db_bytes()?,
+            "db_bytes": db_bytes,
             "silent": silent,
             "start_command": config.start_command(),
         }))
