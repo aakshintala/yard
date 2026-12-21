@@ -22,6 +22,27 @@ impl Conductor<'_> {
         Ok(Box::new(Facts::fold(&self.events(ticket)?)))
     }
 
+    /// Record the first build's baseline outside the large job runner frame.
+    #[inline(never)]
+    fn ensure_build_baseline(&self, step: Step, spec: &JobSpec) -> Result<(), Halt> {
+        if step == Step::Build
+            && spec.kind == JobKind::Build
+            && build_baseline(&self.store.events(spec.ticket)?).is_none()
+            && self.store.unfinished_job(spec.ticket, spec.kind)?.is_none()
+        {
+            let worktree = self.worktree_of(spec.ticket)?;
+            let head = self.git.current_head(need(&worktree, "a worktree")?)?;
+            self.append(
+                spec.ticket,
+                &Event::Other {
+                    name: "build.baseline".to_string(),
+                    payload: json!({"head": head}),
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     /// Keep the mutable job inputs off `run_job`'s stack.
     #[inline(never)]
     fn filled_job(&self, spec: &JobSpec, step: Step, run: RunId) -> Result<Box<JobSpec>, Halt> {
@@ -101,21 +122,7 @@ impl Conductor<'_> {
         let spec = filled.as_ref();
         // Write before reserving the first job: an unfinished job without an
         // event belongs to a legacy build and must keep its old recovery rule.
-        if step == Step::Build
-            && kind == JobKind::Build
-            && build_baseline(&self.store.events(spec.ticket)?).is_none()
-            && self.store.unfinished_job(spec.ticket, kind)?.is_none()
-        {
-            let worktree = self.worktree_of(spec.ticket)?;
-            let head = self.git.current_head(need(&worktree, "a worktree")?)?;
-            self.append(
-                spec.ticket,
-                &Event::Other {
-                    name: "build.baseline".to_string(),
-                    payload: json!({"head": head}),
-                },
-            )?;
-        }
+        self.ensure_build_baseline(step, spec)?;
         let (job, handle) = loop {
             let (job, left_behind) = loop {
                 let (job, left_behind) =
