@@ -185,17 +185,27 @@ fn job_run_resolves_slot_output_limits_into_worker_orders() {
     assert!(matches!(err, CliError::Usage(_)) && err.to_string().contains("--output needs --slot"));
 
     let helper = store.helpers(activation, false).unwrap().remove(0);
-    let outputs = config.jobs.state.join(&helper.key).join("outputs");
-    std::fs::create_dir_all(outputs.join("files")).unwrap();
-    std::fs::write(outputs.join("outputs.json"), br#"{"kept":[{"name":"stdout","size":3}],"skipped":[{"name":"large","reason":"over file size"}]}"#).unwrap();
-    std::fs::write(outputs.join("files/stdout"), [0, 255, 10]).unwrap();
+    let job_dir = config.jobs.state.join(&helper.key);
+    std::fs::create_dir_all(job_dir.join("out/large")).unwrap();
+    std::fs::write(job_dir.join("out/stdout"), [0, 255, 10]).unwrap();
+    crate::ports::job_runner::live::outputs::finish_for_test(
+        &job_dir,
+        &OutputLimits {
+            files: 7,
+            mb: 3,
+            total_mb: 11,
+        },
+    )
+    .unwrap();
     std::fs::write(
         config.jobs.state.join(&helper.key).join("stdout"),
         b"job log",
     )
     .unwrap();
     let manifest = server.job_output(helper.id.0, None, &caller).unwrap();
-    assert!(manifest.text.contains("stdout\t3") && manifest.text.contains("large\tover file size"));
+    assert!(
+        manifest.text.contains("stdout\t3") && manifest.text.contains("large\tnot a regular file")
+    );
     let file = server
         .job_output(helper.id.0, Some("stdout"), &caller)
         .unwrap();
@@ -247,6 +257,50 @@ fn job_run_resolves_slot_output_limits_into_worker_orders() {
             store.token_by_hash(&actor::hash("other")).unwrap().unwrap(),
         )),
     };
+    assert!(server.job_output(helper.id.0, None, &other).is_err());
+    assert!(
+        server
+            .job_output(helper.id.0, Some("stdout"), &other)
+            .is_err()
+    );
+
+    // Remote-staged outputs remain readable when both layouts exist.
+    let outputs = job_dir.join("outputs");
+    std::fs::create_dir_all(outputs.join("files")).unwrap();
+    std::fs::write(outputs.join("outputs.json"), br#"{"kept":[{"name":"stdout","size":3}],"skipped":[{"name":"large","reason":"over file size"}]}"#).unwrap();
+    std::fs::write(outputs.join("files/stdout"), [0, 255, 10]).unwrap();
+    assert!(
+        server
+            .job_output(helper.id.0, None, &caller)
+            .unwrap()
+            .text
+            .contains("large\tover file size")
+    );
+    assert_eq!(
+        server
+            .job_output(helper.id.0, Some("stdout"), &caller)
+            .unwrap()
+            .value["output_base64"],
+        "AP8K"
+    );
+    assert!(
+        server
+            .job_output(helper.id.0, Some("large"), &caller)
+            .is_err()
+    );
+    assert!(
+        server
+            .job_output(helper.id.0, Some("unknown"), &caller)
+            .is_err()
+    );
+    assert!(server.job_output(helper.id.0, None, &later_caller).is_ok());
+    assert_eq!(
+        server
+            .job_output(helper.id.0, Some("stdout"), &later_caller)
+            .unwrap()
+            .value["output_base64"],
+        "AP8K"
+    );
     assert!(server.job_output(helper.id.0, None, &other).is_err());
     assert!(
         server

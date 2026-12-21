@@ -813,17 +813,28 @@ impl Server {
                 helper.role
             )));
         }
-        let dir = config.jobs.state.join(&helper.key).join("outputs");
-        let manifest: Manifest = serde_json::from_slice(
-            &std::fs::read(dir.join("outputs.json"))
-                .map_err(|e| CliError::Service(format!("helper output manifest: {e}")))?,
-        )?;
+        let job_dir = config.jobs.state.join(&helper.key);
+        let dir = job_dir.join("outputs");
+        let (manifest_bytes, local) = match std::fs::read(dir.join("outputs.json")) {
+            Ok(bytes) => (bytes, false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+                std::fs::read(job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST))
+                    .map_err(|e| CliError::Service(format!("helper output manifest: {e}")))?,
+                true,
+            ),
+            Err(e) => return Err(CliError::Service(format!("helper output manifest: {e}"))),
+        };
+        let manifest: Manifest = serde_json::from_slice(&manifest_bytes)?;
         if let Some(name) = file {
             if !safe_output_name(name) || !manifest.kept.iter().any(|entry| entry.name == name) {
                 return Err(CliError::Service(format!("no kept output named {name:?}")));
             }
-            let bytes = std::fs::read(dir.join("files").join(name))
-                .map_err(|e| CliError::Service(format!("helper output: {e}")))?;
+            let bytes = if local {
+                crate::ports::job_runner::live::outputs::read_local(&job_dir, name)
+            } else {
+                std::fs::read(dir.join("files").join(name))
+            }
+            .map_err(|e| CliError::Service(format!("helper output: {e}")))?;
             return Ok(Output {
                 value: json!({"output_base64": base64::engine::general_purpose::STANDARD.encode(bytes)}),
                 text: String::new(),

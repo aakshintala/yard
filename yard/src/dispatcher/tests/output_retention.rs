@@ -26,6 +26,10 @@ fn startup_and_daily_sweep_keep_recent_outputs_across_restart() {
         let output = config.jobs.state.join(&job.key).join("outputs");
         std::fs::create_dir_all(&output).unwrap();
         std::fs::write(output.join("outputs.json"), "{}").unwrap();
+        let local = config.jobs.state.join(&job.key);
+        std::fs::create_dir_all(local.join("out")).unwrap();
+        std::fs::write(local.join("out/file"), "bytes").unwrap();
+        std::fs::write(local.join("output-manifest.json"), "{}").unwrap();
     }
     let make = || {
         Dispatcher::new(
@@ -38,6 +42,31 @@ fn startup_and_daily_sweep_keep_recent_outputs_across_restart() {
     };
     let mut dispatcher = make();
     assert!(!config.jobs.state.join(&old.key).join("outputs").exists());
+    assert!(!config.jobs.state.join(&old.key).join("out").exists());
+    assert!(
+        !config
+            .jobs
+            .state
+            .join(&old.key)
+            .join("output-manifest.json")
+            .exists()
+    );
+    assert!(
+        config
+            .jobs
+            .state
+            .join(&recent.key)
+            .join("out/file")
+            .exists()
+    );
+    assert!(
+        config
+            .jobs
+            .state
+            .join(&recent.key)
+            .join("output-manifest.json")
+            .exists()
+    );
     assert!(
         config
             .jobs
@@ -59,4 +88,13 @@ fn startup_and_daily_sweep_keep_recent_outputs_across_restart() {
     fake.advance(Duration::from_secs(7 * 86_400));
     dispatcher.delete_old_outputs(clock.now());
     assert!(!config.jobs.state.join(&recent.key).join("outputs").exists());
+    assert!(!config.jobs.state.join(&recent.key).join("out").exists());
+    assert!(
+        !config
+            .jobs
+            .state
+            .join(&recent.key)
+            .join("output-manifest.json")
+            .exists()
+    );
 }

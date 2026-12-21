@@ -272,12 +272,35 @@ impl Dispatcher {
             if !crate::ports::job_runner::live::outputs::safe_output_name(&key) {
                 continue;
             }
-            let dir = self.config.jobs.state.join(&key).join("outputs");
-            if let Err(error) = std::fs::remove_dir_all(dir)
-                && error.kind() != std::io::ErrorKind::NotFound
-            {
-                eprintln!("yardd: removing outputs of {key}: {error}");
-                failed = true;
+            let job_dir = self.config.jobs.state.join(&key);
+            let local_manifest = job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST);
+            let has_local_outputs = std::fs::symlink_metadata(&local_manifest).is_ok();
+            let mut local_remove_failed = false;
+            for name in [
+                "outputs",
+                "out",
+                crate::ports::job_runner::live::outputs::MANIFEST,
+            ] {
+                if name != "outputs"
+                    && (!has_local_outputs || (name != "out" && local_remove_failed))
+                {
+                    continue;
+                }
+                let path = job_dir.join(name);
+                let result = if name == crate::ports::job_runner::live::outputs::MANIFEST {
+                    std::fs::remove_file(path)
+                } else {
+                    std::fs::remove_dir_all(path)
+                };
+                if let Err(error) = result
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    eprintln!("yardd: removing outputs of {key}: {error}");
+                    if name == "out" {
+                        local_remove_failed = true;
+                    }
+                    failed = true;
+                }
             }
         }
         if !failed {
