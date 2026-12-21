@@ -499,11 +499,53 @@ An activation is one session `yardd` starts for one subject.
 | Subject kind | Starts when | Subject id | Ticket |
 |---|---|---|---|
 | `topic` | Another name posts in a thread the role is subscribed to: a thread opened to the role, a post in one it is in, or a tag (console-api.md, Who gets a post) | Root post id | The topic's ticket |
-| `post` | A `post` from `owner`, or an `alert` or `decision` post (a decision to ratify), is addressed to the role outside a thread (`yardd`'s alerts include a merge waiting on the role's second review of a head, move.md, "A second review for named paths"; t-1158); or an `answer` or `decision` from `owner` is addressed to the role, in a thread or not | Post id | The post's ticket |
+| `post` | A `post` from `owner`, or an `alert` (except batched yardd alerts, below) or `decision` post (a decision to ratify), is addressed to the role outside a thread (`yardd`'s alerts include a merge waiting on the role's second review of a head, move.md, "A second review for named paths"; t-1158); or an `answer` or `decision` from `owner` is addressed to the role, in a thread or not | Post id | The post's ticket |
 | `park` | A ticket parks with a reason in the role's `parks` | The `parked` event's seq | The ticket |
 | `due` | A commitment fires, or a `wake_on` trigger matches | Commitment id, or the matched record; for a match of a repeating commitment's trigger, its `due` post, written `due:F-<post id>`, so two matches before the role starts are two activations, each with its own ticket (an `every:` fire has no match and keeps the commitment id) | The trigger's ticket |
+| `alerts` | The fixed 10-minute sweep finds pending yardd alerts for the role (below) | Batch id | None; each member names its ticket |
 | `improve` | The self-improvement run is due (section 4) | None | None |
 | `status` | The repo's status note is due, or `yard status --note <repo>` asks for one (The status note, below) | The note's id, written `status:<id>` | None |
+
+### Alert sweeps (t-1281, D-1281-1 and D-1281-3)
+
+This is the delivery design; t-1282 prepares storage only, leaving existing
+activation routing unchanged until the delivery slice lands. Prepared tables:
+`alert_delivery` keeps each alert post, recipient role and answering reply;
+`alert_batches` keeps the role, fixed sweep time and end time;
+`alert_batch_members` keeps the original post membership. Registration is
+explicit, so migration neither enrolls existing alerts nor changes their wakes.
+Replies update only delivery state, not the alert's condition or resolution.
+
+Every yardd alert to a role is batched except an alert for a merge waiting on
+that role's second review (move.md, "A second review for named paths"), including
+its reminder card. Each such exception starts its own activation immediately
+and pulls no pending alert forward. Owner, role and lane posts keep their
+existing immediate wake rules.
+
+Sweeps run at fixed 10-minute clock boundaries (:00, :10, :20, :30, :40, :50),
+not ten minutes after an alert. At a sweep, recheck pending alerts, resolve those
+whose causes cleared (including an undelivered alert whose ticket closed), and
+queue one `alerts` activation per role with any left. Its frozen membership
+lists each alert's ticket, kind and post id. Alerts arriving while a batch is
+queued or running never join it; they wait for the next sweep.
+
+Immediately before launch recheck only those members: omit cleared or answered
+alerts, resolve cleared ones, and launch nothing if none remain. Never rebuild
+the batch or add new members at launch. Each batch gets a fresh `alerts` session,
+one per sweep, never resumed, just as each fired commitment has its own session.
+
+An alert is delivered only when its role replies naming that alert post with
+`--reply-to <post id>`. A general post answers none. A reply marks it answered
+for wake purposes, not resolved: a condition alert remains open until its cause
+ends. Answered alerts never enter a later sweep. When the batch ends for any
+reason, including failure, timeout, stop or yardd restart, each listed alert
+that has no reply and still holds returns to the next sweep. There is no retry
+inside the batch and no resume of its session.
+
+Evidence: on 12-19/20, 71 of the coordinator's 288 activations were yardd alerts,
+costing $26.42 of $95.39. Replaying fixed 10-minute windows saved an estimated
+$10.82; this is an estimate, not a measured post-deploy saving. Batching unrelated
+conversation subjects was rejected because a session is memory of one subject.
 
 A post from `owner` wakes the role (spec 4.8), and it is how the owner asks for a change to the role's lessons or commitments (section 2, "What the owner sees").
 
@@ -604,7 +646,7 @@ When it starts:
 
 - On schedule: every `[status] every_hours` (contracts.md; default `4`, `0` turns it off), at the activations tick, for each repo in `[repos]` whose role has activations on, when the repo's last note started at least that long ago and the repo has had pipeline activity since. A repo with no settled note yet is due once it has any activity at all.
 - On demand: `yard status --note <repo>` (contracts.md), from a role, the owner or admin. It starts the activation and prints its id (`A-<id>`). It does not wait for the post or print it: the post shows in the channel, or, after a settled end with nothing to say, nothing does.
-- Activity counts only the events that change the pack: a ticket of the repo parked, wrote a `*.failed` event (`ci.tests_failed` included) or was stopped on spend; a merge hold set or lifted on one; a milestone gate ticket made; a question or alert to the owner about one of its tickets, or from its role about none; or the merge of a `visible` ticket. Any other merge does not count. A note is not started while the repo's last one is queued or running. A note, scheduled or on demand, resets the clock: its row in `status_notes` (`id`, `repo`, `role`, `by`, `at`) is written when it is queued, and the next one is due `every_hours` after it. What counts as activity is what came after the last note that ended `settled`, told by ids, not times: a note row also holds the newest event, post and ticket id it saw when queued (`through_event`, `through_post`, `through_ticket`; migration `202612210102_status_note_marks`), so activity of the same millisecond is counted once, before the note or after it; a note whose activation failed, was interrupted or is still live consumes nothing, so the next period counts its activity again. A repo with no settled note counts all it has, so a repo yardd could not note for longer than a period is noted once it can.
+- Activity counts only the events that change the pack: a ticket of the repo parked, wrote a `*.failed` event (`ci.tests_failed` included) or was stopped on spend; a merge hold set or lifted on one; a milestone gate ticket made; a question or alert to the owner about one of its tickets, or from its role about none; or the merge of a `visible` ticket. Any other merge does not count. A note is not started while the repo's last one is queued or running. A note, scheduled or on demand, resets the clock: its row in `status_notes` (`id`, `repo`, `role`, `by`, `at`) is written when it is queued, and the next one is due `every_hours` after it. What counts as activity is what came after the last note that ended `settled`, told by ids, not times: a note row also holds the newest event, post and ticket id it saw when queued (`through_event`, `through_post`, `through_ticket`; migration `202612210402_status_note_marks`), so activity of the same millisecond is counted once, before the note or after it; a note whose activation failed, was interrupted or is still live consumes nothing, so the next period counts its activity again. A repo with no settled note counts all it has, so a repo yardd could not note for longer than a period is noted once it can.
 - With no role for the repo, or the role's activations off, the schedule skips the repo silently, and `yard status --note` refuses, naming which. It also refuses while the repo's last note is queued or running, naming that activation.
 
 The facts pack. `yardd` assembles it from the store when the brief is built, so the activation needs no tool call to find its facts. Each section is a `###` heading, then one line per item, every item and none counted away (the pack's byte cap is the only bound), or "None.":
@@ -978,7 +1020,8 @@ A session is a role's memory of one subject: one conversation in the harness tha
 
 | Subject | Its session |
 |---|---|
-| Any subject with a ticket | The ticket |
+| `alerts` | Each sweep batch has a new session, even with ticketed members; never resumed or reused across sweeps |
+| Any subject with a ticket | The ticket (except an `alerts` batch) |
 | A topic with no ticket | The topic |
 | A post with neither | The post |
 | The role's standing topic with the owner (below) | One session |
@@ -987,11 +1030,11 @@ A session is a role's memory of one subject: one conversation in the harness tha
 | `status` | Each note is its own session: its pack is fresh each time, and the note before is not read |
 | A stand-up topic | The topic, as any topic. Its first turn, when the session has not been reset (`yard session reset` and an unrestored compaction each ask for a fresh start), adopts the role's `improve` run conversation as its job when that run ended `settled` within the cache TTL (section 4), and records the run's fixed-part hash, so a later turn sends the activation's fixed part as changed |
 
-Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improve`; and `lane`, a lane's author session with no role, pipeline.md section 4), `key`, `job` (the harness conversation, or NULL before the first activation), `fixed_hash`, `shown_seq` (the store sequence number the session's last prompt was built at), `shown_event` (the newest ticket event seq the session's last prompt listed, kept as it was by a prompt that lists none; events keep their own sequence, apart from the store's writes), `last_ended_at`, `transcript_tokens` and `transcript_estimated` (the session-age rule's size), `compactions`, `reset_at`, `reset_why`. `activations` gains `session_id`. Activations of one session run one at a time (section 5).
+Table `sessions`: `id`, `role`, `kind` (`ticket`, `topic`, `post`, `dm`, `improve`, `alerts`; and `lane`, a lane's author session with no role, pipeline.md section 4), `key`, `job` (the harness conversation, or NULL before the first activation), `fixed_hash`, `shown_seq` (the store sequence number the session's last prompt was built at), `shown_event` (the newest ticket event seq the session's last prompt listed, kept as it was by a prompt that lists none; events keep their own sequence, apart from the store's writes), `last_ended_at`, `transcript_tokens` and `transcript_estimated` (the session-age rule's size), `compactions`, `reset_at`, `reset_why`. `activations` gains `session_id`. Activations of one session run one at a time (section 5).
 
 - A session's first activation starts a conversation in the harness with the full brief (section 6).
 - Every later activation resumes that conversation when the session-age rule allows it (pipeline.md section 4, "The session-age rule": a different model or harness goes fresh; inside the harness's cache TTL it resumes; past it, only under `[jobs] resume_max_tokens`, and over it the activation starts fresh with the earlier activation's final text whole and its ticket's unsettled findings). Its prompt is the boundary prompt below.
-- A session starts a new conversation from a full brief only when the harness cannot resume the old one, when the role's `model` changed, or after `yard session reset <id> --by <role|owner> --why <s>`. Work built in parts, each with its own pull request, is not one session: the ticket is split into one ticket per part, and the original stays open as their tracker, blocked by each of them. Each part then has a session of its own, and the blocker edges put the other parts' decisions first in its headlines. The full brief carries the returning-subject block (section 3) and, as every brief does, the session's posts in part 6; for a `dm` session part 6 is the newest posts to its budget, since the oldest are the least likely to matter. A failed resume should not show in the reply.
+- A session starts a new conversation from a full brief only when the harness cannot resume the old one, when the role's `model` changed, or after `yard session reset <id> --by <role|owner> --why <s>`. Work built in parts, each with its own pull request, is not one session: the ticket is split into one ticket per part, and the original stays open as their tracker, blocked by each of them. Each part then has a session of its own, and the blocker edges put the other parts' decisions first in its headlines. Every slice's first brief also carries every decision recorded on its split parent, marked with the parent's ticket id, just as its own decisions are carried. A decision recorded on the parent after the split reaches every open slice at its next boundary, including a running model job's delivery boundary; the parent need not be a blocker. The full brief carries the returning-subject block (section 3) and, as every brief does, the session's posts in part 6; for a `dm` session part 6 is the newest posts to its budget, since the oldest are the least likely to matter. A failed resume should not show in the reply.
 
 ### Two kinds of state
 

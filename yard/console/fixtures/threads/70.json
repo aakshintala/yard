@@ -18,6 +18,7 @@
   "closed_by": null,
   "resolution": null,
   "work": null,
+  "place": "General",
   "headline": "Main was red on a flaky test. It's green again and four are merging.",
   "subscribers": [
     "owner",

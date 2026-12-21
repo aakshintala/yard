@@ -17,6 +17,22 @@ fn tool(bin: &Path, name: &str, body: &str) {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// Stand in for the lane identity switch, while leaving config parsing to Perl.
+/// The lane can list its own controls but cannot access protected paths.
+fn lane_perl(bin: &Path) {
+    tool(
+        bin,
+        "perl",
+        r#"case "$2" in
+  *abort_drop*)
+    while [ "$1" != -- ]; do shift; done
+    shift
+    case "$1:$2" in ls:*/tmp|ls:*/clones) exit 0 ;; *) exit 1 ;; esac ;;
+  *) exec /usr/bin/perl "$@" ;;
+esac"#,
+    );
+}
+
 /// The script run as "root" for the owner `owner`, whose `dscl` answer is
 /// `dscl_body`: its exit code and its output.
 fn run(name: &str, dscl_body: &str) -> (Option<i32>, String) {
@@ -31,6 +47,7 @@ fn run_with_ps(name: &str, dscl_body: &str, ps_body: &str) -> (Option<i32>, Stri
     tool(&bin, "id", "[ \"$1\" = -u ] && echo 0; exit 0");
     tool(&bin, "dscl", dscl_body);
     tool(&bin, "sudo", "exit 1");
+    lane_perl(&bin);
     tool(&bin, "ps", ps_body);
     for name in ["launchctl", "dseditgroup", "stat"] {
         tool(&bin, name, "exit 1");
@@ -168,6 +185,7 @@ fn no_job_alone_makes_a_healthy_host_exit_1() {
     std::fs::create_dir_all(home.join("Library/Keychains")).unwrap();
     std::fs::write(home.join("Library/Keychains/login.keychain-db"), "").unwrap();
     let worker = root.join("worker");
+    std::fs::create_dir_all(root.join("lane/clones")).unwrap();
     std::fs::create_dir_all(&worker).unwrap();
     std::fs::write(worker.join("worker.token"), "").unwrap();
     let script = std::fs::read_to_string(
@@ -189,7 +207,9 @@ fn no_job_alone_makes_a_healthy_host_exit_1() {
         "dscl",
         &format!("echo 'NFSHomeDirectory: {}'", home.display()),
     );
-    // Only `sudo -u yard-worker df` succeeds; every probe as yard-lane is refused.
+    // The lane controls succeed; protected operations are refused.
+    lane_perl(&bin);
+    // Only `sudo -u yard-worker df` succeeds.
     tool(
         &bin,
         "sudo",
