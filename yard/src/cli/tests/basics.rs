@@ -11,9 +11,10 @@ fn a_delegated_job_may_read_and_is_refused_every_write() {
     };
     let write = parse(&["note", "t-1", "--text", "hi"]);
     let start = parse(&["activation", "stop", "3"]);
+    let resume = parse(&["activation", "resume"]);
     let read = parse(&["read", "--for", "surveyor"]);
     let wait = parse(&["job", "wait", "7"]);
-    for command in [&write, &start] {
+    for command in [&write, &start, &resume] {
         let error = delegated_refuses_writes(command, Some(flag), None).unwrap_err();
         assert!(error.to_string().contains("YARD_DELEGATED"), "{error}");
         assert!(delegated_refuses_writes(command, None, None).is_ok());

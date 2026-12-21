@@ -680,6 +680,12 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// The service host's git for edit jobs, including their finish and
+    /// cleanup retries. Live adapters use the same host as activation jobs.
+    fn edit_git(&self, repo: &str) -> Result<Box<dyn crate::ports::git::Git>, ConductorError> {
+        self.move_ports(repo).map(|(git, _)| git)
+    }
+
     /// Whether `host` can run no harness entry of `ticket`'s `kind` job at
     /// `tier` under the ticket's `not-harness` marks now (D-164-1), read the
     /// way a pick reads it. Lanes with no job runner refuse no harness, so

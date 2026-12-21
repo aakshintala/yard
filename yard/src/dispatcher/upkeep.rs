@@ -36,7 +36,7 @@ impl Dispatcher {
     }
 
     /// End and start activations (`docs/design/roles.md`, section 3) on
-    /// `[service] host`'s job runner, while that host is connected.
+    /// yardd's local owner-side runner, regardless of lane worker connectivity.
     /// With no role that activates, still record the ends of the jobs the
     /// chief or an `owner` token ran (harness.md, section 1; t-1211).
     pub(super) fn activate(&mut self) {
@@ -54,14 +54,13 @@ impl Dispatcher {
             eprintln!("yardd: rechecking alerts: {error}");
             return;
         }
-        let host = &self.config.service.host;
         let activating = !self.config.activating_roles().is_empty();
         let callers = || {
             self.store
                 .running_caller_helpers()
                 .is_ok_and(|running| !running.is_empty())
         };
-        if !(activating || callers()) || !connected(&self.config, &self.shared, host) {
+        if !(activating || callers()) {
             return;
         }
         let result = self
@@ -102,8 +101,8 @@ impl Dispatcher {
         match self.store.claim_unremoved_edits(stale_before) {
             Ok(left) => {
                 for (id, edit) in left {
-                    match self.lanes.move_ports(&edit.repo) {
-                        Ok((git, _)) => {
+                    match self.lanes.edit_git(&edit.repo) {
+                        Ok(git) => {
                             crate::activations::remove_edit_worktree(&self.store, &*git, id, &edit)
                         }
                         Err(error) => {
@@ -124,8 +123,8 @@ impl Dispatcher {
                     let finished = Store::open(&config.database, clock)
                         .map_err(|error| error.to_string())
                         .and_then(|store| {
-                            let (git, _) = lanes
-                                .move_ports(&edit.repo)
+                            let git = lanes
+                                .edit_git(&edit.repo)
                                 .map_err(|error| error.to_string())?;
                             crate::activations::finish_edit(&store, &config, &*git, id, &edit)
                         });

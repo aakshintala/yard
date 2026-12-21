@@ -28,6 +28,8 @@ use crate::ports::PortError;
 use crate::ports::git::{Git, Worktree, parked_ref};
 use crate::types::{CommitSha, TicketId};
 
+mod jobs;
+
 /// Which commit a bundle carries.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -419,6 +421,26 @@ impl LiveGit {
         commit: &str,
         data: &str,
     ) -> Result<(), PortError> {
+        self.fetch_named_bundle(
+            bare,
+            &ticket.to_string(),
+            &bundle_ref(ticket),
+            &incoming_ref(ticket),
+            commit,
+            data,
+        )
+    }
+
+    fn fetch_named_bundle(
+        &self,
+        bare: &Path,
+        label: &str,
+        reference: &str,
+        incoming: &str,
+        commit: &str,
+        data: &str,
+    ) -> Result<(), PortError> {
+        let ticket = label;
         let bytes = STANDARD
             .decode(data)
             .map_err(|error| failed(format!("the bundle for {ticket} is not base64: {error}")))?;
@@ -431,17 +453,16 @@ impl LiveGit {
         let fetched = (|| {
             let text = super::path_text(&file)?;
             let heads = self.git(bare, &["bundle", "list-heads", text])?;
-            let expected = format!("{commit} {}", bundle_ref(ticket));
+            let expected = format!("{commit} {reference}");
             if heads.lines().map(str::trim).collect::<Vec<_>>() != [expected.as_str()] {
                 return Err(failed(format!(
                     "the bundle for {ticket} must hold only {expected}; it holds: {}",
                     heads.lines().collect::<Vec<_>>().join(", ")
                 )));
             }
-            let incoming = incoming_ref(ticket);
-            let refspec = format!("+{}:{incoming}", bundle_ref(ticket));
+            let refspec = format!("+{reference}:{incoming}");
             self.git(bare, &["fetch", "--quiet", text, &refspec])?;
-            let got = self.git(bare, &["rev-parse", &incoming])?;
+            let got = self.git(bare, &["rev-parse", incoming])?;
             match got == commit {
                 true => Ok(()),
                 false => Err(failed(format!(
@@ -641,6 +662,8 @@ impl LiveGit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod edit_jobs;
 
     const TICKET: TicketId = TicketId(1);
     const REPO: &str = "example/widgets";

@@ -46,6 +46,7 @@ use helpers::{cancel_helpers, poll_helpers};
 /// the next tick; a start that fails before its job could launch ends the
 /// row `failed`, and one that fails after leaves it to be recovered by key.
 pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<i64>, StoreError> {
+    store.set_activation_host(&config.service.host)?;
     // Each role's self-improvement run, when one is due (section 4).
     store.queue_due_improve()?;
     // Each repo's status note, when one is due (section 3).
@@ -69,6 +70,10 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
     }
     let mut started = Vec::new();
     for row in store.startable_activations()? {
+        // A previous launch in this same batch may have tripped the hold.
+        if store.activations_held()? {
+            break;
+        }
         match start(store, config, jobs, &row) {
             Ok(()) => started.push(row.id),
             Err(error) => {
@@ -258,6 +263,16 @@ fn read_cut(
         }
     };
     let ended = Ended {
+        startup_error: result
+            .errors
+            .as_deref()
+            .or_else(|| {
+                (Path::new(&result.log)
+                    .file_name()
+                    .is_some_and(|name| name == "stderr"))
+                .then_some(result.log.as_str())
+            })
+            .and_then(start_failure::last_line),
         log: Some(result.log),
         tokens: result.tokens,
         tokens_in: result.usage.input_tokens,
@@ -765,6 +780,7 @@ fn start(
     // launch (roles.md section 1). An activation never starts without them.
     let auto_mode_settings = crate::config::auto_mode::settings(&config.authority)?;
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

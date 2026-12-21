@@ -513,6 +513,9 @@ fn split_effort(name: &str) -> (&str, Option<&str>) {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Order {
     pub kind: JobKind,
+    /// Whether this is an edit job, absent on orders from older senders.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub edit: bool,
     /// The job's ticket. `None` (`null`) for a job with no ticket, such as
     /// an activation, whose key starts `t-0-`: `TicketId` refuses `t-0`.
     #[serde(default)]

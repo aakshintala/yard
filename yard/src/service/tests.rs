@@ -157,7 +157,7 @@ fn adopt_reads_a_remote_hosts_worktree_through_its_worker() {
 }
 
 #[test]
-fn a_pass_store_knows_whether_the_job_runner_that_starts_activations_is_connected() {
+fn a_pass_store_can_start_roles_even_when_its_lane_worker_is_disconnected() {
     let dir = temp_dir("pass-store");
     let charter = dir.join("charter.md");
     std::fs::write(&charter, "# Flywheel\n## May decide\n").unwrap();
@@ -190,8 +190,18 @@ fn a_pass_store_knows_whether_the_job_runner_that_starts_activations_is_connecte
     let shared = Shared::new(1);
     let store = |lanes: LiveLanes| lanes.pass_store(&lanes.config.get(), &shared).unwrap();
     assert!(store(lanes(&local)).can_start("flywheel").unwrap());
-    let down = store(lanes(&remote));
-    assert!(!down.can_start("flywheel").unwrap());
+    let lanes = lanes(&remote);
+    // A lane job still needs the disconnected worker (covered by the git
+    // routing test above). Activations read the local runner without it.
+    assert!(
+        lanes
+            .activation_jobs()
+            .unwrap()
+            .find("t-0-activation-1000-1")
+            .unwrap()
+            .is_none()
+    );
+    assert!(store(lanes).can_start("flywheel").unwrap());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

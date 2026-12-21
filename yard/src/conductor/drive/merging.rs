@@ -275,6 +275,7 @@ impl Conductor<'_> {
             return Ok(true);
         }
         let spec = JobSpec {
+            edit: false,
             models: None,
             quota: Default::default(),
             not_harness: Vec::new(),

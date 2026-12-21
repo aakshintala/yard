@@ -787,7 +787,22 @@ fn json_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<serde_jso
     .transpose()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Decoded payload rows on this test thread, not rows SQLite scans.
+    static POST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn measured_post_reads<T>(read: impl FnOnce() -> T) -> (T, usize) {
+    POST_READS.with(|count| count.set(0));
+    let result = read();
+    (result, POST_READS.with(|count| count.get()))
+}
+
 pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
+    #[cfg(test)]
+    POST_READS.with(|count| count.set(count.get() + 1));
     let kind: PostKind = parsed(row, 4)?;
     let names = |index: usize| -> rusqlite::Result<Vec<String>> {
         let text: String = row.get(index)?;
@@ -951,6 +966,7 @@ pub use between::{BETWEEN_PAGE, BetweenPage};
 
 mod between;
 mod dm_threads;
+mod nav;
 mod rows;
 mod topics;
 mod write;

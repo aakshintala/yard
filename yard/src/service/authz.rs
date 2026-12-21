@@ -799,6 +799,12 @@ pub fn authorize(
             _ => refuse("set a ledger measure or outcome: only the stand-up's chair does"),
         },
         // A read of what a role's activation would be told.
+        Command::Activation {
+            command: ActivationCommand::Resume,
+        } => match who {
+            Owner | Admin => Ok(()),
+            _ => refuse("resume activations: only the owner or admin does"),
+        },
         Command::Activation { .. } | Command::Improve { .. } => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
@@ -1206,6 +1212,7 @@ pub fn always_applied(command: &Command) -> bool {
             }
             | Command::Activation {
                 command: ActivationCommand::Start { .. }
+                    | ActivationCommand::Resume
                     | ActivationCommand::Stop { .. }
                     | ActivationCommand::CompactNote
                     | ActivationCommand::Restore

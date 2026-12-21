@@ -3042,6 +3042,7 @@ mod tests {
         };
         let head = "0123456789abcdef";
         let spec = |kind: JobKind| JobSpec {
+            edit: false,
             command: None,
             models: None,
             quota: Default::default(),

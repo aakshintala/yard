@@ -41,9 +41,10 @@ pub struct SignIn {
     /// Counts the sheets' sign-ins: Cancel ends the one in flight, and its answer, when it
     /// comes, belongs to a sheet that is gone.
     epoch: u64,
-    /// How many sign-ins have given a session: a read refused with a session older than this went
-    /// without the one the owner has since signed in with, and opens no sheet.
+    /// Session generation: a read refused with an older one went without the session since given.
     signed: u64,
+    /// A kept session was restored at this generation; reads started before it must retry quietly.
+    restored: u64,
     /// How many sign-ins have come back, whether their sheet was still there or not.
     #[cfg(test)]
     landed: u32,
@@ -72,7 +73,7 @@ pub fn refused(st: &mut State, again: Again) {
     }
 }
 
-/// How many sign-ins have given a session: taken when a read starts, and given to `read_refused`.
+/// Current session generation: captured when a read starts, and advanced by sign-in or restore.
 pub fn signed(st: &State) -> u64 {
     st.signin.signed
 }
@@ -83,6 +84,9 @@ pub fn signed(st: &State) -> u64 {
 /// still being read back opens none: it went without the token.
 pub fn read_refused(st: &mut State, since: u64) {
     if since != st.signin.signed {
+        if since < st.signin.restored {
+            retry_after_restore(st);
+        }
         return;
     }
     if st.signin.restoring {
@@ -102,6 +106,14 @@ pub fn read_refused(st: &mut State, since: u64) {
             }
         }),
     );
+}
+
+fn retry_after_restore(st: &mut State) {
+    match st.top() {
+        super::Screen::Home(_) => super::home::refresh(st),
+        super::Screen::Thread(thread) => super::thread::refresh(st, thread.id),
+        _ => {}
+    }
 }
 
 /// Reads refused from now on open no sheet, as after a Cancel (the screens' tests).
@@ -235,6 +247,7 @@ pub fn added(st: &mut State) {
 /// owner has left is still its own. Then it reads the notification permission (`notify::start`).
 pub fn restore(st: &mut State) {
     let Some(origin) = st.kept() else {
+        super::home::refresh(st);
         super::notify::start(st);
         return;
     };
@@ -247,17 +260,23 @@ pub fn restore(st: &mut State) {
         move |fetch| {
             let kept = keychain.read(&service(&origin)).ok().flatten();
             let token = kept.and_then(|c| String::from_utf8(c.secret().to_vec()).ok());
-            if token.is_some() {
+            let restored = token.is_some();
+            if restored {
                 fetch.set_token(&origin, token);
             }
+            restored
         },
         // Notifications send to the console only once the session is back: before it, the push
         // address would go without it and be refused. So does how the last launch ended.
-        |st, (), _| {
+        |st, restored, _| {
             st.signin.restoring = false;
-            if std::mem::take(&mut st.signin.reread) {
-                super::home::refresh(st);
+            if restored {
+                st.signin.signed += 1;
+                st.signin.restored = st.signin.signed;
             }
+            // Home's launch reads need the kept token; never start them alongside restore.
+            st.signin.reread = false;
+            retry_after_restore(st);
             super::notify::start(st);
             send_ended(st);
         },
@@ -661,6 +680,165 @@ mod tests {
         let answer = watch.get_slow("http://yard.test/api/system").unwrap();
         assert_eq!(answer.status, 401);
         assert!(watch.refused());
+    }
+
+    #[test]
+    fn a_tokenless_read_refused_after_restore_opens_no_sheet() {
+        use rune::prefs::Prefs;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Condvar, Mutex};
+
+        struct Slow {
+            fake: Arc<Fake>,
+            started: AtomicBool,
+            returned: AtomicBool,
+            tokened: AtomicUsize,
+            release: (Mutex<bool>, Condvar),
+        }
+        impl Fetch for Slow {
+            fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+                if self.fake.token(KEPT).is_none() && !self.started.swap(true, Ordering::SeqCst) {
+                    let (lock, wake) = &self.release;
+                    let released = lock.lock().unwrap();
+                    let _ = wake
+                        .wait_timeout_while(released, std::time::Duration::from_secs(10), |r| !*r)
+                        .unwrap();
+                    self.returned.store(true, Ordering::SeqCst);
+                    return Ok(Answer {
+                        status: 401,
+                        body: r#"{"ok":false,"error":"sign_in"}"#.into(),
+                    });
+                }
+                if self.fake.token(KEPT).is_some() {
+                    self.tokened.fetch_add(1, Ordering::SeqCst);
+                }
+                self.fake.get(url)
+            }
+            fn set_token(&self, origin: &str, token: Option<String>) {
+                self.fake.set_token(origin, token);
+            }
+        }
+        let fake = console();
+        fake.require_reader();
+        let slow = Arc::new(Slow {
+            fake: Arc::clone(&fake),
+            started: AtomicBool::new(false),
+            returned: AtomicBool::new(false),
+            tokened: AtomicUsize::new(0),
+            release: (Mutex::new(false), Condvar::new()),
+        });
+        let fetch = Arc::clone(&slow);
+        let handled = Arc::new(AtomicBool::new(false));
+        let handled_in_update = Arc::clone(&handled);
+        let mut rt = runtime(&fake, Prefs::memory(), PHONE);
+        rt.update(move |st, _| {
+            st.prefs.set("origin", KEPT).unwrap();
+            keep(&st.keychain, KEPT, "tok-1").unwrap();
+            st.fetch = fetch;
+            super::super::reset(
+                st,
+                super::super::Screen::Home(super::super::home::Home::loading(KEPT.into())),
+            );
+            forward(st);
+            super::super::run(
+                st,
+                move |fetch| fetch.get(&format!("{KEPT}/api/nav")),
+                move |_, _, _| handled_in_update.store(true, Ordering::SeqCst),
+            );
+        });
+        until(&mut rt, |_| slow.started.load(Ordering::SeqCst));
+        rt.update(|st, _| restore(st));
+        until(&mut rt, |st| {
+            !st.signin.restoring && fake.token(KEPT).is_some()
+        });
+        until(&mut rt, |_| slow.tokened.load(Ordering::SeqCst) > 0);
+        let tokened_before_release = slow.tokened.load(Ordering::SeqCst);
+        *slow.release.0.lock().unwrap() = true;
+        slow.release.1.notify_all();
+        until(&mut rt, |_| {
+            slow.returned.load(Ordering::SeqCst)
+                && handled.load(Ordering::SeqCst)
+                && slow.tokened.load(Ordering::SeqCst) > tokened_before_release
+        });
+        assert!(
+            !read(&mut rt, open),
+            "a tokenless read opened sign-in after restore"
+        );
+        assert!(
+            read(&mut rt, home_ready),
+            "Home did not read again with the kept token"
+        );
+    }
+
+    #[test]
+    fn a_notification_launch_read_refused_after_restore_retries_the_thread_without_a_sheet() {
+        use rune::prefs::Prefs;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::{Condvar, Mutex};
+
+        struct Slow {
+            fake: Arc<Fake>,
+            started: AtomicBool,
+            returned: AtomicBool,
+            release: (Mutex<bool>, Condvar),
+        }
+        impl Fetch for Slow {
+            fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+                if self.fake.token(KEPT).is_none() {
+                    self.started.store(true, Ordering::SeqCst);
+                    let (lock, wake) = &self.release;
+                    let released = lock.lock().unwrap();
+                    let _ = wake
+                        .wait_timeout_while(released, std::time::Duration::from_secs(3), |r| !*r)
+                        .unwrap();
+                    self.returned.store(true, Ordering::SeqCst);
+                    return Ok(Answer {
+                        status: 401,
+                        body: r#"{"ok":false,"error":"sign_in"}"#.into(),
+                    });
+                }
+                self.fake.get(url)
+            }
+            fn set_token(&self, origin: &str, token: Option<String>) {
+                self.fake.set_token(origin, token);
+            }
+        }
+
+        let fake = console();
+        fake.require_reader();
+        let slow = Arc::new(Slow {
+            fake: Arc::clone(&fake),
+            started: AtomicBool::new(false),
+            returned: AtomicBool::new(false),
+            release: (Mutex::new(false), Condvar::new()),
+        });
+        let fetch = Arc::clone(&slow);
+        let mut rt = runtime(&fake, Prefs::memory(), PHONE);
+        rt.update(move |st, _| {
+            st.prefs.set("origin", KEPT).unwrap();
+            keep(&st.keychain, KEPT, "tok-1").unwrap();
+            st.fetch = fetch;
+            forward(st);
+            super::super::notify::pressed(st, Some(10));
+        });
+        until(&mut rt, |_| slow.started.load(Ordering::SeqCst));
+        rt.update(|st, _| restore(st));
+        until(&mut rt, |st| {
+            !st.signin.restoring && fake.token(KEPT).is_some()
+        });
+        let release_start = read(&mut rt, |st| st.ran);
+        *slow.release.0.lock().unwrap() = true;
+        slow.release.1.notify_all();
+        until(&mut rt, |st| {
+            slow.returned.load(Ordering::SeqCst)
+                && st.ran > release_start
+                && matches!(st.top(), Screen::Thread(t) if !t.reading && matches!(t.read, super::super::thread::Read::Ready(_)))
+        });
+        assert!(!read(&mut rt, open), "the notification tap opened sign-in");
+        assert!(read(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Thread(t) if t.id == 10)
+        ));
     }
 
     #[test]

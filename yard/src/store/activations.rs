@@ -444,6 +444,8 @@ pub enum Exit {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ended {
     pub log: Option<String>,
+    /// Last stderr line, read by the local activation runner for the host hold.
+    pub startup_error: Option<String>,
     /// The job's reported total; None when it reported none.
     pub tokens: Option<u64>,
     pub tokens_in: Option<u64>,
@@ -1040,6 +1042,9 @@ impl Store {
     /// day unless it is uncapped. The first held start of a role in a day
     /// alerts `owner`, once (D-169-1, 2).
     pub fn startable_activations(&self) -> Result<Vec<Activation>, StoreError> {
+        if self.activations_held()? {
+            return Ok(Vec::new());
+        }
         let tx = self.transaction()?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running')
@@ -1548,6 +1553,7 @@ impl Store {
             Exit::Interrupted => EndReason::Interrupted,
             Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
         };
+        self.activation_host_ended(reason, ended)?;
         if reason == EndReason::Settled
             && let Ok(subject) = row.subject()
             && subject.kind == SubjectKind::Post

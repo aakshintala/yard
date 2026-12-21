@@ -35,11 +35,12 @@ pub struct EditAsk {
 /// Start an edit job `caller` runs (the chief or `owner`; `yard job run
 /// --edit`): the same admission as [`super::run_caller_helper`], then a
 /// fresh worktree of `ask.repo` on a new branch `job/<id>` from its base,
-/// made by `git` (yardd's own clone), and the job in it until the normal
-/// job timeout. The job keeps every helper rule (`YARD_DELEGATED`, no
-/// token), and its worktree holds no credential: only yardd pushes, after
-/// it ended. A repo the config does not name is refused; a worktree that
-/// cannot be made ends the job failed.
+/// made by `git` on the service host (its runner when worker-backed),
+/// and the job in it until the normal job timeout. The job keeps every
+/// helper rule (`YARD_DELEGATED`, no token), and its worktree holds no
+/// credential: only the service host's protected Git pushes after it ended.
+/// A repo the config does not name is refused; a worktree that cannot be
+/// made ends the job failed.
 #[allow(clippy::too_many_arguments)]
 pub fn run_edit_helper(
     store: &Store,
