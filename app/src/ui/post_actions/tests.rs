@@ -658,6 +658,64 @@ fn forward_picker_label_starts_at_the_list_row_inset() {
 }
 
 #[test]
+fn forward_picker_row_shows_hover_press_and_takes_keyboard_focus() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, WIDE, 90);
+    hover(&mut rt, "acts-91");
+    crate::ui_tests::tap(&mut rt, "acts-91-forward");
+    frames(&mut rt, 2);
+    let mut keyboard_focused = false;
+    for _ in 0..30 {
+        press(&mut rt, Key::Tab);
+        if crate::ui_tests::on_screen(&rt)
+            .iter()
+            .any(|e| e.key.as_deref() == Some("forward-0") && e.focused)
+        {
+            keyboard_focused = true;
+            break;
+        }
+    }
+    assert!(
+        keyboard_focused,
+        "Tab reaches the first forward destination"
+    );
+
+    let [x, y, w, h] = rect(&rt, "forward-0");
+    let sample = |rt: &mut Runtime<State>| {
+        let (width, _, pixels) = rt
+            .capture_subtree_pixels("kit-root")
+            .unwrap()
+            .to_rgba()
+            .unwrap();
+        let scale = width as f32 / rect(rt, "kit-root")[2];
+        let row = ((y + h / 2.0) * scale) as usize;
+        let column = ((x + w - 12.0) * scale) as usize;
+        let at = (row * width as usize + column) * 4;
+        pixels[at..at + 4].to_vec()
+    };
+    rt.pointer_move(0.0, 0.0);
+    frames(&mut rt, 10);
+    let idle = sample(&mut rt);
+    hover(&mut rt, "forward-0");
+    frames(&mut rt, 10);
+    let hovered = sample(&mut rt);
+    rt.pointer_down(x + w - 12.0, y + h / 2.0);
+    frames(&mut rt, 10);
+    let pressed = sample(&mut rt);
+    // Headless light-theme colours at a clear point in the row, away from text and the ring.
+    for (actual, expected, state) in [
+        (idle, [235, 237, 239, 255], "unhovered"),
+        (hovered, [224, 225, 228, 255], "hover"),
+        (pressed, [213, 215, 218, 255], "pressed"),
+    ] {
+        assert!(
+            actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 4),
+            "{state} row colour: {actual:?}, expected near {expected:?}"
+        );
+    }
+}
+
+#[test]
 fn forward_picker_rows_match_the_sidebar_inset_on_mac_and_iphone() {
     for (size, drawing) in [
         (WIDE, "forward-picker-mac"),
