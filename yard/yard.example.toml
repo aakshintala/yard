@@ -697,6 +697,14 @@ github_call_days = 30
 stale_hours = 4
 absent_minutes = 30
 
+# Each repo's status note (docs/design/roles.md, section 3, The status
+# note): every every_hours, while the repo has had pipeline activity since
+# its last note, yardd starts one `status` activation for the repo's role,
+# when that role has activations on. 0 turns the schedule off; `yard status
+# --note <repo>` still starts one.
+[status]
+every_hours = 4
+
 # Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
 # 15): each key names a configured role, or a list of them where the first
 # takes the alert and the rest get a copy. The owner gets one when the role is

@@ -319,6 +319,12 @@ Before, on the coordinator (12-19): 120 activations cost $48.39, about $0.40 eac
 
 The cache lifetime stays 1 hour (D-1164-1, 2c). The 5-minute and 1-hour entries are kept apart: switching one session's lifetime rewrote all 29,860 tokens. With the fixed part in the system prompt, it is one 1-hour entry the role's activations share, read at $0.20 a million. A 5-minute activation would write that prefix again, about 25k tokens or $0.12 more, whenever no activation of the role ran in the last 5 minutes. All it saves is on the subject, about 8k tokens at $3 a million less: $0.024 an activation, under the $0.03 D-1164-1 set. Only ticketless commitment and wake firings are never resumed (roles.md section 10), and they cost $3.59 of the coordinator's day.
 
+### A status activation's prompt: the facts pack
+
+A `status` activation (roles.md section 3, "The status note"; t-1181) launches like any other, stripped, and its prompt is built so the session needs no tool call to find its facts. Its fixed part, sent as `system.md`, is `briefs/status.md` (the rules and the template, 6,000 bytes at most), the authority file and the charter. Its prompt is the repo's facts pack, which `yardd` assembles from the store when the brief is built (`Store::status_facts`): owner cards and parks owed to the owner, merge holds, parked tickets with their park line, open milestone gates, tickets that parked or failed the same way twice or more in 7 days, the repo's cost in the last 24 hours against the daily mean of the 7 days before, the `visible` tickets merged since the last settled note with their summaries, and one line of counts per milestone. The pack is held whole up to 24,000 bytes; every list item is one line cut to a few hundred bytes and no list drops an entry, so the cap is the only bound. No lessons, commitments, headlines, journal or factory lines are added: a note is one read and at most one post, so the role's other parts would be paid for and not used.
+
+The repo's role writes one note per pack, so every pack is a fresh session (roles.md section 10, Sessions): a fixed part shared with the role's other activations is read from the cache, and the pack is the only part written. UNVERIFIED: that a status activation costs under $0.50 on the live store; nobody has measured one yet.
+
 ## A daily canary
 
 The harness crate's drivers are checked once a day with one real session each by the canary of `docs/design/eval.md`, section 12.
@@ -339,6 +345,7 @@ The harness crate's drivers are checked once a day with one real session each by
 | identities.md section 2 | The `owner` token, and who may run `yard job run` |
 | roles.md section 6, "The cached block" | The brief's fixed part is the system prompt of an activation on Claude Code, launched stripped (An activation's launch) |
 | roles.md section 1 | An activation on Claude Code launches with one `--settings` file holding the owner's auto-mode rules, the authority file and `cleanupPeriodDays` (An activation's launch) |
+| roles.md section 3, "The status note" | A `status` activation's prompt is its facts pack, and its fixed part is `briefs/status.md`, the authority file and the charter (A status activation's prompt) |
 | roles.md section 7 | Which harness runs a role's job is set by `[harness.<name>]` |
 | roles.md section 10, Boundaries | The posts of an activation's subject reach it while it runs (section 2). Everything else still arrives at a boundary |
 | roles.md section 10, Looking things up | The session log of section 3, and its commands |

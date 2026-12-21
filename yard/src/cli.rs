@@ -754,7 +754,7 @@ fn reads_only(command: &Command) -> bool {
         | Command::Search { .. }
         | Command::Pipeline { .. }
         | Command::Stats { .. } => true,
-        Command::Status(StatusArgs { role, .. }) => role.is_none(),
+        Command::Status(StatusArgs { role, note, .. }) => role.is_none() && note.is_none(),
         Command::Ticket { command } => {
             matches!(command, TicketCommand::Show(_) | TicketCommand::List(_))
         }
@@ -1763,9 +1763,18 @@ pub fn execute_store_on(
             settings_command(command, store, config, crate::store::ADMIN)
         }
         Command::Status(StatusArgs {
+            note: Some(repo),
+            by,
+            ..
+        }) => {
+            let id = store.note_status(repo, named(by)?)?;
+            Output::new(json!({ "activation": id, "repo": repo }), format!("A-{id}"))
+        }
+        Command::Status(StatusArgs {
             role: Some(role),
             doing,
             waiting,
+            ..
         }) => {
             let status = store.set_role_status(
                 &config.role_names(),
