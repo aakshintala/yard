@@ -251,6 +251,57 @@ fn closed_ticket_copy_ends_primary_alert_and_owner_card() {
 }
 
 #[test]
+fn answered_alert_on_closed_ticket_is_cleared_at_next_sweep() {
+    for (copy, batched) in [(false, false), (true, false), (false, true), (true, true)] {
+        let h = routed(if copy {
+            "host = [\"switchyard\", \"flywheel\"]"
+        } else {
+            "host = \"flywheel\""
+        });
+        if copy {
+            h.store.waiter_opened("switchyard", None).unwrap();
+        }
+        let t = ticket(&h.store, "answered closed ticket", &[]).id;
+        let primary = raise(&h, AlertKind::Host, "host answered closed", Some(t));
+        let [role_post] = to(&h, ROLE).try_into().unwrap();
+        let owner = h
+            .store
+            .hand_alert(
+                primary.id,
+                if copy { "switchyard" } else { ROLE },
+                "needs hands",
+            )
+            .unwrap();
+        if batched {
+            let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+            h.clock.advance(Duration::from_millis(ms as u64));
+            h.store.sweep_alerts().unwrap();
+            let [row] = h.rows().try_into().unwrap();
+            h.store
+                .end_activation(row.id, Exit::Timeout, &Ended::default())
+                .unwrap();
+        }
+        h.post(ROLE, "", PostKind::Post, Some(role_post.id));
+        assert!(h.store.alert_delivery_answered(role_post.id).unwrap());
+        h.store.close_ticket(t).unwrap();
+        let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+        h.clock.advance(Duration::from_millis(ms as u64));
+        h.store.sweep_alerts().unwrap();
+        assert!(
+            h.store
+                .open_alert("host answered closed")
+                .unwrap()
+                .is_none()
+        );
+        for post in [primary.id, role_post.id, owner.id] {
+            assert!(!h.store.topic(post).unwrap().open);
+        }
+        h.clock.advance(Duration::from_secs(61 * 60));
+        assert!(h.store.alert_owner_quiet(60).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn a_running_role_gets_its_alert_as_a_root_and_one_activation() {
     let h = routed("host = \"flywheel\"");
     let alert = raise(&h, AlertKind::Host, "host box", None);

@@ -259,6 +259,79 @@ fn compacted_batch_posts_writes_without_an_immediate_retry() {
 }
 
 #[test]
+fn alert_batch_answered_after_startable_read_does_not_launch() {
+    let h = harness("");
+    let (_, post) = alert(&h, "answered at launch");
+    boundary(&h);
+    h.store.sweep_alerts().unwrap();
+    let [row] = h.store.startable_activations().unwrap().try_into().unwrap();
+    h.post(ROLE, "", PostKind::Post, Some(post));
+    assert!(!start(&h.store, &h.config, &h.jobs, &row).unwrap());
+    assert!(h.jobs.started().is_empty());
+    assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
+}
+
+#[test]
+fn second_review_reply_and_ticket_post_leave_alert_open_until_approval() {
+    for (reminder, action) in [false, true].into_iter().flat_map(|reminder| {
+        [
+            "reply",
+            "post",
+            "unparked",
+            "job.stopped",
+            "findings.settled",
+            "close.requested",
+        ]
+        .into_iter()
+        .map(move |action| (reminder, action))
+    }) {
+        let h = harness("");
+        let t = ticket(&h.store, "review", &[]).id;
+        let ask = crate::store::second_review::SecondReviewAsk {
+            ticket: t,
+            title: "Review the head",
+            pr: None,
+            head: "abc",
+            paths: &[],
+            check: &[],
+            role: ROLE,
+        };
+        let post = if reminder {
+            h.store.second_review_late_alert(&ask)
+        } else {
+            h.store.second_review_alert(&ask)
+        }
+        .unwrap()
+        .unwrap();
+        let [id] = h.tick().try_into().unwrap();
+        match action {
+            "reply" => {
+                h.post(ROLE, "", PostKind::Post, Some(post.id));
+            }
+            "post" => {
+                h.post_on(ROLE, "all", t);
+            }
+            name => {
+                h.store.append_event(t, name, &json!({"by": ROLE})).unwrap();
+            }
+        }
+        assert_eq!(
+            h.store.alert_delivery_answered(post.id).unwrap(),
+            action == "reply"
+        );
+        h.store
+            .end_activation(id, Exit::Job { succeeded: true }, &Ended::default())
+            .unwrap();
+        assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
+        assert!(h.store.topic(post.id).unwrap().open);
+        h.store
+            .resolve_second_review_of(t, "abc", "approved")
+            .unwrap();
+        assert!(!h.store.topic(post.id).unwrap().open);
+    }
+}
+
+#[test]
 fn second_review_and_its_reminder_are_immediate_without_sweeping_pending_alerts() {
     let h = harness("");
     let (t, pending) = alert(&h, "pending");
@@ -281,7 +354,9 @@ fn second_review_and_its_reminder_are_immediate_without_sweeping_pending_alerts(
     h.post(ROLE, "", PostKind::Post, Some(review.id));
     assert_eq!(h.tick(), vec![rows[1].id]);
     assert!(!h.store.alert_delivery_answered(pending).unwrap());
-    assert_eq!(h.rows().len(), 2);
+    let after = h.rows();
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[2].retry_of, Some(rows[0].id));
 }
 
 #[test]

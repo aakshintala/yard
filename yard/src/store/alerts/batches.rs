@@ -11,8 +11,10 @@ impl Store {
     /// Restore the immediate exception after its card was written, in the
     /// card writer's transaction. No pending alerts are pulled forward.
     pub(crate) fn immediate_review_alert(&self, post: &Post) -> Result<(), StoreError> {
-        self.conn
-            .execute("DELETE FROM alert_delivery WHERE post = ?1", [post.id])?;
+        self.conn.execute(
+            "UPDATE alert_delivery SET batched = 0 WHERE post = ?1",
+            [post.id],
+        )?;
         if !self.routing.activating.contains_key(&post.addressee)
             || self.routing.unbudgeted.contains(&post.addressee)
         {
@@ -33,9 +35,19 @@ impl Store {
     pub fn sweep_alerts(&self) -> Result<(), StoreError> {
         let boundary = self.now().0.div_euclid(600_000) * 600_000;
         self.joined(|| {
+            // Delivery does not resolve an alert: closed tickets must also
+            // clear alerts whose recipients already replied.
+            let closed = self.conn.prepare(
+                "SELECT d.post FROM alert_delivery d JOIN posts p ON p.id = d.post
+                 JOIN tickets t ON t.id = p.ticket WHERE t.state = 'closed'"
+            )?.query_map([], |row| row.get::<_, i64>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for post in closed {
+                self.batch_alert_current(post)?;
+            }
             let mut stmt = self.conn.prepare(
                 "SELECT d.role, d.post FROM alert_delivery d JOIN posts p ON p.id = d.post
-                 WHERE d.answered_by IS NULL AND p.at <= ?1
+                 WHERE d.batched = 1 AND d.answered_by IS NULL AND p.at <= ?1
                  AND NOT EXISTS (SELECT 1 FROM alert_batch_members m JOIN alert_batches b ON b.id = m.batch
                    WHERE m.post = d.post AND (b.ended_at IS NULL OR b.ended_at > ?1)) ORDER BY d.role, d.post")?;
             let pending = stmt.query_map([boundary], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
@@ -103,7 +115,7 @@ impl Store {
     }
     /// Register a yardd alert for a role, preserving any explicit reply that
     /// predates registration. Returns false for a post that is not such an alert.
-    /// Immediate second-review alerts must not be registered by the dispatcher.
+    /// Immediate second-review alerts remain registered but are marked non-batched.
     pub fn track_alert_delivery(&self, post: i64, role: &str) -> Result<bool, StoreError> {
         self.conn.execute(
             "INSERT OR IGNORE INTO alert_delivery (post, role, answered_by)
