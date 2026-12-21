@@ -13,6 +13,8 @@ Screens are built at once, each against fixtures (`yard/docs/design/app.md`, Tic
 
 ## Check
 
+Run every Cargo command from inside `app/`, never from the repo root with `--manifest-path app/Cargo.toml`. That form uses the root toolchain instead of `app/rust-toolchain.toml`; `no matching package named `rune` found` is the sign Cargo ran from the wrong directory, not that the host is broken. For a slot, use `yard slot run -- sh -c 'cd app && cargo test --locked <filter>'`.
+
 ```sh
 cd app
 cargo fmt --check
