@@ -1123,19 +1123,15 @@ pub(crate) mod tests {
     fn pulling_a_channel_starts_a_read_and_waits_for_it() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, "channel-identities");
-        rt.update(|st, _| {
-            load(st, None);
+        fake.hold_reads("/api/topics?work=identities&state=any&order=started");
+        rt.update(|st, tx| {
             let Screen::Channel(c) = st.top_mut() else { panic!("channel") };
-            assert!(c.fresh.is_some());
-            let before = c.round;
             c.reach.set(Some([-64.0, 0.0]));
-            assert!(pulled(st));
-            let Screen::Channel(c) = st.top_mut() else { panic!("channel") };
-            assert_eq!(c.round, before + 1);
-            assert!(c.pull_busy);
-            c.pull_armed = true;
-            assert!(!pulled(st));
+            crate::ui::poll(st, st.clock, tx);
         });
+        until(&mut rt, |_| fake.blocked() > 0);
+        assert!(has(&rt, "channel-pull-spinner"));
+        fake.release_reads();
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.pull_busy));
     }
 

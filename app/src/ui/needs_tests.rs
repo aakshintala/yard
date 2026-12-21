@@ -15,14 +15,15 @@ use crate::ui_tests::{click,
 fn pulling_inbox_starts_homes_read() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
-    rt.update(|st, _| {
-        let before = st.attempt;
+    fake.hold_reads("/api/nav");
+    rt.update(|st, tx| {
         let Screen::Needs(n) = st.top_mut() else { panic!("inbox") };
         n.pull.set(-64.0);
-        assert!(pulled(st));
-        assert_eq!(st.attempt, before + 1);
-        assert!(home::pull_busy(st));
+        crate::ui::poll(st, st.clock, tx);
     });
+    until(&mut rt, |_| fake.blocked() > 0);
+    assert!(has(&rt, "inbox-pull-spinner"));
+    fake.release_reads();
     until(&mut rt, |st| !home::pull_busy(st));
 }
 

@@ -52,21 +52,17 @@ fn draft_text(rt: &mut Runtime<State>) -> String {
 fn pulling_a_thread_starts_a_read_and_waits_for_it() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 10);
-    rt.update(|st, _| {
-        refresh(st, 10);
+    fake.hold_reads("/api/topics/10");
+    rt.update(|st, tx| {
         let Screen::Thread(t) = st.top_mut() else { panic!("thread") };
-        assert!(t.reading);
-        let before = t.seq;
         let (mut pos, laid) = t.scroll.get();
         pos.offset[1] = -64.0;
         t.scroll.set((pos, laid));
-        assert!(pulled(st));
-        let Screen::Thread(t) = st.top_mut() else { panic!("thread") };
-        assert_eq!(t.seq, before + 1);
-        assert!(t.pull_busy);
-        t.pull_armed = true;
-        assert!(!pulled(st));
+        crate::ui::poll(st, st.clock, tx);
     });
+    until(&mut rt, |_| fake.blocked() > 0);
+    assert!(has(&rt, "thread-pull-spinner"));
+    fake.release_reads();
     until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy));
 }
 
