@@ -17,8 +17,8 @@ use super::channel::{self, Place};
 use super::stub::Stub;
 use super::{Device, Screen, State, field, mark, needs, open_about};
 use crate::client::inbox::{self, Unread};
-use crate::client::needs_you::{self, NeedsYou, Owed};
 use crate::client::nav::{self, Nav};
+use crate::client::needs_you::{self, NeedsYou, Owed};
 use crate::client::topics::Channel;
 use crate::profile;
 
@@ -76,7 +76,8 @@ pub struct Home {
     more: bool,
     /// What Needs you's and Inbox's reads of this pass answered before the nav did.
     early: Early,
-    pub(super) needs_pending: bool,
+    pub(crate) needs_pending: bool,
+    pub(crate) unread_pending: bool,
 }
 
 /// The optional reads of a pass that landed before its nav: `Some(None)` is one that failed.
@@ -127,6 +128,7 @@ impl Home {
             more: false,
             early: Early::default(),
             needs_pending: false,
+            unread_pending: false,
         }
     }
 
@@ -161,7 +163,15 @@ pub(super) fn origin(st: &mut State) -> Option<String> {
 
 /// Whether Home's read is out.
 pub(crate) fn reading(st: &State) -> bool {
-    st.screens.iter().any(|(_, s)| matches!(s, Screen::Home(h) if h.reading.is_some()))
+    st.screens
+        .iter()
+        .any(|(_, s)| matches!(s, Screen::Home(h) if h.reading.is_some()))
+}
+
+/// Whether every Home read in this pass has landed.
+#[cfg(test)]
+pub(crate) fn settled(st: &State) -> bool {
+    st.screens.iter().all(|(_, s)| !matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading) || h.reading.is_some() || h.needs_pending || h.unread_pending))
 }
 
 /// The nav Home last read, when it has one.
@@ -180,8 +190,16 @@ pub(super) fn unread_mut<'a>(st: &'a mut State, place: &Place) -> Option<&'a mut
     let nav = &mut lists.nav;
     match place {
         Place::Channel(Channel::General, _) => Some(&mut nav.general.unread),
-        Place::Channel(Channel::Work(slug), _) => nav.works.iter_mut().find(|w| w.slug == *slug).map(|w| &mut w.unread),
-        Place::Role(role) => nav.direct.iter_mut().find(|d| d.role == *role).map(|d| &mut d.unread),
+        Place::Channel(Channel::Work(slug), _) => nav
+            .works
+            .iter_mut()
+            .find(|w| w.slug == *slug)
+            .map(|w| &mut w.unread),
+        Place::Role(role) => nav
+            .direct
+            .iter_mut()
+            .find(|d| d.role == *role)
+            .map(|d| &mut d.unread),
     }
 }
 
@@ -203,7 +221,12 @@ pub(super) fn role_names(st: &mut State) -> Vec<String> {
         return Vec::new();
     };
     let mut roles: Vec<String> = nav.direct.iter().map(|d| d.role.clone()).collect();
-    let more: Vec<String> = nav.roles.keys().filter(|r| !roles.contains(r)).cloned().collect();
+    let more: Vec<String> = nav
+        .roles
+        .keys()
+        .filter(|r| !roles.contains(r))
+        .cloned()
+        .collect();
     roles.extend(more);
     roles
 }
@@ -356,6 +379,7 @@ fn reread(st: &mut State) {
     home.reading = Some(next);
     home.early = Early::default();
     home.needs_pending = true;
+    home.unread_pending = true;
     home.since = clock;
     home.skipped = 0;
     let origin = home.origin.clone();
@@ -365,7 +389,12 @@ fn reread(st: &mut State) {
     // (t-1189, P-9450).
     let get = |fetch: &dyn crate::client::Fetch, origin: &str| {
         let nav = nav::get(fetch, origin)?;
-        Ok(Lists { tickets: nav.open_tickets, nav, needs: None, unread: None })
+        Ok(Lists {
+            tickets: nav.open_tickets,
+            nav,
+            needs: None,
+            unread: None,
+        })
     };
     super::read(st, origin, get, |st, _, answer| {
         let Some(home) = find(st) else {
@@ -431,8 +460,18 @@ fn reread(st: &mut State) {
         }
     });
     let origin = find(st).map(|h| h.origin.clone()).unwrap_or_default();
-    super::part(st, origin.clone(), |f, o| needs_you::get(f, o), needs_landed);
-    super::part(st, origin, |f, o| inbox::get(f, o).map(|i| i.unread), unread_landed);
+    super::part(
+        st,
+        origin.clone(),
+        |f, o| needs_you::get(f, o),
+        needs_landed,
+    );
+    super::part(
+        st,
+        origin,
+        |f, o| inbox::get(f, o).map(|i| i.unread),
+        unread_landed,
+    );
 }
 
 /// Needs you's read of this pass landed (`None`: it failed and the last list stays).
@@ -454,6 +493,7 @@ fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
 /// Inbox's Unread read of this pass landed.
 fn unread_landed(st: &mut State, got: Option<Vec<Unread>>) {
     let Some(home) = find(st) else { return };
+    home.unread_pending = false;
     let Read::Ready(lists) = &mut home.read else {
         home.early.unread = Some(got);
         return;
@@ -468,10 +508,17 @@ fn unread_landed(st: &mut State, got: Option<Vec<Unread>>) {
 /// Inbox when it was asked for before they were read.
 fn land_needs(st: &mut State) {
     let Some(home) = find(st) else { return };
-    let Read::Ready(lists) = &home.read else { return };
+    let Read::Ready(lists) = &home.read else {
+        return;
+    };
     let Some(n) = &lists.needs else { return };
-    let (owed, nav, unread) = (n.topics.clone(), lists.nav.clone(), lists.unread.clone());
-    needs::land(st, &owed, unread.as_deref(), &nav);
+    let (owed, nav, unread, pending) = (
+        n.topics.clone(),
+        lists.nav.clone(),
+        lists.unread.clone(),
+        home.unread_pending,
+    );
+    needs::land(st, &owed, unread.as_deref(), &nav, pending);
     if find(st).is_some_and(|h| std::mem::take(&mut h.want_inbox)) {
         open_needs(st);
     }
@@ -531,7 +578,11 @@ fn trouble(t: &crate::client::system::Trouble) -> String {
     let who = name(t.role.as_deref().unwrap_or_default());
     if t.kind == "backup_push" {
         let n = t.count;
-        let places = if n == 1 { "destination" } else { "destinations" };
+        let places = if n == 1 {
+            "destination"
+        } else {
+            "destinations"
+        };
         format!(
             "The nightly backup push has failed at {n} {places} since {}.",
             hm(t.since)
@@ -620,7 +671,10 @@ fn header(home: &Home, phone: bool, k: &Kit) -> El {
         .lh(k.text_size(34.0)),
         false => k.ty.body_medium,
     };
-    let title = text("Yard").font(font).color(k.c.text_base).key("home-title");
+    let title = text("Yard")
+        .font(font)
+        .color(k.c.text_base)
+        .key("home-title");
     let mut top = row().w_full().gap(8.0).center_y().child(title);
     // No dot until a read has answered: before that yard is not known to run.
     if home.down || matches!(home.read, Read::Ready(_)) {
@@ -660,7 +714,9 @@ pub(super) fn list_row(key: String, label: String) -> El {
 }
 
 fn count(n: u32, k: &Kit) -> El {
-    text(n.to_string()).font(k.ty.small_medium).color(k.c.text_base)
+    text(n.to_string())
+        .font(k.ty.small_medium)
+        .color(k.c.text_base)
 }
 
 pub(super) fn heading(words: &str, k: &Kit) -> El {
@@ -721,11 +777,16 @@ fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
             let Some(origin) = find(st).map(|h| h.origin.clone()) else {
                 return;
             };
-            super::places::route(st, id, |st| super::thread::open(st, origin, id, title.clone()))
+            super::places::route(st, id, |st| {
+                super::thread::open(st, origin, id, title.clone())
+            })
         }),
     };
     let shown = match t.direct() {
-        Some(role) => t.direct_thread.as_ref().map_or_else(|| name(role), |d| d.title.clone()),
+        Some(role) => t
+            .direct_thread
+            .as_ref()
+            .map_or_else(|| name(role), |d| d.title.clone()),
         None => t.title.clone(),
     };
     let named = t.title.clone();
@@ -733,12 +794,16 @@ fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
     press_row(format!("owed-{id}"), shown, open)
         // A long press or a right click opens the thread's ⋯; rows in lists have no swipe
         // (console-api.md, app.md).
-        .on_long_press(move |st: &mut State, e: rune::PointerEvent, _tx: &mut rune::Tx| {
-            super::thread::menu::open_at(st, id, named.clone(), [e.window_x, e.window_y])
-        })
-        .on_secondary_press(move |st: &mut State, p: rune::PointerPress, _tx: &mut rune::Tx| {
-            super::thread::menu::open_at(st, id, right.clone(), [p.x, p.y])
-        })
+        .on_long_press(
+            move |st: &mut State, e: rune::PointerEvent, _tx: &mut rune::Tx| {
+                super::thread::menu::open_at(st, id, named.clone(), [e.window_x, e.window_y])
+            },
+        )
+        .on_secondary_press(
+            move |st: &mut State, p: rune::PointerPress, _tx: &mut rune::Tx| {
+                super::thread::menu::open_at(st, id, right.clone(), [p.x, p.y])
+            },
+        )
         .center_y()
         .children(owed_parts(t, nav, false, full, line, k))
 }
@@ -755,11 +820,18 @@ pub(super) fn owed_parts(
 ) -> [El; 3] {
     let title = if dim { k.c.text_muted } else { k.c.text_base };
     let shown = match t.direct() {
-        Some(role) => t.direct_thread.as_ref().map_or_else(|| name(role), |d| d.title.clone()),
+        Some(role) => t
+            .direct_thread
+            .as_ref()
+            .map_or_else(|| name(role), |d| d.title.clone()),
         None => t.title.clone(),
     };
     let title_text = text(shown).font(k.ty.ui).color(title);
-    let title_text = if full { title_text.wrap() } else { title_text.fit(k) };
+    let title_text = if full {
+        title_text.wrap()
+    } else {
+        title_text.fit(k)
+    };
     [
         mark::view(
             nav.mark(&t.asked_by),
@@ -777,7 +849,11 @@ pub(super) fn owed_parts(
             .child(
                 text(match t.direct() {
                     Some(_) => format!("{} in Direct", name(&t.asked_by)),
-                    None => format!("{} in {}", name(&t.asked_by), channel(nav, t.work.as_deref())),
+                    None => format!(
+                        "{} in {}",
+                        name(&t.asked_by),
+                        channel(nav, t.work.as_deref())
+                    ),
                 })
                 .font(k.ty.small)
                 .color(k.c.text_muted)
@@ -850,6 +926,7 @@ pub(crate) fn open_needs(st: &mut State) {
     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
     let mut screen = needs::Needs::new(owed, nav);
     screen.unread = lists.unread.clone();
+    screen.unread_pending = home.unread_pending;
     super::open_place(st, Screen::Needs(screen));
 }
 
@@ -894,7 +971,7 @@ pub(super) fn open_kept(st: &mut State) -> bool {
     let Read::Ready(lists) = &home.read else {
         return false;
     };
-    if home.opened || home.reading.is_some() {
+    if home.opened || home.reading.is_some() || (kept == "inbox" && home.needs_pending) {
         return false;
     }
     if !home.waited {
@@ -1008,7 +1085,11 @@ fn direct(nav: &Nav, k: &Kit) -> El {
             ))
             .child(
                 text(shown)
-                    .font(if d.unread > 0 { k.ty.ui_medium } else { k.ty.ui })
+                    .font(if d.unread > 0 {
+                        k.ty.ui_medium
+                    } else {
+                        k.ty.ui
+                    })
                     .color(k.c.text_base)
                     .grow(1.0)
                     .fit(k),
@@ -1029,20 +1110,43 @@ fn direct(nav: &Nav, k: &Kit) -> El {
 /// rest by latest post, and six are shown before "More channels" (console-api.md, The phone).
 fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
     let g = &nav.general;
-    let mut rows = vec![("general", Channel::General, "#", "General".to_string(), g.unread, g.needs_you, g.last_at)];
+    let mut rows = vec![(
+        "general",
+        Channel::General,
+        "#",
+        "General".to_string(),
+        g.unread,
+        g.needs_you,
+        g.last_at,
+    )];
     for kind in ["work", "stream"] {
-        let mut works: Vec<_> = nav.works.iter().filter(|w| w.kind == kind && !w.hidden).collect();
+        let mut works: Vec<_> = nav
+            .works
+            .iter()
+            .filter(|w| w.kind == kind && !w.hidden)
+            .collect();
         works.sort_by_key(|w| std::cmp::Reverse(w.last_at));
         let sign = if kind == "work" { "◇" } else { "≈" };
         rows.extend(works.into_iter().map(|w| {
             let channel = Channel::Work(w.slug.clone());
-            (w.slug.as_str(), channel, sign, w.name.clone(), w.unread, w.needs_you, w.last_at)
+            (
+                w.slug.as_str(),
+                channel,
+                sign,
+                w.name.clone(),
+                w.unread,
+                w.needs_you,
+                w.last_at,
+            )
         }));
     }
     if more.is_some() {
         rows.sort_by_key(|r| (r.4 == 0 && r.5 == 0, std::cmp::Reverse(r.6)));
     }
-    let (long, n) = (rows.len() > 6, if more == Some(false) { 6 } else { usize::MAX });
+    let (long, n) = (
+        rows.len() > 6,
+        if more == Some(false) { 6 } else { usize::MAX },
+    );
     let rows = rows.into_iter().take(n);
     // The heading, with "+" for a new channel beside it (app.md, "New channel").
     let add = super::icons::glyph(&super::icons::PLUS, "New channel")
@@ -1051,7 +1155,11 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
         .key("channels-new");
     // On the Mac the "+" shows while the heading or a row is hovered or it has focus; a touch
     // screen has no hover, so the phone always draws it.
-    let add = if hover { add.group_opacity(0.0, 1.0) } else { add };
+    let add = if hover {
+        add.group_opacity(0.0, 1.0)
+    } else {
+        add
+    };
     // Pinned over the heading's right end, so the rows under it keep their places.
     let head = el()
         .w_full()
@@ -1085,17 +1193,36 @@ fn channels(nav: &Nav, more: Option<bool>, k: &Kit, hover: bool) -> El {
         out = out.child(line);
     }
     if let Some(more) = more.filter(|_| long) {
-        let label = if more { "Fewer channels" } else { "More channels" };
+        let label = if more {
+            "Fewer channels"
+        } else {
+            "More channels"
+        };
         let flip = |st: &mut State| find(st).into_iter().for_each(|h| h.more = !h.more);
         out = out.child(
-            press_row("channels-more".into(), label.into(), flip)
-                .child(text(label).font(k.ty.ui).color(k.c.text_muted).grow(1.0).fit(k)),
+            press_row("channels-more".into(), label.into(), flip).child(
+                text(label)
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .grow(1.0)
+                    .fit(k),
+            ),
         );
     }
     if nav.works.iter().any(|w| w.hidden) {
         out = out.child(
-            press_row("channels-hidden".into(), "Hidden channels".into(), super::hidden::open)
-                .child(text("Hidden channels").font(k.ty.ui).color(k.c.text_muted).grow(1.0).truncate()),
+            press_row(
+                "channels-hidden".into(),
+                "Hidden channels".into(),
+                super::hidden::open,
+            )
+            .child(
+                text("Hidden channels")
+                    .font(k.ty.ui)
+                    .color(k.c.text_muted)
+                    .grow(1.0)
+                    .truncate(),
+            ),
         );
     }
     out
@@ -1219,8 +1346,12 @@ fn health_of(home: &Home) -> Option<Health> {
 /// open count in plain quiet figures, System with the health dot and its word while yard is
 /// paused or down, and Reports.
 fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
-    let mut tickets = press_row("home-tickets".into(), "Tickets".into(), super::tickets::open)
-        .child(text("Tickets").font(k.ty.ui).color(k.c.text_base).grow(1.0));
+    let mut tickets = press_row(
+        "home-tickets".into(),
+        "Tickets".into(),
+        super::tickets::open,
+    )
+    .child(text("Tickets").font(k.ty.ui).color(k.c.text_base).grow(1.0));
     if let Some(n) = lists.and_then(|l| l.tickets) {
         tickets = tickets.child(text(n.to_string()).font(k.ty.small).color(k.c.text_muted));
     }
@@ -1228,20 +1359,20 @@ fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
         Some(h) => format!("System, {}", h.word()),
         None => "System".to_owned(),
     };
-    let mut system = press_row("home-system".into(), label, super::system::open).child(
-        text("System")
-            .font(k.ty.ui)
-            .color(k.c.text_base)
-            .grow(1.0),
-    );
+    let mut system = press_row("home-system".into(), label, super::system::open)
+        .child(text("System").font(k.ty.ui).color(k.c.text_base).grow(1.0));
     if let Some(h) = health {
         let colour = h.colour(k);
         system = system
             .child(super::system_page::mark(h.mark(), k).a11y_hidden())
             .child(text(h.word()).font(k.ty.small).color(colour).a11y_hidden());
     }
-    let reports = press_row("home-reports".into(), "Reports".into(), super::reports::open)
-        .child(text("Reports").font(k.ty.ui).color(k.c.text_base).grow(1.0));
+    let reports = press_row(
+        "home-reports".into(),
+        "Reports".into(),
+        super::reports::open,
+    )
+    .child(text("Reports").font(k.ty.ui).color(k.c.text_base).grow(1.0));
     col()
         .w_full()
         .child(heading("Yard", k))
@@ -1272,8 +1403,10 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
     let line = profile::warning(device.profile, (device.now)(), device.zone)?;
     Some(
         row().w_full().px(16.0).pt(8.0).child(
-            super::wrapping(line, k, |b| b.variant(ButtonVariant::Warning).on_press(open_about))
-                .key("profile-warning"),
+            super::wrapping(line, k, |b| {
+                b.variant(ButtonVariant::Warning).on_press(open_about)
+            })
+            .key("profile-warning"),
         ),
     )
 }
@@ -1294,14 +1427,12 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
             .child(direct(&lists.nav, k))
             .child(yard(Some(lists), health, k)),
         // Down, with no lists to draw: the System row stays the way to System.
-        (Some(note), _) if health.is_some() => {
-            col()
-                .w_full()
-                .pb(foot)
-                .child(header(home, true, k))
-                .child(note)
-                .child(yard(None, health, k))
-        }
+        (Some(note), _) if health.is_some() => col()
+            .w_full()
+            .pb(foot)
+            .child(header(home, true, k))
+            .child(note)
+            .child(yard(None, health, k)),
         (Some(note), _) => col().w_full().child(header(home, true, k)).child(note),
         _ => unreachable!("not_ready covers the other reads"),
     };
@@ -1350,12 +1481,7 @@ fn search_capsule(k: &Kit) -> El {
             .role("button")
             .label("Search")
             .on_press(super::search::open)
-            .child(
-                text("Search")
-                    .font(k.ty.ui)
-                    .color(k.c.text_muted)
-                    .grow(1.0),
-            )
+            .child(text("Search").font(k.ty.ui).color(k.c.text_muted).grow(1.0))
             .child(
                 text("⌘K")
                     .font(k.ty.small)
@@ -1400,7 +1526,11 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                 .child(direct(&lists.nav, k))
                 .child(yard(Some(lists), health, k))
         }
-        (Some(note), _) if health.is_some() => col().w_full().pb(16.0).child(note).child(yard(None, health, k)),
+        (Some(note), _) if health.is_some() => col()
+            .w_full()
+            .pb(16.0)
+            .child(note)
+            .child(yard(None, health, k)),
         (Some(note), _) => note,
         _ => unreachable!("not_ready covers the other reads"),
     };
@@ -1476,16 +1606,41 @@ mod tests {
     fn the_phone_lists_six_channels_unread_first_then_more_channels_and_fewer_channels() {
         let mut rt = opened(kept(KEPT), PHONE);
         rt.update(|st, _| {
-            let Some(Home { read: Read::Ready(l), .. }) = find(st) else { panic!("read") };
+            let Some(Home {
+                read: Read::Ready(l),
+                ..
+            }) = find(st)
+            else {
+                panic!("read")
+            };
             for (i, unread) in [0, 0, 3].into_iter().enumerate() {
-                l.nav.works.push(crate::client::nav::Work { slug: format!("w{i}"), name: format!("W{i}"), kind: "work".into(), open: 0, needs_you: 0, unread, last_at: Some(i as i64), hidden: false });
+                l.nav.works.push(crate::client::nav::Work {
+                    slug: format!("w{i}"),
+                    name: format!("W{i}"),
+                    kind: "work".into(),
+                    open: 0,
+                    needs_you: 0,
+                    unread,
+                    last_at: Some(i as i64),
+                    hidden: false,
+                });
             }
         });
         rt.frame(1.0 / 60.0);
-        let rows = |rt: &Runtime<State>| rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.key).filter(|k| k.starts_with("channel-")).collect::<Vec<_>>();
+        let rows = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting)
+                .filter_map(|e| e.key)
+                .filter(|k| k.starts_with("channel-"))
+                .collect::<Vec<_>>()
+        };
         let first = rows(&rt);
         assert_eq!(first.len(), 6, "{first:?}");
-        assert!(has(&rt, "channel-w2") && !has(&rt, "channel-w0"), "the unread one is in the six: {first:?}");
+        assert!(
+            has(&rt, "channel-w2") && !has(&rt, "channel-w0"),
+            "the unread one is in the six: {first:?}"
+        );
         assert!(crate::ui_tests::texts(&rt).contains(&"More channels".to_string()));
         rt.click("channels-more");
         rt.frame(1.0 / 60.0);
@@ -1500,20 +1655,59 @@ mod tests {
     fn the_phone_orders_channels_needs_you_or_unread_first_then_by_latest_post() {
         let mut rt = opened(kept(KEPT), PHONE);
         rt.update(|st, _| {
-            let Some(Home { read: Read::Ready(l), .. }) = find(st) else { panic!("read") };
+            let Some(Home {
+                read: Read::Ready(l),
+                ..
+            }) = find(st)
+            else {
+                panic!("read")
+            };
             l.nav.general.unread = 0;
             l.nav.general.needs_you = 0;
             l.nav.general.last_at = Some(0);
             l.nav.works.clear();
             // (slug, needs_you, unread, last_at)
-            for (slug, needs_you, unread, last) in [("a", 0, 0, 1), ("b", 2, 0, 5), ("c", 0, 4, 3), ("d", 0, 0, 9), ("e", 0, 0, 8), ("f", 0, 0, 7), ("g", 0, 0, 6)] {
-                l.nav.works.push(crate::client::nav::Work { slug: slug.into(), name: slug.to_uppercase(), kind: "work".into(), open: 0, needs_you, unread, last_at: Some(last), hidden: false });
+            for (slug, needs_you, unread, last) in [
+                ("a", 0, 0, 1),
+                ("b", 2, 0, 5),
+                ("c", 0, 4, 3),
+                ("d", 0, 0, 9),
+                ("e", 0, 0, 8),
+                ("f", 0, 0, 7),
+                ("g", 0, 0, 6),
+            ] {
+                l.nav.works.push(crate::client::nav::Work {
+                    slug: slug.into(),
+                    name: slug.to_uppercase(),
+                    kind: "work".into(),
+                    open: 0,
+                    needs_you,
+                    unread,
+                    last_at: Some(last),
+                    hidden: false,
+                });
             }
         });
         rt.frame(1.0 / 60.0);
-        let rows: Vec<String> = rt.elements().into_iter().filter(|e| !e.exiting).filter_map(|e| e.key).filter(|k| k.starts_with("channel-")).collect();
+        let rows: Vec<String> = rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key)
+            .filter(|k| k.starts_with("channel-"))
+            .collect();
         // b is promoted by needs-you alone, c by unread; then the rest by latest post.
-        assert_eq!(rows, ["channel-b", "channel-c", "channel-d", "channel-e", "channel-f", "channel-g"]);
+        assert_eq!(
+            rows,
+            [
+                "channel-b",
+                "channel-c",
+                "channel-d",
+                "channel-e",
+                "channel-f",
+                "channel-g"
+            ]
+        );
     }
 
     #[test]
@@ -1559,7 +1753,10 @@ mod tests {
             crate::ui_tests::tap(&mut rt, key);
             rt.frame(1.0 / 60.0);
             assert_eq!(place(&mut rt), name.to_lowercase());
-            assert_eq!(kept_place(&mut rt).as_deref(), Some(name.to_lowercase().as_str()));
+            assert_eq!(
+                kept_place(&mut rt).as_deref(),
+                Some(name.to_lowercase().as_str())
+            );
         }
     }
 
@@ -1630,7 +1827,10 @@ mod tests {
         fake.hold_reads_also("/api/inbox");
         let mut rt = runtime(&fake, kept(KEPT), PHONE);
         rt.update(|st, _| refresh(st));
-        until(&mut rt, home_settled);
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Ready(_))),
+        );
         assert!(
             read(&mut rt, |st| matches!(
                 st.top(),
@@ -1639,7 +1839,9 @@ mod tests {
             "the nav's lists are drawn without the other two reads"
         );
         assert!(has(&rt, "home-health"));
+        assert!(read(&mut rt, |st| !home_settled(st)));
         fake.release_reads();
+        until(&mut rt, home_settled);
     }
 
     #[test]
@@ -1651,12 +1853,60 @@ mod tests {
             find(st).unwrap().opened = true;
             refresh(st);
         });
-        until(&mut rt, home_settled);
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Ready(_))),
+        );
         rt.frame(1.0 / 60.0);
         let words = crate::ui_tests::texts(&rt);
         assert!(words.iter().any(|s| s == "Loading"), "{words:?}");
-        assert!(!words.iter().any(|s| s == "Could not read Needs you"), "{words:?}");
+        assert!(
+            !words.iter().any(|s| s == "Could not read Needs you"),
+            "{words:?}"
+        );
         fake.release_reads();
+    }
+
+    #[test]
+    fn inbox_waits_for_unread_without_showing_a_failure() {
+        let fake = Arc::new(Fake::console());
+        fake.hold_reads("/api/inbox");
+        let mut rt = runtime(&fake, kept(KEPT), MAC);
+        rt.update(|st, _| {
+            find(st).unwrap().opened = true;
+            refresh(st);
+        });
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Home(h) if matches!(&h.read, Read::Ready(l) if l.needs.is_some()) && h.unread_pending),
+        );
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "unread-loading"));
+        assert!(!has(&rt, "unread-unknown"));
+        fake.release_reads();
+        until(&mut rt, home_settled);
+    }
+
+    #[test]
+    fn kept_inbox_waits_for_successful_needs_read() {
+        let fake = Arc::new(Fake::console());
+        fake.hold_reads("/api/needs-you");
+        let mut prefs = kept(KEPT);
+        prefs.set(PLACE, "inbox").unwrap();
+        let mut rt = runtime(&fake, prefs, MAC);
+        rt.update(|st, _| refresh(st));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Ready(_)) && h.needs_pending),
+        );
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(read(&mut rt, |st| st.depth() == 1));
+        fake.release_reads();
+        until(&mut rt, |st| st.depth() > 1);
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Needs(_))));
+        assert_eq!(kept_place(&mut rt).as_deref(), Some("inbox"));
     }
 
     #[test]
@@ -1681,8 +1931,14 @@ mod tests {
             rt.frame(1.0 / 60.0);
         }
         let [_, moved_y, _, moved_h] = crate::ui_tests::rect(&rt, "home-title");
-        assert!(moved_y + moved_h < list[1], "title {title_y} then {moved_y}: still in view");
-        assert!(has(&rt, "home-pill"), "the pill shows once the title is under the top");
+        assert!(
+            moved_y + moved_h < list[1],
+            "title {title_y} then {moved_y}: still in view"
+        );
+        assert!(
+            has(&rt, "home-pill"),
+            "the pill shows once the title is under the top"
+        );
         rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, 4000.0);
         for _ in 0..40 {
             rt.frame(1.0 / 60.0);
@@ -1700,7 +1956,10 @@ mod tests {
         let mut rt = runtime(&fake, kept(KEPT), PHONE);
         rt.update(|st, _| refresh(st));
         until(&mut rt, home_settled);
-        let bars = crate::ui_tests::texts(&rt).iter().filter(|t| *t == "‖").count();
+        let bars = crate::ui_tests::texts(&rt)
+            .iter()
+            .filter(|t| *t == "‖")
+            .count();
         assert_eq!(bars, 2, "the header's mark and the System row's");
     }
 
@@ -1716,12 +1975,18 @@ mod tests {
         let [_, new_y, _, _] = crate::ui_tests::rect(&rt, "home-new");
         let [_, reports_y, _, reports_h] = crate::ui_tests::rect(&rt, "home-reports");
         let end = reports_y + reports_h;
-        assert!(end <= new_y && end <= bar_y, "last row ends at {end}, + at {new_y}, bar at {bar_y}");
+        assert!(
+            end <= new_y && end <= bar_y,
+            "last row ends at {end}, + at {new_y}, bar at {bar_y}"
+        );
     }
 
     /// How many times the fake was asked for the nav.
     fn navs(fake: &Fake) -> usize {
-        fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count()
+        fake.asked()
+            .iter()
+            .filter(|u| u.ends_with("/api/nav"))
+            .count()
     }
 
     /// Frames of 1/60 s until the fake has been asked for the nav more than `before` times: the
@@ -1730,7 +1995,10 @@ mod tests {
     fn until_asked(rt: &mut Runtime<State>, fake: &Fake, before: usize) {
         let start = std::time::Instant::now();
         while navs(fake) <= before {
-            assert!(start.elapsed() < std::time::Duration::from_secs(10), "no nav read in 10 s");
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "no nav read in 10 s"
+            );
             rt.frame(1.0 / 60.0);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -1742,7 +2010,10 @@ mod tests {
     fn until_held(rt: &mut Runtime<State>, fake: &Fake, before: usize) {
         let start = std::time::Instant::now();
         while fake.blocked() <= before {
-            assert!(start.elapsed() < std::time::Duration::from_secs(10), "no read held in 10 s");
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "no read held in 10 s"
+            );
             rt.frame(1.0 / 60.0);
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
@@ -1788,17 +2059,23 @@ mod tests {
 
     /// Home's failed reads in a row.
     fn fails(st: &State) -> u32 {
-        st.screens.iter().find_map(|(_, s)| match s {
-            Screen::Home(h) => Some(h.fails),
-            _ => None,
-        })
-        .unwrap_or_default()
+        st.screens
+            .iter()
+            .find_map(|(_, s)| match s {
+                Screen::Home(h) => Some(h.fails),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     /// Frames of 1/60 s until `done`, failing if Home shows Down on the way.
     fn until_never_down(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
         until(rt, |st| {
-            assert_ne!(health(st), Some(Health::Down), "one failed read showed Down");
+            assert_ne!(
+                health(st),
+                Some(Health::Down),
+                "one failed read showed Down"
+            );
             done(st)
         });
     }
@@ -1829,7 +2106,11 @@ mod tests {
             rt.update(|st, _| refresh(st));
             until_never_down(&mut rt, |st| fails(st) == TRIES - 1);
             until(&mut rt, |st| health(st) == Some(Health::Down));
-            assert_eq!(read(&mut rt, fails), TRIES, "status {status}: Down before the retries ran out");
+            assert_eq!(
+                read(&mut rt, fails),
+                TRIES,
+                "status {status}: Down before the retries ran out"
+            );
             // The retries back off, and never wait longer than 30 s.
             let waits: Vec<f64> = (1..=10).map(backoff).collect();
             assert!(waits.windows(2).all(|w| w[0] <= w[1]), "{waits:?}");
@@ -1837,7 +2118,10 @@ mod tests {
             // yardd answers again: the next retry, at most one interval away, clears Down.
             fake.fail_reads("/api/nav", None);
             let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
-            assert!(wait <= backoff(TRIES), "status {status}: the retry waits {wait} s");
+            assert!(
+                wait <= backoff(TRIES),
+                "status {status}: the retry waits {wait} s"
+            );
             rt.frame(wait + 0.01);
             until(&mut rt, |st| health(st).is_none());
         }
@@ -1862,7 +2146,11 @@ mod tests {
         fake.hold_reads("/nowhere");
         let out = navs(&fake);
         rt.frame(EVERY + 0.01);
-        assert_eq!(read(&mut rt, health), Some(Health::Down), "within its limit, it is waited on");
+        assert_eq!(
+            read(&mut rt, health),
+            Some(Health::Down),
+            "within its limit, it is waited on"
+        );
         assert_eq!(navs(&fake), out);
         rt.frame(OUT_LIMIT);
         until(&mut rt, |st| health(st).is_none());
@@ -1887,8 +2175,15 @@ mod tests {
             until_never_down(&mut rt, |st| fails(st) == tried);
         }
         until(&mut rt, |st| health(st) == Some(Health::Down));
-        assert_eq!(read(&mut rt, fails), TRIES, "Down before the retries ran out");
-        assert!(start.elapsed() >= stall * TRIES, "the reads did not wait out their stall");
+        assert_eq!(
+            read(&mut rt, fails),
+            TRIES,
+            "Down before the retries ran out"
+        );
+        assert!(
+            start.elapsed() >= stall * TRIES,
+            "the reads did not wait out their stall"
+        );
         // yardd answers again: the next retry clears Down within its interval.
         fake.time_out_reads("/api/nav", None);
         let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
@@ -1899,7 +2194,9 @@ mod tests {
 
     /// Whether Home still shows Loading.
     fn loading(st: &State) -> bool {
-        st.screens.iter().any(|(_, s)| matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading)))
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading)))
     }
 
     /// t-1258, a launch with the console unreachable: the first failed read is retried, not shown
@@ -1940,7 +2237,10 @@ mod tests {
         rt.update(|st, tx| super::super::shown(st, true, tx));
         until(&mut rt, |st| health(st).is_none());
         // Landed on frames of 1/60 s, well before the schedule or the lost read's limit.
-        assert!(read(&mut rt, |st| st.clock) < due, "the read waited for the schedule");
+        assert!(
+            read(&mut rt, |st| st.clock) < due,
+            "the read waited for the schedule"
+        );
         fake.release_reads();
     }
 
@@ -1954,11 +2254,17 @@ mod tests {
         let due = read(&mut rt, |st| st.due.unwrap());
         let before = navs(&fake);
         rt.update(|st, tx| super::super::shown(st, true, tx));
-        assert!(read(&mut rt, reading), "no read started with the hook, before any frame");
+        assert!(
+            read(&mut rt, reading),
+            "no read started with the hook, before any frame"
+        );
         until_asked(&mut rt, &fake, before);
         until(&mut rt, |st| !reading(st));
         // On frames of 1/60 s: the schedule, `due`, was ten seconds away.
-        assert!(read(&mut rt, |st| st.clock) < due, "the read waited for the schedule");
+        assert!(
+            read(&mut rt, |st| st.clock) < due,
+            "the read waited for the schedule"
+        );
     }
 
     /// t-1258, the window closed: no frame runs, so the clock stands still, and a nav read that
@@ -1974,10 +2280,17 @@ mod tests {
         let out = navs(&fake);
         let ticks = (OUT_LIMIT / EVERY).ceil() as u32;
         for tick in 1..ticks {
-            assert!(!read_started(&mut rt), "tick {tick} gave up a read at {} s", f64::from(tick) * EVERY);
+            assert!(
+                !read_started(&mut rt),
+                "tick {tick} gave up a read at {} s",
+                f64::from(tick) * EVERY
+            );
         }
         assert_eq!(navs(&fake), out);
-        assert!(read_started(&mut rt), "tick {ticks}: the lost read was still waited on");
+        assert!(
+            read_started(&mut rt),
+            "tick {ticks}: the lost read was still waited on"
+        );
         until_held(&mut rt, &fake, held + 1);
         fake.release_reads();
     }

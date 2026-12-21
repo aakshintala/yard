@@ -13,7 +13,6 @@ use crate::bundle::Info;
 use crate::fixtures::Fake;
 use crate::flags::Flags;
 use crate::profile::Profile;
-use crate::ui::home::Read;
 use crate::ui::thread::tick::is_tick;
 use crate::ui::{self, Device, Screen, State};
 use crate::ui_tests::{element, on_screen, shown, tap};
@@ -178,7 +177,7 @@ pub(crate) fn field_settled(st: &State) -> bool {
 }
 
 pub(crate) fn home_settled(st: &State) -> bool {
-    !matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Loading))
+    ui::home::settled(st)
 }
 
 /// Home is read and, in a window `width` points wide from 900, the place the Mac opens beside it

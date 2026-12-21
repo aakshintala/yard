@@ -127,8 +127,6 @@ fn ticket_list_cost_ignores_closed_ticket_history() {
 #[test]
 fn badge_reads_cost_the_same_with_ten_times_the_closed_threads() {
     let (mut small, mut big) = (store(40), store(400));
-    reads(&mut small);
-    reads(&mut big);
     let (small, big) = (reads(&mut small), reads(&mut big));
     for ((name, (selects, steps), reply), (_, (big_selects, big_steps), big_reply)) in
         small.iter().zip(&big)
