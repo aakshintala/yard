@@ -21,8 +21,7 @@ pub struct Theme {
     pub success: u32,
     pub warning: u32,
     pub info: u32,
-    /// The theme's text selection, drawn by [`selection`] in fields and selectable text (Rune's
-    /// kit has no selection token: `Kit::selection` is the accent at 30%).
+    /// Ghostty's selection is #606060, darkened so white text over it reaches 7:1.
     pub selection: u32,
 }
 
@@ -37,7 +36,7 @@ pub const RAINBOW_12BIT: Theme = Theme {
     success: 0x40d080,
     warning: 0xe09040,
     info: 0x0090c0,
-    selection: 0x606060,
+    selection: 0x585858,
 };
 
 /// The theme dark draws in.
@@ -258,9 +257,6 @@ mod tests {
         }
     }
 
-    // Ignored: text_base #feffff over #606060 is 6.28:1, below the 7:1 WCAG step
-    // reached by neutral dark's selection at 10.30:1. The fixed colours go to design.
-    #[ignore = "text_base over selection: 6.28 below neutral dark's 7:1 WCAG step"]
     #[test]
     fn every_text_keeps_the_contrast_neutral_dark_gives_it_on_each_surface() {
         let (neutral, theme) = (Kit::neutral(true), kit(true));
@@ -307,7 +303,7 @@ mod tests {
             assert!(off < 0.12, "{got:?} is not the hue of {want:06x}: {off}");
         }
         // Selected text and fields highlight in the theme's selection; light keeps Rune's.
-        assert_eq!(selection(&kit(true)), rgb(0x606060));
+        assert_eq!(selection(&kit(true)), rgb(0x585858));
         assert_eq!(selection(&kit(false)), kit(false).selection());
         let light = kit(false).c;
         assert_eq!(light.page, Kit::neutral(false).c.page);
@@ -335,7 +331,7 @@ mod select_tests {
         let tree = select_tree(tree, &kit(true));
         let mut found = Vec::new();
         texts(&tree, &mut found);
-        assert_eq!(found, vec![rgb(0x606060); 2]);
+        assert_eq!(found, vec![rgb(0x585858); 2]);
     }
 }
 
