@@ -17,7 +17,7 @@ use crate::fixtures::Fake;
 use crate::profile::Profile;
 use crate::ui::home::Read;
 use crate::ui::thread::Read as ThreadRead;
-use crate::ui::{self, Device, Screen, State};
+use crate::ui::{self, Screen, State};
 mod about;
 mod field;
 mod stub;
