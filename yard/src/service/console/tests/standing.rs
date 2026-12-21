@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::passkey::enrolled_with;
 use super::threads::{ok, post, refused};
-use super::tickets::json_of;
+use super::tickets::{json_of, ticket};
 use crate::store::{NewPost, PostKind};
 
 #[test]
@@ -380,4 +380,213 @@ fn unread_in_direct_counts_each_message_thread_and_names_the_oldest_root() {
         json!({"post": s.second_answer}),
     );
     assert_eq!(unread()["count"], 0, "{}", unread());
+}
+
+#[test]
+fn standing_topic_is_placed_direct_not_general() {
+    let (world, _phone) = enrolled_with("threads-standing-place", false);
+    let roles = world.config.role_names();
+    world.store.open_standing_topics(&roles).unwrap();
+    let standing = world.store.standing_topic("flywheel").unwrap().unwrap();
+    // The role answers in it and tags a third name in: three subscribers.
+    world
+        .store
+        .new_post_placed(
+            &NewPost {
+                addressee: None,
+                ..post("flywheel", "all", PostKind::Post, Some(standing), "Look.")
+            },
+            &["surveyor".to_string()],
+            None,
+            None,
+        )
+        .unwrap();
+    let inbox = json_of(&world, "/api/inbox");
+    let row = inbox["unread"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(inbox["needs"].as_array().unwrap())
+        .find(|row| row["id"] == json!(standing))
+        .unwrap_or_else(|| panic!("standing topic not in inbox: {inbox}"));
+    assert_ne!(row["place"], json!("General"), "{row}");
+}
+
+/// Where `id` is in a list read's `topics`, if listed.
+fn listed(list: &Value, id: i64) -> Option<Value> {
+    list["topics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|topic| topic["id"] == json!(id))
+        .cloned()
+}
+
+/// The inbox row of thread `id`, in Needs you or Unread.
+fn inbox_row(world: &super::World, id: i64) -> Value {
+    let inbox = json_of(world, "/api/inbox");
+    inbox["unread"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(inbox["needs"].as_array().unwrap())
+        .find(|row| row["id"] == json!(id))
+        .cloned()
+        .unwrap_or_else(|| panic!("{id} not in the inbox: {inbox}"))
+}
+
+/// No part of `value` holds yardd's root note or the place General.
+fn no_boilerplate(value: &Value) {
+    let text = value.to_string();
+    assert!(!text.contains("The standing topic between"), "{text}");
+    assert!(!text.contains("\"General\""), "{text}");
+}
+
+/// A standing topic is Direct because it is one (t-1257): a third
+/// subscriber, or a root recorded as a triage note, does not send it to
+/// General. Each read names it by its role, placed "Direct".
+#[test]
+fn a_standing_topic_stays_direct_with_a_third_subscriber_or_a_triage_note_root() {
+    let (world, _phone) = enrolled_with("threads-standing-recorded", false);
+    let roles = world.config.role_names();
+    world.store.open_standing_topics(&roles).unwrap();
+    let flywheel = world.store.standing_topic("flywheel").unwrap().unwrap();
+    let surveyor = world.store.standing_topic("surveyor").unwrap().unwrap();
+    // flywheel tags switchyard in: three subscribers.
+    world
+        .store
+        .new_post_placed(
+            &NewPost {
+                addressee: None,
+                ..post("flywheel", "all", PostKind::Post, Some(flywheel), "Look.")
+            },
+            &["switchyard".to_string()],
+            None,
+            None,
+        )
+        .unwrap();
+    // surveyor's root is recorded as a triage note.
+    world.store.mark_triage(surveyor).unwrap();
+    assert!(world.store.is_triage_note(surveyor).unwrap());
+    world
+        .store
+        .new_post(&NewPost {
+            addressee: None,
+            ..post("surveyor", "all", PostKind::Post, Some(surveyor), "Seen.")
+        })
+        .unwrap();
+    let general = json_of(&world, "/api/topics?general=1&state=any");
+    for (role, standing) in [("flywheel", flywheel), ("surveyor", surveyor)] {
+        let read = json_of(&world, &format!("/api/topics/{standing}"));
+        assert_eq!(read["place"], "Direct", "{role}");
+        assert_eq!(read["title"], role, "{role}");
+        assert_eq!(read["direct_role"], role, "{role}");
+        assert_eq!(read["root_text"], "", "{role}");
+        assert!(listed(&general, standing).is_none(), "{role}: {general}");
+        let direct = json_of(&world, &format!("/api/direct/{role}"));
+        let row = listed(&direct, standing).unwrap_or_else(|| panic!("{role}: {direct}"));
+        no_boilerplate(&row);
+        let row = inbox_row(&world, standing);
+        assert_eq!(row["place"], "Direct", "{row}");
+        assert_eq!(row["title"], role, "{row}");
+        assert_eq!(row["direct_role"], role, "{row}");
+        no_boilerplate(&row);
+    }
+    assert!(
+        listed(&json_of(&world, "/api/direct/switchyard"), flywheel).is_none(),
+        "a tagged-in role's Direct does not list another role's standing topic"
+    );
+}
+
+/// A thread inside a standing topic keeps its own title and is placed
+/// "Direct · <role>"; the standing topic itself is named by its role in
+/// the inbox, search and a ticket's page (t-1257).
+#[test]
+fn a_standing_topic_and_a_thread_inside_it_show_no_root_note_and_no_general() {
+    let (world, _phone) = enrolled_with("threads-standing-surfaces", false);
+    let roles = world.config.role_names();
+    world.store.open_standing_topics(&roles).unwrap();
+    let standing = world.store.standing_topic("flywheel").unwrap().unwrap();
+    let filed = ticket(&world, "example/yard", "The Inbox row", "", None);
+    let say = |sender: &str, reply_to: i64, text: &str| {
+        world
+            .store
+            .new_post(&NewPost {
+                addressee: None,
+                reply_to: Some(reply_to),
+                ..post(sender, "all", PostKind::Post, Some(standing), text)
+            })
+            .unwrap()
+            .id
+    };
+    let message = say("owner", standing, "The Inbox row for a Direct reply");
+    say("flywheel", message, &format!("Filed {filed} for it."));
+    // The thread read.
+    let thread = json_of(&world, &format!("/api/topics/{message}"));
+    assert_eq!(thread["title"], "The Inbox row for a Direct reply");
+    assert_eq!(thread["place"], "Direct · flywheel");
+    no_boilerplate(&thread);
+    let conversation = json_of(&world, &format!("/api/topics/{standing}"));
+    assert_eq!(conversation["title"], "flywheel");
+    assert_eq!(conversation["place"], "Direct");
+    assert_eq!(conversation["posts"][0]["text"], "");
+    assert_eq!(conversation["posts"][0]["headline"], "flywheel");
+    assert!(
+        conversation["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|post| {
+                post["id"] == message && post["text"] == "The Inbox row for a Direct reply"
+            })
+    );
+    no_boilerplate(&conversation);
+    // The inbox row names the thread its newest post is in.
+    let row = inbox_row(&world, standing);
+    assert_eq!(row["place"], "Direct", "{row}");
+    assert_eq!(row["direct_thread"]["id"], message, "{row}");
+    no_boilerplate(&row);
+    // A ticket's page lists the standing topic by its role.
+    let page = json_of(&world, &format!("/api/tickets/{filed}"));
+    let threads = page["threads"].as_array().unwrap();
+    assert_eq!(
+        threads,
+        &[json!({"topic": standing, "title": "flywheel", "place": "Direct"})],
+        "{page}"
+    );
+    // Search: a hit on the root's own words shows the role, never the note;
+    // a hit inside a thread under it shows that thread, placed with the role.
+    let topic_hits = |query: &str| -> Vec<Value> {
+        let found = json_of(&world, &format!("/api/search?{query}"));
+        found["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|hit| hit["kind"] == "topic")
+            .cloned()
+            .collect()
+    };
+    let hits = topic_hits("q=standing+topic");
+    assert!(hits.iter().any(|hit| hit["id"] == standing), "{hits:?}");
+    // Every role's standing topic holds the root's words: each is named by
+    // its own role.
+    for hit in &hits {
+        assert_eq!(hit["place"]["kind"], "role", "{hit}");
+        assert_eq!(hit["place"]["name"], hit["title"], "{hit}");
+        no_boilerplate(hit);
+    }
+    let hits = topic_hits("q=Inbox+row");
+    let inside = hits.iter().find(|hit| hit["id"] == message);
+    let inside = inside.unwrap_or_else(|| panic!("{hits:?}"));
+    assert_eq!(
+        inside["title"], "The Inbox row for a Direct reply",
+        "{inside}"
+    );
+    assert_eq!(inside["place"]["kind"], "role", "{inside}");
+    assert_eq!(inside["place"]["name"], "flywheel", "{inside}");
+    for hit in &hits {
+        no_boilerplate(hit);
+    }
+    // Needs you holds no standing topic: its root is no question or alert
+    // to the owner, and a question is a root of its own.
 }

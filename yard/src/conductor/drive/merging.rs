@@ -71,6 +71,7 @@ impl Conductor<'_> {
         &self,
         ticket: TicketId,
         worktree: &Worktree,
+        before: &CommitSha,
         merged: &CommitSha,
         event: impl FnOnce(CommitSha) -> Event,
     ) -> Result<CommitSha, ConductorError> {
@@ -78,6 +79,19 @@ impl Conductor<'_> {
         let resolved = self
             .merge_resolved(worktree, merged)?
             .map(|resolved| resolved_at(resolved, &head));
+        // A relocation restores the branch or WIP ref, not the event log's
+        // head. Save before recording the merge so a host/path change cannot
+        // silently replace this head with the pre-merge pushed commit.
+        if let Err(save) = self.git.save_wip(worktree) {
+            if let Err(reset) = self.git.reset(worktree, before) {
+                return Err(PortError::Failed {
+                    port: "git",
+                    message: format!("{save}; resetting the unsaved merge also failed: {reset}"),
+                }
+                .into());
+            }
+            return Err(save.into());
+        }
         self.append_merge_resolved(ticket, event(head.clone()), resolved, renumbered, None)?;
         Ok(head)
     }
@@ -129,10 +143,11 @@ impl Conductor<'_> {
         ticket: TicketId,
         step: Step,
         worktree: &Worktree,
+        before: &CommitSha,
         failed: Vec<String>,
         check_failed: Vec<String>,
     ) -> Result<bool, Halt> {
-        self.merge_main_recording(ticket, step, worktree, failed, check_failed, None)
+        self.merge_main_recording(ticket, step, worktree, before, (failed, check_failed), None)
     }
 
     /// As [`Conductor::merge_main_before_rerun`], with `failure` (the
@@ -145,17 +160,18 @@ impl Conductor<'_> {
         ticket: TicketId,
         step: Step,
         worktree: &Worktree,
-        failed: Vec<String>,
-        check_failed: Vec<String>,
+        before: &CommitSha,
+        failures: (Vec<String>, Vec<String>),
         failure: Option<Event>,
     ) -> Result<bool, Halt> {
+        let (failed, check_failed) = failures;
         self.settle_overlap(ticket)?;
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
                 if let Some(event) = &failure {
                     self.append(ticket, event)?;
                 }
-                self.append_new_merge(ticket, worktree, &commit, |commit| {
+                self.append_new_merge(ticket, worktree, before, &commit, |commit| {
                     Event::MainMergedBeforeRerun {
                         commit,
                         failed,

@@ -25,6 +25,7 @@ mod sessions;
 mod standing;
 mod standup;
 mod starts;
+mod status;
 mod ticket_wait;
 mod triggers;
 
@@ -174,6 +175,9 @@ pub(super) fn build_chaired(role: &str, chair: &str) -> Harness {
             charter.display().to_string()
         );
     let mut config = Config::parse(&text, Path::new("")).unwrap();
+    // A park would make a status note due (roles.md section 3, The status
+    // note); `status.rs` turns it back on.
+    config.status.every_hours = 0;
     config.jobs.state = dir.join("jobs");
     let clock = Arc::new(FakeClock::new(crate::types::Timestamp(1_000)));
     let store = Store::in_memory(clock.clone())

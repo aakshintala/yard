@@ -256,6 +256,32 @@ mod tests {
         }
     }
 
+    /// A standing topic read as a thread (from a notification, say): `yardd` names it by its role
+    /// and gives `direct_role` with no `direct_in`. A third subscriber or a triage-note root does
+    /// not make it General (t-1257).
+    #[test]
+    fn a_standing_topic_is_its_roles_direct_conversation_not_general() {
+        let fake = Arc::new(Fake::console());
+        let body = serde_json::json!({
+            "id": 80, "title": "design", "place": "Direct", "state": "open", "direct_role": "design",
+            "members": ["owner", "design", "surveyor"], "triage_note": true,
+            "root_tags": ["surveyor"],
+            "posts": [{"id": 81, "at": 2, "sender": "design", "kind": "note", "text": "Filed t-1166"}],
+        });
+        fake.serve("/api/topics/80", body.to_string());
+        for size in [PHONE, WIDE] {
+            let mut rt = opened(&fake, size, 80);
+            let bar = bar_texts(&rt);
+            assert!(bar.contains(&"Design".to_owned()), "{size:?}: {bar:?}");
+            assert!(!bar.iter().any(|t| t.contains("General")), "{size:?}: {bar:?}");
+            crate::ui_tests::tap(&mut rt, "thread-place");
+            rt.frame(1.0 / 60.0);
+            let to = Place::Role("design".into());
+            let opened = read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(c) if c.place == to)));
+            assert!(opened, "the place opens the conversation at {size:?}");
+        }
+    }
+
     #[test]
     fn expand_covers_the_channel_and_collapse_thread_puts_it_back() {
         let fake = Arc::new(Fake::console());
