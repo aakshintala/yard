@@ -186,7 +186,9 @@ pub(crate) fn settled(st: &State) -> bool {
 
 /// Whether a pull read is still running.
 pub(super) fn pull_busy(st: &State) -> bool {
-    st.screens.iter().any(|(_, s)| matches!(s, Screen::Home(h) if h.busy || h.inbox_busy))
+    st.screens
+        .iter()
+        .any(|(_, s)| matches!(s, Screen::Home(h) if h.busy || h.inbox_busy))
 }
 
 /// The nav Home last read, when it has one.
@@ -334,7 +336,7 @@ fn waiting(st: &mut State, closed: bool) -> bool {
     let Some(home) = find(st) else {
         return false;
     };
-    if home.reading != Some(attempt) {
+    if home.reading != Some(attempt) && !home.needs_pending && !home.unread_pending {
         return false;
     }
     let age = if closed {
@@ -346,7 +348,7 @@ fn waiting(st: &mut State, closed: bool) -> bool {
     if age < OUT_LIMIT {
         return true;
     }
-    eprintln!("yard-app: the nav read got no answer in {OUT_LIMIT} s, read again");
+    eprintln!("yard-app: a Home read got no answer in {OUT_LIMIT} s, read again");
     home.reading = None;
     home.busy = false;
     home.inbox_busy = false;
@@ -1322,9 +1324,18 @@ fn not_ready(home: &Home, k: &Kit) -> Option<El> {
 /// The list under the header, which scrolls; a pull past its top reads again.
 fn list(home: &Home, body: El, least: f32, k: &Kit) -> El {
     let pull = Rc::clone(&home.pull);
-    let body = col().w_full().children(home.busy.then(|| {
-        row().w_full().justify_center().py(8.0).child(Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("pull-spinner"))
-    })).child(body);
+    let body = col()
+        .w_full()
+        .children(home.busy.then(|| {
+            row().w_full().justify_center().py(8.0).child(
+                Spinner::new()
+                    .size(18.0)
+                    .color(k.c.text_muted)
+                    .build(k)
+                    .key("pull-spinner"),
+            )
+        }))
+        .child(body);
     col()
         .key("home-list")
         .w_full()
@@ -1645,7 +1656,10 @@ mod tests {
         assert!(has(&rt, "pull-spinner"));
         fake.release_reads();
         until(&mut rt, |st| health(st).is_none() && !reading(st));
-        assert!(!read(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Home(h) if h.busy))));
+        assert!(!read(&mut rt, |st| st
+            .screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Home(h) if h.busy))));
     }
 
     #[test]
@@ -1660,16 +1674,27 @@ mod tests {
             assert!(pull_read(st));
         });
         for _ in 0..10 {
-            if fake.blocked() > 0 { break; }
+            if fake.blocked() > 0 {
+                break;
+            }
             rt.frame(1.0 / 60.0);
         }
-        assert!(fake.blocked() > 0, "the pulled read is held before its timer");
-        assert!(fake.asked().len() > before, "the pull starts a read immediately");
+        assert!(
+            fake.blocked() > 0,
+            "the pulled read is held before its timer"
+        );
+        assert!(
+            fake.asked().len() > before,
+            "the pull starts a read immediately"
+        );
         assert!(has(&rt, "pull-spinner"));
         fake.release_reads();
         until(&mut rt, |st| fails(st) > 0);
         assert!(!has(&rt, "pull-spinner"));
-        assert!(!read(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Home(h) if h.busy))));
+        assert!(!read(&mut rt, |st| st
+            .screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Home(h) if h.busy))));
     }
 
     /// Home read with `prefs`, once its lists land and, from 900 points, a place is open.
@@ -1939,6 +1964,28 @@ mod tests {
         assert!(read(&mut rt, |st| !home_settled(st)));
         fake.release_reads();
         until(&mut rt, home_settled);
+    }
+
+    #[test]
+    fn pending_parts_are_not_superseded_by_the_scheduled_tick() {
+        for path in ["/api/needs-you", "/api/inbox"] {
+            let fake = Arc::new(Fake::console());
+            fake.hold_reads(path);
+            let mut rt = runtime(&fake, kept(KEPT), PHONE);
+            rt.update(|st, _| refresh(st));
+            until(&mut rt, |st| {
+                matches!(st.top(), Screen::Home(h)
+                if matches!(h.read, Read::Ready(_)) && h.reading.is_none()
+                    && (h.needs_pending || h.unread_pending))
+            });
+            until_held(&mut rt, &fake, 0);
+            let attempt = read(&mut rt, |st| st.attempt);
+            rt.frame(EVERY + 0.5);
+            let after = read(&mut rt, |st| st.attempt);
+            fake.release_reads();
+            assert_eq!(after, attempt, "{path} must finish before the next pass");
+            until(&mut rt, home_settled);
+        }
     }
 
     #[test]

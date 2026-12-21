@@ -1539,7 +1539,8 @@ impl Store {
         let mut ids = self
             .conn
             .prepare(&format!(
-                "SELECT e.ticket_id FROM events e JOIN tickets t ON t.id = e.ticket_id
+                "SELECT e.ticket_id FROM events e INDEXED BY events_close
+                 CROSS JOIN tickets t ON t.id = e.ticket_id
                  WHERE {CLOSING} AND t.state = 'closed'
                    AND (e.at, e.ticket_id) < (?1, ?2)
                    AND e.seq = (SELECT MAX(e2.seq) FROM events e2
