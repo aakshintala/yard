@@ -481,8 +481,8 @@ Some faults raise no event: a job that died on a host leaves its ticket silent, 
 | `churn:<ticket>` | Re-checked before waking: the open ticket is parked and its last two `parked` events have the same `reason` (an `unparked` ends the episode), or 3 or more of `wait_ci.merged_main`, `wait_ci.merged_main_before_rerun` and `merge.repair_started` came after its last `wait_ci.done`. A recorded decision or a role's `yard note` after the last green head acknowledges the churn through that ruling; only churn after it wakes again. Plain topic posts and activation journal lines do not count | `churn` |
 | `idle:<host>` | The host's worker is connected, its lane cap has been above the lanes taken, and its job cap above the jobs in use (a host whose job cap is full can take nothing, t-1251), for 10 minutes by the reading each tick takes after its launch (a lane a merge freed and the next placement refilled raises nothing, even when it frees and refills between two watch passes; a host dropped from `[hosts]` and added back starts its clock again; t-1235), and a ticket the host may take (its marks, its repo served by the host, a host of its kind, not pinned to another host, and a free build slot when its next step runs in one: the check, a command node, or a merge waiting on a host check there; a job node needs only a lane and a job slot) has had an open `lane_cap` or `outranked` wait for 10 minutes. A paused launch writes `paused` rows, so it raises none. Both 10-minute windows remain; the condition must also survive a full dispatch tick after a claim attempt, and is re-checked before waking | `idle` |
 
-Delivery design (t-1281; storage prepared in t-1282, routing unchanged in that
-slice): every yardd alert to a role waits for the fixed 10-minute clock sweep
+Delivery (t-1281; storage in t-1282, activated in t-1283): every yardd alert to
+a role waits for the fixed 10-minute clock sweep
 (:00, :10 and so on). The exception is each alert for a merge waiting on that
 role's second review, including its reminder card: it starts its own activation
 at once, pulling no pending alerts forward. Owner, role and lane posts remain
@@ -495,7 +495,9 @@ start nothing if none remain; do not rebuild the batch. Each batch starts a new
 `--reply-to` counts as delivery; a general post answers none. A reply does not
 resolve a condition alert, whose cause must end. On any batch end, including
 failure or yardd restart, listed alerts still holding without a reply return to
-the next sweep, with no retry inside the batch. See roles.md section 3, "Alert
+the next sweep, with no retry inside the batch. A batch that ends after a
+clock boundary waits for the following boundary, not a catch-up sweep for the
+boundary that passed while it ran. See roles.md section 3, "Alert
 sweeps", for the owning delivery rules and evidence.
 
 One rule applies to every alert kind: an alert wakes a role only while the condition or record it reports still holds. Immediately before starting the activation, yardd re-reads condition alerts (including stall, churn and idle); if the cause cleared it resolves the alert and starts nothing. Event alerts persist the id of the park, job or finding they report: the same park must still be open, the failed job must still be the ticket's latest job with no newer job started, and a finding must still be open. Resolved alerts never start a queued activation.

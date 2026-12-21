@@ -198,8 +198,18 @@ fn a_running_role_gets_its_alert_as_a_root_and_one_activation() {
     assert!(to(&h, "owner").is_empty());
     // `yardd` reads nothing, so is never subscribed.
     assert_eq!(h.store.subscribers(alert.id).unwrap(), ["flywheel"]);
+    assert!(h.rows().is_empty(), "alerts wait for the clock sweep");
+    let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+    h.clock.advance(Duration::from_millis(ms as u64));
+    h.store.sweep_alerts().unwrap();
     let [row] = h.rows().try_into().unwrap();
-    assert_eq!(row.subject, format!("post:{}", alert.id));
+    assert_eq!(row.subject().unwrap().kind, SubjectKind::Alerts);
+    assert_eq!(
+        h.store
+            .alert_batch_members(row.subject().unwrap().id.unwrap())
+            .unwrap(),
+        vec![alert.id]
+    );
     // The role's reply is accepted, and to yardd.
     let answer = reply(&h, ROLE, alert.id);
     assert_eq!(answer.reply_to, Some(alert.id));
@@ -288,8 +298,18 @@ fn an_alert_to_a_role_that_wakes_on_alerts_starts_one_activation() {
     let h = harness("wake_on = [\"post:alert\"]\n[alerts]\nhost = \"flywheel\"\n");
     let alert = raise(&h, AlertKind::Host, "host box", None);
     assert_eq!(alert.addressee, ROLE);
+    assert!(h.rows().is_empty(), "wake_on does not bypass batching");
+    let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+    h.clock.advance(Duration::from_millis(ms as u64));
+    h.store.sweep_alerts().unwrap();
     let [row] = h.rows().try_into().unwrap();
-    assert_eq!(row.subject, format!("post:{}", alert.id));
+    assert_eq!(row.subject().unwrap().kind, SubjectKind::Alerts);
+    assert_eq!(
+        h.store
+            .alert_batch_members(row.subject().unwrap().id.unwrap())
+            .unwrap(),
+        vec![alert.id]
+    );
 }
 
 /// D-1075-1, 4: a role woken by `post:alert` for an alert sent to
@@ -614,7 +634,11 @@ fn an_alert_activation_that_ends_failed_twice_posts_nothing() {
             .script(JobKind::Activation, JobState::Failed, JobOutput::None);
     }
     raise(&h, AlertKind::Host, "host box", None);
+    let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+    h.clock.advance(Duration::from_millis(ms as u64));
     let [first] = h.tick().try_into().unwrap();
+    assert!(h.tick().is_empty(), "no in-batch retry");
+    h.clock.advance(Duration::from_secs(600));
     let [second] = h.tick().try_into().unwrap();
     assert!(h.tick().is_empty());
     assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));

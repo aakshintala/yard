@@ -564,6 +564,14 @@ impl Store {
         {
             return Ok(());
         }
+        if post.sender == YARDD
+            && post.kind == PostKind::Alert
+            && self.activating(&post.addressee).is_some()
+            && post.topic.is_none()
+        {
+            self.track_alert_delivery(post.id, &post.addressee)?;
+            return Ok(());
+        }
         let subject = |kind| Subject::of(kind, Some(post.id));
         // A role with no daily budget is started only by the owner's post.
         let startable = |role: &str| {
@@ -902,7 +910,7 @@ impl Store {
                 let commitment = self.commitment(id)?;
                 self.commitment_ticket(&commitment)?
             }
-            (SubjectKind::Improve, None) => None,
+            (SubjectKind::Alerts, Some(_)) | (SubjectKind::Improve, None) => None,
             _ => return Err(bad()),
         })
     }
@@ -1058,6 +1066,12 @@ impl Store {
                     "UPDATE activations SET state = 'ended', end_reason = 'settled', ended_at = ?2, again = 0 WHERE id = ?1",
                     params![row.id, self.now().0],
                 )?;
+                if let Ok(subject) = row.subject()
+                    && subject.kind == SubjectKind::Alerts
+                    && let Some(batch) = subject.id
+                {
+                    self.end_alert_batch(batch)?;
+                }
                 continue;
             }
             let subject = (row.role.clone(), row.subject.clone());
@@ -1585,6 +1599,12 @@ impl Store {
         );
         self.session_ended(row.session_id, now, run, row.resumed)?;
         let subject = row.subject()?;
+        if subject.kind == SubjectKind::Alerts {
+            self.end_alert_batch(subject.id.unwrap_or_default())?;
+            let row = self.activation(id)?;
+            tx.commit()?;
+            return Ok(row);
+        }
         // A compacted session lost its state: the subject starts again
         // fresh, and the role is told what the activation wrote (section 10).
         let writes = match reason {
@@ -1796,6 +1816,7 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Done | CommitmentState::Dropped
             ),
+            SubjectKind::Alerts => self.current_alert_batch_members(id)?.is_empty(),
             SubjectKind::Due | SubjectKind::Improve => false,
         })
     }
@@ -1976,6 +1997,7 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Done | CommitmentState::Dropped
             ),
+            SubjectKind::Alerts => self.current_alert_batch_members(id)?.is_empty(),
             SubjectKind::Improve => true,
         };
         if !settled && (self.awaits_opened_topic(row)? || self.awaits_its_writes(row)?) {

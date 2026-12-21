@@ -119,13 +119,21 @@ impl Store {
         &self,
         ask: &SecondReviewAsk<'_>,
     ) -> Result<Option<Post>, StoreError> {
-        self.card_once(
+        let tx = self.join()?;
+        let post = self.card_once(
             PostKind::Alert,
             ask.role,
             Some(ask.ticket),
             &second_review_late_key(ask.ticket, ask.head),
             second_review_late_card(ask),
-        )
+        )?;
+        if let Some(post) = &post {
+            self.immediate_review_alert(post)?;
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(post)
     }
 
     /// Post the alert for `ask` to its role, as a root that starts the
@@ -150,6 +158,9 @@ impl Store {
             &second_review_key(ask.ticket, ask.head),
             second_review_card(ask),
         )?;
+        if let Some(post) = &post {
+            self.immediate_review_alert(post)?;
+        }
         if let Some(tx) = tx {
             tx.commit()?;
         }

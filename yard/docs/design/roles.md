@@ -507,8 +507,7 @@ An activation is one session `yardd` starts for one subject.
 
 ### Alert sweeps (t-1281, D-1281-1 and D-1281-3)
 
-This is the delivery design; t-1282 prepares storage only, leaving existing
-activation routing unchanged until the delivery slice lands. Prepared tables:
+Delivery is active in t-1283, on the storage prepared by t-1282.
 `alert_delivery` keeps each alert post, recipient role and answering reply;
 `alert_batches` keeps the role, fixed sweep time and end time;
 `alert_batch_members` keeps the original post membership. Registration is
@@ -562,7 +561,7 @@ Each kind the owner's app or console writes to a role wakes it or is skipped on 
 
 A post from `owner` addressed to `all` follows t-1147. A settled thread still starts its subscribers for a later post, busy or idle, as an open one does (a busy role's running activation goes again); a settled park starts nothing. While a live session is attached to the thread, none of this starts anything (section 8).
 
-An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role subscribed, as console-api.md (Alerts a role acts on) sets out. It starts one `post` activation; the `topic` trigger does not fire for a root `yardd` wrote as an alert.
+An `alert` from `yardd` to a role is both a post and a topic root, with `yardd` and the role subscribed, as console-api.md (Alerts a role acts on) sets out. It waits for the alert sweep above, except second-review alerts and their reminders, which start a `post` activation immediately. The `topic` and `wake_on` triggers do not bypass batching for a root yardd alert addressed to an activating role.
 
 ### The brief
 

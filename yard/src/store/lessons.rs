@@ -51,6 +51,8 @@ pub enum SubjectKind {
     Post,
     Park,
     Due,
+    /// A frozen ten-minute alert sweep, keyed by batch id.
+    Alerts,
     Improve,
 }
 
@@ -860,6 +862,15 @@ impl Store {
                 let commitment = self.commitment(id)?;
                 let text = format!("{}\n{}", commitment.trigger, commitment.text);
                 (self.commitment_ticket(&commitment)?, text)
+            }
+            (SubjectKind::Alerts, Some(id)) => {
+                let text = self
+                    .current_alert_batch_members(id)?
+                    .into_iter()
+                    .map(|id| self.post(id).map(|p| p.body))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join("\n");
+                (None, text)
             }
             (SubjectKind::Improve, _) => (None, String::new()),
             (_, None) => return Err(StoreError::BadSubject(subject.to_string())),

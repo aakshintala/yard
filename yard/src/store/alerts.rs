@@ -12,6 +12,8 @@ pub mod batches;
 mod current;
 mod owner_pass;
 mod presence;
+#[cfg(test)]
+mod subject_migration_tests;
 pub(super) mod writes_list;
 
 use rusqlite::{OptionalExtension, params};

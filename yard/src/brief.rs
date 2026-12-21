@@ -11,6 +11,8 @@
 //! Edit it for: `yard activation brief` (`docs/design/roles.md`, sections 3
 //! and 6).
 
+mod alerts;
+
 use crate::config::authority::AUTHORITY_TITLE;
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
@@ -689,6 +691,7 @@ pub fn stopped_prompt(subject: Subject, ticket: Option<TicketId>, reason: &str) 
             format!("what woke you ({subject}) was handled")
         }
         SubjectKind::Due => format!("C-{id} was done or dropped"),
+        SubjectKind::Alerts => "each listed alert was answered or cleared".to_string(),
         SubjectKind::Improve => "your improve report was written".to_string(),
     };
     format!("Your last session stopped ({reason}) before {settles}; carry on.")
@@ -738,6 +741,9 @@ pub fn unsettled_prompt(subject: Subject, ticket: Option<TicketId>) -> String {
             "C-{id} is still open: do it and run `yard commitment done C-{id}`, drop it, or post \
              why you can't."
         ),
+        SubjectKind::Alerts => {
+            "Reply separately to every remaining alert with --reply-to <post id>.".to_string()
+        }
         SubjectKind::Improve => "Your improve report is not written yet: write it with the \
                                  command your brief names, or post why you can't."
             .to_string(),
@@ -1381,6 +1387,7 @@ fn about(store: &Store, subject: Subject) -> Result<About, BriefError> {
         }
         SubjectKind::Park => (Some(park_event(store, id)?.ticket), None, None),
         SubjectKind::Due => (store.subject_ticket(subject)?, None, None),
+        SubjectKind::Alerts => (None, None, None),
         SubjectKind::Improve => return Err(BriefError::Improve),
     };
     let repo = match ticket {
@@ -1764,6 +1771,14 @@ fn subject_part(
     let title = "Subject";
     let entry_max = budget / 4;
     let (lead, entries, left_out_of): (String, Vec<String>, String) = match subject.kind {
+        SubjectKind::Alerts => {
+            let posts = alerts::entries(store, id)?;
+            (
+                format!("Alert sweep batch {id}. Reply to each alert separately.\n\n"),
+                posts,
+                format!("alerts left out; read batch {id}'s alert posts individually"),
+            )
+        }
         SubjectKind::Topic => {
             let topic = store.topic(id)?;
             let posts: Vec<String> = std::iter::once(&topic.root)
@@ -2881,6 +2896,7 @@ fn ask(subject: Subject, about: &About, repeating: bool) -> Part {
             "Do what C-{id} asks{ticket}, then run `yard commitment done C-{id}`, or \
              `yard commitment drop C-{id} --why <reason>` when it no longer applies."
         ),
+        SubjectKind::Alerts => alerts::ASK.to_string(),
         SubjectKind::Improve => String::new(),
     };
     let mut part = whole("The ask", &body, ASK_MAX_BYTES);

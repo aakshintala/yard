@@ -65,6 +65,8 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
     if let Err(error) = poll_caller_helpers(store, jobs) {
         eprintln!("yardd: helper jobs of the chief or the owner: {error}");
     }
+    // Ended batches release unanswered members before this boundary's sweep.
+    store.sweep_alerts()?;
     let mut started = Vec::new();
     for row in store.startable_activations()? {
         match start(store, config, jobs, &row) {

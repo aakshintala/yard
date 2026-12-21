@@ -167,6 +167,10 @@ fn a_pass_on_an_open_alert_is_refused_and_stores_nothing() {
     let mut h = harness("");
     h.jobs.hold(true);
     let alert = h.post("yardd", ROLE, PostKind::Alert, None);
+    // Exercise a manually requested post activation, not sweep delivery.
+    h.store
+        .start_activation(ROLE, Subject::of(SubjectKind::Post, Some(alert)), "owner")
+        .unwrap();
     let [id] = h.tick().try_into().unwrap();
     h.writing(Some(id));
     let refused = h.store.pass_post(alert, "dealt").unwrap_err().to_string();
@@ -436,6 +440,9 @@ fn settled_is_refused_while_an_alert_is_open_and_allowed_once_it_is_closed() {
     let h = harness("");
     h.jobs.hold(true);
     let alert = h.post("yardd", ROLE, PostKind::Alert, None);
+    h.store
+        .start_activation(ROLE, Subject::of(SubjectKind::Post, Some(alert)), "owner")
+        .unwrap();
     let reply = h.post("surveyor", ROLE, PostKind::Post, Some(alert));
     h.tick();
     // One activation is on the alert's post, another on a reply in its
