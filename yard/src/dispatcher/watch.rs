@@ -218,18 +218,54 @@ impl Dispatcher {
         {
             return;
         }
-        match self.watch_now() {
+        match self.watch_selected(false, false) {
             Ok(()) => self.last_watch = Some(since),
             Err(error) => eprintln!("yardd: the watch: {error}"),
         }
     }
 
+    /// Refresh existing watch conditions without raising any new alert.
+    /// Called immediately before the activation engine, independently of
+    /// the watch's once-a-minute throttle.
+    pub(super) fn recheck_watch(&mut self) -> Result<(), StoreError> {
+        let holds = self.watch_holds(self.clock.now())?;
+        self.idle_pending.retain(|name| holds.contains_key(name));
+        self.idle_ready.retain(|name| holds.contains_key(name));
+        for open in self.store.open_conditions()? {
+            if watched(&open.name)
+                && (!holds.contains_key(&open.name)
+                    || (open.name.starts_with("idle:") && !self.idle_ready.contains(&open.name)))
+            {
+                self.store.condition_close(&open.name)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(super) fn watch_now(&mut self) -> Result<(), StoreError> {
+        self.watch_selected(false, true)
+    }
+
+    /// Idle is published only after placement; the other conditions retain
+    /// their pre-launch reading so placement bookkeeping is not job activity.
+    pub(super) fn watch_idle(&mut self) -> Result<(), StoreError> {
+        self.watch_selected(true, true)
+    }
+
+    fn watch_selected(&mut self, only_idle: bool, allow_idle: bool) -> Result<(), StoreError> {
         let now = self.clock.now();
         self.second_review_late(now)?;
         let holds = self.watch_holds(now)?;
         let open = self.store.open_conditions()?;
         for (name, detail) in &holds {
+            let idle = name.starts_with("idle:");
+            if (only_idle && !idle) || (!allow_idle && idle) {
+                continue;
+            }
+            if idle && !self.idle_ready.contains(name) {
+                continue;
+            }
             let alerted = open.iter().any(|open| &open.name == name && open.alerted);
             if !alerted {
                 self.store.condition_open(name, Some(detail))?;
@@ -237,6 +273,10 @@ impl Dispatcher {
             }
         }
         for open in open.iter().filter(|open| watched(&open.name)) {
+            let idle = open.name.starts_with("idle:");
+            if (only_idle && !idle) || (!allow_idle && idle) {
+                continue;
+            }
             if !holds.contains_key(&open.name) {
                 self.store.condition_close(&open.name)?;
             }
@@ -348,6 +388,20 @@ impl Dispatcher {
         Ok(())
     }
 
+    /// Remember idle conditions only after a dispatch claim attempt.
+    pub(super) fn note_idle_tick(&mut self, now: Timestamp) -> Result<(), StoreError> {
+        // This reading follows the tick's claim attempt. Only a condition
+        // present at two consecutive such readings has survived a full tick.
+        let idle_now: BTreeSet<String> = self
+            .watch_holds(now)?
+            .into_keys()
+            .filter(|name| name.starts_with("idle:"))
+            .collect();
+        self.idle_ready = self.idle_pending.intersection(&idle_now).cloned().collect();
+        self.idle_pending = idle_now;
+        Ok(())
+    }
+
     /// Each watch condition that holds now, with its detail.
     fn watch_holds(&mut self, now: Timestamp) -> Result<BTreeMap<String, String>, StoreError> {
         let mut holds = BTreeMap::new();
@@ -376,7 +430,9 @@ impl Dispatcher {
         for ticket in &open {
             let id = ticket.id;
             let events = self.store.events(id)?;
-            if let Some(detail) = churn(&events) {
+            if let Some(detail) = churn(&events)
+                && !self.store.churn_acknowledged(id, &events)?
+            {
                 holds.insert(format!("churn:{id}"), detail);
             }
             if stopped(&events).is_some()

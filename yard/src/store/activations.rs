@@ -1051,6 +1051,15 @@ impl Store {
         let mut running = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
+            if row.state == ActivationState::Queued
+                && !self.alert_current(Subject::parse(&row.subject)?)?
+            {
+                self.conn.execute(
+                    "UPDATE activations SET state = 'ended', end_reason = 'settled', ended_at = ?2, again = 0 WHERE id = ?1",
+                    params![row.id, self.now().0],
+                )?;
+                continue;
+            }
             let subject = (row.role.clone(), row.subject.clone());
             let ticket = row.ticket.map(|ticket| (row.role.clone(), ticket));
             let session = row.session_id;

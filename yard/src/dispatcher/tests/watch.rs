@@ -8,6 +8,8 @@ use serde_json::json;
 
 use super::*;
 
+mod currency;
+
 struct Watched {
     fake: Arc<crate::ports::clock::fake::FakeClock>,
     dispatcher: Dispatcher,
@@ -43,6 +45,14 @@ impl Watched {
     fn tick_after(&mut self, minutes: u64) {
         self.fake.advance(Duration::from_secs(minutes * 60));
         self.dispatcher.tick().unwrap();
+    }
+
+    /// Model successive post-claim readings while these fixtures deliberately
+    /// leave a lane available instead of letting launch refill it.
+    fn idle_claim_ticks(&mut self) {
+        self.dispatcher.note_idle_tick(self.fake.now()).unwrap();
+        self.fake.advance(Duration::from_secs(30));
+        self.dispatcher.note_idle_tick(self.fake.now()).unwrap();
     }
 
     /// The alerts flywheel, the default route of the watch's keys, has.
@@ -624,6 +634,7 @@ fn idle_counts_only_a_ticket_the_host_could_take() {
     watched.store.wait_set(pinned_a, &wait).unwrap();
     watched.fake.advance(Duration::from_secs(11 * 60));
     // Both hosts have lanes free; A's ticket is pinned to A, so only A is idle.
+    watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     let names = watched.open();
     assert!(names.contains(&format!("idle:{a}")), "{names:?}");
@@ -671,8 +682,9 @@ fn idle_waits_for_the_lane_to_stay_free_not_just_the_queue_to_be_old() {
     watched.dispatcher.watch_now().unwrap();
     assert_eq!(watched.open(), Vec::<String>::new(), "freed 20 s ago");
     assert_eq!(watched.alerts(), Vec::<String>::new());
-    // Still free 10 minutes on: now the host is idle.
+    // Still free 10 minutes on, then a full tick after the claim attempt.
     watched.fake.advance(Duration::from_secs(10 * 60));
+    watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     assert!(watched.open().contains(&format!("idle:{host}")));
 }
@@ -747,6 +759,7 @@ fn a_lane_that_fills_and_frees_between_two_watch_passes_starts_its_clock_again()
     watched.dispatcher.watch_now().unwrap();
     assert_eq!(watched.open(), Vec::<String>::new(), "freed 20 s ago");
     watched.fake.advance(Duration::from_secs(10 * 60));
+    watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     assert!(watched.open().contains(&format!("idle:{host}")));
 }
@@ -806,4 +819,54 @@ fn three_main_merges_with_no_green_head_are_alerted_as_churn() {
         .unwrap();
     watched.tick_after(2);
     assert!(!watched.open().contains(&churn), "{:?}", watched.open());
+}
+
+/// t-1267: a churn alert on a ticket a role has ruled on since its last
+/// green head wakes nobody until the ticket churns again after the ruling.
+#[test]
+fn churn_after_a_roles_ruling_newer_than_the_green_head_does_not_alert() {
+    let (mut watched, _dir) = Watched::new("watch-churn-ruled");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "wait_ci.done", &json!({"commit": "abc"}))
+        .unwrap();
+    watched
+        .store
+        .record_decision(
+            id,
+            crate::store::DecisionKind::Team,
+            "the merges are expected",
+            None,
+            Some("coordinator"),
+            None,
+        )
+        .unwrap();
+    for name in [
+        "wait_ci.merged_main",
+        "merge.repair_started",
+        "wait_ci.merged_main_before_rerun",
+    ] {
+        watched.store.append_event(id, name, &json!({})).unwrap();
+    }
+    // The three merges came before the ruling would be newer only if the
+    // events are older; give the ruling the later time by recording it last.
+    watched
+        .store
+        .record_decision(
+            id,
+            crate::store::DecisionKind::Team,
+            "ruled again",
+            None,
+            Some("coordinator"),
+            None,
+        )
+        .unwrap();
+    watched.tick_after(2);
+    assert_eq!(
+        watched.alerts(),
+        Vec::<String>::new(),
+        "{:?}",
+        watched.alerts()
+    );
 }

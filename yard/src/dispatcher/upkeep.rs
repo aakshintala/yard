@@ -32,7 +32,11 @@ impl Dispatcher {
 
     /// End and start activations (`docs/design/roles.md`, section 3) on
     /// `[service] host`'s job runner, while that host is connected.
-    pub(super) fn activate(&self) {
+    pub(super) fn activate(&mut self) {
+        if let Err(error) = self.recheck_watch() {
+            eprintln!("yardd: rechecking alerts: {error}");
+            return;
+        }
         let host = &self.config.service.host;
         if self.config.activating_roles().is_empty() || !connected(&self.config, &self.shared, host)
         {
