@@ -128,25 +128,37 @@ impl Conductor<'_> {
                 (job, result.log)
             }
         };
-        // As in a fix: a pass that died after the commit leaves
-        // nothing to commit, and the head is where the worktree is.
-        // A branch with no commit main lacks has nothing to push or
-        // review: the job built nothing.
+        // The job's starting head is recorded before launch, so the same
+        // comparison survives a pass dying after the job or its commit.
+        // Older jobs have no baseline and retain the old recovery rule.
+        let baseline = self
+            .store
+            .jobs(ticket.id)?
+            .into_iter()
+            .find(|row| row.id == job)
+            .and_then(|row| row.commit);
         let commit = match self.git.changed(worktree)? {
             true => {
                 let message = format!("{}: {}", ticket.id, ticket.title);
                 self.commit_job_work(ticket.id, job, worktree, &message)?
             }
-            false if !self.git.ahead_of_main(worktree)? => {
-                self.save_wip(ticket.id, job)?;
-                return Err(Halt::Park(ParkReport {
-                    step,
-                    reason: ParkReason::NothingBuilt,
-                    seen: last_lines(&read_report(&log), NOTHING_BUILT_LINES),
-                    logs: vec![log],
-                }));
+            false => {
+                let head = self.git.current_head(worktree)?;
+                let unchanged = match baseline {
+                    Some(start) => start == head,
+                    None => !self.git.ahead_of_main(worktree)?,
+                };
+                if unchanged {
+                    self.save_wip(ticket.id, job)?;
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::NothingBuilt,
+                        seen: last_lines(&read_report(&log), NOTHING_BUILT_LINES),
+                        logs: vec![log],
+                    }));
+                }
+                head
             }
-            false => self.git.current_head(worktree)?,
         };
         self.save_wip(ticket.id, job)?;
         // The result is of the node the job was sent for, which a restart on

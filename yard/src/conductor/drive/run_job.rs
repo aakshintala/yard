@@ -123,6 +123,15 @@ impl Conductor<'_> {
                     _ => break (job, left_behind),
                 }
             };
+            // A build node compares its finished head to the head at launch,
+            // including after a conductor restart. The same column holds a
+            // check's input head; it does not change the runner's checkout.
+            if step == Step::Build && kind == JobKind::Build && !left_behind {
+                let worktree = self.worktree_of(spec.ticket)?;
+                let worktree = need(&worktree, "a worktree")?;
+                let head = self.git.current_head(worktree)?;
+                self.store.set_job_commit(job.id, &head)?;
+            }
             // The host the job runs on: a host check keeps its lane's run,
             // and a close stops the job where it runs (t-1221).
             self.store.set_job_host(job.id, &self.host)?;
@@ -184,6 +193,19 @@ impl Conductor<'_> {
             let handle = match started {
                 Some(handle) => handle,
                 None => {
+                    // A pass may die after reserving a job but before saving
+                    // its input head. Only fill that gap after `find` proves
+                    // no runner has started the job.
+                    if step == Step::Build
+                        && kind == JobKind::Build
+                        && left_behind
+                        && job.commit.is_none()
+                    {
+                        let worktree = self.worktree_of(spec.ticket)?;
+                        let worktree = need(&worktree, "a worktree")?;
+                        let head = self.git.current_head(worktree)?;
+                        self.store.set_job_commit(job.id, &head)?;
+                    }
                     let Some(started) = self.pick(step, &job, spec)? else {
                         // Its inputs, written before the pass died, hold
                         // an older brief than the one the start would
