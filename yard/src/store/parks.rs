@@ -1464,8 +1464,10 @@ impl Store {
         let tickets: Vec<i64> = self
             .conn
             .prepare(
-                "SELECT DISTINCT ticket FROM posts
-                 WHERE kind = 'park' AND ticket IS NOT NULL ORDER BY ticket",
+                "SELECT t.id FROM tickets t
+                 WHERE t.state <> 'closed' AND EXISTS
+                   (SELECT 1 FROM posts p WHERE p.kind = 'park' AND p.ticket = t.id)
+                 ORDER BY t.id",
             )?
             .query_map(params![], |row| row.get(0))?
             .collect::<Result<_, _>>()?;
