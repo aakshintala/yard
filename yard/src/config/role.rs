@@ -82,6 +82,12 @@ pub struct Role {
     /// none.
     #[serde(default = "default_activations")]
     pub activations: bool,
+    /// Whether the role is the chief of staff (roles.md section 1): the one
+    /// role that runs `yard job run`, and `--edit`, outside an activation
+    /// (harness.md section 1, t-1211). Needs `activations = false`; at most
+    /// one role has it.
+    #[serde(default)]
+    pub chief: bool,
     /// The tokens the role's activations may spend in a day. A role's tag
     /// of an activating role without one is refused, and a role's post to
     /// one starts nothing, so two roles cannot start each other without a
@@ -192,6 +198,7 @@ impl Default for Role {
             may_not: Vec::new(),
             model: None,
             activations: default_activations(),
+            chief: false,
             max_tokens_per_day: None,
             wake_on: Vec::new(),
             max_parallel: default_max_parallel(),

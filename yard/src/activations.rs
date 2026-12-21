@@ -25,12 +25,20 @@ use crate::store::{
 };
 use crate::types::{TicketId, Tier};
 
+mod edit;
 mod helpers;
+mod start_failure;
 
+pub use edit::{
+    EditAsk, edit_output, finish_edit, remove_edit_worktree, run_edit_helper, wait_edit,
+};
 #[cfg(test)]
 use helpers::{HELPER_START_GRACE, settle_started};
+pub use helpers::{
+    cancel_helper, helper_output, may_run_as_caller, poll_caller_helpers, run_caller_helper,
+    run_helper, wait_helper,
+};
 use helpers::{cancel_helpers, poll_helpers};
-pub use helpers::{helper_output, run_helper, wait_helper};
 
 /// One pass: queue the self-improvement runs and status notes that are due, end what
 /// ended, then start what may start. Returns the ids
@@ -54,19 +62,27 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
             eprintln!("yardd: ending activation A-{}: {error}", row.id);
         }
     }
+    // The chief's and the owner token's helpers, which no activation
+    // polls: recorded as they end, so they count in the caller's figures.
+    if let Err(error) = poll_caller_helpers(store, jobs) {
+        eprintln!("yardd: helper jobs of the chief or the owner: {error}");
+    }
     let mut started = Vec::new();
     for row in store.startable_activations()? {
         match start(store, config, jobs, &row) {
             Ok(()) => started.push(row.id),
             Err(error) => {
                 eprintln!("yardd: starting activation A-{}: {error}", row.id);
+                if let Err(error) = start_failure::record(config, row.id, &error) {
+                    eprintln!("yardd: recording startup error of A-{}: {error}", row.id);
+                }
                 // Marked running, the job may have launched though the reply
                 // was lost: the row stays running, and a later tick finds the
                 // job by its key, or stops the key before it ends the row
                 // (contracts.md, rule 11). Before that nothing launched.
                 if store.activation(row.id)?.state == ActivationState::Queued {
                     let failed = Exit::Job { succeeded: false };
-                    store.end_activation(row.id, failed, &Ended::default())?;
+                    store.end_activation(row.id, failed, &start_failure::ended(config, row.id))?;
                 }
             }
         }
@@ -157,7 +173,7 @@ fn end_if_over(
     let (ended, seen) = match (ended, &handle) {
         (Some(ended), _) => ended,
         (None, Some(handle)) => read(jobs, handle)?,
-        (None, None) => (Ended::default(), None),
+        (None, None) => (start_failure::ended(config, row.id), None),
     };
     // A compaction that `restore` did not record, whatever else ended the
     // activation: the session ran on without its state put back. A `stopped`

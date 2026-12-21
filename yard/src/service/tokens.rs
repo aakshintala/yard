@@ -52,11 +52,11 @@ pub fn token_command(
             expires_days,
         } => {
             let kind = match Kind::of(name) {
-                Some(kind @ (Kind::Role | Kind::Worker)) => kind,
+                Some(kind @ (Kind::Role | Kind::Worker | Kind::Owner)) => kind,
                 _ => {
                     return Err(refused(&format!(
-                        "{name} cannot hold a token: use role:<name>, worker:<host> or \
-                         worker:review"
+                        "{name} cannot hold a token: use role:<name>, worker:<host>, \
+                         worker:review or owner"
                     )));
                 }
             };
@@ -72,6 +72,13 @@ pub fn token_command(
                 return Err(CliError::Usage(format!(
                     "{name} is a role token: give --bind-uid <uid>"
                 )));
+            }
+            // The owner's sessions reach yardd over the network, where a
+            // bound token is refused (identities.md, section 1).
+            if kind == Kind::Owner && bind_uid.is_some() {
+                return Err(CliError::Usage(
+                    "owner is not bound to a uid: leave out --bind-uid".to_string(),
+                ));
             }
             let days = expires_days.unwrap_or(default_days(kind, identity));
             let scope = match name.as_str() {
@@ -130,7 +137,7 @@ pub fn token_command(
                 return Err(refused("rotate needs the token it replaces: none was sent"));
             };
             let kind = match Kind::of(&old.identity) {
-                Some(kind @ (Kind::Role | Kind::Worker)) => kind,
+                Some(kind @ (Kind::Role | Kind::Worker | Kind::Owner)) => kind,
                 _ => return Err(refused("a lane token is not rotated")),
             };
             let days = default_days(kind, identity);

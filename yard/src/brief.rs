@@ -962,10 +962,14 @@ fn new_on_topic(
             Some(root) => root,
             None => return Ok(None),
         },
-        // A post's subject is the topic it is in.
+        // A post may be in a topic, a root itself, or a standalone notice.
         (SubjectKind::Post, Some(id)) => {
             let post = store.post(id)?;
-            post.topic.unwrap_or(post.id)
+            match post.topic {
+                Some(root) => root,
+                None if store.is_root(&post)? => post.id,
+                None => return Ok(None),
+            }
         }
         _ => return Ok(None),
     };

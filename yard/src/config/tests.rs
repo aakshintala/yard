@@ -1346,6 +1346,24 @@ fn standup_chair_unset_or_naming_no_role_follows_one_rule() {
     );
 }
 
+/// t-1211: `chief = true` names the one role that runs jobs outside an
+/// activation, and it is a role that never activates.
+#[test]
+fn the_chief_is_one_role_and_one_that_never_activates() {
+    let dir = Path::new("/tmp");
+    let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
+    let one = "[roles]\nstandup_chair = \"a\"\n\n[roles.a]\nactivations = false\nchief = true\n";
+    assert!(Config::parse(&with(one), dir).unwrap().roles.unwrap()["a"].chief);
+    let two = format!("{one}\n[roles.b]\nactivations = false\nchief = true\n");
+    let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
+    assert!(error.contains("the chief of staff is one role"), "{error}");
+    let activating = "[roles]\nstandup_chair = \"a\"\n\n[roles.a]\nchief = true\n";
+    let error = Config::parse(&with(activating), dir)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("needs activations = false"), "{error}");
+}
+
 /// t-1223: a `~` in a `backup_push` entry is never expanded, so a local push
 /// makes a directory named `~` and an SSH push's `mkdir` and rsync disagree.
 /// The load refuses the entry, or the destination it parses to has no `~`.
