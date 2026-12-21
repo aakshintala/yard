@@ -404,6 +404,59 @@ fn the_switches_hold_back_their_kind() {
     assert_eq!(bench.tick().len(), 1, "every reply, when on");
 }
 
+/// A post in a role's standing topic is titled by the role, never by
+/// yardd's root note; a post in a thread inside it by that thread's
+/// headline, and it opens that thread (t-1257).
+#[test]
+fn a_standing_topic_is_sent_by_its_role_and_a_thread_inside_it_by_its_headline() {
+    let mut bench = bench("standing");
+    let phone = bench.device(1);
+    bench.switches(|s| s.replies = true);
+    let roles: Vec<String> = bench
+        .config
+        .role_names()
+        .iter()
+        .map(|r| r.to_string())
+        .collect();
+    let names: Vec<&str> = roles.iter().map(String::as_str).collect();
+    bench.store.open_standing_topics(&names).unwrap();
+    // yardd's opening notes, if sent, are titled by their topics' roles too.
+    for notice in bench.tick() {
+        let opened = phone.open(&notice);
+        let title = opened["title"].as_str().unwrap_or_default();
+        assert!(roles.iter().any(|role| role == title), "{opened}");
+    }
+    // A minute on, so the one-per-thread rule holds nothing back.
+    bench.pass(Duration::from_secs(60));
+    let standing = bench.store.standing_topic("flywheel").unwrap().unwrap();
+    bench.post(
+        "flywheel",
+        "all",
+        PostKind::Post,
+        Some(standing),
+        "Filed t-9.",
+    );
+    let got = bench.tick();
+    assert_eq!(
+        phone.open(&got[0]),
+        json!({ "role": "flywheel", "title": "flywheel", "thread": standing })
+    );
+    let message = bench.post(
+        OWNER,
+        "all",
+        PostKind::Post,
+        Some(standing),
+        "The Inbox row",
+    );
+    bench.pass(Duration::from_secs(60));
+    bench.post("flywheel", "all", PostKind::Post, Some(message), "On it.");
+    let got = bench.tick();
+    assert_eq!(
+        phone.open(&got[0]),
+        json!({ "role": "flywheel", "title": "The Inbox row", "thread": message })
+    );
+}
+
 /// One notification per thread in 60 seconds.
 #[test]
 fn a_thread_is_sent_at_most_once_a_minute() {

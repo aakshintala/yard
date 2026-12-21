@@ -516,14 +516,19 @@ impl Store {
     }
 
     /// The topic of root `root`: its replies, subscribers and stored title.
+    /// A standing topic not renamed is titled by its role (t-1257): its root
+    /// is `yardd`'s quiet note, never a title, and this is the one place a
+    /// standing topic is named, so every reader of [`Topic::title`] (the
+    /// console's reads, the push title, `yard read`) gives the role.
     pub(super) fn read_topic(&self, root: Post) -> Result<Topic, StoreError> {
         let replies = self.topic_replies(root.id)?;
         let subscriptions = self.subscriptions(root.id)?;
-        let title =
-            self.conn
-                .query_row("SELECT title FROM posts WHERE id = ?1", [root.id], |row| {
-                    row.get(0)
-                })?;
+        let title = self.conn.query_row(
+            "SELECT COALESCE(p.title, s.role) FROM posts p
+             LEFT JOIN standing_topics s ON s.topic = p.id WHERE p.id = ?1",
+            [root.id],
+            |row| row.get(0),
+        )?;
         let mut topic = Topic::new(root, replies, subscriptions);
         topic.stored_title = title;
         Ok(topic)
