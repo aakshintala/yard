@@ -23,7 +23,7 @@ fn setup() -> Store {
 }
 
 fn alert(store: &Store, ticket: TicketId) -> i64 {
-    store
+    let post = store
         .new_post(&NewPost {
             sender: "yardd".into(),
             addressee: Some("surveyor".into()),
@@ -33,7 +33,18 @@ fn alert(store: &Store, ticket: TicketId) -> i64 {
             body: "A record needs attention".into(),
         })
         .unwrap()
-        .id
+        .id;
+    let batch = store
+        .create_alert_batch("surveyor", 600_000, &[post])
+        .unwrap();
+    store
+        .start_activation(
+            "surveyor",
+            Subject::of(SubjectKind::Alerts, Some(batch)),
+            "yardd",
+        )
+        .unwrap();
+    post
 }
 
 fn job(store: &Store, ticket: TicketId, key: &str) -> i64 {

@@ -68,6 +68,8 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
     if let Err(error) = poll_caller_helpers(store, jobs) {
         eprintln!("yardd: helper jobs of the chief or the owner: {error}");
     }
+    // Ended batches release unanswered members before this boundary's sweep.
+    store.sweep_alerts()?;
     let mut started = Vec::new();
     for row in store.startable_activations()? {
         // A previous launch in this same batch may have tripped the hold.
@@ -75,7 +77,8 @@ pub fn tick(store: &Store, config: &Config, jobs: &dyn JobRunner) -> Result<Vec<
             break;
         }
         match start(store, config, jobs, &row) {
-            Ok(()) => started.push(row.id),
+            Ok(true) => started.push(row.id),
+            Ok(false) => {}
             Err(error) => {
                 eprintln!("yardd: starting activation A-{}: {error}", row.id);
                 if let Err(error) = start_failure::record(config, row.id, &error) {
@@ -540,7 +543,7 @@ fn start(
     config: &Config,
     jobs: &dyn JobRunner,
     row: &Activation,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let role = config.role(&row.role);
     let charter_path = role
         .charter
@@ -561,6 +564,13 @@ fn start(
     // stamped after `seen_at`, so the activation is refused until it reads it.
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
     let brief = activation_brief(store, config, row, charter_path, subject)?;
+    if subject.kind == SubjectKind::Alerts
+        && store
+            .skip_empty_alert_activation(row.id)
+            .map_err(|error| error.to_string())?
+    {
+        return Ok(false);
+    }
     // The fixed part between its two lines, as after every compaction.
     let text = brief.framed();
     let name = model.recorded();
@@ -1011,7 +1021,8 @@ fn start(
     // The role has the posts its brief or prompt shows once its job runs.
     store
         .pick_up(&row.role, &shown)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+    Ok(true)
 }
 
 /// How long the prompt cache of the harness serving `model` keeps a

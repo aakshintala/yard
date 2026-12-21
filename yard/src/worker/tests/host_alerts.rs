@@ -1,6 +1,21 @@
 //! The host card and host alerts after a restart.
 
 use super::*;
+use crate::ports::clock::{Clock, fake::FakeClock};
+
+fn assert_host_alert_waits_for_sweep(store: &Store, clock: &FakeClock, post: i64) {
+    assert!(store.activations(None, None).unwrap().is_empty());
+    let wait = 600_000 - store.now().0.rem_euclid(600_000);
+    clock.advance(Duration::from_millis(wait as u64));
+    store.sweep_alerts().unwrap();
+    let [activation] = store.activations(None, None).unwrap().try_into().unwrap();
+    let subject = activation.subject().unwrap();
+    assert_eq!(subject.kind, crate::store::SubjectKind::Alerts);
+    assert_eq!(
+        store.alert_batch_members(subject.id.unwrap()).unwrap(),
+        vec![post]
+    );
+}
 
 #[test]
 fn after_a_restart_a_host_with_a_placed_ticket_is_down_from_the_start_and_alerts_once() {
@@ -264,7 +279,8 @@ fn a_host_alert_goes_to_the_role_when_its_only_waiter_is_on_that_host_and_it_can
         register_timeout: crate::service::workers::REGISTER_TIMEOUT,
     };
     std::thread::spawn(move || listener.serve(tcp));
-    let store = Store::open(&config.database, Arc::new(SystemClock))
+    let clock = Arc::new(FakeClock::new(SystemClock.now()));
+    let store = Store::open(&config.database, clock.clone())
         .unwrap()
         .with_routing(config.park_routing());
     let alert_ms = config.service.host_alert_secs as i64 * 1000;
@@ -298,7 +314,7 @@ fn a_host_alert_goes_to_the_role_when_its_only_waiter_is_on_that_host_and_it_can
     let [alert] = to("switchyard").try_into().unwrap();
     assert!(!alert.body.contains("would have had"), "{}", alert.body);
     assert!(to("owner").is_empty());
-    assert_eq!(store.activations(None, None).unwrap().len(), 1);
+    assert_host_alert_waits_for_sweep(&store, &clock, alert.id);
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -312,7 +328,8 @@ fn a_host_alert_goes_to_the_owner_when_the_control_hosts_worker_is_down() {
     // `lane-host` is both the host that is down and the control host.
     let mut config = config_with_switchyard_activating(&dir, "127.0.0.1:1");
     config.service.host = "lane-host".to_string();
-    let store = Store::open(&config.database, Arc::new(SystemClock))
+    let clock = Arc::new(FakeClock::new(SystemClock.now()));
+    let store = Store::open(&config.database, clock.clone())
         .unwrap()
         .with_routing(config.park_routing());
     place_ticket_on(&store, "lane-host");
@@ -334,7 +351,7 @@ fn a_host_alert_goes_to_the_owner_when_the_control_hosts_worker_is_down() {
         .unwrap();
     assert_eq!(alerts.len(), 1);
     assert!(alerts[0].body.contains("unreachable"));
-    assert_eq!(store.activations(None, None).unwrap().len(), 1);
+    assert_host_alert_waits_for_sweep(&store, &clock, alerts[0].id);
     let _ = fs::remove_dir_all(&dir);
 }
 
