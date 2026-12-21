@@ -1228,6 +1228,7 @@ mod confined;
 mod connect;
 mod cpu;
 mod drops;
+mod edit_jobs;
 mod events;
 mod fit_pick;
 mod git_calls;

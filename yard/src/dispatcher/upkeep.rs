@@ -88,8 +88,8 @@ impl Dispatcher {
         match self.store.claim_unremoved_edits(stale_before) {
             Ok(left) => {
                 for (id, edit) in left {
-                    match self.lanes.move_ports(&edit.repo) {
-                        Ok((git, _)) => {
+                    match self.lanes.edit_git(&edit.repo) {
+                        Ok(git) => {
                             crate::activations::remove_edit_worktree(&self.store, &*git, id, &edit)
                         }
                         Err(error) => {
@@ -110,8 +110,8 @@ impl Dispatcher {
                     let finished = Store::open(&config.database, clock)
                         .map_err(|error| error.to_string())
                         .and_then(|store| {
-                            let (git, _) = lanes
-                                .move_ports(&edit.repo)
+                            let git = lanes
+                                .edit_git(&edit.repo)
                                 .map_err(|error| error.to_string())?;
                             crate::activations::finish_edit(&store, &config, &*git, id, &edit)
                         });

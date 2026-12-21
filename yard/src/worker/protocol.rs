@@ -206,6 +206,25 @@ pub enum CacheCall {
     },
 }
 
+/// Edit-job calls, keyed by job rather than ticket. Older peers refuse
+/// this separate protocol rather than falling back to a ticket's branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", content = "args", rename_all = "snake_case")]
+pub enum JobGitCall {
+    Worktree {
+        repo: String,
+        base: String,
+    },
+    Push {
+        repo: String,
+        base: String,
+        message: String,
+    },
+    Remove {
+        repo: String,
+    },
+}
+
 /// One `Git` port call: `op` is the method's name, `args` its arguments.
 /// The worker replies with the method's return value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -882,6 +901,16 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
     },
+    /// Edit-job git: only the worker pushes, from its bare repository.
+    JobGit {
+        id: u64,
+        job: i64,
+        base_branch: String,
+        #[serde(flatten)]
+        call: JobGitCall,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+    },
     /// yardd: one call on the test half of the split check under `key`.
     Test {
         id: u64,
@@ -1063,6 +1092,7 @@ impl Message {
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
             | Message::Events { id, .. }
+            | Message::JobGit { id, .. }
             | Message::Remove { id, .. } => Some(*id),
             _ => None,
         }
@@ -1092,6 +1122,7 @@ impl Message {
             | Message::Fail { id, .. }
             | Message::Retool { id, .. }
             | Message::Events { id, .. }
+            | Message::JobGit { id, .. }
             | Message::Remove { id, .. } => *id = to,
             _ => {}
         }
@@ -1128,6 +1159,37 @@ mod tests {
         assert!(bounded.iter().any(|j| j.state == JobDirState::Running));
         assert!(bounded.iter().any(|j| j.key.ends_with("00004999")));
         assert!(bounded.len() < 5000);
+    }
+
+    #[test]
+    fn edit_job_git_round_trips_without_a_ticket() {
+        for call in [
+            JobGitCall::Worktree {
+                repo: "example/widgets".into(),
+                base: "main".into(),
+            },
+            JobGitCall::Push {
+                repo: "example/widgets".into(),
+                base: "main".into(),
+                message: "Edit".into(),
+            },
+            JobGitCall::Remove {
+                repo: "example/widgets".into(),
+            },
+        ] {
+            let message = Message::JobGit {
+                id: 7,
+                job: 42,
+                base_branch: "main".into(),
+                call,
+                token: None,
+            };
+            let line = message.line();
+            assert!(!line.contains("ticket"));
+            let decoded: Message = serde_json::from_str(&line).unwrap();
+            assert_eq!(decoded, message);
+            assert_eq!(decoded.with_id(9).id(), Some(9));
+        }
     }
 
     use super::*;

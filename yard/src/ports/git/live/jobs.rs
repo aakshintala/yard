@@ -82,7 +82,7 @@ impl LiveGit {
         Ok(worktree)
     }
 
-    pub(super) fn push_job_branch(
+    fn prepare_job_push(
         &self,
         repo: &str,
         job: i64,
@@ -128,7 +128,77 @@ impl LiveGit {
                 diff_stat: "no change".to_string(),
             });
         }
-        let head = self.head(path)?;
+        Ok(JobPush {
+            branch: Some(worktree.branch),
+            head: Some(self.head(path)?),
+            diff_stat: if stat.is_empty() {
+                "no change".to_string()
+            } else {
+                stat
+            },
+        })
+    }
+
+    /// Commit and bundle an edit job without credentials or a remote write.
+    /// The bundle advertises only the job's branch, never HEAD or a ticket ref.
+    pub fn bundle_job(
+        &self,
+        repo: &str,
+        job: i64,
+        base: &str,
+        message: &str,
+    ) -> Result<(JobPush, Option<String>), PortError> {
+        use base64::Engine;
+        let pushed = self.prepare_job_push(repo, job, base, message)?;
+        let Some(head) = &pushed.head else {
+            return Ok((pushed, None));
+        };
+        let relative = repo_path(repo)?;
+        let worktree = self.job_located(&relative, job);
+        let _clone = self.lock_clone(&relative)?;
+        let reference = format!("refs/heads/{}", job_branch(job));
+        if self.git(&worktree.path, &["rev-parse", &reference])? != head.0 {
+            return Err(failed(format!(
+                "edit job {job}'s HEAD is not its job branch"
+            )));
+        }
+        let dir = PathBuf::from(self.git(&worktree.path, &["rev-parse", "--absolute-git-dir"])?);
+        let file = dir.join("yard-job.bundle");
+        let data = (|| {
+            // The worker fetches the remote's heads before importing this
+            // bundle, so omit the default branch's history instead of
+            // sending the repository's whole history over one RPC.
+            let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+            let mut args = vec!["bundle", "create", path_text(&file)?, &reference];
+            if self.exists(&worktree.path, &main)?
+                && !self.contains(&worktree.path, &head.0, &main)?
+            {
+                args.extend(["--not", main.as_str()]);
+            }
+            self.git(&worktree.path, &args)?;
+            fs::read(&file).map_err(|error| failed(format!("reading job bundle: {error}")))
+        })();
+        let _ = fs::remove_file(file);
+        Ok((
+            pushed,
+            Some(base64::engine::general_purpose::STANDARD.encode(data?)),
+        ))
+    }
+
+    pub(super) fn push_job_branch(
+        &self,
+        repo: &str,
+        job: i64,
+        base: &str,
+        message: &str,
+    ) -> Result<JobPush, PortError> {
+        let pushed = self.prepare_job_push(repo, job, base, message)?;
+        let Some(head) = &pushed.head else {
+            return Ok(pushed);
+        };
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let worktree = self.job_located(&relative, job);
         let _clone = self.lock_clone(&relative)?;
         // A push of a new branch from the clone, which shares the
         // worktree's objects and holds yardd's credentials. Never forced:
@@ -151,14 +221,7 @@ impl LiveGit {
         if there.split_whitespace().next() != Some(head.0.as_str()) {
             self.git(&clone, &["push", "--quiet", &lease, REMOTE, &refspec])?;
         }
-        Ok(JobPush {
-            branch: Some(worktree.branch.clone()),
-            head: Some(head),
-            diff_stat: match stat.is_empty() {
-                true => "no change".to_string(),
-                false => stat,
-            },
-        })
+        Ok(pushed)
     }
 
     /// The commit `base` names in the clone, after a fetch: a remote branch
