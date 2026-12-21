@@ -259,20 +259,16 @@ fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
 
 /// `GET /api/needs-you`.
 pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
-<<<<<<< HEAD
     needs_you_with(store, &live_threads(store)?)
 }
 
 /// [`needs_you`] over `live`, the request's [`live_threads`].
 fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
-    let all = store.open_topics(OWNER)?;
-=======
-    let all = store
-        .owner_needs_roots(true)?
-        .into_iter()
-        .map(|root| store.topic(root))
-        .collect::<Result<Vec<_>, _>>()?;
->>>>>>> 651fe59b24ab2444843429b45d7b29e58671da97
+    let all: Vec<Topic> = live
+        .iter()
+        .filter(|thread| thread.mine() && thread.topic.open)
+        .map(|thread| thread.topic.clone())
+        .collect();
     // The sender of the oldest post that waits on the owner: the one that
     // has waited longest; `yardd` for its own alert.
     let asked_by: BTreeMap<i64, Option<String>> = all
@@ -283,10 +279,7 @@ fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
         })
         .collect();
     let open = shown(all);
-<<<<<<< HEAD
     let thread_of = |root: i64| live.iter().find(|thread| thread.topic.root.id == root);
-=======
->>>>>>> 651fe59b24ab2444843429b45d7b29e58671da97
     let mut owed: Vec<&Topic> = open
         .iter()
         .filter(|topic| topic.needs(OWNER).is_some())
@@ -298,8 +291,9 @@ fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
             let mut value = summary(store, topic)?;
             value["asked_by"] = json!(asked_by.get(&topic.root.id));
             value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
-            let thread = Thread::read(store, topic.clone())?;
-            inbox::direct(store, &thread, false, &mut value)?;
+            if let Some(thread) = thread_of(topic.root.id) {
+                inbox::direct(store, thread, false, &mut value)?;
+            }
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
@@ -342,24 +336,15 @@ fn owner_parks(store: &Store) -> Result<Vec<crate::store::Park>, StoreError> {
 /// once. An alert post has no state yet, so each is `open`.
 fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
     let since = Timestamp(store.now().0 - ALERT_WINDOW_MS);
-<<<<<<< HEAD
-    let posts = store.read_posts(&PostFilter {
-        addressee: OWNER,
-        after: store.post_id_before(since)?,
-        kind: Some(PostKind::Alert),
-        open_questions: false,
-    })?;
-=======
     let posts = store.read_posts_since(
         &PostFilter {
             addressee: OWNER,
-            after: 0,
+            after: store.post_id_before(since)?,
             kind: Some(PostKind::Alert),
             open_questions: false,
         },
         Some(since),
     )?;
->>>>>>> 651fe59b24ab2444843429b45d7b29e58671da97
     let mut alerts = Vec::new();
     for post in &posts {
         if store.is_root(post)? {
@@ -387,15 +372,8 @@ fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
 /// its round shows too.
 fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
     let mut alerts = Vec::new();
-<<<<<<< HEAD
-    for ticket in store.open_tickets()? {
-        if ticket.state == TicketState::Closed {
-            continue;
-        }
-=======
     for id in store.round_alert_tickets()? {
         let ticket = store.ticket(id)?;
->>>>>>> 651fe59b24ab2444843429b45d7b29e58671da97
         let rows = store.events(ticket.id)?;
         let events: Vec<Event> = rows
             .iter()
@@ -765,25 +743,6 @@ fn cut(text: &str, max: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
-<<<<<<< HEAD
-/// Threads in started order: a page of [`STARTED_PAGE`] below `before` by
-/// the root's id, oldest first within the page; and the next page's
-/// cursor, the page's smallest root id, when there is one.
-fn started_page(mut listed: Vec<Thread>, before: Option<i64>) -> (Vec<Thread>, Option<i64>) {
-    if let Some(before) = before {
-        listed.retain(|thread| thread.topic.root.id < before);
-    }
-    listed.sort_by_key(|thread| Reverse(thread.topic.root.id));
-    let more = listed.len() > STARTED_PAGE;
-    listed.truncate(STARTED_PAGE);
-    listed.reverse();
-    let next = match more {
-        true => listed.first().map(|thread| thread.topic.root.id),
-        false => None,
-    };
-    (listed, next)
-}
-
 /// [`Thread::direct_with`]'s rule over a thread's parts: no piece of work,
 /// subscribers the owner and `role` only, and not a triage note that tags
 /// a role.
@@ -801,22 +760,12 @@ fn direct_with(
         && !(triage_note && tags.iter().any(|name| name != OWNER))
 }
 
-/// Every thread, closed ones included: for the reads that list closed
-/// threads.
-fn threads(store: &Store) -> Result<Vec<Thread>, StoreError> {
-    store
-        .all_topics()?
-        .into_iter()
-        .map(|topic| Thread::read(store, topic))
-        .collect()
-=======
 /// Visit threads without retaining the board's reply vectors.
 fn visit_threads(
     store: &Store,
     mut visit: impl FnMut(Thread) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
     store.visit_topics(|topic| visit(Thread::read(store, topic)?))
->>>>>>> 651fe59b24ab2444843429b45d7b29e58671da97
 }
 
 /// The threads the badge reads (nav, needs-you, inbox) can show, from
@@ -1393,156 +1342,13 @@ pub fn direct(
 
 /// The Needs you count, as `nav.needs_you` gives it: the app's badge.
 pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
-<<<<<<< HEAD
-    let all = live_threads(store)?;
-    let owed = all.iter().filter(|t| t.topic.open && t.owed()).count();
+    let owed = store.owner_needs_roots(false)?.len();
     Ok(owed + owner_parks(store)?.len() + store.pending_answers()?.len())
-}
-
-/// `GET /api/nav`. `paused` is whether launching is paused.
-pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreError> {
-    let live = live_threads(store)?;
-    let open: Vec<&Thread> = live.iter().filter(|thread| thread.topic.open).collect();
-    // Use topic_last for closed-thread activity without reading closed threads.
-    // A record of the owner's words that waits to be confirmed needs the
-    // owner too (identities.md section 4a).
-    let pending_answers = store.pending_answers()?.len();
-    let needs_you = open.iter().filter(|thread| thread.owed()).count()
-        + owner_parks(store)?.len()
-        + pending_answers;
-    let today = super::tickets::start_of_day(store);
-    let merged_today = store
-        .events_since(today)?
-        .iter()
-        .filter(|row| row.name == "merge.done")
-        .count();
-    let works = store
-        .works()?
-        .iter()
-        .map(|work| {
-            let held: Vec<&&Thread> = open.iter().filter(|thread| in_work(thread, work)).collect();
-            // Waiting: it holds open threads and no role is sent a post in
-            // any of them that it has not written after.
-            let waiting = !held.is_empty()
-                && held.iter().all(|thread| {
-                    thread
-                        .topic
-                        .subscribers
-                        .iter()
-                        .all(|name| name == OWNER || thread.topic.waiting_on(name).is_none())
-                });
-            let unread = held.iter().filter(|thread| thread.unread()).count();
-            let last_at = store.work_last(work.id)?;
-            Ok(json!({
-                "slug": work.slug,
-                "name": work.name,
-                // Not in the contract: the app still sorts its channels by it
-                // until t-786. A channel with a keeper reads `stream`.
-                "kind": if work.keeper.is_some() { "stream" } else { "work" },
-                "scope": work.scope,
-                "keeper": work.keeper,
-                "open": held.len(),
-                "needs_you": held.iter().filter(|thread| thread.owed()).count(),
-                "waiting": waiting,
-                // A hidden channel's row is here, with no unread, for "Hidden channels", the box's
-                // # panel and a slug to resolve against (Amendment 2026-12-06 (10)).
-                "unread": if work.hidden { 0 } else { unread },
-                "hidden": work.hidden,
-                "last_at": last_at,
-            }))
-        })
-        .collect::<Result<Vec<Value>, StoreError>>()?;
-    let is_general = |thread: &Thread| thread.mine() && thread.general(roles);
-    let general: Vec<&&Thread> = open.iter().filter(|thread| is_general(thread)).collect();
-    let general_last = store.general_last(roles)?;
-    let marks = store.marks(roles)?;
-    let direct: Vec<Value> = roles
-        .iter()
-        .map(|role| {
-            let owed = open
-                .iter()
-                .filter(|thread| thread.direct_with(role) && thread.owed())
-                .count();
-            let unread = open
-                .iter()
-                .filter(|thread| thread.direct_with(role) && thread.unread())
-                .count();
-            // The role's own state over those threads: `working` before
-            // `has_it`, then the newest `since` (D-278-1).
-            let mut activity: Option<(u8, i64)> = None;
-            for thread in open.iter().filter(|thread| thread.direct_with(role)) {
-                for (state, since, who) in activity_entries(store, &thread.topic)? {
-                    if who == *role
-                        && activity.is_none_or(|(held, at)| (state, Reverse(since)) < (held, Reverse(at)))
-                    {
-                        activity = Some((state, since));
-                    }
-                }
-            }
-            // The newest post in any Direct thread with the role, open or
-            // closed: none, and the role has no thread with the owner.
-            let last_at = store.direct_last(role)?;
-            // Until live sessions are recorded, nobody reads.
-            Ok(json!({
-                "role": role,
-                "needs_you": owed,
-                "last_at": last_at,
-                "reading": false,
-                "unread": unread,
-                "mark": marks[*role].mark,
-                "activity": activity.map(|(state, _)| if state == 0 { "working" } else { "has_it" }),
-            }))
-        })
-        .collect::<Result<Vec<Value>, StoreError>>()?;
-    let pictures = store.picture_hashes()?;
-    let role_marks: serde_json::Map<String, Value> = marks
-        .iter()
-        .map(|(role, mark)| {
-            (
-                role.clone(),
-                json!({ "mark": mark.mark, "picture": pictures.get(role) }),
-            )
-        })
-        .collect();
-    let alert = open.iter().any(|thread| {
-        thread.topic.root.kind == PostKind::Alert && thread.topic.root.sender == "yardd"
-    });
-    let state = if alert || !store.open_conditions()?.is_empty() {
-        "trouble"
-    } else if paused {
-        "paused"
-    } else {
-        "running"
-    };
-    Ok(json!({
-        "needs_you": needs_you,
-        "pending_answers": pending_answers,
-        "merged_today": merged_today,
-        "open_tickets": store.open_ticket_count()?,
-        "works": works,
-        "general": {
-            "open": general.len(),
-            "needs_you": general.iter().filter(|thread| thread.owed()).count(),
-            "unread": general.iter().filter(|thread| thread.unread()).count(),
-            "last_at": general_last,
-        },
-        "direct": direct,
-        "roles": role_marks,
-        "owner": { "picture": pictures.get(OWNER) },
-        "system": { "state": state },
-    }))
-}
-=======
-    Ok(store.owner_needs_roots(false)?.len()
-        + owner_parks(store)?.len()
-        + store.pending_answers()?.len())
 }
 
 #[cfg(test)]
 #[path = "topics/nav_legacy.rs"]
 mod nav_legacy;
->>>>>>> 651fe59b24ab2444843429b45d7b29e58671da97
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
