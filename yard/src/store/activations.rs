@@ -992,7 +992,7 @@ impl Store {
         let since = self.now().0.saturating_sub(i64::from(hours) * 3_600_000);
         let mut statement = self.conn.prepare(
             "SELECT role, AVG(call1_cache_write), COUNT(call1_cache_write)
-             FROM activations WHERE resumes IS NULL AND started_at >= ?1
+             FROM activations WHERE resumed = 0 AND started_at >= ?1
              GROUP BY role ORDER BY role",
         )?;
         let rows =

@@ -1987,9 +1987,9 @@ One run and its events, oldest first. Fixture: `fixtures/sessions/*/events.json`
 | `events[].run` | integer | The run's number | session_events.run |
 | `events[].n` | integer | Its number in the run, from 0 | session_events.n |
 | `events[].at` | ms | When it was written | session_events.at |
-| `events[].kind` | `told`, `said`, `tool`, `compacted`, `usage`, `end` | harness.md section 3 | session_events.kind |
+| `events[].kind` | `told`, `said`, `tool`, `compacted`, `usage`, `call1_usage`, `end` | harness.md section 3 | session_events.kind |
 | `events[].text` | string | What the session was told, what it said, a tool's input, or the harness's own error or limit message at the end | session_events.text |
-| `events[].meta` | object | The rest of the event: for a tool its `name`, `result` (its first lines), `failed` and `left_out` (bytes cut); for `compacted`, `before` and `after`; for `usage`, the four token counts; for `end`, `status`, `ended`, `limit` and `retries`; and `removed`, the secrets removed from it, when any were. A job reading its own ticket's run gets a tool's `name` alone | session_events.meta |
+| `events[].meta` | object | The rest of the event: for a tool its `name`, `result` (its first lines), `failed` and `left_out` (bytes cut); for `compacted`, `before` and `after`; for `usage`, the four token counts; for `call1_usage`, nullable `input`, `cache_read` and `cache_write`; for `end`, `status`, `ended`, `limit` and `retries`; and `removed`, the secrets removed from it, when any were. A job reading its own ticket's run gets a tool's `name` alone | session_events.meta |
 
 The run's page has a header "Session <id>", then one line: its ticket's id as a link to the ticket, or the role's name; its kind; its model and harness; when it started; "running" or when it ended; and the count of secrets removed, when any were. Then its events in order, each with its time:
 

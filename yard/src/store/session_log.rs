@@ -144,7 +144,7 @@ impl Store {
                 self.conn.execute(
                     "UPDATE activations SET call1_input = ?2, call1_cache_read = ?3,
                          call1_cache_write = ?4
-                     WHERE key = ?1 AND resumes IS NULL AND NOT EXISTS
+                     WHERE key = ?1 AND resumed = 0 AND NOT EXISTS
                          (SELECT 1 FROM session_events WHERE run = ?5 AND kind = 'call1_usage')",
                     params![
                         job,
@@ -449,11 +449,17 @@ mod tests {
     fn call1_usage_is_stored_once_for_fresh_activations_and_averaged_without_nulls() {
         let (store, _) = store();
         let now = store.now().0;
-        for (id, resumes) in [(1, None), (2, None), (3, Some(1)), (4, None)] {
+        for (id, resumes, resumed) in [
+            (1, None, 0),
+            (2, None, 0),
+            (3, Some(1), 0),
+            (4, None, 0),
+            (5, Some(1), 1),
+        ] {
             let key = format!("t-0-activation-5-{id}");
             store.conn.execute(
-                "INSERT INTO activations (id, role, subject_kind, state, key, queued_at, started_at, resumes) VALUES (?1, 'coordinator', 'due', 'running', ?2, ?3, ?3, ?4)",
-                params![id, key, now, resumes],
+                "INSERT INTO activations (id, role, subject_kind, state, key, queued_at, started_at, resumes, resumed) VALUES (?1, 'coordinator', 'due', 'running', ?2, ?3, ?3, ?4, ?5)",
+                params![id, key, now, resumes, resumed],
             ).unwrap();
         }
         let event = json!({"kind":"call1_usage", "input":7, "cache_read":8, "cache_write":9});
@@ -461,7 +467,10 @@ mod tests {
         store
             .log_append("t-0-activation-5-1", 0, &[event.clone(), later.clone()])
             .unwrap();
-        store.log_append("t-0-activation-5-3", 0, &[event]).unwrap();
+        store
+            .log_append("t-0-activation-5-3", 0, &[event.clone()])
+            .unwrap();
+        store.log_append("t-0-activation-5-5", 0, &[event]).unwrap();
         store
             .log_append(
                 "t-0-activation-5-4",
@@ -478,7 +487,9 @@ mod tests {
             ),
             (Some(7), Some(8), Some(9))
         );
-        for id in [2, 3, 4] {
+        let fresh_followup = store.activation(3).unwrap();
+        assert_eq!(fresh_followup.call1_cache_write, Some(9));
+        for id in [2, 4, 5] {
             let a = store.activation(id).unwrap();
             assert_eq!(
                 (a.call1_input, a.call1_cache_read, a.call1_cache_write),
@@ -487,7 +498,7 @@ mod tests {
         }
         assert_eq!(
             store.call1_cache_write_stats(24).unwrap(),
-            vec![("coordinator".into(), Some(9.0), 1)]
+            vec![("coordinator".into(), Some(9.0), 2)]
         );
     }
 

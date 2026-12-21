@@ -222,7 +222,10 @@ impl Parser {
                 after: u64_at(&ev, "/compact_metadata/post_tokens"),
             }),
             (Some("assistant"), _) => {
-                if !self.first_response {
+                if !self.first_response
+                    && ev.get("is_api_error_message").and_then(Value::as_bool) != Some(true)
+                    && str_at(&ev, "/message/model") != Some("<synthetic>")
+                {
                     self.first_response = true;
                     let usage = ev.pointer("/message/usage");
                     events.push(Event::Call1Usage {
@@ -554,6 +557,23 @@ mod tests {
         assert!(matches!(&repeat[..], [Event::Usage(u)] if u.cache_read == 0 && u.output == 8));
         let out = p.finish(false, String::new(), None);
         assert_eq!((out.last_turn.input, out.last_turn.cache_read), (3, 90_000));
+    }
+
+    #[test]
+    fn synthetic_error_does_not_claim_first_response() {
+        let mut p = Parser::new(false);
+        for line in include_str!("../tests/streams/harness-error.stdout").lines() {
+            assert!(
+                !p.line(line)
+                    .iter()
+                    .any(|e| matches!(e, Event::Call1Usage { .. }))
+            );
+        }
+        assert!(
+            p.line(r#"{"type":"assistant","message":{"usage":{"input_tokens":7}}}"#)
+                .iter()
+                .any(|e| matches!(e, Event::Call1Usage { input: Some(7), .. }))
+        );
     }
 
     #[test]

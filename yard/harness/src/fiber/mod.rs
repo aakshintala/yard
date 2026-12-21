@@ -600,7 +600,10 @@ struct FiberState {
     last_assistant: Option<String>,
     phase: Option<String>,
     usage_by_generation: HashMap<String, Tokens>,
-    /// Whether a first response or its usage has already been seen.
+    /// First response action and generation; usage is held until the generation ends.
+    call1_action: Option<String>,
+    call1_generation: Option<String>,
+    call1_pending: Option<Event>,
     call1_seen: bool,
     /// Fiber's version: `fiber_started`'s, else the hub's hello.
     version: Option<String>,
@@ -626,6 +629,18 @@ struct FiberState {
 }
 
 impl FiberState {
+    fn flush_call1(&mut self) {
+        if !self.call1_seen && (self.call1_action.is_some() || self.call1_pending.is_some()) {
+            self.call1_seen = true;
+            self.log
+                .push(self.call1_pending.take().unwrap_or(Event::Call1Usage {
+                    input: None,
+                    cache_read: None,
+                    cache_write: None,
+                }));
+        }
+    }
+
     fn tokens_so_far(&self) -> f64 {
         self.usage_by_generation
             .values()
@@ -880,13 +895,11 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
     let payload = ev.get("payload");
     match kind {
         "tool_call_requested" => {
-            if !state.call1_seen {
-                state.call1_seen = true;
-                state.log.push(Event::Call1Usage {
-                    input: None,
-                    cache_read: None,
-                    cache_write: None,
-                });
+            if state.call1_action.is_none() && !state.call1_seen {
+                state.call1_action = ev
+                    .get("action_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
             }
             record_request(&ev, state);
             if let Some(name) = payload.and_then(|p| p.get("name")).and_then(|n| n.as_str())
@@ -905,13 +918,11 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
             true
         }
         "text_completed" => {
-            if !state.call1_seen {
-                state.call1_seen = true;
-                state.log.push(Event::Call1Usage {
-                    input: None,
-                    cache_read: None,
-                    cache_write: None,
-                });
+            if state.call1_action.is_none() && !state.call1_seen {
+                state.call1_action = ev
+                    .get("action_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
             }
             if let Some(text) = payload.and_then(|p| p.get("text")).and_then(|t| t.as_str()) {
                 let truncated: String = text.chars().take(200).collect();
@@ -938,8 +949,19 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
                 state.model = non_empty(payload, "model");
             }
             let tokens = payload.and_then(|p| p.get("tokens"));
-            if !state.call1_seen {
-                state.call1_seen = true;
+            let action = ev.get("action_id").and_then(Value::as_str);
+            if !state.call1_seen
+                && state
+                    .call1_generation
+                    .as_deref()
+                    .is_some_and(|g| g != generation)
+            {
+                state.flush_call1();
+            }
+            if !state.call1_seen
+                && (state.call1_action.is_none() || action == state.call1_action.as_deref())
+            {
+                state.call1_generation = Some(generation.to_string());
                 let count = |key: &str| {
                     tokens
                         .and_then(|t| t.get(key))
@@ -953,6 +975,9 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
                         Some(n as u64)
                     } else {
                         let values = v.as_object()?;
+                        if values.is_empty() {
+                            return None;
+                        }
                         let mut sum = 0.0;
                         for value in values.values() {
                             sum += value.as_f64().filter(|n| valid(*n))?;
@@ -960,7 +985,7 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
                         valid(sum).then_some(sum as u64)
                     }
                 });
-                state.log.push(Event::Call1Usage {
+                state.call1_pending = Some(Event::Call1Usage {
                     input: count("input"),
                     cache_read: count("cache_read"),
                     cache_write,
@@ -1001,7 +1026,10 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
             }
             changed
         }
-        "turn_completed" => changed,
+        "turn_completed" => {
+            state.flush_call1();
+            changed
+        }
         // Added here: Fiber's docs/events.md, "compaction_completed".
         "compaction_completed" => {
             if payload
@@ -1031,6 +1059,7 @@ fn handle_line(line: &[u8], state: &mut FiberState) -> bool {
             changed
         }
         "fiber_exited" => {
+            state.flush_call1();
             state.exited = Some(ev.clone());
             state.exited_session = ev
                 .get("session_id")
@@ -1318,11 +1347,6 @@ mod tests {
         assert_eq!(
             state.log,
             [
-                Event::Call1Usage {
-                    input: None,
-                    cache_read: None,
-                    cache_write: None
-                },
                 Event::Said("on it".into()),
                 Event::Tool {
                     name: "shell".into(),
@@ -1403,7 +1427,7 @@ mod tests {
         assert_eq!(
             state.log,
             [Event::Call1Usage {
-                input: Some(10),
+                input: Some(11),
                 cache_read: Some(4),
                 cache_write: Some(3)
             }]
@@ -1411,6 +1435,7 @@ mod tests {
         let missing = fold(&[
             json!({"kind":"text_completed","payload":{"text":"first"}}),
             json!({"kind":"usage_recorded","payload":{"generation_id":"g2","tokens":{"input":50,"cache_read":5,"cache_write":7}}}),
+            json!({"kind":"turn_completed"}),
         ]);
         assert_eq!(
             missing
@@ -1421,13 +1446,50 @@ mod tests {
             1
         );
         assert!(matches!(
-            missing.log[0],
+            missing
+                .log
+                .iter()
+                .find(|e| matches!(e, Event::Call1Usage { .. }))
+                .unwrap(),
+            Event::Call1Usage {
+                input: Some(50),
+                cache_read: Some(5),
+                cache_write: Some(7)
+            }
+        ));
+    }
+
+    #[test]
+    fn a_later_response_does_not_replace_missing_first_usage() {
+        let state = fold(&[
+            json!({"kind":"text_completed","action_id":"first","payload":{"text":"first"}}),
+            json!({"kind":"usage_recorded","action_id":"later","payload":{"generation_id":"g2","tokens":{"input":50}}}),
+            json!({"kind":"turn_completed"}),
+        ]);
+        assert!(state.log.iter().any(|event| matches!(
+            event,
             Event::Call1Usage {
                 input: None,
                 cache_read: None,
                 cache_write: None
             }
-        ));
+        )));
+    }
+
+    #[test]
+    fn recorded_fiber_first_response_usage() {
+        let mut state = FiberState::default();
+        for line in include_str!("../../tests/streams/fiber-clean-end.jsonl").lines() {
+            handle_line(line.as_bytes(), &mut state);
+        }
+        assert!(state.log.iter().any(|e| matches!(
+            e,
+            Event::Call1Usage {
+                input: Some(5542),
+                cache_read: Some(0),
+                cache_write: None
+            }
+        )));
     }
 
     #[test]
