@@ -41,6 +41,8 @@ Each rule has one owning doc. Read it before changing what it decides; where a m
 - Measuring yard or model picks: `yard/docs/design/eval.md`, `yard/docs/design/bench.md`.
 - Splitting yard into a coordination layer and a factory (paper only): `yard/docs/design/workos.md`.
 
+- App Cargo commands must run from inside `app/`; see `app/AGENTS.md` for the reason and slot command.
+
 ## File sizes
 
 File size is never a gate: no check, in CI or yard's local check, looks at how long a file is, and a branch that grows a file past 800 lines merges like any other (t-1051). Still, split a Rust, JS or Markdown file under `yard/` or `app/` before it grows past 800 lines when the change gives a natural seam; a daily report lists oversized files to split (`yard/docs/design/pipeline.md`, "File size never gates").
