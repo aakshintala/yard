@@ -383,21 +383,22 @@ impl Conductor<'_> {
                         return Ok(());
                     }
                 }
-                // The repo's `flake = fail`: CI green only after its rerun
-                // is a failed CI, which parks as a failure after a rerun
-                // does. Its tests are still sighted, once per commit.
-                if facts.rerun.as_ref() == Some(&commit)
-                    && self.settings().flake() == FlakePolicy::Fail
-                {
-                    return self.rerun_pass_parks(ticket, facts, commit);
-                }
-                if facts.rerun.as_ref() == Some(&commit) && !facts.rerun_tests.is_empty() {
-                    let passed = Event::CiPassed {
-                        commit: commit.clone(),
-                    };
-                    let tests = &facts.rerun_tests;
-                    self.flakes_seen(ticket, &commit, tests, Seen::Ci, Some(passed))?;
-                    return Ok(());
+                if facts.rerun.as_ref() == Some(&commit) {
+                    let tests = self.rerun_passed_tests(ticket, &commit, &facts.rerun_tests)?;
+                    // With no names at all, retain the old fail policy: CI
+                    // itself passed only on a rerun. When all named tests are
+                    // still failing under a verdict, none is a flake.
+                    let all_still_failed = !facts.rerun_tests.is_empty() && tests.is_empty();
+                    if !all_still_failed && self.settings().flake() == FlakePolicy::Fail {
+                        return self.rerun_pass_parks(ticket, facts, commit, &tests);
+                    }
+                    if !tests.is_empty() {
+                        let passed = Event::CiPassed {
+                            commit: commit.clone(),
+                        };
+                        self.flakes_seen(ticket, &commit, &tests, Seen::Ci, Some(passed))?;
+                        return Ok(());
+                    }
                 }
                 Event::CiPassed { commit }
             }
