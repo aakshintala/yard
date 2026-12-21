@@ -1106,6 +1106,10 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .map(|post| {
             let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
             let mut value = post_json(post, &answers, &topic, &pickups, on, &quotes);
+            if thread.hides(post) {
+                value["text"] = json!("");
+                value["headline"] = json!(thread.line_of(post));
+            }
             // A card from `yardd` stores a detail, empty when it has none:
             // that, and not the detail, says it is a card.
             value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
