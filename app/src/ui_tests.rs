@@ -468,7 +468,7 @@ fn a_pull_past_the_top_reads_again() {
 }
 
 /// A finger dragged down 360 points from near the top of the window, then lifted.
-fn pull_down(rt: &mut Runtime<State>) {
+pub(crate) fn pull_down(rt: &mut Runtime<State>) {
     let t = 1.0;
     rt.touch(1, rune::TouchPhase::Started, 200.0, 200.0, t);
     for i in 1..=12 {

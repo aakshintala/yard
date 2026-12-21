@@ -51,19 +51,21 @@ fn draft_text(rt: &mut Runtime<State>) -> String {
 #[test]
 fn pulling_a_thread_starts_a_read_and_waits_for_it() {
     let fake = Arc::new(Fake::console());
+    let mut thread: serde_json::Value = serde_json::from_str(
+        crate::fixtures::thread::serve("/api/topics/10").unwrap(),
+    ).unwrap();
+    thread["posts"] = serde_json::json!([thread["posts"][0].clone()]);
+    fake.serve("/api/topics/10", thread.to_string());
     let mut rt = opened(&fake, PHONE, 10);
     fake.hold_reads("/api/topics/10");
-    rt.update(|st, tx| {
-        let Screen::Thread(t) = st.top_mut() else { panic!("thread") };
-        let (mut pos, laid) = t.scroll.get();
-        pos.offset[1] = -64.0;
-        t.scroll.set((pos, laid));
-        crate::ui::poll(st, st.clock, tx);
-    });
+    let before = fake.asked().len();
+    crate::ui_tests::pull_down(&mut rt);
     until(&mut rt, |_| fake.blocked() > 0);
+    assert!(fake.asked().len() > before, "the gesture starts a thread read");
     assert!(has(&rt, "thread-pull-spinner"));
     fake.release_reads();
     until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy));
+    assert!(!has(&rt, "thread-pull-spinner"));
 }
 
 #[test]

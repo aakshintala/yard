@@ -1122,17 +1122,24 @@ pub(crate) mod tests {
     #[test]
     fn pulling_a_channel_starts_a_read_and_waits_for_it() {
         let fake = Arc::new(Fake::console());
+        let mut page: Value = serde_json::from_str(&crate::fixtures::topics::page(
+            crate::fixtures::topics::THREADS,
+            "work=identities&order=started",
+        )).unwrap();
+        page["topics"] = json!([]);
+        page["next_before"] = Value::Null;
+        let path = "/api/topics?work=identities&state=any&order=started";
+        fake.serve(path, page.to_string());
         let mut rt = opened(&fake, PHONE, "channel-identities");
-        fake.hold_reads("/api/topics?work=identities&state=any&order=started");
-        rt.update(|st, tx| {
-            let Screen::Channel(c) = st.top_mut() else { panic!("channel") };
-            c.reach.set(Some([-64.0, 0.0]));
-            crate::ui::poll(st, st.clock, tx);
-        });
+        fake.hold_reads(path);
+        let before = fake.asked().len();
+        crate::ui_tests::pull_down(&mut rt);
         until(&mut rt, |_| fake.blocked() > 0);
+        assert!(fake.asked().len() > before, "the gesture starts a channel read");
         assert!(has(&rt, "channel-pull-spinner"));
         fake.release_reads();
         until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.pull_busy));
+        assert!(!has(&rt, "channel-pull-spinner"));
     }
 
     fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {

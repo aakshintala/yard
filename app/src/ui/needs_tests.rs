@@ -16,15 +16,14 @@ fn pulling_inbox_starts_homes_read() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
     fake.hold_reads("/api/nav");
-    rt.update(|st, tx| {
-        let Screen::Needs(n) = st.top_mut() else { panic!("inbox") };
-        n.pull.set(-64.0);
-        crate::ui::poll(st, st.clock, tx);
-    });
+    let before = fake.asked().len();
+    crate::ui_tests::pull_down(&mut rt);
     until(&mut rt, |_| fake.blocked() > 0);
+    assert!(fake.asked().len() > before, "the gesture starts Home's combined read");
     assert!(has(&rt, "inbox-pull-spinner"));
     fake.release_reads();
     until(&mut rt, |st| !home::pull_busy(st));
+    assert!(!has(&rt, "inbox-pull-spinner"));
 }
 
 const OK: &str = r#"{"ok":true,"text":"Dismissed 2 alerts","dismissed":2}"#;
