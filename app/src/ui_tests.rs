@@ -13,5 +13,6 @@ mod support;
 pub(crate) use home::rect;
 pub(crate) use home_support::*;
 pub(crate) use lookup::{click, element, on_screen, shown, tap};
+pub(crate) use reads::pull_down;
 pub(crate) use stub::shown_stub;
 pub(crate) use support::*;

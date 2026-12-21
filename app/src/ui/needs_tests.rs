@@ -11,6 +11,43 @@ use crate::ui_tests::{click,
     KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
 };
 
+#[test]
+fn pulling_inbox_starts_homes_read() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    fake.hold_reads("/api/nav");
+    let before = fake.asked().len();
+    crate::ui_tests::pull_down(&mut rt);
+    for _ in 0..10 {
+        if fake.blocked() > 0 { break; }
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(fake.blocked() > 0, "the gesture held its read within a few frames");
+    assert!(fake.asked().len() > before, "the gesture starts Home's combined read before its timer");
+    assert!(has(&rt, "inbox-pull-spinner"));
+    rt.update(|_, tx| tx.scroll_to_instant("needs-list", 0.0, 0.0));
+    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    let asked = fake.asked().len();
+    crate::ui_tests::pull_down(&mut rt);
+    for _ in 0..10 { rt.frame(1.0 / 60.0); }
+    assert_eq!(fake.asked().len(), asked, "a second pull while busy starts no read");
+    assert!(has(&rt, "inbox-pull-spinner"), "the first read remains visibly busy");
+    fake.release_reads();
+    until(&mut rt, |st| !home::pull_busy(st));
+    assert!(!has(&rt, "inbox-pull-spinner"));
+
+    let rows_before = texts(&rt);
+    rt.update(|_, tx| tx.scroll_to_instant("needs-list", 0.0, 0.0));
+    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    let asked_before_failure = fake.asked().len();
+    fake.fail_reads("/api/nav", Some(500));
+    crate::ui_tests::pull_down(&mut rt);
+    until(&mut rt, |st| !home::pull_busy(st));
+    assert!(fake.asked().len() > asked_before_failure, "the failed pull issued a read");
+    assert!(!has(&rt, "inbox-pull-spinner"));
+    assert_eq!(texts(&rt), rows_before, "a failed refresh keeps the Inbox content");
+}
+
 const OK: &str = r#"{"ok":true,"text":"Dismissed 2 alerts","dismissed":2}"#;
 
 /// The console's Needs you with two more alerts after 215, so Select has three to choose from.
