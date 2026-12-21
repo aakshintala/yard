@@ -260,7 +260,6 @@ fn an_activations_fixed_part_is_its_system_prompt_and_its_launch_is_stripped() {
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 0,
-            permission_wait_secs: None,
             auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)

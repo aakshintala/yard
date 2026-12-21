@@ -45,7 +45,6 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 120_000,
-            permission_wait_secs: None,
             auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
@@ -75,6 +74,24 @@ fn an_activation_job_runs_its_brief_on_the_roles_model_with_yard_activation_set(
     assert_eq!(window, "120000");
 }
 
+/// A job the chief or an `owner` token ran outside any activation
+/// (t-1211) comes with activation id 0: it is marked delegated and names no
+/// activation.
+#[test]
+fn a_callers_job_is_delegated_and_names_no_activation() {
+    assert_eq!(
+        helper_env(0),
+        vec![("YARD_DELEGATED".to_string(), "1".to_string())]
+    );
+    assert_eq!(
+        helper_env(9),
+        vec![
+            ("YARD_ACTIVATION".to_string(), "9".to_string()),
+            ("YARD_DELEGATED".to_string(), "1".to_string()),
+        ]
+    );
+}
+
 /// A helper job (`docs/design/harness.md`, section 1) runs its prompt on
 /// the model its activation chose, with `YARD_ACTIVATION` and
 /// `YARD_DELEGATED=1`, and with no `YARD_TOKEN`: not the host's lane token,
@@ -97,7 +114,6 @@ fn a_helper_job_runs_delegated_with_its_activation_and_no_token() {
             timeout_ms: 60_000,
             token: String::new(),
             compact_window_tokens: 0,
-            permission_wait_secs: None,
             auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Helper)

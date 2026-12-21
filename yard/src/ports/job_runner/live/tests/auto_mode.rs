@@ -32,7 +32,6 @@ fn activation(setup: &Setup, kind: JobKind, settings: Option<String>) -> JobSpec
                 _ => "role-token-for-9".to_string(),
             },
             compact_window_tokens: 0,
-            permission_wait_secs: None,
             auto_mode_settings: settings,
         }),
         ..setup.spec(kind)

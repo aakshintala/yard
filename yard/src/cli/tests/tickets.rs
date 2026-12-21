@@ -2920,6 +2920,100 @@ fn a_moved_too_big_park_is_ruled_and_split_by_the_role_that_holds_it() {
     );
 }
 
+#[test]
+fn split_slice_jobs_receive_parent_body_and_decision() {
+    let world = parked_too_big("split-parent-brief");
+    let parent = TicketId(1);
+    let revision = world.store.ticket(parent).unwrap().revision;
+    world
+        .store
+        .edit_ticket(
+            parent,
+            &crate::store::TicketEdit {
+                at: Some(revision),
+                title: None,
+                body: Some("## Problem\n\nA problem.\n\n## After\n\nPARENT DESIGN RULE.\n"),
+                by: "admin",
+                running: true,
+            },
+        )
+        .unwrap();
+    world
+        .store
+        .record_decision(
+            parent,
+            crate::store::DecisionKind::Owner,
+            "PARENT DECISION RULE",
+            None,
+            Some("owner"),
+            None,
+        )
+        .unwrap();
+    world
+        .store
+        .record_decision(
+            parent,
+            crate::store::DecisionKind::Owner,
+            "SECOND PARENT RULE",
+            None,
+            Some("owner"),
+            None,
+        )
+        .unwrap();
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let filed = world
+        .store
+        .split_by_hand(parent, "admin", &json!([slice("a"), slice("b")]))
+        .unwrap();
+    world
+        .store
+        .record_decision(
+            parent,
+            crate::store::DecisionKind::Owner,
+            "LATER PARENT RULE",
+            None,
+            Some("owner"),
+            None,
+        )
+        .unwrap();
+    for slice in &filed {
+        let _ = drive_ticket(&world, *slice);
+    }
+    let jobs = world.jobs.started();
+    assert!(!jobs.is_empty(), "no jobs started");
+    for slice in &filed {
+        for kind in [JobKind::Questions, JobKind::Build] {
+            assert!(
+                jobs.iter()
+                    .any(|job| job.ticket == *slice && job.kind == kind),
+                "missing {kind:?} job for {slice}"
+            );
+        }
+    }
+    for job in jobs.iter().filter(|job| filed.contains(&job.ticket)) {
+        assert!(
+            job.brief.contains("PARENT DESIGN RULE"),
+            "missing parent body: {}",
+            job.brief
+        );
+        assert!(
+            job.brief.contains("PARENT DECISION RULE"),
+            "missing parent decision: {}",
+            job.brief
+        );
+        assert!(
+            job.brief.contains("LATER PARENT RULE"),
+            "missing later decision: {}",
+            job.brief
+        );
+        assert!(job.brief.contains("## Parent ticket t-1"));
+        assert!(job.brief.contains("D-1-1 (owner): PARENT DECISION RULE"));
+        assert!(job.brief.contains("D-1-2 (owner): SECOND PARENT RULE"));
+        assert!(job.brief.contains("D-1-3 (owner): LATER PARENT RULE"));
+        assert!(job.brief.contains("### Parent decisions (t-1)"));
+    }
+}
+
 /// t-1109: a slice is filed with the parent's `host:` and `not-harness:` marks.
 #[test]
 fn a_split_slices_carry_the_parents_marks() {
@@ -2942,4 +3036,87 @@ fn a_split_slices_carry_the_parents_marks() {
         assert_eq!(ticket.host_mark.as_deref(), Some("mac"), "{id:?}");
         assert_eq!(ticket.not_harness, vec!["claude".to_string()], "{id:?}");
     }
+}
+
+/// t-1250: a slice's body carries the parent's problem under `## Problem`,
+/// so the question pass on the slice finds one.
+#[test]
+fn a_split_slices_carry_the_parents_problem() {
+    let world = parked_too_big("split-problem");
+    let revision = world.store.ticket(TicketId(1)).unwrap().revision;
+    let body = "## Problem\n\nThe test file is 2430 lines and every ticket conflicts in it.\n\n\
+                ## Done when\n\n- [ ] split\n";
+    world
+        .store
+        .edit_ticket(
+            TicketId(1),
+            &crate::store::TicketEdit {
+                at: Some(revision),
+                title: None,
+                body: Some(body),
+                by: "admin",
+                running: true,
+            },
+        )
+        .unwrap();
+    world.store.label(TicketId(1), "area:app", false).unwrap();
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let filed = world
+        .store
+        .split_by_hand(TicketId(1), "admin", &json!([slice("a"), slice("b")]))
+        .unwrap();
+    for id in filed {
+        // P-9740: a slice keeps the parent's labels too.
+        let labels = world.store.ticket(id).unwrap().labels;
+        assert_eq!(labels, vec!["area:app".to_string()], "{id:?}");
+        let slice_body = world.store.ticket(id).unwrap().body;
+        assert!(
+            slice_body.contains(
+                "## Problem\n\nThe test file is 2430 lines and every ticket conflicts in it."
+            ),
+            "{id:?}: {slice_body}"
+        );
+    }
+}
+
+/// t-1250: a slice whose body already has a `## Problem` section, empty or
+/// not, still carries the parent's problem, with its own text after it.
+#[test]
+fn a_split_slice_with_its_own_problem_section_still_carries_the_parents() {
+    let world = parked_too_big("split-own-problem");
+    let revision = world.store.ticket(TicketId(1)).unwrap().revision;
+    let body = "## Problem\n\nThe test file is 2430 lines.\n\n## Done when\n\n- [ ] split\n";
+    world
+        .store
+        .edit_ticket(
+            TicketId(1),
+            &crate::store::TicketEdit {
+                at: Some(revision),
+                title: None,
+                body: Some(body),
+                by: "admin",
+                running: true,
+            },
+        )
+        .unwrap();
+    let empty = json!({"title": "a", "leaves": "main green",
+        "body": "## Problem\n\n## Done when\n\n- [ ] Extract tests."});
+    let own = json!({"title": "b", "leaves": "main green",
+        "body": "## Problem\n\nThis part is slow.\n\n## Done when\n\n- [ ] Speed it."});
+    let filed = world
+        .store
+        .split_by_hand(TicketId(1), "admin", &json!([empty, own]))
+        .unwrap();
+    let first = world.store.ticket(filed[0]).unwrap().body;
+    assert_eq!(first.matches("## Problem").count(), 1, "{first}");
+    assert!(
+        first.ends_with("## Problem\n\nThe test file is 2430 lines."),
+        "{first}"
+    );
+    let second = world.store.ticket(filed[1]).unwrap().body;
+    assert_eq!(second.matches("## Problem").count(), 1, "{second}");
+    assert!(
+        second.ends_with("## Problem\n\nThe test file is 2430 lines.\n\nThis part is slow."),
+        "{second}"
+    );
 }

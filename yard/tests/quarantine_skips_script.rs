@@ -1,7 +1,7 @@
 //! `scripts/quarantine-skips.sh` (t-969, t-983): it reads one file per entry
 //! from one workspace's folder, `scripts/quarantine/<workspace>/`, and prints
 //! libtest skips or a nextest filterset, or checks each entry against the
-//! compiled test list `cargo nextest list` printed.
+//! compiled test list `cargo nextest list` or libtest's `--list` printed.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
@@ -171,4 +171,31 @@ fn check_listed_fails_naming_an_entry_no_compiled_test_has() {
         text.contains("quarantine/app/ui::other names no test"),
         "{text}"
     );
+}
+
+/// The lane check's list (t-1252): libtest's `-- --list --format terse`, one
+/// `<name>: test` line per test across every target, a bench or a blank line
+/// between targets. A branch that deletes `a::tests::one` leaves its entry
+/// naming no test, and the check fails as CI's would.
+#[test]
+fn check_listed_reads_libtest_terse_list_and_fails_a_deleted_test() {
+    let root = setup("quarantine-skips-libtest", &ENTRIES);
+    let path = root.join("libtest.txt");
+    std::fs::write(
+        &path,
+        "a::tests::one: test\na::tests::kept: test\n\nb::two: test\nb::bench: bench\n",
+    )
+    .unwrap();
+    let text = run(&root, &["yard", "--check-listed", path.to_str().unwrap()]);
+    assert!(text.contains("2 yard entries"), "{text}");
+
+    std::fs::write(&path, "a::tests::kept: test\n\nb::two: test\n").unwrap();
+    let out = output(&root, &["yard", "--check-listed", path.to_str().unwrap()]);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "should fail: {text}");
+    assert!(
+        text.contains("quarantine/yard/a::tests::one names no test"),
+        "{text}"
+    );
+    assert!(text.contains("rename it"), "{text}");
 }

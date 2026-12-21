@@ -664,6 +664,44 @@ impl Store {
                 *out[at].cost_by_kind.entry(kind).or_insert(0.0) += row.get::<_, f64>(3)?;
             }
         }
+        // The jobs a caller ran with `yard job run` outside any activation,
+        // the chief or the owner's sessions (t-1211): they count under the
+        // caller, on the day each job ended, as delegated jobs and as cost of
+        // the kind `helper`. Usage that is unknown leaves the day unknown.
+        let mut statement = self.conn.prepare(
+            "SELECT j.caller, date(j.ended_at / 1000, 'unixepoch') AS day, count(*),
+                    SUM(j.tokens), SUM(j.tokens IS NULL), SUM(j.cost_usd),
+                    SUM(j.cost_usd IS NOT NULL)
+             FROM jobs j
+             WHERE j.kind = 'helper' AND j.parent IS NULL AND j.caller IS NOT NULL
+               AND j.ended_at IS NOT NULL
+               AND date(j.ended_at / 1000, 'unixepoch') >= ?1
+             GROUP BY j.caller, day",
+        )?;
+        let mut rows = statement.query(params![first])?;
+        while let Some(row) = rows.next()? {
+            let (role, day): (String, String) = (row.get(0)?, row.get(1)?);
+            let Some(at) = find(&mut out, &role, &day) else {
+                continue;
+            };
+            let entry = &mut out[at];
+            let (jobs, tokens, missing): (i64, Option<i64>, i64) =
+                (row.get(2)?, row.get(3)?, row.get(4)?);
+            entry.delegated_jobs += jobs;
+            entry.delegated_missing += missing;
+            entry.delegated_tokens = match (entry.delegated_missing, entry.delegated_tokens) {
+                (0, Some(sum)) => Some(sum + tokens.unwrap_or(0)),
+                _ => None,
+            };
+            let (cost, priced): (Option<f64>, i64) = (row.get(5)?, row.get(6)?);
+            if let (Some(cost), true) = (cost, priced > 0) {
+                entry.cost_usd = Some(entry.cost_usd.unwrap_or(0.0) + cost);
+                *entry
+                    .cost_by_kind
+                    .entry("helper".to_string())
+                    .or_insert(0.0) += cost;
+            }
+        }
         // Each compaction on the day it happened, as `restore` recorded it;
         // an activation stopped `compacted` on the day it was stopped, since
         // the compaction it did not record has no time of its own. Each is

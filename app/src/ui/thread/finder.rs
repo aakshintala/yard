@@ -102,15 +102,9 @@ fn close(st: &mut State, id: u64) {
     }
 }
 
-/// The field's text, wherever the thread is; a spare while the bar is closed.
-fn field(st: &mut State, id: u64) -> &mut TextEdit {
-    if find(st, id).and_then(|t| t.find.as_ref()).is_none() {
-        return &mut st.spare;
-    }
-    &mut find(st, id)
-        .and_then(|t| t.find.as_mut())
-        .expect("the find bar is open")
-        .field
+/// The field's text, wherever the thread is; `None` once the bar or the thread has gone.
+fn field(st: &mut State, id: u64) -> Option<&mut TextEdit> {
+    Some(&mut find(st, id)?.find.as_mut()?.field)
 }
 
 /// The find bar: the field, the count, Previous, Next and Close, pinned above the reply box.
@@ -140,7 +134,7 @@ pub(super) fn bar(t: &Thread, k: &Kit) -> Option<El> {
         .label("Find in thread")
         .placeholder("Find in thread")
         .width(None)
-        .on_edit(move |st: &mut State| field(st, id))
+        .on_edit_opt(move |st: &mut State| field(st, id))
         .on_submit(move |st: &mut State, tx: &mut Tx| submit(st, id, tx))
         .build(k)
         .key("find-field");
@@ -288,5 +282,15 @@ mod tests {
         let mut rt = opened(|st| thread::open_found(st, KEPT.into(), 30, "Title".into(), "the box"));
         assert_eq!(field_text(&mut rt), "the box");
         assert_eq!(count(&rt), "1 of 4");
+    }
+
+    /// t-1255: the find field's hook gives nothing, and does not panic, with no thread open, or
+    /// with the thread open and its bar closed.
+    #[test]
+    fn the_field_hook_is_none_with_no_thread_or_no_bar() {
+        let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
+        assert!(field(&mut rt.state, 30).is_none());
+        let mut rt = opened(|st| thread::open(st, KEPT.into(), 30, "Title".into()));
+        assert!(field(&mut rt.state, 30).is_none());
     }
 }

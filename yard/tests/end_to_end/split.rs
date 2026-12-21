@@ -313,3 +313,61 @@ fn a_hand_split_at_the_too_big_park_files_slices_that_stay_slices_and_keeps_depe
         "{refused}"
     );
 }
+
+/// t-1250: a slice a split filed carries the parent's problem under
+/// `## Problem`, the question pass on it is briefed with that text, and a
+/// pass that finds the problem raises no note.
+#[test]
+fn a_slice_of_a_split_is_briefed_with_the_parents_problem_and_raises_no_note() {
+    let world = World::new();
+    let parent = world.ticket(TicketKind::Task, &[]);
+    let problem = "The test file is 2430 lines and every ticket conflicts in it.";
+    let body = format!("## Problem\n\n{problem}\n\n## Done when\n\n- [ ] split\n");
+    let revision = world.store.ticket(parent).unwrap().revision;
+    world
+        .store
+        .edit_ticket(
+            parent,
+            &yard::store::TicketEdit {
+                at: Some(revision),
+                title: None,
+                body: Some(&body),
+                by: "admin",
+                running: false,
+            },
+        )
+        .unwrap();
+    let output = JobOutput::Questions {
+        questions: Vec::new(),
+        description: yard::ports::job_runner::Description::Ok,
+        warning: None,
+        estimate: Some(1_200),
+        split: vec![slice("the store"), slice("the step")],
+    };
+    world
+        .jobs
+        .script(JobKind::Questions, JobState::Succeeded, output);
+    world.run(parent);
+    let split = world
+        .store
+        .events(parent)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "ticket.split")
+        .unwrap();
+    let slices: Vec<TicketId> = serde_json::from_value(split.payload["slices"].clone()).unwrap();
+
+    description_is(&world, yard::ports::job_runner::Description::Ok, None);
+    world.run(slices[0]);
+    let started = world.jobs.started();
+    let spec = started
+        .iter()
+        .rfind(|spec| spec.kind == JobKind::Questions && spec.ticket == slices[0])
+        .unwrap();
+    assert!(
+        spec.brief.contains(&format!("## Problem\n\n{problem}")),
+        "{}",
+        spec.brief
+    );
+    assert_eq!(posts_on(&world, slices[0]), []);
+}

@@ -5,7 +5,9 @@
 //!
 //! Holds: Commitments (`C-<n>`): add, list, done, drop; firing in the store
 //! call that appends the matching event or writes the matching post, on ticket
-//! close, and on the dispatcher's tick for `at:`.
+//! close, and on the dispatcher's tick for `at:`. The triggers on what
+//! `yardd` itself knows (`live:`, job end, host free, deploy) are parsed
+//! here and fired in `fact_triggers.rs`.
 //!
 //! Edit it for: `yard commitment`, triggers (`docs/design/roles.md`).
 
@@ -31,7 +33,8 @@ pub const YARDD: &str = "yardd";
 /// lists them.
 pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      ticket:<id>:parked, ticket:<id>:parked:<reason>, post:<kind>, \
-     post:<kind>:<ticket>, topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ>, \
+     post:<kind>:<ticket>, topic:<id>:closed, live:<ticket>, job:<id>:ended, \
+     ticket:<id>:job_ended, host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MMZ>, \
      in:<n>m, in:<n>h, in:<n>d";
 
 /// The trigger forms a repeating commitment may name (section 2a), as the
@@ -73,6 +76,18 @@ pub enum Trigger {
     TopicClosed(i64),
     /// The dispatcher's first tick at or after that time.
     At(Timestamp),
+    /// The ticket's merge commit is in the running `yardd`'s build: at the
+    /// start of a run whose build is at or after it on its repo's main.
+    Live(TicketId),
+    /// The end of the job with this id.
+    JobEnded(i64),
+    /// The end of the next job on the ticket.
+    TicketJobEnded(TicketId),
+    /// The dispatcher's tick that finds a lane or build slot free on the
+    /// connected host with this name.
+    HostFree(String),
+    /// The start of a `yardd` run on another version than the last run's.
+    DeployDone,
 }
 
 impl Trigger {
@@ -108,6 +123,15 @@ impl Trigger {
             (Some("topic"), (Some("closed"), None, _)) => {
                 Trigger::TopicClosed(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
             }
+            (Some("ticket"), (Some("job_ended"), None, _)) => Trigger::TicketJobEnded(ticket(id)?),
+            (Some("live"), (None, _, _)) => Trigger::Live(ticket(id)?),
+            (Some("job"), (Some("ended"), None, _)) => {
+                Trigger::JobEnded(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
+            }
+            (Some("host"), (Some("free"), None, _)) if !id.is_empty() => {
+                Trigger::HostFree(id.to_string())
+            }
+            (Some("deploy"), (None, _, _)) if id == "done" => Trigger::DeployDone,
             _ => return Err(bad()),
         };
         Ok(trigger)
@@ -116,11 +140,17 @@ impl Trigger {
     /// The ticket the trigger names, if any.
     pub fn ticket(&self) -> Option<TicketId> {
         match self {
-            Trigger::Closed(ticket) | Trigger::Merged(ticket) | Trigger::Parked(ticket, _) => {
-                Some(*ticket)
-            }
+            Trigger::Closed(ticket)
+            | Trigger::Merged(ticket)
+            | Trigger::Parked(ticket, _)
+            | Trigger::Live(ticket)
+            | Trigger::TicketJobEnded(ticket) => Some(*ticket),
             Trigger::Post(_, ticket) => *ticket,
-            Trigger::TopicClosed(_) | Trigger::At(_) => None,
+            Trigger::TopicClosed(_)
+            | Trigger::At(_)
+            | Trigger::JobEnded(_)
+            | Trigger::HostFree(_)
+            | Trigger::DeployDone => None,
         }
     }
 
@@ -138,7 +168,7 @@ impl Trigger {
                     && serde_json::from_value::<ParkReason>(event.payload["reason"].clone())
                         .is_ok_and(|seen| seen == *reason)
             }
-            Trigger::Post(..) | Trigger::TopicClosed(_) | Trigger::At(_) => false,
+            _ => false,
         }
     }
 
@@ -460,10 +490,10 @@ impl Commitment {
     }
 }
 
-const COLUMNS: &str = "id, role, trigger, ticket, fire_at, text, state, created_at, created_by, \
+pub(super) const COLUMNS: &str = "id, role, trigger, ticket, fire_at, text, state, created_at, created_by, \
      activation, fired_at, fired_post, closed_at, closed_by, closed_text, repeat, fires";
 
-fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
+pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
     let time = |index| -> rusqlite::Result<Option<Timestamp>> {
         Ok(row.get::<_, Option<i64>>(index)?.map(Timestamp))
     };
@@ -520,7 +550,8 @@ impl Store {
     /// root. Refused, writing nothing, on a bad role name, a trigger of
     /// another form, a blank text or one over [`TEXT_MAX_BYTES`], a missing
     /// or closed ticket, a post in no topic or a closed topic, a time not
-    /// after now, and when `role` already has `cap` open commitments.
+    /// after now, what [`Store::check_fact_trigger`] refuses, and when
+    /// `role` already has `cap` open commitments.
     pub fn add_commitment(
         &self,
         role: &str,
@@ -547,12 +578,16 @@ impl Store {
         if let Some(why) = self.removed_role(role)? {
             return Err(StoreError::Board(why));
         }
-        if let Some(id) = trigger.ticket() {
+        // A ticket is live after it closes: `live:` checks its own.
+        if let Some(id) = trigger.ticket()
+            && !matches!(trigger, Trigger::Live(_))
+        {
             let ticket = self.ticket(id)?;
             if ticket.state == TicketState::Closed {
                 return Err(StoreError::Closed(ticket.id));
             }
         }
+        self.check_fact_trigger(&trigger)?;
         match trigger {
             Trigger::TopicClosed(id) => {
                 let root = self.topic(id)?;
@@ -959,7 +994,12 @@ impl Store {
         keep_closed: bool,
     ) -> Result<(), StoreError> {
         for commitment in self.open_on(ticket)? {
-            let closed = matches!(Trigger::parse(&commitment.trigger), Ok(Trigger::Closed(_)));
+            let trigger = Trigger::parse(&commitment.trigger);
+            // A merged ticket goes live after its close.
+            if matches!(trigger, Ok(Trigger::Live(_))) && self.merged(ticket)? {
+                continue;
+            }
+            let closed = matches!(trigger, Ok(Trigger::Closed(_)));
             if !(keep_closed && closed) {
                 let line = format!("ticket closed before {}", commitment.trigger);
                 self.fire(&commitment, &line, None)?;
@@ -988,7 +1028,7 @@ impl Store {
     /// (section 2a). The body is a headline line, a blank line, `C-<id>: <text>`, then the trigger, then
     /// `matched`. None, writing nothing, when the commitment is no longer
     /// open.
-    fn fire(
+    pub(super) fn fire(
         &self,
         commitment: &Commitment,
         matched: &str,
@@ -1077,7 +1117,7 @@ impl Store {
     }
 }
 
-fn text_of(state: CommitmentState) -> Result<String, StoreError> {
+pub(super) fn text_of(state: CommitmentState) -> Result<String, StoreError> {
     text(&state)
 }
 

@@ -4,7 +4,7 @@
 //!
 //! | Condition | Holds while |
 //! |---|---|
-//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition and with no hold, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events, or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
+//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
 //!
@@ -100,7 +100,10 @@ pub(super) fn stall(
 /// time its job dir's `events.jsonl` was last written, for a job whose
 /// handle (a key under `state`, the `[jobs] state` dir, as the runner returns
 /// it) names a dir this process can read, or of the last event its session
-/// log stored, for a job on a worker. `None` when none can be read.
+/// log stored, for a job on a worker. A job whose supervisor is gone counts
+/// no activity, however fresh its log (t-1266): see [`supervisor_gone`].
+/// `None` when none can be read, or every running job's supervisor is gone,
+/// so the ticket's own events decide.
 pub(super) fn job_activity(
     store: &Store,
     state: &std::path::Path,
@@ -112,8 +115,12 @@ pub(super) fn job_activity(
         .into_iter()
         .filter(|job| job.state.is_none())
     {
-        let written = job.handle.as_deref().and_then(|handle| {
-            let modified = std::fs::metadata(state.join(handle).join("events.jsonl"))
+        let dir = job.handle.as_deref().map(|handle| state.join(handle));
+        if dir.as_deref().is_some_and(supervisor_gone) {
+            continue;
+        }
+        let written = dir.and_then(|dir| {
+            let modified = std::fs::metadata(dir.join("events.jsonl"))
                 .and_then(|meta| meta.modified())
                 .ok()?;
             let ms = modified
@@ -126,6 +133,38 @@ pub(super) fn job_activity(
         newest = newest.max(written).max(stored);
     }
     Ok(newest)
+}
+
+/// Whether the job dir `dir`, on this host, holds a job whose supervisor
+/// died: a `lock` naming a process that no longer holds it and no `exit`
+/// (t-1266). A dir with no lock, an empty one (a supervisor on its way to
+/// writing its pid) or a stop's lock says nothing, nor does a dir this
+/// process cannot read, as a worker's job's is: those count their activity.
+pub(super) fn supervisor_gone(dir: &std::path::Path) -> bool {
+    if dir.join("exit").exists() {
+        return false;
+    }
+    let Ok(lock) = std::fs::read_to_string(dir.join("lock")) else {
+        return false;
+    };
+    let lock = lock.trim();
+    !lock.is_empty()
+        && lock != crate::ports::job_runner::supervise::STOPPED
+        && !crate::ports::job_runner::live::lock_held(lock)
+}
+
+/// Whether a ticket's open `wait` is a deliberate wait at its merge (t-1227):
+/// reason `merge`, caused by a merge hold, an overlapping ticket ahead or a
+/// second review's approval. A merge hold set on a ticket still before its
+/// merge, at CI or review, does not count: that wait is not the hold's.
+pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
+    wait.is_some_and(|wait| {
+        wait.reason == "merge"
+            && matches!(
+                wait.cause.as_deref(),
+                Some("merge_hold" | waits::OVERLAP | "second_review")
+            )
+    })
 }
 
 /// The churn's detail when `events` churn: the last two parks share a
@@ -204,17 +243,54 @@ impl Dispatcher {
         {
             return;
         }
-        match self.watch_now() {
+        match self.watch_selected(false, false) {
             Ok(()) => self.last_watch = Some(since),
             Err(error) => eprintln!("yardd: the watch: {error}"),
         }
     }
 
+    /// Refresh existing watch conditions without raising any new alert.
+    /// Called immediately before the activation engine, independently of
+    /// the watch's once-a-minute throttle.
+    pub(super) fn recheck_watch(&mut self) -> Result<(), StoreError> {
+        let holds = self.watch_holds(self.clock.now())?;
+        self.idle_pending.retain(|name| holds.contains_key(name));
+        self.idle_ready.retain(|name| holds.contains_key(name));
+        for open in self.store.open_conditions()? {
+            if watched(&open.name)
+                && (!holds.contains_key(&open.name)
+                    || (open.name.starts_with("idle:") && !self.idle_ready.contains(&open.name)))
+            {
+                self.store.condition_close(&open.name)?;
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     pub(super) fn watch_now(&mut self) -> Result<(), StoreError> {
+        self.watch_selected(false, true)
+    }
+
+    /// Idle is published only after placement; the other conditions retain
+    /// their pre-launch reading so placement bookkeeping is not job activity.
+    pub(super) fn watch_idle(&mut self) -> Result<(), StoreError> {
+        self.watch_selected(true, true)
+    }
+
+    fn watch_selected(&mut self, only_idle: bool, allow_idle: bool) -> Result<(), StoreError> {
         let now = self.clock.now();
+        self.second_review_late(now)?;
         let holds = self.watch_holds(now)?;
         let open = self.store.open_conditions()?;
         for (name, detail) in &holds {
+            let idle = name.starts_with("idle:");
+            if (only_idle && !idle) || (!allow_idle && idle) {
+                continue;
+            }
+            if idle && !self.idle_ready.contains(name) {
+                continue;
+            }
             let alerted = open.iter().any(|open| &open.name == name && open.alerted);
             if !alerted {
                 self.store.condition_open(name, Some(detail))?;
@@ -222,6 +298,10 @@ impl Dispatcher {
             }
         }
         for open in open.iter().filter(|open| watched(&open.name)) {
+            let idle = open.name.starts_with("idle:");
+            if (only_idle && !idle) || (!allow_idle && idle) {
+                continue;
+            }
             if !holds.contains_key(&open.name) {
                 self.store.condition_close(&open.name)?;
             }
@@ -229,13 +309,82 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// The lanes `host` has free now.
+    /// A head that has waited [`LATE_HOURS`] on its second review's approval
+    /// reminds the second-review role, never the lane or the coordinator
+    /// (t-1227, P-9609). Posted once per head; an approval or a new head
+    /// resolves it.
+    fn second_review_late(&self, now: Timestamp) -> Result<(), StoreError> {
+        use crate::store::second_review::{LATE_HOURS, SecondReviewAsk};
+        for wait in self.store.open_waits()? {
+            if wait.reason != "merge" || wait.cause.as_deref() != Some("second_review") {
+                continue;
+            }
+            let ticket = self.store.ticket(wait.ticket)?;
+            if ticket.state != TicketState::Open {
+                continue;
+            }
+            let events = self.store.events(wait.ticket)?;
+            let Some(due) = events
+                .iter()
+                .rev()
+                .find(|event| event.name == "second_review.due")
+            else {
+                continue;
+            };
+            let list = |key: &str| -> Vec<String> {
+                due.payload[key]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            // Timed from the head's `second_review.due`, written once per
+            // head: a pass that rechecks the wait replaces its row, so the
+            // row's `since` never reaches [`LATE_HOURS`].
+            if (now.0 - due.at.0) / 3_600_000 < LATE_HOURS {
+                continue;
+            }
+            let (Some(head), Some(role)) = (
+                due.payload["head"].as_str(),
+                due.payload["role"].as_str().filter(|role| !role.is_empty()),
+            ) else {
+                continue;
+            };
+            let pr = events.iter().rev().find_map(|event| {
+                (event.name == "open_pr.done")
+                    .then(|| event.payload["pr"].as_i64())
+                    .flatten()
+            });
+            self.store.second_review_late_alert(&SecondReviewAsk {
+                ticket: wait.ticket,
+                title: &ticket.title,
+                pr: pr.map(crate::types::PrNumber),
+                head,
+                paths: &list("paths"),
+                check: &list("check"),
+                role,
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The lanes `host` has free now, counted only up to its free job slots
+    /// (t-1251): admission skips a host whose job cap is full.
     fn free_lanes(&self, host: &str) -> Result<usize, StoreError> {
-        let lanes = caps(&self.store, &self.config, &self.shared, host)?.lanes as usize;
+        let lanes = caps(&self.store, &self.config, &self.shared, host)?.lanes;
         let taking = host_lanes(&self.store, &self.config, &self.shared, host)?
             .taking
             .len();
-        Ok(lanes.saturating_sub(taking))
+        let mut free = (lanes as usize).saturating_sub(taking);
+        if let Some(cap) = job_caps(&self.store, &self.config, &self.shared, host, lanes)?.cap {
+            let used = self.shared.slots(host).jobs_in_use();
+            free = free.min((cap as usize).saturating_sub(used));
+        }
+        Ok(free)
     }
 
     /// Drop the free-since entry of each host a reload took out of `[hosts]`,
@@ -248,16 +397,24 @@ impl Dispatcher {
 
     /// Read each host's free lanes into `lanes_free_since`: a connected host
     /// with a free lane keeps its entry or gets `now`; a full or
-    /// disconnected host loses it. The tick calls this after it launches, so a
-    /// lane that frees and refills between two watch passes still clears the
-    /// entry (t-1235).
+    /// disconnected host loses it, and a connected host with a free lane or
+    /// build slot fires its `host:<name>:free` commitments. The tick calls
+    /// this after it launches, so a lane that frees and refills between two
+    /// watch passes still clears the entry (t-1235).
     pub(super) fn note_lanes(&mut self, now: Timestamp) -> Result<(), StoreError> {
         let hosts: Vec<String> = self.config.hosts.keys().cloned().collect();
         for host in hosts {
-            let free = match connected(&self.config, &self.shared, &host) {
+            let up = connected(&self.config, &self.shared, &host);
+            let free = match up {
                 true => self.free_lanes(&host)?,
                 false => 0,
             };
+            // A free lane or build slot fires `host:<name>:free` (roles.md
+            // section 2a).
+            let slots = self.shared.slots(&host);
+            if up && (free > 0 || slots.in_use() < slots.cap() as usize) {
+                self.store.fire_host_free(&host)?;
+            }
             match free {
                 0 => {
                     self.lanes_free_since.remove(&host);
@@ -267,6 +424,20 @@ impl Dispatcher {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Remember idle conditions only after a dispatch claim attempt.
+    pub(super) fn note_idle_tick(&mut self, now: Timestamp) -> Result<(), StoreError> {
+        // This reading follows the tick's claim attempt. Only a condition
+        // present at two consecutive such readings has survived a full tick.
+        let idle_now: BTreeSet<String> = self
+            .watch_holds(now)?
+            .into_keys()
+            .filter(|name| name.starts_with("idle:"))
+            .collect();
+        self.idle_ready = self.idle_pending.intersection(&idle_now).cloned().collect();
+        self.idle_pending = idle_now;
         Ok(())
     }
 
@@ -298,7 +469,9 @@ impl Dispatcher {
         for ticket in &open {
             let id = ticket.id;
             let events = self.store.events(id)?;
-            if let Some(detail) = churn(&events) {
+            if let Some(detail) = churn(&events)
+                && !self.store.churn_acknowledged(id, &events)?
+            {
                 holds.insert(format!("churn:{id}"), detail);
             }
             if stopped(&events).is_some()
@@ -308,13 +481,19 @@ impl Dispatcher {
             {
                 continue;
             }
+            let wait = waits.iter().find(|wait| wait.ticket == id);
+            // A ticket waiting only on a merge hold (ship order, an overlap
+            // ahead) runs no job and waits on that hold: no stall (t-1227).
+            // The hold's clear is a ticket event, so the clock restarts there.
+            if !running.contains(&id) && merge_held(wait) {
+                continue;
+            }
             // The one liveness rule (t-1167): a running job is judged by its
             // own activity as well, never by the ticket's events alone.
             let job = match running.contains(&id) {
                 true => job_activity(&self.store, &self.config.jobs.state, id)?,
                 false => None,
             };
-            let wait = waits.iter().find(|wait| wait.ticket == id);
             if let Some(detail) = stall(&events, job, now, wait) {
                 holds.insert(format!("stall:{id}"), detail);
             }
@@ -343,6 +522,9 @@ impl Dispatcher {
                     && serves(&self.config, &self.shared, host, &ticket.repo)
                     && kinds::kind_rule(&self.config, ticket).admits(kind)
                     && pin.is_none_or(|pin| pin == *host)
+                    && !(self.next_needs_build_slot(ticket, host)?
+                        && self.shared.slots(host).in_use()
+                            >= self.shared.slots(host).cap() as usize)
                 {
                     placeable.push((wait.ticket, wait.since));
                 }
@@ -352,6 +534,30 @@ impl Dispatcher {
             }
         }
         Ok(holds)
+    }
+}
+
+impl Dispatcher {
+    /// Whether the step `ticket` runs next takes a build slot on `host`: the
+    /// check, a command node, or a merge that waits on one of the repo's host
+    /// checks there. A job node (build, fix, review, verify...) needs only a
+    /// lane and a job slot (t-1251).
+    fn next_needs_build_slot(&self, ticket: &Ticket, host: &str) -> Result<bool, StoreError> {
+        use crate::conductor::{Facts, Position, Step, place};
+        let events = crate::conductor::event_read::lenient(&self.store.events(ticket.id)?);
+        let step = match place(self.config.shape(ticket), &Facts::fold(&events), None).position {
+            Position::Run(step) | Position::Wait { step, .. } => step,
+            _ => return Ok(false),
+        };
+        Ok(match step {
+            Step::Check | Step::Command => true,
+            Step::Merge => self
+                .config
+                .repos
+                .get(&ticket.repo)
+                .is_some_and(|repo| repo.host_checks.iter().any(|check| check.host == host)),
+            _ => false,
+        })
     }
 }
 
