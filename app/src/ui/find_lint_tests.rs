@@ -16,11 +16,7 @@ fn no_lookup_under_src_ui_is_asserted_to_succeed() {
     walk(&root.join("ui"), &mut files);
     let mut found = Vec::new();
     for path in files {
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default();
-        if name.ends_with("_tests.rs") || name == "tests.rs" {
+        if is_test_file(&path, &root) {
             continue;
         }
         let source = std::fs::read_to_string(&path).expect("a source file reads");
@@ -41,6 +37,34 @@ fn no_lookup_under_src_ui_is_asserted_to_succeed() {
          return an Option instead, or say why it is safe with `{MARK} <reason>`:\n{}",
         found.join("\n")
     );
+}
+
+fn is_test_file(path: &Path, root: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or_default();
+    name.ends_with("_tests.rs")
+        || name == "tests.rs"
+        || path
+            .parent()
+            .and_then(|parent| parent.strip_prefix(root).ok())
+            .is_some_and(|parent| parent.components().any(|part| part.as_os_str() == "tests"))
+}
+
+#[test]
+fn test_files_beneath_tests_directories_are_not_linted() {
+    let root = Path::new("/checkout/tests/src");
+    assert!(is_test_file(&root.join("ui/thread/tests/files.rs"), root));
+    assert!(is_test_file(
+        &root.join("ui/thread/tests/nested/read.rs"),
+        root
+    ));
+    assert!(!is_test_file(
+        &root.join("ui/thread/testsuite/files.rs"),
+        root
+    ));
+    assert!(!is_test_file(&root.join("ui/thread.rs"), root));
 }
 
 #[test]
