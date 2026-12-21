@@ -559,22 +559,24 @@ impl Server {
             },
         };
         let shared = &self.shared;
-        let host = config
-            .hosts
-            .iter()
-            .filter(|(_, host)| host.builds > 0)
-            .map(|(name, _)| name)
-            .find(|name| {
-                crate::dispatcher::connected(config, shared, name)
-                    && crate::dispatcher::serves(config, shared, name, &repo)
-                    && !crate::dispatcher::only_marked(config, shared, name)
-            })
-            .ok_or_else(|| {
-                CliError::Service(format!(
-                    "no connected host with build slots builds {repo} and takes unmarked \
+        let store = Store::open_configured(config, self.clock.clone())?;
+        let mut host = None;
+        for name in config.hosts.keys() {
+            if crate::dispatcher::connected(config, shared, name)
+                && crate::dispatcher::serves(config, shared, name, &repo)
+                && !crate::dispatcher::only_marked(config, shared, name)
+                && crate::dispatcher::caps(&store, config, shared, name)?.builds > 0
+            {
+                host = Some(name);
+                break;
+            }
+        }
+        let host = host.ok_or_else(|| {
+            CliError::Service(format!(
+                "no connected host with build slots builds {repo} and takes unmarked \
                      work, so a --slot helper has nowhere to run"
-                ))
-            })?;
+            ))
+        })?;
         Ok((repo, host.clone()))
     }
 

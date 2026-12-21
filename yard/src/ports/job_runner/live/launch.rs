@@ -333,7 +333,7 @@ impl LiveJobRunner {
             // job key, since it ends no ticket's job.
             // A helper started with `--slot` holds the token minted for its
             // own job, its key as `YARD_JOB` for `yard slot run`, and a git
-            // that refuses every push (t-1224).
+            // that has no yard-issued push credential (t-1224).
             JobKind::Helper if slot_helper(order) => {
                 let token = token.as_ref().ok_or_else(|| {
                     failed(format!("helper {key} started with --slot has no token"))

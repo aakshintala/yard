@@ -56,6 +56,44 @@ impl Lanes for Removals {
     }
 }
 
+#[test]
+fn ended_slot_helpers_are_swept_without_activating_roles() {
+    let (mut config, _dir) = config("slot-sweep-no-roles");
+    config.roles = None;
+    let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(
+        1_000_000,
+    )));
+    let (store, _) = crate::store::testing::as_running_activation(
+        Store::open(&config.database, clock.clone()).unwrap(),
+        "coordinator",
+    );
+    let helper = store.new_helper("model-a").unwrap();
+    store
+        .place_helper(helper.id, "example/widgets", "build-host")
+        .unwrap();
+    store
+        .finish_helper(
+            helper.id,
+            crate::ports::job_runner::JobState::Succeeded,
+            "",
+            (None, &Default::default()),
+            None,
+        )
+        .unwrap();
+    let lanes = Arc::new(Removals::default());
+    let mut dispatcher =
+        Dispatcher::new(config, clock, lanes.clone(), Arc::new(Shared::new(1))).unwrap();
+    dispatcher.activate();
+    assert_eq!(
+        *lanes.1.lock().unwrap(),
+        [(
+            "build-host".to_string(),
+            crate::activations::slot_checkout(helper.id)
+        )]
+    );
+    assert!(store.slot_helpers_to_remove().unwrap().is_empty());
+}
+
 /// A closed ticket whose host check passed on the in-process host has its
 /// worktrees there removed at the first tick, and recorded, so the next
 /// start does not remove them again; an open ticket's are left alone.

@@ -313,7 +313,7 @@ pub enum JobCommand {
     /// fresh worktree of the repo's base branch that is removed when it
     /// ends, with `YARD_JOB` set to its key so `yard slot run` builds in that
     /// host's build slots. Its token runs those builds and reads, and
-    /// nothing else; a push from it is refused.
+    /// nothing else; it is given no credential to push or open a PR.
     #[command(group(clap::ArgGroup::new("job_mode").args(["edit", "slot"])))]
     Run {
         /// The model it runs on, as a model list names it.

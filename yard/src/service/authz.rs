@@ -165,8 +165,12 @@ pub fn authorize(
     if matches!(who, Who::Reviewer) && !reviewer_may(command) {
         return refuse(REVIEWER_ONLY);
     }
-    if matches!(who, Who::Helper) && !helper_may(command) {
-        return refuse(HELPER_ONLY);
+    if matches!(who, Who::Helper) {
+        return if helper_may(command) {
+            Ok(())
+        } else {
+            refuse(HELPER_ONLY)
+        };
     }
     // The owner's token holds no row of the table but its own list
     // (identities.md, section 1); the store holds a wait or kill to its own

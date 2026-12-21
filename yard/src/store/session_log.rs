@@ -270,22 +270,22 @@ impl Store {
             .map(Timestamp))
     }
 
-    /// The host the run that started the job keyed `job` ran on; none for
-    /// a key with no `jobs` row, such as an activation's.
+    /// The host a job ran on, including a slot helper's placed host; none
+    /// for an unplaced helper, activation, or unknown key.
     pub fn job_host(&self, job: &str) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
-                "SELECT runs.host FROM jobs JOIN runs ON runs.id = jobs.run_id
-                 WHERE jobs.key = ?1",
+                "SELECT COALESCE(jobs.slot_host, runs.host) FROM jobs
+                 LEFT JOIN runs ON runs.id = jobs.run_id WHERE jobs.key = ?1",
                 [job],
-                |row| row.get(0),
+                |row| row.get::<_, Option<String>>(0),
             )
-            .optional()?)
+            .optional()?
+            .flatten())
     }
 
-    /// Whether `job` is the key of a helper job's row. Its row has no run,
-    /// so [`Store::job_host`] knows no host for it (t-1220).
+    /// Whether `job` is the key of a helper job's row.
     pub fn job_is_helper(&self, job: &str) -> Result<bool, StoreError> {
         Ok(self
             .conn

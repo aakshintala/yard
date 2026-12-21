@@ -392,10 +392,9 @@ pub fn helper_env(activation: i64) -> Vec<(String, String)> {
 /// a token for its own job's builds and runs with its key (t-1224).
 pub const SLOT_HELPER: &str = "YARD_SLOT_HELPER";
 
-/// The environment that makes every `git push` from a `--slot` helper fail:
-/// every remote's push address is rewritten to a path that does not exist.
-/// Fetches are untouched. Its token has no GitHub rights either, so this is
-/// the second wall, not the only one (harness.md, section 1).
+/// Default git settings for a `--slot` helper: ordinary pushes to `origin`
+/// are redirected, but a job can change or clear these settings. The
+/// credential boundary, not this configuration, prevents GitHub writes.
 pub const NO_PUSH: [(&str, &str); 7] = [
     ("GIT_CONFIG_COUNT", "3"),
     (

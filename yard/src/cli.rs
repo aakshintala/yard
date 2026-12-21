@@ -731,10 +731,11 @@ pub struct Env<'a> {
 fn delegated_refuses_writes(
     command: &Command,
     delegated: Option<&std::ffi::OsStr>,
+    slot_helper: Option<&std::ffi::OsStr>,
 ) -> Result<(), CliError> {
-    // A helper started with `--slot` builds in its host's slots under its
-    // own token, which runs nothing else (harness.md section 1).
-    let builds = matches!(command, Command::Build(BuildCommand::Slot { .. }));
+    // Only a placed helper may use the slot command before token lookup.
+    let builds = matches!(command, Command::Build(BuildCommand::Slot { .. }))
+        && slot_helper.is_some_and(|value| !value.is_empty());
     if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) || builds {
         return Ok(());
     }
@@ -819,7 +820,11 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
 /// own and never the one a lane's check runs under.
 pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
-    delegated_refuses_writes(&cli.command, std::env::var_os("YARD_DELEGATED").as_deref())?;
+    delegated_refuses_writes(
+        &cli.command,
+        std::env::var_os("YARD_DELEGATED").as_deref(),
+        std::env::var_os("YARD_JOB").as_deref(),
+    )?;
     // A read over a backup copy never reaches yardd or the live store; a
     // write is refused before anything is opened.
     if let Some(path) = &cli.backup {

@@ -1486,6 +1486,37 @@ mod tests {
     use std::cell::Cell;
     use std::io::{Read, Write};
 
+    #[test]
+    fn a_placed_helpers_log_is_accepted_only_from_its_build_host() {
+        let (store, _) = crate::store::testing::as_running_activation(
+            crate::store::testing::store().0,
+            "coordinator",
+        );
+        let helper = store.new_helper("model-a").unwrap();
+        store
+            .place_helper(helper.id, "example/widgets", "build-host")
+            .unwrap();
+        let dir = crate::testing::TempDir::new("worker-log", "slot-helper");
+        let config = config(dir.path(), "127.0.0.1:0", TOKEN);
+        let service_host = config.service.host.clone();
+        let listener = serving(config.into(), Arc::new(Shared::new(1)));
+        let mut store = Some(store);
+        let events = [serde_json::json!({"kind": "said", "text": "hello"})];
+        assert_eq!(
+            listener
+                .log_append(&mut store, "build-host", &helper.key, 0, &events)
+                .unwrap(),
+            (1, false)
+        );
+        assert_eq!(store.as_ref().unwrap().log_next(&helper.key).unwrap(), 1);
+        assert!(
+            listener
+                .log_append(&mut store, &service_host, &helper.key, 0, &[])
+                .unwrap_err()
+                .contains("did not run on")
+        );
+    }
+
     const TOKEN: &str = "a-worker-token-of-thirty-two-byt";
 
     /// A listener on `config` and `shared`, with the production timeouts.

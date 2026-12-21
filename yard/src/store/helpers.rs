@@ -380,6 +380,8 @@ mod tests {
             .unwrap();
         // A plain helper is no slot helper.
         assert_eq!(store.running_slot_helper(&plain.key).unwrap(), None);
+        assert_eq!(store.job_host(&plain.key).unwrap(), None);
+        assert_eq!(store.job_host(&placed.key).unwrap().as_deref(), Some("box"));
         let found = store.running_slot_helper(&placed.key).unwrap().unwrap();
         assert_eq!(
             (
@@ -413,6 +415,7 @@ mod tests {
             .unwrap();
         // Ended: no slot helper by its key, its token is revoked, and its
         // worktree is to be removed, once.
+        assert_eq!(store.job_host(&placed.key).unwrap().as_deref(), Some("box"));
         assert_eq!(store.running_slot_helper(&placed.key).unwrap(), None);
         assert!(store.running_slot_helpers().unwrap().is_empty());
         assert!(

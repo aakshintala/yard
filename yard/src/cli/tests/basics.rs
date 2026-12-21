@@ -14,16 +14,18 @@ fn a_delegated_job_may_read_and_is_refused_every_write() {
     let read = parse(&["read", "--for", "surveyor"]);
     let wait = parse(&["job", "wait", "7"]);
     for command in [&write, &start] {
-        let error = delegated_refuses_writes(command, Some(flag)).unwrap_err();
+        let error = delegated_refuses_writes(command, Some(flag), None).unwrap_err();
         assert!(error.to_string().contains("YARD_DELEGATED"), "{error}");
-        assert!(delegated_refuses_writes(command, None).is_ok());
+        assert!(delegated_refuses_writes(command, None, None).is_ok());
     }
     // A `--slot` helper builds through `yard slot run`, which its token
     // alone may take a slot with (harness.md section 1).
     let slot = parse(&["slot", "run", "--job", "t-0-helper-1-2", "--", "true"]);
-    for command in [&read, &wait, &slot] {
-        assert!(delegated_refuses_writes(command, Some(flag)).is_ok());
+    for command in [&read, &wait] {
+        assert!(delegated_refuses_writes(command, Some(flag), None).is_ok());
     }
+    assert!(delegated_refuses_writes(&slot, Some(flag), None).is_err());
+    assert!(delegated_refuses_writes(&slot, Some(flag), Some(flag)).is_ok());
 }
 
 /// An edit job (t-1211) runs as a helper with `YARD_DELEGATED`, as every
@@ -53,7 +55,7 @@ fn an_edit_jobs_helper_still_cannot_take_credentials_or_start_a_job() {
         ]),
         parse(&["job", "kill", "3"]),
     ] {
-        let error = delegated_refuses_writes(&command, Some(flag)).unwrap_err();
+        let error = delegated_refuses_writes(&command, Some(flag), None).unwrap_err();
         assert!(error.to_string().contains("YARD_DELEGATED"), "{error}");
     }
 }

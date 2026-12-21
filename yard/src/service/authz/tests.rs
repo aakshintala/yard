@@ -1488,6 +1488,14 @@ fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
     ]));
     assert!(may(&["ticket", "show", "t-1"]));
     for args in [
+        &["read", "--id", "1"][..],
+        &["session", "list"][..],
+        &["journal", "list"][..],
+        &["ledger", "list"][..],
+    ] {
+        assert!(may(args), "{args:?}");
+    }
+    for args in [
         &[
             "ticket",
             "new",

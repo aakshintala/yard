@@ -116,6 +116,32 @@ fn a_slot_helper_goes_to_the_connected_unmarked_host_that_serves_the_repo() {
 }
 
 #[test]
+fn a_slot_helper_refuses_a_worker_reporting_zero_build_capacity() {
+    let dir = crate::testing::TempDir::new("slot-host", "zero-capacity");
+    let config = config(&dir, &["a"], 2);
+    let repo = config.repos.keys().next().unwrap().clone();
+    let (server, _peers) = server(config, &[("a", &[&repo], false)]);
+    server
+        .shared
+        .workers
+        .get("a")
+        .unwrap()
+        .receive(Message::Capacity {
+            lanes: Some(1),
+            builds: Some(0),
+            jobs: None,
+            repos: vec![repo],
+            only_marked: false,
+            refuse_harness: Vec::new(),
+            check_env: Vec::new(),
+            test_threads: None,
+            os: None,
+            split: false,
+        });
+    assert!(pick(&server, None).unwrap_err().contains("nowhere to run"));
+}
+
+#[test]
 fn a_slot_helper_is_refused_when_no_host_is_eligible() {
     let dir = crate::testing::TempDir::new("slot-host", "refuse");
     // Connected, serving and unmarked, but with no build slots.
