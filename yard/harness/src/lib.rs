@@ -78,6 +78,12 @@ pub enum Event {
     /// first seen, then the growth of each repeat of its message. The events
     /// sum to the run's usage.
     Usage(Usage),
+    /// Usage attached to the first model response, when the harness exposes it.
+    Call1Usage {
+        input: Option<u64>,
+        cache_read: Option<u64>,
+        cache_write: Option<u64>,
+    },
     /// The harness compacted the session's context.
     Compacted { before: u64, after: u64 },
     /// What the session was given, whole: an attempt's prompt, the status

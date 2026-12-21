@@ -6,7 +6,8 @@
 //!   shows it. A resume reads it from the job it continues.
 //! - `events.jsonl`: one line per event of the session log
 //!   (`docs/design/harness.md`, section 3): `told`, `said`, `tool`,
-//!   `compacted`, `usage` (what each turn of the model added: its first
+//!   `compacted`, `call1_usage` (nullable input, cache read and cache write),
+//!   `usage` (what each turn of the model added: its first
 //!   count, then the growth of a repeat of its message, so the lines sum to
 //!   the run's usage) and `end`, with the outcome and the harness's own
 //!   message. Each line's secrets are removed before it is written

@@ -222,6 +222,7 @@ One row per run of a session, and its events in order.
 | `tool` | The tool's name; its input, cut at `tool_input_max_bytes` (default 2,000); the first `tool_result_max_lines` lines of its result (default 20, cut at 2,000 bytes); whether it failed; how many bytes were left out | The rest of the result. A file read is its path and first lines, never the file |
 | `compacted` | Context size before and after, when the harness gives them | The summary's text |
 | `usage` | Token counts of a turn: input, output, cache read, cache write | |
+| `call1_usage` | First response's input, cache read and cache write when reported, each nullable | Later responses |
 | `end` | The outcome and the harness's own error or limit message | |
 
 By the one measurement in Evidence this is under a tenth of what the harness logs.
@@ -288,6 +289,8 @@ A call the harness would ask a person about is decided by its permission mode (`
 
 ## An activation's launch
 
+For call-1 measurement (roles.md section 6), Claude Code's assistant stream attaches usage to model responses, and Fiber reports usage by generation. Their parsers emit the first response's attached fields, including nulls for missing fields. Cursor's result usage and Muse's `run.usage` are run totals, so these drivers leave call-1 unknown rather than infer it. The first response marker is kept even when all fields are unknown, preventing a retry or later response from replacing it.
+
 An activation runs on Claude Code with a stripped launch, whatever the role (t-1164, D-1164-1). The startup material is the same for every role, so every role gets it; the coordinator is only the sample it is measured on. `harness::Startup` holds it, `claude::startup_args` and `claude::STARTUP_ENV` add it, and `builtin.rs` sets it for a job of kind `activation` on Claude. No other job and no other harness gets it.
 
 | Launch | Takes out |
@@ -315,7 +318,7 @@ Measured on a lane, one activation brief, call 1 (12-19):
 
 The strip flags took about 1,300 tokens off the lane's own startup (24.2k to 22.9k: slash commands 1.6k, CLAUDE.md files 1.0k). A lane has none of the owner's skills or connectors; on the owner's machine they were about 13k of an activation's 29k (t-1164).
 
-Before, on the coordinator (12-19): 120 activations cost $48.39, about $0.40 each, with about 35.7k cache-write tokens each (43.2M read, 4.29M written, 275k out at $0.20, $8 and $20 a million). The after numbers are the 24-hour sample t-1164 names. UNVERIFIED: that call-1 cache writes average under 15k tokens and a coordinator activation under $0.25; nobody has taken the sample, which needs a day of activations after deploy, and its numbers go in the PR.
+Before, on the coordinator (12-19): 120 activations cost $48.39, about $0.40 each, with about 35.7k total cache-write tokens each (43.2M read, 4.29M written, 275k out at $0.20, $8 and $20 a million). The t-1175 sample after t-1164 measured 18.8k total cache-write tokens and $0.249 per fresh activation, meeting the $0.25 cost target. Neither total is a call-1 figure. UNVERIFIED: that call-1 cache writes average under 15k tokens; the coordinator will take a new 24-hour sample after the t-1297 migration deploy (D-1297-2).
 
 The cache lifetime stays 1 hour (D-1164-1, 2c). The 5-minute and 1-hour entries are kept apart: switching one session's lifetime rewrote all 29,860 tokens. With the fixed part in the system prompt, it is one 1-hour entry the role's activations share, read at $0.20 a million. A 5-minute activation would write that prefix again, about 25k tokens or $0.12 more, whenever no activation of the role ran in the last 5 minutes. All it saves is on the subject, about 8k tokens at $3 a million less: $0.024 an activation, under the $0.03 D-1164-1 set. Only ticketless commitment and wake firings are never resumed (roles.md section 10), and they cost $3.59 of the coordinator's day.
 
@@ -352,7 +355,7 @@ The harness crate's drivers are checked once a day with one real session each by
 | roles.md section 10, What the harness must do | Resume is the layer's; a compaction is reported by the parser |
 | worker.md section 2 | Adds `send` and `log.append` |
 | worker.md section 9 | A version is the commit alone. Harness programs are installed per host and are not pinned; the job row records the version that ran |
-| contracts.md Store | `session_runs`, `session_events`; jobs gain `session_id`, `harness`, `harness_version`, `model_reported`, `retries`, `parent`, `caller`, `edit`, `edit_result`, `edit_claimed_at`; kind `helper` |
+| contracts.md Store | `session_runs`, `session_events`; activations gain `call1_input`, `call1_cache_read`, `call1_cache_write`; jobs gain `session_id`, `harness`, `harness_version`, `model_reported`, `retries`, `parent`, `caller`, `edit`, `edit_result`, `edit_claimed_at`; kind `helper` |
 | contracts.md Ports | Git's `job_worktree`, `run_job_gate`, `push_job`, `remove_job_worktree` (Edit mode) |
 | `src/conductor/event.rs` | `message.delivered` |
 | contracts.md Config | `[harness.<name>]` (`program`, `models`, `carries_env`); `[jobs] idle_secs`, `tool_idle_secs`; `worker.toml` `refuse_harness`; `[hosts.<name>] send_mid_run`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
