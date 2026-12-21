@@ -265,6 +265,13 @@ pub fn verify_verdict(form: &Value, sent: &[FindingId]) -> Result<JobOutput, Vec
                     faults.push(format!("`findings`: finding {id} is named twice"));
                 }
             }
+            // A verify sent nothing judges a fix a placement sent no
+            // finding: it names no id (t-1237).
+            Some(id) if sent.is_empty() => faults.push(format!(
+                "`findings`: finding {id} was not sent to this verify: none was, so give \
+                 `findings` as {{}} and end `approved`, or give what falls short in `new` \
+                 and end `findings`"
+            )),
             Some(id) => faults.push(format!(
                 "`findings`: finding {id} was not sent to this verify"
             )),
@@ -889,5 +896,28 @@ mod tests {
                 "{fault}: {faults:?}"
             );
         }
+    }
+
+    /// t-1237: a verify of a fix placed with no open finding is sent none.
+    /// It records approved with no id, or not approved through `new`, and an
+    /// id it names is refused with what to give instead.
+    #[test]
+    fn a_verify_sent_no_finding_records_approved_or_not_against_the_placement() {
+        let approved = json!({"findings": {}});
+        assert!(faults("verify", "approved", &approved, &[]).is_empty());
+        let short = json!({"findings": {}, "new": ["src/a.rs:3: 20 runs show 2 failures"]});
+        assert!(faults("verify", "findings", &short, &[]).is_empty());
+        assert_eq!(
+            faults("verify", "approved", &short, &[]),
+            vec!["outcome `approved`: the form leaves findings open; end with `findings`"]
+        );
+        let named = json!({"findings": {"9497": "closed"}});
+        let found = faults("verify", "approved", &named, &[]);
+        assert!(
+            found
+                .iter()
+                .any(|f| f.contains("none was, so give `findings` as {}")),
+            "{found:?}"
+        );
     }
 }

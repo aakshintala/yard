@@ -561,6 +561,30 @@ impl Gated<'_> {
                 true => crate::store::REVIEW_WORKER,
                 false => self.host(),
             };
+            // A host at job cap 0 is draining: its tickets' review-routed
+            // jobs wait too, whichever pool counts them (P-9481).
+            if review && self.slots.job_cap_is_zero() {
+                if slot {
+                    self.slots.free_build(key);
+                }
+                let placed = self
+                    .store
+                    .is_claimed(spec.ticket)
+                    .map_err(|error| failed(format!("reading the claim: {error}")))?;
+                return Err(PortError::RateLimited {
+                    port: "yardd",
+                    wait: self.retry,
+                    message: format!(
+                        "queued: 0 of 0 job slots, the host is draining, so the {} job waits",
+                        spec.kind
+                    ),
+                    held_by: HeldBy::JobCap {
+                        ahead: None,
+                        placed,
+                        host: self.host().to_string(),
+                    },
+                });
+            }
             let taken = self.job_ask(spec, pool_host).and_then(|(ask, rank)| {
                 let now = self.waiters_now(job_slots, spec.ticket, pool_host)?;
                 Ok(job_slots.take_job(key, &ask, rank, &now))

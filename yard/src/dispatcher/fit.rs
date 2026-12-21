@@ -294,6 +294,8 @@ impl Dispatcher {
             Step::Diagnose => Some((JobKind::Diagnose, "diagnose".to_string())),
             Step::Build => Some((JobKind::Build, "build".to_string())),
             Step::Fix => Some((JobKind::Fix, "fix".to_string())),
+            Step::Plan => Some((JobKind::Plan, "plan".to_string())),
+            Step::PlanVerify => Some((JobKind::PlanVerify, "plan_verify".to_string())),
             _ => None,
         })
     }

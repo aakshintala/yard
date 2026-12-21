@@ -150,8 +150,8 @@ pub struct PostArgs {
     pub to: Vec<String>,
     /// question, answer, decision, alert or post, the kinds a role or the
     /// owner writes. A reply is a post with `--reply-to`; the kinds
-    /// `report`, `note` and `reply` are gone. Only yardd writes due, park,
-    /// event or permission.
+    /// `report`, `note` and `reply` are gone. Only yardd writes due, park
+    /// or event.
     #[arg(long, value_parser = parse_post_kind)]
     pub kind: PostKind,
     /// The ticket it is about.

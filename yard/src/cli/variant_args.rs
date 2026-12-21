@@ -440,7 +440,7 @@ pub struct TicketCloseArgs {
     #[arg(long, value_parser = parse_ticket)]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub into: Option<TicketId>,
-    /// Split a ticket parked `too_big` by hand: a JSON list of 2 or 3 slices,
+    /// Split a ticket parked `too_big` or `plan_review` by hand: a JSON list of 2 or 3 slices,
     /// each {"title", "body", "leaves"}. yardd files them in order, each
     /// blocked by the one before, makes whatever waited on this ticket wait on
     /// the last, and closes this one, all in one write. Only the park's

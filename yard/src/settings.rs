@@ -173,6 +173,12 @@ impl Key {
         if let Some((_, bound)) = FIXED.iter().find(|(fixed, _)| *fixed == name) {
             return Ok(key(name.split('.').collect(), *bound, None));
         }
+        if let Some(removed) = name
+            .strip_prefix("owner.")
+            .filter(|rest| crate::config::REMOVED_OWNER_KEYS.contains(rest))
+        {
+            return Err(crate::config::removed_owner_key(removed));
+        }
         if let Some(console) = console_key(name) {
             if file.console.is_none() {
                 return Err(format!(
@@ -1213,6 +1219,20 @@ mod tests {
             let why = refusal(set(&file, &store, key, Some("1"), "flywheel", "w"));
             assert!(why.contains("not an operating setting"), "{key}: {why}");
             assert!(why.contains("models.<step>") && why.contains("store.wait_days"));
+        }
+        assert!(store.settings().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_removed_owner_permission_key_is_refused_naming_t_1183() {
+        let (store, _) = store();
+        let file = file("");
+        for key in ["owner.permission_wait_secs", "owner.permission_open"] {
+            let why = refusal(set(&file, &store, key, Some("1"), "flywheel", "w"));
+            assert!(
+                why.contains("is removed") && why.contains("t-1183"),
+                "{key}: {why}"
+            );
         }
         assert!(store.settings().unwrap().is_empty());
     }

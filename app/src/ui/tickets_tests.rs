@@ -415,3 +415,10 @@ fn the_list_opened_again_draws_the_last_read_at_once_and_keeps_it_when_the_read_
     assert_eq!(rows(&rt), first);
     assert!(!has(&rt, "tickets-error"));
 }
+
+/// t-1255: the filter's edit hook gives nothing, and does not panic, with no list open.
+#[test]
+fn the_filter_hook_is_none_with_no_list_open() {
+    let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
+    assert!(filter_edit(&mut rt.state, 1).is_none());
+}

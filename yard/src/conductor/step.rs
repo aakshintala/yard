@@ -48,6 +48,12 @@ pub enum Step {
     Merge,
     /// Close the ticket and list what it unblocks.
     AfterMerge,
+    /// A `plan` node: the plan of the change, posted on the ticket
+    /// (`docs/design/pipeline.md`, section 1).
+    Plan,
+    /// A `plan_verify` node: the plan read against the ticket and the docs,
+    /// on a family other than the planner's.
+    PlanVerify,
 }
 
 impl fmt::Display for Step {
@@ -266,12 +272,19 @@ pub enum ParkReason {
     /// ticket"). The park's taker splits the ticket, or rules with `yard
     /// unpark --ruling` that it stays whole, and the PR goes on.
     TooBig,
+    /// A `plan_review` park node of the pipeline, after `plan_verify`: a
+    /// planned stop, not a failure (pipeline.md, "Planning"). `seen` holds
+    /// the plan as posted and `plan_verify`'s last result. The repo's role
+    /// accepts with a plain `yard unpark`, rules with `--ruling`, splits
+    /// with `yard ticket close --split`, or replans with `yard ticket
+    /// place <t> plan --decision <D>`.
+    PlanReview,
 }
 
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 32] = [
+    pub const ALL: [ParkReason; 33] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -304,6 +317,7 @@ impl ParkReason {
         ParkReason::NoIssue,
         ParkReason::MergeWorkflow,
         ParkReason::TooBig,
+        ParkReason::PlanReview,
     ];
 
     /// Unparking it means a role ruled: `yard unpark` refuses to release it

@@ -45,6 +45,21 @@ pub enum CardCommand {
         /// The card file: a JSON object with fields, buttons and values.
         file: PathBuf,
     },
+    /// Withdraw your own question to the owner when it stops mattering
+    /// (console-api.md, Kinds, `question`): it leaves Needs you, nothing is
+    /// recorded as an answer, and an answer to it is refused 409.
+    Withdraw {
+        /// The question, or any post in its thread.
+        id: i64,
+        /// Who withdraws it: the role that asked. Checked against the
+        /// caller's token: it must be the caller's own name. Default: the
+        /// caller.
+        #[arg(long)]
+        by: Option<String>,
+        /// The line saying why; the card shows "Withdrawn by <role>: <why>".
+        #[arg(long)]
+        why: String,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -1225,16 +1240,6 @@ pub enum ActivationCommand {
         /// --days.
         #[arg(long, requires = "quality")]
         day: Option<String>,
-    },
-    /// A tool call a role's session asks the owner for: run by `yard
-    /// supervise` with the activation's token (harness.md, H12). It sits
-    /// here, not at the top: a variant of the root `Command` adds its
-    /// builder's whole frame to the one clap builds the parser in, and a
-    /// debug test thread's stack has no room left for it.
-    #[command(hide = true)]
-    Permission {
-        #[command(subcommand)]
-        command: permission::PermissionCommand,
     },
 }
 

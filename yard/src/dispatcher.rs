@@ -77,6 +77,7 @@ mod main_fix;
 mod main_read;
 mod moves;
 mod passes;
+mod quarantine_read;
 mod reserve;
 mod serving;
 mod upkeep;
@@ -202,12 +203,18 @@ pub struct Dispatcher {
     last_span_delete: Option<Duration>,
     /// When the watch last read, on the same clock (`watch`).
     last_watch: Option<Duration>,
+    /// When each connected host's free-lane count last rose from 0, as the
+    /// end of a tick or the watch saw it; no entry while the host is full or
+    /// out of `[hosts]` (t-1235).
+    lanes_free_since: HashMap<String, Timestamp>,
     /// When each repo's issues were last polled, on the same clock.
     last_poll: HashMap<String, Duration>,
     /// The release hold's reads (order.md, Amendment 2026-12-09).
     releases: release::Reads,
     /// When each repo's open PRs were last read for `yard/ci`.
     hand_reads: hand_ci::HandReads,
+    /// When each repo's quarantine on main was last read (t-1228).
+    quarantine_reads: HashMap<String, Duration>,
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
     /// test takes it.
     unplaced_log: Box<dyn Fn(&str) + Send>,
@@ -263,9 +270,11 @@ impl Dispatcher {
             next_backup: None,
             last_span_delete: None,
             last_watch: None,
+            lanes_free_since: HashMap::new(),
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
             hand_reads: hand_ci::HandReads::default(),
+            quarantine_reads: HashMap::new(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
             check_sweep_failed: BTreeSet::new(),
@@ -442,6 +451,7 @@ impl Dispatcher {
                     eprintln!("yardd: taking the set alert routing: {error}");
                 }
                 self.config = config;
+                self.forget_removed_hosts();
             }
             Err(error) => {
                 eprintln!("yardd: reading the set values: {error}; the last tick's are in force")
@@ -492,9 +502,6 @@ impl Dispatcher {
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
         }
-        if let Err(error) = self.store.expire_due_permissions() {
-            eprintln!("yardd: expiring permission requests past their wait: {error}");
-        }
         if let Err(error) = self.store.sweep_uploads() {
             eprintln!("yardd: dropping uploads left an hour: {error}");
         }
@@ -521,6 +528,7 @@ impl Dispatcher {
         self.read_main();
         self.read_releases();
         self.read_hand_prs();
+        self.read_quarantine();
         self.sync_issues();
         self.ask_triage();
         self.group_failures();
@@ -580,6 +588,11 @@ impl Dispatcher {
             eprintln!("yardd: evicting for a red main's fix: {error}");
         }
         let launched = self.launch();
+        // After the launch: a lane a merge freed and this launch refilled
+        // is full here, so it never starts the idle clock (t-1235).
+        if let Err(error) = self.note_lanes(self.clock.now()) {
+            eprintln!("yardd: reading the free lanes: {error}");
+        }
         self.read_guards();
         backup?;
         Ok(launched?)

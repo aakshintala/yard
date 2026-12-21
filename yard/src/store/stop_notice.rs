@@ -393,6 +393,11 @@ pub fn next_line(reason: &str, id: TicketId) -> String {
             "Next: split it into tickets and close it, or rule that it stays whole \
              (yard unpark {id} --ruling <text>)."
         ),
+        "plan_review" => format!(
+            "Next: accept the plan (yard unpark {id}), rule on it (yard unpark {id} --ruling \
+             <text>), split it (yard ticket close {id} --split <json>) or replan (yard ticket \
+             place {id} plan --decision <D>)."
+        ),
         "questions" | "question" => format!("Next: answer it (yard answer {id} --text <text>)."),
         "environment" => {
             format!("Next: unpark when the host is fixed or quieter (yard unpark {id}).")

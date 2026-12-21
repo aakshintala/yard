@@ -380,11 +380,6 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
         Err(StoreError::NotInTopic(_)) => return Ok(None),
         Err(err) => return Err(err),
     };
-    // A permission request's thread is shown nowhere (D-1184-1): a push
-    // for it, replies included, would open a thread that is not there.
-    if topic.root.kind == PostKind::Permission {
-        return Ok(None);
-    }
     let root = topic.root.id;
     // A post reaches the owner only in a thread the owner is subscribed to
     // (console-api.md, The board, Who gets a post).

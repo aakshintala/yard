@@ -777,7 +777,7 @@ fn a_job_stop_on_a_disconnected_host_follows_its_lease() {
     let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
     let connection = world.shared.workers.get("far-host").unwrap();
     world.shared.workers.remove(&connection);
-    world.shared.workers.note_capacity("far-host", None, false);
+    world.shared.workers.note_capacity("far-host", None, true);
     *world.lanes.host_down.lock().unwrap() = Some("far-host".to_string());
     let a = world.ticket("a", TicketKind::Task);
     let run = world.store.start_run(a, "far-host").unwrap();

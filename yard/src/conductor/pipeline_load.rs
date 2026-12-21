@@ -80,6 +80,8 @@ const SHIPPED_FORMS: &[&str] = &[
     "fix",
     "repair",
     "diagnose",
+    "plan",
+    "plan-verify",
     "questions",
     "merge",
     "review",
@@ -97,6 +99,58 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// Each pipeline's `plan_verify` whose list, at some tier, holds an
+    /// entry of a family the `plan` node's list can pick, anywhere but
+    /// last: the last entry is the fallback, the only one that may run on
+    /// the planner's family (models.md section 3, D-1198-1). A node's list
+    /// is the `[models]` step its `models` names, else the build list for
+    /// a plan and the verify list for a plan verify.
+    pub fn plan_family_refusals(&self, models: &crate::config::Models) -> Vec<String> {
+        use crate::ports::job_runner::JobKind;
+        use crate::types::Tier;
+        let list = |node: &Node, kind: JobKind| {
+            let kind = node.models.as_deref().and_then(models_step).unwrap_or(kind);
+            models.of(kind)
+        };
+        let mut faults = Vec::new();
+        for (name, pipeline) in &self.pipelines {
+            let find = |brief| {
+                pipeline
+                    .nodes
+                    .iter()
+                    .find(|node| node.kind == NodeType::Job(brief))
+            };
+            let (Some(plan), Some(verify)) = (find(Brief::Plan), find(Brief::PlanVerify)) else {
+                continue;
+            };
+            let (Some(planners), Some(verifiers)) =
+                (list(plan, JobKind::Plan), list(verify, JobKind::PlanVerify))
+            else {
+                continue;
+            };
+            let families: Vec<&str> = Tier::ALL
+                .iter()
+                .flat_map(|tier| planners.get(*tier))
+                .map(|entry| entry.family.as_str())
+                .collect();
+            for tier in Tier::ALL {
+                let entries = verifiers.get(tier);
+                let before_last = &entries[..entries.len().saturating_sub(1)];
+                for entry in before_last {
+                    if families.contains(&entry.family.as_str()) {
+                        faults.push(format!(
+                            "[pipeline.{name}.{}] at tier {tier}: {} is of family {}, which \
+                             the {} node's list can pick; only the list's last entry, its \
+                             fallback, may run on the planner's family",
+                            verify.name, entry.model, entry.family, plan.name
+                        ));
+                    }
+                }
+            }
+        }
+        faults
+    }
+
     /// The pipeline named `name`: a configured one, else the built-in
     /// `default`; `None` for a name config does not give.
     pub fn get(&self, name: &str) -> Option<&'static Pipeline> {
@@ -382,7 +436,7 @@ fn keys_of(kind: &str) -> &'static [&'static str] {
         ],
         "review" => &["type", "kind", "brief", "verify_brief", "limit"],
         "command" => &["type", "run", "timeout_secs", "receipt", "session", "limit"],
-        "park" => &["type", "reason"],
+        "park" => &["type", "reason", "when"],
         _ => &["type", "session", "limit"],
     }
 }
@@ -439,10 +493,12 @@ fn node(
                 Some("repair" | "check-repair") => NodeType::Job(Brief::Repair),
                 Some("fix") => NodeType::Job(Brief::Fix),
                 Some("fix-ci") => NodeType::Job(Brief::FixCi),
+                Some("plan") => NodeType::Job(Brief::Plan),
+                Some("plan-verify") => NodeType::Job(Brief::PlanVerify),
                 Some(other) => {
                     faults.push(format!(
                         "{at} brief {other:?}: not a brief yard has (questions, diagnose, \
-                         build, repair, fix, fix-ci)"
+                         plan, plan-verify, build, repair, fix, fix-ci)"
                     ));
                     return None;
                 }
@@ -768,6 +824,18 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
                 ));
             }
         }
+        // A plan verify's findings send the plan back to the planner, who
+        // revises it; verify runs again (D-1198-1).
+        if node.kind == NodeType::Job(Brief::PlanVerify)
+            && let Some(to) = node.edge("findings")
+            && pipeline
+                .node(to)
+                .is_some_and(|to| to.kind != NodeType::Job(Brief::Plan))
+        {
+            faults.push(format!(
+                "{at} {name}: `findings` leads to {to}, which is no plan job"
+            ));
+        }
         if node.kind == NodeType::Job(Brief::FixCi) && name != FIX_CI_NODE {
             faults.push(format!(
                 "{at} {name}: a fix-ci job node is named {FIX_CI_NODE}"
@@ -854,6 +922,28 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
         if !reached {
             faults.push(format!(
                 "{at} {}: no path from {} reaches it",
+                node.name, start.name
+            ));
+        }
+    }
+    // A plan review reviews a plan: every path from the start to it passes
+    // a plan node. With the plan nodes taken out, none reaches it.
+    let mut free = vec![false; pipeline.nodes.len()];
+    let mut stack = vec![0];
+    while let Some(at) = stack.pop() {
+        let node = &pipeline.nodes[at];
+        if node.kind == NodeType::Job(Brief::Plan) || std::mem::replace(&mut free[at], true) {
+            continue;
+        }
+        for (_, to) in &node.edges {
+            stack.extend(index(to));
+        }
+    }
+    for (node, free) in pipeline.nodes.iter().zip(&free) {
+        if *free && node.kind == NodeType::Park && node.reason == Some(ParkReason::PlanReview) {
+            faults.push(format!(
+                "{at} {}: a plan_review park comes after a plan node on every path; {} reaches \
+                 it with no plan",
                 node.name, start.name
             ));
         }
@@ -1124,6 +1214,8 @@ fn unbounded_cycle(pipeline: &Pipeline) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod limits;
+#[cfg(test)]
+pub(crate) mod plan;
 
 #[cfg(test)]
 pub(crate) mod tests {

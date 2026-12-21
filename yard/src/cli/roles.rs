@@ -57,6 +57,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         | Command::Session {
             command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         }
+        | Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Withdraw { by, .. },
+        })
         | Command::Ack(AckArgs { by, .. })
         | Command::Approve(ApproveArgs { by, .. })
         | Command::Pause(PauseArgs { by, .. })

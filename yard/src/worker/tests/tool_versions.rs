@@ -758,6 +758,7 @@ fn a_launch_says_whether_yardd_has_tools_and_tools_of_asks_the_worker() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     let (pinned, orders) = mpsc::channel();
     let mut replies = server.try_clone().unwrap();

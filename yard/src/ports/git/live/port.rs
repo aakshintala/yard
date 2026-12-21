@@ -1445,6 +1445,21 @@ impl Git for LiveGit {
         Ok(found)
     }
 
+    fn base_dir(&self, repo: &str, dir: &str) -> Result<Vec<DirFile>, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = Worktree {
+            path: self.clones.join(&relative),
+            branch: String::new(),
+        };
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone.path, &["fetch", "--quiet", REMOTE])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        self.files_in(&clone, &main, dir)
+    }
+
     fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {
         if commit.is_empty() || !commit.chars().all(|c| c.is_ascii_hexdigit()) {
             return Ok(false);

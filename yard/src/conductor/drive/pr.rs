@@ -361,6 +361,8 @@ impl Conductor<'_> {
                 | Step::Review
                 | Step::Fix
                 | Step::Verify
+                | Step::Plan
+                | Step::PlanVerify
         );
         if let (Some(worktree), true, None) = (&facts.worktree, launches, facts.raised) {
             let paths = self.git.changed_paths(worktree)?;
@@ -620,7 +622,11 @@ impl Conductor<'_> {
                 None => None,
             },
         };
-        let evidence = Facts::fold(&self.events(ticket.id)?).evidence;
+        let Facts {
+            evidence,
+            free_evidence,
+            ..
+        } = Facts::fold(&self.events(ticket.id)?);
         let forgiven = self.forgiven_note(ticket.id)?;
         Ok(make(
             ticket,
@@ -633,6 +639,7 @@ impl Conductor<'_> {
                 weakened,
                 decisions,
                 evidence,
+                free_evidence,
                 repairs,
                 forgiven: forgiven.as_deref(),
                 note: None,
@@ -929,6 +936,7 @@ impl Conductor<'_> {
                 let event = Event::MainMergedBeforeRerun {
                     commit: commit.clone(),
                     failed: Vec::new(),
+                    check_failed: Vec::new(),
                 };
                 self.append_merge(ticket, worktree, event, &commit)?;
             }

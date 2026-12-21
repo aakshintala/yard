@@ -932,6 +932,16 @@ impl World {
                 host_refused: None,
                 node: None,
             },
+            Step::Plan => Event::Planned {
+                job: self.job(),
+                plan: "the plan".to_string(),
+                node: None,
+            },
+            Step::PlanVerify => Event::PlanVerified {
+                job: self.job(),
+                findings: Vec::new(),
+                node: None,
+            },
             Step::Build => {
                 let commit = self.commit("c");
                 self.git_head = Some(commit.clone());
@@ -998,6 +1008,7 @@ impl World {
                 Event::MainMergedBeforeRerun {
                     commit,
                     failed: Vec::new(),
+                    check_failed: Vec::new(),
                 }
             }
             Step::RerunCi => {
@@ -1420,6 +1431,7 @@ fn any_event(rng: &mut Rng) -> Event {
         37 => Event::MainMergedBeforeRerun {
             commit,
             failed: Vec::new(),
+            check_failed: vec!["format:src/lib.rs".to_string()],
         },
         39 => Event::CheckLost {
             job,

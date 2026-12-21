@@ -1361,7 +1361,8 @@ mod tests {
             | ParkReason::PipelineChanged
             | ParkReason::Evicted
             | ParkReason::MergeWorkflow
-            | ParkReason::TooBig => ParkReason::ALL.contains(&reason),
+            | ParkReason::TooBig
+            | ParkReason::PlanReview => ParkReason::ALL.contains(&reason),
         };
         assert!(ParkReason::ALL.iter().all(|reason| listed(*reason)));
         let mut unique = park_reasons();

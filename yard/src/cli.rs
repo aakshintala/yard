@@ -50,7 +50,6 @@ mod form_path;
 mod journal;
 mod ledger;
 mod lessons;
-mod permission;
 mod search;
 mod shelf;
 pub mod slot_run;
@@ -124,7 +123,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub direct: bool,
     /// Run a read (`read`, `ticket show`, `ticket list`, `journal list`,
-    /// `journal show`) against a backup copy of the store, opened read-only,
+    /// `journal show`, `entry show`, `entry list`, `entry history`) against a backup copy of the store, opened read-only,
     /// with yardd up or down: a `.db` or `.db.gz` copy, or a backup
     /// directory, whose newest copy is read. Any other command is refused
     /// (`docs/contracts.md`, Migrations, "Reading a copy").
@@ -870,7 +869,9 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
             let config = cli.config.as_deref().map(Config::load).transpose()?;
             return pipeline_command(command, None, config.as_ref());
         }
-        Command::Card(CardArgs { command }) => return card_command(command),
+        Command::Card(CardArgs {
+            command: command @ CardCommand::Check { .. },
+        }) => return card_command(command),
         // Reads the file `--config` names and nothing else: the check runs
         // before a deploy, with no yardd, token or store, on a candidate
         // config (parks.md section 2, D-1064-3).
@@ -919,18 +920,6 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
-        Command::Activation {
-            command:
-                ActivationCommand::Permission {
-                    command: permission::PermissionCommand::Ask,
-                },
-        } => {
-            let mut stdin = String::new();
-            std::io::stdin()
-                .read_to_string(&mut stdin)
-                .map_err(CliError::Body)?;
-            return permission::ask(stdin, &mut ask);
-        }
         Command::Post(PostArgs {
             files,
             file_ids,
@@ -1111,7 +1100,9 @@ fn pipeline_file(text: &str) -> Result<conductor::pipeline_load::Loaded, CliErro
 /// `yard card check`: the verdict `yard post --card` gives the file, and
 /// its text form.
 fn card_command(command: &CardCommand) -> Result<Output, CliError> {
-    let CardCommand::Check { file } = command;
+    let CardCommand::Check { file } = command else {
+        return Err(CliError::NeedsService("card withdraw"));
+    };
     let text = std::fs::read_to_string(file)
         .map_err(|error| CliError::Usage(format!("{}: {error}", file.display())))?;
     let card = crate::store::QuestionCard::parse_file(&text)
@@ -1714,7 +1705,7 @@ pub fn execute_store_on(
         Command::Activation {
             command: ActivationCommand::Restore,
         } => restore_command(store, config, stdin),
-        Command::Activation { command } => activation_command(command, store, config, stdin),
+        Command::Activation { command } => activation_command(command, store, config),
         Command::Improve {
             command: ImproveCommand::Inputs { role, input },
         } => {
@@ -1803,6 +1794,13 @@ pub fn execute_store_on(
             "credential is git's helper and runs in the client".to_string(),
         )),
         Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
+        Command::Card(CardArgs {
+            command: CardCommand::Withdraw { id, by, why },
+        }) => {
+            let post = store.withdraw_question(*id, named(by)?, why)?;
+            let text = post.id.to_string();
+            Output::new(post, text)
+        }
         Command::Card(CardArgs { command }) => card_command(command),
         Command::Waits(WaitsArgs { days }) => waits(store, *days),
         Command::Stats { command } => stats::stats_command(command, store, config),

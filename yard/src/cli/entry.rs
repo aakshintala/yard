@@ -185,6 +185,16 @@ pub(super) fn entry_command(
             let text = format!("entry {} {name} is ended; its history stays", scope.word());
             Output::new(row, text)
         }
+        EntryCommand::Show { .. } | EntryCommand::List { .. } | EntryCommand::History { .. } => {
+            read(command, store)
+        }
+    }
+}
+
+/// `show`, `list` and `history`: reads that need no config, so they run
+/// over a backup copy too (`super::backup`, t-1232).
+pub(super) fn read(command: &EntryCommand, store: &Store) -> Result<Output, CliError> {
+    match command {
         EntryCommand::Show {
             scope,
             name,
@@ -214,6 +224,9 @@ pub(super) fn entry_command(
             let text = rows.iter().map(history_line).collect::<Vec<_>>().join("\n");
             Output::new(json!({ "rows": rows }), text)
         }
+        EntryCommand::Set { .. } | EntryCommand::End { .. } => Err(CliError::Usage(
+            "entry set and entry end write: they are not reads".to_string(),
+        )),
     }
 }
 

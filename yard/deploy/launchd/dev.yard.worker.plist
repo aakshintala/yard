@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  yard's worker on a Mac lane host (deploy/INSTALL.md section 11), the
+  launchd form of deploy/systemd/yard-worker.service. It holds the worker
+  token and talks to yardd; it starts nothing itself and forwards every job,
+  check and git call to the runner, which runs as yard-lane. Install to
+  /Library/LaunchDaemons, owner root, mode 0644.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.yard.worker</string>
+  <key>UserName</key>
+  <string>yard-worker</string>
+  <key>GroupName</key>
+  <string>yard-worker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/yard</string>
+    <string>worker</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>YARD_WORKER_CONFIG</key>
+    <string>/etc/yard/worker.toml</string>
+    <key>HOME</key>
+    <string>/var/lib/yard-worker</string>
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>/var/lib/yard-worker</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>65536</integer>
+  </dict>
+  <key>HardResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>524288</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/var/lib/yard-worker/log/worker.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/lib/yard-worker/log/worker.log</string>
+</dict>
+</plist>

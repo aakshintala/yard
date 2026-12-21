@@ -348,12 +348,23 @@ fn the_config_names_a_model_for_every_model_job_kind() {
         JobKind::Fix,
         JobKind::Verify,
         JobKind::Summarise,
+        JobKind::Plan,
+        JobKind::PlanVerify,
     ] {
         for tier in Tier::ALL {
             assert!(models.contains_key(&(kind, tier)), "{kind} {tier}");
         }
     }
-    assert_eq!(models.len(), 8 * 3);
+    assert_eq!(models.len(), 10 * 3);
+    // A plan runs on the build list, its verify on the verify list.
+    assert_eq!(
+        models[&(JobKind::Plan, Tier::Normal)],
+        models[&(JobKind::Build, Tier::Normal)]
+    );
+    assert_eq!(
+        models[&(JobKind::PlanVerify, Tier::Normal)],
+        models[&(JobKind::Verify, Tier::Normal)]
+    );
     // With no `summarise` step, a summary runs on the `fix` list.
     assert_eq!(
         models[&(JobKind::Summarise, Tier::Small)],
@@ -1333,6 +1344,126 @@ fn close_closes_a_ticket_nothing_of_which_is_on_a_host_in_the_command() {
     assert!(world.jobs.started().is_empty());
     let again = world.yard(&[&close[..], &["--by", "surveyor"]].concat());
     assert_eq!(again.unwrap_err().to_string(), "ticket t-1 is closed");
+}
+
+/// t-1188: a close with no merge withdraws each question to the owner still
+/// waiting on the ticket, keep_list ones included, with the close reason;
+/// another ticket's question stays.
+#[test]
+fn a_close_withdraws_the_owners_waiting_questions_on_the_ticket() {
+    use crate::store::{NewPost, PostKind};
+
+    let world = World::new("close-withdraws");
+    world.new_ticket("A", &[]);
+    world.new_ticket("B", &[]);
+    let ask = |ticket: i64, keep_list: bool| {
+        let body = json!({"topic": "yard", "keep_list": keep_list, "title": "Test the buttons",
+            "context": [], "options": [{"key": "A", "label": "Works", "recommended": false,
+            "for": [], "against": []}], "recommendation": "R"});
+        world
+            .store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Question,
+                ticket: Some(TicketId(ticket)),
+                reply_to: None,
+                body: body.to_string(),
+            })
+            .unwrap()
+    };
+    let checklist = ask(1, false);
+    let keep = ask(1, true);
+    let other = ask(2, false);
+
+    world
+        .yard(&[
+            "ticket",
+            "close",
+            "t-1",
+            "--note",
+            "Buttons removed\nby t-3",
+            "--by",
+            "surveyor",
+        ])
+        .unwrap();
+
+    for question in [&checklist, &keep] {
+        let topic = world.store.topic(question.id).unwrap();
+        assert!(!topic.open, "question {} is still waiting", question.id);
+        let last = topic.replies.last().unwrap();
+        assert_eq!(last.sender, "yardd");
+        assert_eq!(last.kind, PostKind::Event);
+        assert_eq!(last.body, "Withdrawn: t-1 closed: Buttons removed");
+        assert!(
+            topic
+                .replies
+                .iter()
+                .all(|post| post.kind != PostKind::Answer)
+        );
+    }
+    assert!(world.store.topic(other.id).unwrap().open);
+}
+
+/// t-1188, D-1188-1: the conductor's close of a placed ticket withdraws its
+/// waiting questions to the owner; a merged ticket's stay, so a post-merge
+/// check survives the merge.
+#[test]
+fn the_close_steps_withdraw_waiting_questions_and_a_merge_keeps_them() {
+    use crate::store::{NewPost, PostKind};
+
+    let world = World::new("close-steps-withdraw");
+    world.new_ticket("Merged", &[]);
+    world.new_ticket("Abandoned", &[]);
+    let ask = |ticket: i64| {
+        let body = json!({"topic": "yard", "title": "Check it", "context": [],
+            "options": [{"key": "A", "label": "Fine", "recommended": false,
+            "for": [], "against": []}], "recommendation": "R"});
+        world
+            .store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Question,
+                ticket: Some(TicketId(ticket)),
+                reply_to: None,
+                body: body.to_string(),
+            })
+            .unwrap()
+            .id
+    };
+    let (kept, withdrawn) = (ask(1), ask(2));
+
+    world.yard(&["run", "t-1", "--host", "lane-host"]).unwrap();
+    assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "closed");
+    assert!(world.store.topic(kept).unwrap().open);
+
+    world
+        .store
+        .append_event(TicketId(2), "placed", &json!({"host": "lane-host"}))
+        .unwrap();
+    let close = [
+        "ticket",
+        "close",
+        "t-2",
+        "--note",
+        "Not needed",
+        "--by",
+        "surveyor",
+    ];
+    world.yard(&close).unwrap();
+    assert!(
+        world.store.topic(withdrawn).unwrap().open,
+        "the request alone withdrew it"
+    );
+    world.yard(&["run", "t-2", "--host", "lane-host"]).unwrap();
+    assert_eq!(world.value(&["ticket", "show", "t-2"])["state"], "closed");
+    let topic = world.store.topic(withdrawn).unwrap();
+    assert!(!topic.open);
+    assert_eq!(
+        topic.replies.last().unwrap().body,
+        "Withdrawn: t-2 closed: Not needed"
+    );
 }
 
 #[test]
@@ -2811,4 +2942,87 @@ fn a_split_slices_carry_the_parents_marks() {
         assert_eq!(ticket.host_mark.as_deref(), Some("mac"), "{id:?}");
         assert_eq!(ticket.not_harness, vec!["claude".to_string()], "{id:?}");
     }
+}
+
+/// t-1250: a slice's body carries the parent's problem under `## Problem`,
+/// so the question pass on the slice finds one.
+#[test]
+fn a_split_slices_carry_the_parents_problem() {
+    let world = parked_too_big("split-problem");
+    let revision = world.store.ticket(TicketId(1)).unwrap().revision;
+    let body = "## Problem\n\nThe test file is 2430 lines and every ticket conflicts in it.\n\n\
+                ## Done when\n\n- [ ] split\n";
+    world
+        .store
+        .edit_ticket(
+            TicketId(1),
+            &crate::store::TicketEdit {
+                at: Some(revision),
+                title: None,
+                body: Some(body),
+                by: "admin",
+                running: true,
+            },
+        )
+        .unwrap();
+    world.store.label(TicketId(1), "area:app", false).unwrap();
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let filed = world
+        .store
+        .split_by_hand(TicketId(1), "admin", &json!([slice("a"), slice("b")]))
+        .unwrap();
+    for id in filed {
+        // P-9740: a slice keeps the parent's labels too.
+        let labels = world.store.ticket(id).unwrap().labels;
+        assert_eq!(labels, vec!["area:app".to_string()], "{id:?}");
+        let slice_body = world.store.ticket(id).unwrap().body;
+        assert!(
+            slice_body.contains(
+                "## Problem\n\nThe test file is 2430 lines and every ticket conflicts in it."
+            ),
+            "{id:?}: {slice_body}"
+        );
+    }
+}
+
+/// t-1250: a slice whose body already has a `## Problem` section, empty or
+/// not, still carries the parent's problem, with its own text after it.
+#[test]
+fn a_split_slice_with_its_own_problem_section_still_carries_the_parents() {
+    let world = parked_too_big("split-own-problem");
+    let revision = world.store.ticket(TicketId(1)).unwrap().revision;
+    let body = "## Problem\n\nThe test file is 2430 lines.\n\n## Done when\n\n- [ ] split\n";
+    world
+        .store
+        .edit_ticket(
+            TicketId(1),
+            &crate::store::TicketEdit {
+                at: Some(revision),
+                title: None,
+                body: Some(body),
+                by: "admin",
+                running: true,
+            },
+        )
+        .unwrap();
+    let empty = json!({"title": "a", "leaves": "main green",
+        "body": "## Problem\n\n## Done when\n\n- [ ] Extract tests."});
+    let own = json!({"title": "b", "leaves": "main green",
+        "body": "## Problem\n\nThis part is slow.\n\n## Done when\n\n- [ ] Speed it."});
+    let filed = world
+        .store
+        .split_by_hand(TicketId(1), "admin", &json!([empty, own]))
+        .unwrap();
+    let first = world.store.ticket(filed[0]).unwrap().body;
+    assert_eq!(first.matches("## Problem").count(), 1, "{first}");
+    assert!(
+        first.ends_with("## Problem\n\nThe test file is 2430 lines."),
+        "{first}"
+    );
+    let second = world.store.ticket(filed[1]).unwrap().body;
+    assert_eq!(second.matches("## Problem").count(), 1, "{second}");
+    assert!(
+        second.ends_with("## Problem\n\nThe test file is 2430 lines.\n\nThis part is slow."),
+        "{second}"
+    );
 }
