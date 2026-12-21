@@ -833,6 +833,39 @@ fn job_timeout_secs_is_read_defaults_to_four_hours_and_rejects_zero() {
 }
 
 #[test]
+fn helper_output_limits_default_and_validate() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(
+        (
+            config.jobs.output_max_files,
+            config.jobs.output_max_mb,
+            config.jobs.output_total_mb,
+            config.jobs.output_keep_days
+        ),
+        (40, 4, 32, 7)
+    );
+    for name in [
+        "output_max_files",
+        "output_max_mb",
+        "output_total_mb",
+        "output_keep_days",
+    ] {
+        for value in ["0", "-1", "1.5", "\"bad\""] {
+            let setting = format!("{name} = {value}\nsession_keep_days = 60\n");
+            let changed = text.replacen("session_keep_days = 60\n", &setting, 1);
+            assert!(
+                Config::parse(&changed, Path::new("")).is_err(),
+                "{name} = {value}"
+            );
+        }
+        let setting = format!("{name} = 9\nsession_keep_days = 60\n");
+        let changed = text.replacen("session_keep_days = 60\n", &setting, 1);
+        assert!(Config::parse(&changed, Path::new("")).is_ok(), "{name}");
+    }
+}
+
+#[test]
 fn session_keep_days_defaults_to_sixty_and_rejects_zero() {
     let text = testing::text("yard.db");
     let line = "session_keep_days = 60\n";
