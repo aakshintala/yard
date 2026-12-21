@@ -1241,6 +1241,7 @@ mod job_dirs;
 mod lane_runs;
 mod leases;
 mod lost_jobs;
+mod outputs;
 mod park_bundle;
 mod pinned_tools;
 mod refused_host;

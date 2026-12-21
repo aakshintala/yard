@@ -164,6 +164,9 @@ pub struct Ended {
     pub cut: bool,
     /// The [`FILES`] the job dir holds.
     pub files: Vec<JobFile>,
+    /// Absent for jobs that did not opt in and older workers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<crate::ports::job_runner::live::outputs::Manifest>,
 }
 
 /// The reply to `fetch`: up to `max` bytes from `offset`, base64, and
@@ -325,7 +328,10 @@ pub enum Message {
     Fetch {
         id: u64,
         key: String,
-        file: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
         offset: u64,
         max: u64,
     },
