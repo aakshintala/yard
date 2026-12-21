@@ -127,8 +127,21 @@ fn metadata_fold_matches_the_payload_reader_through_board_changes() {
 
 #[test]
 fn metadata_navigation_keeps_legacy_park_activity() {
-    use crate::store::{NewPost, Started, Subject, testing};
+    use crate::store::{NewPost, Started, testing};
     let (store, _) = testing::store();
+    let mut routing = testing::routing();
+    routing.activating.insert(
+        "flywheel".into(),
+        crate::store::Activating {
+            wake_on: Vec::new(),
+            max_parallel: 4,
+            max_minutes: 60,
+            max_tokens_per_day: None,
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        },
+    );
+    let store = store.with_routing(routing);
     let ticket = testing::ticket(&store, "An old park", &[]).id;
     let event = store
         .append_event(
@@ -137,28 +150,32 @@ fn metadata_navigation_keeps_legacy_park_activity() {
             &json!({"step": "build", "reason": "round_limit", "seen": "", "logs": []}),
         )
         .unwrap();
-    let root = store
+    let root = store.old_park_root(ticket).unwrap();
+    store
         .insert_old_post(&NewPost {
-            sender: "yardd".into(),
-            addressee: Some("flywheel".into()),
-            kind: PostKind::Park,
+            sender: OWNER.into(),
+            addressee: Some("all".into()),
+            kind: PostKind::Post,
             ticket: Some(ticket),
-            reply_to: None,
-            body: "An old threaded park notice.".into(),
+            reply_to: Some(root),
+            body: "Please take this.".into(),
         })
-        .unwrap().id;
-    store.insert_old_post(&NewPost {
-        sender: OWNER.into(),
-        addressee: Some("all".into()),
-        kind: PostKind::Post,
-        ticket: Some(ticket),
-        reply_to: Some(root),
-        body: "Please take this.".into(),
-    }).unwrap();
-    let job = store.start_activation(
-        "flywheel", Subject::parse(&format!("park:{}", event.seq)).unwrap(), OWNER,
-    ).unwrap();
-    store.mark_running(job.id, &Started { key: "legacy-park".into(), ..Started::default() }).unwrap();
+        .unwrap();
+    let job = store
+        .startable_activations()
+        .unwrap()
+        .into_iter()
+        .find(|job| job.role == "flywheel" && job.subject == format!("park:{}", event.seq))
+        .unwrap();
+    store
+        .mark_running(
+            job.id,
+            &Started {
+                key: "legacy-park".into(),
+                ..Started::default()
+            },
+        )
+        .unwrap();
     let current = nav(&store, &["flywheel"], false).unwrap();
     assert_eq!(current, legacy_nav(&store, &["flywheel"], false).unwrap());
     assert_eq!(current["direct"][0]["activity"], "working");
