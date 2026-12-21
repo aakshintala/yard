@@ -273,9 +273,9 @@ pub(super) fn merge_checked(world: &World) -> Conductor<'_> {
     merge_checked_as(world, "lane-a")
 }
 
-/// Main moves on, as `merge`, after the claim found it in the branch.
+/// Main moves on after claim and the build preflight.
 fn main_moves_before_the_merge(world: &World, merge: MergeMain) {
-    world.git.set_merge_main_after(1, merge);
+    world.git.set_merge_main_after(2, merge);
 }
 
 /// The check jobs that ran the repo's `merge_check`.

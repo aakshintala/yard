@@ -1081,6 +1081,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
         Event::JobStopped { by, .. } => format!("Job stopped by {by}"),
         Event::JobEnded { outcome, .. } => format!("Job ended: {outcome}"),
+        Event::BuildMainRefreshed { .. } => "Preparing main for the build".to_string(),
         Event::MainMerged { .. } => "Merged main into the branch".to_string(),
         Event::MergeRepairStarted { files, .. } => {
             format!(

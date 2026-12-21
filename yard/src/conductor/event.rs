@@ -341,6 +341,10 @@ pub enum Event {
         commit: CommitSha,
         what: String,
     },
+    /// A build's preflight records the clean merge, or its starting head
+    /// before a conflicted merge repair. This is not a build result.
+    #[serde(rename = "build.main_refreshed")]
+    BuildMainRefreshed { commit: CommitSha },
     /// Before the check or the push, the worktree's head was `commit`, not the
     /// head the record gives: someone committed there by hand. Or, at the
     /// merge-main step, a new head that is not a merge of main. The fold takes
