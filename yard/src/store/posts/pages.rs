@@ -18,7 +18,67 @@ pub(crate) struct TopicPage<'a> {
     pub limit: usize,
 }
 
+/// Batched facts for a non-standing Direct row (which has no channel).
+pub(crate) struct DirectTopic {
+    pub topic: Topic,
+    pub key: Option<String>,
+    pub read: Option<(i64, i64)>,
+    pub reacted: Option<i64>,
+    pub triage_note: bool,
+}
+
 impl Store {
+    /// Load a keyed Direct page in five indexed statements, rather than a
+    /// separate set of lookups for every row. Standing topics use their
+    /// richer thread marks and are handled separately by the caller.
+    pub(crate) fn direct_topics(&self, roots: &[i64]) -> Result<Vec<DirectTopic>, StoreError> {
+        let ids = serde_json::to_string(roots).expect("integer ids");
+        let select = "SELECT value FROM json_each(?1)";
+        let root_posts = self.conn.prepare(&format!("SELECT {COLUMNS} FROM posts WHERE id IN ({select}) ORDER BY id"))?
+            .query_map([&ids], row_post)?.collect::<Result<Vec<_>, _>>()?;
+        let replies = self.conn.prepare(&format!("SELECT {COLUMNS} FROM posts WHERE topic IN ({select}) AND kind <> 'closed' ORDER BY topic, id"))?
+            .query_map([&ids], row_post)?.collect::<Result<Vec<_>, _>>()?;
+        let mut subscriptions: HashMap<i64, Vec<(String, Timestamp)>> = HashMap::new();
+        for row in self.conn.prepare(&format!("SELECT topic, name, since FROM subscriptions WHERE topic IN ({select}) ORDER BY topic, since, name"))?
+            .query_map([&ids], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, Timestamp(row.get(2)?))))? {
+            let (root, name, since) = row?;
+            subscriptions.entry(root).or_default().push((name, since));
+        }
+        let mut facts = HashMap::new();
+        for row in self.conn.prepare(&format!("SELECT p.id, p.title, p.key, d.post, d.at,
+            EXISTS (SELECT 1 FROM triage_notes n WHERE n.post = p.id)
+            FROM posts p LEFT JOIN reads d ON d.topic = p.id WHERE p.id IN ({select})"))?
+            .query_map([&ids], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, Option<String>>(2)?, row.get::<_, Option<i64>>(3)?, row.get::<_, Option<i64>>(4)?, row.get::<_, bool>(5)?)))? {
+            let (root, title, key, post, at, triage) = row?;
+            facts.insert(root, (title, key, post.zip(at), triage));
+        }
+        let mut reacted = HashMap::new();
+        for row in self.conn.prepare(&format!("SELECT r.id,
+            (SELECT MAX(x.at) FROM posts p JOIN reactions x ON x.post_id = p.id
+             WHERE (p.id = r.id OR p.topic = r.id) AND p.sender = 'owner' AND x.\"by\" <> 'owner')
+            FROM posts r WHERE r.id IN ({select})"))?
+            .query_map([&ids], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<i64>>(1)?)))? {
+            let (root, at) = row?;
+            if let Some(at) = at { reacted.insert(root, at); }
+        }
+        let mut replies_by_root: HashMap<i64, Vec<Post>> = HashMap::new();
+        for reply in replies { replies_by_root.entry(reply.topic.expect("reply")).or_default().push(reply); }
+        Ok(root_posts.into_iter().map(|root| {
+            let id = root.id;
+            let (title, key, read, triage_note) = facts.remove(&id).expect("selected root");
+            let mut topic = Topic::new(root, replies_by_root.remove(&id).unwrap_or_default(), subscriptions.remove(&id).unwrap_or_default());
+            topic.stored_title = title;
+            DirectTopic { topic, key, read, reacted: reacted.remove(&id), triage_note }
+        }).collect())
+    }
+
+    /// A Direct page is ordered by its roots, not by all historical posts.
+    pub(crate) fn direct_page(&self, role: &str, before: Option<i64>, limit: usize) -> Result<Vec<i64>, StoreError> {
+        Ok(self.conn.prepare("SELECT root FROM topic_last WHERE direct_role = ?1 AND root < ?2 ORDER BY root DESC LIMIT ?3")?
+            .query_map(params![role, before.unwrap_or(i64::MAX), limit as i64], |row| row.get(0))?
+            .collect::<Result<_, _>>()?)
+    }
+
     /// Roots below a strict post-id cursor, newest first. All row and
     /// channel filters that can exclude historical roots run in SQL.
     pub(crate) fn topic_page(&self, page: &TopicPage<'_>) -> Result<Vec<(i64, i64)>, StoreError> {
