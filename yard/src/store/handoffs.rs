@@ -293,6 +293,8 @@ pub fn form(node: &str) -> Option<Form> {
                 json_field("causes", Need::No, &[Role]),
                 json_field("elsewhere", Need::No, &[Role]),
                 json_field("quotes", Need::No, &[Role]),
+                json_field("failed", Need::No, &[Role]),
+                json_field("titles", Need::No, &[Role]),
             ],
         },
         _ => return None,
@@ -1923,5 +1925,24 @@ mod tests {
             }
         }
         assert!(form("check").is_none());
+    }
+    /// t-1263: `reviewer_forms` accepts `failed` and `titles` on a verify,
+    /// so the verify form lists them too.
+    #[test]
+    fn a_verify_form_takes_failed_and_titles() {
+        let form = json!({
+            "findings": {"7": "open"},
+            "causes": {"7": "environment"},
+            "failed": {"7": {"command": "cargo test", "error": "no space left"}},
+            "preexisting": [8],
+            "titles": {"8": "An old bug in b"}
+        });
+        let found = validate("verify", "findings", &form.to_string())
+            .err()
+            .unwrap_or_default();
+        assert!(
+            !found.iter().any(|line| line.contains("not a field")),
+            "{found:?}"
+        );
     }
 }
