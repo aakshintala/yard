@@ -44,6 +44,16 @@ pub struct StatusNote {
     pub at: Timestamp,
 }
 
+/// The newest event, post and ticket a note had seen when it was queued: the
+/// boundary between the activity it consumed and what came after. Ids order
+/// two rows of one millisecond, which their timestamps cannot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Through {
+    pub event: i64,
+    pub post: i64,
+    pub ticket: i64,
+}
+
 /// The slug of `repo`'s status channel: its name after the owner, then
 /// `-status`, as `yard-status` is for `<owner>/yard` (D-1181-1, 1).
 pub fn status_slug(repo: &str) -> String {
@@ -113,16 +123,46 @@ impl Store {
         &self,
         repo: &str,
         before: Option<i64>,
-    ) -> Result<Option<Timestamp>, StoreError> {
-        let at: Option<i64> = self.conn.query_row(
-            "SELECT MAX(n.at) FROM status_notes n JOIN activations a
-               ON a.subject_kind = 'status' AND a.subject_id = CAST(n.id AS TEXT)
-             WHERE n.repo = ?1 AND n.id < ?2
-               AND a.state = 'ended' AND a.end_reason = 'settled'",
-            params![repo, before.unwrap_or(i64::MAX)],
-            |row| row.get(0),
-        )?;
-        Ok(at.map(Timestamp))
+    ) -> Result<Option<(Timestamp, Through)>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT n.at, n.through_event, n.through_post, n.through_ticket
+                 FROM status_notes n JOIN activations a
+                   ON a.subject_kind = 'status' AND a.subject_id = CAST(n.id AS TEXT)
+                 WHERE n.repo = ?1 AND n.id < ?2
+                   AND a.state = 'ended' AND a.end_reason = 'settled'
+                 ORDER BY n.id DESC LIMIT 1",
+                params![repo, before.unwrap_or(i64::MAX)],
+                |row| {
+                    Ok((
+                        Timestamp(row.get(0)?),
+                        Through {
+                            event: row.get(1)?,
+                            post: row.get(2)?,
+                            ticket: row.get(3)?,
+                        },
+                    ))
+                },
+            )
+            .optional()?)
+    }
+
+    /// The newest event, post and ticket in the store now.
+    fn through_now(&self) -> Result<Through, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COALESCE((SELECT MAX(seq) FROM events), 0),
+                    COALESCE((SELECT MAX(id) FROM posts), 0),
+                    COALESCE((SELECT MAX(id) FROM tickets), 0)",
+            [],
+            |row| {
+                Ok(Through {
+                    event: row.get(0)?,
+                    post: row.get(1)?,
+                    ticket: row.get(2)?,
+                })
+            },
+        )?)
     }
 
     /// The `status` activation of `repo` queued or running, if one is.
@@ -154,9 +194,19 @@ impl Store {
                 by: role.to_string(),
             })?;
         }
+        let through = self.through_now()?;
         let note: i64 = self.conn.query_row(
-            "INSERT INTO status_notes (repo, role, by, at) VALUES (?1, ?2, ?3, ?4) RETURNING id",
-            params![repo, role, by, self.now().0],
+            "INSERT INTO status_notes (repo, role, by, at, through_event, through_post, through_ticket)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) RETURNING id",
+            params![
+                repo,
+                role,
+                by,
+                self.now().0,
+                through.event,
+                through.post,
+                through.ticket
+            ],
             |row| row.get(0),
         )?;
         let subject = Subject::of(SubjectKind::Status, Some(note));
@@ -210,7 +260,8 @@ impl Store {
             // period.
             let since = self
                 .last_good_status_note(&repo, None)?
-                .unwrap_or(Timestamp(-1));
+                .map(|(_, through)| through)
+                .unwrap_or_default();
             if self.live_status_note(&repo)?.is_some() || !self.status_activity(&repo, since)? {
                 continue;
             }
@@ -220,26 +271,26 @@ impl Store {
         Ok(queued)
     }
 
-    /// Whether `repo` had pipeline activity after `since` (strictly: what a
-    /// note started at `since` already held is not counted again): an event of one of
+    /// Whether `repo` had pipeline activity after the marks `since` (ids, so a
+    /// note and activity of one millisecond are told apart): an event of one of
     /// its tickets that changes the pack ([`PACK_EVENT`]), a gate ticket
     /// made, or a question or alert to the owner about one of its tickets or
     /// from its role outside any ticket (D-1181-1, 2).
-    pub fn status_activity(&self, repo: &str, since: Timestamp) -> Result<bool, StoreError> {
+    pub fn status_activity(&self, repo: &str, since: Through) -> Result<bool, StoreError> {
         let role = self.routing.repo_roles.get(repo);
         let pack_event = PACK_EVENT.replace("{HOLD}", TICKET_MERGE_HOLD);
         Ok(self.conn.query_row(
             &format!(
                 "SELECT EXISTS (SELECT 1 FROM events e JOIN tickets t ON t.id = e.ticket_id
-                                WHERE t.repo = ?1 AND e.at > ?2 AND {pack_event})
+                                WHERE t.repo = ?1 AND e.seq > ?2 AND {pack_event})
                      OR EXISTS (SELECT 1 FROM tickets WHERE repo = ?1 AND body = ?3
-                                AND internal = 1 AND github_issue IS NULL AND created_at > ?2)
+                                AND internal = 1 AND github_issue IS NULL AND id > ?5)
                      OR EXISTS (SELECT 1 FROM posts p LEFT JOIN tickets t ON t.id = p.ticket
                                 WHERE p.addressee = '{OWNER}' AND p.kind IN ('question', 'alert')
-                                  AND p.at > ?2
+                                  AND p.id > ?6
                                   AND (t.repo = ?1 OR (p.ticket IS NULL AND p.sender IS ?4)))"
             ),
-            params![repo, since.0, GATE_BODY, role],
+            params![repo, since.event, GATE_BODY, role, since.ticket, since.post],
             |row| row.get(0),
         )?)
     }
@@ -251,7 +302,8 @@ impl Store {
     pub fn status_facts(&self, note: &StatusNote) -> Result<String, StoreError> {
         let repo = note.repo.as_str();
         let now = self.now();
-        let since = self.last_good_status_note(repo, Some(note.id))?;
+        let last = self.last_good_status_note(repo, Some(note.id))?;
+        let since = last.map(|(at, _)| at);
         let mut out = format!("Repo {repo}, as of {}.\n\n", when(now));
         out.push_str(&match since {
             Some(at) => format!("The last settled note was started {}.\n\n", when(at)),
@@ -340,7 +392,7 @@ impl Store {
         section(
             &mut out,
             "Merged and visible since the last note (not yet seen by the owner)",
-            self.merged_visible(repo, since.unwrap_or(Timestamp(now.0 - FIRST_LOOKBACK_MS)))?,
+            self.merged_visible(repo, last.map(|(_, through)| through.event), now)?,
         );
         section(&mut out, "Milestones", self.milestone_counts(repo)?);
         Ok(out)
@@ -445,16 +497,26 @@ impl Store {
     /// summary. No deploy record exists for most repos, so a merge since
     /// the last note stands for merged and not yet deployed (roles.md,
     /// "The status note").
-    fn merged_visible(&self, repo: &str, since: Timestamp) -> Result<Vec<String>, StoreError> {
+    fn merged_visible(
+        &self,
+        repo: &str,
+        after_event: Option<i64>,
+        now: Timestamp,
+    ) -> Result<Vec<String>, StoreError> {
+        // After a settled note, its event mark bounds; before one, a week.
+        let floor = match after_event {
+            Some(_) => i64::MIN,
+            None => now.0 - FIRST_LOOKBACK_MS,
+        };
         let mut statement = self.conn.prepare(
             "SELECT t.id, COALESCE(t.summary, t.title) FROM tickets t
              WHERE t.repo = ?1 AND t.visible = 1
                AND EXISTS (SELECT 1 FROM events e WHERE e.ticket_id = t.id
-                           AND e.name = 'merge.done' AND e.at > ?2)
+                           AND e.name = 'merge.done' AND e.seq > ?2 AND e.at > ?3)
              ORDER BY t.id",
         )?;
         let rows = statement
-            .query_map(params![repo, since.0], |row| {
+            .query_map(params![repo, after_event.unwrap_or(0), floor], |row| {
                 let (id, summary): (i64, String) = (row.get(0)?, row.get(1)?);
                 Ok(format!("- {}: {summary}", TicketId(id)))
             })?

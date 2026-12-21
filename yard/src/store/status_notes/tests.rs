@@ -99,7 +99,7 @@ fn only_the_merge_of_a_visible_ticket_counts_as_activity() {
     let quiet = ticket(&store, "Rename a helper", &[]).id;
     let shown = ticket(&store, "Show the cost on the card", &[]).id;
     clock.step(Timestamp(10 * DAY_MS + HOUR_MS));
-    let since = Timestamp(10 * DAY_MS);
+    let since = Through::default();
     store.append_event(quiet, "merge.done", &json!({})).unwrap();
     assert!(!store.status_activity(REPO, since).unwrap());
     execute(
@@ -265,4 +265,17 @@ fn the_pack_keeps_every_item_and_a_questions_body() {
     ] {
         assert!(pack.contains(said), "{said}\n{pack}");
     }
+}
+
+#[test]
+fn activity_after_a_note_in_the_same_millisecond_still_counts() {
+    let (store, clock) = activating();
+    let id = ticket(&store, "Fix the socket path", &[]).id;
+    park(&store, id);
+    let [first] = store.queue_due_status(4).unwrap().try_into().unwrap();
+    // A second park, in the same millisecond as the note, after it queued.
+    park(&store, id);
+    end(&store, first);
+    clock.step(Timestamp(10 * DAY_MS + 4 * HOUR_MS));
+    assert_eq!(store.queue_due_status(4).unwrap().len(), 1);
 }
