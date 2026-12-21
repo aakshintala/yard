@@ -4,9 +4,9 @@
 
 use serde_json::{Value, json};
 
-use super::{Thread, live_threads};
 #[cfg(test)]
 use super::visit_threads;
+use super::{Thread, live_threads};
 use crate::store::{OWNER, Store, StoreError};
 
 /// The page a read or `POST /api/seen?in=` names.
@@ -114,12 +114,14 @@ impl Unread {
 /// threads whose row moved: those unread, or whose row was behind their
 /// newest post; so a repeat marks none. `None` for no such channel or role.
 pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<usize>, StoreError> {
-    let Some(on) = On::of(store, roles, channel)? else {
-        return Ok(None);
-    };
     store.joined(|| {
+        let Some(on) = On::of(store, roles, channel)? else {
+            return Ok(None);
+        };
         let mut threads: std::collections::BTreeMap<_, _> = live_threads(store)?
-            .into_iter().map(|thread| (thread.topic.root.id, thread)).collect();
+            .into_iter()
+            .map(|thread| (thread.topic.root.id, thread))
+            .collect();
         for root in store.behind_topic_roots()? {
             if let std::collections::btree_map::Entry::Vacant(entry) = threads.entry(root) {
                 entry.insert(Thread::read(store, store.topic(root)?)?);
@@ -147,7 +149,11 @@ pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<us
 }
 
 #[cfg(test)]
-pub fn mark_legacy(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<usize>, StoreError> {
+pub fn mark_legacy(
+    store: &Store,
+    roles: &[&str],
+    channel: Channel,
+) -> Result<Option<usize>, StoreError> {
     let Some(on) = On::of(store, roles, channel)? else {
         return Ok(None);
     };

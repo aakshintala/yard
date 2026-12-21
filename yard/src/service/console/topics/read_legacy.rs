@@ -182,4 +182,3 @@ pub fn direct(
         "unread": unread.json(),
     })))
 }
-

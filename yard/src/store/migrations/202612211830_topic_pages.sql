@@ -69,4 +69,7 @@ CREATE INDEX topic_page_owner_last ON topic_last (last_id DESC) WHERE owner_sub 
 CREATE INDEX topic_page_work_closed ON topic_last (work, closed_id DESC) WHERE closed_id IS NOT NULL;
 CREATE INDEX topic_page_work_last ON topic_last (work, last_id DESC);
 CREATE INDEX topic_page_direct ON topic_last (direct_role, root DESC);
+CREATE INDEX topic_page_work_open ON topic_last (work, root) WHERE closed_id IS NULL;
+CREATE INDEX topic_page_owner_started ON topic_last (root DESC) WHERE owner_sub = 1;
+CREATE INDEX topic_page_work_started ON topic_last (work, root DESC);
 CREATE INDEX topic_page_behind ON topic_last (root) WHERE owner_sub = 1 AND last_id > read_id;

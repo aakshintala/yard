@@ -16,8 +16,8 @@ mod backup_events;
 mod baseline;
 mod blocks;
 mod board_search;
-pub(crate) use posts::TopicPage;
 pub use board_search::{TicketHit, TopicHit, board_words};
+pub(crate) use posts::TopicPage;
 mod brief_facts;
 mod builds;
 pub mod cards;
@@ -629,6 +629,27 @@ impl Store {
             tx.commit().map_err(StoreError::from)?;
         }
         Ok(value)
+    }
+
+    /// One deferred snapshot for a console read's whole-channel facts and
+    /// page rows. Nested reads participate in the caller's transaction.
+    pub(crate) fn reading<T>(
+        &self,
+        read: impl FnOnce() -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let snapshot = if self.conn.is_autocommit() {
+            Some(rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Deferred,
+            )?)
+        } else {
+            None
+        };
+        let result = read()?;
+        if let Some(snapshot) = snapshot {
+            snapshot.commit()?;
+        }
+        Ok(result)
     }
 
     /// The store's clock: the one time source a pass reads, so tests control it.

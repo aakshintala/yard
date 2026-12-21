@@ -20,11 +20,13 @@ pub mod between;
 pub mod channel;
 #[cfg(test)]
 mod cost_tests;
-pub mod dm;
-pub mod inbox;
-mod nav;
-mod list;
 mod direct;
+pub mod dm;
+#[cfg(test)]
+mod equivalence_tests;
+pub mod inbox;
+mod list;
+mod nav;
 #[cfg(test)]
 mod read_legacy;
 pub mod search;
@@ -96,7 +98,11 @@ fn summary(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
     summary_with(store, topic, None)
 }
 
-fn summary_with(store: &Store, topic: &Topic, jobs: Option<&[crate::store::Activation]>) -> Result<Value, StoreError> {
+fn summary_with(
+    store: &Store,
+    topic: &Topic,
+    jobs: Option<&[crate::store::Activation]>,
+) -> Result<Value, StoreError> {
     let root = &topic.root;
     let question = question(topic);
     let label = match (&question, root.ticket) {
@@ -787,6 +793,7 @@ fn direct_with(
 }
 
 /// Visit threads without retaining the board's reply vectors.
+#[cfg(test)]
 fn visit_threads(
     store: &Store,
     mut visit: impl FnMut(Thread) -> Result<(), StoreError>,
@@ -878,7 +885,12 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
     thread_summary_with(store, roles, thread, None)
 }
 
-fn thread_summary_with(store: &Store, roles: &[&str], thread: &Thread, jobs: Option<&[crate::store::Activation]>) -> Result<Value, StoreError> {
+fn thread_summary_with(
+    store: &Store,
+    roles: &[&str],
+    thread: &Thread,
+    jobs: Option<&[crate::store::Activation]>,
+) -> Result<Value, StoreError> {
     let topic = &thread.topic;
     let mut value = summary_with(store, topic, jobs)?;
     let last = thread.last();
