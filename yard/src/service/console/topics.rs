@@ -259,7 +259,12 @@ fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
 
 /// `GET /api/needs-you`.
 pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
-    needs_you_with(store, &live_threads(store)?)
+    let live = store
+        .owner_needs_roots(true)?
+        .into_iter()
+        .map(|root| Thread::read(store, store.topic(root)?))
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    needs_you_with(store, &live)
 }
 
 /// [`needs_you`] over `live`, the request's [`live_threads`].
