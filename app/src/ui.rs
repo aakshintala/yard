@@ -111,6 +111,7 @@ mod pause;
 mod phone_box;
 mod places;
 mod post_actions;
+mod pull;
 pub mod rich;
 mod rounds;
 pub mod signin;
@@ -722,10 +723,12 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     mac::sync(st);
     changed |= shelf::sync(st);
     if home::pulled(st) {
-        home::refresh(st);
-        changed = true;
+        changed |= home::pull_read(st);
     }
     changed |= home::title_moved(st);
+    changed |= channel::pulled(st);
+    changed |= thread::pulled(st);
+    changed |= needs::pulled(st);
     changed |= home::open_kept(st);
     match st.due {
         Some(due) if now >= due => {

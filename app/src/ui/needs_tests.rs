@@ -11,6 +11,21 @@ use crate::ui_tests::{click,
     KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
 };
 
+#[test]
+fn pulling_inbox_starts_homes_read() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    rt.update(|st, _| {
+        let before = st.attempt;
+        let Screen::Needs(n) = st.top_mut() else { panic!("inbox") };
+        n.pull.set(-64.0);
+        assert!(pulled(st));
+        assert_eq!(st.attempt, before + 1);
+        assert!(home::pull_busy(st));
+    });
+    until(&mut rt, |st| !home::pull_busy(st));
+}
+
 const OK: &str = r#"{"ok":true,"text":"Dismissed 2 alerts","dismissed":2}"#;
 
 /// The console's Needs you with two more alerts after 215, so Select has three to choose from.

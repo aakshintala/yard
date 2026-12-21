@@ -97,6 +97,8 @@ pub struct Thread {
     marking: Option<u64>,
     /// Where the posts' viewport was last laid out, and the content it was laid out with.
     scroll: Rc<Cell<(ScrollPos, u64)>>,
+    pull_armed: bool,
+    pull_busy: bool,
     /// Whether reaching the top may reveal more: not again until the view has left the top,
     /// since the frame after a reveal still reports the old place.
     armed: bool,
@@ -316,6 +318,8 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         marked: 0,
         marking: None,
         scroll: Rc::default(),
+        pull_armed: true,
+        pull_busy: false,
         armed: true,
         away: false,
         seen: 0,
@@ -432,6 +436,18 @@ fn quoted(t: &Thread, k: &Kit) -> Option<El> {
     )
 }
 
+/// Pulling starts a new read, even when a timed read is still out.
+pub(super) fn pulled(st: &mut State) -> bool {
+    let Screen::Thread(t) = st.top_mut() else { return false };
+    if !super::pull::pulled(t.scroll.get().0.offset[1], &mut t.pull_armed) || t.pull_busy {
+        return false;
+    }
+    t.pull_busy = true;
+    let id = t.id;
+    refresh(st, id);
+    true
+}
+
 /// Reads the thread again. What is drawn stays until the answer lands.
 pub fn refresh(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
@@ -496,6 +512,7 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
         return;
     };
     t.reading = false;
+    t.pull_busy = false;
     let mut sent = false;
     if let Some(u) = t.unsure.as_mut().filter(|u| u.read == Some(seq)) {
         u.read = None;
@@ -1516,7 +1533,11 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         Read::Ready(thread) => Some(&**thread),
         _ => None,
     };
-    let mut content = col().w_full().grow(1.0).justify_end().px(16.0).pb(12.0).child(top(ready, k));
+    let mut content = col().w_full().grow(1.0).justify_end().px(16.0).pb(12.0)
+        .children(t.pull_busy.then(|| row().w_full().justify_center().py(8.0).child(
+            rune_kit::Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("thread-pull-spinner"),
+        )))
+        .child(top(ready, k));
     content = match &t.read {
         Read::Ready(thread) => content
             .child(posts(t, window(t, &thread.posts), k))
@@ -1555,6 +1576,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .w_full()
         .h_full()
         .scroll(ScrollSpec::stick_bottom())
+        .always_bounce_y(true)
         .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
         .scroll_anchor()
         .on_scroll_offset(move |at: ScrollPos| scroll.set((at, laid)))

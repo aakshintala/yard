@@ -49,6 +49,28 @@ fn draft_text(rt: &mut Runtime<State>) -> String {
 }
 
 #[test]
+fn pulling_a_thread_starts_a_read_and_waits_for_it() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 10);
+    rt.update(|st, _| {
+        refresh(st, 10);
+        let Screen::Thread(t) = st.top_mut() else { panic!("thread") };
+        assert!(t.reading);
+        let before = t.seq;
+        let (mut pos, laid) = t.scroll.get();
+        pos.offset[1] = -64.0;
+        t.scroll.set((pos, laid));
+        assert!(pulled(st));
+        let Screen::Thread(t) = st.top_mut() else { panic!("thread") };
+        assert_eq!(t.seq, before + 1);
+        assert!(t.pull_busy);
+        t.pull_armed = true;
+        assert!(!pulled(st));
+    });
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy));
+}
+
+#[test]
 fn the_reply_box_starts_empty_with_its_empty_text() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, PHONE, 10);

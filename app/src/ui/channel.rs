@@ -247,6 +247,8 @@ pub struct Channel {
     /// Where the list is and how far it can scroll, `[offset, max]`, as the last layout since its
     /// rows changed reported it.
     reach: Rc<Cell<Option<[f32; 2]>>>,
+    pull_armed: bool,
+    pull_busy: bool,
     /// The console its rows were read from: the root's images are read from there.
     origin: String,
     /// On a role's page, its standing topic with the owner, whose row is not in `rows`.
@@ -306,6 +308,8 @@ impl Channel {
             goto: None,
             laid: 0,
             reach: Rc::default(),
+            pull_armed: true,
+            pull_busy: false,
             origin: String::new(),
             standing: None,
             messages: Vec::new(),
@@ -428,6 +432,18 @@ fn paste(st: &mut State, content: &rune::ClipboardContent, tx: &mut Tx) -> bool 
         || attach::paste(st, Target::NewThread, content, tx)
 }
 
+/// Reads immediately when the open channel is pulled beyond its top.
+pub(super) fn pulled(st: &mut State) -> bool {
+    let Screen::Channel(c) = st.top_mut() else { return false };
+    let offset = c.reach.get().map_or(0.0, |r| r[0]);
+    if !super::pull::pulled(offset, &mut c.pull_armed) || c.pull_busy {
+        return false;
+    }
+    c.pull_busy = true;
+    load(st, None);
+    true
+}
+
 /// Reads the newest page again on the page's schedule, unless a read of it is out. Returns
 /// whether a read started.
 pub(super) fn tick(st: &mut State) -> bool {
@@ -524,6 +540,7 @@ fn landed(
             return;
         }
         c.fresh = None;
+        c.pull_busy = false;
         if let Some(u) = c.unsure.as_mut().filter(|u| u.read == Some(round)) {
             u.read = None;
             match &answer {
@@ -899,6 +916,11 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
             },
         ),
     );
+    if c.pull_busy {
+        rows = rows.child(row().w_full().justify_center().py(8.0).child(
+            rune_kit::Spinner::new().size(18.0).color(k.c.text_muted).build(k).key("channel-pull-spinner"),
+        ));
+    }
     match c.read {
         Read::Loading => {
             rows = rows.child(
@@ -969,6 +991,7 @@ fn list(c: &Channel, k: &Kit, device: &Device) -> El {
         .min_h(0.0)
         .items_center()
         .scroll(ScrollSpec::stick_bottom())
+        .always_bounce_y(true)
         .on_scroll_offset(move |at: ScrollPos| reach.set(Some([at.offset[1], at.max[1]])))
         .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
         .on_layout(|st: &mut State, rect: [f32; 4]| {
@@ -1095,6 +1118,26 @@ pub(crate) mod tests {
         KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect,
         runtime, texts, until,
     };
+
+    #[test]
+    fn pulling_a_channel_starts_a_read_and_waits_for_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, "channel-identities");
+        rt.update(|st, _| {
+            load(st, None);
+            let Screen::Channel(c) = st.top_mut() else { panic!("channel") };
+            assert!(c.fresh.is_some());
+            let before = c.round;
+            c.reach.set(Some([-64.0, 0.0]));
+            assert!(pulled(st));
+            let Screen::Channel(c) = st.top_mut() else { panic!("channel") };
+            assert_eq!(c.round, before + 1);
+            assert!(c.pull_busy);
+            c.pull_armed = true;
+            assert!(!pulled(st));
+        });
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if !c.pull_busy));
+    }
 
     fn home(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
         let mut rt = runtime(fake, kept(KEPT), size);
