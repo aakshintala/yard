@@ -53,8 +53,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -62,7 +62,6 @@ use harness::{Ended, Event, Finished, Handle};
 use serde_json::{Value, json};
 
 use super::live::{ORDER, Order};
-use super::permission;
 use super::supervise::{self, LOST, STOPPED, TIMED_OUT};
 use crate::session_log;
 
@@ -80,12 +79,31 @@ pub const TOKEN_FILE: &str = "token";
 /// An activation's fixed part, which Claude Code appends to its system
 /// prompt (`Order::system`).
 pub const SYSTEM_PROMPT: &str = "system.md";
+/// An activation's Claude Code settings, passed with `--settings`
+/// (`Order::auto_mode_settings`).
+pub const SETTINGS: &str = "settings.json";
 /// Between the stop signal and the kill.
 /// The heading where `ending.md`'s job text starts: the text before it is
 /// the same for every job and goes before the brief (t-1079).
 const ENDING_JOB: &str = "## Ending this job";
 
 const GRACE: Duration = Duration::from_secs(10);
+
+/// An activation's settings file: `settings`, its auto-mode rules, with
+/// `cleanupPeriodDays` at `keep_days` when the order keeps its session.
+/// Claude Code takes the last `--settings` it is given and drops the
+/// others (checked against 2.1.347), so the two go in one file.
+fn settings_text(settings: &str, keep_days: Option<u64>) -> io::Result<String> {
+    let mut value: serde_json::Value = serde_json::from_str(settings)
+        .map_err(|e| invalid(format!("the order's auto-mode settings: {e}")))?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| invalid("the order's auto-mode settings are not an object".into()))?;
+    if let Some(days) = keep_days {
+        object.insert("cleanupPeriodDays".into(), days.into());
+    }
+    Ok(value.to_string())
+}
 
 fn invalid(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, message)
@@ -159,7 +177,6 @@ pub fn run(
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
         deadline: job_timeout.map(|limit| Instant::now() + limit),
         grace: GRACE,
-        prompt_tool: None,
         keep_days: order.session_keep_days,
         compact_tokens: order.compact_window_tokens,
         resume_same_level,
@@ -180,7 +197,20 @@ pub fn run(
             }
             None => None,
         };
-        spec.startup = Some(harness::Startup { system_file });
+        let settings_file = match &order.auto_mode_settings {
+            Some(text) => {
+                let path = dir.join(SETTINGS);
+                fs::write(&path, settings_text(text, order.session_keep_days)?)?;
+                // The file holds the retention setting: one `--settings`.
+                spec.keep_days = None;
+                Some(path)
+            }
+            None => None,
+        };
+        spec.startup = Some(harness::Startup {
+            system_file,
+            settings_file,
+        });
     } else if let Some(text) = &order.system {
         spec.prompt = format!("{text}{}", spec.prompt);
     }
@@ -203,24 +233,6 @@ pub fn run(
     let mut log = writer(&order, picked)?;
 
     let handle = Handle::default();
-    // An activation on Claude Code puts its permission prompts to the owner
-    // (harness.md, H12); a lane job gets no prompt tool.
-    let reason = Arc::new(Mutex::new(String::new()));
-    if let Some(permission) = &order.permission
-        && driver == harness::Driver::Claude
-    {
-        let asker = permission::Asker {
-            dir: dir.to_path_buf(),
-            order: (**permission).clone(),
-            redactor: redactor(&order, picked)?,
-            handle: handle.clone(),
-            reason: Arc::clone(&reason),
-            cutoff: permission::CUTOFF,
-        };
-        let socket = permission::listen(asker)?;
-        let exe = std::env::current_exe()?;
-        spec.prompt_tool = Some(permission::prompt_tool(&exe, &socket, permission.wait_secs));
-    }
     let lost = Arc::new(AtomicBool::new(false));
     if let Some((lease, every)) = lease {
         let (lease, handle, lost) = (lease.to_path_buf(), handle.clone(), Arc::clone(&lost));
@@ -302,7 +314,6 @@ pub fn run(
             drop(handle.post(restore));
         }
         match event {
-            Event::Said(text) => *reason.lock().unwrap_or_else(|e| e.into_inner()) = text.clone(),
             Event::Session(id) => {
                 if let Err(error) = supervise::write_atomic(&session, id) {
                     unwritten.get_or_insert(error);
@@ -335,7 +346,6 @@ pub fn run(
     let turn = turn.input + turn.cache_read + turn.cache_write;
     let last_context = after_compaction.or((turn > 0).then_some(turn));
     let _ = fs::remove_file(dir.join(CTL));
-    let _ = fs::remove_file(dir.join(permission::ASK));
     // A token left on disk is noted in stderr. A job dir with an `exit` and
     // a token file has not ended: the runner's wait, the worker's listing,
     // its `fail` and its restart each retry the removal before taking the
@@ -373,9 +383,12 @@ pub fn run(
     if let Some(note) = &note {
         errors.push_str(note);
     }
-    // A session that ran to its end has its change formatted before yard
-    // commits it; a failed run leaves one line in the job's log.
-    if let (Some(command), Ended::Exited) = (&order.format, finished.last.ended)
+    // A session that ran to its end, or was stopped idle after it (an idle
+    // end writes exit 0 and its handoff decides the job, so yard commits its
+    // change as an exited one's), has its change formatted before yard
+    // commits it; a failed run leaves one line in the job's log (t-1226).
+    if let (Some(command), Ended::Exited | Ended::Idle | Ended::ToolIdle) =
+        (&order.format, finished.last.ended)
         && let Some(line) = super::format::run(
             command,
             &order.worktree,
@@ -647,8 +660,7 @@ fn writer(order: &Order, picked: &super::live::HarnessOrder) -> io::Result<sessi
     ))
 }
 
-/// What [`writer`] removes secrets with; a permission request's input is
-/// shown to the owner through it too.
+/// What [`writer`] removes secrets with.
 fn redactor(
     order: &Order,
     picked: &super::live::HarnessOrder,

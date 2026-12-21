@@ -7,9 +7,11 @@ needs-select "" 311 12 63 24 bg=#e0e0e0 ink=#202020 label="Select"
 - "Needs you" 0 48 390 28 bg=#e0e0e0 ink=#808080
 needs-recorded "" 0 76 390 56 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 16 84 358 40 bg=#e0e0e0 ink=#202020
+- "Dismiss" 331 171 41 12 bg=#e0e0e0 ink=#808080
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 140 250 60 bg=#e0e0e0 ink=#202020
 - "Switchyard in General" 50 202 250 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 05:40" 310 171 64 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 331 261 41 12 bg=#e0e0e0 ink=#808080
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 230 253 60 bg=#e0e0e0 ink=#202020
 - "Surveyor in General" 50 292 253 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 313 261 61 12 bg=#e0e0e0 ink=#808080
@@ -43,8 +45,8 @@ unread-50 "" 0 510 390 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
-- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#2080e0
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060

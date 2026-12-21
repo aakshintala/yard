@@ -5,7 +5,9 @@
 //!
 //! Holds: Commitments (`C-<n>`): add, list, done, drop; firing in the store
 //! call that appends the matching event or writes the matching post, on ticket
-//! close, and on the dispatcher's tick for `at:`.
+//! close, and on the dispatcher's tick for `at:`. The triggers on what
+//! `yardd` itself knows (`live:`, job end, host free, deploy) are parsed
+//! here and fired in `fact_triggers.rs`.
 //!
 //! Edit it for: `yard commitment`, triggers (`docs/design/roles.md`).
 
@@ -31,7 +33,8 @@ pub const YARDD: &str = "yardd";
 /// lists them.
 pub const TRIGGER_FORMS: &str = "ticket:<id>:closed, ticket:<id>:merged, \
      ticket:<id>:parked, ticket:<id>:parked:<reason>, post:<kind>, \
-     post:<kind>:<ticket>, topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ>, \
+     post:<kind>:<ticket>, topic:<id>:closed, live:<ticket>, job:<id>:ended, \
+     ticket:<id>:job_ended, host:<name>:free, deploy:done, at:<YYYY-MM-DDTHH:MMZ>, \
      in:<n>m, in:<n>h, in:<n>d";
 
 /// The trigger forms a repeating commitment may name (section 2a), as the
@@ -73,6 +76,18 @@ pub enum Trigger {
     TopicClosed(i64),
     /// The dispatcher's first tick at or after that time.
     At(Timestamp),
+    /// The ticket's merge commit is in the running `yardd`'s build: at the
+    /// start of a run whose build is at or after it on its repo's main.
+    Live(TicketId),
+    /// The end of the job with this id.
+    JobEnded(i64),
+    /// The end of the next job on the ticket.
+    TicketJobEnded(TicketId),
+    /// The dispatcher's tick that finds a lane or build slot free on the
+    /// connected host with this name.
+    HostFree(String),
+    /// The start of a `yardd` run on another version than the last run's.
+    DeployDone,
 }
 
 impl Trigger {
@@ -108,6 +123,15 @@ impl Trigger {
             (Some("topic"), (Some("closed"), None, _)) => {
                 Trigger::TopicClosed(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
             }
+            (Some("ticket"), (Some("job_ended"), None, _)) => Trigger::TicketJobEnded(ticket(id)?),
+            (Some("live"), (None, _, _)) => Trigger::Live(ticket(id)?),
+            (Some("job"), (Some("ended"), None, _)) => {
+                Trigger::JobEnded(id.parse().ok().filter(|id| *id > 0).ok_or_else(bad)?)
+            }
+            (Some("host"), (Some("free"), None, _)) if !id.is_empty() => {
+                Trigger::HostFree(id.to_string())
+            }
+            (Some("deploy"), (None, _, _)) if id == "done" => Trigger::DeployDone,
             _ => return Err(bad()),
         };
         Ok(trigger)
@@ -116,11 +140,17 @@ impl Trigger {
     /// The ticket the trigger names, if any.
     pub fn ticket(&self) -> Option<TicketId> {
         match self {
-            Trigger::Closed(ticket) | Trigger::Merged(ticket) | Trigger::Parked(ticket, _) => {
-                Some(*ticket)
-            }
+            Trigger::Closed(ticket)
+            | Trigger::Merged(ticket)
+            | Trigger::Parked(ticket, _)
+            | Trigger::Live(ticket)
+            | Trigger::TicketJobEnded(ticket) => Some(*ticket),
             Trigger::Post(_, ticket) => *ticket,
-            Trigger::TopicClosed(_) | Trigger::At(_) => None,
+            Trigger::TopicClosed(_)
+            | Trigger::At(_)
+            | Trigger::JobEnded(_)
+            | Trigger::HostFree(_)
+            | Trigger::DeployDone => None,
         }
     }
 
@@ -138,7 +168,7 @@ impl Trigger {
                     && serde_json::from_value::<ParkReason>(event.payload["reason"].clone())
                         .is_ok_and(|seen| seen == *reason)
             }
-            Trigger::Post(..) | Trigger::TopicClosed(_) | Trigger::At(_) => false,
+            _ => false,
         }
     }
 
@@ -460,10 +490,10 @@ impl Commitment {
     }
 }
 
-const COLUMNS: &str = "id, role, trigger, ticket, fire_at, text, state, created_at, created_by, \
+pub(super) const COLUMNS: &str = "id, role, trigger, ticket, fire_at, text, state, created_at, created_by, \
      activation, fired_at, fired_post, closed_at, closed_by, closed_text, repeat, fires";
 
-fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
+pub(super) fn row_commitment(row: &Row<'_>) -> rusqlite::Result<Commitment> {
     let time = |index| -> rusqlite::Result<Option<Timestamp>> {
         Ok(row.get::<_, Option<i64>>(index)?.map(Timestamp))
     };
@@ -520,7 +550,8 @@ impl Store {
     /// root. Refused, writing nothing, on a bad role name, a trigger of
     /// another form, a blank text or one over [`TEXT_MAX_BYTES`], a missing
     /// or closed ticket, a post in no topic or a closed topic, a time not
-    /// after now, and when `role` already has `cap` open commitments.
+    /// after now, what [`Store::check_fact_trigger`] refuses, and when
+    /// `role` already has `cap` open commitments.
     pub fn add_commitment(
         &self,
         role: &str,
@@ -547,12 +578,16 @@ impl Store {
         if let Some(why) = self.removed_role(role)? {
             return Err(StoreError::Board(why));
         }
-        if let Some(id) = trigger.ticket() {
+        // A ticket is live after it closes: `live:` checks its own.
+        if let Some(id) = trigger.ticket()
+            && !matches!(trigger, Trigger::Live(_))
+        {
             let ticket = self.ticket(id)?;
             if ticket.state == TicketState::Closed {
                 return Err(StoreError::Closed(ticket.id));
             }
         }
+        self.check_fact_trigger(&trigger)?;
         match trigger {
             Trigger::TopicClosed(id) => {
                 let root = self.topic(id)?;
@@ -882,6 +917,12 @@ impl Store {
     /// matches. For the caller's transaction: [`Store::new_post`] and
     /// [`Store::close_topic`] call it after the insert.
     pub(super) fn fire_on_post(&self, post: &Post) -> Result<(), StoreError> {
+        self.fire_on_post_waking(post, true)
+    }
+
+    /// [`Store::fire_on_post`]; with `wake` false a fired commitment starts
+    /// no activation for its role (a withdrawn card starts none).
+    pub(super) fn fire_on_post_waking(&self, post: &Post, wake: bool) -> Result<(), StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM commitments
              WHERE state = ?1 AND (trigger LIKE 'post:%' OR trigger LIKE 'topic:%')
@@ -907,7 +948,12 @@ impl Store {
                 continue;
             }
             if trigger.matches_post(&commitment.role, post) {
-                self.fire(&commitment, &format!("post: {}", post.id), post.ticket)?;
+                self.fire_waking(
+                    &commitment,
+                    &format!("post: {}", post.id),
+                    post.ticket,
+                    wake,
+                )?;
             }
         }
         // A post sent to a running activation of its subject is read there
@@ -948,7 +994,12 @@ impl Store {
         keep_closed: bool,
     ) -> Result<(), StoreError> {
         for commitment in self.open_on(ticket)? {
-            let closed = matches!(Trigger::parse(&commitment.trigger), Ok(Trigger::Closed(_)));
+            let trigger = Trigger::parse(&commitment.trigger);
+            // A merged ticket goes live after its close.
+            if matches!(trigger, Ok(Trigger::Live(_))) && self.merged(ticket)? {
+                continue;
+            }
+            let closed = matches!(trigger, Ok(Trigger::Closed(_)));
             if !(keep_closed && closed) {
                 let line = format!("ticket closed before {}", commitment.trigger);
                 self.fire(&commitment, &line, None)?;
@@ -977,11 +1028,23 @@ impl Store {
     /// (section 2a). The body is a headline line, a blank line, `C-<id>: <text>`, then the trigger, then
     /// `matched`. None, writing nothing, when the commitment is no longer
     /// open.
-    fn fire(
+    pub(super) fn fire(
         &self,
         commitment: &Commitment,
         matched: &str,
         about: Option<TicketId>,
+    ) -> Result<Option<Post>, StoreError> {
+        self.fire_waking(commitment, matched, about, true)
+    }
+
+    /// [`Store::fire`]; with `wake` false the role's activation is not
+    /// queued.
+    fn fire_waking(
+        &self,
+        commitment: &Commitment,
+        matched: &str,
+        about: Option<TicketId>,
+        wake: bool,
     ) -> Result<Option<Post>, StoreError> {
         if self.commitment(commitment.id)?.state != CommitmentState::Open {
             return Ok(None);
@@ -1047,12 +1110,14 @@ impl Store {
             },
             _ => Subject::of(SubjectKind::Due, Some(commitment.id)),
         };
-        self.activate_on_fire(&commitment.role, subject, post.ticket)?;
+        if wake {
+            self.activate_on_fire(&commitment.role, subject, post.ticket)?;
+        }
         Ok(Some(post))
     }
 }
 
-fn text_of(state: CommitmentState) -> Result<String, StoreError> {
+pub(super) fn text_of(state: CommitmentState) -> Result<String, StoreError> {
     text(&state)
 }
 
@@ -1283,7 +1348,7 @@ mod tests {
             lease,
         };
         store
-            .finish_ticket(held, |_| {
+            .finish_ticket(held, None, |_| {
                 Ok(("after_merge.done".to_string(), json!({"unblocked": []})))
             })
             .unwrap();
@@ -1306,11 +1371,202 @@ mod tests {
             lease,
         };
         store
-            .finish_ticket(held, |_| Ok(("other.done".to_string(), json!({}))))
+            .finish_ticket(held, None, |_| Ok(("other.done".to_string(), json!({}))))
             .unwrap();
         let posts = due(&store, "flywheel");
         assert_eq!(posts.len(), 1);
         assert!(below(&posts[0]).ends_with(&format!("ticket closed before ticket:{two}:closed")));
+    }
+
+    /// t-1188: a question withdrawn with its ticket's close fires the asking
+    /// role's `topic:<id>:closed` commitment (its `due` post is written) but
+    /// starts no activation for the role; another resolution of a thread
+    /// with such a commitment does.
+    #[test]
+    fn a_withdrawn_question_fires_its_topic_commitment_and_starts_no_activation() {
+        use crate::store::{Activating, NewPost, ParkRouting};
+
+        let (store, _) = store();
+        let mut routing = ParkRouting::default();
+        routing.activating.insert(
+            "surveyor".to_string(),
+            Activating {
+                wake_on: Vec::new(),
+                max_parallel: 4,
+                max_minutes: 60,
+                max_tokens_per_day: None,
+                improve_every_hours: 0,
+                always_max_bytes: 8000,
+            },
+        );
+        let store = store.with_routing(routing);
+        let id = ticket(&store, "one", &[]).id;
+        let ask = || {
+            let body = json!({"topic": "yard", "title": "Check it", "context": [],
+                "options": [{"key": "A", "label": "Fine", "recommended": false,
+                "for": [], "against": []}], "recommendation": "R"});
+            store
+                .new_post(&NewPost {
+                    sender: "surveyor".to_string(),
+                    addressee: Some("owner".to_string()),
+                    kind: PostKind::Question,
+                    ticket: Some(id),
+                    reply_to: None,
+                    body: body.to_string(),
+                })
+                .unwrap()
+                .id
+        };
+        let woken = || -> i64 {
+            store
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM activations WHERE role = 'surveyor'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap()
+        };
+        let waits = |question: i64| {
+            let trigger = format!("topic:{question}:closed");
+            store
+                .add_commitment("surveyor", &trigger, "hear it", CAP)
+                .unwrap()
+        };
+
+        let withdrawn = ask();
+        waits(withdrawn);
+        store
+            .withdraw_questions(id, "Withdrawn: t-1 closed")
+            .unwrap();
+        assert!(!store.topic(withdrawn).unwrap().open);
+        assert_eq!(due(&store, "surveyor").len(), 1, "the commitment fired");
+        assert_eq!(woken(), 0, "a withdrawal starts no activation");
+
+        let own = ask();
+        waits(own);
+        store.withdraw_question(own, "surveyor", "Moot").unwrap();
+        assert_eq!(due(&store, "surveyor").len(), 2);
+        assert_eq!(woken(), 0, "the role's own withdrawal starts none either");
+
+        let dismissed = ask();
+        waits(dismissed);
+        store.dismiss_waiting(&[dismissed]).unwrap();
+        assert!(!store.topic(dismissed).unwrap().open);
+        assert_eq!(due(&store, "surveyor").len(), 3, "the commitment fired");
+        assert_eq!(woken(), 0, "the owner's dismiss starts none either");
+
+        // The same commitment on a thread yardd resolves otherwise wakes it.
+        let resolved = ask();
+        waits(resolved);
+        store.resolve_topic(resolved, "yardd", None).unwrap();
+        assert_eq!(woken(), 1);
+    }
+
+    /// t-1188: a close withdraws only questions that are thread roots on its
+    /// ticket. A question stored as a reply inside another ticket's thread
+    /// (an older shape) leaves that thread alone, and an answered root is not
+    /// withdrawn because another question in its thread waits.
+    #[test]
+    fn a_withdrawal_settles_only_a_root_question_of_its_ticket() {
+        use crate::store::{NewPost, Post};
+
+        let (store, _) = store();
+        let one = ticket(&store, "one", &[]).id;
+        let two = ticket(&store, "two", &[]).id;
+        let ask = |on: TicketId| {
+            store
+                .new_post(&NewPost {
+                    sender: "surveyor".to_string(),
+                    addressee: Some("owner".to_string()),
+                    kind: PostKind::Question,
+                    ticket: Some(on),
+                    reply_to: None,
+                    body: "Keep it?".to_string(),
+                })
+                .unwrap()
+        };
+        // An older stored shape: a question to the owner posted as a reply.
+        let reply_question = |root: &Post, on: TicketId| {
+            store
+                .insert_post(Post {
+                    id: 0,
+                    at: store.now(),
+                    sender: "surveyor".to_string(),
+                    addressee: "owner".to_string(),
+                    kind: PostKind::Question,
+                    ticket: Some(on),
+                    reply_to: Some(root.id),
+                    body: "And this?".to_string(),
+                    topic: Some(root.id),
+                    tags: Vec::new(),
+                    decision: None,
+                    detail: None,
+                    card: None,
+                    card_text: None,
+                    card_answer: None,
+                })
+                .unwrap()
+        };
+        let other = ask(two);
+        reply_question(&other, one);
+        let own = ask(one);
+
+        let withdrawn = store
+            .withdraw_questions(one, "Withdrawn: t-1 closed")
+            .unwrap();
+
+        assert_eq!(withdrawn, vec![own.id]);
+        assert!(
+            store.topic(other.id).unwrap().open,
+            "t-2's thread was settled"
+        );
+
+        // An answered root with a second question waiting inside it stays.
+        let answered = ask(one);
+        store
+            .new_post(&NewPost {
+                sender: "owner".to_string(),
+                addressee: Some("surveyor".to_string()),
+                kind: PostKind::Answer,
+                ticket: Some(one),
+                reply_to: Some(answered.id),
+                body: "Yes".to_string(),
+            })
+            .unwrap();
+        reply_question(&answered, one);
+        assert!(
+            store
+                .withdraw_questions(one, "Withdrawn: t-1 closed")
+                .unwrap()
+                .is_empty()
+        );
+        let events = store.topic(answered.id).unwrap().replies;
+        assert!(events.iter().all(|post| post.kind != PostKind::Event));
+
+        // A waiting root on t-1 whose thread also holds a waiting question
+        // on t-2, or on no ticket, is left whole: one event would settle both.
+        let shared = ask(one);
+        let inner = reply_question(&shared, two);
+        let bare = ask(one);
+        let untied = reply_question(&bare, one);
+        store
+            .conn
+            .execute("UPDATE posts SET ticket = NULL WHERE id = ?1", [untied.id])
+            .unwrap();
+        assert!(
+            store
+                .withdraw_questions(one, "Withdrawn: t-1 closed")
+                .unwrap()
+                .is_empty()
+        );
+        for (root, question) in [(&shared, &inner), (&bare, &untied)] {
+            let topic = store.topic(root.id).unwrap();
+            assert!(topic.open, "the thread was settled");
+            assert!(!topic.resolved);
+            assert!(!topic.is_answered(question));
+            assert!(topic.needs("owner").is_some(), "it left Needs you");
+        }
     }
 
     #[test]

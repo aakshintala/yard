@@ -39,6 +39,24 @@ impl Git for LiveGit {
         self.make_worktree(repo, ticket, false)
     }
 
+    fn job_worktree(&self, repo: &str, job: i64, base: &str) -> Result<Worktree, PortError> {
+        self.make_job_worktree(repo, job, base)
+    }
+
+    fn push_job(
+        &self,
+        repo: &str,
+        job: i64,
+        base: &str,
+        message: &str,
+    ) -> Result<crate::ports::git::JobPush, PortError> {
+        self.push_job_branch(repo, job, base, message)
+    }
+
+    fn remove_job_worktree(&self, repo: &str, job: i64) -> Result<(), PortError> {
+        self.drop_job_worktree(repo, job)
+    }
+
     fn worktree_on(
         &self,
         repo: &str,
@@ -1088,6 +1106,8 @@ impl Git for LiveGit {
         // whatever the user's config says: moved lines magenta and cyan,
         // others red and green. `-M` as `branch_lines` reads it; the
         // prefixes and `core.quotePath` fix how the `---`/`+++` names read.
+        // A block moved with its indent changed (out of a nested module) is
+        // still a move (t-1195).
         let args = [
             "-c",
             "core.quotePath=false",
@@ -1106,7 +1126,7 @@ impl Git for LiveGit {
             "diff",
             "--color=always",
             "--color-moved=zebra",
-            "--color-moved-ws=no",
+            "--color-moved-ws=allow-indentation-change",
             "-M",
             "--no-ext-diff",
             "--no-relative",
@@ -1441,6 +1461,21 @@ impl Git for LiveGit {
             }
         }
         Ok(found)
+    }
+
+    fn base_dir(&self, repo: &str, dir: &str) -> Result<Vec<DirFile>, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = Worktree {
+            path: self.clones.join(&relative),
+            branch: String::new(),
+        };
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind lanes.
+            let _clone = self.lock_clone(&relative)?;
+            self.git(&clone.path, &["fetch", "--quiet", REMOTE])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        self.files_in(&clone, &main, dir)
     }
 
     fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {

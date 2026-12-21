@@ -92,6 +92,7 @@ fn run(conclusion: &str, job: &str, files: Option<(String, String)>) -> RunRead 
             },
         ],
         artifacts,
+        logs: BTreeMap::new(),
     }
 }
 
@@ -200,6 +201,71 @@ fn a_failed_test_job_with_no_failed_test_fails() {
     let head = run("failure", "failure", Some((report, binaries(&["yard"]))));
     let got = verdict(&[head], &[], &[]);
     assert_eq!(got.state(), "failure");
+}
+
+/// A test job that failed only its `--check-listed` step, every test
+/// passed, names the stale entry its log gives, not a failure with no failed
+/// test, and the entry is no test a failure group could share (t-1252).
+#[test]
+fn a_stale_quarantine_entry_in_the_log_is_named_and_not_a_test() {
+    let report = junit(&[("yard", &[("store::tests::fast", Outcome::Passed)])]);
+    let mut head = run("failure", "failure", Some((report, binaries(&["yard"]))));
+    let entry = "ui::cards::tests::a_waiting_permission_card_allows_once_or_denies_with_a_note";
+    let line = format!(
+        "2026-12-01T10:00:00.0000000Z quarantine-skips: error: scripts/quarantine/app/{entry} \
+         names no test in the app workspace; rename it to the test's new full name or delete it"
+    );
+    head.logs.insert(
+        JOB.to_string(),
+        format!("Run bash scripts/quarantine-skips.sh\n{line}\n{line}\nquarantine-skips: 1 app entry file(s) name no compiled test\n"),
+    );
+    let got = verdict(&[head], &[], &[]);
+    let Verdict::Failure { new, forgiven } = got else {
+        panic!("expected a failure, got {got:?}");
+    };
+    assert!(forgiven.is_empty());
+    let want = format!("stale quarantine entry scripts/quarantine/app/{entry}");
+    assert_eq!(new, std::slice::from_ref(&want));
+    assert!(is_stale_quarantine(&new[0]));
+    assert_eq!(identity(&new[0]), want, "the entry is its own identity");
+    assert!(!is_stale_quarantine("yard/test (linux): yard a::b"));
+    // A log with no such line still fails with no failed test.
+    let report = junit(&[("yard", &[("store::tests::fast", Outcome::Passed)])]);
+    let mut head = run("failure", "failure", Some((report, binaries(&["yard"]))));
+    head.logs
+        .insert(JOB.to_string(), "error: linker failed".to_string());
+    let Verdict::Failure { new, .. } = verdict(&[head], &[], &[]) else {
+        panic!("expected a failure");
+    };
+    assert_eq!(
+        new,
+        ["yard/test (linux) failed with no failed test in its report"]
+    );
+}
+
+/// A stale entry fails the verdict even when a failed test in the same job is
+/// known on main and forgiven: the entry is read apart from the report.
+#[test]
+fn a_stale_quarantine_entry_fails_beside_a_failed_test_forgiven_by_main() {
+    let mut head = failing_head();
+    let entry = "ui::cards::tests::gone";
+    head.logs.insert(
+        JOB.to_string(),
+        format!(
+            "quarantine-skips: error: scripts/quarantine/app/{entry} names no test in the app workspace\n"
+        ),
+    );
+    let main = [id("yard", "store::tests::slow")];
+    let Verdict::Failure { new, forgiven } = verdict(&[head], &main, &[]) else {
+        panic!("expected a failure");
+    };
+    assert_eq!(forgiven, [id("yard", "store::tests::slow")]);
+    assert_eq!(
+        new,
+        [format!(
+            "stale quarantine entry scripts/quarantine/app/{entry}"
+        )]
+    );
 }
 
 #[test]
@@ -559,4 +625,27 @@ fn a_docs_only_run_uploads_an_empty_report_and_passes() {
         verdict(&[head], &[], &[]),
         Verdict::Success { forgiven: vec![] }
     );
+}
+
+/// A `new` entry is as `flake.seen` names the test: the full identity (a
+/// job name with spaces too) and the `fixes_main` mark are both dropped, and
+/// any other entry stands for itself (F-5392).
+#[test]
+fn identity_is_the_test_of_a_new_entry_whatever_its_spelling() {
+    let main = [id("yard", "store::tests::slow")];
+    let got = verdict(&[failing_head()], &main, &["store::tests::slow"]);
+    let Verdict::Failure { new, .. } = got else {
+        panic!("expected a failure, got {got:?}");
+    };
+    assert_eq!(identity(&new[0]), "store::tests::slow");
+    let plain = id("yard", "store::tests::slow").to_string();
+    assert!(plain.starts_with("yard/test (linux): "), "{plain}");
+    assert_eq!(identity(&plain), "store::tests::slow");
+    for same in [
+        "store::tests::slow",
+        "job:yard/test",
+        "yard/clippy ended failure",
+    ] {
+        assert_eq!(identity(same), same);
+    }
 }

@@ -5,8 +5,8 @@
 //!
 //! Holds: The `yard/ci` verdict (pure; `docs/design/ci-throughput.md`,
 //! section 1): `TestId`, `RunRead`, `Failures`, `Verdict`; `read_failures`,
-//! `judge`, `main_failing`, and the readers of nextest's `junit.xml` and
-//! `binaries.json`.
+//! `judge`, `main_failing`, the readers of nextest's `junit.xml` and
+//! `binaries.json`, and of a stale quarantine entry's line in a job's log.
 //!
 //! Edit it for: The verdict's rules and what an artifact holds.
 
@@ -76,6 +76,10 @@ pub struct RunRead {
     /// By artifact name: its files, by file name. An artifact the run did
     /// not upload is absent.
     pub artifacts: BTreeMap<String, BTreeMap<String, String>>,
+    /// By job name: the log of each failed test job, where it was read. A
+    /// failed job with no failed test is read in it for a stale quarantine
+    /// entry ([`stale_quarantine_entries`]).
+    pub logs: BTreeMap<String, String>,
 }
 
 /// What a head's runs failed, before main's list is laid over it. Stored in
@@ -90,7 +94,7 @@ pub struct Failures {
     pub flaky: Vec<TestId>,
     /// Failures no main list forgives: a non-test job that failed, a test
     /// job with no report, an unrun binary, a failed job whose report names
-    /// no failed test.
+    /// no failed test, a stale quarantine entry its log names.
     #[serde(default)]
     pub other: Vec<String>,
 }
@@ -197,6 +201,19 @@ pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures
                 }
             }
             let named = format!("{}/{}", run.workflow, job.name);
+            // A quarantine entry that names no compiled test fails the job's
+            // `--check-listed` step even when tests failed too, and a failed
+            // test known on main may be forgiven: the entry is a failure of
+            // its own, read before the report (t-1252).
+            let stale = match (conclusion, run.logs.get(&job.name)) {
+                (Some("failure"), Some(log)) => stale_quarantine_entries(log),
+                _ => Vec::new(),
+            };
+            for entry in &stale {
+                if !failures.other.contains(entry) {
+                    failures.other.push(entry.clone());
+                }
+            }
             let Some(files) = run.artifacts.get(&test_job.artifact) else {
                 failures
                     .other
@@ -240,7 +257,7 @@ pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures
                     Outcome::Passed | Outcome::Skipped => {}
                 }
             }
-            if conclusion == Some("failure") && !failed_any {
+            if conclusion == Some("failure") && !failed_any && stale.is_empty() {
                 failures
                     .other
                     .push(format!("{named} failed with no failed test in its report"));
@@ -252,6 +269,48 @@ pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures
     failures.flaky.sort();
     failures.flaky.dedup();
     Ok(failures)
+}
+
+/// How a failure that is a stale quarantine entry starts: the entry follows,
+/// as `quarantine-skips.sh` names it (`scripts/quarantine/<ws>/<test>`).
+pub const STALE_QUARANTINE: &str = "stale quarantine entry ";
+
+/// The line `quarantine-skips.sh --check-listed` prints for an entry that
+/// names no compiled test, up to the entry.
+const STALE_LINE: &str = "quarantine-skips: error: scripts/quarantine/";
+
+/// Each stale quarantine entry `log` names, as a failure: an entry of
+/// `scripts/quarantine/<ws>/` whose test was renamed or deleted, which
+/// `quarantine-skips.sh --check-listed` reports as `quarantine-skips: error:
+/// scripts/quarantine/<ws>/<test> names no test ...` (t-983). No merge of
+/// main or rerun fixes one: the branch renames or deletes the file. Each
+/// once, in the log's order.
+pub fn stale_quarantine_entries(log: &str) -> Vec<String> {
+    let mut entries: Vec<String> = Vec::new();
+    for line in log.lines() {
+        let Some(at) = line.find(STALE_LINE) else {
+            continue;
+        };
+        let path = &line[at + "quarantine-skips: error: ".len()..];
+        let Some((path, _)) = path.split_once(" names no test") else {
+            continue;
+        };
+        if path.len() <= "scripts/quarantine/".len() || path.contains(' ') {
+            continue;
+        }
+        let entry = format!("{STALE_QUARANTINE}{path}");
+        if !entries.contains(&entry) {
+            entries.push(entry);
+        }
+    }
+    entries
+}
+
+/// Whether a failure, as a verdict's `new` or wait_ci's failures name it, is
+/// a stale quarantine entry: the branch's own to rename or delete, never a
+/// test failing, so it groups with no other ticket's failure.
+pub fn is_stale_quarantine(failure: &str) -> bool {
+    failure.starts_with(STALE_QUARANTINE)
 }
 
 /// Conditions 4 and 5: lay main's failing tests over a head's failures.
@@ -271,7 +330,7 @@ pub fn judge(
     }
     for test in failed {
         if is_target(targets, &test.test) {
-            new.push(format!("{test} (fixes_main target)"));
+            new.push(format!("{test}{FIXES_MAIN_TARGET}"));
         } else if mode == CiVerdict::KnownFailing && main.contains(test) {
             forgiven.push(test.clone());
         } else {
@@ -282,6 +341,25 @@ pub fn judge(
         Verdict::Success { forgiven }
     } else {
         Verdict::Failure { new, forgiven }
+    }
+}
+
+/// What [`judge`] adds after a test that is one of a `fixes_main` ticket's
+/// targets.
+pub const FIXES_MAIN_TARGET: &str = " (fixes_main target)";
+
+/// The test a `new` entry of a verdict names, as `flake.seen` and a flake
+/// ticket name it: the entry without [`FIXES_MAIN_TARGET`], and of a full
+/// identity (`<workflow>/<job>: <binary> <test>`, [`TestId`]'s display) its
+/// test. Any other entry (a `job:` name, a failed check with no test) is its
+/// own identity.
+pub fn identity(entry: &str) -> &str {
+    let entry = entry.strip_suffix(FIXES_MAIN_TARGET).unwrap_or(entry);
+    match entry.split_once(": ") {
+        Some((head, rest)) if head.contains('/') => {
+            rest.split_once(' ').map_or(entry, |(_, test)| test)
+        }
+        _ => entry,
     }
 }
 

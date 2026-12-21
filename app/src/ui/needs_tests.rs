@@ -171,11 +171,11 @@ fn trackpad_left(rt: &mut Runtime<State>, moves: usize, dx: f32, dt: f64) -> usi
 }
 
 #[test]
-fn a_row_carries_no_dismiss_and_a_question_has_no_swipe() {
+fn a_row_carries_no_dismiss_and_an_alert_and_a_question_each_have_a_swipe() {
     let fake = Arc::new(Fake::console());
     let rt = needs(&fake, PHONE);
     assert!(has(&rt, "swipe-215") && has(&rt, "owed-215"));
-    assert!(!has(&rt, "swipe-2") && !has(&rt, "swipe-1"), "a question has no swipe");
+    assert!(has(&rt, "swipe-2") && has(&rt, "swipe-1"), "a question swipes as an alert does");
     assert!(!has(&rt, "dismiss-215") && !has(&rt, "dismiss-alerts"));
     assert!(has(&rt, "needs-select"));
 }
@@ -201,6 +201,37 @@ fn a_swipe_left_past_the_commit_point_dismisses_the_row_alone() {
     until(&mut rt, |st| !sending(st));
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "dismissed-215") && !has(&rt, "owed-215"), "{:?}", texts(&rt));
+}
+
+/// F-5309: a swipe left on a question's row dismisses it alone, as on an alert's.
+#[test]
+fn a_swipe_left_on_a_question_dismisses_it_alone() {
+    use crate::ui::post_actions::SWIPE_COMMIT;
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    fake.answer_writes(200, OK);
+    let past = (SWIPE_COMMIT + 1.0) / 13.0;
+    let (held, heard, open) = finger(&mut rt, 2, 13, (-past, 0.0), 0.1);
+    assert_eq!((held, heard, open), (1, 1, Some(2)), "{:?}", texts(&rt));
+    landed(&mut rt, &fake, 1);
+    assert_eq!(sent(&fake), [json!({"topics": [2]})]);
+    assert!(has(&rt, "dismissed-2") && !has(&rt, "swipe-2"), "{:?}", texts(&rt));
+}
+
+/// F-5309: Select chooses a question as it does an alert, and the one write names both.
+#[test]
+fn select_dismisses_a_question_with_an_alert_in_one_write() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    click(&mut rt, "needs-select");
+    click(&mut rt, "select-2");
+    click(&mut rt, "select-215");
+    assert!(texts(&rt).contains(&"Dismiss 2".to_owned()), "{:?}", texts(&rt));
+    fake.answer_writes(200, OK);
+    click(&mut rt, "dismiss-chosen");
+    landed(&mut rt, &fake, 1);
+    assert_eq!(sent(&fake), [json!({"topics": [2, 215]})]);
+    assert!(has(&rt, "dismissed-2") && has(&rt, "dismissed-215"));
 }
 
 /// t-1145: a release short of the commit point springs back with nothing sent, as do a flick
@@ -292,7 +323,7 @@ fn hover(rt: &mut Runtime<State>, key: &str) {
 }
 
 /// t-1159: on the Mac an alert's row draws an × while the pointer is over it; a click on it sends
-/// one dismiss and the row leaves. A question's row draws none, and the iPhone draws none.
+/// one dismiss and the row leaves. A question's row draws one too; the iPhone draws none.
 #[test]
 fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
     let fake = Arc::new(Fake::console());
@@ -302,10 +333,10 @@ fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(x_opacity(&rt, 215), Some(0.0), "not drawn at rest");
-    assert_eq!(x_opacity(&rt, 2), None, "a question has no ×");
+    assert_eq!(x_opacity(&rt, 2), Some(0.0), "a question's × is not drawn at rest");
     hover(&mut rt, "owed-2");
     assert_eq!(x_opacity(&rt, 215), Some(0.0), "another row's hover does not draw it");
-    assert_eq!(x_opacity(&rt, 2), None, "a hovered question draws no ×");
+    assert_eq!(x_opacity(&rt, 2), Some(1.0), "a hovered question draws its ×");
     let before = layout(&rt);
     hover(&mut rt, "owed-215");
     assert_eq!(x_opacity(&rt, 215), Some(1.0), "drawn while its row is hovered");
@@ -501,11 +532,10 @@ fn select_dismisses_the_chosen_rows_in_one_write() {
         let fake = Arc::new(Fake::console());
         let mut rt = needs(&fake, size);
         click(&mut rt, "needs-select");
-        // A question has no circle and does nothing when tapped.
-        assert!(!has(&rt, "select-2") && !has(&rt, "select-1") && has(&rt, "owed-2"));
+        // A question has a circle as an alert does; only a park is inert.
+        assert!(has(&rt, "select-2") && has(&rt, "select-1") && !has(&rt, "owed-2"));
         assert!(!has(&rt, "swipe-215"), "no swipe while selecting");
         assert!(has(&rt, "select-bar") && !has(&rt, "home-bar"), "the bar replaces the tabs");
-        click(&mut rt, "owed-2");
         assert!(has(&rt, "needs-list") && has(&rt, "needs-done"), "{:?}", texts(&rt));
         click(&mut rt, "needs-done");
         select_two(&mut rt);
@@ -531,7 +561,7 @@ fn select_dismisses_the_chosen_rows_in_one_write() {
 }
 
 #[test]
-fn dismiss_is_disabled_with_none_chosen_and_select_all_chooses_every_alert() {
+fn dismiss_is_disabled_with_none_chosen_and_select_all_chooses_every_alert_and_question() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
     click(&mut rt, "needs-select");
@@ -540,9 +570,9 @@ fn dismiss_is_disabled_with_none_chosen_and_select_all_chooses_every_alert() {
     rt.frame(1.0 / 60.0);
     assert!(sent(&fake).is_empty(), "disabled with none chosen");
     click(&mut rt, "select-all");
-    assert!(texts(&rt).contains(&"Dismiss 3".to_owned()));
+    assert!(texts(&rt).contains(&"Dismiss 5".to_owned()), "three alerts and two questions");
     click(&mut rt, "select-216");
-    assert!(texts(&rt).contains(&"Dismiss 2".to_owned()), "a tap clears its circle");
+    assert!(texts(&rt).contains(&"Dismiss 4".to_owned()), "a tap clears its circle");
 }
 
 #[test]
@@ -836,9 +866,8 @@ fn a_standing_topic_post_shows_direct_and_the_role_never_the_root_post() {
     fake.serve(
         "/api/inbox",
         r#"{"needs": [], "unread": [{"id": 77, "kind": "thread",
-          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
-          "place": "General", "work": null, "last_at": 1796219000000,
-          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design with no ticket land here, and a matter that grows gets a topic of its own.",
+          "title": "design", "place": "Direct", "work": null, "last_at": 1796219000000,
+          "root_text": "", "direct_role": "design", "direct_thread": null,
           "last": {"by": "design", "line": "Filed t-1166: the Inbox row."}}]}"#,
     );
     let rt = needs(&fake, PHONE);
@@ -846,29 +875,6 @@ fn a_standing_topic_post_shows_direct_and_the_role_never_the_root_post() {
     assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
     assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
     assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
-}
-
-#[test]
-fn an_older_server_names_the_role_and_opens_the_conversation_for_a_reply_inside_a_direct_thread() {
-    // No direct_role, no direct_thread: the root note alone says it is a standing topic (D-1169-2).
-    let fake = Arc::new(Fake::console());
-    fake.serve(
-        "/api/inbox",
-        r#"{"needs": [], "unread": [{"id": 77, "kind": "note",
-          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
-          "place": "General", "work": null, "last_at": 1796219000000,
-          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design.",
-          "last": {"by": "design", "line": "Filed t-1166: a reply inside a thread."}}]}"#,
-    );
-    let mut rt = needs(&fake, PHONE);
-    let shown = texts(&rt);
-    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
-    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
-    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
-    click(&mut rt, "unread-77");
-    until(&mut rt, |st| {
-        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
-    });
 }
 
 #[test]
@@ -892,9 +898,8 @@ fn a_thread_inside_a_direct_conversation_is_titled_by_its_headline_and_opens_it(
     fake.serve(
         "/api/inbox",
         r#"{"needs": [], "unread": [{"id": 80, "kind": "note",
-          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
-          "place": "Design", "work": null, "last_at": 1796219000000, "last_id": 86,
-          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design.",
+          "title": "design", "place": "Direct", "work": null, "last_at": 1796219000000,
+          "last_id": 86, "root_text": "",
           "direct_role": "design", "direct_thread": {"id": 82, "title": "The Inbox row for a Direct reply"},
           "last": {"by": "design", "line": "Filed t-1166: the Inbox row."}}]}"#,
     );
@@ -913,9 +918,8 @@ fn a_standing_topic_in_needs_you_reads_direct_and_the_role_never_the_root_post()
     // Needs you's row for a standing topic, which the server keeps out of Unread (t-1169).
     let fake = Arc::new(Fake::console());
     let mut needs_you = three();
-    let root = "The standing topic between the owner and design (roles.md section 10): the owner's notes";
     needs_you["topics"].as_array_mut().unwrap().push(serde_json::json!({
-        "id": 77, "kind": "question", "title": root, "label": root, "asked_by": "design",
+        "id": 77, "kind": "question", "title": "design", "label": "Which row first?", "asked_by": "design",
         "last_at": 1796219000000i64, "work": null, "last_id": 86,
         "direct_role": "design", "direct_thread": null}));
     let mut rt = needs(&fake, PHONE);

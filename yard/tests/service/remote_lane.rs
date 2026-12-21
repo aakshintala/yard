@@ -1,0 +1,176 @@
+use super::*;
+
+use std::io::{BufReader, Write};
+
+use yard::ports::job_runner::remote::{Connection, RemoteJobRunner, no_lane_token};
+use yard::worker::protocol::{Ended, Message};
+
+/// A world whose one host, `lane-host`, runs its jobs through a worker, as
+/// a lane host with a `worker_token` does. Connect the worker with
+/// [`World::connect_remote_lane`] before a tick: until then the host is down.
+pub(super) fn remote_lane_world(name: &str) -> World {
+    let briefs = concat!(env!("CARGO_MANIFEST_DIR"), "/briefs");
+    World::with(name, |text| {
+        text.replacen(
+            "builds = 1\n",
+            "builds = 1\nworker_token = \"keys/lane.token\"\n",
+            1,
+        )
+        .replacen(
+            "[service]\n",
+            "[service]\nworker_listen = \"127.0.0.1:7979\"\n",
+            1,
+        )
+        .replacen(
+            "briefs = \"briefs\"\n",
+            &format!("briefs = {briefs:?}\n"),
+            1,
+        )
+    })
+}
+
+/// A fake `yard worker` for `lane-host`, connected to yardd over a real
+/// socket: it answers each `launch` with `started`, keeps the job's key,
+/// and ends the job at once as failed, so the pass that launched it goes on.
+pub(super) struct RemoteLane {
+    launched: Arc<Mutex<Vec<String>>>,
+}
+
+impl RemoteLane {
+    /// The keys of the jobs yardd launched on this worker, oldest first.
+    pub(super) fn launched(&self) -> Vec<String> {
+        self.launched.lock().unwrap().clone()
+    }
+}
+
+/// What the fake worker says of each job it ran.
+fn failed() -> Ended {
+    Ended {
+        state: JobState::Failed,
+        exit: "exit 1".to_string(),
+        log: "text".to_string(),
+        tokens: None,
+        usage: Usage::default(),
+        output: JobOutput::None,
+        cut: false,
+        files: Vec::new(),
+    }
+}
+
+/// The fake worker's answer to one line from yardd: the lines it writes
+/// back, in order.
+fn answer(message: Message, launched: &Mutex<Vec<String>>) -> Vec<Message> {
+    match message {
+        Message::Launch { id, key, .. } => {
+            launched.lock().unwrap().push(key.clone());
+            let started = Message::Started {
+                id,
+                key: key.clone(),
+                handle: key.clone(),
+                tools: None,
+                nonce: None,
+                head: None,
+            };
+            let finished = Message::Finished {
+                key,
+                ended: failed(),
+            };
+            vec![started, finished]
+        }
+        Message::Result { id, .. } => vec![Message::Reply {
+            id,
+            ok: serde_json::to_value(failed()).unwrap(),
+        }],
+        // No job yet under the key, no tokens, and anything else asked is
+        // done: a cancel, a fetch of a log it does not keep.
+        message => match message.id() {
+            Some(id) => vec![Message::Reply {
+                id,
+                ok: serde_json::Value::Null,
+            }],
+            None => Vec::new(),
+        },
+    }
+}
+
+impl World {
+    /// Connect a fake worker for `lane-host` that has sent its `capacity`,
+    /// listing every repo of the config, and run every pass's jobs through
+    /// it: a [`RemoteJobRunner`] over that connection, with yardd's own
+    /// policy picking the model and filling the brief.
+    pub(super) fn connect_remote_lane(&self) -> RemoteLane {
+        let host = "lane-host";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let yardd = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (worker, _) = listener.accept().unwrap();
+        let connection = Arc::new(Connection::new(host, yardd.try_clone().unwrap()));
+        connection.receive(Message::Capacity {
+            lanes: None,
+            builds: None,
+            jobs: None,
+            repos: self.config().repos.keys().cloned().collect(),
+            only_marked: false,
+            refuse_harness: Vec::new(),
+            check_env: Vec::new(),
+            test_threads: None,
+            os: None,
+            split: false,
+        });
+        // What the worker writes reaches yardd's side of the connection.
+        let receiving = connection.clone();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(yardd);
+            while let Ok(Some(message)) = yard::worker::read(&mut reader) {
+                receiving.receive(message);
+            }
+        });
+        let launched = Arc::new(Mutex::new(Vec::new()));
+        let kept = launched.clone();
+        let mut replies = worker.try_clone().unwrap();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(worker);
+            while let Ok(Some(message)) = yard::worker::read(&mut reader) {
+                for line in answer(message, &kept) {
+                    if replies.write_all(line.line().as_bytes()).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        assert!(self.shared.workers.insert(connection));
+        let tokens = yard::ports::github::live::TokenCache::default();
+        let policy = yard::cli::live_ports(self.config(), Path::new("yard"), None, &tokens)
+            .unwrap()
+            .jobs;
+        *self.lanes.remote.lock().unwrap() = Some(RemoteJobRunner {
+            workers: self.shared.workers.clone(),
+            host: host.to_string(),
+            lane_token: no_lane_token(),
+            policy,
+            review: None,
+            order_review: None,
+            send_mid_run: true,
+        });
+        RemoteLane { launched }
+    }
+}
+
+/// The harness itself: a claimed ticket's first model job goes to the
+/// remote lane worker, through yardd's own policy and the worker protocol.
+#[test]
+fn a_pass_launches_a_model_job_through_the_remote_lane_worker() {
+    let mut world = remote_lane_world("remote-lane");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    let lane = world.connect_remote_lane();
+    assert_eq!(world.tick(), [a]);
+    let launched = lane.launched();
+    assert!(
+        launched
+            .first()
+            .is_some_and(|key| key.starts_with(&format!("{a}-"))),
+        "{launched:?}"
+    );
+    // The fake runner was never asked.
+    assert!(world.lanes.jobs.lock().unwrap().started().is_empty());
+}

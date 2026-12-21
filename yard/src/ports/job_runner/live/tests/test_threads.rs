@@ -61,7 +61,7 @@ fn an_activation_does_not_get_the_hosts_test_threads() {
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 150_000,
-            permission_wait_secs: None,
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
     };

@@ -93,6 +93,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -383,6 +384,7 @@ impl ScriptedWorker {
             check_env: Vec::new(),
             test_threads: None,
             os: None,
+            split: false,
         };
         self.stream.write_all(capacity.line().as_bytes()).unwrap();
     }

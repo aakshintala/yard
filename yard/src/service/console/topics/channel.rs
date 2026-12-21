@@ -11,7 +11,8 @@ use crate::store::{OWNER, Store, StoreError};
 pub enum Channel {
     /// A channel, by its slug.
     Work(String),
-    /// General: no channel and not Direct.
+    /// General: no channel, not Direct and not a yardd notice that needs
+    /// nothing (t-1194).
     General,
     /// A role's page: its Direct threads with the owner and its standing
     /// topic.
@@ -34,25 +35,23 @@ impl Channel {
 struct On {
     roles: Vec<String>,
     channel: Channel,
-    standing: Option<i64>,
 }
 
 impl On {
     fn of(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<On>, StoreError> {
-        let standing = match &channel {
+        match &channel {
             Channel::Work(slug) => match store.work(slug) {
-                Ok(_) => None,
+                Ok(_) => {}
                 Err(StoreError::Board(_)) => return Ok(None),
                 Err(error) => return Err(error),
             },
-            Channel::General => None,
-            Channel::Role(role) if roles.contains(&role.as_str()) => store.standing_topic(role)?,
+            Channel::General => {}
+            Channel::Role(role) if roles.contains(&role.as_str()) => {}
             Channel::Role(_) => return Ok(None),
-        };
+        }
         Ok(Some(On {
             roles: roles.iter().map(|role| role.to_string()).collect(),
             channel,
-            standing,
         }))
     }
 
@@ -62,11 +61,10 @@ impl On {
             Channel::Work(slug) => thread.work.as_ref().is_some_and(|work| work.slug == *slug),
             Channel::General => {
                 let roles: Vec<&str> = self.roles.iter().map(String::as_str).collect();
-                thread.work.is_none() && !thread.direct(&roles)
+                thread.general(&roles)
             }
-            Channel::Role(role) => {
-                thread.direct_with(role) || Some(thread.topic.root.id) == self.standing
-            }
+            // Its standing topic is Direct with it by what it is (t-1257).
+            Channel::Role(role) => thread.direct_with(role),
         }
     }
 }

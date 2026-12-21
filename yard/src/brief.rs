@@ -958,10 +958,14 @@ fn new_on_topic(
             Some(root) => root,
             None => return Ok(None),
         },
-        // A post's subject is the topic it is in.
+        // A post may be in a topic, a root itself, or a standalone notice.
         (SubjectKind::Post, Some(id)) => {
             let post = store.post(id)?;
-            post.topic.unwrap_or(post.id)
+            match post.topic {
+                Some(root) => root,
+                None if store.is_root(&post)? => post.id,
+                None => return Ok(None),
+            }
         }
         _ => return Ok(None),
     };
@@ -2128,8 +2132,13 @@ fn ticket_entries(store: &Store, ticket: TicketId, all: bool) -> Result<Vec<Entr
                 Some(answer),
             )
         }));
+        // A decision post's minted id is carried by the post (t-1231).
+        let posted = store.posted_decisions(ticket)?;
         for decision in store.decisions(ticket)? {
-            if decision.settled() && decision.kind != DecisionKind::OwnerSession {
+            if decision.settled()
+                && decision.kind != DecisionKind::OwnerSession
+                && !posted.contains(&decision.n)
+            {
                 entries.push(decision_entry(&decision, ticket, recorded(&decision), None));
             }
         }

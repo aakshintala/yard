@@ -124,7 +124,7 @@ fn a_subscription_is_stored_listed_and_removed() {
     assert_eq!(push["devices"][0]["failing"], false);
     assert_eq!(
         push["settings"],
-        json!({ "permission": true, "needs_you": true, "alerts": true, "replies": false })
+        json!({ "needs_you": true, "alerts": true, "replies": false })
     );
     assert!(push["public_key"].as_str().unwrap().len() > 80);
     let (code, _) = call(
@@ -242,17 +242,24 @@ fn the_read_gives_the_key_fingerprint_and_its_time() {
     assert!(push.get("fingerprint").is_none() && push.get("made_at").is_none());
 }
 
-/// The four switches are written and read back; an unknown one is refused.
+/// The three switches are written and read back; an unknown one is refused,
+/// and the `permission` an old client sends is dropped unread (t-1184).
 #[test]
 fn the_switches_are_written() {
     let (world, phone) = console("push-settings", true);
-    let settings =
-        json!({ "permission": true, "needs_you": false, "alerts": true, "replies": true });
+    let settings = json!({ "needs_you": false, "alerts": true, "replies": true });
     let (code, reply) = write(&world, &phone.session, "/api/push/settings", &settings);
     assert_eq!(code, "200", "{reply}");
     assert_eq!(
         read(&world, &phone.session, "/api/push")["settings"],
         settings
+    );
+    let old = json!({ "permission": false, "needs_you": true, "alerts": false, "replies": true });
+    let (code, reply) = write(&world, &phone.session, "/api/push/settings", &old);
+    assert_eq!(code, "200", "{reply}");
+    assert_eq!(
+        read(&world, &phone.session, "/api/push")["settings"],
+        json!({ "needs_you": true, "alerts": false, "replies": true })
     );
     let (code, _) = write(
         &world,
@@ -325,7 +332,7 @@ fn a_test_and_the_in_view_header_reach_the_sender() {
         )
         .as_bytes(),
     );
-    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(status(&answer), "401", "{answer}");
     assert!(!world.shared.push.in_view(id, now()), "not signed in");
     let (code, _) = call(&world, &phone.session, "GET", "/api/system", &visible, "");
     assert_eq!(code, "200");

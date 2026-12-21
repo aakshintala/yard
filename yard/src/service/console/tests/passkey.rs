@@ -852,10 +852,15 @@ fn every_method_but_get_and_head_under_api_needs_a_session() {
         status(&request(world.addr, s, "POST", dots, "{}", Some(&signed))),
         "400"
     );
-    // Reads need none, and neither does anything outside /api/.
-    assert_eq!(status(&get(world.addr, "/api/system")), "200");
+    // Reads need a reader too (t-1187), but no assertion; nothing outside
+    // /api/ needs a session.
+    assert_eq!(status(&owner_get(&world, "/api/system")), "200");
     assert_eq!(
         status(&send(world.addr, b"HEAD /api/tickets HTTP/1.1\r\n\r\n")),
+        "401"
+    );
+    assert_eq!(
+        status(&request(world.addr, s, "HEAD", "/api/tickets", "", None)),
         "200"
     );
     assert_eq!(
@@ -1145,7 +1150,7 @@ fn system_lists_live_passkeys_newest_first_with_their_kind() {
     code(&world, "fghij-67890", "key");
     let answer = enrol(world.addr, &key, "fghij-67890");
     assert_eq!(status(&answer), "200", "{answer}");
-    let passkeys = json_body(&get(world.addr, "/api/system"))["passkeys"].clone();
+    let passkeys = json_body(&owner_get(&world, "/api/system"))["passkeys"].clone();
     let labels: Vec<&str> = passkeys
         .as_array()
         .unwrap()
@@ -1171,7 +1176,7 @@ fn system_lists_live_passkeys_newest_first_with_their_kind() {
 
     let id = world.store.owner_credentials().unwrap()[1].id;
     world.store.revoke_owner_credential(id, "admin").unwrap();
-    let passkeys = json_body(&get(world.addr, "/api/system"))["passkeys"].clone();
+    let passkeys = json_body(&owner_get(&world, "/api/system"))["passkeys"].clone();
     assert_eq!(passkeys.as_array().unwrap().len(), 1);
     assert_eq!(passkeys[0]["label"], "phone");
 }
@@ -1184,7 +1189,7 @@ fn system_orders_passkeys_by_creation_time_when_the_clock_stepped_back() {
     code(&world, "fghij-67890", "older");
     let answer = enrol(world.addr, &Authenticator::new(9), "fghij-67890");
     assert_eq!(status(&answer), "200", "{answer}");
-    let passkeys = json_body(&get(world.addr, "/api/system"))["passkeys"].clone();
+    let passkeys = json_body(&owner_get(&world, "/api/system"))["passkeys"].clone();
     let labels: Vec<&str> = passkeys
         .as_array()
         .unwrap()

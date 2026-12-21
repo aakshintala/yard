@@ -1126,12 +1126,19 @@ fn every_park_reason_routes_where_it_did_before_the_repos_role() {
         })
         .collect();
     reasons.push("spend.stopped".to_string());
-    assert_eq!(reasons.len(), 33, "{reasons:?}");
+    assert_eq!(reasons.len(), 34, "{reasons:?}");
     for repo in ["aakshintala/yard", "aakshintala/fiber"] {
         for reason in &reasons {
+            // `plan_review` is new in t-1260, so no old default exists: no
+            // role's `parks` list names it, and it goes to the repo's role.
+            let expected = if reason == "plan_review" {
+                config.repo_role(repo).unwrap().to_string()
+            } else {
+                before(reason)
+            };
             assert_eq!(
                 routing.taker_in(reason, None, Some(repo)),
-                before(reason),
+                expected,
                 "{reason} on {repo}"
             );
         }

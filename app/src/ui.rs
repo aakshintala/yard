@@ -45,6 +45,13 @@ macro_rules! screens {
                 $(Screen::$variant(s) => $module::view(s, k, back, device),)*
             }
         }
+
+        /// The screen's name, as the report on how the app last ended names the one in front.
+        fn name(screen: &Screen) -> &'static str {
+            match screen {
+                $(Screen::$variant(_) => stringify!($variant),)*
+            }
+        }
     };
 }
 
@@ -96,9 +103,9 @@ pub mod mac;
 mod mac_box;
 pub mod mark;
 mod measure;
+mod moved;
 mod new_thread;
 mod notify;
-mod notify_buttons;
 mod owner_cards;
 mod pause;
 mod phone_box;
@@ -110,6 +117,8 @@ pub mod signin;
 pub mod split;
 mod system_page;
 
+#[cfg(test)]
+mod find_lint_tests;
 #[cfg(test)]
 mod foot_tests;
 #[cfg(test)]
@@ -278,6 +287,8 @@ pub struct State {
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
     notice: Option<(String, f64)>,
+    /// The built-in console host, while the moved-console notice offers it (`moved`).
+    pub(crate) moved: Option<String>,
     /// This device's notifications: the permission and the address sent.
     notify: notify::Status,
     /// iPhone's box that is focused, drawn as a card with the tab bar hidden (`phone_box`).
@@ -350,7 +361,9 @@ impl State {
         device: Device,
         handle: Option<AppHandle<State>>,
     ) -> State {
-        let screen = match crate::prefs::get::<String>(&prefs, ORIGIN) {
+        let kept = crate::prefs::get::<String>(&prefs, ORIGIN);
+        let moved = moved::check(kept.as_deref(), device.info.console_host.as_deref());
+        let screen = match kept {
             Some(origin) => Screen::Home(home::Home::loading(origin)),
             None => Screen::Field(field::Field::new("")),
         };
@@ -371,6 +384,7 @@ impl State {
             ended: crate::ended::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
+            moved,
             notify: notify::Status::default(),
             boxed: None,
             opened_focus: None,
@@ -456,6 +470,7 @@ impl State {
         &self
             .screens
             .iter()
+            // find-ok: push adds a screen with its id and prune drops only ids off the stack.
             .find(|(i, _)| *i == id)
             .expect("every id on the stack has its screen")
             .1
@@ -471,6 +486,7 @@ impl State {
         &mut self
             .screens
             .iter_mut()
+            // find-ok: push adds a screen with its id and prune drops only ids off the stack.
             .find(|(i, _)| *i == id)
             .expect("every id on the stack has its screen")
             .1
@@ -662,7 +678,9 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
     st.hidden = !visible;
     crate::ended::front(visible);
     if visible {
+        signin::forward(st);
         notify::refresh(st);
+        home::foreground(st);
     }
     channel::direct::check(st);
 }
@@ -671,7 +689,9 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
 fn front(st: &mut State, focused: bool, _: &mut Tx) {
     st.behind = !focused;
     if focused {
+        signin::forward(st);
         notify::refresh(st);
+        home::foreground(st);
     }
     channel::direct::check(st);
 }
@@ -698,6 +718,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= channel::seek(st, tx);
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
+    crate::ended::tick(name(st.top()));
     mac::sync(st);
     changed |= shelf::sync(st);
     if home::pulled(st) {
@@ -820,7 +841,8 @@ pub(crate) fn check(c: Checkbox, label: String, k: &Kit) -> El {
 }
 
 /// Runs `work` off the UI thread and lands what it gives with `done`. Returns false when it
-/// could not start (a `--snap` run, or no thread to run on), and then nothing lands.
+/// could not start (a `--snap` run, or no thread to run on), and then nothing lands. A read in it
+/// answered 401 `sign_in` opens the sign-in sheet (`signin::read_refused`).
 fn run<T: Send + 'static>(
     st: &mut State,
     work: impl FnOnce(&dyn Fetch) -> T + Send + 'static,
@@ -830,10 +852,16 @@ fn run<T: Send + 'static>(
         return false;
     };
     let fetch = Arc::clone(&st.fetch);
+    let signed = signin::signed(st);
     rune::task::spawn("read", move || {
-        let answer = work(&*fetch);
+        let watch = signin::Watch::new(&*fetch);
+        let answer = work(&watch);
+        let refused = watch.refused();
         handle.update(move |st, tx| {
             done(st, answer, tx);
+            if refused {
+                signin::read_refused(st, signed);
+            }
             #[cfg(test)]
             {
                 st.ran += 1;
@@ -852,7 +880,8 @@ pub fn open_about(st: &mut State) {
 }
 
 /// Makes a read off the UI thread with `get`, given the origin, and lands the answer with
-/// `done`, unless another read has started since.
+/// `done`, unless another read has started since. A 401 `sign_in` opens the sign-in sheet, as
+/// it does for a write (`signin::read_refused`).
 fn read<T: Send + 'static>(
     st: &mut State,
     origin: String,
@@ -866,15 +895,22 @@ fn read<T: Send + 'static>(
     };
     let fetch = Arc::clone(&st.fetch);
     let work_origin = origin.clone();
+    let signed = signin::signed(st);
     let spawned = rune::task::spawn("read", move || {
-        let answer = get(&*fetch, &work_origin);
+        let watch = signin::Watch::new(&*fetch);
+        let answer = get(&watch, &work_origin);
+        let refused = watch.refused();
         handle.update(move |st, _| {
             #[cfg(test)]
             {
                 st.landed += 1;
             }
+            // A read another has superseded lands nothing and asks nothing.
             if st.attempt == attempt {
                 done(st, work_origin, answer);
+                if refused {
+                    signin::read_refused(st, signed);
+                }
             }
         });
         #[cfg(test)]
@@ -1047,6 +1083,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     thread::menu::layer(st, &k, cx, &mut layer);
     thread::bar::moving::layer(st, &k, &mut layer);
     setting::layer(st, &k, &mut layer);
+    moved::sheet(st, &k, cx.window_size().0, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     thread::rail::layer(st, &k, cx, &mut layer);
     enrol::sheet(st, &k, cx.window_size().0, &mut layer);
@@ -1390,16 +1427,8 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     let count = handle.clone();
     // A press on a notification, set before the app runs so the one that launched it comes too.
     let pressed = handle.clone();
-    crate::platform::notify::on_press(move |press| {
-        use crate::platform::notify::Press;
-        pressed.update(move |st, _| match press {
-            Press::Open(thread) => notify::pressed(st, thread),
-            Press::Answer {
-                allow,
-                card,
-                origin,
-            } => notify_buttons::pressed(st, allow, card, origin),
-        });
+    crate::platform::notify::on_press(move |thread| {
+        pressed.update(move |st, _| notify::pressed(st, thread));
     });
     app.init(move || {
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));

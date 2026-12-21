@@ -71,9 +71,6 @@ pub enum Target {
     /// [`Target::of`] names the path [`Target::React`]; the route makes a
     /// `DELETE` of it this.
     Unreact(String),
-    /// `POST /api/permissions/{id}`: the owner's answer to a tool call a
-    /// role's session asked for (harness.md, H12; D-283-1, 3).
-    Permission(String),
     /// `POST /api/settings`: the owner's `yard set` (console-api.md,
     /// Amendment 13). `Console` answers it, not [`run`].
     Settings,
@@ -111,7 +108,6 @@ impl Target {
         let parts: Vec<&str> = rest.split('/').collect();
         match parts[..] {
             ["files", id] => return Some(Target::File(id.to_string())),
-            ["permissions", id] => return Some(Target::Permission(id.to_string())),
             ["passkeys", id] => return Some(Target::Passkey(id.to_string())),
             ["needs-you", "dismiss"] => return Some(Target::Dismiss),
             ["general", "shelf"] => return Some(Target::Shelve(None)),
@@ -437,23 +433,6 @@ struct Seen {
 #[serde(deny_unknown_fields)]
 struct Nothing {}
 
-/// The body of `POST /api/permissions/{id}`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PermissionAnswer {
-    answer: Allowing,
-    /// Told to the session with a deny; an allow keeps none.
-    #[serde(default)]
-    note: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Allowing {
-    Allow,
-    Deny,
-}
-
 /// `POST /api/decisions/{id}/end`: why it is over, when the owner says.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -705,7 +684,7 @@ pub fn run(
         Target::ShelfItem(_) => Err(Refusal::new(405, "Method Not Allowed")),
         Target::Dismiss => {
             let Dismiss { topics } = parse(body)?;
-            let dismissed = store.dismiss_alerts(&topics)?;
+            let dismissed = store.dismiss_waiting(&topics)?;
             let text = format!("Dismissed {dismissed} alerts");
             Ok((
                 json!({ "ok": true, "text": text, "dismissed": dismissed }),
@@ -808,28 +787,6 @@ pub fn run(
                 .map_err(not_parked)?;
             let text = format!("{ticket}'s park moved to {to}");
             Ok((json!({ "ok": true, "text": text }), None))
-        }
-        Target::Permission(id) => {
-            let PermissionAnswer { answer, note } = parse(body)?;
-            let id: i64 = id.parse().map_err(|_| {
-                Refusal::new(404, format!("permission request {id} does not exist"))
-            })?;
-            let allow = matches!(answer, Allowing::Allow);
-            let request = store
-                .answer_permission(id, allow, note.as_deref(), OWNER)
-                .map_err(|error| match error {
-                    StoreError::PermissionAnswered(_) => {
-                        Refusal::coded(409, "answered", &error.to_string())
-                    }
-                    StoreError::NoPermission(_) => Refusal::new(404, error.to_string()),
-                    error => error.into(),
-                })?;
-            let text = match allow {
-                true => "Allowed",
-                false => "Denied",
-            };
-            let reply = json!({ "ok": true, "text": text, "state": request.state });
-            Ok((reply, None))
         }
         Target::Retract(name) => {
             let Nothing {} = parse(body)?;
@@ -1198,6 +1155,19 @@ fn answer_write(
         error => error,
     })?;
     if !topic.open {
+        // A card its ticket's close or its role withdrew is told apart from
+        // one an answer settled (console-api.md, Errors, 409).
+        let withdrawn = topic
+            .settled_by
+            .as_ref()
+            .is_some_and(|post| crate::store::resolves(post) && post.body.starts_with("Withdrawn"));
+        if withdrawn {
+            return Err(Refusal::coded(
+                409,
+                "withdrawn",
+                &format!("question {} was withdrawn", topic.root.id),
+            ));
+        }
         return Err(StoreError::Settled(topic.root.id).into());
     }
     // `{id}` names a question inside the thread, or any post of a

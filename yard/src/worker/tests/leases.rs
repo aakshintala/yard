@@ -173,6 +173,29 @@ fn the_workers_capacity_carries_its_test_threads() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// D-1254-1: the worker's `capacity` says whether its runner runs jobs as
+/// another user (`split`), which a stop while the host is down reads: false
+/// on a one-user host, true once the runner is another user.
+#[test]
+fn the_workers_capacity_says_whether_its_runner_is_another_user() {
+    for split in [false, true] {
+        let dir = temp_dir("capacity-split");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let worker = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());
+        worker.pretend_split.store(split, Ordering::SeqCst);
+        serve_in_thread(worker.clone());
+        let (mut yardd, _) = accept_with(&listener, 7200, Vec::new());
+        let sent = yardd.until("the worker's capacity", |line| match line {
+            Message::Capacity { split, .. } => Some(split),
+            _ => None,
+        });
+        assert_eq!(sent, split);
+        yardd.drop_connection();
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
+
 #[test]
 fn the_worker_starts_on_git_2_40_or_later_and_refuses_an_older_one() {
     assert!(git_new_enough("git version 2.40.0\n").is_ok());

@@ -1,7 +1,8 @@
 //! A message to a running session (yard/docs/design/harness.md section 2),
 //! with a stand-in harness that reads its standard input as Claude Code's
 //! stream-json and replays each message it reads, as the real one does
-//! with `--replay-user-messages`. No model is started.
+//! with `--replay-user-messages`, and a stand-in `cursor-agent`, which
+//! takes no message mid-run. No model is started.
 
 #[path = "../../src/testing/hermetic.rs"]
 mod hermetic;
@@ -83,7 +84,6 @@ fn spec(dir: &Path) -> Spec {
         tool_idle: Duration::from_secs(60),
         deadline: None,
         grace: Duration::from_secs(2),
-        prompt_tool: None,
         keep_days: None,
         compact_tokens: None,
         startup: None,
@@ -403,6 +403,119 @@ fn a_message_during_a_retried_attempt_is_held_and_read_in_it() {
     assert_eq!(done.status, "DONE");
     assert_eq!(texts(&dir, "2.read"), ["while it retries"]);
     assert_eq!(handle.send("after"), Sent::Ended);
+}
+
+/// A scratch dir with a stand-in `cursor-agent`. `--version` prints a
+/// version. Attempt N writes its argv to `N.argv` and its whole standard
+/// input to `N.stdin` (Cursor reads the prompt to its end), then runs
+/// `N.sh`, which has `tool` (a shell call starts), `answered` (its result),
+/// `result <text>`, `mark <name>` and `wait_for <name>` to hand.
+fn fake_cursor() -> PathBuf {
+    let dir = hermetic::temp_path("harness-send-cursor");
+    std::fs::create_dir_all(&dir).unwrap();
+    let script = dir.join("cursor-agent");
+    std::fs::write(
+        &script,
+        r#"#!/bin/sh
+d="$(dirname "$0")"
+if [ "$1" = "--version" ]; then echo "2026.12.01-stub"; exit 0; fi
+n=$(( $(cat "$d/count" 2>/dev/null || echo 0) + 1 ))
+echo $n > "$d/count"
+printf '%s\n' "$@" > "$d/$n.argv"
+cat > "$d/$n.stdin"
+say() { printf '%s\n' "$1"; }
+mark() { : > "$d/$1"; }
+wait_for() { while [ ! -f "$d/$1" ]; do sleep 0.02; done; }
+call='"call_id":"t'$n'","session_id":"c-1","tool_call":{"shellToolCall":{"args":{"command":"true"}'
+tool() { say '{"type":"tool_call","subtype":"started",'"$call"'}}}'; }
+answered() { say '{"type":"tool_call","subtype":"completed",'"$call"',"result":{"success":{"interleavedOutput":""}}}}}'; }
+result() {
+  printf '{"type":"result","subtype":"success","is_error":false,"result":"%s","session_id":"c-1"}\n' "$1"
+}
+say '{"type":"system","subtype":"init","session_id":"c-1","model":"Composer 2.5"}'
+[ -f "$d/$n.sh" ] && . "$d/$n.sh"
+exit 0
+"#,
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    dir
+}
+
+fn cursor_spec(dir: &Path) -> Spec {
+    Spec {
+        driver: Driver::Cursor,
+        program: dir.join("cursor-agent").display().to_string(),
+        model: "composer-2.5".into(),
+        ..spec(dir)
+    }
+}
+
+/// Cursor takes no message mid-run: one sent during a tool call is `held`
+/// at once, and every message held is given, in order, in one more turn of
+/// the same session, whose result is the run's.
+#[test]
+fn a_message_to_a_cursor_run_is_held_and_given_in_one_more_turn() {
+    let _serial = serial();
+    let dir = fake_cursor();
+    script(
+        &dir,
+        1,
+        "tool\nmark in-tool\nwait_for sent\nanswered\nresult 'first\\n\\nSTATUS: DONE'\n",
+    );
+    script(&dir, 2, "result 'second\\n\\nSTATUS: DONE'\n");
+    let handle = Handle::default();
+    let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let run = {
+        let (s, h, told) = (
+            cursor_spec(&dir),
+            handle.clone(),
+            std::sync::Arc::clone(&told),
+        );
+        std::thread::spawn(move || {
+            harness::run(&s, &h, &mut |e| {
+                if let harness::Event::Told(text) = e {
+                    told.lock().unwrap().push(text.clone());
+                }
+            })
+        })
+    };
+    wait_for(&dir, "in-tool");
+    assert_eq!(handle.send("one"), Sent::Held);
+    assert_eq!(handle.send("two"), Sent::Held);
+    mark(&dir, "sent");
+    let done = run.join().unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(dir.join("count")).unwrap().trim(),
+        "2"
+    );
+    let argv = std::fs::read_to_string(dir.join("2.argv")).unwrap();
+    assert!(argv.ends_with("--resume\nc-1\n"), "{argv}");
+    let held = harness::held_prompt(&["one".into(), "two".into()], true);
+    assert_eq!(std::fs::read_to_string(dir.join("2.stdin")).unwrap(), held);
+    assert_eq!(told.lock().unwrap().last(), Some(&held));
+    assert_eq!(done.last.text, "second\n\nSTATUS: DONE");
+    assert_eq!(done.status, "DONE");
+    assert_eq!(done.retries, 0);
+    assert_eq!(handle.send("after"), Sent::Ended);
+}
+
+/// A message to a Cursor run that has ended is `ended`, and starts no turn.
+#[test]
+fn a_message_to_an_ended_cursor_run_answers_ended() {
+    let _serial = serial();
+    let dir = fake_cursor();
+    script(&dir, 1, "result 'ok\\n\\nSTATUS: DONE'\n");
+    let handle = Handle::default();
+    let done = harness::run(&cursor_spec(&dir), &handle, &mut |_| {});
+    assert_eq!(done.status, "DONE");
+    assert_eq!(handle.send("too late"), Sent::Ended);
+    assert_eq!(
+        std::fs::read_to_string(dir.join("count")).unwrap().trim(),
+        "1"
+    );
 }
 
 /// The run in harness.md's Evidence, repeated through the channel: the real

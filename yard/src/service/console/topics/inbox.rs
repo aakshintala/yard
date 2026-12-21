@@ -53,7 +53,7 @@ pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
             let last = thread.last();
             let mut value = thread_summary(store, roles, thread)?;
             value["place"] = json!(thread.place());
-            value["last"] = json!({ "by": last.sender, "line": last.headline() });
+            value["last"] = json!({ "by": last.sender, "line": thread.line_of(last) });
             direct(store, thread, true, &mut value)?;
             Ok(value)
         })
@@ -82,7 +82,7 @@ pub(super) fn direct(
         value["last_id"] = json!(last.id);
     }
     if unread && role.is_some() {
-        value["last"] = json!({ "by": last.sender, "line": last.headline() });
+        value["last"] = json!({ "by": last.sender, "line": thread.line_of(last) });
     }
     let top = thread
         .dm

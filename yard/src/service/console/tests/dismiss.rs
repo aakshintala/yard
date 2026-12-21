@@ -5,7 +5,7 @@ use super::passkey::{Authenticator, enrolled_with, request};
 use super::tickets::{json_of, ticket};
 use super::*;
 use crate::store::cards::Card;
-use crate::store::{Asked, NewPost, PermissionAsk, PostFilter, PostKind};
+use crate::store::{NewPost, PostFilter, PostKind};
 
 fn dismiss(world: &World, phone: &Authenticator, body: &str) -> (String, Value) {
     let answer = request(
@@ -130,21 +130,9 @@ fn a_dismissed_alert_leaves_needs_you_and_a_later_resolution_still_clears_it() {
 }
 
 #[test]
-fn a_question_a_park_or_a_permission_is_refused_and_nothing_is_written() {
+fn a_park_or_a_permission_is_refused_and_nothing_is_written() {
     let (world, phone) = enrolled_with("dismiss-refused", false);
     let alert = alert(&world, "stale:1", "A park has waited 4 hours");
-    let question = world
-        .store
-        .new_post(&NewPost {
-            sender: "flywheel".to_string(),
-            addressee: Some("owner".to_string()),
-            kind: PostKind::Question,
-            ticket: None,
-            reply_to: None,
-            body: "Ship it?".to_string(),
-        })
-        .unwrap()
-        .id;
     // A park the owner takes.
     let parked = ticket(&world, "o/r", "Fix it", "", None);
     let payload = json!({"step": "build", "reason": "ci_failed", "seen": "red", "logs": []});
@@ -163,39 +151,13 @@ fn a_question_a_park_or_a_permission_is_refused_and_nothing_is_written() {
         .unwrap()
         .expect("the park's notice")
         .id;
-    // A permission request's thread.
-    let activation =
-        crate::store::journal_tests::running(&world.store, "flywheel", "topic:1", None);
-    let ask = PermissionAsk {
-        activation,
-        tool: "Bash".to_string(),
-        input: "git push origin v1.2".to_string(),
-        removed: 1,
-        reason: "The release needs the tag pushed.".to_string(),
-        session: None,
-        input_hash: "h".to_string(),
-    };
-    let Asked::Waiting(request) = world.store.ask_permission(&ask, 600_000, 5).unwrap() else {
-        panic!("over the limit");
-    };
-    let permission = request.post.unwrap();
     let before = needs_you(&world);
-    for id in [alert, question, permission] {
-        assert!(before.contains(&id), "{id} in {before:?}");
-    }
+    assert!(before.contains(&alert), "{alert} in {before:?}");
     let posts = all_posts(&world);
 
     for (what, body) in [
         ("empty", r#"{"topics": []}"#.to_string()),
-        (
-            "question",
-            format!(r#"{{"topics": [{alert}, {question}]}}"#),
-        ),
         ("park", format!(r#"{{"topics": [{alert}, {park}]}}"#)),
-        (
-            "permission",
-            format!(r#"{{"topics": [{alert}, {permission}]}}"#),
-        ),
         ("no post", format!(r#"{{"topics": [{alert}, 9999]}}"#)),
     ] {
         let (code, value) = dismiss(&world, &phone, &body);
@@ -321,4 +283,140 @@ fn a_reply_after_a_dismissal_is_unread_again() {
         .unwrap();
     let read = json_of(&world, &format!("/api/topics/{one}"));
     assert_eq!(read["unread"], json!(true), "{read}");
+}
+
+/// t-1188: a question withdrawn because its ticket closed leaves Needs you
+/// with no answer recorded, and the owner's answer to it after is 409.
+#[test]
+fn a_withdrawn_question_leaves_needs_you_and_refuses_an_answer() {
+    let (world, phone) = enrolled_with("withdrawn-question", false);
+    let id = ticket(&world, "o/r", "Lock-screen buttons", "", None);
+    let post = world
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Question,
+            ticket: Some(id),
+            reply_to: None,
+            body: "Test the buttons".to_string(),
+        })
+        .unwrap();
+    let card = super::writes::example_card().to_string();
+    let question = world.store.put_card(post, &card).unwrap().id;
+    assert!(needs_you(&world).contains(&question));
+
+    let line = crate::store::withdrawn_line(id, Some("buttons removed"));
+    let withdrawn = world.store.withdraw_questions(id, &line).unwrap();
+
+    assert_eq!(withdrawn, vec![question]);
+    assert!(!needs_you(&world).contains(&question));
+    let path = format!("/api/questions/{question}/answer");
+    let body = json!({"source": "skip", "values": {
+        "day": "2026-12-10", "hosts": ["box"], "note": ""}})
+    .to_string();
+    let answer = request(world.addr, Some(&phone.session), "POST", &path, &body, None);
+    assert_eq!(status(&answer), "409", "{}", self::body(&answer));
+    let refused: Value = serde_json::from_str(self::body(&answer)).unwrap();
+    assert_eq!(refused["error"], "withdrawn", "{refused}");
+    let topic = world.store.topic(question).unwrap();
+    assert!(
+        topic
+            .replies
+            .iter()
+            .all(|post| post.kind != PostKind::Answer)
+    );
+    assert_eq!(
+        topic.replies.last().unwrap().body,
+        format!("Withdrawn: {id} closed: buttons removed")
+    );
+    let read = json_of(&world, &format!("/api/topics/{question}"));
+    assert_eq!(
+        read["resolution"],
+        format!("Withdrawn: {id} closed: buttons removed"),
+        "{read}"
+    );
+}
+
+/// t-1188, D-1188-1: the owner dismisses a waiting question, ticket or none,
+/// without answering it: it leaves Needs you, the thread says "Dismissed by
+/// the owner", nothing is recorded as an answer, and an answer to it after is
+/// 409. A dismiss that names a post that is neither alert nor question to the
+/// owner writes nothing.
+#[test]
+fn the_owner_dismisses_a_waiting_question_without_answering_it() {
+    let (world, phone) = enrolled_with("dismiss-question", false);
+    let ask = |ticket: Option<TicketId>| {
+        let post = world
+            .store
+            .new_post(&NewPost {
+                sender: "surveyor".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Question,
+                ticket,
+                reply_to: None,
+                body: "Test the buttons".to_string(),
+            })
+            .unwrap();
+        let card = super::writes::example_card().to_string();
+        world.store.put_card(post, &card).unwrap().id
+    };
+    let ticketless = ask(None);
+    let kept = ask(None);
+    assert!(needs_you(&world).contains(&ticketless));
+
+    let (code, value) = dismiss(&world, &phone, &json!({"topics": [ticketless]}).to_string());
+    assert_eq!(code, "200", "{value}");
+    assert_eq!(value["dismissed"], 1, "{value}");
+    assert!(!needs_you(&world).contains(&ticketless));
+    assert!(needs_you(&world).contains(&kept));
+    let topic = world.store.topic(ticketless).unwrap();
+    assert!(!topic.open);
+    assert_eq!(topic.replies.last().unwrap().body, "Dismissed by the owner");
+    assert!(
+        topic
+            .replies
+            .iter()
+            .all(|post| post.kind != PostKind::Answer)
+    );
+    // The thread read carries the line, so the card shows it with no later post loaded.
+    let read = json_of(&world, &format!("/api/topics/{ticketless}"));
+    assert_eq!(read["resolution"], "Dismissed by the owner", "{read}");
+    assert_eq!(
+        json_of(&world, &format!("/api/topics/{kept}"))["resolution"],
+        Value::Null
+    );
+
+    // The answer after is refused as settled.
+    let path = format!("/api/questions/{ticketless}/answer");
+    let body = json!({"source": "skip", "values": {
+        "day": "2026-12-10", "hosts": ["box"], "note": ""}})
+    .to_string();
+    let answer = request(world.addr, Some(&phone.session), "POST", &path, &body, None);
+    assert_eq!(status(&answer), "409", "{}", self::body(&answer));
+
+    // A dismissed question named again changes nothing, and a post that is no
+    // alert or question to the owner refuses the whole dismiss.
+    let (_, again) = dismiss(&world, &phone, &json!({"topics": [ticketless]}).to_string());
+    assert_eq!(again["dismissed"], 0, "{again}");
+    let note = world
+        .store
+        .new_post(&NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("flywheel".to_string()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "A note".to_string(),
+        })
+        .unwrap();
+    let before = all_posts(&world);
+    let (code, _) = dismiss(
+        &world,
+        &phone,
+        &json!({"topics": [kept, note.id]}).to_string(),
+    );
+    assert_eq!(code, "400");
+    assert!(needs_you(&world).contains(&kept));
+    assert_eq!(all_posts(&world), before);
 }

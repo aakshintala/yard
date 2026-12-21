@@ -59,6 +59,9 @@ struct FakeLanes {
     /// A host whose worker is gone: reading its worktree or stopping a job
     /// there says `HostDown`.
     host_down: Mutex<Option<String>>,
+    /// The runner a pass's jobs go to in place of `jobs`: a remote lane
+    /// worker's, once a test connects one (`remote_lane`).
+    remote: Mutex<Option<yard::ports::job_runner::remote::RemoteJobRunner>>,
 }
 
 impl Lanes for FakeLanes {
@@ -75,11 +78,16 @@ impl Lanes for FakeLanes {
             .with_routing(self.config.park_routing());
         let github = self.github.lock().unwrap();
         let jobs = self.jobs.lock().unwrap();
+        let remote = self.remote.lock().unwrap();
+        let jobs: &dyn JobRunner = match &*remote {
+            Some(remote) => remote,
+            None => &*jobs,
+        };
         let git = self.git.lock().unwrap();
         let ports = Ports {
             store: &store,
             github: &*github,
-            jobs: &*jobs,
+            jobs,
             git: &*git,
         };
         let host = shared.host_of(ticket, &self.config);
@@ -317,6 +325,7 @@ impl World {
             errors: AtomicU32::new(0),
             stop_errors: AtomicU32::new(0),
             host_down: Mutex::new(None),
+            remote: Mutex::new(None),
         });
         let shared = Arc::new(Shared::new(1));
         let dispatcher =
@@ -508,9 +517,6 @@ use job_cap::job_world;
 mod release_hold;
 use release_hold::{to_flywheel, waits_with};
 
-#[path = "service/prompt.rs"]
-mod prompt;
-
 #[path = "service/run_mark.rs"]
 mod run_mark;
 
@@ -519,3 +525,7 @@ mod close_now;
 
 #[path = "service/lost_jobs.rs"]
 mod lost_jobs;
+
+#[path = "service/remote_lane.rs"]
+mod remote_lane;
+use remote_lane::remote_lane_world;

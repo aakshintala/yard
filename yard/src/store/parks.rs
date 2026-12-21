@@ -155,6 +155,7 @@ pub fn is_annotation(name: &str) -> bool {
         crate::dispatcher::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
         super::TICKET_RUN_MARKED,
+        super::TICKET_SUMMARY,
         WIP_SAVED,
         WIP_FAILED,
         PARKED_SAVE_FAILED,
@@ -500,12 +501,30 @@ impl Store {
     /// The store with the `[forms.<name>]` and each repo's `split_lines` of `config`.
     pub fn with_forms(mut self, config: &crate::config::Config) -> Store {
         self.forms = config.pipelines.forms.clone();
+        self.pipelines = Some((
+            config.pipelines.clone(),
+            config
+                .repos
+                .iter()
+                .map(|(name, repo)| (name.clone(), repo.pipeline.clone()))
+                .collect(),
+        ));
         self.split_lines = config
             .repos
             .iter()
             .map(|(name, repo)| (name.clone(), repo.split_lines))
             .collect();
         self
+    }
+
+    /// The `max_round` the pipeline `ticket` runs gives now: `Some(None)`
+    /// when it has none, `None` when this store holds no config to say.
+    pub fn current_max_round(&self, ticket: TicketId) -> Option<Option<u32>> {
+        let (loaded, settings) = self.pipelines.as_ref()?;
+        let row = self.ticket(ticket).ok()?;
+        let setting = settings.get(&row.repo).cloned().flatten();
+        let pipeline = loaded.for_kind(setting.as_ref(), row.kind);
+        Some(pipeline.rounds_limit().max_round)
     }
 
     /// `report` with the `environment_hints` of `repo` added. The one place a
@@ -681,7 +700,15 @@ impl Store {
             replaces,
             ..super::NewReach::default()
         };
-        self.new_post_with(&new, &[], (None, None), Some(&reach))
+        self.joined(|| {
+            let post = self.new_post_with(&new, &[], (None, None), Some(&reach))?;
+            self.conn.execute(
+                "INSERT INTO ticket_note_sequences (post, after_seq)
+                 SELECT ?1, COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?2",
+                params![post.id, ticket.0],
+            )?;
+            Ok(post)
+        })
     }
 
     /// A park thread as `yardd` opened one before t-697: a `park` root from
@@ -955,7 +982,7 @@ impl Store {
                 }
                 let detail = self.park_body(row, &reason, count)?;
                 let card = self.park_card(row, &reason, &taker, None, detail)?;
-                self.yardd_post(
+                let post = self.yardd_post(
                     Some(row.ticket),
                     &taker,
                     PostKind::Park,
@@ -963,6 +990,7 @@ impl Store {
                     (&card.body(), card.parked_detail()),
                     &card.first,
                 )?;
+                self.record_park_alert(post.id, row)?;
             }
         }
         Ok(())
@@ -1168,7 +1196,7 @@ impl Store {
             at: self.now(),
         };
         let card = self.park_card(&stop, &reason, to, Some(&moved), detail)?;
-        self.yardd_post(
+        let post = self.yardd_post(
             Some(ticket),
             to,
             PostKind::Park,
@@ -1176,6 +1204,7 @@ impl Store {
             (&card.body(), card.parked_detail()),
             &card.first,
         )?;
+        self.record_park_alert(post.id, &stop)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -1542,6 +1571,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "pipeline_changed" => "Its pipeline changed under it: place it at a node",
         "evicted" => "Its lane went to the fix of a red main; yardd gives it back",
         "too_big" => "The change is too big: split it, or rule that it stays whole",
+        "plan_review" => "Its plan waits on your review: accept, rule, split or replan",
         _ => "Work stopped and needs a decision",
     }
 }

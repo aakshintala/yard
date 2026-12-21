@@ -71,9 +71,12 @@ impl Shape {
     /// The next round, about to start, under the limit of the pipeline's
     /// rounds node.
     pub(crate) fn starting(self, facts: &Facts) -> Rounds {
+        let admitted_from = facts
+            .acknowledged_fixes
+            .map(|fixes| self.rounds_before + fixes + 1);
         self.pipeline
             .rounds_limit()
-            .starting(self.round(facts) + 1, facts.acknowledged)
+            .starting_admitted(self.round(facts) + 1, admitted_from)
     }
 }
 
@@ -200,7 +203,12 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 if facts.fix_owed == Some(ParkReason::CiFailed) && ci_failing(pr) =>
             {
                 rounds = shape.starting(facts);
-                Position::Run(Step::Fix)
+                let limit = shape.pipeline.rounds_limit();
+                if limit.past_max(rounds.round) {
+                    park(Step::Fix, limit.reason, limit.past_max_seen(rounds.round))
+                } else {
+                    Position::Run(Step::Fix)
+                }
             }
             Step::WaitCi => judge_ci(facts, pr),
             // Review may run on a read that says "wait" once CI passed on the
@@ -355,11 +363,25 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             }
             Step::Fix => {
                 rounds = shape.starting(facts);
-                rounds.stop &= facts.fix_owed.is_none();
-                if rounds.stop {
+                let limit = shape.pipeline.rounds_limit();
+                // A ruling's owed round starts past an unacknowledged
+                // limit, never past `max_round` (D-1199-1).
+                let past_max = limit.past_max(rounds.round);
+                rounds.stop &= facts.fix_owed.is_none() || past_max;
+                if rounds.stop && past_max {
                     park(
                         Step::Fix,
-                        shape.pipeline.rounds_limit().reason,
+                        limit.reason,
+                        format!(
+                            "{}; open findings: {}",
+                            limit.past_max_seen(rounds.round),
+                            ids(&facts.open_findings)
+                        ),
+                    )
+                } else if rounds.stop {
+                    park(
+                        Step::Fix,
+                        limit.reason,
                         format!(
                             "round {} would start and no role has acknowledged; open findings: {}",
                             rounds.round,
@@ -372,14 +394,17 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             }
             // A `park` node parks the ticket with its reason.
             Step::Park => match shape.pipeline.park_due(shape, facts) {
-                Some(node) => park(
-                    Step::Park,
-                    node.reason.unwrap_or(ParkReason::JobFailed),
-                    format!(
+                Some(node) => {
+                    let reason = node.reason.unwrap_or(ParkReason::JobFailed);
+                    let mut seen = format!(
                         "the {} node of pipeline {} parks the ticket; an unpark continues it",
                         node.name, shape.pipeline.name
-                    ),
-                ),
+                    );
+                    if reason == ParkReason::PlanReview {
+                        seen.push_str(&plan_review_seen(facts));
+                    }
+                    park(Step::Park, reason, seen)
+                }
                 None => Position::Run(Step::Park),
             },
             // A node's own `limit` parks the ticket when its work has run
@@ -391,6 +416,18 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
         }
     };
     Derived { position, rounds }
+}
+
+/// What a `plan_review` park adds to its `seen`: the plan as posted and
+/// `plan_verify`'s last result (t-1260).
+fn plan_review_seen(facts: &Facts) -> String {
+    let verify = match facts.plan_verdicts.last() {
+        None => "no plan_verify ran".to_string(),
+        Some(true) => "plan_verify passed".to_string(),
+        Some(false) => format!("plan_verify found: {}", facts.plan_findings.join("; ")),
+    };
+    let plan = facts.plan.as_deref().unwrap_or("(no plan on record)");
+    format!("\n\n{verify}\n\nThe plan:\n{plan}")
 }
 
 /// The first step the record does not show as done: the walk of the default

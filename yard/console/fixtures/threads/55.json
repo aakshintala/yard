@@ -16,7 +16,9 @@
   "last": "One sighting so far. Watching it.",
   "closed_at": null,
   "closed_by": null,
+  "resolution": null,
   "work": "flaky-tests",
+  "place": "#flaky-tests",
   "headline": "One sighting so far. Watching it.",
   "subscribers": [
     "flywheel"

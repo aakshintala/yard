@@ -40,6 +40,13 @@ struct Tickets {
 pub struct Ticket {
     pub id: String,
     pub title: String,
+    /// One plain line on what it changes for the owner, or null for a ticket filed before
+    /// summaries (t-1180): then no summary line shows, never the title again.
+    #[serde(default)]
+    pub summary: Option<String>,
+    /// Whether the owner will notice the change.
+    #[serde(default)]
+    pub visible: bool,
     /// `flight`, `parked`, `ready`, `done`, or null for a blocked or held, unclaimed ticket.
     #[serde(default)]
     pub group: Option<String>,

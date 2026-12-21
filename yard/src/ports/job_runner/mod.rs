@@ -8,7 +8,6 @@ pub mod fake;
 pub mod format;
 pub mod live;
 pub mod peak_mem;
-pub mod permission;
 pub mod pin;
 pub mod reading;
 pub mod remote;
@@ -46,6 +45,14 @@ pub enum JobKind {
     Fix,
     /// The scoped verify that judges a fix or a refutation.
     Verify,
+    /// The plan of a ticket's change, posted on the ticket before the
+    /// build (`docs/design/pipeline.md`, section 1).
+    Plan,
+    /// The read of a plan against the ticket and the docs, as a verify
+    /// reads a fix: on a family other than the plan's
+    /// (`docs/design/models.md`, section 3).
+    #[serde(rename = "plan-verify")]
+    PlanVerify,
     /// A role's activation (`docs/design/roles.md`, section 3): one session
     /// on one subject, its prompt the brief `yardd` built. Not a row in
     /// `jobs`.
@@ -79,10 +86,13 @@ pub struct ActivationJob {
     /// The role's `compact_window_tokens`, set in the job's environment as
     /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (roles.md section 10).
     pub compact_window_tokens: u64,
-    /// `[owner] permission_wait_secs`: the session gets yard's permission
     /// prompt tool, and a prompt waits this long for the owner (harness.md,
     /// H12). `None`: no prompt tool.
-    pub permission_wait_secs: Option<u64>,
+    /// The Claude Code settings an activation is launched with, JSON: the
+    /// owner's `[roles] auto_mode_rules` and the authority file, built at
+    /// its launch (`config::auto_mode::settings`). `None` for a helper job,
+    /// which never ratifies.
+    pub auto_mode_settings: Option<String>,
 }
 
 // The token is a credential: it is never printed.
@@ -780,6 +790,17 @@ pub enum JobOutput {
     /// A diagnosis: the cause confirmed, or what was ruled out
     /// (`docs/design/review-rounds.md`, section 2a).
     Diagnosis(Diagnosis),
+    /// A plan: its form's `plan`, posted on the ticket
+    /// (`docs/design/pipeline.md`, section 1).
+    Plan {
+        plan: String,
+    },
+    /// A plan verify: no findings passes the plan, any send it back to the
+    /// planner.
+    PlanVerify {
+        #[serde(default)]
+        findings: Vec<String>,
+    },
     /// A verify that ended well, as the host that ran it read its memory,
     /// swap and disk at the end. Its findings are in its `yard job end`
     /// form, which the conductor reads; the reading goes with them when the

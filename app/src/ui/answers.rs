@@ -158,12 +158,9 @@ fn ask(decision: String, act: Act) -> impl Fn(&mut State) + 'static {
     }
 }
 
-/// End's "Why" box, or a spare while no Answers section is open.
-fn why(st: &mut State) -> &mut TextEdit {
-    if find(st).is_none() {
-        return &mut st.spare;
-    }
-    &mut find(st).expect("answers is open").cards.why
+/// End's "Why" box, or `None` once no Answers section is open.
+fn why(st: &mut State) -> Option<&mut TextEdit> {
+    find(st).map(|s| &mut s.cards.why)
 }
 
 fn cancel(st: &mut State) {
@@ -369,7 +366,7 @@ fn asked(c: &Cards, a: &Recorded, act: Act, k: &Kit) -> El {
                 .label("Why (optional)")
                 .width(None)
                 .read_only(c.sending)
-                .on_edit(why)
+                .on_edit_opt(why)
                 .build(k)
                 .key(format!("confirm-why-{d}")),
         );

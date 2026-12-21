@@ -64,11 +64,11 @@ impl LiveJobRunner {
             session_keep_days: None,
             slot: None,
             head: None,
-            permission: None,
             format: None,
             ending: None,
             every_job: None,
             system: None,
+            auto_mode_settings: None,
             token_limit: spec.token_limit,
             measure_build: false,
         };
@@ -112,6 +112,7 @@ impl LiveJobRunner {
             let (system, prompt) = split_fixed(&spec.brief);
             order.system = system;
             order.prompt = Some(prompt);
+            order.auto_mode_settings = job.auto_mode_settings.clone();
             order.job_timeout_ms = Some(job.timeout_ms);
             order.env = vec![
                 ("YARD_ACTIVATION".to_string(), job.id.to_string()),
@@ -121,12 +122,6 @@ impl LiveJobRunner {
                     job.compact_window_tokens.to_string(),
                 ),
             ];
-            order.permission = job.permission_wait_secs.map(|wait_secs| {
-                Box::new(super::super::permission::PermissionOrder {
-                    wait_secs,
-                    ask: None,
-                })
-            });
             return Ok(order);
         }
         // A repo's `check_env` that names `RUST_TEST_THREADS` keeps the
@@ -176,6 +171,14 @@ impl LiveJobRunner {
         };
         let briefs = &self.config.briefs;
         let mut template = briefs.read(&name).map_err(failed)?;
+        // A first review leads with the code-review method, from the
+        // shipped briefs alone; the review brief follows and wins (t-1210).
+        if spec.kind == JobKind::Review && spec.conflict.is_none() && spec.merge_review.is_none() {
+            let method = crate::briefs::Briefs::from(briefs.shared.clone())
+                .read(CODE_REVIEW_BRIEF)
+                .map_err(failed)?;
+            template = format!("{}\n\n{template}", method.trim_end());
+        }
         order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
         // What a merge says of its generated files: the static rules join

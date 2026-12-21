@@ -93,6 +93,12 @@ pub(super) struct Taken {
     /// A worker registered and has sent no reading since: nothing starts
     /// and no ticket is placed on the host until its first one arrives.
     unread: bool,
+    /// yardd restarted and the host's worker has not registered since, so
+    /// the holds kept from before the restart are not yet restored: no build
+    /// or test is given a slot until they are, since the slots look free
+    /// while running builds still hold them (t-922, t-1230). The restore
+    /// itself reserves them without this test.
+    restoring: bool,
     /// The limits the host was found past while work waited on them, each
     /// with the tickets placed on the host it held. An entry, even an empty
     /// one, opens the limit's wait condition.
@@ -196,13 +202,15 @@ impl Taken {
 
     /// Whether a job asking `ask` fits the job slots now, waiters aside:
     /// under the cap, or, for a red main's fix with no other of its repo
-    /// holding a slot, under the host's ceiling.
+    /// holding a slot, under the host's ceiling. A cap of 0 is a drain: it
+    /// starts nothing, a red main's fix included (P-9481).
     fn job_room(&self, ask: &JobAsk) -> bool {
         let used = self.jobs.len();
         if self.job_cap.is_none_or(|cap| used < cap as usize) {
             return true;
         }
         ask.fix
+            && self.job_cap != Some(0)
             && self
                 .job_ceiling
                 .is_none_or(|ceiling| used < ceiling as usize)
@@ -263,6 +271,9 @@ impl Taken {
         } else {
             self.first_queued
         };
+        if self.restoring {
+            return Some(HeldBack::Restoring);
+        }
         if self.keys.len() + kept >= cap as usize {
             return Some(HeldBack::Full);
         }
@@ -478,6 +489,12 @@ impl BuildSlots {
         let mut taken = self.lock();
         taken.job_cap = cap;
         taken.job_ceiling = ceiling;
+    }
+
+    /// Whether the job cap in effect is 0: a drain, which starts nothing
+    /// (P-9481).
+    pub fn job_cap_is_zero(&self) -> bool {
+        self.lock().job_cap == Some(0)
     }
 
     /// How many job slots are taken.
@@ -702,6 +719,20 @@ impl BuildSlots {
         taken.unread = true;
         drop(taken);
         self.changed.notify_all();
+    }
+
+    /// Hold every take on the host while its holds kept from before a
+    /// restart are not restored (`true`), or let them go once they are
+    /// (`false`); waiting takes look again.
+    pub fn set_restoring(&self, restoring: bool) {
+        self.lock().restoring = restoring;
+        self.changed.notify_all();
+    }
+
+    /// Whether the host's holds kept from before a restart are not yet
+    /// restored.
+    pub fn restoring(&self) -> bool {
+        self.lock().restoring
     }
 
     /// Whether the host's worker has sent no reading since it registered.

@@ -1,0 +1,252 @@
+//! A failed local check that no merge of main can fix (t-1226;
+//! `docs/contracts.md`, the failed local check on a stale branch): a failed
+//! check merges main and runs again once per main head, so a failure that
+//! repeats on that merge, or a format or lint failure, which no merge or
+//! rerun fixes, goes to the repair with no merge of main, and a moving main
+//! never keeps a deterministic failure from it.
+//!
+//! Holds: what failed in a local check, as the merge of main it made
+//! records it, and whether a failure is a repeat of the one merged onto or
+//! one no merge can fix.
+//!
+//! Edit it for: What counts as the same local check failure, or as a
+//! format or lint failure.
+
+use super::*;
+
+/// What failed in a local check: each failed test and test still running
+/// at a timeout, `format:<file>` for each file the formatter's check
+/// (rustfmt's `Diff in <file>`) says differs, and `lint:<lint>` for each
+/// lint denied as an error (clippy's, or rustc's under `-D warnings`), and
+/// `error:<message>` for each compiler error. A check that names none of
+/// those is `timeout` when killed at its timeout, else `check`; those two
+/// name nothing, so they never make a repeat.
+pub(super) fn check_failures(output: &JobOutput, log: &str) -> Vec<String> {
+    let mut failures = suspects(output);
+    for line in log.lines() {
+        for failure in format_failure(line).into_iter().chain(lint_failure(line)) {
+            if !failures.contains(&failure) {
+                failures.push(failure);
+            }
+        }
+    }
+    // Compiler errors name a failure only when nothing else does.
+    if failures.is_empty() {
+        for failure in log.lines().filter_map(error_failure) {
+            if !failures.contains(&failure) {
+                failures.push(failure);
+            }
+        }
+    }
+    if failures.is_empty() {
+        let timed_out = matches!(output,
+            JobOutput::Check { exit, .. } if CheckEnd::of(exit) == CheckEnd::TimedOut);
+        failures.push(if timed_out { "timeout" } else { "check" }.to_string());
+    }
+    failures
+}
+
+/// Whether `failures` hold a format or lint failure: the change's own
+/// text, which neither a merge of main nor a rerun changes.
+pub(super) fn no_merge_fixes(failures: &[String]) -> bool {
+    failures
+        .iter()
+        .any(|failure| failure.starts_with("format:") || failure.starts_with("lint:"))
+}
+
+/// The failures of `now`, a local check on `commit`, that also failed on
+/// the head the merge of main `commit` is was made onto: empty when
+/// `commit` is no such merge.
+pub(super) fn repeated(facts: &Facts, commit: &CommitSha, now: &[String]) -> Vec<String> {
+    match &facts.check_merged_failure {
+        Some((merge, before)) if merge == commit => now
+            .iter()
+            .filter(|failure| !matches!(failure.as_str(), "check" | "timeout"))
+            .filter(|failure| before.contains(failure))
+            .cloned()
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `format:<file>` for rustfmt's `Diff in <file>:<line>:` (or, from an
+/// older rustfmt, `Diff in <file> at line <line>:`). The line is left out:
+/// a merge of main moves it.
+fn format_failure(line: &str) -> Option<String> {
+    let rest = line.trim().strip_prefix("Diff in ")?;
+    let rest = rest.strip_suffix(':').unwrap_or(rest);
+    let file = match rest.find(" at line ") {
+        Some(at) => &rest[..at],
+        None => match rest.rsplit_once(':') {
+            Some((file, line)) if !line.is_empty() && line.bytes().all(|b| b.is_ascii_digit()) => {
+                file
+            }
+            _ => rest,
+        },
+    };
+    (!file.is_empty()).then(|| format!("format:{file}"))
+}
+
+/// `error:<message>` for a compiler error line (`error[E0425]: cannot find
+/// ...`), so a different compile error after a merge is a different failure.
+/// The summary lines cargo adds to every failure name nothing.
+fn error_failure(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("error")?;
+    let rest = match rest.strip_prefix('[') {
+        Some(code) => code.split_once("]: ")?.1,
+        None => rest.strip_prefix(": ")?,
+    };
+    let summary = [
+        "could not compile",
+        "aborting due to",
+        "test failed",
+        "process didn't exit",
+    ];
+    (!rest.is_empty() && !summary.iter().any(|s| rest.starts_with(s)))
+        .then(|| format!("error:{}", rest.trim()))
+}
+
+/// `lint:<lint>` for a lint denied as an error: clippy's link to its lint
+/// (`.../rust-clippy/master/index.html#<lint>`), its `#[deny(<lint>)]` on
+/// by default, or `-D <lint>` implied by `-D warnings`. A lint's name is
+/// written with underscores and clippy's with its `clippy::` path, so one
+/// lint read from two lines is one failure.
+fn lint_failure(line: &str) -> Option<String> {
+    let name = |text: &str| {
+        text.chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ':'))
+            .collect::<String>()
+            .replace('-', "_")
+    };
+    let lint = if let Some((_, after)) = line.split_once("rust-clippy/master/index.html#") {
+        format!("clippy::{}", name(after))
+    } else if let Some((_, after)) = line.split_once("`#[deny(")
+        && line.contains(")]` on by default")
+    {
+        name(after)
+    } else if let Some((_, after)) = line.split_once("`-D ")
+        && line.contains("` implied by `-D warnings`")
+    {
+        name(after)
+    } else {
+        return None;
+    };
+    (!lint.is_empty() && lint != "clippy::").then(|| format!("lint:{lint}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn failed_check(failed: &[&str], exit: &str) -> JobOutput {
+        JobOutput::Check {
+            failed: failed.iter().map(|test| test.to_string()).collect(),
+            failed_on_base: Vec::new(),
+            exit: exit.to_string(),
+            flaky: Vec::new(),
+            running: Vec::new(),
+            base_timed_out: false,
+            token_lost: false,
+            test_report: None,
+        }
+    }
+
+    /// t-1194's failure: one rustfmt diff, every test passing. It is a
+    /// format failure, named by its file and not its line, so the same diff
+    /// moved by a merge of main is the same failure.
+    #[test]
+    fn a_rustfmt_diff_is_a_format_failure_of_its_file() {
+        let log = "local-check: fmt: cargo fmt --check\n\
+                   Diff in /lane/yard/src/service/console/tests/threads.rs:2946:\n \
+                   }\n\
+                   local-check: fmt failed 2s\n";
+        let first = check_failures(&failed_check(&[], "exit 1"), log);
+        assert_eq!(
+            first,
+            ["format:/lane/yard/src/service/console/tests/threads.rs"]
+        );
+        assert!(no_merge_fixes(&first));
+        let moved = log.replace(":2946:", ":2961:");
+        assert_eq!(check_failures(&failed_check(&[], "exit 1"), &moved), first);
+        let older = "Diff in /lane/src/lib.rs at line 12:\n";
+        assert_eq!(
+            check_failures(&failed_check(&[], "exit 1"), older),
+            ["format:/lane/src/lib.rs"]
+        );
+    }
+
+    /// A clippy lint, or rustc's lint under `-D warnings`, is a lint
+    /// failure, one per lint however many lines name it.
+    #[test]
+    fn a_denied_lint_is_a_lint_failure() {
+        let log = "error: this expression creates a reference which is immediately dereferenced\n  \
+                   --> src/lib.rs:3:9\n   \
+                   = help: for further information visit https://rust-lang.github.io/rust-clippy/master/index.html#needless_borrow\n   \
+                   = note: `-D clippy::needless-borrow` implied by `-D warnings`\n\
+                   error: unused import: `std::fs`\n   \
+                   = note: `-D unused-imports` implied by `-D warnings`\n\
+                   error: this looks like an `else if`\n   \
+                   = note: `#[deny(clippy::suspicious_else_formatting)]` on by default\n";
+        let failures = check_failures(&failed_check(&[], "exit 101"), log);
+        assert_eq!(
+            failures,
+            [
+                "lint:clippy::needless_borrow",
+                "lint:unused_imports",
+                "lint:clippy::suspicious_else_formatting"
+            ]
+        );
+        assert!(no_merge_fixes(&failures));
+    }
+
+    /// Failed tests are named as the check named them; a check that names
+    /// nothing is `check`, or `timeout` when killed at its timeout. None of
+    /// those is a format or lint failure.
+    #[test]
+    fn tests_or_the_check_itself_are_no_format_or_lint_failure() {
+        let tests = check_failures(&failed_check(&["a::one", "b::two"], "exit 101"), "");
+        assert_eq!(tests, ["a::one", "b::two"]);
+        assert!(!no_merge_fixes(&tests));
+        let bare = check_failures(&failed_check(&[], "exit 1"), "error[E0425]: not found\n");
+        assert_eq!(bare, ["error:not found"]);
+        assert!(!no_merge_fixes(&bare));
+        let unnamed = check_failures(&failed_check(&[], "exit 1"), "boom\n");
+        assert_eq!(unnamed, ["check"]);
+        let merge = CommitSha("m1".to_string());
+        let facts = Facts {
+            check_merged_failure: Some((merge.clone(), unnamed.clone())),
+            ..Facts::default()
+        };
+        assert!(repeated(&facts, &merge, &unnamed).is_empty());
+        // A different compile error after the merge is not a repeat.
+        let first = check_failures(&failed_check(&[], "exit 101"), "error[E0425]: a\n");
+        let second = check_failures(&failed_check(&[], "exit 101"), "error[E0308]: b\n");
+        let facts = Facts {
+            check_merged_failure: Some((merge.clone(), first.clone())),
+            ..Facts::default()
+        };
+        assert!(repeated(&facts, &merge, &second).is_empty());
+        assert_eq!(repeated(&facts, &merge, &first), first);
+        assert_eq!(
+            check_failures(&failed_check(&[], "timeout"), ""),
+            ["timeout"]
+        );
+    }
+
+    /// A failure repeats only on the merge recorded for it, and only in
+    /// what it shares with the failure merged onto.
+    #[test]
+    fn a_repeat_is_a_shared_failure_on_the_merge_made_for_it() {
+        let merge = CommitSha("m1".to_string());
+        let facts = Facts {
+            check_merged_failure: Some((merge.clone(), vec!["a::one".to_string()])),
+            ..Facts::default()
+        };
+        let now = ["a::one".to_string(), "c::three".to_string()];
+        assert_eq!(repeated(&facts, &merge, &now), ["a::one"]);
+        assert!(repeated(&facts, &merge, &["c::three".to_string()]).is_empty());
+        let other = CommitSha("h2".to_string());
+        assert!(repeated(&facts, &other, &now).is_empty());
+        assert!(repeated(&Facts::default(), &merge, &now).is_empty());
+    }
+}

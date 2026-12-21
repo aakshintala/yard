@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use super::tickets::repo_name;
 use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
 use crate::store::{
-    DmMarks, OWNER, PermissionRequest, Pickup, Post, PostFilter, PostKind, QuestionBody, Store,
-    StoreError, TicketState, Topic, Work,
+    DmMarks, OWNER, Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError,
+    TicketState, Topic, Work, resolves,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -70,6 +70,15 @@ fn without_events(mut topic: Topic) -> Topic {
 /// `yardd`'s event resolving it, which a reader without events still has.
 fn closing(topic: &Topic) -> Option<&Post> {
     topic.settled_by.as_ref()
+}
+
+/// The clearing line of a thread yardd or a role resolved without an answer
+/// ("Withdrawn: t-9 closed", "Dismissed by the owner"); null when an answer
+/// settled it or it is open. The card shows it, so it needs no later post.
+fn resolution(topic: &Topic) -> Option<&str> {
+    closing(topic)
+        .filter(|post| resolves(post))
+        .map(|post| post.body.as_str())
 }
 
 fn last_at(topic: &Topic) -> Timestamp {
@@ -286,21 +295,6 @@ fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
-    // An expired permission's thread the owner has not opened since is closed
-    // but still owed: after the open ones, as `Thread::expired_unseen` says.
-    let mut expired = Vec::new();
-    for thread in live
-        .iter()
-        .filter(|thread| thread.expired_unseen && thread.subscribed(OWNER))
-    {
-        let mut value = summary(store, &thread.topic)?;
-        value["owes"] = json!(OWNER);
-        value["asked_by"] = json!(thread.topic.root.sender);
-        value["work"] = json!(thread.work.as_ref().map(|work| &work.slug));
-        inbox::direct(store, thread, false, &mut value)?;
-        expired.push((last_at(&thread.topic), thread.topic.root.id, value));
-    }
-    expired.sort_by_key(|(at, id, _)| (*at, *id));
     // A park the owner takes opens no thread: its entry opens the ticket's
     // page (console-api.md, Read endpoints), the longest parked first.
     let mut topics: Vec<Value> = owner_parks(store)?
@@ -317,7 +311,6 @@ fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
         })
         .collect::<Result<_, StoreError>>()?;
     topics.extend(topics_open);
-    topics.extend(expired.into_iter().map(|(_, _, value)| value));
     let mut alerts = alert_posts(store)?;
     alerts.extend(round_alerts(store)?);
     alerts.sort_by_key(|alert| Reverse(alert["at"].as_i64()));
@@ -525,12 +518,13 @@ struct Thread {
     reacted: Option<i64>,
     /// Its root was sent with no role named, so it went to the triage role.
     triage_note: bool,
-    /// Its root is a permission request that expired, and the owner has not
-    /// opened the thread since: it stays in Needs you until opened
-    /// (console-api.md, Amendment 2026-12-05 (8)).
-    expired_unseen: bool,
     /// The owner's seen marks of a standing topic's threads (D-998-1).
     dm: Option<DmMarks>,
+    /// The role it is Direct with by what it is, not by who subscribes
+    /// (t-1257): the role of the standing topic it is, or a thread inside.
+    standing: Option<String>,
+    /// It is a thread inside a standing topic (D-998-1), not the topic.
+    inside: bool,
 }
 
 impl Thread {
@@ -538,18 +532,14 @@ impl Thread {
         let root = topic.root.id;
         let read = dm::read_of(store, &topic)?;
         let dm = store.dm_marks(root, &topic.replies)?;
+        let inside = dm::standing_of(store, &topic)?;
+        let standing = store.standing_role(inside.unwrap_or(root))?;
         let topic = without_events(topic);
-        let expired = !topic.open
-            && topic.root.kind == PostKind::Permission
-            && store
-                .permissions_of(&[root])?
-                .get(&root)
-                .is_some_and(|request| request.state == "expired");
-        let last = topic.replies.last().unwrap_or(&topic.root).id;
         Ok(Thread {
+            standing,
+            inside: inside.is_some(),
             work: store.work_of(root)?,
             key: store.key_of(root)?,
-            expired_unseen: expired && read.map_or(0, |(post, _)| post) < last,
             read,
             reacted: store.reacted_to_owner_at(root)?,
             triage_note: store.is_triage_note(root)?,
@@ -558,15 +548,17 @@ impl Thread {
         })
     }
 
-    /// Listed as open: open, or an expired permission's thread the owner
-    /// has not opened since.
-    fn listed_open(&self) -> bool {
-        self.topic.open || self.expired_unseen
-    }
-
-    /// Where the thread is placed: `#<slug>` for a channel, the role's name
-    /// when it is Direct with one, else `General`.
+    /// Where the thread is placed: `Direct` for a standing topic and
+    /// `Direct · <role>` for a thread inside one (t-1257), `#<slug>` for a
+    /// channel, the role's name when it is Direct with one by its
+    /// subscribers, else `General`.
     fn place(&self) -> String {
+        if let Some(role) = &self.standing {
+            return match self.inside {
+                true => format!("Direct · {role}"),
+                false => "Direct".to_string(),
+            };
+        }
         if let Some(work) = &self.work {
             return format!("#{}", work.slug);
         }
@@ -584,7 +576,7 @@ impl Thread {
 
     /// In Needs you (console-api.md, The board, Needs you).
     fn owed(&self) -> bool {
-        self.topic.needs(OWNER).is_some() || self.expired_unseen
+        self.topic.needs(OWNER).is_some()
     }
 
     /// The owner's default lists: a topic the owner is subscribed to.
@@ -592,12 +584,23 @@ impl Thread {
         self.subscribed(OWNER)
     }
 
-    /// Direct with `role`: no piece of work, and its subscribers are the
-    /// owner and that role only. A General thread that tags the triage role,
-    /// its addressee, has the same two subscribers, and the tag keeps it in General
-    /// (D-408-1, t-439); a thread sent `to` a role is Direct whatever it
-    /// tags, since only a triage note is General.
+    /// Direct with `role`. A standing topic, and a thread inside one, is
+    /// Direct with its role because of what it is, recorded in
+    /// `standing_topics`, whoever else subscribes or is tagged (t-1257).
+    ///
+    /// Any other thread has no recorded kind, and is Direct by its
+    /// subscribers: no piece of work, and the owner and that role only.
+    /// The guess stays for the owner-to-role threads opened outside a
+    /// standing topic: an owner note with a ticket, a tag or a piece of work
+    /// opens its own topic (`Store::standing_for`), as does a role's post to
+    /// the owner, and nothing records those as Direct. A General thread that
+    /// tags the triage role, its addressee, has the same two subscribers, and
+    /// the tag keeps it in General (D-408-1, t-439); a thread sent `to` a
+    /// role is Direct whatever it tags, since only a triage note is General.
     fn direct_with(&self, role: &str) -> bool {
+        if let Some(standing) = &self.standing {
+            return standing == role;
+        }
         direct_with(
             self.work.is_none(),
             &self.topic.subscribers,
@@ -607,9 +610,51 @@ impl Thread {
         )
     }
 
-    /// Direct with any of `roles`.
-    fn direct(&self, roles: &[&str]) -> bool {
-        roles.iter().any(|role| self.direct_with(role))
+    /// In General: no piece of work, not Direct, and not a yardd notice
+    /// that needs nothing (console-api.md, The board, "General").
+    fn general(&self, roles: &[&str]) -> bool {
+        self.work.is_none() && self.direct_role(roles).is_none() && !self.ended_notice()
+    }
+
+    /// The role it is Direct with: its standing topic's, else the first of
+    /// `roles` its subscribers make it Direct with.
+    fn direct_role(&self, roles: &[&str]) -> Option<String> {
+        self.standing.clone().or_else(|| {
+            roles
+                .iter()
+                .find(|role| self.direct_with(role))
+                .map(|role| role.to_string())
+        })
+    }
+
+    /// Whether `post` is a standing topic's root: `yardd`'s note, never
+    /// shown (t-1257).
+    fn hides(&self, post: &Post) -> bool {
+        self.standing.is_some() && !self.inside && post.id == self.topic.root.id
+    }
+
+    /// `post`'s first line as a list shows it: a standing topic's root reads
+    /// as the topic's title, its role.
+    fn line_of(&self, post: &Post) -> String {
+        match self.hides(post) {
+            true => self.topic.title(),
+            false => post.headline(),
+        }
+    }
+
+    /// A thread General leaves out (t-1194, D-1194-1): rooted by `yardd`,
+    /// holding no post by anyone else (its `event` posts are not in
+    /// `topic.replies`, so a dismissal does not count), and neither an
+    /// open alert nor an unanswered question, nor anything else in Needs
+    /// you. A later post by the owner or a role brings it back.
+    fn ended_notice(&self) -> bool {
+        let topic = &self.topic;
+        let only_yardd = std::iter::once(&topic.root)
+            .chain(&topic.replies)
+            .all(|post| post.sender == "yardd");
+        let open_alert = topic.root.kind == PostKind::Alert && !topic.resolved && !topic.dismissed;
+        let waiting = topic.open && matches!(topic.root.kind, PostKind::Question | PostKind::Park);
+        only_yardd && !open_alert && !waiting && !self.owed()
     }
 
     fn last(&self) -> &Post {
@@ -839,7 +884,11 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
             .filter(|post| roles.contains(&post.sender.as_str()) && post.at.0 >= since)
             .count()
     });
-    let full = text_of(&topic.root);
+    // A standing topic's root is `yardd`'s note, never shown (t-1257).
+    let full = match thread.hides(&topic.root) {
+        true => String::new(),
+        false => text_of(&topic.root),
+    };
     let (root_text, root_more) = cut(&full, ROOT_TEXT_MAX);
     let mut repliers: Vec<&str> = Vec::new();
     for post in topic.replies.iter().rev() {
@@ -853,11 +902,12 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "last_at": last.at.0,
         "owes": owes,
         "replies": topic.replies.len(),
-        "last": last.headline(),
+        "last": thread.line_of(last),
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
+        "resolution": resolution(topic),
         "work": thread.work.as_ref().map(|work| work.slug.clone()),
-        "headline": last.headline(),
+        "headline": thread.line_of(last),
         "subscribers": topic.subscribers,
         "root_tags": topic.root.tags,
         "triage_note": thread.triage_note,
@@ -891,13 +941,13 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
             None => query.all || thread.mine(),
         };
         let state = match query.state {
-            State::Open => thread.listed_open(),
+            State::Open => thread.topic.open,
             State::Closed => !topic.open,
             State::Any => true,
         };
         listed
             && state
-            && (!query.general || (thread.work.is_none() && !thread.direct(roles)))
+            && (!query.general || thread.general(roles))
             && (!query.needs || thread.owed())
             && query
                 .role
@@ -1064,41 +1114,6 @@ fn pointer(store: &Store, root: i64) -> Result<Value, StoreError> {
     Ok(json!({ "id": topic.root.id, "title": topic.title() }))
 }
 
-/// The most of a permission request's input the thread carries; the rest
-/// is `input_more` (console-api.md, Amendment 2026-12-05 (8)).
-const INPUT_MAX: usize = 2000;
-
-/// `GET /api/permissions/{id}`: the whole of a permission request's input, secret removal
-/// applied, for the card's "Show all" when the thread's `input_more` is true; `None` for no such
-/// request.
-pub fn permission_input(store: &Store, id: i64) -> Result<Option<Value>, StoreError> {
-    match store.permission_request(id) {
-        Ok(request) => Ok(Some(json!({ "id": request.id, "input": request.input }))),
-        Err(StoreError::NoPermission(_)) => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
-/// A permission post's `permission` (console-api.md, Amendment 2026-12-05
-/// (8), Contract changes).
-fn permission_json(store: &Store, request: &PermissionRequest) -> Result<Value, StoreError> {
-    let (input, more) = cut(&request.input, INPUT_MAX);
-    Ok(json!({
-        "id": request.id,
-        "tool": request.tool,
-        "reason": request.reason,
-        "input": input,
-        "input_more": more,
-        "hidden": request.removed,
-        "asked_at": request.asked_at.0,
-        "expires_at": request.expires_at.0,
-        "state": request.state,
-        "note": request.note,
-        "asked_before": store.asked_before(request)?,
-        "answered_at": request.answered_at.map(|at| at.0),
-    }))
-}
-
 /// `GET /api/topics/{id}`; `None` for a post in no topic. Any topic is
 /// readable, the owner a member or not.
 pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, StoreError> {
@@ -1124,12 +1139,15 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         .collect();
     let files = store.post_files(&ids)?;
     let reactions = store.reactions_on(&ids)?;
-    let permissions = store.permissions_of(&ids)?;
     let posts: Vec<Value> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .map(|post| {
             let on = files.get(&post.id).map_or(&[][..], Vec::as_slice);
             let mut value = post_json(post, &answers, &topic, &pickups, on, &quotes);
+            if thread.hides(post) {
+                value["text"] = json!("");
+                value["headline"] = json!(thread.line_of(post));
+            }
             // A card from `yardd` stores a detail, empty when it has none:
             // that, and not the detail, says it is a card.
             value["detail"] = json!(post.detail.as_ref().filter(|detail| !detail.is_empty()));
@@ -1139,9 +1157,6 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
             value["card"] = json!(post.card);
             value["card_text"] = json!(post.card_text);
             value["card_answer"] = json!(post.card_answer);
-            if let Some(request) = permissions.get(&post.id) {
-                value["permission"] = permission_json(store, request)?;
-            }
             value["reactions"] = json!(reactions.get(&post.id).map_or(&[][..], Vec::as_slice));
             value["thread"] = json!(tops.and_then(|tops| tops.get(&post.id)));
             Ok(value)
@@ -1169,6 +1184,8 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         "continued_in": continued_in,
         // The standing topic a thread inside a Direct conversation is in.
         "direct_in": direct_in,
+        // Where it is placed, as the inbox gives it (t-1257).
+        "place": thread.place(),
         // The role of the standing topic it is, or is in: whom a reply in it is to (t-1147).
         "direct_role": store.standing_role(direct_in.unwrap_or(topic.root.id))?,
         // Until activations and live sessions are recorded, nobody reads.
@@ -1249,14 +1266,14 @@ pub fn direct(
     if !roles.contains(&role) {
         return Ok(None);
     }
-    // The standing topic stays in this stream even after the role is tagged
-    // into it and it has more than two subscribers (roles.md section 10).
+    // The standing topic is Direct with its role by what it is, so it stays
+    // in this stream whoever is tagged into it (roles.md section 10; t-1257).
     let standing = store.standing_topic(role)?;
     let all = threads(store)?;
     let unread = channel::unread(store, roles, channel::Channel::Role(role.into()), &all)?;
     let listed: Vec<Thread> = all
         .into_iter()
-        .filter(|thread| thread.direct_with(role) || Some(thread.topic.root.id) == standing)
+        .filter(|thread| thread.direct_with(role))
         .collect();
     // The activity over all its Direct threads, one entry per role as in a
     // thread: `working` first, then the newest `since`, as the conversation
@@ -1301,16 +1318,15 @@ fn in_work(thread: &Thread, work: &Work) -> bool {
 /// The Needs you count, as `nav.needs_you` gives it: the app's badge.
 pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
     let all = live_threads(store)?;
-    let owed = all.iter().filter(|t| t.listed_open() && t.owed()).count();
+    let owed = all.iter().filter(|t| t.topic.open && t.owed()).count();
     Ok(owed + owner_parks(store)?.len() + store.pending_answers()?.len())
 }
 
 /// `GET /api/nav`. `paused` is whether launching is paused.
 pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreError> {
     let live = live_threads(store)?;
-    let open: Vec<&Thread> = live.iter().filter(|thread| thread.listed_open()).collect();
-    // The newest post of a place counts its closed threads too: from
-    // `topic_last`, so no closed thread is read (t-1189).
+    let open: Vec<&Thread> = live.iter().filter(|thread| thread.topic.open).collect();
+    // Use topic_last for closed-thread activity without reading closed threads.
     // A record of the owner's words that waits to be confirmed needs the
     // owner too (identities.md section 4a).
     let pending_answers = store.pending_answers()?.len();
@@ -1359,8 +1375,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
             }))
         })
         .collect::<Result<Vec<Value>, StoreError>>()?;
-    let is_general =
-        |thread: &Thread| thread.mine() && thread.work.is_none() && !thread.direct(roles);
+    let is_general = |thread: &Thread| thread.mine() && thread.general(roles);
     let general: Vec<&&Thread> = open.iter().filter(|thread| is_general(thread)).collect();
     let general_last = store.general_last(roles)?;
     let marks = store.marks(roles)?;
@@ -1991,68 +2006,5 @@ mod tests {
         assert_eq!(by_all(&store, root), [(root, false), (reply, false)]);
         store.pick_up("switchyard", &[root, reply]).unwrap();
         assert_eq!(by_all(&store, root), [(root, true), (reply, true)]);
-    }
-
-    #[test]
-    fn a_permission_post_carries_its_request_in_the_thread_read() {
-        use crate::store::PermissionAsk;
-        let (store, _clock) = store();
-        let activation = crate::store::journal_tests::running(&store, "flywheel", "topic:1", None);
-        let ask = |input: String| PermissionAsk {
-            activation,
-            tool: "Bash".to_string(),
-            input,
-            removed: 2,
-            reason: "I need to push the fix".to_string(),
-            session: None,
-            input_hash: "h".to_string(),
-        };
-        let asked = |input: String| match store.ask_permission(&ask(input), 600_000, 5).unwrap() {
-            crate::store::Asked::Waiting(request) => *request,
-            crate::store::Asked::OverLimit => panic!("over the limit"),
-        };
-        let first = asked("git push".to_string());
-        let second = asked("git push".to_string());
-        let long = asked("x".repeat(2500));
-        let read = one(&store, &ROLES, second.post.unwrap()).unwrap().unwrap();
-        let card = &read["posts"][0]["permission"];
-        assert_eq!(card["id"], second.id);
-        assert_eq!(card["tool"], "Bash");
-        assert_eq!(card["reason"], "I need to push the fix");
-        assert_eq!(card["input"], "git push");
-        assert_eq!(card["input_more"], false);
-        assert_eq!(card["hidden"], 2);
-        assert_eq!(card["state"], "waiting");
-        assert_eq!(card["asked_before"], 1);
-        assert_eq!(
-            card["expires_at"].as_i64().unwrap() - card["asked_at"].as_i64().unwrap(),
-            600_000
-        );
-        let first = one(&store, &ROLES, first.post.unwrap()).unwrap().unwrap();
-        assert_eq!(first["posts"][0]["permission"]["asked_before"], 0);
-        let long = one(&store, &ROLES, long.post.unwrap()).unwrap().unwrap();
-        assert_eq!(
-            long["posts"][0]["permission"]["input"]
-                .as_str()
-                .unwrap()
-                .len(),
-            2000
-        );
-        assert_eq!(long["posts"][0]["permission"]["input_more"], true);
-        store
-            .answer_permission(second.id, false, Some("no"), OWNER)
-            .unwrap();
-        let read = one(&store, &ROLES, second.post.unwrap()).unwrap().unwrap();
-        assert_eq!(read["posts"][0]["permission"]["state"], "denied");
-        assert_eq!(read["posts"][0]["permission"]["note"], "no");
-        // A post that is no permission request carries no `permission`.
-        assert!(
-            read["posts"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .skip(1)
-                .all(|p| p.get("permission").is_none())
-        );
     }
 }

@@ -106,6 +106,57 @@ fn a_failed_rerun_whose_tests_fail_nowhere_else_sends_one_fix_with_the_tests_and
     assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
 }
 
+/// A pipeline with no `fix_ci` job writes no `wait_ci.failed`, yet its
+/// failed test is recorded for the failure groups, and a closed flake
+/// ticket of the test opens again (t-1213, D-1213-1).
+#[test]
+fn a_pipeline_with_no_fix_ci_records_the_failed_test_for_the_failure_groups() {
+    let world = World::new().parking_ci();
+    let flake = NewTicket {
+        github_issue: None,
+        repo: REPO.to_string(),
+        title: format!("Flaky test: {TEST}"),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let flake = world.store.new_ticket(&flake).unwrap().id;
+    world.store.close_ticket(flake).unwrap();
+    let ticket = failed_after_rerun(&world, &long_log(3));
+
+    world.run(ticket);
+
+    let events = world.store.events(ticket).unwrap();
+    assert!(events.iter().all(|event| event.name != "wait_ci.failed"));
+    let noted: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "ci.tests_failed")
+        .collect();
+    assert_eq!(noted.len(), 1, "{:?}", world.record(ticket));
+    assert_eq!(noted[0].payload["tests"], serde_json::json!([TEST]));
+    assert_eq!(noted[0].payload["commit"], "c1");
+    assert_eq!(world.store.ticket(flake).unwrap().state, TicketState::Open);
+
+    // A second ticket failing the same test groups with it.
+    let other = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .note_failed_tests(other, "c9", &[TEST.to_string()])
+        .unwrap();
+    let posts = world
+        .store
+        .group_failures(REPO, 24 * 60 * 60 * 1000)
+        .unwrap();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    assert!(
+        posts[0].body.contains(&format!("Test: {TEST}\n")),
+        "{}",
+        posts[0].body
+    );
+}
+
 #[test]
 fn the_rounds_head_failing_ci_again_parks_ci_failed_with_no_second_round() {
     let world = World::new().parking_ci();
@@ -580,4 +631,50 @@ fn a_head_on_a_branch_merged_as_a_second_parent_is_related() {
     world.run(ticket);
     assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
     assert_eq!(fixes(&world).len(), 1);
+}
+
+/// A CI failure that is a stale quarantine entry, a test renamed or deleted
+/// with its entry left, goes to the fix round on its first failure, with no
+/// rerun asked and no merge of main, and never groups with another ticket's
+/// stale entry as one failing test (t-1252).
+#[test]
+fn a_stale_quarantine_entry_goes_to_the_fix_with_no_rerun_and_never_groups() {
+    let world = World::new().parking_ci();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Failed);
+    let entry = "scripts/quarantine/app/ui::cards::tests::a_card";
+    let log = format!(
+        "quarantine-skips: error: {entry} names no test in the app workspace; \
+         rename it to the test's new full name or delete it\n"
+    );
+    world.github.add_failed_log(&sha("c1"), "ci", &log);
+
+    world.run(ticket);
+
+    let record = world.record(ticket);
+    assert!(!record.contains(&"wait_ci.rerun".to_string()), "{record:?}");
+    assert!(
+        !record.iter().any(|name| name.contains("merged_main")),
+        "{record:?}"
+    );
+    assert_eq!(fixes(&world).len(), 1, "{record:?}");
+    let stale = format!("stale quarantine entry {entry}");
+    let events = world.store.events(ticket).unwrap();
+    let noted: Vec<_> = events
+        .iter()
+        .filter(|event| event.name == "ci.tests_failed")
+        .collect();
+    assert_eq!(noted.len(), 1, "{record:?}");
+    assert_eq!(noted[0].payload["tests"], serde_json::json!([stale]));
+
+    let other = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .note_failed_tests(other, "c9", std::slice::from_ref(&stale))
+        .unwrap();
+    let posts = world
+        .store
+        .group_failures(REPO, 24 * 60 * 60 * 1000)
+        .unwrap();
+    assert!(posts.is_empty(), "{posts:?}");
 }

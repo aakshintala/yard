@@ -1,22 +1,27 @@
 //! The activation engine's tests (ticket R5 and on): the shared `Harness`
-//! and its helpers, and one file per area. The tests still inline in
-//! `activations.rs` use this harness too until they move here (t-1137).
+//! and its helpers, and one file per area.
 //!
 //! Holds: the harness every activation test builds on.
 //!
 //! Edit it for: a helper two areas share; an area's own helpers stay in
 //! its file.
 
+mod alert_answers;
 mod attach;
+mod callers;
 mod compaction;
 mod cost;
 mod declared;
+mod edit;
 mod ends;
 mod failures;
 mod handoff;
+mod helpers;
 mod limits;
 mod pass;
 mod resume;
+mod role_alerts;
+mod sessions;
 mod standing;
 mod standup;
 mod starts;
@@ -140,6 +145,11 @@ pub(super) fn harness(role: &str) -> Harness {
 /// [`harness`] with the role's table as written: no budget unless it
 /// sets one.
 pub(super) fn build(role: &str) -> Harness {
+    build_chaired(role, ROLE)
+}
+
+/// [`build`] with `chair` as `[roles] standup_chair`.
+pub(super) fn build_chaired(role: &str, chair: &str) -> Harness {
     let dir = crate::testing::TempDir::new("activation-charter", "build");
     let charter = dir.join("charter.md");
     let text = format!(
@@ -157,13 +167,14 @@ pub(super) fn build(role: &str) -> Harness {
         1,
     ) + &crate::config::testing::authority(dir.path())
         // Two roles or more need a chair named (roles.md section 4).
-        + &format!("standup_chair = \"{ROLE}\"\n")
+        + &format!("standup_chair = \"{chair}\"\n")
         + &format!(
             "\n[roles.{ROLE}]\ncharter = {:?}\n\
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n{role}\n",
             charter.display().to_string()
         );
-    let config = Config::parse(&text, Path::new("")).unwrap();
+    let mut config = Config::parse(&text, Path::new("")).unwrap();
+    config.jobs.state = dir.join("jobs");
     let clock = Arc::new(FakeClock::new(crate::types::Timestamp(1_000)));
     let store = Store::in_memory(clock.clone())
         .unwrap()

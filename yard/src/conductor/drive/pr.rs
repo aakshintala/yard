@@ -361,6 +361,8 @@ impl Conductor<'_> {
                 | Step::Review
                 | Step::Fix
                 | Step::Verify
+                | Step::Plan
+                | Step::PlanVerify
         );
         if let (Some(worktree), true, None) = (&facts.worktree, launches, facts.raised) {
             let paths = self.git.changed_paths(worktree)?;
@@ -373,14 +375,35 @@ impl Conductor<'_> {
         Ok(facts.tier(set))
     }
 
-    /// What every model job is started with: the ticket, then its settled
-    /// decisions and amendments, which override the ticket text.
+    /// What every model job is started with: the ticket, its split parent's
+    /// current body and rulings, then its own settled decisions and amendments.
     pub(super) fn brief(
         &self,
         ticket: &Ticket,
         existing: Option<&str>,
     ) -> Result<String, StoreError> {
         let mut brief = ticket_text(&ticket.title, &ticket.body);
+        for row in self.store.events(ticket.id)? {
+            if row.name != crate::store::TICKET_SPLIT {
+                continue;
+            }
+            let Some(parent) = row.payload["parent"]
+                .as_str()
+                .and_then(|id| id.parse::<TicketId>().ok())
+                .filter(|parent| *parent != ticket.id)
+            else {
+                continue;
+            };
+            let parent = self.store.ticket(parent)?;
+            brief.push_str(&format!(
+                "\n\n## Parent ticket {}\n\n{}\n\n### Parent decisions ({})\n\n{}",
+                parent.id,
+                ticket_text(&parent.title, &parent.body),
+                parent.id,
+                amendments(self.store, parent.id)?,
+            ));
+            break;
+        }
         if let Some(existing) = existing {
             brief.push_str(&format!("\n\n{existing}"));
         }
@@ -620,7 +643,11 @@ impl Conductor<'_> {
                 None => None,
             },
         };
-        let evidence = Facts::fold(&self.events(ticket.id)?).evidence;
+        let Facts {
+            evidence,
+            free_evidence,
+            ..
+        } = Facts::fold(&self.events(ticket.id)?);
         let forgiven = self.forgiven_note(ticket.id)?;
         Ok(make(
             ticket,
@@ -633,6 +660,7 @@ impl Conductor<'_> {
                 weakened,
                 decisions,
                 evidence,
+                free_evidence,
                 repairs,
                 forgiven: forgiven.as_deref(),
                 note: None,
@@ -929,6 +957,7 @@ impl Conductor<'_> {
                 let event = Event::MainMergedBeforeRerun {
                     commit: commit.clone(),
                     failed: Vec::new(),
+                    check_failed: Vec::new(),
                 };
                 self.append_merge(ticket, worktree, event, &commit)?;
             }

@@ -56,7 +56,7 @@ fn the_day_turning_releases_held_starts_and_the_owner_is_alerted_once() {
     h.park(t2);
     assert!(h.tick().is_empty());
     assert!(h.tick().is_empty());
-    assert_eq!(h.alerts().len(), 1, "one alert for three held starts");
+    assert_eq!(h.alerts().len(), 1, "one alert for the current held starts");
     // The owner's own note is never held.
     let note = h.post("owner", ROLE, PostKind::Post, None);
     let [started] = h.tick().try_into().unwrap();
@@ -94,9 +94,15 @@ fn the_day_turning_releases_held_starts_and_the_owner_is_alerted_once() {
         .into_iter()
         .filter(|row| row.subject.starts_with("park:"))
         .collect();
-    // Queued order, one at a time per ticket.
-    assert_eq!(h.tick(), vec![parks[0].id, parks[2].id]);
-    assert_eq!(h.tick()[0], parks[1].id);
+    // Only current parks wait for the cap; the released park never starts.
+    assert_eq!(h.tick(), vec![parks[1].id, parks[2].id]);
+    assert_eq!(h.row(parks[0].id).state, ActivationState::Ended);
+    assert_eq!(h.row(parks[0].id).end_reason, Some(EndReason::Settled));
+    assert_eq!(h.row(parks[0].id).started_at, None);
+    let next = h.tick();
+    assert_eq!(next.len(), 2);
+    assert_eq!(h.row(next[0]).retry_of, Some(parks[1].id));
+    assert_eq!(h.row(next[1]).retry_of, Some(parks[2].id));
 }
 
 #[test]

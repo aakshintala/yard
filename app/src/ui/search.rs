@@ -743,18 +743,18 @@ fn open_result(st: &mut State, f: &Found, typed: &str) {
     }
 }
 
+/// The field's text, or `None` once Search has gone (t-1255).
+fn edit(st: &mut State) -> Option<&mut TextEdit> {
+    find(st).map(|s| &mut s.edit)
+}
+
 /// The field, drawn as a capsule.
 fn field(s: &Search, k: &Kit) -> El {
     let input = TextField::new("Search", &s.edit)
         .placeholder("Search")
         .hide_label()
         .ghost()
-        .on_edit(|st: &mut State| {
-            if find(st).is_none() {
-                return &mut st.spare;
-            }
-            &mut find(st).expect("search is open").edit
-        })
+        .on_edit_opt(edit)
         .build(k)
         .key("search-field");
     row().w_full().px(16.0).pb(8.0).child(
@@ -2142,5 +2142,12 @@ mod tests {
             matched * 10 > plain * 12,
             "\"box\" matched draws heavier: {matched} against {plain}"
         );
+    }
+
+    /// t-1255: the field's edit hook gives nothing, and does not panic, with no Search open.
+    #[test]
+    fn the_field_hook_is_none_with_no_search_open() {
+        let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
+        assert!(edit(&mut rt.state).is_none());
     }
 }

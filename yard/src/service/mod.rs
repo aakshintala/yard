@@ -482,12 +482,17 @@ impl Shared {
 
     /// The build slots of `host`.
     pub fn slots(&self, host: &str) -> Arc<BuildSlots> {
+        // Read before the slots' lock is taken, so no order of the two locks
+        // is set: slots made for a host still awaited hold every take until
+        // its holds are restored (t-1230).
+        let awaited = self.lock().awaiting.contains(host);
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
         let ledger = self.holds.lock().unwrap_or_else(PoisonError::into_inner);
         slots
             .entry(host.to_string())
             .or_insert_with(|| {
                 let made = Arc::new(BuildSlots::new(self.first_cap));
+                made.set_restoring(awaited);
                 if let Some(ledger) = ledger.as_ref() {
                     made.keep_in(host, ledger.clone());
                 }
@@ -810,6 +815,20 @@ pub trait Lanes: Send + Sync {
     /// own clone after a fetch (`yard unpark --not-a-gap`).
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, ConductorError> {
         let _ = (repo, path);
+        Err(ConductorError::Port(PortError::Failed {
+            port: "git",
+            message: "this yardd has no git, so cannot read the base branch".to_string(),
+        }))
+    }
+
+    /// The files directly in `dir` on `repo`'s base branch, read in this
+    /// box's own clone after a fetch (the quarantine read, t-1228).
+    fn base_dir(
+        &self,
+        repo: &str,
+        dir: &str,
+    ) -> Result<Vec<crate::ports::git::DirFile>, ConductorError> {
+        let _ = (repo, dir);
         Err(ConductorError::Port(PortError::Failed {
             port: "git",
             message: "this yardd has no git, so cannot read the base branch".to_string(),

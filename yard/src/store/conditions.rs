@@ -1544,6 +1544,10 @@ mod tests {
         assert!(!store.condition_close("main:r").unwrap());
         let posts = posts_to(&store, "flywheel");
         assert_eq!(posts.len(), 2);
+        // t-1194: the clearing line resolves the alert's own thread, never a
+        // new root.
+        assert!(super::super::resolves(&posts[1]), "{posts:?}");
+        assert_eq!(posts[1].reply_to, Some(posts[0].id));
         assert!(
             posts[1].body.contains("cleared after 31 minutes"),
             "{}",

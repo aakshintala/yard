@@ -1407,3 +1407,10 @@ fn system_opened_again_draws_the_last_read_at_once_and_keeps_it_when_the_read_fa
     assert!(has(&rt, "system-start") && has(&rt, "system-last-known"));
     assert!(!has(&rt, "system-error"));
 }
+
+/// t-1255: the Pause sheet's "Why" hook gives nothing, and does not panic, with no System open.
+#[test]
+fn the_pause_why_hook_is_none_with_no_system_open() {
+    let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
+    assert!(super::pause::why_edit(&mut rt.state).is_none());
+}

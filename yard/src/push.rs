@@ -42,23 +42,20 @@ use crate::store::{
 };
 use crate::types::Timestamp;
 
-/// The body of a permission card's notification.
-pub const PERMISSION_BODY: &str = "wants to run a command";
 /// The title of the notification "Send a test" sends (D-287-1).
 pub const TEST_TITLE: &str = "Test notification";
 /// The role a test notification names.
 pub const TEST_ROLE: &str = "yard";
 /// A thread's title is cut to this many bytes.
 pub const TITLE_MAX_BYTES: usize = 120;
-/// At most one notification per thread in this long, a permission card
-/// excepted.
+/// At most one notification per thread in this long.
 pub const ONE_PER_THREAD: Duration = Duration::from_secs(60);
 /// A device whose console was in view this recently is sent nothing.
 pub const IN_VIEW: Duration = Duration::from_secs(15);
 /// The longest one request to a push service may take.
 pub const SEND_LIMIT: Duration = Duration::from_secs(10);
-/// How long a push service keeps a notification that is not a permission
-/// card for a device that is offline.
+/// How long a push service keeps a notification for a device that is
+/// offline.
 pub const OTHER_TTL: Duration = Duration::from_secs(4 * 60 * 60);
 /// When a failed send is tried again, after each failure: three retries
 /// over five minutes.
@@ -276,8 +273,6 @@ pub fn rotate(config: &Config, store: &Store, by: &str) -> Result<usize, String>
 /// Why a notification is sent: which switch holds it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
-    /// A permission card started waiting.
-    Permission,
     /// A thread entered Needs you, or a record waits to be confirmed.
     NeedsYou,
     /// An alert to the owner or to all.
@@ -295,29 +290,9 @@ pub struct Notice {
     pub role: String,
     pub title: String,
     pub thread: Option<i64>,
-    /// When a permission card expires; `None` for every other notice.
-    pub expires_at: Option<Timestamp>,
-    /// The thread's title, for a permission card, whose `title` is a fixed
-    /// line: what a keyed device is sent encrypted (D-311-1). Set by
-    /// [`Pusher::notify`] from the card's thread; `None` for every other
-    /// notice, and for a card whose thread is not found.
-    pub sealed_title: Option<String>,
 }
 
 impl Notice {
-    /// A permission card started waiting in `thread`, until `expires_at`.
-    /// The command is never in it.
-    pub fn permission(role: &str, thread: i64, expires_at: Timestamp) -> Notice {
-        Notice {
-            why: Why::Permission,
-            role: role.to_string(),
-            title: PERMISSION_BODY.to_string(),
-            thread: Some(thread),
-            expires_at: Some(expires_at),
-            sealed_title: None,
-        }
-    }
-
     /// What "Send a test" sends (D-287-1).
     pub fn test() -> Notice {
         Notice {
@@ -325,8 +300,6 @@ impl Notice {
             role: TEST_ROLE.to_string(),
             title: TEST_TITLE.to_string(),
             thread: None,
-            expires_at: None,
-            sealed_title: None,
         }
     }
 
@@ -336,8 +309,6 @@ impl Notice {
             role: role.to_string(),
             title: cut(title, TITLE_MAX_BYTES).to_string(),
             thread,
-            expires_at: None,
-            sealed_title: None,
         }
     }
 
@@ -349,29 +320,8 @@ impl Notice {
             .into_bytes()
     }
 
-    /// The `Urgency` header.
-    pub fn urgency(&self) -> &'static str {
-        match self.why {
-            Why::Permission => "high",
-            _ => "normal",
-        }
-    }
-
-    /// The `TTL` header, in seconds: the time left before a permission card
-    /// expires, else four hours. `None` once a card has expired.
-    pub fn ttl(&self, now: Timestamp) -> Option<u64> {
-        match self.expires_at {
-            Some(expires_at) => {
-                let left = expires_at.0.checked_sub(now.0).filter(|left| *left > 0)?;
-                Some(u64::try_from(left / 1000).unwrap_or(0))
-            }
-            None => Some(OTHER_TTL.as_secs()),
-        }
-    }
-
     fn switched_on(&self, switches: PushSwitches) -> bool {
         match self.why {
-            Why::Permission => switches.permission,
             Why::NeedsYou => switches.needs_you,
             Why::Alert => switches.alerts,
             Why::Reply => switches.replies,
@@ -436,7 +386,12 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
     if !topic.is_subscribed(OWNER) {
         return Ok(None);
     }
-    let title = topic.title();
+    // A standing topic is titled by its role (t-1257). A post in a thread
+    // inside one is sent with that thread's headline and opens it.
+    let (title, root) = match store.dm_thread(post.id)? {
+        Some(thread) if thread.root.id != post.id => (thread.root.headline(), thread.root.id),
+        _ => (topic.title(), root),
+    };
     let why = if post.kind == PostKind::Alert && to_owner {
         Why::Alert
     } else if topic.needs(OWNER).is_some_and(|needs| needs.id == post.id)
@@ -520,10 +475,7 @@ pub fn request(
         .map_err(|error| format!("building the push: {error}"))?;
     let headers = request.headers_mut();
     headers.insert("TTL", ttl.into());
-    headers.insert(
-        "Urgency",
-        ureq::http::HeaderValue::from_static(notice.urgency()),
-    );
+    headers.insert("Urgency", ureq::http::HeaderValue::from_static("normal"));
     Ok(request)
 }
 
@@ -840,8 +792,7 @@ impl Pusher {
     }
 
     /// Whether the rules hold `notice` back now: its switch is off, the
-    /// owner is no longer subscribed to its thread (a permission card
-    /// excepted), or, with `device`, that
+    /// owner is no longer subscribed to its thread, or, with `device`, that
     /// device's console is in view. A test is held back by none.
     fn held_back(
         &self,
@@ -853,8 +804,10 @@ impl Pusher {
         if !notice.switched_on(store.push_switches()?) {
             return Ok(true);
         }
+        // A thread inside a standing topic is a message of it, with no
+        // subscribers of its own: the standing topic's are its (t-1257).
         if let (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) = (notice.thread, notice.why)
-            && !store.is_subscribed(thread, OWNER)?
+            && !store.is_subscribed(store.post(thread)?.topic.unwrap_or(thread), OWNER)?
         {
             return Ok(true);
         }
@@ -863,22 +816,9 @@ impl Pusher {
 
     /// Send `notice` to each device the rules let it reach: the switches and
     /// subscription, then one per thread in a minute, then the devices not in view.
-    /// A test passes every rule; a permission card passes the minute. The
-    /// minute counts only a notification that is sent.
+    /// A test passes every rule. The minute counts only a notification that
+    /// is sent.
     pub fn notify(&mut self, store: &Store, notice: &Notice) -> Result<(), StoreError> {
-        let titled;
-        let notice = match (notice.why, notice.thread) {
-            (Why::Permission, Some(card)) if notice.sealed_title.is_none() => {
-                let mut with = notice.clone();
-                with.sealed_title = store.topic(card).ok().map(|topic| {
-                    let title = topic.stored_title.clone().unwrap_or_else(|| topic.title());
-                    cut(&title, TITLE_MAX_BYTES).to_string()
-                });
-                titled = with;
-                &titled
-            }
-            _ => notice,
-        };
         let now = self.clock.monotonic();
         if self.held_back(store, notice, None, now)? {
             return Ok(());
@@ -1015,9 +955,7 @@ impl Pusher {
         notice: &Notice,
         failed: usize,
     ) -> Result<(), StoreError> {
-        let Some(ttl) = notice.ttl(self.clock.now()) else {
-            return Ok(());
-        };
+        let ttl = OTHER_TTL.as_secs();
         let request = match self.request_for(store, key, device, notice, ttl)? {
             Ok(Some(request)) => request,
             Ok(None) => return Ok(()),

@@ -667,18 +667,18 @@ fn pill(t: &Tickets, pick: Pick, k: &Kit) -> El {
         .build_trigger(k)
 }
 
+/// The filter's text of list `uid`, or `None` once that list has gone (t-1255).
+fn filter_edit(st: &mut State, uid: u64) -> Option<&mut TextEdit> {
+    find(st, uid).map(|t| &mut t.edit)
+}
+
 fn field(t: &Tickets, width: Option<f32>, k: &Kit) -> El {
     let uid = t.uid;
     let input = TextField::new("Filter tickets", &t.edit)
         .placeholder("Filter")
         .hide_label()
         .ghost()
-        .on_edit(move |st: &mut State| {
-            if find(st, uid).is_none() {
-                return &mut st.spare;
-            }
-            &mut find(st, uid).expect("the list is open").edit
-        })
+        .on_edit_opt(move |st: &mut State| filter_edit(st, uid))
         .build(k)
         .key("tickets-filter");
     let capsule = row()
@@ -868,6 +868,9 @@ fn ticket_row(x: &Ticket, now: i64, narrow: bool, k: &Kit) -> El {
         .min_w(0.0)
         .gap(3.0)
         .child(text(x.title.clone()).font(k.ty.ui_medium).color(k.c.text_base).wrap())
+        .children(x.summary.clone().map(|s| {
+            text(s).font(k.ty.small).color(k.c.text_muted).wrap().key(format!("tickets-summary-{}", x.id))
+        }))
         .child(line(x, now, k));
     let meta = doing(x, now).map(|(w, park)| {
         let ink = if park { k.c.warning.fg } else { k.c.text_muted };

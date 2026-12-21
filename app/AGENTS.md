@@ -26,7 +26,7 @@ The tests open no window, so they run on any lane host and in CI.
 
 Each screen has a test in `src/ui_tests.rs` that renders it with no window, from the console's fixtures, and compares its drawing with the one kept in `screens/<name>.txt`. A drawing lists each of the app's keyed elements and each text, with its place and size in points and the colours rendered there: the one most common (the background) and the one furthest from it (the ink), so text drawn in its background's colour shows as a diff.
 
-A drawing is the same file on the Mac and on Linux: the tests load no font from the machine. Sans text is Rune's bundled Inter, code is IBM Plex Mono from `tests/fonts/` (the app itself draws code in the system's monospace), and the scale and languages are fixed (`headless` in `src/ui_tests.rs`). A test that fails prints the first line that differs.
+A drawing is the same file on the Mac and on Linux: the tests load no font from the machine. Sans text is Rune's bundled Inter, code is IBM Plex Mono from `tests/fonts/` (the app itself draws code in the system's monospace), and the scale and languages are fixed (`headless` in `src/ui_tests/support.rs`). A test that fails prints the first line that differs.
 
 The same comparison walks the screen's accessibility tree and fails on a control with no name or no role (Rune writes roles in kebab-case, `text-input` and `check-box`; a control counts by its role or by a click action). It then draws the screen at three of the device's text sizes (the default, iPhone's largest before the accessibility sizes, and the largest the kit draws), and a Mac screen at those three again at the app's own 115%, its first step on the Mac; it scrolls each view that scrolls from its top to its foot in steps of most of its height, and at each step fails on:
 
@@ -98,9 +98,8 @@ elements lists only visible elements with a non-zero rect (D-943-2): an element 
 | `card <title>` | A question with a form card | `id` |
 | `note <thread id> <text>` | A reply in that thread | `id` |
 | `dm <text>` | A Direct message from flywheel to the owner, on flywheel's page | `id` |
-| `permission [command]` | A permission request from flywheel, waiting on the owner; `\n` in the command is a line break, and more than four lines or 2,000 bytes shows "Show all" | `thread`, `request` |
 
-Home reads every 10 s of frame time, so `frames 620` after a store step lets it show; the permission step answers the request it just made, so two in a row give two requests. A run takes at most 300 commands (`qa::BUDGET`); after that every command is refused. The render is the tests' headless one, Linux's rasteriser with the fonts of Check a screen, so a finding says it was seen headless; what needs the real device stays with the owner's install.
+Home reads every 10 s of frame time, so `frames 620` after a store step lets it show. A run takes at most 300 commands (`qa::BUDGET`); after that every command is refused. The render is the tests' headless one, Linux's rasteriser with the fonts of Check a screen, so a finding says it was seen headless; what needs the real device stays with the owner's install.
 
 ## Where code goes
 

@@ -479,3 +479,10 @@ fn done_shows_a_ticket_closed_since_on_the_next_tick_and_keeps_the_older_pages()
     rt.frame(1.0 / 60.0);
     assert_eq!(rows(&rt), ["t-11", "t-9", "t-8", "t-3"]);
 }
+
+/// t-1255: the filter's edit hook gives nothing, and does not panic, with no list open.
+#[test]
+fn the_filter_hook_is_none_with_no_list_open() {
+    let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
+    assert!(filter_edit(&mut rt.state, 1).is_none());
+}

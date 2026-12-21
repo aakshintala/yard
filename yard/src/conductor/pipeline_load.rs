@@ -80,6 +80,8 @@ const SHIPPED_FORMS: &[&str] = &[
     "fix",
     "repair",
     "diagnose",
+    "plan",
+    "plan-verify",
     "questions",
     "merge",
     "review",
@@ -97,6 +99,58 @@ pub struct Loaded {
 }
 
 impl Loaded {
+    /// Each pipeline's `plan_verify` whose list, at some tier, holds an
+    /// entry of a family the `plan` node's list can pick, anywhere but
+    /// last: the last entry is the fallback, the only one that may run on
+    /// the planner's family (models.md section 3, D-1198-1). A node's list
+    /// is the `[models]` step its `models` names, else the build list for
+    /// a plan and the verify list for a plan verify.
+    pub fn plan_family_refusals(&self, models: &crate::config::Models) -> Vec<String> {
+        use crate::ports::job_runner::JobKind;
+        use crate::types::Tier;
+        let list = |node: &Node, kind: JobKind| {
+            let kind = node.models.as_deref().and_then(models_step).unwrap_or(kind);
+            models.of(kind)
+        };
+        let mut faults = Vec::new();
+        for (name, pipeline) in &self.pipelines {
+            let find = |brief| {
+                pipeline
+                    .nodes
+                    .iter()
+                    .find(|node| node.kind == NodeType::Job(brief))
+            };
+            let (Some(plan), Some(verify)) = (find(Brief::Plan), find(Brief::PlanVerify)) else {
+                continue;
+            };
+            let (Some(planners), Some(verifiers)) =
+                (list(plan, JobKind::Plan), list(verify, JobKind::PlanVerify))
+            else {
+                continue;
+            };
+            let families: Vec<&str> = Tier::ALL
+                .iter()
+                .flat_map(|tier| planners.get(*tier))
+                .map(|entry| entry.family.as_str())
+                .collect();
+            for tier in Tier::ALL {
+                let entries = verifiers.get(tier);
+                let before_last = &entries[..entries.len().saturating_sub(1)];
+                for entry in before_last {
+                    if families.contains(&entry.family.as_str()) {
+                        faults.push(format!(
+                            "[pipeline.{name}.{}] at tier {tier}: {} is of family {}, which \
+                             the {} node's list can pick; only the list's last entry, its \
+                             fallback, may run on the planner's family",
+                            verify.name, entry.model, entry.family, plan.name
+                        ));
+                    }
+                }
+            }
+        }
+        faults
+    }
+
     /// The pipeline named `name`: a configured one, else the built-in
     /// `default`; `None` for a name config does not give.
     pub fn get(&self, name: &str) -> Option<&'static Pipeline> {
@@ -382,7 +436,7 @@ fn keys_of(kind: &str) -> &'static [&'static str] {
         ],
         "review" => &["type", "kind", "brief", "verify_brief", "limit"],
         "command" => &["type", "run", "timeout_secs", "receipt", "session", "limit"],
-        "park" => &["type", "reason"],
+        "park" => &["type", "reason", "when"],
         _ => &["type", "session", "limit"],
     }
 }
@@ -439,10 +493,12 @@ fn node(
                 Some("repair" | "check-repair") => NodeType::Job(Brief::Repair),
                 Some("fix") => NodeType::Job(Brief::Fix),
                 Some("fix-ci") => NodeType::Job(Brief::FixCi),
+                Some("plan") => NodeType::Job(Brief::Plan),
+                Some("plan-verify") => NodeType::Job(Brief::PlanVerify),
                 Some(other) => {
                     faults.push(format!(
                         "{at} brief {other:?}: not a brief yard has (questions, diagnose, \
-                         build, repair, fix, fix-ci)"
+                         plan, plan-verify, build, repair, fix, fix-ci)"
                     ));
                     return None;
                 }
@@ -636,6 +692,14 @@ fn review_word(kind: ReviewKind) -> &'static str {
 /// its runs reach it, and a `repair`'s is the one repair per head. Any other
 /// node's would be accepted and never applied.
 fn enforced(kind: NodeType, limit: Limit) -> Result<(), String> {
+    if kind != NodeType::Job(Brief::Fix)
+        && (limit.per_unpark.is_some() || limit.max_round.is_some())
+    {
+        return Err(
+            "per_unpark and max_round govern the fix job's rounds only; this node's limit has one"
+                .to_string(),
+        );
+    }
     match kind {
         NodeType::Job(Brief::Fix | Brief::FixCi) => Ok(()),
         NodeType::Job(Brief::Repair) => match limit {
@@ -643,6 +707,7 @@ fn enforced(kind: NodeType, limit: Limit) -> Result<(), String> {
                 alert: None,
                 park: 2,
                 reason: ParkReason::JobFailed,
+                ..
             } => Ok(()),
             _ => Err("a repair job's limit is one repair per head: \
                       { park = 2, reason = \"job_failed\" }"
@@ -687,6 +752,10 @@ fn limit(value: toml::Value) -> Result<Limit, String> {
         alert: Option<u32>,
         park: u32,
         reason: ParkReason,
+        #[serde(default)]
+        per_unpark: Option<u32>,
+        #[serde(default)]
+        max_round: Option<u32>,
     }
     let given: Given = value
         .try_into()
@@ -699,10 +768,20 @@ fn limit(value: toml::Value) -> Result<Limit, String> {
     {
         return Err(format!("park {} is not above alert {alert}", given.park));
     }
+    if given.per_unpark == Some(0) {
+        return Err("per_unpark is a count of rounds, 1 or more".to_string());
+    }
+    if let Some(max) = given.max_round
+        && max < given.park
+    {
+        return Err(format!("max_round {max} is below park {}", given.park));
+    }
     Ok(Limit {
         alert: given.alert,
         park: given.park,
         reason: given.reason,
+        per_unpark: given.per_unpark,
+        max_round: given.max_round,
     })
 }
 
@@ -744,6 +823,18 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
                     "{at} {name}: `fail` leads to {to}, which is no fix-ci job"
                 ));
             }
+        }
+        // A plan verify's findings send the plan back to the planner, who
+        // revises it; verify runs again (D-1198-1).
+        if node.kind == NodeType::Job(Brief::PlanVerify)
+            && let Some(to) = node.edge("findings")
+            && pipeline
+                .node(to)
+                .is_some_and(|to| to.kind != NodeType::Job(Brief::Plan))
+        {
+            faults.push(format!(
+                "{at} {name}: `findings` leads to {to}, which is no plan job"
+            ));
         }
         if node.kind == NodeType::Job(Brief::FixCi) && name != FIX_CI_NODE {
             faults.push(format!(
@@ -831,6 +922,28 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
         if !reached {
             faults.push(format!(
                 "{at} {}: no path from {} reaches it",
+                node.name, start.name
+            ));
+        }
+    }
+    // A plan review reviews a plan: every path from the start to it passes
+    // a plan node. With the plan nodes taken out, none reaches it.
+    let mut free = vec![false; pipeline.nodes.len()];
+    let mut stack = vec![0];
+    while let Some(at) = stack.pop() {
+        let node = &pipeline.nodes[at];
+        if node.kind == NodeType::Job(Brief::Plan) || std::mem::replace(&mut free[at], true) {
+            continue;
+        }
+        for (_, to) in &node.edges {
+            stack.extend(index(to));
+        }
+    }
+    for (node, free) in pipeline.nodes.iter().zip(&free) {
+        if *free && node.kind == NodeType::Park && node.reason == Some(ParkReason::PlanReview) {
+            faults.push(format!(
+                "{at} {}: a plan_review park comes after a plan node on every path; {} reaches \
+                 it with no plan",
                 node.name, start.name
             ));
         }
@@ -1101,9 +1214,11 @@ fn unbounded_cycle(pipeline: &Pipeline) -> Option<Vec<String>> {
 
 #[cfg(test)]
 mod limits;
+#[cfg(test)]
+pub(crate) mod plan;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// An unparseable event on one ticket does not stop the scan of the
@@ -1122,7 +1237,7 @@ mod tests {
     }
 
     /// The built-in default written as config: the base each test changes.
-    const DEFAULT: &str = r#"
+    pub(crate) const DEFAULT: &str = r#"
 [pipeline.p]
 rounds_node = "fix"
 
@@ -1401,6 +1516,38 @@ fail = "repair"
         has(&refused(&odd), "not a park reason yard has");
         let bare = text.replace("reason = \"environment\"\n", "");
         has(&refused(&bare), "a park node names its reason");
+    }
+
+    /// Fiber's fix limit (D-1199-1): a park before round 3, one round per
+    /// unpark, none past round 4. A zero `per_unpark`, a `max_round` below
+    /// `park`, and either key on another node are refused.
+    #[test]
+    fn a_fix_limit_takes_per_unpark_and_max_round() {
+        let today = "limit = { alert = 4, park = 6, reason = \"round_limit\" }";
+        let fiber = "limit = { park = 3, per_unpark = 1, max_round = 4, reason = \"round_limit\" }";
+        assert!(DEFAULT.contains(today));
+        let text = DEFAULT.replace(today, fiber);
+        let pipeline = load(&text).unwrap().get("p").unwrap();
+        let limit = pipeline.rounds_limit();
+        assert_eq!(
+            (limit.park, limit.per_unpark, limit.max_round),
+            (3, Some(1), Some(4))
+        );
+        let unset = load(DEFAULT).unwrap().get("p").unwrap().rounds_limit();
+        assert_eq!((unset.per_unpark, unset.max_round), (None, None));
+        has(
+            &refused(&text.replace("per_unpark = 1", "per_unpark = 0")),
+            "1 or more",
+        );
+        has(
+            &refused(&text.replace("max_round = 4", "max_round = 2")),
+            "below park 3",
+        );
+        let on_ci = text.replace(
+            "reason = \"ci_failed\" }",
+            "reason = \"ci_failed\", max_round = 9 }",
+        );
+        has(&refused(&on_ci), "the fix job's rounds only");
     }
 
     /// A job node's `models` names a `[models]` step.

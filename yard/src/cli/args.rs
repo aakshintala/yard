@@ -45,6 +45,21 @@ pub enum CardCommand {
         /// The card file: a JSON object with fields, buttons and values.
         file: PathBuf,
     },
+    /// Withdraw your own question to the owner when it stops mattering
+    /// (console-api.md, Kinds, `question`): it leaves Needs you, nothing is
+    /// recorded as an answer, and an answer to it is refused 409.
+    Withdraw {
+        /// The question, or any post in its thread.
+        id: i64,
+        /// Who withdraws it: the role that asked. Checked against the
+        /// caller's token: it must be the caller's own name. Default: the
+        /// caller.
+        #[arg(long)]
+        by: Option<String>,
+        /// The line saying why; the card shows "Withdrawn by <role>: <why>".
+        #[arg(long)]
+        why: String,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -283,15 +298,17 @@ pub enum JobCommand {
         #[arg(long, env = "YARD_JOB")]
         job: String,
     },
-    /// Start a helper job from an activation: a model session that reads
-    /// and computes for you and writes nothing to the store
-    /// (`docs/design/harness.md`, section 1). Prints its id and returns;
-    /// `yard job wait <id>` reads its answer. It runs on the control host
-    /// as your role's user, with `YARD_ACTIVATION`, `YARD_DELEGATED=1` and
-    /// no token, counts against your role's day and is stopped when your
-    /// activation ends. Refused outside an activation, and for a model
-    /// whose harness does not carry the environment (`carries_env =
-    /// false`).
+    /// Start a helper job: a model session that reads and computes for you
+    /// and writes nothing to the store (`docs/design/harness.md`, section
+    /// 1). Prints its id and returns; `yard job wait <id>` reads its answer.
+    /// It runs on the control host with `YARD_DELEGATED=1` and no token.
+    /// From an activation it carries `YARD_ACTIVATION`, counts against your
+    /// role's day and is stopped when the activation ends. The chief (a
+    /// role with `chief = true`) and the owner token run one outside
+    /// any activation: it counts against the chief's day, the owner's
+    /// uncapped, and ends only by itself, at the job timeout or by `yard job
+    /// kill`. Refused to anyone else, and for a model whose harness does not
+    /// carry the environment (`carries_env = false`).
     Run {
         /// The model it runs on, as a model list names it.
         #[arg(long)]
@@ -300,15 +317,44 @@ pub enum JobCommand {
         #[arg(long = "prompt-file", required = true)]
         prompt_file: Option<PathBuf>,
         /// The directory it runs in, on the control host. Default: the
-        /// one your activation runs in.
-        #[arg(long)]
+        /// one your activation runs in, or the caller's charter directory.
+        #[arg(long, conflicts_with = "edit")]
         cwd: Option<PathBuf>,
+        /// Edit mode (harness.md, Edit mode), for the chief and the owner
+        /// token only: the job runs in a fresh worktree of `--repo` on a new
+        /// branch `job/<id>` and may edit and build there. Once it ended,
+        /// yard runs `--gate` in the worktree, pushes the branch (never
+        /// main, never forced), removes the worktree and keeps the branch;
+        /// `yard job wait` prints the branch, the diff stat and the gate's
+        /// result. No pull request is opened.
+        #[arg(long, requires = "repo")]
+        #[serde(default)]
+        edit: bool,
+        /// The repo an edit job works in, `owner/name`, one the config names.
+        #[arg(long, requires = "edit")]
+        #[serde(default)]
+        repo: Option<String>,
+        /// The ref its branch starts from. Default: the repo's base branch.
+        #[arg(long, requires = "edit")]
+        #[serde(default)]
+        base: Option<String>,
+        /// A command run with `sh -c` in the worktree once the job ended;
+        /// its pass or fail and output tail are reported.
+        #[arg(long, requires = "edit")]
+        #[serde(default)]
+        gate: Option<String>,
     },
-    /// Wait for a helper job of your role to end. Done: prints its final
-    /// text and exits 0; with no text, prints nothing and says so on
-    /// stderr. Failed or cancelled: prints nothing, exits 1 and says on
-    /// stderr `failed: <reason>` or `cancelled: <why>`.
+    /// Wait for a helper job you started to end; admin waits for any.
+    /// Done: prints its final text and exits 0; with no text, prints
+    /// nothing and says so on stderr. Failed or cancelled: prints nothing,
+    /// exits 1 and says on stderr `failed: <reason>` or `cancelled: <why>`.
     Wait {
+        /// The id `yard job run` printed.
+        job: i64,
+    },
+    /// Cancel a helper job you started; admin cancels any. Its waiter gets
+    /// `cancelled: by <you>`.
+    Kill {
         /// The id `yard job run` printed.
         job: i64,
     },
@@ -580,10 +626,13 @@ pub enum CommitmentCommand {
         role: String,
         /// ticket:<id>:closed, ticket:<id>:merged, ticket:<id>:parked,
         /// ticket:<id>:parked:<reason>, post:<kind>, post:<kind>:<ticket>,
-        /// topic:<id>:closed, at:<YYYY-MM-DDTHH:MMZ> (UTC), or in:<n>m,
-        /// in:<n>h, in:<n>d (stored as at:). With --repeat: ticket:*:new,
-        /// ticket:*:closed, ticket:*:merged, ticket:*:parked[:<reason>],
-        /// post:<kind> (not post:due), every:<n>h or every:<n>d.
+        /// topic:<id>:closed, live:<ticket> (its merge is in the running
+        /// yardd), job:<id>:ended, ticket:<id>:job_ended, host:<name>:free,
+        /// deploy:done, or, for a deadline only, at:<YYYY-MM-DDTHH:MMZ>
+        /// (UTC), in:<n>m, in:<n>h, in:<n>d (stored as at:). With --repeat:
+        /// ticket:*:new, ticket:*:closed, ticket:*:merged,
+        /// ticket:*:parked[:<reason>], post:<kind> (not post:due),
+        /// every:<n>h or every:<n>d.
         #[arg(long)]
         when: String,
         /// What to do when it fires, at most 400 bytes.
@@ -630,7 +679,8 @@ pub enum TokenCommand {
     /// Issue a token and print it. It is shown this once; yardd keeps only
     /// its hash. Admin only.
     Issue {
-        /// Who holds the token: role:<name>, worker:<host> or worker:review.
+        /// Who holds the token: role:<name>, worker:<host> or worker:review,
+        /// or owner (the owner's own sessions; no --bind-uid).
         /// A bare role name is refused. A role token also needs --bind-uid,
         /// for example `yard token issue --identity role:surveyor --bind-uid 501`.
         #[arg(long)]
@@ -1225,16 +1275,6 @@ pub enum ActivationCommand {
         /// --days.
         #[arg(long, requires = "quality")]
         day: Option<String>,
-    },
-    /// A tool call a role's session asks the owner for: run by `yard
-    /// supervise` with the activation's token (harness.md, H12). It sits
-    /// here, not at the top: a variant of the root `Command` adds its
-    /// builder's whole frame to the one clap builds the parser in, and a
-    /// debug test thread's stack has no room left for it.
-    #[command(hide = true)]
-    Permission {
-        #[command(subcommand)]
-        command: permission::PermissionCommand,
     },
 }
 
