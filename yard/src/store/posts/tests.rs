@@ -140,6 +140,81 @@ fn a_post_can_name_a_ticket_and_an_unknown_one_is_refused() {
 }
 
 #[test]
+fn a_reply_cannot_claim_another_threads_ticket() {
+    let (store, _) = store();
+    let first = ticket(&store, "first", &[]).id;
+    let second = ticket(&store, "second", &[]).id;
+    let root = store
+        .new_post(&NewPost {
+            ticket: Some(first),
+            ..post("owner", "all", PostKind::Post, "root")
+        })
+        .unwrap();
+    let result = store.new_post(&NewPost {
+        ticket: Some(second),
+        ..reply("owner", root.id, "reply")
+    });
+    assert!(result.is_err(), "mismatched reply was accepted: {result:?}");
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains(&first.to_string()), "{error}");
+    assert!(error.contains(&second.to_string()), "{error}");
+    assert_eq!(store.read_posts(&filter("all")).unwrap().len(), 1);
+}
+
+#[test]
+fn a_reply_can_name_its_roots_ticket_or_omit_it() {
+    let (store, _) = store();
+    let first = ticket(&store, "first", &[]).id;
+    let second = ticket(&store, "second", &[]).id;
+    let root = store
+        .new_post(&NewPost {
+            ticket: Some(first),
+            ..post("owner", "all", PostKind::Post, "root")
+        })
+        .unwrap();
+    let matching = store
+        .new_post(&NewPost {
+            ticket: Some(first),
+            ..reply("owner", root.id, "matching")
+        })
+        .unwrap();
+    assert_eq!(matching.ticket, Some(first));
+    assert_eq!(matching.topic, Some(root.id));
+    let omitted = store
+        .new_post(&reply("owner", matching.id, "omitted"))
+        .unwrap();
+    assert_eq!(omitted.ticket, None);
+    assert_eq!(omitted.topic, Some(root.id));
+    let error = store
+        .new_post(&NewPost {
+            ticket: Some(second),
+            ..reply("owner", omitted.id, "nested mismatch")
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(&first.to_string()), "{error}");
+    assert!(error.contains(&second.to_string()), "{error}");
+}
+
+#[test]
+fn a_reply_cannot_add_a_ticket_to_a_thread_without_one() {
+    let (store, _) = store();
+    let t = ticket(&store, "first", &[]).id;
+    let root = store
+        .new_post(&post("owner", "all", PostKind::Post, "root"))
+        .unwrap();
+    let error = store
+        .new_post(&NewPost {
+            ticket: Some(t),
+            ..reply("owner", root.id, "mismatch")
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains(&t.to_string()), "{error}");
+    assert!(error.contains("no ticket"), "{error}");
+}
+
+#[test]
 fn names_must_be_lowercase_words_and_all_cannot_send() {
     let (store, _) = store();
     for bad in ["", "Owner", "1st", "-x", "_x", "a b", "lane t-12"] {

@@ -2949,6 +2949,17 @@ fn split_slice_jobs_receive_parent_body_and_decision() {
             None,
         )
         .unwrap();
+    world
+        .store
+        .record_decision(
+            parent,
+            crate::store::DecisionKind::Owner,
+            "SECOND PARENT RULE",
+            None,
+            Some("owner"),
+            None,
+        )
+        .unwrap();
     let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
     let filed = world
         .store
@@ -2996,6 +3007,9 @@ fn split_slice_jobs_receive_parent_body_and_decision() {
             job.brief
         );
         assert!(job.brief.contains("## Parent ticket t-1"));
+        assert!(job.brief.contains("D-1-1 (owner): PARENT DECISION RULE"));
+        assert!(job.brief.contains("D-1-2 (owner): SECOND PARENT RULE"));
+        assert!(job.brief.contains("D-1-3 (owner): LATER PARENT RULE"));
         assert!(job.brief.contains("### Parent decisions (t-1)"));
     }
 }

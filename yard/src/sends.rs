@@ -56,7 +56,11 @@ can be read back from the store by its id.";
 /// is never queued.
 pub fn queue_ticket_sends(store: &Store) -> Result<(), StoreError> {
     for job in store.running_ticket_jobs()? {
-        for item in crate::conductor::amendment_items(store, job.ticket)? {
+        let mut items = Vec::new();
+        for source in store.decision_sources(job.ticket)? {
+            items.extend(crate::conductor::amendment_items(store, source)?);
+        }
+        for item in items {
             if item.in_force_at < job.briefed_at {
                 continue;
             }
@@ -262,6 +266,91 @@ mod tests {
         })
         .unwrap();
         sent.into_inner()
+    }
+
+    #[test]
+    fn a_later_parent_decision_reaches_a_running_slice() {
+        let (store, clock) = store();
+        let parent = ticket(&store, "parent", &[]).id;
+        let slice = ticket(&store, "slice", &[]).id;
+        store
+            .append_event(
+                slice,
+                crate::store::TICKET_SPLIT,
+                &serde_json::json!({"parent": parent, "slices": [slice], "estimate": 900}),
+            )
+            .unwrap();
+        let job = running(&store, slice, JobKind::Build);
+        clock.advance(Duration::from_secs(1));
+        store
+            .record_decision(
+                parent,
+                DecisionKind::Owner,
+                "Parent ruling",
+                None,
+                Some("owner"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(store.sends_for(&job.key).unwrap().len(), 1);
+        queue_ticket_sends(&store).unwrap();
+        let sent = deliver(&store, &job, harness::Sent::Sent);
+        assert!(
+            sent.iter()
+                .any(|text| text.contains("D-1-1") && text.contains("Parent ruling")),
+            "{sent:?}"
+        );
+        assert_eq!(sent.len(), 1);
+        let delivered = store.events(slice).unwrap();
+        assert!(delivered.iter().any(|row| row.name == MESSAGE_DELIVERED));
+    }
+
+    #[test]
+    fn the_poll_recovers_parent_decisions_and_posts_for_a_slice() {
+        let (store, clock) = store();
+        let parent = ticket(&store, "parent", &[]).id;
+        let slice = ticket(&store, "slice", &[]).id;
+        let unrelated = ticket(&store, "unrelated", &[]).id;
+        store
+            .append_event(
+                slice,
+                crate::store::TICKET_SPLIT,
+                &serde_json::json!({"parent": parent, "slices": [slice], "estimate": 900}),
+            )
+            .unwrap();
+        let job = running(&store, slice, JobKind::Build);
+        let other = running(&store, unrelated, JobKind::Build);
+        clock.advance(Duration::from_secs(1));
+        store
+            .record_decision(
+                parent,
+                DecisionKind::Owner,
+                "Parent ruling",
+                None,
+                Some("owner"),
+                None,
+            )
+            .unwrap();
+        let post = store
+            .new_post(&decision(parent, "Parent decision post"))
+            .unwrap();
+        assert_eq!(store.sends_for(&job.key).unwrap().len(), 2);
+        // Simulate a queue missed by the immediate write path: the poll
+        // must recover the same items without sending them to other jobs.
+        execute(&store, "DELETE FROM sends", []);
+        queue_ticket_sends(&store).unwrap();
+        let sent = deliver(&store, &job, harness::Sent::Sent);
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(
+            sent.iter()
+                .any(|text| text.contains("D-1-1") && text.contains("Parent ruling"))
+        );
+        assert!(
+            sent.iter()
+                .any(|text| text.contains(&format!("P-{}", post.id))
+                    && text.contains("Parent decision post"))
+        );
+        assert!(deliver(&store, &other, harness::Sent::Sent).is_empty());
     }
 
     /// A decision that replaces another reaches a running fix job as the
