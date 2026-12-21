@@ -298,8 +298,23 @@ impl Conductor<'_> {
     /// pass is waiting on (t-1221).
     #[inline(never)]
     pub(super) fn begin_merge(&self, ticket: &Ticket, facts: &Facts) -> Result<(), Halt> {
-        if let Some(hold) = self.store.begin_merge(self.held(ticket.id))? {
-            return Err(Halt::Wait(Step::Merge, merge_held(&hold)));
+        self.check_merge_hold(ticket.id)?;
+        match self.store.begin_merge(self.held(ticket.id)) {
+            Ok(Some(hold)) => return Err(Halt::Wait(Step::Merge, merge_held(&hold))),
+            Ok(None) => {}
+            Err(StoreError::Blocked { by, .. }) => {
+                return Err(Halt::Wait(
+                    Step::Merge,
+                    Wait::Blockers(format!(
+                        "waiting for {}",
+                        by.iter()
+                            .map(ToString::to_string)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )),
+                ));
+            }
+            Err(error) => return Err(ConductorError::Store(error).into()),
         }
         self.stop_open(ticket, facts, Some(JobKind::Check), MERGE_CHECK_STOP)?;
         Ok(())

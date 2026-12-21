@@ -534,6 +534,9 @@ impl Conductor<'_> {
                 // is refused until the call ends (however long it takes), so
                 // no hold that was set is passed by the merge.
                 self.begin_merge(ticket, facts)?;
+                // Stopping a host check may take time; a blocker added while
+                // it stopped must be seen before sending the merge.
+                self.check_merge_hold(ticket.id)?;
                 // The keeper marks the lock lost when it cannot keep it, and
                 // the call, which can sleep and retry, does not send then,
                 // nor with no more than a request's timeout left on the lease:

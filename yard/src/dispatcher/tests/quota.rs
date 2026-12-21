@@ -614,10 +614,95 @@ fn a_no_model_wait_is_told_once_naming_the_step_and_that_no_entry_is_usable() {
     assert!(no_model_notice(&mut told, id, &wait("b-1 (depleted)")).is_some());
 }
 
-/// A held ticket unparked after a block waits behind its blocker and goes
-/// on once the blocker closes; a close request runs past its blocker.
+/// An open PR must still be admitted to inspect CI when a blocker is open.
 #[test]
-fn a_held_unparked_ticket_waits_on_its_open_blocker() {
+fn open_pr_can_inspect_ci_with_an_open_blocker() {
+    let (config, _dir) = config("blocked-open-pr-ci");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock).unwrap();
+    let id = ticket(&store, "PR", &[]).id;
+    let blocker = ticket(&store, "blocker", &[]).id;
+    store
+        .claim(id, &holder(&config.service.host), Duration::from_secs(3600))
+        .unwrap();
+    store
+        .append_event(id, "open_pr.done", &json!({"pr": 1}))
+        .unwrap();
+    store.block(id, blocker).unwrap();
+    let shared = Arc::new(Shared::new(1));
+    let result = admit(
+        &store,
+        &config,
+        &Failing,
+        &shared,
+        id,
+        None,
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert!(result.is_ok(), "open PR cannot inspect CI: {result:?}");
+}
+
+/// A pushed ticket can recover its claim after the blocker was added.
+#[test]
+fn a_pushed_ticket_with_a_blocker_can_be_claimed_again() {
+    let (config, _dir) = config("blocked-pushed");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock).unwrap();
+    let id = ticket(&store, "pushed", &[]).id;
+    let blocker = ticket(&store, "blocker", &[]).id;
+    store
+        .append_event(id, "push.done", &json!({"commit": "abc"}))
+        .unwrap();
+    store.block(id, blocker).unwrap();
+    assert!(
+        store
+            .ready_list()
+            .unwrap()
+            .iter()
+            .any(|ticket| ticket.id == id)
+    );
+    assert!(
+        store
+            .claim(id, &holder(&config.service.host), Duration::from_secs(3600))
+            .is_ok()
+    );
+}
+
+/// A lapsed claim remains evidence that work began, so recovery can reclaim it.
+#[test]
+fn a_blocked_ticket_with_a_lapsed_claim_can_recover() {
+    let (config, _dir) = config("blocked-lapsed");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock).unwrap();
+    let id = ticket(&store, "started", &[]).id;
+    let blocker = ticket(&store, "blocker", &[]).id;
+    store
+        .claim(id, &holder(&config.service.host), Duration::from_secs(1))
+        .unwrap();
+    store.block(id, blocker).unwrap();
+    fake.step(Timestamp(3_000));
+    assert!(
+        store
+            .ready_list()
+            .unwrap()
+            .iter()
+            .any(|ticket| ticket.id == id)
+    );
+    assert!(
+        store
+            .claim(id, &holder(&config.service.host), Duration::from_secs(60))
+            .is_ok()
+    );
+}
+
+/// An unparked ticket already claimed continues despite a blocker; a close
+/// request also runs past its blocker.
+#[test]
+fn a_held_unparked_ticket_continues_with_an_open_blocker() {
     let (config, _dir) = config("held-blocked");
     let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
     let clock: Arc<dyn Clock> = fake.clone();
@@ -652,26 +737,7 @@ fn a_held_unparked_ticket_waits_on_its_open_blocker() {
     )
     .unwrap();
 
-    assert_eq!(dispatcher.tick().unwrap(), [blocker, closing]);
-    dispatcher.settle();
-    let refused = admit(
-        &store,
-        &config,
-        &Failing,
-        &shared,
-        held,
-        None,
-        &mut Default::default(),
-    );
-    assert_eq!(
-        refused.unwrap(),
-        Err(format!(
-            "{held} is blocked by {blocker}: it runs once they close"
-        ))
-    );
-
-    store.close_ticket(blocker).unwrap();
-    assert_eq!(dispatcher.tick().unwrap(), [held]);
+    assert_eq!(dispatcher.tick().unwrap(), [held, blocker, closing]);
     dispatcher.settle();
 }
 

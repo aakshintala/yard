@@ -162,7 +162,7 @@ pub(super) fn merge_held(wait: Option<&OpenWait>) -> bool {
         wait.reason == "merge"
             && matches!(
                 wait.cause.as_deref(),
-                Some("merge_hold" | waits::OVERLAP | "second_review")
+                Some("merge_hold" | waits::OVERLAP | "second_review" | "blocker")
             )
     })
 }

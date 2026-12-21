@@ -129,6 +129,9 @@ pub enum Wait {
         host: String,
         detail: String,
     },
+    /// Open blocker tickets prevent the merge, but not the preceding work.
+    /// The ticket gives its lane up until the blockers close.
+    Blockers(String),
     /// Merging main conflicts in files an open ticket ahead also changes:
     /// no repair starts until it merges, closes or parks, or
     /// `overlap_wait_minutes` passes. Holds `waits for t-A (files)`. A merge

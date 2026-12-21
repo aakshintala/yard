@@ -282,14 +282,14 @@ impl Dispatcher {
     }
 }
 
-/// Whether `id` is parked, held, or blocked by an open ticket: it waits on
-/// no limit, and has no row of `ticket_waits` (worker.md section 6b). A
-/// close runs past a park, a hold and its blockers, as admission lets it.
+/// Whether `id` is parked, held, or blocked before work began: it waits on
+/// no limit and has no row of `ticket_waits` (worker.md section 6b). A close
+/// runs past these stops, as admission lets it.
 pub(super) fn stands_down(store: &Store, id: TicketId, closing: bool) -> Result<bool, StoreError> {
     Ok(!closing
         && (stopped(&store.events(id)?).is_some()
             || store.is_held(id)?
-            || !store.open_blockers(id)?.is_empty()))
+            || (!store.open_blockers(id)?.is_empty() && !store.blocker_allows_pass(id)?)))
 }
 
 /// The row of a ticket `admit` let in to run on `on`, with nothing holding
@@ -310,7 +310,8 @@ pub(crate) fn admitted_row(
 }
 
 /// Make `row` the open row of `id`, or end its row when `row` is `None` or
-/// the ticket may not wait now: it is closed, parked, held or blocked. The
+/// the ticket may not wait now: it is closed, parked, held or blocked before
+/// starting. The
 /// check and the write are one transaction, so a ticket stopped between a
 /// scan or a callback deciding its row and this write keeps no open row
 /// (worker.md section 6b).
@@ -391,7 +392,10 @@ fn record_wait(
         // A `no_model` wait gives its lane up (models.md section 4), and so
         // does a `dispatch_stopped` one (amendment 2026-12-11) and an
         // overlap wait (conductor-holes.md section 4).
-        let overlap = waiting.cause.as_deref() == Some(super::waits::OVERLAP);
+        let overlap = matches!(
+            waiting.cause.as_deref(),
+            Some(super::waits::OVERLAP | "blocker")
+        );
         let holds = !matches!(waiting.reason, Reason::NoModel | Reason::DispatchStopped)
             && !overlap
             && store.is_claimed(id)?
