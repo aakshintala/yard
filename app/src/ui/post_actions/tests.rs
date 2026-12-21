@@ -639,6 +639,83 @@ fn copy_text_copy_link_and_share_take_the_post() {
 }
 
 #[test]
+fn forward_picker_label_starts_at_the_list_row_inset() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, WIDE, 90);
+    hover(&mut rt, "acts-91");
+    crate::ui_tests::tap(&mut rt, "acts-91-forward");
+    frames(&mut rt, 2);
+    let [x, y, _, h] = rect(&rt, "forward-0");
+    let label = crate::ui_tests::on_screen(&rt)
+        .into_iter()
+        .find(|e| e.text.as_deref() == Some("General") && e.rect[1] >= y && e.rect[1] < y + h)
+        .expect("General label in forward row");
+    assert!(
+        (label.rect[0] - (x + 16.0)).abs() < 1.0,
+        "label x = {}, row x = {x}; expected 16-point inset",
+        label.rect[0]
+    );
+}
+
+#[test]
+fn forward_picker_rows_match_the_sidebar_inset_on_mac_and_iphone() {
+    for (size, drawing) in [(WIDE, "forward-picker-mac"), (PHONE, "forward-picker-phone")] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, size, 90);
+        if size == PHONE {
+            long_press(&mut rt, "acts-91");
+            crate::ui_tests::tap(&mut rt, "menu-forward");
+        } else {
+            hover(&mut rt, "acts-91");
+            crate::ui_tests::tap(&mut rt, "acts-91-forward");
+        }
+        frames(&mut rt, 2);
+        rt.pointer_move(0.0, 0.0);
+        frames(&mut rt, 2);
+        let elements = crate::ui_tests::on_screen(&rt);
+        let [list_x, _, list_w, _] = rect(&rt, "forward-list");
+        for line in elements.iter().filter(|e| {
+            e.key.as_deref().is_some_and(|key| {
+                key.strip_prefix("forward-")
+                    .is_some_and(|tail| tail.parse::<usize>().is_ok())
+            })
+        }) {
+            let [x, y, w, h] = line.rect;
+            assert_eq!((x, w), (list_x, list_w), "the whole list row is the target");
+            if size == PHONE {
+                assert!(h >= 44.0, "phone rows keep their touch target: {h}");
+            }
+            let label = elements
+                .iter()
+                .find(|e| {
+                    e.text == line.accessible_name
+                        && e.text.is_some()
+                        && e.rect[1] >= y
+                        && e.rect[1] < y + h
+                })
+                .expect("destination label in its row");
+            assert!(
+                (label.rect[0] - x - 16.0).abs() < 1.0,
+                "{}",
+                label.text.as_deref().unwrap()
+            );
+        }
+        crate::ui_tests::compare(&mut rt, drawing);
+        // A press at the far edge, outside the label, still chooses the destination.
+        let [x, y, w, h] = rect(&rt, "forward-0");
+        rt.pointer_down(x + w - 4.0, y + h / 2.0);
+        rt.pointer_up(x + w - 4.0, y + h / 2.0);
+        frames(&mut rt, 2);
+        assert!(!has(&rt, "forward-picker-dialog"));
+        assert!(read(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.draft.text().contains("Forwarded from"))
+            })
+        }));
+    }
+}
+
+#[test]
 fn forward_opens_a_thread_there_with_the_post_quoted_and_linked_unsent() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, WIDE, 90);
