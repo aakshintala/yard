@@ -680,6 +680,7 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
     if visible {
         signin::forward(st);
         notify::refresh(st);
+        home::foreground(st);
     }
     channel::direct::check(st);
 }
@@ -690,6 +691,7 @@ fn front(st: &mut State, focused: bool, _: &mut Tx) {
     if focused {
         signin::forward(st);
         notify::refresh(st);
+        home::foreground(st);
     }
     channel::direct::check(st);
 }
