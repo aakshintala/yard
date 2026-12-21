@@ -50,7 +50,6 @@ mod form_path;
 mod journal;
 mod ledger;
 mod lessons;
-mod permission;
 mod search;
 mod shelf;
 pub mod slot_run;
@@ -124,7 +123,7 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub direct: bool,
     /// Run a read (`read`, `ticket show`, `ticket list`, `journal list`,
-    /// `journal show`) against a backup copy of the store, opened read-only,
+    /// `journal show`, `entry show`, `entry list`, `entry history`) against a backup copy of the store, opened read-only,
     /// with yardd up or down: a `.db` or `.db.gz` copy, or a backup
     /// directory, whose newest copy is read. Any other command is refused
     /// (`docs/contracts.md`, Migrations, "Reading a copy").
@@ -732,8 +731,12 @@ pub struct Env<'a> {
 fn delegated_refuses_writes(
     command: &Command,
     delegated: Option<&std::ffi::OsStr>,
+    slot_helper: Option<&std::ffi::OsStr>,
 ) -> Result<(), CliError> {
-    if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) {
+    // Only a placed helper may use the slot command before token lookup.
+    let builds = matches!(command, Command::Build(BuildCommand::Slot { .. }))
+        && slot_helper.is_some_and(|value| !value.is_empty());
+    if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) || builds {
         return Ok(());
     }
     Err(CliError::Usage(
@@ -744,7 +747,7 @@ fn delegated_refuses_writes(
 }
 
 /// Whether `command` only reads. A command not listed is a write.
-fn reads_only(command: &Command) -> bool {
+pub(crate) fn reads_only(command: &Command) -> bool {
     match command {
         Command::Read { .. }
         | Command::Export(ExportArgs { topic: Some(_), .. })
@@ -754,20 +757,39 @@ fn reads_only(command: &Command) -> bool {
         | Command::Query(_)
         | Command::Search { .. }
         | Command::Pipeline { .. }
-        | Command::Stats { .. } => true,
-        Command::Status(StatusArgs { role, .. }) => role.is_none(),
+        | Command::Stats { .. }
+        | Command::Flake { .. }
+        | Command::Card(CardArgs {
+            command: CardCommand::Check { .. },
+        }) => true,
+        Command::Status(StatusArgs { role, note, .. }) => role.is_none() && note.is_none(),
         Command::Ticket { command } => {
-            matches!(command, TicketCommand::Show(_) | TicketCommand::List(_))
+            matches!(
+                command,
+                TicketCommand::Show(_)
+                    | TicketCommand::List(_)
+                    | TicketCommand::Template(_)
+                    | TicketCommand::Ready
+            )
         }
-        Command::Activation { command } => !matches!(
+        Command::Activation { command } => matches!(
             command,
-            ActivationCommand::Start { .. }
-                | ActivationCommand::Stop { .. }
-                | ActivationCommand::End { .. }
+            ActivationCommand::Brief { .. }
+                | ActivationCommand::List { .. }
+                | ActivationCommand::Show { .. }
+                | ActivationCommand::Cost { .. }
         ),
+        Command::File { command } => {
+            matches!(command, FileCommand::Get { .. } | FileCommand::Read { .. })
+        }
         Command::Job { command } => {
             matches!(command, JobCommand::Show { .. } | JobCommand::Wait { .. })
         }
+        Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
+        Command::Lesson { command } => matches!(command, LessonCommand::List { .. }),
+        Command::Role {
+            command: RoleCommand::Mark { glyph, colour, .. },
+        } => glyph.is_none() && colour.is_none(),
         Command::Work { command } => matches!(command, WorkCommand::List),
         Command::Topic { command } => matches!(command, TopicCommand::List { .. }),
         Command::Commitment { command } => matches!(command, CommitmentCommand::List { .. }),
@@ -817,7 +839,11 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
 /// own and never the one a lane's check runs under.
 pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
-    delegated_refuses_writes(&cli.command, std::env::var_os("YARD_DELEGATED").as_deref())?;
+    delegated_refuses_writes(
+        &cli.command,
+        std::env::var_os("YARD_DELEGATED").as_deref(),
+        std::env::var_os("YARD_JOB").as_deref(),
+    )?;
     // A read over a backup copy never reaches yardd or the live store; a
     // write is refused before anything is opened.
     if let Some(path) = &cli.backup {
@@ -870,7 +896,9 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
             let config = cli.config.as_deref().map(Config::load).transpose()?;
             return pipeline_command(command, None, config.as_ref());
         }
-        Command::Card(CardArgs { command }) => return card_command(command),
+        Command::Card(CardArgs {
+            command: command @ CardCommand::Check { .. },
+        }) => return card_command(command),
         // Reads the file `--config` names and nothing else: the check runs
         // before a deploy, with no yardd, token or store, on a candidate
         // config (parks.md section 2, D-1064-3).
@@ -919,18 +947,6 @@ pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output,
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
-        Command::Activation {
-            command:
-                ActivationCommand::Permission {
-                    command: permission::PermissionCommand::Ask,
-                },
-        } => {
-            let mut stdin = String::new();
-            std::io::stdin()
-                .read_to_string(&mut stdin)
-                .map_err(CliError::Body)?;
-            return permission::ask(stdin, &mut ask);
-        }
         Command::Post(PostArgs {
             files,
             file_ids,
@@ -1111,7 +1127,9 @@ fn pipeline_file(text: &str) -> Result<conductor::pipeline_load::Loaded, CliErro
 /// `yard card check`: the verdict `yard post --card` gives the file, and
 /// its text form.
 fn card_command(command: &CardCommand) -> Result<Output, CliError> {
-    let CardCommand::Check { file } = command;
+    let CardCommand::Check { file } = command else {
+        return Err(CliError::NeedsService("card withdraw"));
+    };
     let text = std::fs::read_to_string(file)
         .map_err(|error| CliError::Usage(format!("{}: {error}", file.display())))?;
     let card = crate::store::QuestionCard::parse_file(&text)
@@ -1714,7 +1732,7 @@ pub fn execute_store_on(
         Command::Activation {
             command: ActivationCommand::Restore,
         } => restore_command(store, config, stdin),
-        Command::Activation { command } => activation_command(command, store, config, stdin),
+        Command::Activation { command } => activation_command(command, store, config),
         Command::Improve {
             command: ImproveCommand::Inputs { role, input },
         } => {
@@ -1772,9 +1790,18 @@ pub fn execute_store_on(
             settings_command(command, store, config, crate::store::ADMIN)
         }
         Command::Status(StatusArgs {
+            note: Some(repo),
+            by,
+            ..
+        }) => {
+            let id = store.note_status(repo, named(by)?)?;
+            Output::new(json!({ "activation": id, "repo": repo }), format!("A-{id}"))
+        }
+        Command::Status(StatusArgs {
             role: Some(role),
             doing,
             waiting,
+            ..
         }) => {
             let status = store.set_role_status(
                 &config.role_names(),
@@ -1794,6 +1821,13 @@ pub fn execute_store_on(
             "credential is git's helper and runs in the client".to_string(),
         )),
         Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
+        Command::Card(CardArgs {
+            command: CardCommand::Withdraw { id, by, why },
+        }) => {
+            let post = store.withdraw_question(*id, named(by)?, why)?;
+            let text = post.id.to_string();
+            Output::new(post, text)
+        }
         Command::Card(CardArgs { command }) => card_command(command),
         Command::Waits(WaitsArgs { days }) => waits(store, *days),
         Command::Stats { command } => stats::stats_command(command, store, config),

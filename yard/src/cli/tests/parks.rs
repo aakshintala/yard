@@ -11,6 +11,8 @@ fn the_cli_asks_the_client_url_when_the_config_sets_one() {
             role: None,
             doing: None,
             waiting: Vec::new(),
+            note: None,
+            by: None,
         }),
         stdin: String::new(),
         token: Some("yard_lane_x".to_string()),
@@ -1135,6 +1137,34 @@ fn a_diagnosis_runs_again_once_on_the_deep_list() {
     assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
 }
 
+/// t-1180, D-1180-1: a capture ticket is filed by a role, so it is refused
+/// without a summary, naming the flag, and with one over 140 bytes.
+#[test]
+fn a_capture_needs_a_summary() {
+    let world = World::new("capture-summary");
+    let base = [
+        "ticket",
+        "capture",
+        "t-1",
+        "--title",
+        "Log it",
+        "--body-file",
+        "-",
+        "--by",
+        "surveyor",
+    ];
+    let args = ["yard", "--config", "unused.toml"].iter().chain(&base);
+    let error = Cli::try_parse_from(args).unwrap_err().to_string();
+    assert!(error.contains("--summary"), "{error}");
+    let long = "x".repeat(141);
+    let mut with = base.to_vec();
+    with.extend(["--summary", &long]);
+    assert!(matches!(
+        world.yard_with_stdin(&with, "Log it."),
+        Err(CliError::Usage(_))
+    ));
+}
+
 /// move.md section 4a: a capture is refused, writing nothing, unless
 /// the ticket is parked `cause_not_found`, and refused for a blank body.
 #[test]
@@ -1186,6 +1216,11 @@ fn a_flake_is_captured_seen_again_diagnosed_and_fixed() {
     assert_eq!(child.kind, TicketKind::Task);
     assert_eq!(child.tier, Tier::Normal);
     assert_eq!(child.repo, "example/widgets");
+    assert_eq!(
+        child.summary.as_deref(),
+        Some("Logs the widget's state so the next drop can be diagnosed")
+    );
+    assert!(!child.visible);
     for part in ["Log the widget's state", "t-1", "Refs #1", "- the parser"] {
         assert!(child.body.contains(part), "{part}: {}", child.body);
     }
@@ -1832,6 +1867,8 @@ fn a_ruling_with_a_body_replaces_the_body_every_later_brief_is_built_from() {
                 "new",
                 "--repo",
                 "example/widgets",
+                "--summary",
+                "S",
                 "--title",
                 "Work",
                 "--body-file",

@@ -20,6 +20,7 @@ use crate::types::{CommitSha, TicketId};
 const BASE: &str = "c0";
 
 mod history;
+mod jobs;
 
 /// Git with no repository behind it. Commits are named `c1`, `c2`, and so on,
 /// and `c0` is the base the branch starts from.
@@ -58,6 +59,8 @@ pub struct FakeGit {
     /// The commits [`Git::renumber_migrations`] put on top of a job's.
     renumber_commits: RefCell<Vec<CommitSha>>,
     removed: RefCell<Vec<Worktree>>,
+    /// Edit jobs' worktrees and pushes.
+    jobs: jobs::Jobs,
     /// Each ticket whose build output `clear_build` deleted, in order.
     cleared: RefCell<Vec<TicketId>>,
     fail_remove: Cell<bool>,
@@ -304,6 +307,7 @@ impl FakeGit {
             renumber_calls: Cell::new(0),
             renumber_commits: RefCell::new(Vec::new()),
             removed: RefCell::new(Vec::new()),
+            jobs: jobs::Jobs::default(),
             cleared: RefCell::new(Vec::new()),
             fail_remove: Cell::new(false),
             fail_merge: Cell::new(false),
@@ -1158,6 +1162,24 @@ impl Default for FakeGit {
 }
 
 impl Git for FakeGit {
+    fn job_worktree(&self, repo: &str, job: i64, _base: &str) -> Result<Worktree, PortError> {
+        self.fake_job_worktree(repo, job)
+    }
+
+    fn push_job(
+        &self,
+        repo: &str,
+        job: i64,
+        _base: &str,
+        _message: &str,
+    ) -> Result<super::JobPush, PortError> {
+        self.fake_push_job(repo, job)
+    }
+
+    fn remove_job_worktree(&self, repo: &str, job: i64) -> Result<(), PortError> {
+        self.fake_remove_job_worktree(repo, job)
+    }
+
     fn push_saved(
         &self,
         _repo: &str,
@@ -1607,10 +1629,9 @@ impl Git for FakeGit {
                 message: "the worker went away".to_string(),
             });
         }
-        self.head.borrow().clone().ok_or(PortError::Failed {
-            port: "git",
-            message: "the branch has no commit".to_string(),
-        })
+        // A fresh branch still has the base commit as its HEAD, as a real
+        // worktree does. The build records that head before making a commit.
+        Ok(self.branch_head())
     }
 
     /// The head, or the base before the first commit: a fake has no

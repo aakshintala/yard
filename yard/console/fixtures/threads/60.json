@@ -18,7 +18,9 @@
   "last": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
   "closed_at": null,
   "closed_by": null,
+  "resolution": null,
   "work": null,
+  "place": "General",
   "headline": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
   "subscribers": [
     "yardd",

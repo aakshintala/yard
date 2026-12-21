@@ -20,6 +20,7 @@
   "last_id": 102,
   "owes": [],
   "park_offer": null,
+  "place": "flywheel",
   "posts": [
     {
       "answered": null,
@@ -70,6 +71,7 @@
   ],
   "repliers": [],
   "replies": 0,
+  "resolution": null,
   "root_files": [],
   "root_more": false,
   "root_tags": [],

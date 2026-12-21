@@ -206,19 +206,58 @@ pub(crate) mod tests {
         assert_eq!(written, old());
     }
 
+    /// Skip test files and files beneath a directory ending in `tests` within the scanned root.
+    fn scan_skips(path: &std::path::Path, root: &std::path::Path) -> bool {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let in_tests_dir = path
+            .parent()
+            .and_then(|parent| parent.strip_prefix(root).ok())
+            .is_some_and(|relative| {
+                relative
+                    .components()
+                    .any(|component| component.as_os_str().to_string_lossy().ends_with("tests"))
+            });
+        !name.ends_with(".rs") || name == "prefs.rs" || name.ends_with("tests.rs") || in_tests_dir
+    }
+
+    #[test]
+    fn the_scan_skips_files_under_a_tests_directory_only() {
+        use std::path::Path;
+        let root = Path::new("src");
+        assert!(scan_skips(Path::new("src/x/tests/draft.rs"), root));
+        assert!(scan_skips(Path::new("src/x/ui_tests/draft.rs"), root));
+        assert!(scan_skips(Path::new("src/x/tests/nested/draft.rs"), root));
+        assert!(scan_skips(
+            Path::new("src/x/ui_tests/nested/draft.rs"),
+            root
+        ));
+        assert!(!scan_skips(
+            Path::new("src/x/testsuite/nested/draft.rs"),
+            root
+        ));
+        assert!(!scan_skips(Path::new("src/x/testsuite.rs"), root));
+        assert!(!scan_skips(Path::new("src/x/y.rs"), root));
+    }
+
+    #[test]
+    fn only_a_ui_tests_directory_beneath_the_scanned_root_is_skipped() {
+        let root = std::path::Path::new("/x/ui_tests/app/src");
+        assert!(!scan_skips(&root.join("home.rs"), root));
+        assert!(scan_skips(&root.join("ui_tests/support.rs"), root));
+    }
+
     /// No module outside this one reads or writes a stored value through Rune's `Prefs` itself: its
     /// `get` and `set` take `crate::prefs` instead, so the stored form has one owner (D-943-1).
     #[test]
     fn no_module_reads_or_writes_a_stored_value_but_through_the_bridge() {
-        fn walk(dir: &std::path::Path, found: &mut Vec<String>) {
+        fn walk(root: &std::path::Path, dir: &std::path::Path, found: &mut Vec<String>) {
             for entry in std::fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    walk(&path, found);
+                    walk(root, &path, found);
                     continue;
                 }
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                if !name.ends_with(".rs") || name == "prefs.rs" || name.ends_with("tests.rs") {
+                if scan_skips(&path, root) {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap();
@@ -233,10 +272,8 @@ pub(crate) mod tests {
             }
         }
         let mut found = Vec::new();
-        walk(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
-            &mut found,
-        );
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        walk(&root, &root, &mut found);
         assert!(
             found.is_empty(),
             "these skip the bridge:\n{}",

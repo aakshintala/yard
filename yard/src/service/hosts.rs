@@ -214,9 +214,11 @@ pub fn lease_end(config: &Config, shared: &Shared, host: &str) -> i64 {
 /// connected (D-857-1): `Ok` with why the job has stopped once the host's
 /// lease has ended, as every supervisor there stops its job then; `Err` with
 /// the refusal before that, naming when the lease ends. A host whose jobs can
-/// outlive the lease, one taking only marked tickets (the Mac, worker.md
-/// section 6) or one not heard from in this run, is refused until it
-/// registers, which ends a job it lost.
+/// outlive the lease is refused until it registers, which ends a job it
+/// lost: one whose worker's `capacity` said its jobs run as the worker's own
+/// user (`split` false, D-1254-1), sent none with the field, or sent none in
+/// this run. There a job is the worker's user and can write the lease file
+/// its supervisor reads (worker.md section 7), so it may outlive the lease.
 pub fn stop_while_down(
     config: &Config,
     shared: &Shared,
@@ -224,7 +226,7 @@ pub fn stop_while_down(
     now: i64,
 ) -> Result<String, String> {
     let down = format!("the worker for {host} is not connected");
-    if shared.workers.marked(host).unwrap_or(true) {
+    if !shared.workers.split(host).unwrap_or(false) {
         return Err(format!(
             "{down}, and its jobs can outlive its lease: the job is stopped when it registers"
         ));
@@ -280,7 +282,7 @@ fn down_key(host: &str) -> String {
 /// per time it went down, and close the card of each host whose worker
 /// has registered since (console-api.md Amendment 14).
 pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
-    store.set_runner_up(dispatcher::connected(config, shared, &config.service.host));
+    store.set_runner_up(true); // Activations do not depend on the lane worker.
     let review = REVIEW_WORKER.to_string();
     let hosts = config.hosts.keys().chain(std::iter::once(&review));
     for host in hosts {

@@ -162,3 +162,48 @@ fn only_build_and_fix_jobs_are_ordered_to_format() {
     };
     assert_eq!(ordered(merge), None);
 }
+
+/// t-1226: a fix job the idle watchdog stopped after its closing text still
+/// has its change formatted, as one that exited does: its handoff decides
+/// the job and yard commits what it left, so an unformatted change would
+/// fail the check on a format diff no rerun repairs.
+#[test]
+fn an_idle_stopped_fix_jobs_change_is_formatted() {
+    let setup = Setup::new("format-idle");
+    let lane = format_lane(&setup, "");
+    let line = |value: serde_json::Value| value.to_string() + "\n";
+    let mut stream = line(serde_json::json!({"type": "system", "subtype": "init",
+        "session_id": "s-1", "model": "m", "claude_code_version": "1"}));
+    stream += &line(
+        serde_json::json!({"type": "assistant", "message": {"id": "m1",
+        "content": [{"type": "text", "text": "Fixed."}]}}),
+    );
+    fs::write(setup.bin("claude.stdout"), stream).unwrap();
+    // The stand-in then holds, writing nothing, until it is killed.
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let mut live = setup.harnessed(&[]);
+    live.harness.idle_secs = 1;
+    live.format = Some(STAND_IN_FORMAT.to_string());
+    live.models.insert(
+        (JobKind::Fix, Tier::Normal),
+        live.models[&(JobKind::Build, Tier::Normal)].clone(),
+    );
+    let runner = LiveJobRunner::new(live);
+    let spec = JobSpec {
+        worktree: lane.clone(),
+        ..setup.spec(JobKind::Fix)
+    };
+    let key = "t-3-fix-1-1";
+    let job = runner.start(key, &spec).unwrap();
+    runner.wait_for(&job, MINUTE).unwrap();
+    let stderr = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
+    assert!(
+        stderr.contains("yard: the harness gave no output for 1 s and was stopped"),
+        "{stderr}"
+    );
+    assert_eq!(
+        fs::read_to_string(lane.join("lib.rs")).unwrap(),
+        "pub fn widget() -> u8 { 3 }\n",
+        "{stderr}"
+    );
+}

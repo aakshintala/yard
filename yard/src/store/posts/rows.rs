@@ -394,6 +394,16 @@ impl Store {
     /// with no recipients recorded, written before they were, is judged by
     /// the current subscriptions. `all` reads the posts addressed to `all`.
     pub fn read_posts(&self, filter: &PostFilter<'_>) -> Result<Vec<Post>, StoreError> {
+        self.read_posts_since(filter, None)
+    }
+
+    /// A board read whose time window is applied before payloads are
+    /// decoded, for the console's recent alerts.
+    pub(crate) fn read_posts_since(
+        &self,
+        filter: &PostFilter<'_>,
+        since: Option<Timestamp>,
+    ) -> Result<Vec<Post>, StoreError> {
         if filter.addressee != "all" {
             check_name(filter.addressee)?;
         }
@@ -403,6 +413,11 @@ impl Store {
         let kind = match filter.open_questions {
             true => Some(PostKind::Question.word()),
             false => filter.kind.map(PostKind::word),
+        };
+        // A given kind is looked up on `posts_kind`, not by a scan of every post.
+        let kind_clause = match kind {
+            Some(_) => "p.kind = ?3",
+            None => "?3 IS NULL",
         };
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
@@ -428,8 +443,9 @@ impl Store {
                     ELSE p.addressee IN (?1, 'all')
                     END)
                AND p.id > ?2
+               AND (?7 IS NULL OR p.at >= ?7)
                AND p.kind <> 'closed'
-               AND (?3 IS NULL OR p.kind = ?3)
+               AND {kind_clause}
                AND (?4 = 0 OR (p.topic IS NULL AND p.addressee = 'owner'
                     AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.id AND {CLOSES})))
              ORDER BY p.id"
@@ -442,6 +458,7 @@ impl Store {
                 i64::from(filter.open_questions),
                 serde_json::to_string(&self.routing.roles)?,
                 OWNER,
+                since.map(|at| at.0),
             ],
             row_post,
         )?;

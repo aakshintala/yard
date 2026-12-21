@@ -212,6 +212,7 @@ fn runner_with_usage(
             let reply = match message {
                 Message::Result { id, .. } => {
                     let ended = Ended {
+                        manifest: None,
                         state: JobState::Failed,
                         exit: "exit 1".to_string(),
                         log: "stdout".to_string(),
@@ -242,10 +243,12 @@ fn runner_with_usage(
                 Message::Fetch {
                     id,
                     file,
+                    output,
                     offset,
                     max,
                     ..
                 } => {
+                    let file = file.or(output).expect("file or output fetch");
                     let Some((_, data)) = files.iter().find(|(name, _)| *name == file) else {
                         let error = protocol::CallError {
                             kind: "failed".to_string(),
@@ -383,9 +386,19 @@ fn a_result_carries_the_worktree_build_size_the_worker_measured() {
 /// A `finished` the worker queued for the key, as a check that failed
 /// `t::x` and listed `files`.
 fn queue_finished(runner: &RemoteJobRunner, key: &str, files: &[(&str, u64)]) {
+    queue_finished_with_manifest(runner, key, files, None);
+}
+
+fn queue_finished_with_manifest(
+    runner: &RemoteJobRunner,
+    key: &str,
+    files: &[(&str, u64)],
+    manifest: Option<crate::ports::job_runner::live::outputs::Manifest>,
+) {
     use crate::ports::job_runner::{JobOutput, JobState};
     use protocol::{Ended, JobFile};
     let ended = Ended {
+        manifest,
         state: JobState::Failed,
         exit: "exit 1".to_string(),
         log: "stdout".to_string(),
@@ -435,6 +448,29 @@ fn a_result_whose_listed_file_is_gone_keeps_what_finished_said_of_the_check() {
     }
     assert!(dir.join("yardd-jobs").join(key).join("text").exists());
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn missing_output_retries_with_fresh_manifest_even_without_missing_job_files() {
+    use crate::ports::job_runner::live::outputs::{Kept, Manifest};
+    for files in [vec![], vec![("stdout", 9)]] {
+        let (runner, dir) = runner_with_files("gone-output", vec![], 0);
+        let key = "t-1-check-1000-4";
+        queue_finished_with_manifest(
+            &runner,
+            key,
+            &files,
+            Some(Manifest {
+                kept: vec![Kept {
+                    name: "gone".into(),
+                    size: 4,
+                }],
+                skipped: vec![],
+            }),
+        );
+        runner.result(&JobHandle(key.into())).unwrap();
+        assert!(dir.join("yardd-jobs").join(key).join("exit").exists());
+    }
 }
 
 /// t-1003: a file that is still there but shorter than `finished` said was

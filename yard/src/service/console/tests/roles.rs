@@ -476,7 +476,7 @@ fn a_role_with_no_status_has_nulls_and_an_unknown_role_is_404() {
         "/api/roles/",
         "/api/roles/flywheel/x",
     ] {
-        let answer = get(world.addr, path);
+        let answer = owner_get(&world, path);
         assert_eq!(status(&answer), "404", "{path}");
         assert_eq!(header(&answer, "cache-control"), Some("no-store"));
     }
@@ -504,8 +504,8 @@ fn the_roles_are_the_built_ins_and_the_configs_roles_tables() {
             json!("switchyard")
         ]
     );
-    assert_eq!(status(&get(world.addr, "/api/roles/coordinator")), "200");
-    assert_eq!(status(&get(world.addr, "/api/roles/surveyor")), "200");
+    assert_eq!(status(&owner_get(&world, "/api/roles/coordinator")), "200");
+    assert_eq!(status(&owner_get(&world, "/api/roles/surveyor")), "200");
 }
 
 #[test]
@@ -560,6 +560,38 @@ fn trouble_names_a_role_with_no_budget_whose_posts_started_nothing_until_it_writ
     board_post(&world, "flywheel", None, Some(first));
     board_post(&world, "flywheel", None, Some(second));
     assert_eq!(json_of(&world, "/api/system")["trouble"], json!([]));
+}
+
+/// A caller's jobs (t-1211) show under the caller in the console: the
+/// chief's as a role, and the `owner` identity's though it is no role.
+#[test]
+fn a_callers_jobs_and_spend_show_in_its_activations_read() {
+    let world = world("roles-callers", Duration::from_secs(5));
+    for (caller, tokens, cost) in [("switchyard", 700, 0.5), ("owner", 900, 1.25)] {
+        let helper = world.store.new_caller_helper(caller, "model-a").unwrap();
+        world
+            .store
+            .finish_helper(
+                helper.id,
+                crate::ports::job_runner::JobState::Succeeded,
+                "",
+                (
+                    Some(tokens),
+                    &crate::ports::job_runner::Usage {
+                        cost_usd: Some(cost),
+                        ..Default::default()
+                    },
+                ),
+                None,
+            )
+            .unwrap();
+        let read = json_of(&world, &format!("/api/roles/{caller}/activations?days=1"));
+        let day = &read["days"][0];
+        assert_eq!(day["delegated_jobs"], 1, "{caller}: {read}");
+        assert_eq!(day["delegated_tokens"], tokens, "{caller}: {read}");
+    }
+    let list = json_of(&world, "/api/roles");
+    assert_eq!(list["callers"][0]["name"], "owner", "{list}");
 }
 
 /// `GET /api/roles/{name}/activations` rebuilds its fixture: the last
@@ -687,11 +719,11 @@ fn a_roles_activations_rebuild_the_fixture() {
     assert_eq!(rows[1]["stable_hash"], "4c1f9a7e");
     assert_eq!(json_of(&world, "/api/roles/flywheel/activations"), table);
 
-    let answer = get(world.addr, "/api/roles/nobody/activations");
+    let answer = owner_get(&world, "/api/roles/nobody/activations");
     assert_eq!(status(&answer), "404", "{answer}");
     for bad in ["0", "91", "x"] {
-        let answer = get(
-            world.addr,
+        let answer = owner_get(
+            &world,
             &format!("/api/roles/flywheel/activations?days={bad}"),
         );
         assert_eq!(status(&answer), "400", "{bad}: {answer}");

@@ -282,6 +282,13 @@ impl Decision {
 }
 
 impl Store {
+    /// Whether the ticket's open park is `plan_review`: a role's plain
+    /// unpark of it accepts the plan, and needs no reason (pipeline.md,
+    /// the plan step; t-1260).
+    pub fn parked_plan_review(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        Ok(open_park(&self.events(ticket)?) == Some(ParkReason::PlanReview))
+    }
+
     /// Record a decision on `ticket`, made by `decided_by`, and return it
     /// with its number. A decision given `ratified_by` is ratified now.
     pub fn record_decision(
@@ -298,6 +305,68 @@ impl Store {
             self.insert_decision(ticket, kind, sentence, doc, decided_by, ratified_by)?;
         tx.commit()?;
         Ok(decision)
+    }
+
+    /// Mint the `D-<ticket>-<n>` id of a decision post on a ticket
+    /// (t-1231, pipeline.md): a row numbered with the ticket's other
+    /// decisions, settled as recorded, linked to the post. It records only:
+    /// no event, no unpark. The post carries the decision to briefs and
+    /// running jobs, so the row is neither sent nor listed in the
+    /// Amendments. For the caller's transaction, after the post is written.
+    pub fn mint_post_decision(&self, post: &super::Post) -> Result<Decision, StoreError> {
+        let Some(ticket) = post.ticket else {
+            return Err(StoreError::Board(format!(
+                "P-{} names no ticket, so it has no D- id",
+                post.id
+            )));
+        };
+        let kind = if post.sender == super::OWNER {
+            DecisionKind::Owner
+        } else {
+            DecisionKind::Role
+        };
+        let decided_by = (kind == DecisionKind::Role).then_some(post.sender.as_str());
+        let activation = self
+            .activation
+            .as_ref()
+            .filter(|(_, role)| Some(role.as_str()) == decided_by)
+            .map(|(id, _)| *id);
+        let tx = self.join()?;
+        let n: i64 = self.conn.query_row(
+            "INSERT INTO decisions
+                 (ticket_id, n, kind, text, decided_by, at, after_seq, activation, post)
+             SELECT ?1, COALESCE(MAX(n), 0) + 1, ?2, ?3, ?4, ?5,
+                    (SELECT MAX(seq) FROM events WHERE ticket_id = ?1), ?6, ?7
+             FROM decisions WHERE ticket_id = ?1
+             RETURNING n",
+            params![
+                ticket.0,
+                text(&kind)?,
+                post.body.trim(),
+                decided_by,
+                post.at.0,
+                activation,
+                post.id
+            ],
+            |row| row.get(0),
+        )?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        self.decision_named(&format!("D-{}-{n}", ticket.0))
+    }
+
+    /// The numbers of `ticket`'s decisions minted for a decision post,
+    /// which the post itself carries.
+    pub fn posted_decisions(
+        &self,
+        ticket: TicketId,
+    ) -> Result<std::collections::BTreeSet<i64>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT n FROM decisions WHERE ticket_id = ?1 AND post IS NOT NULL")?;
+        let rows = statement.query_map([ticket.0], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// Record `by`'s decision on `ticket` and append events, in one
@@ -338,8 +407,8 @@ impl Store {
 
     /// `yard ticket place`: append `ticket.placed` with `node`, `by` and
     /// `decision`, after `check` reads the record, in one transaction. When
-    /// the open park is a `pipeline_changed` one the placement is its
-    /// remedy, and it is released in the same transaction, as a bare
+    /// the open park is a `pipeline_changed` one, or a `plan_review` one a
+    /// replan answers (t-1260), the placement is its remedy, and it is released in the same transaction, as a bare
     /// unpark by `by` releases it.
     pub fn place_ticket(
         &self,
@@ -359,7 +428,10 @@ impl Store {
         };
         let (name, payload) = placed.to_record()?;
         let mut written = vec![self.append_event(ticket, &name, &payload)?];
-        if open_park(&rows) == Some(ParkReason::PipelineChanged) {
+        if matches!(
+            open_park(&rows),
+            Some(ParkReason::PipelineChanged | ParkReason::PlanReview)
+        ) {
             written.push(self.unpark(ticket, by, || Ok(()))?);
         }
         if let Some(tx) = tx {
@@ -957,7 +1029,8 @@ impl Store {
         })?;
         let mut listed = posts.collect::<Result<Vec<_>, _>>()?;
         let rows = self.select_decisions(
-            "WHERE decided_by = ?1 AND kind IN ('role', 'team') AND at >= ?2 ORDER BY id",
+            "WHERE decided_by = ?1 AND kind IN ('role', 'team') AND at >= ?2 AND post IS NULL
+             ORDER BY id",
             params![role, since.0],
         )?;
         // The rows come in the order written across every ticket, so the

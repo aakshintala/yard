@@ -105,6 +105,15 @@ pub struct Ticket {
     /// also carries the label `improve`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activation: Option<i64>,
+    /// One plain line of at most [`SUMMARY_MAX`] bytes saying what the
+    /// change does for the owner or the team (descriptions.md, section 3).
+    /// `yard ticket new` requires it; `None` for a ticket filed before the
+    /// column, one yardd filed or one the move import brought over, until
+    /// the one-off pass fills it. Never stands in for the title.
+    pub summary: Option<String>,
+    /// The owner will notice the change: app behaviour, cost, alerts they
+    /// get, what they must do. `false` unless the filer said so.
+    pub visible: bool,
 }
 
 /// What a ticket moved onto yard carries beside a [`NewTicket`]'s fields.
@@ -136,6 +145,26 @@ pub enum Hold {
 /// milestones` lists them for the one read that seeds the table.
 pub type Milestones = BTreeMap<String, Vec<String>>;
 
+/// The longest summary a ticket takes, in bytes (descriptions.md, section 3).
+pub const SUMMARY_MAX: usize = 140;
+
+/// Why `summary` is not a ticket's summary: blank, more than one line, or
+/// over [`SUMMARY_MAX`] bytes.
+pub fn bad_summary(summary: &str) -> Option<String> {
+    if summary.trim().is_empty() {
+        return Some("--summary is blank".to_string());
+    }
+    if summary.contains(['\n', '\r']) {
+        return Some("--summary is one line".to_string());
+    }
+    (summary.len() > SUMMARY_MAX).then(|| {
+        format!(
+            "--summary is at most {SUMMARY_MAX} bytes, not {}",
+            summary.len()
+        )
+    })
+}
+
 /// The longest `why` a priority takes, in bytes.
 pub const PRIORITY_WHY_MAX: usize = 200;
 
@@ -165,6 +194,15 @@ pub struct Effective {
 /// transaction. Not a conductor event; like `park.moved`, it annotates the
 /// record and is never its last record.
 pub const TICKET_EDITED: &str = "ticket.edited";
+
+/// The event that changes a ticket's summary or visible mark: `by`, and the
+/// `summary` and `visible` it replaced. `yard ticket new --summary` and
+/// `yard ticket edit --summary`/`--visible` write the new values on the
+/// ticket in the same transaction (descriptions.md, section 3). Not a
+/// conductor event; like `ticket.edited`, it annotates the record and is
+/// never its last record. The summary is not brief text, so it raises no
+/// revision.
+pub const TICKET_SUMMARY: &str = "ticket.summary";
 
 /// The close reason of a ticket sent back to the old tools (move.md
 /// section 6, D-166-1).
@@ -292,7 +330,7 @@ pub struct NewTicket {
 const COLUMNS: &str = "id, github_issue, repo, title, body, state, kind, internal, created_at, \
      tier, filed_by, priority, priority_by, priority_why, priority_at, labels, milestone, branch, \
      rounds_before, diagnose_first, revision, imported_label, fixes_main_by, fixes_main_why, \
-     fixes_main_at, outside, host_mark, not_harness, activation, run_mark";
+     fixes_main_at, outside, host_mark, not_harness, activation, run_mark, summary, visible";
 
 /// A held ticket, as SQL over `tickets.id` with the clock at `?now`: a hold
 /// row that is not a date already reached.
@@ -338,6 +376,8 @@ fn ticket_from(row: &Row<'_>) -> rusqlite::Result<Ticket> {
         })?,
         activation: row.get(28)?,
         run_mark: row.get(29)?,
+        summary: row.get(30)?,
+        visible: row.get(31)?,
     })
 }
 
@@ -789,6 +829,64 @@ impl Store {
         let ticket = self.ticket(id)?;
         tx.commit()?;
         Ok((ticket, row))
+    }
+
+    /// Give a ticket just filed its summary and visible mark, with no event:
+    /// they are part of the filing, as its title is, so the ticket's record
+    /// still starts where any filing's does. A summary [`bad_summary`] names
+    /// is refused. Later changes go through [`Store::set_summary`].
+    pub fn file_summary(
+        &self,
+        id: TicketId,
+        summary: &str,
+        visible: bool,
+    ) -> Result<(), StoreError> {
+        if let Some(reason) = bad_summary(summary) {
+            return Err(StoreError::Refused { ticket: id, reason });
+        }
+        self.conn.execute(
+            "UPDATE tickets SET summary = ?2, visible = ?3 WHERE id = ?1",
+            params![id.0, summary, visible],
+        )?;
+        Ok(())
+    }
+
+    /// Set a ticket's summary, its visible mark, or both, and append
+    /// [`TICKET_SUMMARY`] with the values replaced, in one transaction (or
+    /// the caller's). `None` keeps that value. A summary
+    /// [`bad_summary`] names is refused; so is a closed ticket.
+    pub fn set_summary(
+        &self,
+        id: TicketId,
+        summary: Option<&str>,
+        visible: Option<bool>,
+        by: &str,
+    ) -> Result<Ticket, StoreError> {
+        let tx = self.join()?;
+        let before = self.open_ticket(id)?;
+        if let Some(reason) = summary.and_then(bad_summary) {
+            return Err(StoreError::Refused { ticket: id, reason });
+        }
+        let after_summary = summary.map(str::to_string).or(before.summary.clone());
+        let after_visible = visible.unwrap_or(before.visible);
+        self.conn.execute(
+            "UPDATE tickets SET summary = ?2, visible = ?3 WHERE id = ?1",
+            params![id.0, after_summary, after_visible],
+        )?;
+        self.append_event(
+            id,
+            TICKET_SUMMARY,
+            &serde_json::json!({
+                "by": by,
+                "summary": before.summary,
+                "visible": before.visible,
+            }),
+        )?;
+        let ticket = self.ticket(id)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(ticket)
     }
 
     /// The title and body `id` had at `revision`: the ticket's own at its
@@ -1392,6 +1490,91 @@ impl Store {
         Ok(tickets)
     }
 
+    /// Every open ticket, by id: what a read bounded by the open work takes
+    /// instead of [`Store::list_tickets`] (t-1189).
+    pub fn open_tickets(&self) -> Result<Vec<Ticket>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM tickets WHERE state <> 'closed' ORDER BY id"
+        ))?;
+        let tickets = statement
+            .query_map([], ticket_from)?
+            .collect::<Result<_, _>>()?;
+        Ok(tickets)
+    }
+
+    /// Up to `count` closed tickets, newest closed first: by the time of the
+    /// last `after_merge.done` or `close.requested` event, a ticket with
+    /// neither last, then by id downward. `before` starts the page after that
+    /// ticket in the same order; `None` when it names no closed ticket.
+    pub fn closed_page(
+        &self,
+        before: Option<TicketId>,
+        count: usize,
+    ) -> Result<Option<Vec<Ticket>>, StoreError> {
+        if let Some(before) = before {
+            match self.ticket(before) {
+                Ok(ticket) if ticket.state == TicketState::Closed => {}
+                Ok(_) | Err(StoreError::NoTicket(_)) => return Ok(None),
+                Err(error) => return Err(error),
+            }
+        }
+        // The close time of a ticket is that of its last closing event. The page walks
+        // the closing events newest first on `events_close` and stops at `count`
+        // tickets, so its work follows the page, not the closed tickets there are.
+        const CLOSING: &str = "e.name IN ('after_merge.done', 'close.requested')";
+        let (cursor_at, cursor_id) = match before {
+            Some(id) => {
+                let at: i64 = self.conn.query_row(
+                    &format!(
+                        "SELECT COALESCE((SELECT e.at FROM events e
+                           WHERE e.ticket_id = ?1 AND {CLOSING} ORDER BY e.seq DESC LIMIT 1), 0)"
+                    ),
+                    [id.0],
+                    |row| row.get(0),
+                )?;
+                (at, id.0)
+            }
+            None => (i64::MAX, i64::MAX),
+        };
+        let mut ids = self
+            .conn
+            .prepare(&format!(
+                "SELECT e.ticket_id FROM events e INDEXED BY events_close
+                 CROSS JOIN tickets t ON t.id = e.ticket_id
+                 WHERE {CLOSING} AND t.state = 'closed'
+                   AND (e.at, e.ticket_id) < (?1, ?2)
+                   AND e.seq = (SELECT MAX(e2.seq) FROM events e2
+                                WHERE e2.ticket_id = e.ticket_id
+                                  AND e2.name IN ('after_merge.done', 'close.requested'))
+                 ORDER BY e.at DESC, e.ticket_id DESC LIMIT ?3"
+            ))?
+            .query_map(params![cursor_at, cursor_id, count as i64], |row| {
+                row.get::<_, i64>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        // Closed tickets with neither event come last, by id downward.
+        if ids.len() < count {
+            let tail = self
+                .conn
+                .prepare(
+                    "SELECT u.ticket_id FROM closed_unstamped u
+                     WHERE ?1 > 0 OR (?1 = 0 AND u.ticket_id < ?2)
+                     ORDER BY u.ticket_id DESC LIMIT ?3",
+                )?
+                .query_map(
+                    params![cursor_at, cursor_id, (count - ids.len()) as i64],
+                    |row| row.get::<_, i64>(0),
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            ids.extend(tail);
+        }
+        let tickets = ids
+            .into_iter()
+            .map(|id| self.ticket(TicketId(id)))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(tickets))
+    }
+
     /// Every ticket `id` waits on, open or closed: the open ones first,
     /// then by id.
     pub fn blocked_by(&self, id: TicketId) -> Result<Vec<TicketId>, StoreError> {
@@ -1673,7 +1856,9 @@ impl Store {
     /// ticket closed. `claim` must still be the ticket's live claim, matched
     /// on holder and generation, or this fails with [`StoreError::ClaimLost`]
     /// and writes nothing; another holder's claim is never deleted. None of the conductor's close steps run: the issue,
-    /// the PR and the branch stay. Returns the tickets this unblocks.
+    /// the PR and the branch stay. Each question to the owner still waiting
+    /// on the ticket is withdrawn in the same transaction. Returns the
+    /// tickets this unblocks.
     pub fn close_returned(
         &self,
         id: TicketId,
@@ -1707,6 +1892,18 @@ impl Store {
             params![id.0, claim.holder, claim.generation],
         )?;
         let unblocked = self.close(id)?;
+        // A return is a close with no merge: the questions to the owner still
+        // waiting on the ticket are withdrawn with it (console-api.md, Kinds,
+        // `question`). A ticket that merged but was left open by an unfinished
+        // after-merge step keeps them, as a merged close does.
+        let merged = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE ticket_id = ?1 AND name = 'merge.done')",
+            params![id.0],
+            |row| row.get::<_, bool>(0),
+        )?;
+        if !merged {
+            self.withdraw_questions(id, &super::withdrawn_line(id, Some(why)))?;
+        }
         self.fire_on_close(id, false)?;
         tx.commit()?;
         Ok(unblocked)
@@ -1827,14 +2024,22 @@ impl Store {
 
     /// Finish a merged ticket: close it, append the event `event` builds from
     /// the tickets this unblocks, and release the claim. One transaction under
-    /// the claim, so a closed ticket always has its event.
+    /// the claim, so a closed ticket always has its event. A close with no
+    /// merge gives `withdrawn`, the line each question to the owner on the
+    /// ticket still waiting is withdrawn with in the same transaction
+    /// ([`Store::withdraw_questions`]); a merged ticket gives none, so its
+    /// post-merge checks stay (console-api.md, Kinds, `question`).
     pub fn finish_ticket(
         &self,
         held: Held<'_>,
+        withdrawn: Option<&str>,
         event: impl FnOnce(&[TicketId]) -> Result<(String, Value), serde_json::Error>,
     ) -> Result<Vec<TicketId>, StoreError> {
         self.while_held(held, || {
             let unblocked = self.close(held.ticket)?;
+            if let Some(text) = withdrawn {
+                self.withdraw_questions(held.ticket, text)?;
+            }
             // The close rule fires all but the `closed` commitments, which
             // `after_merge.done` fires; any it leaves open fire after it.
             self.fire_on_close(held.ticket, true)?;
@@ -1937,6 +2142,50 @@ mod tests {
         assert_eq!(store.list_tickets().unwrap(), Vec::new());
     }
 
+    /// t-1188: a merged ticket's waiting questions to the owner stay, so its
+    /// post-merge checks survive; a close with no merge withdraws them.
+    #[test]
+    fn finishing_withdraws_the_owners_waiting_questions_only_when_told() {
+        use crate::store::{NewPost, PostKind};
+
+        let (store, _) = store();
+        let lease = Duration::from_secs(60);
+        let ask = |ticket: TicketId| {
+            let body = serde_json::json!({"topic": "yard", "title": "Check it", "context": [],
+                "options": [{"key": "A", "label": "Fine", "recommended": false,
+                "for": [], "against": []}], "recommendation": "R"});
+            store
+                .new_post(&NewPost {
+                    sender: "yardd".to_string(),
+                    addressee: Some("owner".to_string()),
+                    kind: PostKind::Question,
+                    ticket: Some(ticket),
+                    reply_to: None,
+                    body: body.to_string(),
+                })
+                .unwrap()
+                .id
+        };
+        let event = |_: &[TicketId]| Ok(("after_merge.done".to_string(), serde_json::json!({})));
+        let merged = ticket(&store, "merged", &[]).id;
+        let closed = ticket(&store, "closed", &[]).id;
+        let (kept, withdrawn) = (ask(merged), ask(closed));
+        for (id, line) in [(merged, None), (closed, Some("Withdrawn: t-2 closed"))] {
+            store.claim(id, "lane-a", lease).unwrap();
+            let held = Held {
+                ticket: id,
+                holder: "lane-a",
+                lease,
+            };
+            store.finish_ticket(held, line, event).unwrap();
+        }
+
+        assert!(store.topic(kept).unwrap().open);
+        let topic = store.topic(withdrawn).unwrap();
+        assert!(!topic.open);
+        assert_eq!(topic.replies.last().unwrap().body, "Withdrawn: t-2 closed");
+    }
+
     #[test]
     fn finishing_closes_the_ticket_records_it_and_frees_the_claim_or_does_none_of_them() {
         use std::time::Duration;
@@ -1959,7 +2208,7 @@ mod tests {
         store.claim(base, "lane-a", lease).unwrap();
         clock.advance(lease);
         assert!(matches!(
-            store.finish_ticket(held, event),
+            store.finish_ticket(held, None, event),
             Err(StoreError::ClaimLost { .. })
         ));
         assert_eq!(store.ticket(base).unwrap().state, TicketState::Open);
@@ -1968,10 +2217,13 @@ mod tests {
         // Nor when the event cannot be built.
         store.claim(base, "lane-a", lease).unwrap();
         let broken = |_: &[TicketId]| Err(serde::de::Error::custom("no event"));
-        assert!(store.finish_ticket(held, broken).is_err());
+        assert!(store.finish_ticket(held, None, broken).is_err());
         assert_eq!(store.ticket(base).unwrap().state, TicketState::Open);
 
-        assert_eq!(store.finish_ticket(held, event).unwrap(), vec![blocked]);
+        assert_eq!(
+            store.finish_ticket(held, None, event).unwrap(),
+            vec![blocked]
+        );
         assert_eq!(store.ticket(base).unwrap().state, TicketState::Closed);
         let events = store.events(base).unwrap();
         assert_eq!(events.len(), 1);
@@ -2036,6 +2288,41 @@ mod tests {
             Err(StoreError::Closed(_))
         ));
         assert_eq!(store.ticket(id).unwrap().tier, Tier::Deep);
+    }
+
+    /// A ticket starts with no summary and not visible; `set_summary`
+    /// changes either alone, keeps the other, records what it replaced and
+    /// refuses a bad summary or a closed ticket.
+    #[test]
+    fn a_summary_and_visible_mark_are_set_one_at_a_time_and_keep_the_other() {
+        let (store, _) = store();
+        let id = ticket(&store, "t", &[]).id;
+        let fresh = store.ticket(id).unwrap();
+        assert_eq!((fresh.summary, fresh.visible), (None, false));
+        store
+            .set_summary(id, Some("Alerts come sooner"), None, "design")
+            .unwrap();
+        let marked = store.set_summary(id, None, Some(true), "design").unwrap();
+        assert_eq!(marked.summary.as_deref(), Some("Alerts come sooner"));
+        assert!(marked.visible);
+        assert_eq!(marked.revision, 1);
+        let rows = store.events(id).unwrap();
+        let last = rows.last().unwrap();
+        assert_eq!(last.name, TICKET_SUMMARY);
+        assert_eq!(
+            last.payload,
+            serde_json::json!({"by": "design", "summary": "Alerts come sooner", "visible": false})
+        );
+        assert!(matches!(
+            store.set_summary(id, Some(&"x".repeat(SUMMARY_MAX + 1)), None, "design"),
+            Err(StoreError::Refused { .. })
+        ));
+        store.close_ticket(id).unwrap();
+        assert!(matches!(
+            store.set_summary(id, None, Some(false), "design"),
+            Err(StoreError::Closed(_))
+        ));
+        assert!(store.ticket(id).unwrap().visible);
     }
 
     fn edit<'a>(at: i64, by: &'a str) -> TicketEdit<'a> {
@@ -2825,5 +3112,63 @@ mod tests {
         store.set_fixes_main(id, false, "surveyor", None).unwrap();
         assert!(store.record_hold_passed(id, "merge").unwrap().is_none());
         assert_eq!(steps(&store), 1);
+    }
+
+    /// P-9450: a Done page costs what it returns: ten times the closed
+    /// tickets behind it add no statements and (almost) no SQL steps.
+    #[test]
+    fn a_closed_page_costs_the_same_with_ten_times_the_closed_tickets() {
+        let work = |closed: usize| {
+            let (mut store, clock) = store();
+            for n in 0..closed {
+                let id = ticket(&store, &format!("t{n}"), &[]).id;
+                store
+                    .append_event(
+                        id,
+                        "after_merge.done",
+                        &serde_json::json!({"unblocked": []}),
+                    )
+                    .unwrap();
+                store.close_ticket(id).unwrap();
+                clock.advance(Duration::from_secs(1));
+            }
+            let oldest = store.closed_page(None, closed).unwrap().unwrap();
+            let oldest = oldest.last().unwrap().id;
+            let counted = crate::store::testing::count_work(&mut store);
+            let page = store.closed_page(None, 50).unwrap().unwrap();
+            let next = store.closed_page(Some(page[49].id), 50).unwrap().unwrap();
+            assert_eq!((page.len(), next.len()), (50, 50));
+            // The end of the list: the oldest closed ticket has nothing after it,
+            // and that empty page costs no more than a full one.
+            let end = store.closed_page(Some(oldest), 50).unwrap().unwrap();
+            assert!(end.is_empty());
+            counted.taken()
+        };
+        let (small, big) = (work(100), work(1000));
+        assert!(big.0 * 5 <= small.0 * 6, "{small:?} statements, {big:?}");
+        // Thousands of steps: the 10x store adds no more than 20%.
+        assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} steps, {big:?}");
+    }
+    #[test]
+    fn stamped_cursor_keeps_all_unstamped_tickets_after_it() {
+        let (store, clock) = store();
+        for n in 0..52 {
+            let id = ticket(&store, &format!("stamped {n}"), &[]).id;
+            store
+                .append_event(
+                    id,
+                    "after_merge.done",
+                    &serde_json::json!({"unblocked": []}),
+                )
+                .unwrap();
+            store.close_ticket(id).unwrap();
+            clock.advance(Duration::from_secs(1));
+        }
+        let unstamped = ticket(&store, "unstamped", &[]).id;
+        store.close_ticket(unstamped).unwrap();
+        let page = store.closed_page(None, 50).unwrap().unwrap();
+        let next = store.closed_page(Some(page[49].id), 50).unwrap().unwrap();
+        assert_eq!(next.len(), 3);
+        assert_eq!(next.last().unwrap().id, unstamped);
     }
 }

@@ -9,7 +9,9 @@
 //! build into a shared `CARGO_TARGET_DIR` therefore runs [`prepare`] first:
 //! it reads the tree id the directory records, and when it is not the tree
 //! about to build, runs `cargo clean -p` for every workspace member (third
-//! party crates stay built). The record is removed for the build and written
+//! party crates stay built), in that directory and in every cargo target
+//! directory nested under it, which a build may make for a cargo it runs
+//! itself (t-1259). The record is removed for the build and written
 //! again by [`built`] only after a build that passed, so a build that failed
 //! or was killed half way leaves no record, and the next build cleans.
 
@@ -213,38 +215,93 @@ fn tree_id(dir: &Path, scratch: &Path) -> Result<Option<String>, String> {
     }
 }
 
-/// Run `cargo clean -p` into `target` for every workspace member under
-/// `build_dir`, one call per workspace; the members cleaned, or why it
-/// failed.
+/// Run `cargo clean -p` into `target`, and into every cargo target directory
+/// nested under it ([`nested_targets`]), for every workspace member under
+/// `build_dir`, one call per workspace and directory; the members cleaned, or
+/// why it failed.
 fn clean(build_dir: &Path, target: &Path, env: &[(String, String)]) -> Result<Vec<String>, String> {
+    let mut targets = vec![target.to_path_buf()];
+    targets.extend(nested_targets(target));
     let mut cleaned = Vec::new();
     for (root, members) in workspaces(build_dir, env)? {
-        let mut cargo = cargo(env);
-        cargo
-            .env("CARGO_TARGET_DIR", target)
-            .arg("clean")
-            .arg("--offline")
-            .arg("--manifest-path")
-            .arg(root.join("Cargo.toml"));
-        for member in &members {
-            cargo.arg("-p").arg(member);
-        }
-        let output = cargo
-            .output()
-            .map_err(|error| format!("running cargo clean: {error}"))?;
-        if !output.status.success() {
-            let said = String::from_utf8_lossy(&output.stderr);
-            let last = said.lines().rev().find(|line| !line.trim().is_empty());
-            return Err(format!(
-                "cargo clean in {} exited {}: {}",
-                root.display(),
-                output.status.code().unwrap_or(-1),
-                last.unwrap_or("").trim()
-            ));
+        for target in &targets {
+            clean_one(&root, &members, target, env)?;
         }
         cleaned.extend(members);
     }
     Ok(cleaned)
+}
+
+/// How deep under a target directory [`nested_targets`] looks.
+const NESTED_DEPTH: usize = 3;
+
+/// The cargo target directories under `target` (t-1259): a build may run
+/// cargo again into a directory of its own under the one its environment
+/// names (the app's live tests build yard into `<target>/yard-live`), and
+/// that directory's workspace crates are judged fresh by mtime like the
+/// outer one's. One is a directory holding cargo's `CACHEDIR.TAG`, found up
+/// to [`NESTED_DEPTH`] levels down; a profile directory (one holding
+/// `.fingerprint`) is not looked into, nor a symlink followed.
+fn nested_targets(target: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut level = vec![target.to_path_buf()];
+    for _ in 0..NESTED_DEPTH {
+        let mut next = Vec::new();
+        for dir in level {
+            let Ok(entries) = fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    continue;
+                }
+                let path = entry.path();
+                if path.join(".fingerprint").is_dir() {
+                    continue;
+                }
+                if path.join("CACHEDIR.TAG").is_file() {
+                    found.push(path.clone());
+                }
+                next.push(path);
+            }
+        }
+        level = next;
+    }
+    found.sort();
+    found
+}
+
+/// `cargo clean -p` of `members` of the workspace at `root` into `target`.
+fn clean_one(
+    root: &Path,
+    members: &[String],
+    target: &Path,
+    env: &[(String, String)],
+) -> Result<(), String> {
+    let mut cargo = cargo(env);
+    cargo
+        .env("CARGO_TARGET_DIR", target)
+        .arg("clean")
+        .arg("--offline")
+        .arg("--manifest-path")
+        .arg(root.join("Cargo.toml"));
+    for member in members {
+        cargo.arg("-p").arg(member);
+    }
+    let output = cargo
+        .output()
+        .map_err(|error| format!("running cargo clean: {error}"))?;
+    if !output.status.success() {
+        let said = String::from_utf8_lossy(&output.stderr);
+        let last = said.lines().rev().find(|line| !line.trim().is_empty());
+        return Err(format!(
+            "cargo clean in {} exited {}: {}",
+            root.display(),
+            output.status.code().unwrap_or(-1),
+            last.unwrap_or("").trim()
+        ));
+    }
+    Ok(())
 }
 
 fn cargo(env: &[(String, String)]) -> Command {

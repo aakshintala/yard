@@ -324,6 +324,13 @@ impl Writer {
         let mut removed = 0;
         let line = match event {
             harness::Event::Session(_) => return None,
+            harness::Event::Call1Usage {
+                input,
+                cache_read,
+                cache_write,
+            } => json!({
+                "kind": "call1_usage", "at": at, "input": input,
+                "cache_read": cache_read, "cache_write": cache_write}),
             harness::Event::Usage(usage) => json!({"kind": "usage", "at": at,
                 "input": usage.input, "output": usage.output,
                 "cache_read": usage.cache_read, "cache_write": usage.cache_write}),
@@ -404,6 +411,25 @@ mod tests {
         )
         .unwrap();
         Writer::new(redactor, rules)
+    }
+
+    #[test]
+    fn first_response_usage_keeps_missing_counts_null() {
+        let mut log = writer(LogRules::default(), &[], None);
+        let line = log
+            .line(
+                &harness::Event::Call1Usage {
+                    input: Some(7),
+                    cache_read: None,
+                    cache_write: Some(0),
+                },
+                123,
+            )
+            .unwrap();
+        assert_eq!(line["kind"], "call1_usage");
+        assert_eq!(line["input"], 7);
+        assert!(line["cache_read"].is_null());
+        assert_eq!(line["cache_write"], 0);
     }
 
     /// Every kind is removed from a tool's input, a tool's result and the

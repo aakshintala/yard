@@ -17,7 +17,7 @@ Group=yard-review
 # yardd's socket.
 Slice=yard-lanes.slice
 Environment=YARD_WORKER_CONFIG=/etc/yard/review-worker.toml
-Environment=PATH=/var/lib/yard-review-run/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PATH=/var/lib/yard-review-run/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin
 # Not /run/yard-runner: that is the lane runner's.
 RuntimeDirectory=yard-review-runner
 RuntimeDirectoryMode=0750

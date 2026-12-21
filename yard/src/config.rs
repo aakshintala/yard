@@ -14,6 +14,7 @@ use crate::ports::job_runner::JobKind;
 use crate::types::Tier;
 
 pub mod authority;
+pub mod auto_mode;
 mod console;
 pub mod glob;
 mod host_checks;
@@ -109,9 +110,8 @@ pub struct Config {
     #[serde(default)]
     pub waits: Waits,
     /// `[owner]`: how long an owner answer recorded in session holds
-    /// (`docs/design/identities.md`, section 4a), and how long, and how many,
-    /// permission requests wait on the owner (`docs/design/harness.md`,
-    /// Amendment 2026-12-05). Kept settings: read from this file only.
+    /// (`docs/design/identities.md`, section 4a). Kept settings: read from
+    /// this file only.
     #[serde(default)]
     pub owner: OwnerSettings,
     /// How long the store keeps what it records.
@@ -128,6 +128,10 @@ pub struct Config {
     /// When a park nobody acts on reaches the owner.
     #[serde(default)]
     pub parks: Parks,
+    /// `[status]`: how often each repo's role writes its status note
+    /// (`docs/design/roles.md`, section 3, "The status note").
+    #[serde(default)]
+    pub status: StatusNotes,
     /// What the session log removes, cuts and keeps
     /// (`docs/design/harness.md`, section 3).
     #[serde(default)]
@@ -197,7 +201,9 @@ pub struct Config {
 pub const ROLES_DIR: &str = "roles.d";
 
 /// The `.toml` files of `dir`, by role name in name order: none when `dir`
-/// does not exist. Subdirectories (`removed/`) are not read.
+/// does not exist. Subdirectories (`removed/`) are not read, nor are
+/// dotfiles such as the `._name.toml` AppleDouble files macOS tar adds
+/// (t-1256).
 fn role_files(dir: &Path) -> std::io::Result<BTreeMap<String, PathBuf>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -210,6 +216,7 @@ fn role_files(dir: &Path) -> std::io::Result<BTreeMap<String, PathBuf>> {
         if path.extension().is_some_and(|ext| ext == "toml")
             && path.is_file()
             && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
+            && !name.starts_with('.')
         {
             files.insert(name.to_string(), path.clone());
         }
@@ -325,7 +332,7 @@ fn with_role_files(
 
 #[cfg(test)]
 pub(crate) mod testing {
-    pub(crate) use super::authority::files::{MAY_DECIDE, authority, authority_file};
+    pub(crate) use super::authority::files::{MAY_DECIDE, authority, authority_file, rules_file};
     /// The example config, `yard.example.toml`, with `database` as its
     /// database.
     pub(crate) fn text(database: &str) -> String {

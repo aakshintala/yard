@@ -74,6 +74,8 @@ The order is the preference: the first entry is the model wanted when quota is n
 
 Config load fails when a review, behaviour or verify list has no entry of a family other than every family on the build and fix lists: such a config could reach a review nobody may run.
 
+A pipeline's `plan` and `plan_verify` nodes (pipeline.md section 1) take the `build` and `verify` steps' lists, or the step a node's `models` names. Beside the build and fix rule, config load checks the plan's: it fails when a `plan_verify` list, at any tier, holds an entry of a family the `plan` node's list can pick anywhere but its last entry. The last entry is the fallback (D-1198-1): a repo that wants the plan verified when no other family has quota puts one of the planner's family there, and no other marker names it.
+
 ## 2. The quota reading
 
 `yardd` holds one reading per provider:
@@ -129,6 +131,7 @@ When a job is about to start, `yardd` walks the step's list in order and takes t
 | Rule | Detail |
 |---|---|
 | Family, for a review, behaviour or verify job | Not a family recorded on the ticket's build and fix jobs (contracts.md, Reviews). Unchanged |
+| Family, for a plan verify job | Not a family recorded on the ticket's `plan` jobs, unless the walk reaches the list's last entry, its fallback. The build and fix families do not bar it: no code is written yet |
 | Family, for a fix job | The family of the ticket's build job, when the list has a usable entry of it. A fix by a second family widens the set the reviews must avoid, so it is the last resort, not the second choice |
 | Harness, by host | Not an entry served by a harness the job's host refuses: `worker.toml` `refuse_harness` (harness.md section 1), which the worker sends in its `capacity`. The host's refusals take entries out of the list first, and the other rows of this table then pick among what is left, so one list serves every host. The review worker is a host and is read the same way. With no entry left the pass waits as section 4 gives, and the wait names the refused harness |
 | Quota | The provider's status, and the entry's `quota_key` when set, is `healthy` or `warning`. `critical` passes only for a ticket already in flight: finish what is started before starting more. `depleted` never passes. `unknown` passes |
@@ -219,6 +222,7 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 | `src/conductor/event.rs` | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `unparked` gains `model`; `spend.stopped` gains `estimated_jobs` and `jobs_at_zero` |
 | contracts.md Conductor | A job failed on a limit is started on the next entry; no entry is a wait, not a park. A host fits a ticket before it is placed; the condition `fit:<step>` and the park cause `host_fit` (section 4) |
 | parks.md section 1 | Wait condition `quota:<step>`, alert to `[alerts] quota` |
+| pipeline.md section 1 | A `plan_verify` node walks its list barring the planner's families but at its last entry; load refuses a planner-family entry anywhere else |
 | spec.md 4.4 | Each job's model is picked from the step's list, by the rules of this document |
 | console-api.md | `quota[]` gains `status`, `source`, `at`; the per-provider measures of section 5 |
 

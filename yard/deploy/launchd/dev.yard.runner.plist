@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  yard's runner on a Mac lane host (deploy/INSTALL.md section 11), the
+  launchd form of deploy/systemd/yard-runner.service. Every job, check and git
+  command on the Mac runs as yard-lane, under this daemon. Install to
+  /Library/LaunchDaemons, owner root, mode 0644.
+
+  The shell line reads the harness credentials from a file only yard-lane can
+  read (~yard-lane/.config/yard/harness.env, mode 0600; INSTALL.md section
+  11 lists what each harness puts there), so no secret sits in this
+  world-readable plist. Model jobs inherit them; a check's environment is cleared and does not
+  (docs/design/worker.md section 7).
+
+  GroupName yard-worker lets the worker reach the runner's socket (0660), as
+  Group=yard-worker does in the systemd unit. AbandonProcessGroup keeps model
+  jobs running through a runner restart, as KillMode=process does there.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.yard.runner</string>
+  <key>UserName</key>
+  <string>yard-lane</string>
+  <key>GroupName</key>
+  <string>yard-worker</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/sh</string>
+    <string>-c</string>
+    <string>f=/var/lib/yard-lane/.config/yard/harness.env; if [ -r "$f" ]; then set -a; . "$f"; set +a; fi; exec /usr/local/bin/yard runner --confined</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>YARD_WORKER_CONFIG</key>
+    <string>/etc/yard/worker.toml</string>
+    <key>HOME</key>
+    <string>/var/lib/yard-lane</string>
+    <key>TMPDIR</key>
+    <string>/var/lib/yard-lane/tmp</string>
+    <key>PATH</key>
+    <string>/var/lib/yard-lane/.local/bin:/var/lib/yard-lane/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin</string>
+  </dict>
+  <key>WorkingDirectory</key>
+  <string>/var/lib/yard-lane</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>5</integer>
+  <key>AbandonProcessGroup</key>
+  <true/>
+  <key>SoftResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>65536</integer>
+  </dict>
+  <key>HardResourceLimits</key>
+  <dict>
+    <key>NumberOfFiles</key>
+    <integer>524288</integer>
+  </dict>
+  <key>StandardOutPath</key>
+  <string>/var/lib/yard-lane/log/runner.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/lib/yard-lane/log/runner.log</string>
+</dict>
+</plist>

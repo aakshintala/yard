@@ -4,6 +4,7 @@
   "ci_failed": null,
   "closed_at": 1796200600000,
   "closed_by": "owner",
+  "resolution": null,
   "continued_in": [],
   "continues": null,
   "from": "coordinator",
@@ -176,6 +177,7 @@
   "to": "owner",
   "unread": false,
   "work": null,
+  "place": "General",
   "direct_in": null,
   "direct_role": null
 }

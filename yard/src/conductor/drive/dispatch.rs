@@ -181,6 +181,8 @@ impl Conductor<'_> {
                 };
             }
             Step::Diagnose => return self.diagnose_step(at, brief),
+            Step::Plan => return self.plan_step(at, brief),
+            Step::PlanVerify => return self.plan_verify_step(at, brief),
             Step::Build => return self.build_step(at, brief),
             Step::Check => return self.check_step(at, brief),
             Step::Command => return self.command(ticket, run, facts, brief),
@@ -531,9 +533,7 @@ impl Conductor<'_> {
                 // is under way are one transaction, and a hold set after it
                 // is refused until the call ends (however long it takes), so
                 // no hold that was set is passed by the merge.
-                if let Some(hold) = self.store.begin_merge(self.held(ticket.id))? {
-                    return Err(Halt::Wait(Step::Merge, merge_held(&hold)));
-                }
+                self.begin_merge(ticket, facts)?;
                 // The keeper marks the lock lost when it cannot keep it, and
                 // the call, which can sleep and retry, does not send then,
                 // nor with no more than a request's timeout left on the lease:
@@ -678,6 +678,7 @@ impl Conductor<'_> {
             ..
         } = at;
         Ok(JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),
@@ -765,8 +766,8 @@ impl Conductor<'_> {
         self.settle_overlap(ticket.id)?;
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
-                self.append_new_merge(ticket.id, worktree, &commit, |commit| Event::MainMerged {
-                    commit,
+                self.append_new_merge(ticket.id, worktree, head, &commit, |commit| {
+                    Event::MainMerged { commit }
                 })?;
                 Ok(true)
             }

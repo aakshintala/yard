@@ -71,6 +71,7 @@ impl Conductor<'_> {
         &self,
         ticket: TicketId,
         worktree: &Worktree,
+        before: &CommitSha,
         merged: &CommitSha,
         event: impl FnOnce(CommitSha) -> Event,
     ) -> Result<CommitSha, ConductorError> {
@@ -78,6 +79,19 @@ impl Conductor<'_> {
         let resolved = self
             .merge_resolved(worktree, merged)?
             .map(|resolved| resolved_at(resolved, &head));
+        // A relocation restores the branch or WIP ref, not the event log's
+        // head. Save before recording the merge so a host/path change cannot
+        // silently replace this head with the pre-merge pushed commit.
+        if let Err(save) = self.git.save_wip(worktree) {
+            if let Err(reset) = self.git.reset(worktree, before) {
+                return Err(PortError::Failed {
+                    port: "git",
+                    message: format!("{save}; resetting the unsaved merge also failed: {reset}"),
+                }
+                .into());
+            }
+            return Err(save.into());
+        }
         self.append_merge_resolved(ticket, event(head.clone()), resolved, renumbered, None)?;
         Ok(head)
     }
@@ -120,24 +134,56 @@ impl Conductor<'_> {
     /// goes to the merge repair, the merge left in progress for its job, or
     /// waits at `step` for an overlapping ticket ahead. `failed` is what
     /// failed in CI on the head when CI's failure is the reason, recorded
-    /// with the merge (t-1104); empty otherwise.
+    /// with the merge (t-1104); empty otherwise. `check_failed` is what
+    /// failed in the local check on the head when that is the reason
+    /// (t-1226), recorded with a clean merge; empty otherwise.
     /// `false` when the branch already holds main's head.
     pub(super) fn merge_main_before_rerun(
         &self,
         ticket: TicketId,
         step: Step,
         worktree: &Worktree,
+        before: &CommitSha,
         failed: Vec<String>,
+        check_failed: Vec<String>,
     ) -> Result<bool, Halt> {
+        self.merge_main_recording(ticket, step, worktree, before, (failed, check_failed), None)
+    }
+
+    /// As [`Conductor::merge_main_before_rerun`], with `failure` (the
+    /// `check.failed` of the local check that made the merge needed)
+    /// appended just before the merge's own event, only when a merge or a
+    /// merge repair starts: a check exiting 1 always records its failure
+    /// (t-1226), and a branch already up to date records nothing here.
+    pub(super) fn merge_main_recording(
+        &self,
+        ticket: TicketId,
+        step: Step,
+        worktree: &Worktree,
+        before: &CommitSha,
+        failures: (Vec<String>, Vec<String>),
+        failure: Option<Event>,
+    ) -> Result<bool, Halt> {
+        let (failed, check_failed) = failures;
         self.settle_overlap(ticket)?;
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
-                self.append_new_merge(ticket, worktree, &commit, |commit| {
-                    Event::MainMergedBeforeRerun { commit, failed }
+                if let Some(event) = &failure {
+                    self.append(ticket, event)?;
+                }
+                self.append_new_merge(ticket, worktree, before, &commit, |commit| {
+                    Event::MainMergedBeforeRerun {
+                        commit,
+                        failed,
+                        check_failed,
+                    }
                 })?;
                 Ok(true)
             }
             MergeMain::Conflict { main, paths } => {
+                if let Some(event) = &failure {
+                    self.append(ticket, event)?;
+                }
                 self.start_merge_repair(ticket, step, worktree, main, paths, failed)?;
                 Ok(true)
             }
@@ -177,6 +223,9 @@ impl Conductor<'_> {
             }
             self.git.reset(worktree, pushed)?;
         }
+        // A quarantine entry the branch adds or changes names an open
+        // ticket other than this one (t-1228), before any merge is made.
+        self.quarantine_gate(ticket, worktree, pushed)?;
         self.settle_overlap(ticket.id)?;
         let (commit, base) = match self.git.merge_main(worktree)? {
             MergeMain::UpToDate => (pushed.clone(), None),
@@ -226,6 +275,7 @@ impl Conductor<'_> {
             return Ok(true);
         }
         let spec = JobSpec {
+            edit: false,
             models: None,
             quota: Default::default(),
             not_harness: Vec::new(),
@@ -300,6 +350,7 @@ impl Conductor<'_> {
             rows.push(row(&Event::MainMergedBeforeRerun {
                 commit: commit.clone(),
                 failed: Vec::new(),
+                check_failed: Vec::new(),
             })?);
             if let Some(resolved) = self.merge_resolved(worktree, &commit)? {
                 rows.push(row(&resolved)?);

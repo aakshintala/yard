@@ -29,6 +29,8 @@ mod export;
 mod finding_cause;
 mod model_move;
 mod parks;
+mod plan;
+mod plan_review;
 mod recipients;
 mod red_main_verify;
 mod ruling_reason;
@@ -217,6 +219,8 @@ impl World {
             "new",
             "--repo",
             "example/widgets",
+            "--summary",
+            "S",
             "--title",
             title,
         ];
@@ -435,6 +439,8 @@ fn capture(world: &World, body: &str) -> Result<Output, CliError> {
         "t-1",
         "--title",
         "Log the widget state",
+        "--summary",
+        "Logs the widget's state so the next drop can be diagnosed",
         "--body-file",
         "-",
         "--by",
@@ -749,6 +755,8 @@ fn run_wires_the_live_adapters_from_the_config() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "Add the widget",
     ];
@@ -778,6 +786,7 @@ fn run_wires_the_live_adapters_from_the_config() {
             "job.model_picked",
             "wip.saved",
             "questions.done",
+            "build.baseline",
             "job.model_picked",
             "wip.saved",
             "build.done",
@@ -790,9 +799,9 @@ fn run_wires_the_live_adapters_from_the_config() {
     );
     assert_eq!(events[2]["payload"]["model"], "model-a");
     assert_eq!(events[2]["payload"]["provider"], "model:model-a");
-    assert_eq!(events[5]["payload"]["model"], "model-a");
-    assert_eq!(events[12]["payload"]["pr"], 1);
-    let pushed = events[11]["payload"]["commit"].as_str().unwrap();
+    assert_eq!(events[6]["payload"]["model"], "model-a");
+    assert_eq!(events[13]["payload"]["pr"], 1);
+    let pushed = events[12]["payload"]["commit"].as_str().unwrap();
     let remote = crate::testing::command("git")
         .args([
             "-C",
@@ -804,7 +813,7 @@ fn run_wires_the_live_adapters_from_the_config() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&remote.stdout).trim(), pushed);
     // The check job's save is on the remote at the wip ref.
-    let saved = events[9]["payload"]["commit"].as_str().unwrap();
+    let saved = events[10]["payload"]["commit"].as_str().unwrap();
     let wip = crate::testing::command("git")
         .args(["-C", dir.join("remote.git").to_str().unwrap()])
         .args(["rev-parse", "refs/yard/wip/yard/t-1"])

@@ -48,12 +48,18 @@ impl RoleCommand {
 pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
     match command {
         Command::Miss(MissArgs { by, .. })
+        | Command::Status(StatusArgs {
+            note: Some(_), by, ..
+        })
         | Command::Milestone {
             command: MilestoneCommand::Rank { by, .. },
         }
         | Command::Session {
             command: SessionCommand::Record { by, .. } | SessionCommand::Reset { by, .. },
         }
+        | Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Withdraw { by, .. },
+        })
         | Command::Ack(AckArgs { by, .. })
         | Command::Approve(ApproveArgs { by, .. })
         | Command::Pause(PauseArgs { by, .. })

@@ -31,6 +31,7 @@ impl LiveJobRunner {
             config,
             git,
             tokens: Tokens::default(),
+            output_roots: LOCAL_OUTPUT_ROOTS.clone(),
             through_tool: false,
             send_mid_run: true,
             build_threads: None,
@@ -95,6 +96,12 @@ impl LiveJobRunner {
 
     /// This runner sharing `tokens` with others, so a runner made to wait on a
     /// check finds the token the one that launched it was given.
+    /// Share output identities among the worker's per-call runners.
+    pub fn with_output_roots(mut self, roots: OutputRoots) -> LiveJobRunner {
+        self.output_roots = roots;
+        self
+    }
+
     pub fn with_tokens(mut self, tokens: Tokens) -> LiveJobRunner {
         self.tokens = tokens;
         self
@@ -213,7 +220,12 @@ impl LiveJobRunner {
         let key = spec.models.unwrap_or(spec.kind);
         let lists = |tier| self.config.models.get(&(key, tier)).map(Vec::as_slice);
         let (list, spec) = super::super::pin::walked(spec, lists)?;
-        let mut pick = pick_refused(&list, &spec, |entry| {
+        // The fallback is the configured list's last entry, whatever a pin
+        // reduced the walked list to.
+        let fallback = lists(spec.tier)
+            .and_then(|full| full.last())
+            .map(Model::name);
+        let mut pick = pick_refused_with(&list, &spec, fallback, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)
         });

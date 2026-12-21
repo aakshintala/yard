@@ -98,6 +98,7 @@ fn a_builtin_job_is_held_by_the_supervisor() {
         kinds,
         [
             "\"told\"",
+            "\"call1_usage\"",
             "\"usage\"",
             "\"tool\"",
             "\"said\"",
@@ -115,10 +116,10 @@ fn a_builtin_job_is_held_by_the_supervisor() {
             .unwrap()
             .contains("STATUS: NEEDS_CONTEXT.")
     );
-    assert_eq!(lines[2]["name"], "Bash");
-    assert_eq!(lines[2]["result"], "hello-yard");
-    assert_eq!(lines[3]["text"], "hello-yard\n\nSTATUS: DONE");
-    assert_eq!(lines[5]["status"], "DONE");
+    assert_eq!(lines[3]["name"], "Bash");
+    assert_eq!(lines[3]["result"], "hello-yard");
+    assert_eq!(lines[4]["text"], "hello-yard\n\nSTATUS: DONE");
+    assert_eq!(lines[6]["status"], "DONE");
 
     let result = runner.result(&job).unwrap();
     assert_eq!(result.tokens, Some(100));
@@ -554,12 +555,13 @@ fn ticketless_activation(setup: &Setup) -> JobSpec {
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(super::super::super::ActivationJob {
+            outputs: None,
             id: 9,
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 120_000,
-            permission_wait_secs: None,
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
     }

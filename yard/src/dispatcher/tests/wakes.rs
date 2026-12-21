@@ -175,6 +175,7 @@ fn with_no_wakes_ticks_stay_tick_secs_apart() {
 
 fn job_spec() -> JobSpec {
     JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

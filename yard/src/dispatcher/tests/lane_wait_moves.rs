@@ -423,6 +423,7 @@ fn an_only_marked_host_is_never_a_target() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     };
     connection.receive(capacity(true));
     assert!(rig.shared.workers.insert(connection.clone()));
@@ -627,6 +628,7 @@ fn a_ticket_is_not_moved_from_a_host_that_is_down() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     assert!(rig.shared.workers.insert(connection.clone()));
     rig.shared
@@ -670,6 +672,7 @@ fn a_connected_host_serving_no_ready_repo_opens_serves_none() {
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     assert!(rig.shared.workers.insert(connection));
     rig.shared
@@ -738,6 +741,7 @@ impl Serving {
             check_env: Vec::new(),
             test_threads: None,
             os: None,
+            split: false,
         });
     }
 

@@ -79,8 +79,12 @@ pub(super) fn row_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRun> {
 /// Which side of a ticket a job's kind is on.
 pub(super) fn side(kind: Option<JobKind>) -> Option<&'static str> {
     match kind? {
-        JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions => Some("author"),
-        JobKind::Review | JobKind::Behaviour | JobKind::Verify => Some("review"),
+        JobKind::Build | JobKind::Fix | JobKind::Diagnose | JobKind::Questions | JobKind::Plan => {
+            Some("author")
+        }
+        JobKind::Review | JobKind::Behaviour | JobKind::Verify | JobKind::PlanVerify => {
+            Some("review")
+        }
         JobKind::Check | JobKind::Activation | JobKind::Summarise | JobKind::Helper => None,
     }
 }
@@ -134,6 +138,23 @@ impl Store {
             if kind == "end" {
                 ended = Some(at);
             }
+            if kind == "call1_usage" {
+                // A retry can emit another first-response marker. Only the first
+                // marker of this activation's job is authoritative, even if null.
+                self.conn.execute(
+                    "UPDATE activations SET call1_input = ?2, call1_cache_read = ?3,
+                         call1_cache_write = ?4
+                     WHERE key = ?1 AND resumed = 0 AND NOT EXISTS
+                         (SELECT 1 FROM session_events WHERE run = ?5 AND kind = 'call1_usage')",
+                    params![
+                        job,
+                        event.get("input").and_then(Value::as_i64),
+                        event.get("cache_read").and_then(Value::as_i64),
+                        event.get("cache_write").and_then(Value::as_i64),
+                        run.id
+                    ],
+                )?;
+            }
             let result = meta
                 .get("result")
                 .and_then(Value::as_str)
@@ -172,12 +193,18 @@ impl Store {
         let ticket = crate::worker::key_ticket(job)
             .and_then(|t| t.trim_start_matches("t-").parse::<i64>().ok())
             .filter(|t| *t > 0);
-        let row: Option<(Option<String>, Option<String>, Option<String>)> = self
+        type JobRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let row: Option<JobRow> = self
             .conn
             .query_row(
-                "SELECT model, harness, session_id FROM jobs WHERE key = ?1",
+                "SELECT model, harness, session_id, caller FROM jobs WHERE key = ?1",
                 [job],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()?;
         let activation: Option<(String, Option<String>, Option<i64>)> = self
@@ -190,8 +217,10 @@ impl Store {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let (model, harness, session_id) = row.unwrap_or_default();
-        let role = activation.as_ref().map(|a| a.0.clone());
+        let (model, harness, session_id, caller) = row.unwrap_or_default();
+        // A job the chief or the owner ran outside any activation is listed
+        // under its caller (t-1211).
+        let role = activation.as_ref().map(|a| a.0.clone()).or(caller);
         let model = model.or_else(|| activation.as_ref().and_then(|a| a.1.clone()));
         let ticket = ticket.or_else(|| activation.as_ref().and_then(|a| a.2));
         let outside: bool = match ticket {
@@ -258,18 +287,32 @@ impl Store {
             .map(Timestamp))
     }
 
-    /// The host the run that started the job keyed `job` ran on; none for
-    /// a key with no `jobs` row, such as an activation's.
+    /// The host a job ran on, including a slot helper's placed host; none
+    /// for an unplaced helper, activation, or unknown key.
     pub fn job_host(&self, job: &str) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
-                "SELECT runs.host FROM jobs JOIN runs ON runs.id = jobs.run_id
-                 WHERE jobs.key = ?1",
+                "SELECT COALESCE(jobs.slot_host, runs.host) FROM jobs
+                 LEFT JOIN runs ON runs.id = jobs.run_id WHERE jobs.key = ?1",
                 [job],
-                |row| row.get(0),
+                |row| row.get::<_, Option<String>>(0),
             )
-            .optional()?)
+            .optional()?
+            .flatten())
+    }
+
+    /// Whether `job` is the key of a helper job's row.
+    pub fn job_is_helper(&self, job: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM jobs WHERE key = ?1 AND kind = ?2",
+                params![job, text(&JobKind::Helper)?],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
     }
 
     /// Whether the job keyed `job` is of a closed ticket, merged or not. A
@@ -400,6 +443,63 @@ mod tests {
         (from..from + count)
             .map(|i| json!({"kind": "said", "at": 1_000 + i as i64, "text": format!("event {i}")}))
             .collect()
+    }
+
+    #[test]
+    fn call1_usage_is_stored_once_for_fresh_activations_and_averaged_without_nulls() {
+        let (store, _) = store();
+        let now = store.now().0;
+        for (id, resumes, resumed) in [
+            (1, None, 0),
+            (2, None, 0),
+            (3, Some(1), 0),
+            (4, None, 0),
+            (5, Some(1), 1),
+        ] {
+            let key = format!("t-0-activation-5-{id}");
+            store.conn.execute(
+                "INSERT INTO activations (id, role, subject_kind, state, key, queued_at, started_at, resumes, resumed) VALUES (?1, 'coordinator', 'due', 'running', ?2, ?3, ?3, ?4, ?5)",
+                params![id, key, now, resumes, resumed],
+            ).unwrap();
+        }
+        let event = json!({"kind":"call1_usage", "input":7, "cache_read":8, "cache_write":9});
+        let later = json!({"kind":"call1_usage", "input":70, "cache_read":80, "cache_write":90});
+        store
+            .log_append("t-0-activation-5-1", 0, &[event.clone(), later.clone()])
+            .unwrap();
+        store
+            .log_append("t-0-activation-5-3", 0, std::slice::from_ref(&event))
+            .unwrap();
+        store.log_append("t-0-activation-5-5", 0, &[event]).unwrap();
+        store
+            .log_append(
+                "t-0-activation-5-4",
+                0,
+                &[json!({"kind":"call1_usage"}), later],
+            )
+            .unwrap();
+        let first = store.activation(1).unwrap();
+        assert_eq!(
+            (
+                first.call1_input,
+                first.call1_cache_read,
+                first.call1_cache_write
+            ),
+            (Some(7), Some(8), Some(9))
+        );
+        let fresh_followup = store.activation(3).unwrap();
+        assert_eq!(fresh_followup.call1_cache_write, Some(9));
+        for id in [2, 4, 5] {
+            let a = store.activation(id).unwrap();
+            assert_eq!(
+                (a.call1_input, a.call1_cache_read, a.call1_cache_write),
+                (None, None, None)
+            );
+        }
+        assert_eq!(
+            store.call1_cache_write_stats(24).unwrap(),
+            vec![("coordinator".into(), Some(9.0), 2)]
+        );
     }
 
     /// A batch is stored only from the number expected; a sender told

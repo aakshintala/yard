@@ -54,6 +54,7 @@ pub fn fake_worker_jobs(
         check_env: Vec::new(),
         test_threads: None,
         os: None,
+        split: false,
     });
     assert!(shared.workers.insert(connection));
     peer
@@ -331,9 +332,10 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
     assert_eq!(last_by(&world, a), ("unparked".into(), "switchyard".into()));
 }
 
-/// A charter and the authority file every brief carries before it, written
-/// to temp files: the charter's path, to remove, and the `[roles]` and
-/// `[roles.coordinator]` tables that name them.
+/// A charter, the authority file every brief carries before it and the
+/// auto-mode rules an activation launches with, written to temp files: the
+/// charter's path, to remove, and the `[roles]` and `[roles.coordinator]`
+/// tables that name them.
 pub(super) fn coordinator_role(name: &str) -> (std::path::PathBuf, String) {
     let charter = hermetic::temp_path(&format!("{name}-charter.md"));
     std::fs::write(
@@ -343,11 +345,14 @@ pub(super) fn coordinator_role(name: &str) -> (std::path::PathBuf, String) {
     .unwrap();
     let authority = hermetic::temp_path(&format!("{name}-authority.md"));
     std::fs::write(&authority, "# Authority\n\nThe owner's rules.\n").unwrap();
+    let rules = hermetic::temp_path(&format!("{name}-auto-mode.json"));
+    std::fs::write(&rules, r#"{"autoMode":{"environment":[],"allow":[]}}"#).unwrap();
     let tables = format!(
-        "\n[roles]\nauthority = {:?}\n\n[roles.coordinator]\ncharter = {:?}\n\
-         max_tokens_per_day = 1000000\n\
+        "\n[roles]\nauthority = {:?}\nauto_mode_rules = {:?}\n\n[roles.coordinator]\n\
+         charter = {:?}\nmax_tokens_per_day = 1000000\n\
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
         authority.display().to_string(),
+        rules.display().to_string(),
         charter.display().to_string()
     );
     (charter, tables)
@@ -636,6 +641,8 @@ fn a_lane_files_no_ticket_with_a_host_mark_under_any_enforce() {
             "new",
             "--repo",
             "example/widgets",
+            "--summary",
+            "S",
             "--title",
             "T",
             "--internal",
@@ -652,5 +659,60 @@ fn a_lane_files_no_ticket_with_a_host_mark_under_any_enforce() {
             before,
             "{enforce}"
         );
+    }
+}
+
+/// t-1188: `card withdraw` is held to the caller's own name under every
+/// `enforce` value. Another role naming the asker with `--by` is refused and
+/// the question stays; the asker's own call, with or without `--by`, works.
+#[test]
+fn a_forged_by_on_card_withdraw_is_refused_under_every_enforce() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("withdraw-forged-{enforce}"), enforce);
+        let ask_question = || {
+            world
+                .store
+                .new_post(&yard::store::NewPost {
+                    sender: "surveyor".to_string(),
+                    addressee: Some("owner".to_string()),
+                    kind: yard::store::PostKind::Question,
+                    ticket: None,
+                    reply_to: None,
+                    body: question("Keep it?"),
+                })
+                .unwrap()
+                .id
+        };
+        let question = ask_question();
+        let id = question.to_string();
+        let flywheel = role_token(&world, "flywheel");
+        let surveyor = role_token(&world, "surveyor");
+
+        let forged = ["card", "withdraw", &id, "--why", "Moot", "--by", "surveyor"];
+        let error = refusal(ask_as(&world, &forged, role_uid(), Some(&flywheel)));
+        assert!(
+            error.contains("names surveyor but the caller is flywheel"),
+            "{enforce}: {error}"
+        );
+        assert!(world.store.topic(question).unwrap().open, "{enforce}");
+
+        let own_name = ["card", "withdraw", &id, "--why", "Moot", "--by", "surveyor"];
+        let response = ask_as(&world, &own_name, role_uid(), Some(&surveyor));
+        assert!(
+            matches!(response, Response::Ok(_)),
+            "{enforce}: {response:?}"
+        );
+        assert!(!world.store.topic(question).unwrap().open, "{enforce}");
+
+        // With no `--by`, the caller is the asker.
+        let second = ask_question();
+        let id = second.to_string();
+        let bare = ["card", "withdraw", &id, "--why", "Moot"];
+        let response = ask_as(&world, &bare, role_uid(), Some(&surveyor));
+        assert!(
+            matches!(response, Response::Ok(_)),
+            "{enforce}: {response:?}"
+        );
+        assert!(!world.store.topic(second).unwrap().open, "{enforce}");
     }
 }

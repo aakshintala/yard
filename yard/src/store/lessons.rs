@@ -51,7 +51,21 @@ pub enum SubjectKind {
     Post,
     Park,
     Due,
+    /// A frozen ten-minute alert sweep, keyed by batch id.
+    Alerts,
     Improve,
+    /// A repo's status note (section 3, "The status note"; t-1181): the
+    /// id is the `status_notes` row naming the repo.
+    Status,
+}
+
+impl SubjectKind {
+    /// Whether an activation of this kind has its own brief, built from
+    /// its inputs, in place of the subject brief of section 3: the
+    /// self-improvement run and the status note.
+    pub fn own_brief(self) -> bool {
+        matches!(self, SubjectKind::Improve | SubjectKind::Status)
+    }
 }
 
 /// A subject, written `<kind>:<id>`, or `improve` alone.
@@ -861,7 +875,21 @@ impl Store {
                 let text = format!("{}\n{}", commitment.trigger, commitment.text);
                 (self.commitment_ticket(&commitment)?, text)
             }
+            (SubjectKind::Alerts, Some(id)) => {
+                let text = self
+                    .current_alert_batch_members(id)?
+                    .into_iter()
+                    .map(|id| self.post(id).map(|p| p.body))
+                    .collect::<Result<Vec<_>, _>>()?
+                    .join("\n");
+                (None, text)
+            }
             (SubjectKind::Improve, _) => (None, String::new()),
+            // A status note matches its repo's lessons (t-1181).
+            (SubjectKind::Status, Some(id)) => {
+                post_repo = Some(self.status_note(id)?.repo);
+                (None, String::new())
+            }
             (_, None) => return Err(StoreError::BadSubject(subject.to_string())),
         };
         let repo = match ticket {
@@ -974,10 +1002,19 @@ mod tests {
             ("park:E-9", SubjectKind::Park, Some(9)),
             ("due:C-2", SubjectKind::Due, Some(2)),
             ("improve", SubjectKind::Improve, None),
+            ("status:3", SubjectKind::Status, Some(3)),
         ] {
             assert_eq!(Subject::parse(written).unwrap(), Subject::of(kind, id));
         }
-        for bad in ["topic", "topic:x", "topic:0", "improve:1", "lane:3", ""] {
+        for bad in [
+            "topic",
+            "topic:x",
+            "topic:0",
+            "improve:1",
+            "status",
+            "lane:3",
+            "",
+        ] {
             assert!(Subject::parse(bad).is_err(), "{bad}");
         }
     }
@@ -1335,7 +1372,8 @@ mod tests {
             | ParkReason::PipelineChanged
             | ParkReason::Evicted
             | ParkReason::MergeWorkflow
-            | ParkReason::TooBig => ParkReason::ALL.contains(&reason),
+            | ParkReason::TooBig
+            | ParkReason::PlanReview => ParkReason::ALL.contains(&reason),
         };
         assert!(ParkReason::ALL.iter().all(|reason| listed(*reason)));
         let mut unique = park_reasons();

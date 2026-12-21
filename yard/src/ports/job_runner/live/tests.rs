@@ -24,6 +24,7 @@ use crate::testing::wait::{self, wait_until};
 use crate::testing::yard_binary;
 use crate::types::{CommitSha, FindingId, ReviewId, TicketId, Tier};
 
+mod auto_mode;
 mod base_runs;
 mod briefs;
 mod browser_to_ci;
@@ -36,6 +37,7 @@ mod jobs;
 mod measure;
 mod merge_generated;
 mod models;
+mod outputs;
 mod pasted_text;
 mod processes;
 mod prompts;

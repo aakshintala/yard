@@ -29,12 +29,13 @@ fn activation(setup: &Setup) -> JobSpec {
         kind: JobKind::Activation,
         brief: "## How an activation works\n\nThe brief.\n".to_string(),
         activation: Some(crate::ports::job_runner::ActivationJob {
+            outputs: None,
             id: 9,
             model: "example/role:high".to_string(),
             timeout_ms: 60_000,
             token: "role-token-for-9".to_string(),
             compact_window_tokens: 120_000,
-            permission_wait_secs: None,
+            auto_mode_settings: None,
         }),
         ..setup.spec(JobKind::Activation)
     }

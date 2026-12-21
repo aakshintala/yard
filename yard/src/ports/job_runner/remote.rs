@@ -383,6 +383,7 @@ impl Connection {
                 check_env,
                 test_threads,
                 os,
+                ..
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
@@ -492,9 +493,9 @@ pub struct Workers {
     /// What each host's worker last sent of itself in this run, kept after
     /// it drops: `worker` on `GET /api/system`.
     sent: Mutex<HashMap<String, WorkerSent>>,
-    /// Each host's latest `only_marked` in this run, kept after its worker
-    /// drops: a stop while it is down reads it (worker.md section 5).
-    marked: Mutex<HashMap<String, bool>>,
+    /// Each host's latest `split` in this run, kept after its worker drops:
+    /// a stop while it is down reads it (worker.md section 5).
+    split: Mutex<HashMap<String, bool>>,
     /// Where connect and disconnect times come from; the wall clock unless a
     /// test sets one.
     stamp: Mutex<Option<Arc<dyn Fn() -> i64 + Send + Sync>>>,
@@ -529,7 +530,7 @@ impl Default for Workers {
             addrs: Mutex::default(),
             up: Mutex::default(),
             sent: Mutex::default(),
-            marked: Mutex::default(),
+            split: Mutex::default(),
             stamp: Mutex::new(None),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
@@ -632,30 +633,31 @@ impl Workers {
     pub fn heard(&self, host: &str, message: &Message) {
         if let Message::Capacity {
             test_threads,
-            only_marked,
+            split,
             ..
         } = *message
         {
-            self.note_capacity(host, test_threads, only_marked);
+            self.note_capacity(host, test_threads, split);
         }
     }
 
-    /// Note the `test_threads` and `only_marked` of `host`'s worker's latest
+    /// Note the `test_threads` and `split` of `host`'s worker's latest
     /// `capacity`.
-    pub fn note_capacity(&self, host: &str, threads: Option<u32>, only_marked: bool) {
+    pub fn note_capacity(&self, host: &str, threads: Option<u32>, split: bool) {
         if let Some(entry) = self.lock_sent().get_mut(host) {
             entry.threads = threads;
         }
-        self.marked
+        self.split
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(host.to_string(), only_marked);
+            .insert(host.to_string(), split);
     }
 
-    /// The `only_marked` of `host`'s worker's latest `capacity` in this run,
-    /// connected or not; `None` if none was heard.
-    pub fn marked(&self, host: &str) -> Option<bool> {
-        self.marked
+    /// The `split` of `host`'s worker's latest `capacity` in this run,
+    /// connected or not: whether its jobs run as a user other than the
+    /// worker's. `None` if none was heard.
+    pub fn split(&self, host: &str) -> Option<bool> {
+        self.split
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(host)
@@ -1521,13 +1523,26 @@ impl JobRunner for RemoteJobRunner {
             // of `finished` (its output, tokens, cut) is kept as it was.
             Err(error) => {
                 let now = connection.asked_ended(key)?.ok_or_else(unended)?;
-                let only_dropped = now.files.len() < ended.files.len()
-                    && now.files.iter().all(|file| ended.files.contains(file));
+                let old_outputs = ended
+                    .manifest
+                    .as_ref()
+                    .map(|m| m.kept.as_slice())
+                    .unwrap_or(&[]);
+                let new_outputs = now
+                    .manifest
+                    .as_ref()
+                    .map(|m| m.kept.as_slice())
+                    .unwrap_or(&[]);
+                let only_dropped = now.files.iter().all(|file| ended.files.contains(file))
+                    && new_outputs.iter().all(|entry| old_outputs.contains(entry))
+                    && (now.files.len() < ended.files.len()
+                        || new_outputs.len() < old_outputs.len());
                 if !only_dropped {
                     return Err(error);
                 }
                 let kept = Ended {
                     files: now.files,
+                    manifest: now.manifest,
                     ..ended
                 };
                 self.collect(&connection, key, &kept)?;
@@ -1584,7 +1599,32 @@ impl RemoteJobRunner {
         // and every stop the same way.
         let dir = self.policy.state().join(key);
         for file in &ended.files {
-            copy(connection, key, file, &dir)?;
+            copy(connection, key, file, &dir, false)?;
+        }
+        if let Some(manifest) = &ended.manifest {
+            let outputs = dir.join("outputs");
+            let files_dir = outputs.join("files");
+            fs::create_dir_all(&files_dir).map_err(|e| failed(format!("output directory: {e}")))?;
+            for entry in &manifest.kept {
+                if !crate::ports::job_runner::live::outputs::safe_output_name(&entry.name) {
+                    return Err(failed(format!("invalid output name {:?}", entry.name)));
+                }
+                copy(
+                    connection,
+                    key,
+                    &JobFile {
+                        name: entry.name.clone(),
+                        bytes: entry.size,
+                    },
+                    &files_dir,
+                    true,
+                )?;
+            }
+            let bytes = serde_json::to_vec(manifest).map_err(|e| failed(e.to_string()))?;
+            let temp = outputs.join(format!(".outputs.{}.tmp", std::process::id()));
+            fs::write(&temp, bytes)
+                .and_then(|()| fs::rename(&temp, outputs.join("outputs.json")))
+                .map_err(|e| failed(format!("output manifest: {e}")))?;
         }
         // Last, so a copy made in part is not taken as whole: the mark that
         // the job ended, as its own dir has one, which the tick's removal of
@@ -1607,18 +1647,34 @@ impl RemoteJobRunner {
 /// into place. A file over [`KEEP`] keeps its last `KEEP` bytes, after a line
 /// saying so. A file that ends before the size `finished` gave fails the
 /// copy, so a short report is never taken for the whole one.
-fn copy(connection: &Connection, key: &str, file: &JobFile, dir: &Path) -> Result<(), PortError> {
+fn copy(
+    connection: &Connection,
+    key: &str,
+    file: &JobFile,
+    dir: &Path,
+    output: bool,
+) -> Result<(), PortError> {
     let to = dir.join(&file.name);
     let parent = to.parent().unwrap_or(dir);
     let io = |path: &Path, e: std::io::Error| failed(format!("{}: {e}", path.display()));
     fs::create_dir_all(parent).map_err(|e| io(parent, e))?;
-    let temp = parent.join(format!(
-        ".{}.{}.tmp",
-        to.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
-        std::process::id()
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let staging = if output {
+        parent.parent().unwrap_or(parent)
+    } else {
+        parent
+    };
+    let temp = staging.join(format!(
+        ".yard-copy-{}-{}",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
     ));
     let mut out = fs::File::create(&temp).map_err(|e| io(&temp, e))?;
-    let mut offset = file.bytes.saturating_sub(KEEP);
+    let mut offset = if output {
+        0
+    } else {
+        file.bytes.saturating_sub(KEEP)
+    };
     if offset > 0 {
         let note = format!(
             "yard: {} is {} bytes; the first {offset} are dropped and the last {KEEP} follow\n",
@@ -1632,7 +1688,8 @@ fn copy(connection: &Connection, key: &str, file: &JobFile, dir: &Path) -> Resul
         let reply = connection.call(|id| Message::Fetch {
             id,
             key: asked,
-            file: name,
+            file: (!output).then_some(name.clone()),
+            output: output.then_some(name),
             offset,
             max,
         })?;
@@ -1644,6 +1701,12 @@ fn copy(connection: &Connection, key: &str, file: &JobFile, dir: &Path) -> Resul
         let data = STANDARD
             .decode(&fetched.data)
             .map_err(|e| failed(format!("a fetch reply: {e}")))?;
+        if data.len() as u64 > max {
+            return Err(failed(format!(
+                "fetch {key} {}: reply exceeds requested size",
+                file.name
+            )));
+        }
         out.write_all(&data).map_err(|e| io(&temp, e))?;
         offset += data.len() as u64;
         if offset < file.bytes && (fetched.eof || data.is_empty()) {

@@ -97,8 +97,10 @@
       }
     ]
   },
+  "summary": null,
   "threads": [],
   "title": "Blocked",
   "tone": "normal",
+  "visible": false,
   "waiting": null
 }

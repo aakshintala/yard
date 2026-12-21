@@ -22,6 +22,7 @@
     "owner"
   ],
   "park_offer": null,
+  "place": "switchyard",
   "posts": [
     {
       "answered": null,
@@ -125,6 +126,7 @@
   "refs": [],
   "repliers": [],
   "replies": 0,
+  "resolution": null,
   "root_files": [],
   "root_more": false,
   "root_tags": [],

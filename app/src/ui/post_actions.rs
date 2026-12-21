@@ -20,7 +20,7 @@ use rune_kit::{
 
 use super::channel::Place;
 use super::thread::Read;
-use super::{Screen, State, attach, home};
+use super::{Fit, Screen, State, attach, home};
 use crate::client::picture::WriteError;
 use crate::client::reactions::{self, Reaction};
 use crate::client::topics;
@@ -1152,14 +1152,24 @@ fn forward_picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
     }
     let mut list = rune::col().key("forward-list").w_full().gap(2.0);
     for (i, (shown, place)) in places.into_iter().enumerate() {
-        list = list.child(
-            Button::new(shown)
-                .variant(ButtonVariant::Ghost)
-                .on_press(move |st: &mut State, tx: &mut Tx| forward(st, at, place.clone(), tx))
-                .build(k)
-                .key(format!("forward-{i}"))
-                .w_full(),
-        );
+        let line = home::list_row(format!("forward-{i}"), shown.clone())
+            .on_press(move |st: &mut State, tx: &mut Tx| forward(st, at, place.clone(), tx))
+            .min_h(if st.width.get() < super::WIDE {
+                44.0
+            } else {
+                0.0
+            })
+            .radius(k.radius.sm)
+            .focusable(true)
+            .focus_ring(2.0, 2.0, k.c.border_focus)
+            .child(
+                text(shown)
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .grow(1.0)
+                    .fit(k),
+            );
+        list = list.child(k.interactive(line));
     }
     Dialog::new("forward-picker", "Forward to")
         .open(true)

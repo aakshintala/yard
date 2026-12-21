@@ -56,7 +56,8 @@ impl Conductor<'_> {
 }
 
 /// The identities of `failed`'s failures: each test the logs of a failed
-/// check's job name, and `job:<workflow>/<job>` for a check whose job's log
+/// check's job name, each stale quarantine entry they name
+/// (`verdict::stale_quarantine_entries`), and `job:<workflow>/<job>` for a check whose job's log
 /// names none (`job:<job>` where no log says its workflow). A log belongs to
 /// a check by its job's name and, where both give a run, by its run, so two
 /// workflows' jobs of one name stay two failures.
@@ -81,7 +82,9 @@ fn failure_ids(
                 continue;
             }
             workflow = from;
-            for test in log_failed_tests(pattern, log) {
+            // A stale quarantine entry is the failure, by its file (t-1252).
+            let stale = crate::conductor::verdict::stale_quarantine_entries(log);
+            for test in stale.into_iter().chain(log_failed_tests(pattern, log)) {
                 named = true;
                 if !failures.contains(&test) {
                     failures.push(test);
@@ -100,16 +103,13 @@ fn failure_ids(
 }
 
 /// The failures of `now`, on the pushed head, that also failed on the head
-/// wait_ci last merged main onto, with that head: empty when the pushed head
-/// is that head itself or no such merge stands.
+/// wait_ci last merged main onto, with that head. A relocation back to that
+/// original head does not undo the merge attempt or permit another one.
 pub(super) fn repeated<'a>(
     facts: &'a Facts,
     now: &[String],
 ) -> Option<(&'a CommitSha, Vec<String>)> {
     let (before, failed) = facts.ci_merged_failure.as_ref()?;
-    if facts.pushed.as_ref() == Some(before) {
-        return None;
-    }
     let both: Vec<String> = now
         .iter()
         .filter(|failure| failed.contains(failure))
@@ -122,6 +122,20 @@ pub(super) fn repeated<'a>(
 mod tests {
     use super::*;
     use crate::ports::github::RunAttempt;
+
+    #[test]
+    fn a_failure_is_not_merged_twice_after_a_reroot_loses_the_first_merge() {
+        let before = CommitSha("old".into());
+        let facts = Facts {
+            pushed: Some(before.clone()),
+            ci_merged_failure: Some((before, vec!["worker::test".into()])),
+            ..Facts::default()
+        };
+        assert!(
+            repeated(&facts, &["worker::test".into()]).is_some(),
+            "the same failure must not trigger a second merge after a reroot"
+        );
+    }
 
     fn failed_check(name: &str, run: i64) -> Check {
         Check {
@@ -178,6 +192,19 @@ mod tests {
         assert_eq!(
             failure_ids(&[&a, &b], &logs, None),
             ["a::one", "job:B/test"]
+        );
+    }
+
+    /// A job that failed only on a stale quarantine entry names the entry,
+    /// not `job:<workflow>/<job>` (t-1252).
+    #[test]
+    fn a_stale_quarantine_entry_is_the_failure_of_its_job() {
+        let app = failed_check("app", 3);
+        let line = "quarantine-skips: error: scripts/quarantine/app/ui::x names no test \
+                    in the app workspace; rename it to the test's new full name or delete it";
+        assert_eq!(
+            failure_ids(&[&app], &[log(3, "app", "app", line)], None),
+            ["stale quarantine entry scripts/quarantine/app/ui::x"]
         );
     }
 }

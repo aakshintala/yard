@@ -112,7 +112,7 @@ pub(super) fn to_ci(world: &World, id: TicketId, pr: i64) {
 }
 
 pub(super) fn json_of(world: &World, path: &str) -> Value {
-    let answer = get(world.addr, path);
+    let answer = owner_get(world, path);
     assert_eq!(status(&answer), "200", "{path}: {answer}");
     assert_eq!(header(&answer, "cache-control"), Some("no-store"));
     serde_json::from_str(body(&answer)).unwrap()
@@ -187,6 +187,43 @@ fn a_ticket_gives_its_milestone_and_labels_in_the_list_and_the_read() {
     let one = json_of(&world, &format!("/api/tickets/{id}"));
     assert_eq!(one["milestone"], "v0.0.2");
     assert_eq!(one["labels"], json!(["area:console", "hot"]));
+}
+
+/// A ticket's summary and visible mark are in its list row and its read;
+/// one with no summary gives null, never the title (descriptions.md,
+/// section 3; D-1180-1).
+#[test]
+fn a_ticket_gives_its_summary_and_visible_mark_in_the_list_and_the_read() {
+    let world = world("ticket-summary", Duration::from_secs(5));
+    let said = ticket(&world, "example/yard", "Carries a summary", "", None);
+    let bare = ticket(&world, "example/yard", "Filed before summaries", "", None);
+    world
+        .store
+        .set_summary(
+            said,
+            Some("The app shows what each ticket costs"),
+            Some(true),
+            "design",
+        )
+        .unwrap();
+    let list = json_of(&world, "/api/tickets");
+    let row = |id: TicketId| {
+        list["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id.to_string())
+            .cloned()
+            .unwrap()
+    };
+    for value in [row(said), json_of(&world, &format!("/api/tickets/{said}"))] {
+        assert_eq!(value["summary"], "The app shows what each ticket costs");
+        assert_eq!(value["visible"], true);
+    }
+    for value in [row(bare), json_of(&world, &format!("/api/tickets/{bare}"))] {
+        assert_eq!(value["summary"], Value::Null);
+        assert_eq!(value["visible"], false);
+    }
 }
 
 /// A ticket's read carries its own priority, the one in effect, who set it
@@ -501,6 +538,8 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         &format!("{parts}{}", body.trim_start_matches("Why.\n\n")),
         Some(5277),
     );
+    let summary = "The notice that an extension stopped working fades on its own after ten seconds";
+    world.store.file_summary(flight, summary, true).unwrap();
     let parked = ticket_n(&world, 49, "example/fiber", "Renamed panes", "", Some(5290));
     let ready = ticket(&world, "example/fiber", "Copy mode", "", None);
     let blocked = NewTicket {
@@ -623,10 +662,14 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
 
     let list = json_of(&world, "/api/tickets");
     same_fields(&list, &fixture("tickets.json"), "tickets");
-    // Every ticket is listed (D-713-1); the closed fillers are left out here.
-    let rows: Vec<(String, String, String, String)> = list["tickets"]
-        .as_array()
-        .unwrap()
+    // The open tickets, then a page of the closed ones (D-1189-1); the
+    // closed fillers are left out here.
+    let closed = json_of(&world, "/api/tickets?state=closed");
+    let all: Vec<Value> = [&list, &closed]
+        .iter()
+        .flat_map(|list| list["tickets"].as_array().unwrap().clone())
+        .collect();
+    let rows: Vec<(String, String, String, String)> = all
         .iter()
         .filter(|row| row["repo"] != "filler")
         .map(|row| {
@@ -666,10 +709,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(list["tickets"][0]["repo"], "fiber");
     // The fields the Tickets place filters and sorts by.
     let listed = |id: TicketId| {
-        list["tickets"]
-            .as_array()
-            .unwrap()
-            .iter()
+        all.iter()
             .find(|row| row["id"] == id.to_string())
             .unwrap()
             .clone()
@@ -846,7 +886,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(one["phases"][0]["outcome"], "Held until 2026-12-07 UTC");
     assert_eq!(one["phases"][0]["to"], Value::Null);
     for path in ["/api/tickets/t-999", "/api/tickets/nonsense"] {
-        let answer = get(world.addr, path);
+        let answer = owner_get(&world, path);
         assert_eq!(status(&answer), "404", "{path}");
     }
 }
@@ -955,7 +995,9 @@ fn a_spend_stop_parks_and_a_close_with_no_merge_is_done() {
     assert_eq!(list["tickets"][0]["group"], "parked");
     assert_eq!(list["tickets"][0]["position"], "parked: spend brake");
     assert_eq!(list["tickets"][0]["tone"], "bad");
-    assert_eq!(list["tickets"][1]["position"], "closed: duplicate");
+    assert_eq!(list["tickets"].as_array().unwrap().len(), 1);
+    let closed_list = json_of(&world, "/api/tickets?state=closed");
+    assert_eq!(closed_list["tickets"][0]["position"], "closed: duplicate");
     let one = json_of(&world, &format!("/api/tickets/{stopped}"));
     assert_eq!(one["park"]["reason"], "Stopped by the spend brake");
     let (phase, step) = last(&one);
@@ -1053,7 +1095,7 @@ fn flight_parked_and_ready_come_newest_first() {
 }
 
 #[test]
-fn every_closed_ticket_is_listed_as_done_newest_close_first() {
+fn closed_tickets_are_listed_on_request_as_done_newest_close_first() {
     let world = world("tickets-old", Duration::from_secs(5));
     // Merged on day 1.
     let merged = ticket(&world, "example/yard", "Merged", "", None);
@@ -1081,7 +1123,11 @@ fn every_closed_ticket_is_listed_as_done_newest_close_first() {
     );
     world.store.close_ticket(fresh).unwrap();
 
-    let list = json_of(&world, "/api/tickets");
+    // With no filter the list is the open tickets: none here (D-1189-1).
+    let open = json_of(&world, "/api/tickets");
+    assert_eq!(open, json!({ "tickets": [] }));
+    let list = json_of(&world, "/api/tickets?state=closed");
+    assert_eq!(list["next_before"], Value::Null);
     let ids: Vec<&str> = list["tickets"]
         .as_array()
         .unwrap()
@@ -1099,6 +1145,57 @@ fn every_closed_ticket_is_listed_as_done_newest_close_first() {
     for id in [merged, bare] {
         let one = json_of(&world, &format!("/api/tickets/{id}"));
         assert_eq!(one["group"], "done");
+    }
+}
+
+/// D-1189-1: closed tickets come 50 to a page, newest closed first; a page
+/// names the ticket the next starts after, and the last names none. A cursor
+/// that is not a closed ticket finds nothing, and another filter is refused.
+#[test]
+fn closed_tickets_come_in_pages_of_fifty_after_a_cursor() {
+    let world = world("tickets-pages", Duration::from_secs(5));
+    let mut closed = Vec::new();
+    for _ in 0..52 {
+        let id = ticket(&world, "example/yard", "Done", "", None);
+        append(
+            &world,
+            id,
+            &[Event::AfterMerge {
+                unblocked: Vec::new(),
+            }],
+        );
+        world.store.close_ticket(id).unwrap();
+        closed.push(id.to_string());
+        world.clock.advance(Duration::from_secs(60));
+    }
+    let open = ticket(&world, "example/yard", "Open", "", None);
+    closed.reverse();
+    let ids = |list: &Value| -> Vec<String> {
+        list["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(ids(&json_of(&world, "/api/tickets")), [open.to_string()]);
+    let first = json_of(&world, "/api/tickets?state=closed");
+    assert_eq!(ids(&first), closed[..50]);
+    assert_eq!(first["next_before"], closed[49]);
+    let second = json_of(
+        &world,
+        &format!("/api/tickets?state=closed&before={}", closed[49]),
+    );
+    assert_eq!(ids(&second), closed[50..]);
+    assert_eq!(second["next_before"], Value::Null);
+    for (path, want) in [
+        (format!("/api/tickets?state=closed&before={open}"), "404"),
+        ("/api/tickets?state=closed&before=t-999".to_string(), "404"),
+        ("/api/tickets?state=closed&limit=10".to_string(), "400"),
+        ("/api/tickets?state=gone".to_string(), "400"),
+        (format!("/api/tickets?before={}", closed[0]), "400"),
+    ] {
+        assert_eq!(status(&owner_get(&world, &path)), want, "{path}");
     }
 }
 

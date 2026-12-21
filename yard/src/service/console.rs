@@ -5,7 +5,10 @@
 //!
 //! One thread per connection, at most [`MAX_CONNECTIONS`]; a connection over
 //! the cap is closed unanswered. One request per connection, answered with
-//! `Connection: close`. `GET` and `HEAD` read. Every other method under
+//! `Connection: close`. `GET` and `HEAD` read; under `/api/` a read runs
+//! only past [`Console::reader`]: the owner's session or a role's token, a
+//! job's token on the session log's reads alone (401 `sign_in` with no
+//! credential, 403 `forbidden` past its scope). Every other method under
 //! `/api/` is a write and runs only past [`Console::admit`], which wants the
 //! owner's session and, for a signed write, a passkey assertion over that
 //! request ([`passkey`]); `POST` to a topic write then writes, through
@@ -455,6 +458,7 @@ impl Console {
         // which guards a browser's cookie: a page on another site cannot
         // add this header without a preflight, which yardd never grants.
         let bearer = bearer(authorization.as_deref());
+        let api_read = path.starts_with("/api/") && (method == "GET" || method == "HEAD");
         // The app association file is public and read-only, and a device
         // fetches it from the `rp_id` host on port 443, where the owner may
         // forward it from (app.md, Server): that host is also taken for it.
@@ -474,13 +478,21 @@ impl Console {
             writes::Refusal::new(404, "not_found").answer()
         } else if let Some(Err(refusal)) = bearer
             // The session log's routes take a job's token too, and resolve
-            // the bearer themselves (harness.md section 3).
-            .filter(|_| sessions::Route::of(path).is_none())
+            // the bearer themselves (harness.md section 3); every other read
+            // under `/api/` is judged just below.
+            .filter(|_| sessions::Route::of(path).is_none() && !api_read)
             .map(|token| {
                 let live = self.live(token);
                 timing::mark("session");
                 live
             })
+        {
+            dropped(&format!("{}: {}", refusal.status, refusal.error));
+            refusal.answer()
+        } else if let Some(Err(refusal)) = (api_read && sessions::Route::of(path).is_none())
+            // Every read under `/api/` wants a reader, before its route is
+            // looked at, so no read route is open (t-1187).
+            .then(|| self.reader(bearer, session.as_deref()))
         {
             dropped(&format!("{}: {}", refusal.status, refusal.error));
             refusal.answer()
@@ -678,7 +690,7 @@ impl Console {
                     Answer::error(500, true)
                 }
             },
-            "/api/status" => self.status(request),
+            "/api/status" => self.status(),
             "/api/settings" => {
                 let config = self.config.get();
                 self.read("/api/settings", |store| {
@@ -693,7 +705,10 @@ impl Console {
                     activity::list(store, all).map(Some)
                 })
             }
-            "/api/tickets" => self.read("/api/tickets", |store| tickets::list(store).map(Some)),
+            "/api/tickets" => match tickets::Filter::parse(query_of(target)) {
+                Some(filter) => self.read("/api/tickets", |store| tickets::list(store, filter)),
+                None => Answer::error(400, true),
+            },
             "/api/roles" => {
                 let config = self.config.get();
                 let names = config.role_names();
@@ -1038,21 +1053,13 @@ impl Console {
     }
 
     /// `GET /api/pictures/{name}?v=<hash>`: the picture's bytes as stored,
-    /// to a signed-in session only; 404 without one. Cached a year when
-    /// `v` is its hash, so a new picture is a new address.
+    /// to any reader [`Console::reader`] lets past. Cached a year when `v`
+    /// is its hash, so a new picture is a new address.
     fn picture(&self, request: &Request<'_>, name: &str) -> Answer {
-        let found =
-            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|store| {
-                let hash = request
-                    .session
-                    .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
-                match hash {
-                    Some(hash) if store.session(&hash)?.is_some() => store.picture(name).map(Ok),
-                    _ => Ok(Err(())),
-                }
-            });
+        let found = Store::open_configured(&self.config.get(), self.clock.clone())
+            .and_then(|store| store.picture(name));
         match found {
-            Ok(Ok(Some(picture))) => {
+            Ok(Some(picture)) => {
                 let current = query_of(request.target)
                     .split('&')
                     .any(|pair| pair.strip_prefix("v=") == Some(picture.hash.as_str()));
@@ -1064,8 +1071,7 @@ impl Console {
                 });
                 answer
             }
-            Ok(Ok(None)) => Answer::error(404, true),
-            Ok(Err(())) => passkey::sign_in("sign in with your passkey").answer(),
+            Ok(None) => Answer::error(404, true),
             Err(error) => {
                 eprintln!("yardd: console /api/pictures/{{name}}: {error}");
                 Answer::error(500, true)
@@ -1095,25 +1101,11 @@ impl Console {
         }
     }
 
-    /// `GET /api/status`: the whole `yard status` payload, to a signed-in
-    /// session only.
-    fn status(&self, request: &Request<'_>) -> Answer {
-        let value =
-            Store::open_configured(&self.config.get(), self.clock.clone()).and_then(|store| {
-                let hash = request
-                    .session
-                    .map(|value| crate::service::owner::sha256_hex(value.as_bytes()));
-                match hash {
-                    Some(hash) if store.session(&hash)?.is_some() => {
-                        super::server::status(&self.config.get(), &self.clock, &self.shared)
-                            .map(Some)
-                    }
-                    _ => Ok(None),
-                }
-            });
-        match value {
-            Ok(Some((value, _))) => Answer::json(200, &value),
-            Ok(None) => passkey::sign_in("sign in with your passkey").answer(),
+    /// `GET /api/status`: the whole `yard status` payload, to any reader
+    /// [`Console::reader`] lets past: the owner's session or a role's token.
+    fn status(&self) -> Answer {
+        match super::server::status(&self.config.get(), &self.clock, &self.shared) {
+            Ok((value, _)) => Answer::json(200, &value),
             Err(error) => {
                 eprintln!("yardd: console /api/status: {error}");
                 Answer::error(500, true)
@@ -1303,6 +1295,7 @@ impl Console {
             .into_iter()
             .map(|silent| json!({"role": silent.role, "since": silent.since.0}))
             .collect();
+        timing::mark("silent");
         let mains: Vec<Value> = self
             .config
             .get()
@@ -1345,6 +1338,7 @@ impl Console {
                 })
             })
             .collect();
+        timing::mark("mains and passkeys");
         let since = Timestamp(self.clock.now().0 - RECORDED_ANSWERS_DAYS * 86_400_000);
         let recorded_answers: Vec<Value> = store
             .recorded_answers(since)?
@@ -1371,6 +1365,7 @@ impl Console {
                 })
             })
             .collect();
+        timing::mark("recorded answers");
         let conditions: Vec<Value> = store
             .open_conditions()?
             .into_iter()
@@ -1452,9 +1447,28 @@ impl Console {
             }));
         }
         let nightly = super::backup_push::nightly(&pushes, destinations);
+        timing::mark("conditions and trouble");
+        // Each figure below is marked on its own, so the slow-read log names
+        // the part a slow `GET /api/system` spent its time in (t-1189).
+        let repo_hosts = builds::repo_hosts(&store, &host_builds, &host_dirs)?;
+        timing::mark("repo hosts");
+        let merging = tickets::merging(&store)?;
+        timing::mark("merging");
+        let stuck = store.jobs_running_since(Timestamp(self.clock.now().0 - stuck_ms))?;
+        let waiting = tickets::waiting(&store)?;
+        timing::mark("stuck and waiting");
+        let quota = fuel::quota(&store)?;
+        timing::mark("quota");
+        let models = rounds::models(&store)?;
+        timing::mark("models");
+        let roles_running = topics::roles_running(&store)?;
+        timing::mark("roles running");
+        let backup_at = newest_backup(&config.service.backup_dir).map(|at| at.0);
+        let db_bytes = store.db_bytes()?;
+        timing::mark("backup and size");
         Ok(json!({
             "hosts": hosts,
-            "repo_hosts": builds::repo_hosts(&store, &host_builds, &host_dirs)?,
+            "repo_hosts": repo_hosts,
             "launching": {
                 "on": !state.paused,
                 "paused_by": if state.paused { state.paused_by.clone() } else { None },
@@ -1462,15 +1476,15 @@ impl Console {
                 "since": state.paused_since.map(|at| at.0),
             },
             "paused_repos": state.paused_repos_json(),
-            "merging": tickets::merging(&store)?,
-            "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - stuck_ms))?,
-            "waiting": tickets::waiting(&store)?,
+            "merging": merging,
+            "stuck": stuck,
+            "waiting": waiting,
             "mains": mains,
             "conditions": conditions,
-            "quota": fuel::quota(&store)?,
-            "models": rounds::models(&store)?,
+            "quota": quota,
+            "models": models,
             "backup": {
-                "last_at": newest_backup(&config.service.backup_dir).map(|at| at.0),
+                "last_at": backup_at,
                 "target": "a directory on the yardd host",
                 "nightly_at": nightly.at.map(|at| at.0),
                 "nightly_ok": nightly.ok,
@@ -1479,11 +1493,11 @@ impl Console {
             "recorded_answers": recorded_answers,
             "trouble": trouble,
             "running": running,
-            "roles_running": topics::roles_running(&store)?,
+            "roles_running": roles_running,
             "version": crate::worker::protocol::VERSION,
             "up_since": up_since,
             "deployed": run.map_or(Value::Null, |run| json!({"at": run.deployed_at.0})),
-            "db_bytes": store.db_bytes()?,
+            "db_bytes": db_bytes,
             "silent": silent,
             "start_command": config.start_command(),
         }))
@@ -1500,23 +1514,26 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
         .then_some(token.trim())
 }
 
+/// The fixed paths [`Console::route`] reads at, beside its pattern routes;
+/// every read under `/api/` wants a reader first (t-1187).
+const READS: [&str; 12] = [
+    "/api/system",
+    "/api/settings",
+    "/api/status",
+    "/api/activity",
+    "/api/tickets",
+    "/api/roles",
+    "/api/rounds",
+    "/api/needs-you",
+    "/api/inbox",
+    "/api/topics",
+    "/api/nav",
+    "/api/search",
+];
+
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
 /// its shape alone: a write, or a read a write to which is 405.
 fn routed(path: &str) -> bool {
-    const READS: [&str; 12] = [
-        "/api/system",
-        "/api/settings",
-        "/api/status",
-        "/api/activity",
-        "/api/tickets",
-        "/api/roles",
-        "/api/rounds",
-        "/api/needs-you",
-        "/api/inbox",
-        "/api/topics",
-        "/api/nav",
-        "/api/search",
-    ];
     #[cfg(test)]
     if path == TEST_WRITE {
         return true;
@@ -1894,6 +1911,9 @@ mod timing;
 /// records (t-1036).
 #[cfg(test)]
 pub(crate) use tickets::step_text;
+/// A body's text before `## Done when` and under a `## <name>` heading, for
+/// the store's split, which copies a parent's problem onto its slices (t-1250).
+pub(crate) use tickets::{intro, section};
 pub(crate) mod topics;
 mod writes;
 

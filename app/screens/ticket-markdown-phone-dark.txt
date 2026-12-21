@@ -26,7 +26,7 @@ ticket-facts "" 16 141 358 72 bg=#000000 ink=#e0e0e0
 - "☐" 16 536 9 22 bg=#000000 ink=#e0e0e0 label="Not done"
 - "The \u{2066}\u{202f}\u{202f}\u{2066}lease\u{2069}\u{202f}\u{202f}\u{2069} is renewed" 33 536 341 22 bg=#000000 ink=#e0e0e0
 - "☐" 16 566 9 22 bg=#000000 ink=#e0e0e0 label="Not done"
-- "\u{2066}t-39\u{2069} says so" 33 566 341 22 bg=#000000 ink=#e0e0e0
+- "t-39 says so" 33 566 341 22 bg=#000000 ink=#e0e0e0
 - "Activity" 16 617 51 21 bg=#000000 ink=#e0e0e0
 - "1 step, 0 failures" 75 621 299 12 bg=#000000 ink=#e0e0e0
 - "◉" 16 650 9 20 bg=#000000 ink=#e0e0e0 label="now"
@@ -54,8 +54,8 @@ ticket-facts "" 16 141 358 72 bg=#000000 ink=#e0e0e0
 - "t-39" 36 1009 26 20 empty
 - "Base-commit check" 69 1009 305 20 empty
 home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
-bar-home "" 16 786 90 44 bg=#002020 ink=#a0e0e0 label="Home"
-- "Home" 45 813 31 12 bg=#002020 ink=#a0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
 bar-inbox "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
 - "4" 166 787 7 12 bg=#202020 ink=#e0a060
 - "Inbox" 136 813 29 12 bg=#000000 ink=#e0e0e0
@@ -63,6 +63,6 @@ bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
 bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
 - "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0
-- "t-38" 319 270 28 23 bg=#000000 ink=#a0e0e0 label="t-38"
-- "the doc" 45 293 50 23 bg=#000000 ink=#a0e0e0 label="the doc"
-- "t-39" 33 566 28 23 bg=#000000 ink=#a0e0e0 label="t-39"
+- "t-38" 319 270 28 23 bg=#000000 ink=#80c0e0 label="t-38"
+- "the doc" 45 293 50 23 bg=#000000 ink=#80c0e0 label="the doc"
+- "t-39" 33 566 28 23 bg=#000000 ink=#80c0e0 label="t-39"

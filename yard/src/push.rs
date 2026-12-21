@@ -380,18 +380,18 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
         Err(StoreError::NotInTopic(_)) => return Ok(None),
         Err(err) => return Err(err),
     };
-    // A permission request's thread is shown nowhere (D-1184-1): a push
-    // for it, replies included, would open a thread that is not there.
-    if topic.root.kind == PostKind::Permission {
-        return Ok(None);
-    }
     let root = topic.root.id;
     // A post reaches the owner only in a thread the owner is subscribed to
     // (console-api.md, The board, Who gets a post).
     if !topic.is_subscribed(OWNER) {
         return Ok(None);
     }
-    let title = topic.title();
+    // A standing topic is titled by its role (t-1257). A post in a thread
+    // inside one is sent with that thread's headline and opens it.
+    let (title, root) = match store.dm_thread(post.id)? {
+        Some(thread) if thread.root.id != post.id => (thread.root.headline(), thread.root.id),
+        _ => (topic.title(), root),
+    };
     let why = if post.kind == PostKind::Alert && to_owner {
         Why::Alert
     } else if topic.needs(OWNER).is_some_and(|needs| needs.id == post.id)
@@ -804,8 +804,10 @@ impl Pusher {
         if !notice.switched_on(store.push_switches()?) {
             return Ok(true);
         }
+        // A thread inside a standing topic is a message of it, with no
+        // subscribers of its own: the standing topic's are its (t-1257).
         if let (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) = (notice.thread, notice.why)
-            && !store.is_subscribed(thread, OWNER)?
+            && !store.is_subscribed(store.post(thread)?.topic.unwrap_or(thread), OWNER)?
         {
             return Ok(true);
         }

@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use super::{Thread, cut};
 use crate::service::console::files::percent_decode;
-use crate::store::{OWNER, PostKind, Store, StoreError, TicketHit, TopicHit, board_words};
+use crate::store::{OWNER, Store, StoreError, TicketHit, TopicHit, board_words};
 
 /// Results to a page.
 const PAGE: usize = 20;
@@ -206,10 +206,6 @@ pub fn answer(
     if search.topics {
         for hit in store.search_topics(&search.words, search.from.as_deref())? {
             let thread = Thread::read(store, super::dm::thread_of(store, hit.root)?)?;
-            // A permission request's thread is shown nowhere (D-1184-1).
-            if thread.topic.root.kind == PostKind::Permission {
-                continue;
-            }
             if search
                 .place
                 .as_ref()
@@ -264,7 +260,7 @@ enum Found {
 fn placed(thread: &Thread, roles: &[&str], place: &In) -> bool {
     match place {
         In::Work(slug) => thread.work.as_ref().is_some_and(|work| &work.slug == slug),
-        In::General => thread.work.is_none() && !thread.direct(roles),
+        In::General => thread.work.is_none() && thread.direct_role(roles).is_none(),
         In::Role(role) => thread.direct_with(role),
     }
 }
@@ -277,11 +273,12 @@ fn topic_json(
     words: &[String],
 ) -> Result<Value, StoreError> {
     let topic = &thread.topic;
-    let place = match &thread.work {
-        Some(work) => json!({
+    // A standing topic is Direct with its role whatever else it is (t-1257).
+    let place = match (thread.standing.as_ref(), &thread.work) {
+        (None, Some(work)) => json!({
             "kind": "work", "name": work.name, "slug": work.slug, "hidden": work.hidden,
         }),
-        None => match roles.iter().find(|role| thread.direct_with(role)) {
+        _ => match thread.direct_role(roles) {
             Some(role) => json!({"kind": "role", "name": role, "slug": null, "hidden": false}),
             None => json!({"kind": "general", "name": "General", "slug": null, "hidden": false}),
         },
@@ -291,11 +288,14 @@ fn topic_json(
         .best
         .and_then(|id| topic.replies.iter().find(|post| post.id == id))
         .unwrap_or(&topic.root);
+    // A standing topic's root is `yardd`'s note: it reads as the title,
+    // matched or not (t-1257).
     let text = match hit.best {
+        _ if thread.hides(best) => topic.title(),
         Some(id) if id == best.id => store
             .match_line(id, words)?
-            .unwrap_or_else(|| best.headline()),
-        _ => best.headline(),
+            .unwrap_or_else(|| thread.line_of(best)),
+        _ => thread.line_of(best),
     };
     let (text, _) = cut(&text, LINE_MAX);
     Ok(json!({

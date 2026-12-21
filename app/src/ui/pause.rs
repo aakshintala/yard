@@ -108,11 +108,7 @@ fn sheet(
                 .label("Why (optional)")
                 .width(None)
                 .read_only(acting)
-                .on_edit(|st: &mut State| {
-                    find(st)
-                        .and_then(|s| s.pause.as_mut())
-                        .expect("the field is drawn only while the sheet is open")
-                })
+                .on_edit_opt(why_edit)
                 .on_action(|st: &mut State, _: &mut Tx| pause(st))
                 .build(k)
                 .key("pause-why"),
@@ -364,4 +360,9 @@ fn done(st: &mut State, sent: Sent, what: Write, answer: Result<Resumed, WriteEr
         }
         Err(e) => s.note = Some(e.line()),
     }
+}
+
+/// The sheet's "Why" text, or `None` once the sheet or System has gone (t-1255).
+pub(super) fn why_edit(st: &mut State) -> Option<&mut TextEdit> {
+    find(st)?.pause.as_mut()
 }

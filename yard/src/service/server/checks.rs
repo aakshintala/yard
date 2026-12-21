@@ -20,6 +20,9 @@ pub(super) fn refuse_reserved(command: &Command) -> Result<(), CliError> {
         command,
         Command::Post(crate::cli::PostArgs { .. })
             | Command::Resolve(_)
+            | Command::Card(crate::cli::CardArgs {
+                command: crate::cli::CardCommand::Withdraw { .. },
+            })
             | Command::React(_)
             | Command::Work { .. }
             | Command::Topic { .. }
@@ -110,6 +113,9 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         Command::Card(crate::cli::CardArgs {
             command: crate::cli::CardCommand::Check { .. },
         }) => Some("file"),
+        Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Withdraw { .. },
+        }) => None,
         Command::File {
             command: crate::cli::FileCommand::Get { .. },
         } => Some("out"),
@@ -411,11 +417,14 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
         } => new.by.as_deref(),
         Command::Role { command } => command.claimed(),
         Command::Shelf { command } => command.claimed(),
+        Command::Card(crate::cli::CardArgs {
+            command: crate::cli::CardCommand::Withdraw { by, .. },
+        }) => by.as_deref(),
         Command::Entry { command } => command.claimed(),
         Command::Resolve(ResolveArgs { by: name, .. })
         | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),
-        Command::Status(StatusArgs { role, .. }) => role.as_deref(),
+        Command::Status(StatusArgs { role, by, .. }) => role.as_deref().or(by.as_deref()),
         Command::Commitment {
             command: CommitmentCommand::Add { role, .. },
         }

@@ -59,6 +59,7 @@ impl Store {
         parent: TicketId,
         new: &NewTicket,
         by: &str,
+        summary: (&str, bool),
         check: impl FnOnce(&[EventRow]) -> Result<(), String>,
     ) -> Result<(Ticket, Vec<EventRow>), StoreError> {
         let tx = self.transaction()?;
@@ -71,6 +72,7 @@ impl Store {
         })?;
         self.insert_hold(parent, &Hold::Sighting)?;
         let capture = self.new_ticket_moved_by(Some(by), new, &Moved::default())?;
+        self.file_summary(capture.id, summary.0, summary.1)?;
         let filed = json!({ "capture": capture.id, "by": by });
         let unparked = json!({ "by": by });
         let rows = vec![

@@ -509,6 +509,9 @@ fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         .w_full()
         .gap(12.0)
         .child(text(d.title.clone()).font(title).color(k.c.text_base).wrap().key("ticket-title"));
+    if let Some(s) = &d.summary {
+        out = out.child(text(s.clone()).font(k.ty.body).color(k.c.text_muted).wrap().key("ticket-summary"));
+    }
     let kind = Kind::of(d);
     let (sentence, second, after) = status(d, &t.taker);
     let mut words = col()

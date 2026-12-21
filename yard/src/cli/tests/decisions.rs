@@ -233,7 +233,9 @@ fn an_answer_after_another_activations_decision_is_refused_until_the_read() {
         error.contains("`yard read --decisions --ticket t-1`"),
         "{error}"
     );
-    assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+    // The refused answer records nothing: the one decision is the id the
+    // other activation's decision post minted (t-1231).
+    assert_eq!(world.store.decisions(TicketId(1)).unwrap().len(), 1);
     world
         .yard_in(
             answering,
@@ -242,7 +244,7 @@ fn an_answer_after_another_activations_decision_is_refused_until_the_read() {
         )
         .unwrap();
     answer().unwrap();
-    assert_eq!(world.store.decisions(TicketId(1)).unwrap().len(), 1);
+    assert_eq!(world.store.decisions(TicketId(1)).unwrap().len(), 2);
 }
 
 #[test]
@@ -629,6 +631,56 @@ fn a_ratified_decision_is_never_listed_as_an_owners_answer() {
     assert!(by.text.contains("Raise the round cap."), "{}", by.text);
 }
 
+#[test]
+fn activation_cost_reads_call1_by_role_and_window() {
+    let world = World::new("cost-call1");
+    let db = rusqlite::Connection::open(&world.config.database).unwrap();
+    for (id, role, value) in [(1, "flywheel", 100), (2, "coordinator", 900)] {
+        let key = format!("t-0-activation-5-{id}");
+        db.execute("INSERT INTO activations (id, role, subject_kind, state, key, queued_at, started_at) VALUES (?1, ?2, 'due', 'running', ?3, 1000, 1000)", rusqlite::params![id, role, key]).unwrap();
+        world
+            .store
+            .log_append(
+                &key,
+                0,
+                &[serde_json::json!({"kind":"call1_usage", "cache_write":value})],
+            )
+            .unwrap();
+    }
+    let all = world.yard(&["activation", "cost"]).unwrap().text;
+    assert!(all.contains("flywheel fresh activations, last 24h: call-1 cache write average 100.0 tokens (1 counted)"), "{all}");
+    assert!(all.contains("coordinator fresh activations, last 24h: call-1 cache write average 900.0 tokens (1 counted)"), "{all}");
+    let filtered = world
+        .yard(&[
+            "activation",
+            "cost",
+            "--role",
+            "flywheel",
+            "--call1-hours",
+            "1",
+        ])
+        .unwrap()
+        .text;
+    assert!(filtered.contains("flywheel fresh activations, last 1h: call-1 cache write average 100.0 tokens (1 counted)"), "{filtered}");
+    assert!(
+        !filtered.contains("coordinator fresh activations"),
+        "{filtered}"
+    );
+    world.clock.advance(Duration::from_secs(3601));
+    let expired = world
+        .yard(&["activation", "cost", "--call1-hours", "1"])
+        .unwrap()
+        .text;
+    assert!(!expired.contains("fresh activations, last 1h"), "{expired}");
+    assert!(
+        world
+            .yard(&["activation", "cost"])
+            .unwrap()
+            .text
+            .contains("flywheel fresh activations, last 24h")
+    );
+}
+
 /// roles.md section 1, "Areas": `yard activation cost` prints the
 /// GitHub API budget left for each App as of yardd's last call.
 #[test]
@@ -695,7 +747,7 @@ fn activation_cost_reports_the_days_helper_tokens() {
             &store,
             &world.jobs,
             helper.id,
-            "flywheel",
+            Some("flywheel"),
             &mut || false,
         )
         .unwrap();

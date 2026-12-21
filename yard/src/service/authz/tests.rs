@@ -105,6 +105,12 @@ fn row(args: &[&str], facts: &Fixed, allowed: &str) {
     );
 }
 
+#[test]
+fn only_owner_and_admin_resume_the_activation_host() {
+    row(&["activation", "resume"], &Fixed::default(), "yy-------");
+    assert!(always_applied(&command(&["activation", "resume"])));
+}
+
 /// Facts under which a lane's and a worker's conditions hold for t-1.
 fn holding() -> Fixed {
     Fixed {
@@ -114,6 +120,18 @@ fn holding() -> Fixed {
         broken: false,
         review: false,
     }
+}
+
+#[test]
+fn status_note_is_restricted_to_roles_owner_and_admin() {
+    let note = command(&["status", "--note", "example/widgets"]);
+    row(
+        &["status", "--note", "example/widgets"],
+        &holding(),
+        "yyyyy----",
+    );
+    assert!(always_applied(&note));
+    assert!(!always_applied(&command(&["status"])));
 }
 
 /// Only a role records an owner answer given in its session: the
@@ -158,6 +176,8 @@ fn ticket_new_with_a_host_holds_under_every_enforce_and_refuses_worker_and_owner
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "T",
         "--host",
@@ -169,6 +189,8 @@ fn ticket_new_with_a_host_holds_under_every_enforce_and_refuses_worker_and_owner
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "T"
     ])));
@@ -205,12 +227,71 @@ fn activation_start_and_stop_are_refused_to_a_lane_and_hold_under_every_enforce(
 fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
     let facts = holding();
     let run = ["job", "run", "--model", "model-a", "--prompt-file", "p.md"];
+    let edit = [
+        "job",
+        "run",
+        "--model",
+        "model-a",
+        "--prompt-file",
+        "p.md",
+        "--edit",
+        "--repo",
+        "example/widgets",
+    ];
     let wait = ["job", "wait", "7"];
+    let kill = ["job", "kill", "7"];
+    // A start is a role's here; yardd holds it to an activation or the
+    // chief, and `--edit` to the chief (t-1211). A wait or kill is its
+    // caller's or admin's, and yardd holds a role to its own jobs.
     //                      oasfslwru
     row(&run, &facts, "--yyy----");
-    row(&wait, &facts, "--yyy----");
-    assert!(always_applied(&command(&run)));
-    assert!(always_applied(&command(&wait)));
+    row(&edit, &facts, "--yyy----");
+    row(&wait, &facts, "-yyyy----");
+    row(&kill, &facts, "-yyyy----");
+    for args in [&run[..], &edit, &wait, &kill] {
+        assert!(always_applied(&command(args)));
+    }
+}
+
+/// D-1211-1, 1: the owner-held token runs, waits for and cancels its own
+/// helper jobs, edit jobs too, rotates itself and reads; every write is
+/// refused it, as is every other job command.
+#[test]
+fn the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else() {
+    let facts = holding();
+    let owner = Actor::Identity("owner".to_string());
+    let may = |args: &[&str]| authorize(&owner, &command(args), &facts, config()).is_ok();
+    for args in [
+        &["job", "run", "--model", "m", "--prompt-file", "p.md"][..],
+        &[
+            "job",
+            "run",
+            "--model",
+            "m",
+            "--prompt-file",
+            "p.md",
+            "--edit",
+            "--repo",
+            "example/widgets",
+            "--gate",
+            "cargo test",
+        ],
+        &["job", "wait", "7"],
+        &["job", "kill", "7"],
+        &["token", "rotate"],
+        &["ticket", "show", "t-1"],
+        &["status"],
+    ] {
+        assert!(may(args), "{args:?}");
+    }
+    for args in [
+        &["note", "t-1", "--text", "hi"][..],
+        &["activation", "stop", "3"],
+        &["status", "--note", "example/widgets"],
+        &["token", "issue", "--identity", "owner"],
+    ] {
+        assert!(!may(args), "{args:?}");
+    }
 }
 
 /// harness.md section 2 (H6): a note to the lane is a role's or the
@@ -339,14 +420,32 @@ fn every_row_of_the_table_for_every_column() {
         "yyyyyyyy-",
     );
     row(
-        &["ticket", "new", "--repo", "o/r", "--title", "T"],
+        &[
+            "ticket",
+            "new",
+            "--repo",
+            "o/r",
+            "--summary",
+            "S",
+            "--title",
+            "T",
+        ],
         &facts,
         "-yyyyy---",
     );
     // A worker files none, whatever its shape.
     row(
         &[
-            "ticket", "new", "--repo", "o/r", "--title", "T", "--kind", "bug",
+            "ticket",
+            "new",
+            "--repo",
+            "o/r",
+            "--summary",
+            "S",
+            "--title",
+            "T",
+            "--kind",
+            "bug",
         ],
         &facts,
         "-yyyyy---",
@@ -369,6 +468,8 @@ fn every_row_of_the_table_for_every_column() {
             "new",
             "--repo",
             "o/r",
+            "--summary",
+            "S",
             "--title",
             "T",
             "--priority",
@@ -394,6 +495,8 @@ fn every_row_of_the_table_for_every_column() {
             "new",
             "--repo",
             "o/r",
+            "--summary",
+            "S",
             "--title",
             "T",
             "--fixes-main",
@@ -428,6 +531,8 @@ fn every_row_of_the_table_for_every_column() {
             "t-1",
             "--title",
             "T",
+            "--summary",
+            "S",
             "--body-file",
             "-",
         ],
@@ -1123,7 +1228,16 @@ fn a_worker_acts_only_on_tickets_its_host_holds() {
 #[test]
 fn a_worker_files_no_ticket_through_the_command() {
     let worker = Actor::Identity("worker:mac".to_string());
-    let new = ["ticket", "new", "--repo", "o/r", "--title", "T"];
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "o/r",
+        "--summary",
+        "S",
+        "--title",
+        "T",
+    ];
     for extra in [
         &[][..],
         &["--kind", "bug"],
@@ -1376,6 +1490,90 @@ fn only_a_role_the_owner_or_admin_changes_a_shelf_and_anyone_reads_it() {
         assert!(always_applied(&command(args)), "{args:?}");
     }
     assert!(always_applied(&command(&["shelf", "ls", "kiln"])));
+}
+
+/// A `--slot` helper job's token (t-1224) runs `yard slot run` and reads,
+/// and makes no write: no ticket, post or claim.
+#[test]
+fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
+    let helper = Actor::Identity("helper:t-0-helper-1-2".to_string());
+    let may = |args: &[&str]| authorize(&helper, &command(args), &holding(), config()).is_ok();
+    assert!(may(&[
+        "slot",
+        "run",
+        "--job",
+        "t-0-helper-1-2",
+        "--",
+        "true"
+    ]));
+    for args in [
+        &["ticket", "show", "t-1"][..],
+        &["ticket", "template"][..],
+        &["ticket", "ready"][..],
+        &["milestone", "list"][..],
+        &["lesson", "list"][..],
+        &["card", "check", "card.json"][..],
+        &["flake", "list"][..],
+        &["role", "mark", "--list"][..],
+    ] {
+        assert!(may(args), "helper may read {args:?}");
+    }
+    for args in [
+        &["read", "--id", "1"][..],
+        &["wait", "--for", "x", "--after", "0"][..],
+        &["session", "list"][..],
+        &["session", "show", "3", "--kind", "tool"][..],
+        &["session", "search", "flake"][..],
+        &["search", "flake"][..],
+        &["query", "SELECT 1"][..],
+        &["journal", "list"][..],
+        &["journal", "show", "J-1"][..],
+        &["ledger", "list"][..],
+        &["activation", "list"][..],
+        &[
+            "activation",
+            "brief",
+            "--role",
+            "surveyor",
+            "--subject",
+            "improve",
+        ][..],
+        &["activation", "show", "1"][..],
+        &["activation", "cost", "--days", "1"][..],
+        &["file", "read", "1", "--offset", "0", "--length", "1"][..],
+        &["job", "wait", "7"][..],
+        &["owner", "list"][..],
+        &["pipeline", "check", "p.toml"][..],
+        &["topic", "list", "--between", "roles"][..],
+        &["job", "show", "7"][..],
+        &["file", "get", "1", "--out", "file"][..],
+        &["token", "list"][..],
+        &["export", "--topic", "1"][..],
+    ] {
+        assert!(!may(args), "helper must be refused {args:?}");
+    }
+    for args in [
+        &[
+            "ticket",
+            "new",
+            "--repo",
+            "o/r",
+            "--title",
+            "T",
+            "--summary",
+            "S",
+        ][..],
+        &[
+            "post", "--from", "x", "--to", "all", "--kind", "post", "--text", "T",
+        ][..],
+        &["activation", "restored", "--shown-seq", "1"][..],
+        &["file", "rm", "1"][..],
+        &["claim", "t-1", "--lease-secs", "60"][..],
+    ] {
+        let refused = authorize(&helper, &command(args), &holding(), config());
+        assert!(refused.is_err(), "{args:?}");
+        assert!(refused.unwrap_err().0.contains(HELPER_ONLY), "{args:?}");
+    }
 }
 
 /// Anyone reads an entry; a role writes one in `all`, in its own scope and

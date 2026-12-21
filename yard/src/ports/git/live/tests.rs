@@ -225,6 +225,7 @@ mod credentials;
 mod deploy;
 mod files;
 mod follow_up;
+mod jobs;
 mod kept;
 mod merge;
 mod renumber;

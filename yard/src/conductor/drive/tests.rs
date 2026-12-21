@@ -856,6 +856,7 @@ fn t849_runner(
 fn t849_ended(files: Vec<crate::worker::protocol::JobFile>) -> crate::worker::protocol::Ended {
     use crate::ports::job_runner::{JobOutput, JobState, Usage};
     crate::worker::protocol::Ended {
+        manifest: None,
         state: JobState::Failed,
         exit: "stopped".to_string(),
         log: "text".to_string(),
@@ -1273,4 +1274,46 @@ fn a_line_only_citation_leaves_a_branch_added_line_unchecked() {
         !quotes.is_empty(),
         "nothing is checked on main beyond the file's presence"
     );
+}
+
+/// t-1237: a verify of a fix placed with no open finding is told the
+/// placing decision, that it names no id, and how to end either way; it
+/// sees the fix's free evidence. A verify sent findings is told none of it.
+#[test]
+fn a_verify_sent_no_finding_is_told_the_placement_and_the_free_evidence() {
+    let note = no_findings_note(
+        false,
+        Some(("D-1193-2", "fix the flake, give 20-run counts")),
+    );
+    for part in [
+        "## No finding was sent",
+        "decision D-1193-2, with no finding open: fix the flake, give 20-run counts",
+        "give `findings` as `{}`",
+        "end with `approved`: `{\"findings\": {}}`",
+        "`{\"findings\": {}, \"new\": [\"...\"]}`",
+    ] {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    assert_eq!(no_findings_note(true, Some(("D-1-1", "x"))), "");
+    let free = (JobId(25415), "20 runs: 20 passed".to_string());
+    assert_eq!(
+        free_evidence_note(Some(&free)),
+        "\n\nEvidence from fix job 25415, keyed by no finding, a claim to check:\n\n\
+         > 20 runs: 20 passed"
+    );
+    assert_eq!(free_evidence_note(None), "");
+}
+
+/// t-1237: a fix form's free evidence is read as one text, and an object
+/// keyed by finding is none.
+#[test]
+fn a_fix_form_gives_free_evidence_as_one_text() {
+    let free = serde_json::json!({"evidence": "20 runs: 20 passed\n"});
+    assert_eq!(
+        form_free_evidence(&free).as_deref(),
+        Some("20 runs: 20 passed")
+    );
+    assert!(form_evidence(&free).is_empty());
+    let keyed = serde_json::json!({"evidence": {"F-5": "ran it"}});
+    assert_eq!(form_free_evidence(&keyed), None);
 }

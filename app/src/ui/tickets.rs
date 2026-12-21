@@ -1,5 +1,6 @@
-//! Tickets (console-api.md, Tickets, "The Tickets place"; ticket 29, D-713-1): every ticket, open
-//! or done, read from `GET /api/tickets`. Above the list, the tabs Open, Running, Parked and Done
+//! Tickets (console-api.md, Tickets, "The Tickets place"; ticket 29, D-713-1): the open tickets
+//! from `GET /api/tickets`, and the done ones from `?state=closed` a page of 50 at a time, the
+//! first when Done opens and each next as the list's end comes into view (t-1189, D-1189-1). Above the list, the tabs Open, Running, Parked and Done
 //! with counts, the text filter, the State, Labels, Milestone, Kind and Repo menus and the sort
 //! menu. They fold by the width the list is drawn in: under 1080 points the filter shortens, under 920
 //! the four menus fold into one Filters menu, and under 760 the tabs fold into one menu and the
@@ -11,7 +12,7 @@
 //! with Open as a page and Close. The folds go by the width the list is drawn in (app.md,
 //! Tickets in the app).
 
-use rune::{El, ScrollSpec, TextEdit, col, el, row, text};
+use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, Dialog, IconButtonVariant, Kit, Menu, MenuItem, TextField};
 
 use super::ticket::{self, Kind};
@@ -26,6 +27,16 @@ pub struct Tickets {
     /// Which list this is, so a read lands on the list that asked for it.
     uid: u64,
     pub read: Read,
+    /// The open list as last read, which the closed pages join in `read`.
+    open: Vec<Ticket>,
+    /// The closed pages read so far, newest close first.
+    closed: Vec<Ticket>,
+    /// The first closed page has landed.
+    closed_read: bool,
+    /// The cursor for the next closed page; `None` before the first and after the last.
+    next_before: Option<String>,
+    /// A closed page's read is under way.
+    paging: bool,
     tab: Tab,
     edit: TextEdit,
     state: Option<Kind>,
@@ -186,6 +197,11 @@ impl Tickets {
             origin,
             uid,
             read: Read::Loading,
+            open: Vec::new(),
+            closed: Vec::new(),
+            closed_read: false,
+            next_before: None,
+            paging: false,
             tab: Tab::Open,
             edit: TextEdit::default(),
             state: None,
@@ -232,8 +248,29 @@ impl Tickets {
             .collect()
     }
 
+    /// The open list with the closed pages read so far after it, a ticket in both once.
+    fn join(&mut self) {
+        let mut all = self.open.clone();
+        all.extend(
+            self.closed
+                .iter()
+                .filter(|x| !self.open.iter().any(|o| o.id == x.id))
+                .cloned(),
+        );
+        self.read = Read::Ready(all);
+    }
+
+    /// Done is drawn and more closed tickets may come: the first page is not read, or the last
+    /// read gave a cursor.
+    fn more_to_read(&self) -> bool {
+        self.tab == Tab::Done && (!self.closed_read || self.next_before.is_some())
+    }
+
     fn count(&self, tab: Tab) -> usize {
-        self.list().iter().filter(|x| self.passes(x) && tab.holds(state(x))).count()
+        self.list()
+            .iter()
+            .filter(|x| self.passes(x) && tab.holds(state(x)))
+            .count()
     }
 }
 
@@ -267,7 +304,8 @@ fn make(st: &mut State) -> Option<Tickets> {
     let mut t = Tickets::new(origin, st.opened);
     // The last list read draws at once while this read is under way.
     if let Some(list) = st.last.tickets(&t.origin) {
-        t.read = Read::Ready(list);
+        t.open = list;
+        t.join();
     }
     Some(t)
 }
@@ -293,6 +331,9 @@ pub(super) fn arrive(st: &mut State, filter: Filter, tab: Tab) {
     let uid = t.uid;
     super::push(st, Screen::Tickets(t));
     load(st, uid);
+    if tab == Tab::Done {
+        more(st, uid);
+    }
 }
 
 fn load(st: &mut State, uid: u64) {
@@ -312,24 +353,111 @@ fn landed(st: &mut State, uid: u64, list: Option<Vec<Ticket>>) {
     }
     let Some(t) = find(st, uid) else { return };
     match list {
-        Some(list) => t.read = Read::Ready(list),
+        Some(list) => {
+            t.open = list;
+            t.join();
+        }
         // A failed read again keeps the list it has.
         None if matches!(t.read, Read::Ready(_)) => {}
         None => t.read = Read::Failed,
     }
 }
 
-/// Reads the list on top again on Home's schedule.
+/// Reads the next page of closed tickets, the first when none is read, unless one is under way
+/// or the last has landed.
+fn more(st: &mut State, uid: u64) {
+    let Some(t) = find(st, uid) else { return };
+    if t.paging || (t.closed_read && t.next_before.is_none()) {
+        return;
+    }
+    t.paging = true;
+    let origin = t.origin.clone();
+    let before = t.next_before.clone();
+    let work = move |f: &dyn crate::client::Fetch| client::closed(f, &origin, before.as_deref());
+    let started = super::run(st, work, move |st, answer, _| paged(st, uid, answer.ok()));
+    if !started {
+        paged(st, uid, None);
+    }
+}
+
+fn paged(st: &mut State, uid: u64, page: Option<(Vec<Ticket>, Option<String>)>) {
+    let Some(t) = find(st, uid) else { return };
+    t.paging = false;
+    // A failed page leaves the cursor, so the list's end coming into view again retries it.
+    let Some((list, next)) = page else { return };
+    t.closed_read = true;
+    t.next_before = next;
+    for ticket in list {
+        if !t.closed.iter().any(|old| old.id == ticket.id) {
+            t.closed.push(ticket);
+        }
+    }
+    if matches!(t.read, Read::Ready(_)) {
+        t.join();
+    }
+}
+
+/// Reads the list on top again on Home's schedule: the open list, and the first closed page
+/// when closed pages were read, so a ticket closed since shows up in Done (t-1189).
 pub(super) fn tick(st: &mut State) -> bool {
     let Some(uid) = top(st).map(|t| t.uid) else {
         return false;
     };
     load(st, uid);
+    refresh(st, uid);
     true
+}
+
+/// Reads the first closed page again and folds it into the pages kept: its tickets lead, the
+/// older pages follow without them, and the cursor stays where the kept pages end.
+fn refresh(st: &mut State, uid: u64) {
+    let Some(t) = find(st, uid) else { return };
+    if !t.closed_read || t.paging {
+        return;
+    }
+    let origin = t.origin.clone();
+    let work = move |f: &dyn crate::client::Fetch| client::closed(f, &origin, None);
+    super::run(st, work, move |st, answer, _| {
+        refreshed(st, uid, answer.ok())
+    });
+}
+
+fn refreshed(st: &mut State, uid: u64, page: Option<(Vec<Ticket>, Option<String>)>) {
+    let Some(t) = find(st, uid) else { return };
+    // A failed read keeps the pages it has.
+    let Some((mut list, next)) = page else { return };
+    let old_cursor = t.next_before.clone();
+    let overlaps = t.closed.iter().any(|old| list.iter().any(|new| new.id == old.id));
+    let kept: Vec<Ticket> = std::mem::take(&mut t.closed)
+        .into_iter()
+        .filter(|x| !list.iter().any(|n| n.id == x.id))
+        .filter(|x| !t.open.iter().any(|n| n.id == x.id))
+        .collect();
+    t.next_before = if next.is_none() {
+        None
+    } else if !overlaps {
+        next
+    } else if kept.is_empty() {
+        old_cursor.map(|_| next.expect("next is present"))
+    } else {
+        old_cursor.map(|cursor| {
+            if kept.iter().any(|x| x.id == cursor) {
+                cursor
+            } else {
+                kept.last().expect("kept is not empty").id.clone()
+            }
+        })
+    };
+    list.extend(kept);
+    t.closed = list;
+    if matches!(t.read, Read::Ready(_)) {
+        t.join();
+    }
 }
 
 fn apply(st: &mut State, uid: u64, act: Act) {
     let Some(t) = find(st, uid) else { return };
+    let done = matches!(act, Act::Tab(Tab::Done));
     match act {
         Act::Tab(tab) => t.tab = tab,
         Act::State(s) => t.state = s,
@@ -340,6 +468,13 @@ fn apply(st: &mut State, uid: u64, act: Act) {
         Act::Sort(s) => t.sort = s,
     }
     t.picker = None;
+    if done {
+        if top(st).is_some_and(|t| t.closed_read) {
+            refresh(st, uid);
+        } else {
+            more(st, uid);
+        }
+    }
 }
 
 fn set_picker(uid: u64, pick: Option<Pick>) -> impl Fn(&mut State) + 'static {
@@ -382,10 +517,18 @@ fn sorted(mut rows: Vec<&Ticket>, sort: Sort) -> Vec<&Ticket> {
         Sort::Newest => rows.sort_by_key(|x| std::cmp::Reverse(x.number())),
         Sort::Oldest => rows.sort_by_key(|x| x.number()),
         Sort::Updated => rows.sort_by_key(|x| {
-            (std::cmp::Reverse(x.updated_at.unwrap_or(i64::MIN)), std::cmp::Reverse(x.number()))
+            (
+                std::cmp::Reverse(x.updated_at.unwrap_or(i64::MIN)),
+                std::cmp::Reverse(x.number()),
+            )
         }),
         Sort::Milestones => rows.sort_by_key(|x| {
-            (x.milestone_rank.is_none(), x.milestone_rank, priority(x), x.number())
+            (
+                x.milestone_rank.is_none(),
+                x.milestone_rank,
+                priority(x),
+                x.number(),
+            )
         }),
         Sort::ByMilestone => {
             rows.sort_by_key(|x| (standing(x), priority(x), x.number()));
@@ -430,7 +573,13 @@ enum Entry {
 }
 
 fn choice(label: impl Into<String>, count: Option<String>, on: bool, act: Act) -> Entry {
-    Entry::Choice { label: label.into(), mark: None, count, on, act }
+    Entry::Choice {
+        label: label.into(),
+        mark: None,
+        count,
+        on,
+        act,
+    }
 }
 
 fn entries(t: &Tickets, pick: Pick) -> Vec<Entry> {
@@ -444,11 +593,24 @@ fn entries(t: &Tickets, pick: Pick) -> Vec<Entry> {
             }
         }
         Pick::State => {
-            out.push(choice("All states", None, t.state.is_none(), Act::State(None)));
-            let here: Vec<&Ticket> =
-                list.iter().filter(|x| t.passes(x) && t.tab.holds(state(x))).collect();
-            for k in [Kind::Running, Kind::Parked, Kind::Ready, Kind::Blocked, Kind::Held, Kind::Done]
-            {
+            out.push(choice(
+                "All states",
+                None,
+                t.state.is_none(),
+                Act::State(None),
+            ));
+            let here: Vec<&Ticket> = list
+                .iter()
+                .filter(|x| t.passes(x) && t.tab.holds(state(x)))
+                .collect();
+            for k in [
+                Kind::Running,
+                Kind::Parked,
+                Kind::Ready,
+                Kind::Blocked,
+                Kind::Held,
+                Kind::Done,
+            ] {
                 let n = here.iter().filter(|x| state(x) == k).count();
                 out.push(Entry::Choice {
                     label: k.word().to_owned(),
@@ -460,8 +622,16 @@ fn entries(t: &Tickets, pick: Pick) -> Vec<Entry> {
             }
         }
         Pick::Labels => {
-            out.push(choice("All labels", None, t.label.is_none(), Act::Label(None)));
-            for l in sorted_set(list.iter().flat_map(|x| x.labels.iter().map(String::as_str))) {
+            out.push(choice(
+                "All labels",
+                None,
+                t.label.is_none(),
+                Act::Label(None),
+            ));
+            for l in sorted_set(
+                list.iter()
+                    .flat_map(|x| x.labels.iter().map(String::as_str)),
+            ) {
                 let with = list.iter().filter(|x| x.labels.contains(&l));
                 let done = with.clone().filter(|x| state(x) == Kind::Done).count();
                 let open = with.count() - done;
@@ -471,13 +641,23 @@ fn entries(t: &Tickets, pick: Pick) -> Vec<Entry> {
             }
         }
         Pick::Milestone => {
-            out.push(choice("All milestones", None, t.milestone.is_none(), Act::Milestone(None)));
+            out.push(choice(
+                "All milestones",
+                None,
+                t.milestone.is_none(),
+                Act::Milestone(None),
+            ));
             for m in milestones(list) {
                 let on = t.milestone == Some(Some(m.clone()));
                 out.push(choice(m.clone(), None, on, Act::Milestone(Some(Some(m)))));
             }
             let none = t.milestone == Some(None);
-            out.push(choice("No milestone", None, none, Act::Milestone(Some(None))));
+            out.push(choice(
+                "No milestone",
+                None,
+                none,
+                Act::Milestone(Some(None)),
+            ));
         }
         Pick::Kind => {
             out.push(choice("All kinds", None, t.kind.is_none(), Act::Kind(None)));
@@ -488,7 +668,11 @@ fn entries(t: &Tickets, pick: Pick) -> Vec<Entry> {
         }
         Pick::Repo => {
             out.push(choice("All repos", None, t.repo.is_none(), Act::Repo(None)));
-            for r in sorted_set(list.iter().map(|x| x.repo.as_str()).filter(|r| !r.is_empty())) {
+            for r in sorted_set(
+                list.iter()
+                    .map(|x| x.repo.as_str())
+                    .filter(|r| !r.is_empty()),
+            ) {
                 let on = t.repo.as_ref() == Some(&r);
                 out.push(choice(r.clone(), None, on, Act::Repo(Some(r))));
             }
@@ -518,8 +702,14 @@ fn chosen(t: &Tickets, pick: Pick) -> Option<String> {
     match pick {
         Pick::State => t.state.map(|k| k.word().to_owned()),
         Pick::Labels => t.label.clone(),
-        Pick::Milestone => t.milestone.clone().map(|m| m.unwrap_or_else(|| "No milestone".into())),
-        Pick::Kind => t.kind.as_deref().map(|kd| if kd == "bug" { "Bug" } else { "Task" }.into()),
+        Pick::Milestone => t
+            .milestone
+            .clone()
+            .map(|m| m.unwrap_or_else(|| "No milestone".into())),
+        Pick::Kind => t
+            .kind
+            .as_deref()
+            .map(|kd| if kd == "bug" { "Bug" } else { "Task" }.into()),
         Pick::Repo => t.repo.clone(),
         Pick::Filters => {
             let n = [Pick::Labels, Pick::Milestone, Pick::Kind, Pick::Repo]
@@ -545,18 +735,36 @@ fn pill(t: &Tickets, pick: Pick, k: &Kit) -> El {
         .gap(6.0)
         .radius(14.0)
         .center_y()
-        .border(1.0, if on { k.c.border_focus } else { k.c.border_muted })
+        .border(
+            1.0,
+            if on {
+                k.c.border_focus
+            } else {
+                k.c.border_muted
+            },
+        )
         .role("button")
         .label(words.clone())
         .on_press(set_picker(t.uid, Some(pick)));
     if let (Pick::State, Some(s)) = (pick, t.state) {
         body = body.child(s.mark(k).a11y_hidden());
     }
-    body = body.child(text(words).font(k.ty.small_medium).color(k.c.text_base).min_w(0.0).fit(k));
+    body = body.child(
+        text(words)
+            .font(k.ty.small_medium)
+            .color(k.c.text_base)
+            .min_w(0.0)
+            .fit(k),
+    );
     Menu::new(format!("tickets-menu-{}", pick.name()))
         .trigger(body)
         .open(t.picker == Some(pick))
         .build_trigger(k)
+}
+
+/// The filter's text of list `uid`, or `None` once that list has gone (t-1255).
+fn filter_edit(st: &mut State, uid: u64) -> Option<&mut TextEdit> {
+    find(st, uid).map(|t| &mut t.edit)
 }
 
 fn field(t: &Tickets, width: Option<f32>, k: &Kit) -> El {
@@ -565,12 +773,7 @@ fn field(t: &Tickets, width: Option<f32>, k: &Kit) -> El {
         .placeholder("Filter")
         .hide_label()
         .ghost()
-        .on_edit(move |st: &mut State| {
-            if find(st, uid).is_none() {
-                return &mut st.spare;
-            }
-            &mut find(st, uid).expect("the list is open").edit
-        })
+        .on_edit_opt(move |st: &mut State| filter_edit(st, uid))
         .build(k)
         .key("tickets-filter");
     let capsule = row()
@@ -600,6 +803,7 @@ fn above(t: &Tickets, back: bool, card: f32, k: &Kit, device: &Device) -> El {
         Read::Ready(_) => {
             // Every ticket the console lists, not the tab's: the tabs beside it count by state.
             let all = t.list().len();
+            // Every open ticket and the closed pages read so far.
             top = top.children(super::card::quiet(format!("{all} tickets"), device, k));
         }
         Read::Loading => top = top.children(super::card::waiting(false, device, k)),
@@ -609,7 +813,11 @@ fn above(t: &Tickets, back: bool, card: f32, k: &Kit, device: &Device) -> El {
         top = top.child(pill(t, Pick::Tab, k)).child(el().grow(1.0));
         top = top.child(
             super::icons::glyph(&super::icons::SEARCH, "Filter tickets")
-                .variant(if t.finding { IconButtonVariant::Neutral } else { IconButtonVariant::Ghost })
+                .variant(if t.finding {
+                    IconButtonVariant::Neutral
+                } else {
+                    IconButtonVariant::Ghost
+                })
                 .on_press(move |st: &mut State| {
                     if let Some(t) = find(st, uid) {
                         t.finding = !t.finding;
@@ -645,14 +853,23 @@ fn above(t: &Tickets, back: bool, card: f32, k: &Kit, device: &Device) -> El {
             );
         }
         let width = if card < 1080.0 { 120.0 } else { 180.0 };
-        top = top.child(tabs).child(el().grow(1.0)).child(field(t, Some(width), k));
+        top = top
+            .child(tabs)
+            .child(el().grow(1.0))
+            .child(field(t, Some(width), k));
     }
     top
 }
 
 /// The pickers under the header: state, labels and the rest, and the sort at the right.
 fn menus(t: &Tickets, card: f32, k: &Kit) -> El {
-    let mut menus = row().w_full().px(16.0).pb(10.0).gap(8.0).center_y().flex_wrap();
+    let mut menus = row()
+        .w_full()
+        .px(16.0)
+        .pb(10.0)
+        .gap(8.0)
+        .center_y()
+        .flex_wrap();
     menus = menus.child(pill(t, Pick::State, k));
     if card < 920.0 {
         menus = menus.child(pill(t, Pick::Filters, k));
@@ -682,7 +899,8 @@ fn chip(words: &str, ink: rune::Color, k: &Kit) -> El {
 /// The day a hold ends: "17 Dec".
 fn day(at: i64) -> String {
     let when = super::when(at);
-    when.rsplit_once(' ').map_or(when.clone(), |(d, _)| d.to_owned())
+    when.rsplit_once(' ')
+        .map_or(when.clone(), |(d, _)| d.to_owned())
 }
 
 /// What it is doing or waits on, and whether it is a park, drawn in the warning ink.
@@ -699,14 +917,20 @@ fn doing(x: &Ticket, now: i64) -> Option<(String, bool)> {
         Kind::Parked => Some((
             match &x.park {
                 Some(p) => {
-                    let why = if p.cause.is_empty() { &x.position } else { &p.cause };
+                    let why = if p.cause.is_empty() {
+                        &x.position
+                    } else {
+                        &p.cause
+                    };
                     format!("for {}: {why}, {}", p.taker, crate::time::ago(p.since, now))
                 }
                 None => x.position.clone(),
             },
             true,
         )),
-        Kind::Held => x.hold_until.map(|h| (format!("held until {}", day(h)), false)),
+        Kind::Held => x
+            .hold_until
+            .map(|h| (format!("held until {}", day(h)), false)),
         Kind::Blocked => x
             .blocked_by
             .first()
@@ -719,17 +943,28 @@ fn doing(x: &Ticket, now: i64) -> Option<(String, bool)> {
 
 fn line(x: &Ticket, now: i64, k: &Kit) -> El {
     let quiet = |s: String| text(s).font(k.ty.small).color(k.c.text_muted);
-    let mut second = row().w_full().gap(6.0).center_y().flex_wrap().child(quiet(x.id.clone()));
+    let mut second = row()
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .flex_wrap()
+        .child(quiet(x.id.clone()));
     if let Some(at) = x.created_at.or(x.updated_at) {
         second = second.child(quiet(crate::time::ago(at, now)));
     }
     if let Some(pr) = x.pr {
         second = second.child(quiet(format!("#{pr}")));
     }
-    second = second.child(quiet(x.milestone.clone().unwrap_or_else(|| "no milestone".into())));
+    second = second.child(quiet(
+        x.milestone.clone().unwrap_or_else(|| "no milestone".into()),
+    ));
     if x.urgent() {
         let why = x.urgent_why();
-        second = second.child(chip("urgent", k.c.warning.fg, k).label(why.clone()).help(why));
+        second = second.child(
+            chip("urgent", k.c.warning.fg, k)
+                .label(why.clone())
+                .help(why),
+        );
     }
     for l in &x.labels {
         second = second.child(chip(l, k.c.success.fg, k));
@@ -758,11 +993,27 @@ fn ticket_row(x: &Ticket, now: i64, narrow: bool, k: &Kit) -> El {
         .grow(1.0)
         .min_w(0.0)
         .gap(3.0)
-        .child(text(x.title.clone()).font(k.ty.ui_medium).color(k.c.text_base).wrap())
+        .child(
+            text(x.title.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .wrap(),
+        )
+        .children(x.summary.clone().map(|s| {
+            text(s)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .wrap()
+                .key(format!("tickets-summary-{}", x.id))
+        }))
         .child(line(x, now, k));
     let meta = doing(x, now).map(|(w, park)| {
         let ink = if park { k.c.warning.fg } else { k.c.text_muted };
-        text(w).font(k.ty.small).color(ink).wrap().key(format!("tickets-doing-{}", x.id))
+        text(w)
+            .font(k.ty.small)
+            .color(ink)
+            .wrap()
+            .key(format!("tickets-doing-{}", x.id))
     });
     let mut out = row()
         .key(format!("tickets-row-{}", x.id))
@@ -778,9 +1029,14 @@ fn ticket_row(x: &Ticket, now: i64, narrow: bool, k: &Kit) -> El {
         words = words.children(meta);
         out = out.child(words);
     } else {
-        out = out.child(words).children(meta.map(|m| m.max_w(260.0).shrink()));
+        out = out
+            .child(words)
+            .children(meta.map(|m| m.max_w(260.0).shrink()));
     }
-    col().w_full().child(out).child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+    col()
+        .w_full()
+        .child(out)
+        .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
 }
 
 /// The groups of "By milestone": each milestone in milestone order, then "No milestone".
@@ -791,12 +1047,20 @@ fn groups(t: &Tickets, rows: Vec<&Ticket>, now: i64, narrow: bool, k: &Kit) -> E
     let mut out = col().w_full();
     let mut opened = 0;
     for name in names {
-        let inside: Vec<&Ticket> = rows.iter().copied().filter(|x| x.milestone == name).collect();
+        let inside: Vec<&Ticket> = rows
+            .iter()
+            .copied()
+            .filter(|x| x.milestone == name)
+            .collect();
         if inside.is_empty() {
             continue;
         }
         let title = name.clone().unwrap_or_else(|| "No milestone".into());
-        let all: Vec<&Ticket> = t.list().iter().filter(|x| x.milestone == name && t.passes(x)).collect();
+        let all: Vec<&Ticket> = t
+            .list()
+            .iter()
+            .filter(|x| x.milestone == name && t.passes(x))
+            .collect();
         let done = all.iter().filter(|x| state(x) == Kind::Done).count();
         let open_ones = all.len() - done;
         let starts_open = open_ones > 0 && opened < 2;
@@ -809,7 +1073,11 @@ fn groups(t: &Tickets, rows: Vec<&Ticket>, now: i64, narrow: bool, k: &Kit) -> E
         } else {
             format!("{open_ones} open")
         };
-        let share = if all.is_empty() { 0.0 } else { done as f32 / all.len() as f32 };
+        let share = if all.is_empty() {
+            0.0
+        } else {
+            done as f32 / all.len() as f32
+        };
         let flip = title.clone();
         let mut head = row()
             .key(format!("tickets-group-{title}"))
@@ -829,8 +1097,16 @@ fn groups(t: &Tickets, rows: Vec<&Ticket>, now: i64, narrow: bool, k: &Kit) -> E
                     }
                 }
             })
-            .child(text(if open { "▼" } else { "▶" }).font(k.ty.small).color(k.c.text_muted))
-            .child(text(title.clone()).font(k.ty.ui_medium).color(k.c.text_base))
+            .child(
+                text(if open { "▼" } else { "▶" })
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            )
+            .child(
+                text(title.clone())
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base),
+            )
             .child(text(summary).font(k.ty.small).color(k.c.text_muted));
         if name.is_some() {
             head = head.child(
@@ -839,11 +1115,20 @@ fn groups(t: &Tickets, rows: Vec<&Ticket>, now: i64, narrow: bool, k: &Kit) -> E
                     .radius(2.0)
                     .fill(k.c.bg_deep)
                     .a11y_hidden()
-                    .child(el().w(160.0 * share).h(4.0).radius(2.0).fill(k.c.success.fg)),
+                    .child(
+                        el().w(160.0 * share)
+                            .h(4.0)
+                            .radius(2.0)
+                            .fill(k.c.success.fg),
+                    ),
             );
         }
         out = out.child(head).child(
-            el().key(format!("tickets-rule-{title}")).w_full().h(1.0).fill(k.c.border_muted).a11y_hidden(),
+            el().key(format!("tickets-rule-{title}"))
+                .w_full()
+                .h(1.0)
+                .fill(k.c.border_muted)
+                .a11y_hidden(),
         );
         if open {
             for x in inside {
@@ -855,7 +1140,13 @@ fn groups(t: &Tickets, rows: Vec<&Ticket>, now: i64, narrow: bool, k: &Kit) -> E
 }
 
 fn note(words: &str, key: &str, k: &Kit) -> El {
-    text(words.to_owned()).font(k.ty.ui).color(k.c.text_muted).wrap().px(16.0).py(12.0).key(key)
+    text(words.to_owned())
+        .font(k.ty.ui)
+        .color(k.c.text_muted)
+        .wrap()
+        .px(16.0)
+        .py(12.0)
+        .key(key)
 }
 
 fn body(t: &Tickets, card: f32, now: i64, k: &Kit, device: &Device) -> El {
@@ -867,26 +1158,38 @@ fn body(t: &Tickets, card: f32, now: i64, k: &Kit, device: &Device) -> El {
             .px(16.0)
             .py(12.0)
             .gap(8.0)
-            .child(text("Could not read the tickets").font(k.ty.ui).color(k.c.text_base).wrap().key("tickets-error"))
-            .child(row().child(
-                Button::new("Try again")
-                    .on_press(move |st: &mut State| {
-                        if let Some(t) = find(st, uid) {
-                            t.read = Read::Loading;
-                        }
-                        load(st, uid);
-                    })
-                    .build(k)
-                    .key("tickets-try-again"),
-            )),
+            .child(
+                text("Could not read the tickets")
+                    .font(k.ty.ui)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .key("tickets-error"),
+            )
+            .child(
+                row().child(
+                    Button::new("Try again")
+                        .on_press(move |st: &mut State| {
+                            if let Some(t) = find(st, uid) {
+                                t.read = Read::Loading;
+                            }
+                            load(st, uid);
+                        })
+                        .build(k)
+                        .key("tickets-try-again"),
+                ),
+            ),
         Read::Ready(_) => {
             let rows = sorted(t.shown(), t.sort);
-            if rows.is_empty() {
+            if rows.is_empty() && t.more_to_read() {
+                col()
+            } else if rows.is_empty() {
                 note("No tickets match", "tickets-none", k)
             } else if t.sort == Sort::ByMilestone {
                 groups(t, rows, now, narrow, k)
             } else {
-                rows.into_iter().fold(col().w_full(), |c, x| c.child(ticket_row(x, now, narrow, k)))
+                rows.into_iter().fold(col().w_full(), |c, x| {
+                    c.child(ticket_row(x, now, narrow, k))
+                })
             }
         }
     };
@@ -897,14 +1200,39 @@ fn body(t: &Tickets, card: f32, now: i64, k: &Kit, device: &Device) -> El {
             .grow(1.0)
             .min_h(0.0)
             .scroll(ScrollSpec::default())
-            .child(row().w_full().justify_center().child(col().w_full().max_w(COLUMN).pb(16.0).child(inner))),
+            .child(
+                row().w_full().justify_center().child(
+                    col().w_full().max_w(COLUMN).pb(16.0).child(inner).children(
+                        matches!(t.read, Read::Ready(_))
+                            .then(|| more_row(t, k))
+                            .flatten(),
+                    ),
+                ),
+            ),
         device,
     )
 }
 
+/// At the foot of Done while more closed tickets may come: coming into view reads the next page.
+fn more_row(t: &Tickets, k: &Kit) -> Option<El> {
+    let uid = t.uid;
+    t.more_to_read().then(|| {
+        note("Loading", "tickets-more", k).on_visible(
+            move |st: &mut State, on: bool, _: &mut Tx| {
+                if on {
+                    more(st, uid);
+                }
+            },
+        )
+    })
+}
+
 /// `row` in the list's column, centred in the pane.
 fn centred(row_: El) -> El {
-    row().w_full().justify_center().child(col().w_full().max_w(COLUMN).child(row_))
+    row()
+        .w_full()
+        .justify_center()
+        .child(col().w_full().max_w(COLUMN).child(row_))
 }
 
 pub fn view(t: &Tickets, k: &Kit, back: bool, device: &Device) -> El {
@@ -930,19 +1258,30 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
     let name = pick.name();
     let close = set_picker(uid, None);
     if width >= WIDE {
-        let mut menu = Menu::new(format!("tickets-menu-{name}")).open(true).on_close(close);
+        let mut menu = Menu::new(format!("tickets-menu-{name}"))
+            .open(true)
+            .on_close(close);
         for (n, e) in entries(t, pick).into_iter().enumerate() {
             match e {
                 Entry::Group(g) => menu = menu.group_label(g),
-                Entry::Choice { label, mark, count, on, act } => {
-                    let mut item = MenuItem::new(label).key(format!("pick-{name}-{n}")).checked(on);
+                Entry::Choice {
+                    label,
+                    mark,
+                    count,
+                    on,
+                    act,
+                } => {
+                    let mut item = MenuItem::new(label)
+                        .key(format!("pick-{name}-{n}"))
+                        .checked(on);
                     if let Some(m) = mark {
                         item = item.lead(m.mark(k).a11y_hidden());
                     }
                     if let Some(c) = count {
                         item = item.badge(c);
                     }
-                    menu = menu.item(item.on_select(move |st: &mut State| apply(st, uid, act.clone())));
+                    menu = menu
+                        .item(item.on_select(move |st: &mut State| apply(st, uid, act.clone())));
                 }
             }
         }
@@ -953,7 +1292,13 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
     for (n, e) in entries(t, pick).into_iter().enumerate() {
         list = list.child(match e {
             Entry::Group(g) => super::settings::heading(g, k),
-            Entry::Choice { label, mark, count, on, act } => row()
+            Entry::Choice {
+                label,
+                mark,
+                count,
+                on,
+                act,
+            } => row()
                 .key(format!("pick-{name}-{n}"))
                 .w_full()
                 .px(16.0)
@@ -964,7 +1309,14 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
                 .label(label.clone())
                 .on_press(move |st: &mut State| apply(st, uid, act.clone()))
                 .children(mark.map(|m| m.mark(k).a11y_hidden()))
-                .child(text(label).font(k.ty.ui).color(k.c.text_base).wrap().grow(1.0).min_w(0.0))
+                .child(
+                    text(label)
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
                 .children(count.map(|c| text(c).font(k.ty.small).color(k.c.text_muted)))
                 .children(on.then(|| {
                     super::icons::mark(&super::icons::CHECK, super::icons::GLYPH, k.c.text_base)

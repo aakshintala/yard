@@ -7,9 +7,46 @@ use super::*;
 use crate::client::Fetch;
 use crate::fixtures::Fake;
 use crate::fixtures::needs_you::NEEDS_YOU;
-use crate::ui_tests::{click, 
-    KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
+use crate::ui_tests::{
+    KEPT, PHONE, WIDE, click, compare, has, home_settled, kept, read, rect, runtime, texts, until,
 };
+
+#[test]
+fn pulling_inbox_starts_homes_read() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    fake.hold_reads("/api/nav");
+    let before = fake.asked().len();
+    crate::ui_tests::pull_down(&mut rt);
+    for _ in 0..10 {
+        if fake.blocked() > 0 { break; }
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(fake.blocked() > 0, "the gesture held its read within a few frames");
+    assert!(fake.asked().len() > before, "the gesture starts Home's combined read before its timer");
+    assert!(has(&rt, "inbox-pull-spinner"));
+    rt.update(|_, tx| tx.scroll_to_instant("needs-list", 0.0, 0.0));
+    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    let asked = fake.asked().len();
+    crate::ui_tests::pull_down(&mut rt);
+    for _ in 0..10 { rt.frame(1.0 / 60.0); }
+    assert_eq!(fake.asked().len(), asked, "a second pull while busy starts no read");
+    assert!(has(&rt, "inbox-pull-spinner"), "the first read remains visibly busy");
+    fake.release_reads();
+    until(&mut rt, |st| !home::pull_busy(st));
+    assert!(!has(&rt, "inbox-pull-spinner"));
+
+    let rows_before = texts(&rt);
+    rt.update(|_, tx| tx.scroll_to_instant("needs-list", 0.0, 0.0));
+    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    let asked_before_failure = fake.asked().len();
+    fake.fail_reads("/api/nav", Some(500));
+    crate::ui_tests::pull_down(&mut rt);
+    until(&mut rt, |st| !home::pull_busy(st));
+    assert!(fake.asked().len() > asked_before_failure, "the failed pull issued a read");
+    assert!(!has(&rt, "inbox-pull-spinner"));
+    assert_eq!(texts(&rt), rows_before, "a failed refresh keeps the Inbox content");
+}
 
 const OK: &str = r#"{"ok":true,"text":"Dismissed 2 alerts","dismissed":2}"#;
 
@@ -22,7 +59,10 @@ fn three() -> Value {
     let mut needs: Value = serde_json::from_str(NEEDS_YOU).unwrap();
     let topics = needs["topics"].as_array_mut().unwrap();
     let alert = topics.iter().find(|t| t["id"] == 215).unwrap().clone();
-    for (id, title) in [(216, "t-61 has waited 3 hours for a lane"), (217, "Fiber's main is red")] {
+    for (id, title) in [
+        (216, "t-61 has waited 3 hours for a lane"),
+        (217, "Fiber's main is red"),
+    ] {
         let mut more = alert.clone();
         more["id"] = id.into();
         more["title"] = title.into();
@@ -35,7 +75,10 @@ fn three() -> Value {
 /// The same list once yardd has taken topic 215.
 fn without_215(fake: &Fake) {
     let mut list = three();
-    list["topics"].as_array_mut().unwrap().retain(|t| t["id"] != 215);
+    list["topics"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|t| t["id"] != 215);
     fake.serve("/api/needs-you", list.to_string());
 }
 
@@ -54,11 +97,9 @@ fn needs(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
         rt.update(|st, _| {
             let owed = st.screens.iter().find_map(|(_, s)| match s {
                 Screen::Home(h) => match &h.read {
-                    Read::Ready(l) => Some((
-                        l.needs.clone()?.topics,
-                        l.nav.clone(),
-                        l.unread.clone(),
-                    )),
+                    Read::Ready(l) => {
+                        Some((l.needs.clone()?.topics, l.nav.clone(), l.unread.clone()))
+                    }
                     _ => None,
                 },
                 _ => None,
@@ -77,7 +118,6 @@ fn needs(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     assert!(has(&rt, "needs-list"), "{:?}", texts(&rt));
     rt
 }
-
 
 fn sent(fake: &Fake) -> Vec<Value> {
     fake.written()
@@ -111,7 +151,13 @@ fn swipe_left(rt: &mut Runtime<State>, id: u64) {
     let (from, at) = (x + w - 20.0, y + h / 2.0);
     rt.touch(1, TouchPhase::Started, from, at, 0.0);
     for n in 1..=6 {
-        rt.touch(1, TouchPhase::Moved, from - 30.0 * n as f32, at, 0.05 * n as f64);
+        rt.touch(
+            1,
+            TouchPhase::Moved,
+            from - 30.0 * n as f32,
+            at,
+            0.05 * n as f64,
+        );
         rt.frame(0.05);
     }
     rt.touch(1, TouchPhase::Ended, from - 180.0, at, 0.35);
@@ -156,7 +202,11 @@ fn trackpad_left(rt: &mut Runtime<State>, moves: usize, dx: f32, dt: f64) -> usi
     let [x, y, w, h] = rect(rt, "owed-215");
     let (x, y) = (x + w / 2.0, y + h / 2.0);
     let ev = |dx: f32, phase, t: f64| {
-        WheelEvent::new(dx, 0.0).at(x, y).phase(phase).precise(true).time(Some(t))
+        WheelEvent::new(dx, 0.0)
+            .at(x, y)
+            .phase(phase)
+            .precise(true)
+            .time(Some(t))
     };
     drop(rt.take_haptics());
     rt.wheel_event(ev(0.0, GesturePhase::Began, 0.0));
@@ -171,11 +221,14 @@ fn trackpad_left(rt: &mut Runtime<State>, moves: usize, dx: f32, dt: f64) -> usi
 }
 
 #[test]
-fn a_row_carries_no_dismiss_and_a_question_has_no_swipe() {
+fn a_row_carries_no_dismiss_and_an_alert_and_a_question_each_have_a_swipe() {
     let fake = Arc::new(Fake::console());
     let rt = needs(&fake, PHONE);
     assert!(has(&rt, "swipe-215") && has(&rt, "owed-215"));
-    assert!(!has(&rt, "swipe-2") && !has(&rt, "swipe-1"), "a question has no swipe");
+    assert!(
+        has(&rt, "swipe-2") && has(&rt, "swipe-1"),
+        "a question swipes as an alert does"
+    );
     assert!(!has(&rt, "dismiss-215") && !has(&rt, "dismiss-alerts"));
     assert!(has(&rt, "needs-select"));
 }
@@ -200,7 +253,50 @@ fn a_swipe_left_past_the_commit_point_dismisses_the_row_alone() {
     rt.frame(1.1);
     until(&mut rt, |st| !sending(st));
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "dismissed-215") && !has(&rt, "owed-215"), "{:?}", texts(&rt));
+    assert!(
+        !has(&rt, "dismissed-215") && !has(&rt, "owed-215"),
+        "{:?}",
+        texts(&rt)
+    );
+}
+
+/// F-5309: a swipe left on a question's row dismisses it alone, as on an alert's.
+#[test]
+fn a_swipe_left_on_a_question_dismisses_it_alone() {
+    use crate::ui::post_actions::SWIPE_COMMIT;
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    fake.answer_writes(200, OK);
+    let past = (SWIPE_COMMIT + 1.0) / 13.0;
+    let (held, heard, open) = finger(&mut rt, 2, 13, (-past, 0.0), 0.1);
+    assert_eq!((held, heard, open), (1, 1, Some(2)), "{:?}", texts(&rt));
+    landed(&mut rt, &fake, 1);
+    assert_eq!(sent(&fake), [json!({"topics": [2]})]);
+    assert!(
+        has(&rt, "dismissed-2") && !has(&rt, "swipe-2"),
+        "{:?}",
+        texts(&rt)
+    );
+}
+
+/// F-5309: Select chooses a question as it does an alert, and the one write names both.
+#[test]
+fn select_dismisses_a_question_with_an_alert_in_one_write() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    click(&mut rt, "needs-select");
+    click(&mut rt, "select-2");
+    click(&mut rt, "select-215");
+    assert!(
+        texts(&rt).contains(&"Dismiss 2".to_owned()),
+        "{:?}",
+        texts(&rt)
+    );
+    fake.answer_writes(200, OK);
+    click(&mut rt, "dismiss-chosen");
+    landed(&mut rt, &fake, 1);
+    assert_eq!(sent(&fake), [json!({"topics": [2, 215]})]);
+    assert!(has(&rt, "dismissed-2") && has(&rt, "dismissed-215"));
 }
 
 /// t-1145: a release short of the commit point springs back with nothing sent, as do a flick
@@ -212,7 +308,11 @@ fn a_short_swipe_left_springs_back_and_sends_nothing() {
     let mut rt = needs(&fake, PHONE);
     let short = (SWIPE_COMMIT - 4.0) / 12.0;
     let (held, heard, open) = finger(&mut rt, 215, 12, (-short, 0.0), 0.1);
-    assert_eq!((held, heard, open), (0, 0, Some(215)), "it slid while the finger moved");
+    assert_eq!(
+        (held, heard, open),
+        (0, 0, Some(215)),
+        "it slid while the finger moved"
+    );
     // 12 points in 10 milliseconds: quick, but too short.
     assert_eq!(finger(&mut rt, 215, 2, (-6.0, 0.0), 0.005).1, 0);
     // Right, quick and long.
@@ -221,7 +321,11 @@ fn a_short_swipe_left_springs_back_and_sends_nothing() {
     assert_eq!(finger(&mut rt, 215, 4, (-10.0, 30.0), 0.01).1, 0);
     rt.frame(1.0 / 60.0);
     assert_eq!(read(&mut rt, open_row), None, "the row sprang back");
-    assert!(sent(&fake).is_empty() && has(&rt, "swipe-215"), "{:?}", texts(&rt));
+    assert!(
+        sent(&fake).is_empty() && has(&rt, "swipe-215"),
+        "{:?}",
+        texts(&rt)
+    );
 }
 
 /// t-1145: a quick flick left of 20 points dismisses, with the haptic at the release.
@@ -255,7 +359,12 @@ fn a_mac_trackpad_swipe_dismisses_by_the_same_test() {
     // Past the point, slowly: dismissed, with one haptic there.
     fake.answer_writes(200, OK);
     let past = (SWIPE_COMMIT + 1.0) / 13.0;
-    assert_eq!(trackpad_left(&mut rt, 13, -past, 0.1), 1, "{:?}", sent(&fake));
+    assert_eq!(
+        trackpad_left(&mut rt, 13, -past, 0.1),
+        1,
+        "{:?}",
+        sent(&fake)
+    );
     landed(&mut rt, &fake, 1);
     assert_eq!(sent(&fake), [json!({"topics": [215]})]);
     assert!(has(&rt, "dismissed-215"), "{:?}", texts(&rt));
@@ -270,7 +379,12 @@ fn a_mac_trackpad_swipe_dismisses_by_the_same_test() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, WIDE);
     let [x, y, w, h] = rect(&rt, "owed-215");
-    let ev = |phase| WheelEvent::new(0.0, -40.0).at(x + w / 2.0, y + h / 2.0).phase(phase).precise(true);
+    let ev = |phase| {
+        WheelEvent::new(0.0, -40.0)
+            .at(x + w / 2.0, y + h / 2.0)
+            .phase(phase)
+            .precise(true)
+    };
     rt.wheel_event(ev(GesturePhase::Began));
     rt.wheel_event(ev(GesturePhase::Ended));
     rt.frame(1.0 / 60.0);
@@ -292,7 +406,7 @@ fn hover(rt: &mut Runtime<State>, key: &str) {
 }
 
 /// t-1159: on the Mac an alert's row draws an × while the pointer is over it; a click on it sends
-/// one dismiss and the row leaves. A question's row draws none, and the iPhone draws none.
+/// one dismiss and the row leaves. A question's row draws one too; the iPhone draws none.
 #[test]
 fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
     let fake = Arc::new(Fake::console());
@@ -302,21 +416,45 @@ fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(x_opacity(&rt, 215), Some(0.0), "not drawn at rest");
-    assert_eq!(x_opacity(&rt, 2), None, "a question has no ×");
+    assert_eq!(
+        x_opacity(&rt, 2),
+        Some(0.0),
+        "a question's × is not drawn at rest"
+    );
     hover(&mut rt, "owed-2");
-    assert_eq!(x_opacity(&rt, 215), Some(0.0), "another row's hover does not draw it");
-    assert_eq!(x_opacity(&rt, 2), None, "a hovered question draws no ×");
+    assert_eq!(
+        x_opacity(&rt, 215),
+        Some(0.0),
+        "another row's hover does not draw it"
+    );
+    assert_eq!(
+        x_opacity(&rt, 2),
+        Some(1.0),
+        "a hovered question draws its ×"
+    );
     let before = layout(&rt);
     hover(&mut rt, "owed-215");
-    assert_eq!(x_opacity(&rt, 215), Some(1.0), "drawn while its row is hovered");
+    assert_eq!(
+        x_opacity(&rt, 215),
+        Some(1.0),
+        "drawn while its row is hovered"
+    );
     assert_eq!(layout(&rt), before, "the × showing moves nothing on screen");
     let x = crate::ui_tests::element(&rt, "dismiss-x-215").unwrap();
     hover(&mut rt, "dismiss-x-215");
     rt.frame(rt.help_delay);
     rt.frame(0.5);
     let tip = rt.help_tooltip().map(|(text, _)| text.to_owned());
-    assert_eq!(tip.as_deref(), Some("Dismiss"), "the × has a Dismiss tooltip");
-    assert_eq!(x.accessible_name.as_deref().or(x.label.as_deref()), Some("Dismiss"), "{x:?}");
+    assert_eq!(
+        tip.as_deref(),
+        Some("Dismiss"),
+        "the × has a Dismiss tooltip"
+    );
+    assert_eq!(
+        x.accessible_name.as_deref().or(x.label.as_deref()),
+        Some("Dismiss"),
+        "{x:?}"
+    );
     fake.answer_writes(200, OK);
     let [x, y, w, h] = x.visible;
     let (cx, cy) = (x + w / 2.0, y + h / 2.0);
@@ -326,13 +464,24 @@ fn on_the_mac_a_hovered_alert_shows_an_x_whose_click_dismisses_it() {
     rt.frame(1.0 / 60.0);
     landed(&mut rt, &fake, 1);
     assert_eq!(sent(&fake), [json!({"topics": [215]})]);
-    assert!(has(&rt, "dismissed-215") && !has(&rt, "owed-215"), "{:?}", texts(&rt));
-    let opened = read(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Thread(_))));
+    assert!(
+        has(&rt, "dismissed-215") && !has(&rt, "owed-215"),
+        "{:?}",
+        texts(&rt)
+    );
+    let opened = read(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Thread(_)))
+    });
     assert!(!opened, "the click on the × does not open the row's thread");
     rt.frame(1.1);
     until(&mut rt, |st| !sending(st));
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "dismissed-215") && !has(&rt, "owed-215"), "the row leaves");
+    assert!(
+        !has(&rt, "dismissed-215") && !has(&rt, "owed-215"),
+        "the row leaves"
+    );
 
     let fake = Arc::new(Fake::console());
     let mut phone = needs(&fake, PHONE);
@@ -369,11 +518,18 @@ fn on_the_mac_keyboard_focus_in_an_alert_row_shows_its_x() {
         crate::ui_tests::press(&mut rt, rune::Key::Tab);
     }
     let at = focused(&rt);
-    assert!(matches!(at.as_deref(), Some("owed-215" | "dismiss-x-215")), "{at:?}");
+    assert!(
+        matches!(at.as_deref(), Some("owed-215" | "dismiss-x-215")),
+        "{at:?}"
+    );
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
-    assert_eq!(x_opacity(&rt, 215), Some(1.0), "focus in the row draws the ×");
+    assert_eq!(
+        x_opacity(&rt, 215),
+        Some(1.0),
+        "focus in the row draws the ×"
+    );
     assert_eq!(x_opacity(&rt, 216), Some(0.0), "and no other row's");
 }
 
@@ -383,7 +539,12 @@ fn on_the_mac_keyboard_focus_in_an_alert_row_shows_its_x() {
 fn on_the_mac_a_park_and_a_selecting_row_draw_no_x() {
     let fake = Arc::new(Fake::console());
     let mut list = three();
-    let park = list["topics"].as_array_mut().unwrap().iter_mut().find(|t| t["id"] == 216).unwrap();
+    let park = list["topics"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|t| t["id"] == 216)
+        .unwrap();
     park["kind"] = "park".into();
     park["ticket"] = "t-61".into();
     park["reason"] = "waiting".into();
@@ -397,7 +558,11 @@ fn on_the_mac_a_park_and_a_selecting_row_draw_no_x() {
     assert_eq!(x_opacity(&rt, 215), Some(0.0));
     click(&mut rt, "needs-select");
     hover(&mut rt, "select-215");
-    assert_eq!(x_opacity(&rt, 215), None, "a hovered row in Select draws no ×");
+    assert_eq!(
+        x_opacity(&rt, 215),
+        None,
+        "a hovered row in Select draws no ×"
+    );
 }
 
 /// F-5139: while the finger drags, "Dismiss" shows and the row has moved by the finger's travel.
@@ -411,11 +576,21 @@ fn a_drag_shows_dismiss_and_the_row_follows_the_finger() {
     rt.touch(1, TouchPhase::Started, from, at, 0.0);
     rt.frame(1.0 / 60.0);
     for n in 1..=3 {
-        rt.touch(1, TouchPhase::Moved, from - 10.0 * n as f32, at, 0.1 * n as f64);
+        rt.touch(
+            1,
+            TouchPhase::Moved,
+            from - 10.0 * n as f32,
+            at,
+            0.1 * n as f64,
+        );
         rt.frame(0.1);
     }
     rt.settle_all();
-    assert!(texts(&rt).contains(&"Dismiss".to_owned()), "{:?}", texts(&rt));
+    assert!(
+        texts(&rt).contains(&"Dismiss".to_owned()),
+        "{:?}",
+        texts(&rt)
+    );
     let moved = before - rect(&rt, "owed-215")[0];
     // The finger's 30 points, less the few the drag takes to start.
     assert!((20.0..=30.0).contains(&moved), "the row moved {moved}");
@@ -475,7 +650,11 @@ fn a_refused_swipe_closes_and_says_so_under_the_title() {
     swipe_left(&mut rt, 215);
     landed(&mut rt, &fake, 1);
     assert_eq!(read(&mut rt, open_row), None);
-    assert!(has(&rt, "row-line-215") && has(&rt, "swipe-215"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "row-line-215") && has(&rt, "swipe-215"),
+        "{:?}",
+        texts(&rt)
+    );
     assert!(texts(&rt).iter().any(|t| t.starts_with("Not sent")));
 }
 
@@ -501,12 +680,18 @@ fn select_dismisses_the_chosen_rows_in_one_write() {
         let fake = Arc::new(Fake::console());
         let mut rt = needs(&fake, size);
         click(&mut rt, "needs-select");
-        // A question has no circle and does nothing when tapped.
-        assert!(!has(&rt, "select-2") && !has(&rt, "select-1") && has(&rt, "owed-2"));
+        // A question has a circle as an alert does; only a park is inert.
+        assert!(has(&rt, "select-2") && has(&rt, "select-1") && !has(&rt, "owed-2"));
         assert!(!has(&rt, "swipe-215"), "no swipe while selecting");
-        assert!(has(&rt, "select-bar") && !has(&rt, "home-bar"), "the bar replaces the tabs");
-        click(&mut rt, "owed-2");
-        assert!(has(&rt, "needs-list") && has(&rt, "needs-done"), "{:?}", texts(&rt));
+        assert!(
+            has(&rt, "select-bar") && !has(&rt, "home-bar"),
+            "the bar replaces the tabs"
+        );
+        assert!(
+            has(&rt, "needs-list") && has(&rt, "needs-done"),
+            "{:?}",
+            texts(&rt)
+        );
         click(&mut rt, "needs-done");
         select_two(&mut rt);
         assert!(texts(&rt).contains(&"Dismiss 2".to_owned()));
@@ -525,13 +710,16 @@ fn select_dismisses_the_chosen_rows_in_one_write() {
         rt.frame(1.0 / 60.0);
         until(&mut rt, |st| !sending(st));
         assert!(!has(&rt, "dismissed-215") && !has(&rt, "dismissed-217"));
-        assert!(has(&rt, "needs-select") && has(&rt, "swipe-216"), "the mode ends");
+        assert!(
+            has(&rt, "needs-select") && has(&rt, "swipe-216"),
+            "the mode ends"
+        );
         assert!(!has(&rt, "select-bar"));
     }
 }
 
 #[test]
-fn dismiss_is_disabled_with_none_chosen_and_select_all_chooses_every_alert() {
+fn dismiss_is_disabled_with_none_chosen_and_select_all_chooses_every_alert_and_question() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
     click(&mut rt, "needs-select");
@@ -540,9 +728,15 @@ fn dismiss_is_disabled_with_none_chosen_and_select_all_chooses_every_alert() {
     rt.frame(1.0 / 60.0);
     assert!(sent(&fake).is_empty(), "disabled with none chosen");
     click(&mut rt, "select-all");
-    assert!(texts(&rt).contains(&"Dismiss 3".to_owned()));
+    assert!(
+        texts(&rt).contains(&"Dismiss 5".to_owned()),
+        "three alerts and two questions"
+    );
     click(&mut rt, "select-216");
-    assert!(texts(&rt).contains(&"Dismiss 2".to_owned()), "a tap clears its circle");
+    assert!(
+        texts(&rt).contains(&"Dismiss 4".to_owned()),
+        "a tap clears its circle"
+    );
 }
 
 #[test]
@@ -553,7 +747,11 @@ fn a_refused_batch_keeps_the_mode_and_its_choice_to_retry() {
     fake.answer_writes(400, r#"{"ok":false,"error":"topic 217 is not an alert"}"#);
     click(&mut rt, "dismiss-chosen");
     landed(&mut rt, &fake, 1);
-    assert!(has(&rt, "select-line") && has(&rt, "needs-done"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "select-line") && has(&rt, "needs-done"),
+        "{:?}",
+        texts(&rt)
+    );
     assert!(texts(&rt).contains(&"Dismiss 2".to_owned()));
     fake.answer_writes(200, OK);
     click(&mut rt, "dismiss-chosen");
@@ -564,7 +762,9 @@ fn a_refused_batch_keeps_the_mode_and_its_choice_to_retry() {
 
 /// Whether the Needs you screen's read lists topic `id`.
 fn listed(st: &State, id: u64) -> bool {
-    st.screens.iter().any(|(_, s)| matches!(s, Screen::Needs(n) if n.owed.iter().any(|t| t.id == id)))
+    st.screens
+        .iter()
+        .any(|(_, s)| matches!(s, Screen::Needs(n) if n.owed.iter().any(|t| t.id == id)))
 }
 
 /// Waits until `n` dismissals have gone out, with their answers held or not.
@@ -587,7 +787,10 @@ fn a_swipe_reads_dismissing_while_out_and_a_second_tap_sends_nothing() {
     // Dismiss triggered again while the write is out sends nothing.
     rt.update(|st, _| dismiss(st, vec![215], false));
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "dismissed-215"), "Dismissed waits on yardd's answer");
+    assert!(
+        !has(&rt, "dismissed-215"),
+        "Dismissed waits on yardd's answer"
+    );
     assert_eq!(sent(&fake).len(), 1);
     fake.answer_writes(200, OK);
     fake.release_writes();
@@ -607,13 +810,20 @@ fn a_read_landing_while_a_swipe_is_out_keeps_the_row_until_its_dismissed_is_over
     without_215(&fake);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, |st| !listed(st, 215));
-    assert!(said(&rt, "Dismissing\u{2026}"), "the row stays while its write is out");
+    assert!(
+        said(&rt, "Dismissing\u{2026}"),
+        "the row stays while its write is out"
+    );
     fake.answer_writes(200, OK);
     fake.release_writes();
     landed(&mut rt, &fake, 1);
     shown_until(&mut rt, f64::MAX);
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "dismissed-215"), "Dismissed shows for its second: {:?}", texts(&rt));
+    assert!(
+        has(&rt, "dismissed-215"),
+        "Dismissed shows for its second: {:?}",
+        texts(&rt)
+    );
     shown_until(&mut rt, 0.0);
     rt.frame(1.0 / 60.0);
     until(&mut rt, |st| !sending(st));
@@ -630,7 +840,13 @@ fn a_batch_out_freezes_the_mode_and_its_choice_and_a_refusal_retries_all_of_it()
     out(&mut rt, &fake, 1);
     assert!(said(&rt, "Dismissing\u{2026}"), "{:?}", texts(&rt));
     // Nothing changes the choice or ends the mode while the write is out, and no second goes.
-    for key in ["select-217", "select-216", "select-all", "needs-done", "dismiss-chosen"] {
+    for key in [
+        "select-217",
+        "select-216",
+        "select-all",
+        "needs-done",
+        "dismiss-chosen",
+    ] {
         crate::ui_tests::tap(&mut rt, key);
         rt.frame(1.0 / 60.0);
     }
@@ -639,8 +855,16 @@ fn a_batch_out_freezes_the_mode_and_its_choice_and_a_refusal_retries_all_of_it()
     fake.answer_writes(400, r#"{"ok":false,"error":"topic 217 is not an alert"}"#);
     fake.release_writes();
     landed(&mut rt, &fake, 1);
-    assert!(has(&rt, "select-line") && has(&rt, "needs-done"), "{:?}", texts(&rt));
-    assert!(texts(&rt).contains(&"Dismiss 2".to_owned()), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "select-line") && has(&rt, "needs-done"),
+        "{:?}",
+        texts(&rt)
+    );
+    assert!(
+        texts(&rt).contains(&"Dismiss 2".to_owned()),
+        "{:?}",
+        texts(&rt)
+    );
     fake.answer_writes(200, OK);
     click(&mut rt, "dismiss-chosen");
     landed(&mut rt, &fake, 2);
@@ -658,13 +882,20 @@ fn a_read_landing_while_a_batch_is_out_keeps_its_choice_for_a_retry() {
     without_215(&fake);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, |st| !listed(st, 215));
-    assert!(has(&rt, "select-215"), "the row stays while its write is out");
+    assert!(
+        has(&rt, "select-215"),
+        "the row stays while its write is out"
+    );
     fake.answer_writes(400, r#"{"ok":false,"error":"down"}"#);
     fake.release_writes();
     landed(&mut rt, &fake, 1);
     // The refusal is not the row's end: a frame later it is still drawn, chosen and counted.
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "select-215") && said(&rt, "Dismiss 2"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "select-215") && said(&rt, "Dismiss 2"),
+        "{:?}",
+        texts(&rt)
+    );
     fake.answer_writes(200, OK);
     click(&mut rt, "dismiss-chosen");
     landed(&mut rt, &fake, 2);
@@ -681,7 +912,11 @@ fn a_failed_swipe_keeps_its_line_when_another_row_is_swiped_and_fails() {
     assert!(has(&rt, "row-line-215"));
     swipe_left(&mut rt, 216);
     landed(&mut rt, &fake, 2);
-    assert!(has(&rt, "row-line-215") && has(&rt, "row-line-216"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "row-line-215") && has(&rt, "row-line-216"),
+        "{:?}",
+        texts(&rt)
+    );
     // The next action on 215 clears its own line and no other.
     swipe_left(&mut rt, 215);
     landed(&mut rt, &fake, 3);
@@ -693,7 +928,11 @@ fn leave_and_return(rt: &mut Runtime<State>) {
     rt.update(|st, _| super::super::back(st));
     rt.settle_all();
     rt.frame(1.0 / 60.0);
-    until(rt, |st| !st.screens.iter().any(|(_, s)| matches!(s, Screen::Needs(_))));
+    until(rt, |st| {
+        !st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Needs(_)))
+    });
     rt.update(|st, _| home::open_needs(st));
     until(rt, settled);
     assert!(has(rt, "needs-list"), "{:?}", texts(rt));
@@ -719,7 +958,11 @@ fn a_swipe_out_when_needs_you_is_left_and_opened_again_still_reads_dismissing_th
     // It leaves after its second, and Home reads again.
     shown_until(&mut rt, 0.0);
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "dismissed-215") && !has(&rt, "owed-215"), "{:?}", texts(&rt));
+    assert!(
+        !has(&rt, "dismissed-215") && !has(&rt, "owed-215"),
+        "{:?}",
+        texts(&rt)
+    );
 }
 
 #[test]
@@ -733,7 +976,11 @@ fn a_refusal_that_lands_after_needs_you_was_left_shows_under_the_row_when_opened
     fake.answer_writes(400, r#"{"ok":false,"error":"topic 215 is not an alert"}"#);
     fake.release_writes();
     landed(&mut rt, &fake, 1);
-    assert!(has(&rt, "row-line-215") && has(&rt, "swipe-215"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "row-line-215") && has(&rt, "swipe-215"),
+        "{:?}",
+        texts(&rt)
+    );
     assert!(texts(&rt).iter().any(|t| t.starts_with("Not sent")));
 }
 
@@ -753,7 +1000,11 @@ fn a_second_swipe_keeps_the_first_row_showing_dismissed() {
     assert!(has(&rt, "dismissed-215"), "{:?}", texts(&rt));
     swipe_left(&mut rt, 216);
     landed(&mut rt, &fake, 2);
-    assert!(has(&rt, "dismissed-215") && has(&rt, "dismissed-216"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "dismissed-215") && has(&rt, "dismissed-216"),
+        "{:?}",
+        texts(&rt)
+    );
 }
 
 #[test]
@@ -768,7 +1019,11 @@ fn each_dismissed_row_leaves_after_its_own_second() {
     landed(&mut rt, &fake, 2);
     // The first second is over, the second row's is not: it is woken for, not left on screen.
     rt.frame(0.7);
-    assert!(!has(&rt, "dismissed-215") && has(&rt, "dismissed-216"), "{:?}", texts(&rt));
+    assert!(
+        !has(&rt, "dismissed-215") && has(&rt, "dismissed-216"),
+        "{:?}",
+        texts(&rt)
+    );
     let wake = rt.next_wake().expect("the second row's end is waited for");
     assert!(wake.as_secs_f64() <= 0.35, "{wake:?}");
     rt.frame(0.4);
@@ -800,7 +1055,12 @@ fn count_line(rt: &mut Runtime<State>) -> String {
                 Screen::Home(h) => match &h.read {
                     Read::Ready(l) => {
                         let unread = l.unread.as_deref();
-                        Some(counted(&l.needs.as_ref()?.topics, unread, &l.nav, &h.dismiss))
+                        Some(counted(
+                            &l.needs.as_ref()?.topics,
+                            unread,
+                            &l.nav,
+                            &h.dismiss,
+                        ))
                     }
                     _ => None,
                 },
@@ -820,7 +1080,11 @@ fn unread_lists_each_unread_thread_with_its_root_and_latest_post() {
         assert!(has(&rt, &format!("unread-{id}")), "{id}: {:?}", texts(&rt));
     }
     let shown = texts(&rt);
-    assert!(shown.iter().any(|t| t.starts_with("The socket test passes on the Mac")));
+    assert!(
+        shown
+            .iter()
+            .any(|t| t.starts_with("The socket test passes on the Mac"))
+    );
     assert!(shown.contains(&"Surveyor: Found it: the runner keeps /run between jobs.".to_owned()));
     assert!(shown.contains(&"You: Only for the signed writes.".to_owned()));
     assert!(shown.contains(&"#console".to_owned()));
@@ -836,39 +1100,18 @@ fn a_standing_topic_post_shows_direct_and_the_role_never_the_root_post() {
     fake.serve(
         "/api/inbox",
         r#"{"needs": [], "unread": [{"id": 77, "kind": "thread",
-          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
-          "place": "General", "work": null, "last_at": 1796219000000,
-          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design with no ticket land here, and a matter that grows gets a topic of its own.",
+          "title": "design", "place": "Direct", "work": null, "last_at": 1796219000000,
+          "root_text": "", "direct_role": "design", "direct_thread": null,
           "last": {"by": "design", "line": "Filed t-1166: the Inbox row."}}]}"#,
     );
     let rt = needs(&fake, PHONE);
     let shown = texts(&rt);
     assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
     assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
-    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
-}
-
-#[test]
-fn an_older_server_names_the_role_and_opens_the_conversation_for_a_reply_inside_a_direct_thread() {
-    // No direct_role, no direct_thread: the root note alone says it is a standing topic (D-1169-2).
-    let fake = Arc::new(Fake::console());
-    fake.serve(
-        "/api/inbox",
-        r#"{"needs": [], "unread": [{"id": 77, "kind": "note",
-          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
-          "place": "General", "work": null, "last_at": 1796219000000,
-          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design.",
-          "last": {"by": "design", "line": "Filed t-1166: a reply inside a thread."}}]}"#,
+    assert!(
+        !shown.iter().any(|t| t.contains("standing topic")),
+        "{shown:?}"
     );
-    let mut rt = needs(&fake, PHONE);
-    let shown = texts(&rt);
-    assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
-    assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
-    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
-    click(&mut rt, "unread-77");
-    until(&mut rt, |st| {
-        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
-    });
 }
 
 #[test]
@@ -878,12 +1121,19 @@ fn a_standing_topic_row_reads_direct_the_role_and_its_newest_post_and_opens_the_
     let shown = texts(&rt);
     assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
     assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
-    assert!(shown.contains(&"Design: Filed t-1166: the Inbox row.".to_owned()), "{shown:?}");
-    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    assert!(
+        shown.contains(&"Design: Filed t-1166: the Inbox row.".to_owned()),
+        "{shown:?}"
+    );
+    assert!(
+        !shown.iter().any(|t| t.contains("standing topic")),
+        "{shown:?}"
+    );
     click(&mut rt, "unread-80");
-    until(&mut rt, |st| {
-        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
-    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into())),
+    );
 }
 
 #[test]
@@ -892,20 +1142,28 @@ fn a_thread_inside_a_direct_conversation_is_titled_by_its_headline_and_opens_it(
     fake.serve(
         "/api/inbox",
         r#"{"needs": [], "unread": [{"id": 80, "kind": "note",
-          "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
-          "place": "Design", "work": null, "last_at": 1796219000000, "last_id": 86,
-          "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design.",
+          "title": "design", "place": "Direct", "work": null, "last_at": 1796219000000,
+          "last_id": 86, "root_text": "",
           "direct_role": "design", "direct_thread": {"id": 82, "title": "The Inbox row for a Direct reply"},
           "last": {"by": "design", "line": "Filed t-1166: the Inbox row."}}]}"#,
     );
     let mut rt = needs(&fake, PHONE);
     let shown = texts(&rt);
     assert!(shown.contains(&"Direct".to_owned()), "{shown:?}");
-    assert!(shown.contains(&"The Inbox row for a Direct reply".to_owned()), "{shown:?}");
+    assert!(
+        shown.contains(&"The Inbox row for a Direct reply".to_owned()),
+        "{shown:?}"
+    );
     assert!(!shown.contains(&"Design".to_owned()), "{shown:?}");
-    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    assert!(
+        !shown.iter().any(|t| t.contains("standing topic")),
+        "{shown:?}"
+    );
     click(&mut rt, "unread-80");
-    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 82));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 82),
+    );
 }
 
 #[test]
@@ -913,9 +1171,8 @@ fn a_standing_topic_in_needs_you_reads_direct_and_the_role_never_the_root_post()
     // Needs you's row for a standing topic, which the server keeps out of Unread (t-1169).
     let fake = Arc::new(Fake::console());
     let mut needs_you = three();
-    let root = "The standing topic between the owner and design (roles.md section 10): the owner's notes";
     needs_you["topics"].as_array_mut().unwrap().push(serde_json::json!({
-        "id": 77, "kind": "question", "title": root, "label": root, "asked_by": "design",
+        "id": 77, "kind": "question", "title": "design", "label": "Which row first?", "asked_by": "design",
         "last_at": 1796219000000i64, "work": null, "last_id": 86,
         "direct_role": "design", "direct_thread": null}));
     let mut rt = needs(&fake, PHONE);
@@ -924,11 +1181,15 @@ fn a_standing_topic_in_needs_you_reads_direct_and_the_role_never_the_root_post()
     let shown = texts(&rt);
     assert!(shown.contains(&"Design".to_owned()), "{shown:?}");
     assert!(shown.contains(&"Design in Direct".to_owned()), "{shown:?}");
-    assert!(!shown.iter().any(|t| t.contains("standing topic")), "{shown:?}");
+    assert!(
+        !shown.iter().any(|t| t.contains("standing topic")),
+        "{shown:?}"
+    );
     click(&mut rt, "owed-77");
-    until(&mut rt, |st| {
-        matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into()))
-    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Channel(c) if c.place == super::super::channel::Place::Role("design".into())),
+    );
 }
 
 #[test]
@@ -936,7 +1197,10 @@ fn pressing_an_unread_thread_opens_that_thread() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, PHONE);
     click(&mut rt, "unread-50");
-    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 50));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 50),
+    );
 }
 
 #[test]
@@ -945,16 +1209,30 @@ fn an_opened_unread_thread_is_told_seen_and_leaves_unread_at_the_next_read() {
     let mut rt = needs(&fake, PHONE);
     assert_eq!(count_line(&mut rt), "6 need you, 4 unread");
     click(&mut rt, "unread-50");
-    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 50));
-    until(&mut rt, |_| fake.written().iter().any(|(_, url, _)| url.ends_with("/topics/50/seen")));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 50),
+    );
+    until(&mut rt, |_| {
+        fake.written()
+            .iter()
+            .any(|(_, url, _)| url.ends_with("/topics/50/seen"))
+    });
     // The console's next read no longer holds it.
     let mut inbox: Value = serde_json::from_str(crate::fixtures::inbox::INBOX).unwrap();
-    inbox["unread"].as_array_mut().unwrap().retain(|u| u["id"] != 50);
+    inbox["unread"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|u| u["id"] != 50);
     fake.serve("/api/inbox", inbox.to_string());
     reread_home(&mut rt);
     rt.update(|st, _| super::super::back(st));
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "unread-50") && has(&rt, "unread-30"), "{:?}", texts(&rt));
+    assert!(
+        !has(&rt, "unread-50") && has(&rt, "unread-30"),
+        "{:?}",
+        texts(&rt)
+    );
     assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
 }
 
@@ -969,7 +1247,11 @@ fn a_thread_in_both_reads_is_listed_once_in_needs_you_and_not_counted_unread() {
         }
     });
     let mut rt = over_console(&console);
-    assert!(has(&rt, "owed-215") && !has(&rt, "unread-215"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "owed-215") && !has(&rt, "unread-215"),
+        "{:?}",
+        texts(&rt)
+    );
     assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
 }
 
@@ -978,7 +1260,11 @@ fn unread_reads_all_read_with_none() {
     let fake = Arc::new(Fake::console());
     fake.serve("/api/inbox", r#"{"needs":[],"unread":[]}"#);
     let mut rt = needs(&fake, WIDE);
-    assert!(has(&rt, "all-read") && !has(&rt, "unread-50"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "all-read") && !has(&rt, "unread-50"),
+        "{:?}",
+        texts(&rt)
+    );
     assert!(texts(&rt).contains(&"All read.".to_owned()));
     assert_eq!(count_line(&mut rt), "6 need you, 0 unread");
 }
@@ -1004,7 +1290,7 @@ fn over_console(console: &Arc<crate::ui_tests::Console>) -> Runtime<State> {
 
 fn reread_home(rt: &mut Runtime<State>) {
     rt.update(|st, _| home::refresh(st));
-    until(rt, |st| !home::reading(st));
+    until(rt, home::settled);
     rt.frame(1.0 / 60.0);
 }
 
@@ -1039,7 +1325,11 @@ fn the_head_counts_what_the_nav_says_needs_you_beyond_the_rows() {
         }
     });
     let mut rt = over_console(&console);
-    assert!(count_line(&mut rt).starts_with("11 need you,"), "{}", count_line(&mut rt));
+    assert!(
+        count_line(&mut rt).starts_with("11 need you,"),
+        "{}",
+        count_line(&mut rt)
+    );
 }
 
 #[test]
@@ -1051,7 +1341,11 @@ fn a_dismissed_thread_shows_in_unread_after_a_failed_needs_you_refresh() {
     inbox["unread"].as_array_mut().unwrap().push(more);
     fake.serve("/api/inbox", inbox.to_string());
     let mut rt = needs(&fake, PHONE);
-    assert!(has(&rt, "owed-215") && !has(&rt, "unread-215"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "owed-215") && !has(&rt, "unread-215"),
+        "{:?}",
+        texts(&rt)
+    );
     assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
     fake.answer_writes(200, OK);
     swipe_left(&mut rt, 215);
@@ -1060,12 +1354,20 @@ fn a_dismissed_thread_shows_in_unread_after_a_failed_needs_you_refresh() {
     fake.serve("/api/needs-you", "not json");
     reread_home(&mut rt);
     // While the Dismissed notice shows, the thread is already back in Unread.
-    assert!(has(&rt, "dismissed-215") && has(&rt, "unread-215"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "dismissed-215") && has(&rt, "unread-215"),
+        "{:?}",
+        texts(&rt)
+    );
     assert_eq!(count_line(&mut rt).split(", ").last(), Some("5 unread"));
     rt.frame(1.1);
     until(&mut rt, |st| !sending(st));
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "owed-215") && !has(&rt, "dismissed-215"), "{:?}", texts(&rt));
+    assert!(
+        !has(&rt, "owed-215") && !has(&rt, "dismissed-215"),
+        "{:?}",
+        texts(&rt)
+    );
     assert!(has(&rt, "unread-215"), "{:?}", texts(&rt));
     assert_eq!(count_line(&mut rt).split(", ").last(), Some("5 unread"));
 }
@@ -1079,7 +1381,10 @@ fn inbox_header_on_a_mac_card_is_52_points_tall() {
     // The two lines are one column centred in the header: its middle is half the header down.
     let middle = (title[1] + counts[1] + counts[3]) / 2.0;
     let header = 2.0 * (middle - top);
-    assert_eq!(header, 52.0, "the header is {header} points tall, not the card's 52");
+    assert_eq!(
+        header, 52.0,
+        "the header is {header} points tall, not the card's 52"
+    );
 }
 
 /// The header's hairline: drawn in the main card, its opacity following the list's scroll.
@@ -1106,8 +1411,15 @@ fn home_inbox_in_the_main_card_has_the_card_header_and_its_scrolled_line() {
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Home(_))));
     let top = rect(&rt, "needs")[1];
     let (title, counts) = (rect(&rt, "inbox-title"), rect(&rt, "inbox-counts"));
-    assert_eq!(title[3].max(counts[3]) + 2.0 * (title[1] - top), 52.0, "{title:?} {counts:?}");
-    assert!(counts[0] >= title[0] + title[2], "the count follows the title: {counts:?}");
+    assert_eq!(
+        title[3].max(counts[3]) + 2.0 * (title[1] - top),
+        52.0,
+        "{title:?} {counts:?}"
+    );
+    assert!(
+        counts[0] >= title[0] + title[2],
+        "the count follows the title: {counts:?}"
+    );
     let size = rt
         .elements()
         .into_iter()
@@ -1132,7 +1444,10 @@ fn under_900_points_and_on_the_phone_inbox_keeps_its_header() {
         let mut rt = crate::ui_tests::home_ready(size);
         crate::ui_tests::inbox(&mut rt);
         let (title, counts) = (rect(&rt, "inbox-title"), rect(&rt, "inbox-counts"));
-        assert!(counts[1] >= title[1] + title[3], "{size:?}: the count under the title");
+        assert!(
+            counts[1] >= title[1] + title[3],
+            "{size:?}: the count under the title"
+        );
         let style = rt
             .elements()
             .into_iter()
@@ -1171,9 +1486,19 @@ fn home_inbox_keeps_its_card_header_while_home_loads_or_fails() {
             .into_iter()
             .find(|e| e.key.as_deref() == Some("header-wait") && !e.exiting)
             .unwrap_or_else(|| panic!("no quiet line (failed {failed})"));
-        assert_eq!(wait.text.as_deref(), Some(if failed { "Could not read it" } else { "Loading" }));
+        assert_eq!(
+            wait.text.as_deref(),
+            Some(if failed {
+                "Could not read it"
+            } else {
+                "Loading"
+            })
+        );
         let title = rect(&rt, "inbox-title");
-        assert!(wait.rect[0] >= title[0] + title[2] - 0.5, "the line follows the title");
+        assert!(
+            wait.rect[0] >= title[0] + title[2] - 0.5,
+            "the line follows the title"
+        );
         let size = rt
             .elements()
             .into_iter()

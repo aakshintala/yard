@@ -51,7 +51,66 @@ const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
         "pass_why",
         PASS_WHY,
     ),
+    (NO_PERMISSIONS, "permission_requests", "id", PERMISSIONS),
+    (
+        NO_PERMISSIONS,
+        "permission_requests",
+        "activation",
+        PERMISSIONS,
+    ),
+    (NO_PERMISSIONS, "permission_requests", "role", PERMISSIONS),
+    (NO_PERMISSIONS, "permission_requests", "tool", PERMISSIONS),
+    (NO_PERMISSIONS, "permission_requests", "input", PERMISSIONS),
+    (
+        NO_PERMISSIONS,
+        "permission_requests",
+        "removed",
+        PERMISSIONS,
+    ),
+    (NO_PERMISSIONS, "permission_requests", "reason", PERMISSIONS),
+    (
+        NO_PERMISSIONS,
+        "permission_requests",
+        "session",
+        PERMISSIONS,
+    ),
+    (NO_PERMISSIONS, "permission_requests", "post", PERMISSIONS),
+    (
+        NO_PERMISSIONS,
+        "permission_requests",
+        "asked_at",
+        PERMISSIONS,
+    ),
+    (
+        NO_PERMISSIONS,
+        "permission_requests",
+        "expires_at",
+        PERMISSIONS,
+    ),
+    (NO_PERMISSIONS, "permission_requests", "state", PERMISSIONS),
+    (NO_PERMISSIONS, "permission_requests", "note", PERMISSIONS),
+    (NO_PERMISSIONS, "permission_requests", "why", PERMISSIONS),
+    (
+        NO_PERMISSIONS,
+        "permission_requests",
+        "answered_at",
+        PERMISSIONS,
+    ),
+    (
+        NO_PERMISSIONS,
+        "activations",
+        "permissions_refused",
+        PERMISSIONS,
+    ),
+    (NO_PERMISSIONS, "push_settings", "permission", PERMISSIONS),
 ];
+
+/// The migration that drops the permission prompt's store (t-1185).
+const NO_PERMISSIONS: &str = "202612201301_no_permissions";
+
+/// Why the permission store goes: nothing asks the owner for a tool call
+/// any more, and every request had expired (t-1183).
+const PERMISSIONS: &str = "the permission prompt path is removed, and nothing reads it";
 
 /// Why `activations.pass_why` goes: a pass is a declared end, its line
 /// folded into `declared_why` (t-1156).
@@ -429,6 +488,11 @@ fn seed(conn: &Connection) -> rusqlite::Result<()> {
 /// Rows the generic seed cannot write, by table: SQL run instead of it.
 const SEEDS: &[(&str, &str)] = &[
     (
+        // A sweep time is aligned to a ten-minute boundary.
+        "alert_batches",
+        "INSERT INTO alert_batches (role, sweep_at, ended_at) VALUES ('x', 600000, 1);",
+    ),
+    (
         // `ticket_id <> blocked_by` needs a second ticket.
         "deps",
         "INSERT INTO tickets (repo, title, body, state, kind, internal, created_at)
@@ -612,6 +676,9 @@ fn column_value(
 fn value_for(create: &str, column: &Column) -> String {
     let name = &column.name;
     let check = |pattern: &str| create.contains(&pattern.replace("{}", name));
+    if check("{} % 600000 = 0") {
+        return "600000".to_string();
+    }
     if check("json_valid({})") {
         return "'{}'".to_string();
     }
@@ -682,4 +749,38 @@ fn the_branch_cause_rebuild_keeps_the_findings_counter() {
     assert_eq!(next_finding_after_branch_cause(&[1, 2, 3]), 4);
     // None deleted.
     assert_eq!(next_finding_after_branch_cause(&[]), 4);
+}
+
+#[test]
+fn topic_badges_upgrade_after_permissions_are_removed() {
+    let clock = std::sync::Arc::new(crate::ports::clock::fake::FakeClock::new(
+        crate::types::Timestamp(1_000),
+    ));
+    let store = super::Store::bare(Connection::open_in_memory().unwrap(), clock).unwrap();
+    let old: Vec<_> = MIGRATIONS
+        .iter()
+        .copied()
+        .filter(|(name, _)| *name <= "202612210400_alert_batches")
+        .collect();
+    store.migrate_with(&old).unwrap();
+    let applied: bool = store
+        .conn
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM migrations WHERE name = '202612201301_no_permissions')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(applied);
+    let permissions: i64 = store.conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name = 'permission_requests'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(permissions, 0);
+    store.migrate_with(MIGRATIONS).unwrap();
+    let tables: i64 = store.conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_schema WHERE type = 'table' AND name IN ('live_roots', 'topic_last', 'closed_unstamped')",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(tables, 3);
 }

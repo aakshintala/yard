@@ -74,6 +74,8 @@ fn job_api_check(config: &Config) -> Check {
 pub fn brief_files() -> Vec<String> {
     let kinds = [
         JobKind::Diagnose,
+        JobKind::Plan,
+        JobKind::PlanVerify,
         JobKind::Build,
         JobKind::Questions,
         JobKind::Review,
@@ -101,6 +103,7 @@ pub fn brief_files() -> Vec<String> {
             crate::briefs::CARDS_FILE,
             crate::brief::TRIAGE_FILE,
             crate::improve::PREAMBLE_FILE,
+            crate::status_note::PREAMBLE_FILE,
             crate::standup::BRIEF_FILE,
             crate::standup::CHAIR_FILE,
             crate::standup::READ_FILE,
@@ -991,6 +994,8 @@ fn yardd_keys(config: &Config) -> Result<Vec<String>, String> {
             role: None,
             doing: None,
             waiting: Vec::new(),
+            note: None,
+            by: None,
         }),
         stdin: String::new(),
         token: None,

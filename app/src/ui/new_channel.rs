@@ -246,6 +246,16 @@ fn landed(st: &mut State, id: u64, title: String, outcome: Outcome) {
     }
 }
 
+/// A field's text, by `pick`, or `None` once its sheet has gone (t-1255). Found by kind, not as
+/// the top screen: a screen opened over the sheet leaves its focused field in the tree until the
+/// next frame.
+fn field_edit(st: &mut State, pick: fn(&mut NewChannel) -> &mut TextEdit) -> Option<&mut TextEdit> {
+    st.screens.iter_mut().find_map(|(_, s)| match s {
+        Screen::NewChannel(s) => Some(pick(s)),
+        _ => None,
+    })
+}
+
 pub fn view(s: &NewChannel, k: &Kit, back: bool, _device: &Device) -> El {
     let field = |edit: &TextEdit, label: &str, key: &str, pick: fn(&mut NewChannel) -> &mut TextEdit| {
         col().w_full().px(16.0).pt(8.0).child(
@@ -253,15 +263,7 @@ pub fn view(s: &NewChannel, k: &Kit, back: bool, _device: &Device) -> El {
                 .label(label)
                 .width(None)
                 .read_only(s.busy)
-                // Found by kind, not as the top screen: a screen opened over the sheet leaves its
-                // focused field in the tree until the next frame.
-                .on_edit(move |st: &mut State| {
-                    let sheet = st.screens.iter_mut().find_map(|(_, s)| match s {
-                        Screen::NewChannel(s) => Some(s),
-                        _ => None,
-                    });
-                    pick(sheet.expect("the field is drawn only while its sheet is open"))
-                })
+                .on_edit_opt(move |st: &mut State| field_edit(st, pick))
                 .build(k)
                 .key(key.to_owned()),
         )
@@ -774,5 +776,16 @@ mod tests {
         until_landed(&mut rt, before);
         assert_eq!(read(&mut rt, State::depth), depth);
         assert!(read(&mut rt, |st| matches!(st.top(), Screen::NewChannel(s) if s.name.text == "Second" && !s.busy)), "the second form keeps its draft");
+    }
+
+    /// t-1255: a field's edit hook gives nothing, and does not panic, with no sheet open; it
+    /// never picks from a sheet that is not there.
+    #[test]
+    fn the_field_hook_is_none_with_no_sheet_open() {
+        fn never(_: &mut NewChannel) -> &mut TextEdit {
+            unreachable!("there is no sheet to pick from")
+        }
+        let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
+        assert!(field_edit(&mut rt.state, never).is_none());
     }
 }

@@ -86,6 +86,7 @@ The `parks` lists keep today's routing on deploy, and come out when the roles me
 | `no_ci_job` (review-rounds.md) | The repo's role | Waiving a proof is a judgement about the ticket |
 | `cause_not_found` (review-rounds.md) | The repo's role | Whether to rule on the cause, diagnose again or close is a judgement about the ticket |
 | `too_big` (pipeline.md, "Splitting a big ticket"; t-955) | The repo's role | At PR open the branch changes over twice `split_lines`, a moved line counted once. `seen` holds the size, how many moved lines it counted once, and the biggest paths. The role splits the ticket with `yard ticket close <ticket> --split <json>` (pipeline.md), or rules it whole with `yard unpark --ruling`; that ruling records `ticket.whole` and the PR opens. Only that role may rule it |
+| `plan_review` (pipeline.md, section 1, the plan step; t-1260) | The repo's role | A `park` node with this reason, after `plan_verify`, reached once verify passes; its `when` skips it for other tickets. A planned stop, not a failure. `seen` holds `plan_verify`'s last result and the plan as posted. The role accepts with a plain `yard unpark`, which needs no `--why` here (the walk takes `released`, to `build`), rules with `yard unpark --ruling` (the ruling is carried in the build brief), splits with `yard ticket close <ticket> --split <json>` as at `too_big`, only the park's taker, or replans with `yard ticket place <ticket> plan --decision <D>` (the planner's next brief carries the decision). Its stale alert uses `[parks] stale_hours`, as every park's does |
 | `pr_closed` | The repo's role | Whether the ticket still stands |
 | `nothing_built` (#124) | The repo's role | The ticket is done already, or says too little to build |
 | `job_failed` | The repo's role | A lane that cannot go on |
@@ -165,7 +166,7 @@ When `parked` is appended, in the same transaction, `yardd` writes the park's no
 
 So Needs you and `yard status` answer "what is stuck and on whom" with no new view, and a role's activation on a park (roles.md section 3) has the notice as its subject from the start. A long role session gets the notice through `yard wait`, like any post.
 
-`yard status` lists parked tickets with reason, taker and age (#182). `parked` keeps its meaning, the ids this host holds; a new key `parks` lists every parked ticket as `{ticket, reason, taker, since}`. `GET /api/status` returns the whole `yard status` payload, to a signed-in session only.
+`yard status` lists parked tickets with reason, taker and age (#182). `parked` keeps its meaning, the ids this host holds; a new key `parks` lists every parked ticket as `{ticket, reason, taker, since}`. `GET /api/status` returns the whole `yard status` payload, to any reader but a job's token (`console-api.md`, "Every read wants a reader").
 
 Backfill: the migration that adds the `park` kind gives every ticket that is stopped (its last `parked` or `spend.stopped` has no `unparked` or `close.requested` after it, so a later ack or tier change leaves it stopped, as the dispatcher reads it) a taker by the default table (`filed_by` where the table says so, the ticket's repo's role when it is NULL) and a `park` post, then a topic, whose body carries the step, `seen`, logs, count and commands as park topics did before `posts.detail` (such a topic is drawn as written; no migration moves its fields to a detail), so every park has a taker. The migration cannot read the config, so the first open that has it sets each backfilled post's taker from the roles' `parks` lists and the `workflows` grant (`workflow_edit` goes to the first holder, or to `owner` with none).
 
@@ -382,10 +383,11 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 |---|---|
 | Stale | A park whose taker has not acted on it for `[parks] stale_hours` (default 4, at least 1). An action is a record on the ticket the taker wrote (an unpark, answer, move or ruling) since the notice was written, or a post in a park thread of old; the clock starts with the notice. Measured by action, not by posts alone, since a park has no thread |
 | The owner's park | A park whose taker is `owner` is skipped: it is already in the owner's Needs you, and the absent test means nothing for the owner (D-149-1) |
+| The owner holds the move | While a question or post a role sent the owner on the park's ticket, or in the topic the ticket was filed from, is open, the park is not stale and gets no alert: the owner already sees the question in Needs you, and the taker waits on the answer. A question is open until it is answered, a post until the owner writes after it in its topic, and either until its topic is settled (answered, or withdrawn by `yardd`'s resolution). When it ends, the clock restarts from that moment and runs its full limit, so the taker gets the 4 hours or 30 minutes to act on the answer, and one alert is allowed for the restarted clock though the park was alerted before (t-1229, D-1229-1) |
 | A moved park | A `park.moved` writes a new notice to the new taker, which starts a fresh clock and allows a fresh alert: the new taker can sit on it too. So the alert is once per taker, bounded by the number of moves (D-149-1) |
 | A taker that is not there | The limit is `[parks] absent_minutes` (default 30) while the taker has no running activation and no connected `yard wait`. A taker is connected while a `yard wait --for <taker>` call is open, and for 60 seconds after one returns. A `yard wait` that is retrying after `yardd` restarted is not connected. A taker that is working gets the 4 hours; one that is gone is reported at once |
 | What happens | One `alert` post to `owner`, naming the ticket, the reason, the taker and the age. Not repeated for that park while its taker stays the same |
-| When it is resolved | `yardd` resolves the alert once its cause ends, with the clearing line on the alert's thread (console-api.md, "When it ends"). The line is an `event` from `yardd`: it takes the alert out of Needs you, `nav.needs_you` and the badge, and closes nothing, so a reply in the thread still reaches the taker. The cause ends when the park is unparked, moved or settled, its ticket closes, or its taker acts on it after the alert (an action as in Stale). Each pass checks every open stale alert, not the transitions, so alerts left open from before this rule are resolved on the first pass (t-758) |
+| When it is resolved | `yardd` resolves the alert once its cause ends, with the clearing line on the alert's thread (console-api.md, "When it ends"). The line is an `event` from `yardd`: it takes the alert out of Needs you, `nav.needs_you` and the badge, and closes nothing, so a reply in the thread still reaches the taker. The cause ends when the park is unparked, moved or settled, its ticket closes, its taker acts on it after the alert (an action as in Stale), or a question or post to the owner on the ticket is open (The owner holds the move). Each pass checks every open stale alert, not the transitions, so alerts left open from before this rule are resolved on the first pass (t-758) |
 | With activations (roles.md section 3) | An activation on a park that ends unsettled twice already posts its alert (roles.md section 3; console-api.md (Alerts a role acts on) says who gets it); the stale rule covers a taker that never started |
 | A parked ticket and its lane | A parked ticket does not take a lane (#131), so a stale park costs a ticket's time and no capacity |
 
@@ -421,6 +423,8 @@ Assisted. A merged ticket is assisted when, between its first `claim.done` and i
 | `diagnose.again` (a rerun) | |
 | `head.adopted` (`yard adopt`), `override.ran` | |
 | `decision.retracted` | |
+
+A `plan_review` park is a planned stop, not a failure (D-1260-1): the park never makes a ticket assisted, and neither does a plain `unparked` that releases it (the role accepting the plan). A ruling at it (`unparked` with a ruling), a split (`yard ticket close --split`) or a replan (`yard ticket place` under a decision, whose decision counts as a hand) still counts. It stays in `parks[]` with its wait time, so the time spent in review shows.
 
 A hold or release writes no event and is refused on a claimed ticket, and a steer of a running job has no record yet: each joins the left column when it gains one.
 
@@ -470,6 +474,7 @@ Rejected: counting blocked time as a reason in `ticket_waits`. Its rows are writ
 | `src/ports/git/mod.rs`, `WorkflowFiles` (t-1170) | Adds `behind`: each workflow path whose blob at the head is the merge-base's and not main's tip's |
 | contracts.md Events, reasons (t-955) | Adds `too_big`; `ticket.whole` on its ruling |
 | contracts.md Events, reasons (t-1151) | `too_big`'s `seen` says how many moved lines it counted once |
+| contracts.md Events, reasons (t-1260) | Adds `plan_review` |
 | roles.md section 1, `parks` | A reason on no role's list takes the default of section 2; two roles listing one reason fail config load |
 | contracts.md Config, repos.md section 2 (D-1064-1) | `[repos.<name>] role` is required and names a configured role; a reason on no `parks` list goes to the repo's role; the triage role decides no park |
 

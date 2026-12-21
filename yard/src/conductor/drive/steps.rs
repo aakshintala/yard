@@ -91,6 +91,7 @@ impl Conductor<'_> {
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
         let brief = with_diagnosis(brief, facts, self.diagnosis_report(ticket.id)?);
+        let brief = with_plan(brief, facts);
         // A build job that succeeded after every job the record names
         // is this build's job, its `build.done` lost: a record from
         // before a job ended with its event. Its work is taken, not
@@ -127,25 +128,31 @@ impl Conductor<'_> {
                 (job, result.log)
             }
         };
-        // As in a fix: a pass that died after the commit leaves
-        // nothing to commit, and the head is where the worktree is.
-        // A branch with no commit main lacks has nothing to push or
-        // review: the job built nothing.
+        // All attempts in this build share its recorded starting head.
+        // Older jobs have no baseline and retain the old recovery rule.
+        let baseline = build_baseline(&self.store.events(ticket.id)?);
         let commit = match self.git.changed(worktree)? {
             true => {
                 let message = format!("{}: {}", ticket.id, ticket.title);
                 self.commit_job_work(ticket.id, job, worktree, &message)?
             }
-            false if !self.git.ahead_of_main(worktree)? => {
-                self.save_wip(ticket.id, job)?;
-                return Err(Halt::Park(ParkReport {
-                    step,
-                    reason: ParkReason::NothingBuilt,
-                    seen: last_lines(&read_report(&log), NOTHING_BUILT_LINES),
-                    logs: vec![log],
-                }));
+            false => {
+                let head = self.git.current_head(worktree)?;
+                let unchanged = match baseline {
+                    Some(start) => start == head,
+                    None => !self.git.ahead_of_main(worktree)?,
+                };
+                if unchanged {
+                    self.save_wip(ticket.id, job)?;
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::NothingBuilt,
+                        seen: last_lines(&read_report(&log), NOTHING_BUILT_LINES),
+                        logs: vec![log],
+                    }));
+                }
+                head
             }
-            false => self.git.current_head(worktree)?,
         };
         self.save_wip(ticket.id, job)?;
         // The result is of the node the job was sent for, which a restart on
@@ -233,7 +240,14 @@ impl Conductor<'_> {
                 );
                 return Err(Halt::Wait(step, Wait::MainRed(what)));
             }
-            if self.merge_main_before_rerun(ticket.id, step, worktree, Vec::new())? {
+            if self.merge_main_before_rerun(
+                ticket.id,
+                step,
+                worktree,
+                commit,
+                Vec::new(),
+                Vec::new(),
+            )? {
                 return Ok(());
             }
         }
@@ -276,6 +290,7 @@ impl Conductor<'_> {
             return Ok(self.append(ticket.id, &event)?);
         }
         let spec = JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),
@@ -420,6 +435,25 @@ impl Conductor<'_> {
         // for this failure, so it goes to the fix, with no second merge of
         // main and no rerun (t-1104).
         let failures = self.ci_failures(ticket, facts, pr, None)?;
+        // A stale quarantine entry is the branch's own to rename or delete:
+        // no merge of main or rerun changes it, so it goes to the fix
+        // (t-1252).
+        let stale: Vec<&str> = failures
+            .iter()
+            .map(String::as_str)
+            .filter(|failure| crate::conductor::verdict::is_stale_quarantine(failure))
+            .collect();
+        if !stale.is_empty() {
+            let seen = format!(
+                "CI failed on {}: each names no test, so rename it to the test's new full \
+                 name or delete it; main is not merged or CI rerun for it",
+                stale.join(", ")
+            );
+            if self.ci_failed(ticket, facts, pr)? {
+                return Ok(());
+            }
+            return self.ci_fix_or_park(ticket, facts, pr, seen, None);
+        }
         if let Some((before, both)) = ci_repeat::repeated(facts, &failures) {
             let short = |commit: &CommitSha| commit.0.chars().take(7).collect::<String>();
             let seen = format!(
@@ -434,7 +468,14 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        if self.merge_main_before_rerun(ticket.id, step, worktree, failures)? {
+        if self.merge_main_before_rerun(
+            ticket.id,
+            step,
+            worktree,
+            need(&facts.head, "a commit")?,
+            failures,
+            Vec::new(),
+        )? {
             return Ok(());
         }
         // Main is in the branch: a check no rerun can help goes to its
@@ -618,8 +659,8 @@ impl Conductor<'_> {
         self.settle_overlap(ticket.id)?;
         let seen = match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
-                self.append_new_merge(ticket.id, worktree, &commit, |commit| Event::MainMerged {
-                    commit,
+                self.append_new_merge(ticket.id, worktree, recorded, &commit, |commit| {
+                    Event::MainMerged { commit }
                 })?;
                 return Ok(());
             }
@@ -765,6 +806,7 @@ impl Conductor<'_> {
                     ));
                 }
                 let spec = JobSpec {
+                    edit: false,
                     models: None,
                     command: None,
                     quota: Default::default(),
@@ -1190,6 +1232,9 @@ impl Conductor<'_> {
                 }),
             }
         }
+        if let Some(text) = form_free_evidence(&form) {
+            events.push(Event::FixEvidence { job, text });
+        }
         events.push(Event::Fixed {
             job,
             commit,
@@ -1265,7 +1310,9 @@ impl Conductor<'_> {
             ),
             false => format!(
                 "`git diff {base}..{commit}`: judge the findings against it, and add \
-                 only a new P1 on a line this diff added or changed."
+                 only a new P1 on a line this diff added or changed. When no finding \
+                 was sent, the section \"No finding was sent\" below says what else \
+                 `new` takes."
             ),
         };
         // The fix's claims, from its form.
@@ -1279,11 +1326,30 @@ impl Conductor<'_> {
         };
         let findings = self.store.open_findings(ticket.id)?;
         let claims = self.author_claims(ticket)?;
+        // A fix a placement sent no finding: the verify judges it against
+        // the placing decision, and names no id (t-1237).
+        let decision = match (&facts.placed_decision, findings.is_empty()) {
+            (Some(name), true) => self
+                .store
+                .decisions(ticket.id)?
+                .into_iter()
+                .find(|ruled| ruled.name() == *name)
+                .map(|ruled| (name.clone(), ruled.text))
+                .or_else(|| Some((name.clone(), String::new()))),
+            _ => None,
+        };
+        let placed = no_findings_note(
+            !findings.is_empty(),
+            decision
+                .as_ref()
+                .map(|(name, text)| (name.as_str(), text.as_str())),
+        );
         let brief = format!(
             "{brief}\n\n{claims}\n## Fix diff\n\n{diff}\n\n## Fix report\n\nThe fix job's \
              claims, one per finding it named (`fixed`, `not_a_defect` or `cannot`, \
-             with its line), to check, not facts:\n\n{report}{}{}\n\n## Title limit\n\n\
-             Each title in `titles` is at most {} characters.",
+             with its line), to check, not facts:\n\n{report}{}{}{}{placed}\n\n\
+             ## Title limit\n\nEach title in `titles` is at most {} characters.",
+            free_evidence_note(facts.free_evidence.as_ref()),
             unmatched_notes(&findings, facts),
             unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
             self.settings().title_max(),

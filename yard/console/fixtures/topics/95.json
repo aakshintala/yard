@@ -20,6 +20,7 @@
   "last_id": 199,
   "owes": [],
   "park_offer": null,
+  "place": "switchyard",
   "posts": [
     {
       "answered": 199,
@@ -138,6 +139,7 @@
   "refs": [],
   "repliers": [],
   "replies": 1,
+  "resolution": null,
   "root_files": [],
   "root_more": false,
   "root_tags": [],

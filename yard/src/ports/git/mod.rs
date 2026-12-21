@@ -12,6 +12,30 @@ use serde::{Deserialize, Serialize};
 use super::PortError;
 use crate::types::{CommitSha, TicketId};
 
+/// What [`Git::push_job`] pushed for an edit job (harness.md, Edit mode).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobPush {
+    /// The remote branch, `job/<id>`; `None` when the job changed nothing,
+    /// so nothing was pushed.
+    pub branch: Option<String>,
+    /// The commit pushed.
+    pub head: Option<CommitSha>,
+    /// `git diff --shortstat` of the branch against its base, or `no change`.
+    pub diff_stat: String,
+}
+
+/// The branch edit job `job` pushes to: never main, never a lane's.
+pub fn job_branch(job: i64) -> String {
+    format!("job/{job}")
+}
+
+fn no_edit_jobs(repo: &str, job: i64, base: &str) -> PortError {
+    PortError::Failed {
+        port: "git",
+        message: format!("{repo}: edit job {job} (base `{base}`) runs only in yardd's own clone"),
+    }
+}
+
 /// A file of a directory read from git: its name and its text.
 pub type DirFile = (String, String);
 
@@ -761,6 +785,18 @@ pub trait Git {
     /// ticket's change (review-rounds.md, section 1f).
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError>;
 
+    /// Each regular file directly in directory `dir` at the repo's base
+    /// branch, read in yardd's own clone after a fetch, as `main_dir` gives
+    /// them. The dispatcher reads the quarantine directory here, with no
+    /// ticket's worktree (t-1228).
+    fn base_dir(&self, repo: &str, dir: &str) -> Result<Vec<DirFile>, PortError> {
+        let _ = dir;
+        Err(PortError::Failed {
+            port: "git",
+            message: format!("{repo}: the base branch is read in yardd's own clone"),
+        })
+    }
+
     /// Whether `commit` is on the repo's base branch: fetches the base into
     /// the repo's clone first (`yard tools deploy`).
     fn commit_on_base(&self, repo: &str, commit: &str) -> Result<bool, PortError> {
@@ -786,6 +822,51 @@ pub trait Git {
         ancestor: &CommitSha,
         descendant: &CommitSha,
     ) -> Result<bool, PortError>;
+
+    /// The worktree of edit job `job` of `yard job run --edit` (harness.md,
+    /// Edit mode): a new branch `job/<id>` from `base` on the remote, fresh
+    /// from a fetch, in its own directory beside the repo's lane worktrees,
+    /// with no credential helper of its own: the job never pushes. Refused when the
+    /// branch is already on the remote or the directory exists: a job's
+    /// branch is never reused. Made on the service host: by yardd's clone
+    /// in process, or by its credential-free runner through `RemoteGit`.
+    fn job_worktree(&self, repo: &str, job: i64, base: &str) -> Result<Worktree, PortError> {
+        Err(no_edit_jobs(repo, job, base))
+    }
+
+    /// Commit what edit job `job` left uncommitted in its worktree of
+    /// `repo`, under `message`, and push its branch to the remote as a new
+    /// branch, from the service host's protected clone (the worker's bare
+    /// repo when remote). Never forced: a create-only push that fails
+    /// when the remote branch is there. The in-process adapter accepts an
+    /// earlier push at the same commit; the worker refuses every existing
+    /// remote job branch. A branch with no commit beyond `base` is not pushed.
+    fn push_job(
+        &self,
+        repo: &str,
+        job: i64,
+        base: &str,
+        _message: &str,
+    ) -> Result<JobPush, PortError> {
+        Err(no_edit_jobs(repo, job, base))
+    }
+
+    /// Run an edit gate on the runner owning this job's worktree.
+    fn run_job_gate(
+        &self,
+        repo: &str,
+        job: i64,
+        _gate: &str,
+        _timeout: std::time::Duration,
+    ) -> Result<crate::store::GateResult, PortError> {
+        Err(no_edit_jobs(repo, job, ""))
+    }
+
+    /// Delete edit job `job`'s worktree and everything in it; its branch
+    /// stays, local and pushed. One already gone is removed with success.
+    fn remove_job_worktree(&self, repo: &str, job: i64) -> Result<(), PortError> {
+        Err(no_edit_jobs(repo, job, ""))
+    }
 
     /// Delete the ticket's worktree and everything in it, build output
     /// included, and return the worktree that was removed. The branch is

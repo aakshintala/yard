@@ -5,7 +5,10 @@ use rune::Runtime;
 use super::*;
 use crate::client::Fetch;
 use crate::fixtures::Fake;
-use crate::ui_tests::{click, KEPT, MAC, PHONE, WIDE, NOW, compare, has, rect, home_settled, kept, read, runtime, texts, until};
+use crate::ui_tests::{
+    KEPT, MAC, NOW, PHONE, WIDE, click, compare, has, home_settled, kept, read, rect, runtime,
+    texts, until,
+};
 
 /// The width the ticket's rendered tests name for the Mac.
 const WIDEST: (f32, f32) = (1280.0, 800.0);
@@ -26,7 +29,6 @@ fn listed(size: (f32, f32)) -> Runtime<State> {
     until(&mut rt, settled);
     rt
 }
-
 
 fn shows(rt: &Runtime<State>, words: &str) -> bool {
     texts(rt).iter().any(|t| t == words)
@@ -65,9 +67,17 @@ fn the_tabs_count_the_tickets_each_holds() {
     let mut rt = listed(WIDEST);
     // Open holds ready, running, parked, blocked and held: 4 + 2 + 3 + 1 + 1.
     let shown = texts(&rt);
-    for (tab, name, n) in [("open", "Open", "11"), ("running", "Running", "4"), ("parked", "Parked", "2"), ("done", "Done", "6")] {
+    for (tab, name, n) in [
+        ("open", "Open", "11"),
+        ("running", "Running", "4"),
+        ("parked", "Parked", "2"),
+        ("done", "Done", "6"),
+    ] {
         assert!(has(&rt, &format!("tickets-tab-{tab}")));
-        let at = shown.iter().position(|t| t == name).unwrap_or_else(|| panic!("{name}: {shown:?}"));
+        let at = shown
+            .iter()
+            .position(|t| t == name)
+            .unwrap_or_else(|| panic!("{name}: {shown:?}"));
         assert_eq!(shown[at + 1], n, "{name}");
     }
     assert_eq!(rows(&rt).len(), 11);
@@ -110,7 +120,14 @@ fn the_text_filter_keeps_the_rows_whose_title_or_id_holds_it() {
 #[test]
 fn the_menus_set_each_filter_on_the_mac() {
     let mut rt = listed(WIDEST);
-    for pill in ["tickets-state", "tickets-labels", "tickets-milestone", "tickets-kind", "tickets-repo", "tickets-sort"] {
+    for pill in [
+        "tickets-state",
+        "tickets-labels",
+        "tickets-milestone",
+        "tickets-kind",
+        "tickets-repo",
+        "tickets-sort",
+    ] {
         assert!(has(&rt, pill), "{pill}");
     }
     assert!(!has(&rt, "tickets-filters"));
@@ -120,7 +137,13 @@ fn the_menus_set_each_filter_on_the_mac() {
     pick(&mut rt, "tickets-kind", "kind", 0);
     // Repo: All repos, fiber, yard.
     pick(&mut rt, "tickets-repo", "repo", 2);
-    assert!(rows(&rt).iter().all(|id| ["t-44", "t-52", "t-38", "t-56"].contains(&id.as_str())), "{:?}", rows(&rt));
+    assert!(
+        rows(&rt)
+            .iter()
+            .all(|id| ["t-44", "t-52", "t-38", "t-56"].contains(&id.as_str())),
+        "{:?}",
+        rows(&rt)
+    );
     pick(&mut rt, "tickets-repo", "repo", 0);
     // Milestone: All milestones, then by rank and name, then No milestone.
     let ms = on_top(&mut rt, |t| milestones(t.list())).unwrap();
@@ -138,7 +161,14 @@ fn the_menus_set_each_filter_on_the_mac() {
     assert_eq!(rows(&rt), ["t-51"]);
     pick(&mut rt, "tickets-state", "state", 0);
     // Labels: All labels, then each label.
-    let labels = on_top(&mut rt, |t| sorted_set(t.list().iter().flat_map(|x| x.labels.iter().map(String::as_str)))).unwrap();
+    let labels = on_top(&mut rt, |t| {
+        sorted_set(
+            t.list()
+                .iter()
+                .flat_map(|x| x.labels.iter().map(String::as_str)),
+        )
+    })
+    .unwrap();
     let improve = labels.iter().position(|l| l == "improve").unwrap() + 1;
     pick(&mut rt, "tickets-labels", "labels", improve);
     assert_eq!(rows(&rt), ["t-44"]);
@@ -155,7 +185,11 @@ fn by_milestone_groups_the_rows_and_a_group_folds() {
     let mut rt = listed(WIDEST);
     pick(&mut rt, "tickets-sort", "sort", 4);
     for group in ["Lanes", "v0.4", "v0.5", "No milestone"] {
-        assert!(has(&rt, &format!("tickets-group-{group}")), "{group}: {:?}", texts(&rt));
+        assert!(
+            has(&rt, &format!("tickets-group-{group}")),
+            "{group}: {:?}",
+            texts(&rt)
+        );
     }
     // The first two groups with open tickets start open; the rest start folded.
     assert!(has(&rt, "tickets-row-t-44"));
@@ -177,9 +211,14 @@ fn the_menus_fold_into_filters_under_920_and_the_tabs_under_760() {
     click(&mut rt, "tickets-filters");
     let bug = read(&mut rt, |st| {
         let t = top(st)?;
-        entries(t, Pick::Filters).iter().position(|e| matches!(e, Entry::Choice { label, .. } if label == "Bug"))
+        entries(t, Pick::Filters)
+            .iter()
+            .position(|e| matches!(e, Entry::Choice { label, .. } if label == "Bug"))
     });
-    click(&mut rt, &format!("pick-filters-{}", bug.expect("a Bug choice")));
+    click(
+        &mut rt,
+        &format!("pick-filters-{}", bug.expect("a Bug choice")),
+    );
     assert_eq!(rows(&rt), ["t-38"]);
 
     // On the phone the tabs are one menu and the filter a search button.
@@ -198,7 +237,11 @@ fn the_menus_fold_into_filters_under_920_and_the_tabs_under_760() {
 fn a_menu_is_a_sheet_on_the_phone() {
     let mut rt = listed(PHONE);
     click(&mut rt, "tickets-sort");
-    assert!(has(&rt, "pick-sort-0") && shows(&rt, "Recently updated"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "pick-sort-0") && shows(&rt, "Recently updated"),
+        "{:?}",
+        texts(&rt)
+    );
     compare(&mut rt, "tickets-sort-phone");
     click(&mut rt, "pick-sort-2");
     assert!(!has(&rt, "pick-sort-0"));
@@ -233,9 +276,12 @@ fn from_900_a_row_opens_a_card_beside_the_list_that_closes_or_opens_as_a_page() 
     // Another row replaces the card.
     let other = rows(&rt).into_iter().find(|r| r != "t-55").unwrap();
     click(&mut rt, &format!("tickets-row-{other}"));
-    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == other && !matches!(t.read, super::super::ticket::Read::Loading)));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Ticket(t) if t.id == other && !matches!(t.read, super::super::ticket::Read::Loading)),
+    );
     assert!(has(&rt, "card"));
-        click(&mut rt, "ticket-close");
+    click(&mut rt, "ticket-close");
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Tickets(_))));
     assert!(!has(&rt, "card"));
     // Open as a page: the same ticket fills the window with a Back.
@@ -264,7 +310,10 @@ fn from_900_the_card_sits_beside_the_list_and_never_covers_it() {
         let card = rect(&rt, "card");
         assert!(card[0] + card[2] <= width + 0.5, "{width}: card {card:?}");
         // Side by side with no overlap: the list is not covered.
-        assert!(card[0] >= main[0] + main[2] - 0.5, "{width}: main {main:?} card {card:?}");
+        assert!(
+            card[0] >= main[0] + main[2] - 0.5,
+            "{width}: main {main:?} card {card:?}"
+        );
         assert!(main[2] > 0.0, "{width}: main {main:?}");
         // The card is 560 at first and never under 460 (each with its 8 points of room).
         let want = (width - 300.0 - 320.0 - 16.0).clamp(460.0, 560.0) + 8.0;
@@ -299,7 +348,11 @@ fn the_folds_follow_the_width_the_list_is_drawn_in() {
     assert!(has(&rt, "tickets-labels") && has(&rt, "tickets-tab-open"));
     click(&mut rt, "tickets-row-t-55");
     until(&mut rt, |st| ticket_ready(st, "t-55"));
-    assert!(has(&rt, "tickets-filters") && !has(&rt, "tickets-labels"), "{:?}", texts(&rt));
+    assert!(
+        has(&rt, "tickets-filters") && !has(&rt, "tickets-labels"),
+        "{:?}",
+        texts(&rt)
+    );
     // The list's own width is capped at 1000 however wide the window.
     let mut rt = listed((1800.0, 900.0));
     rt.update(|st, _| st.widths.left = 180.0);
@@ -310,23 +363,43 @@ fn the_folds_follow_the_width_the_list_is_drawn_in() {
 #[test]
 fn a_running_row_shows_its_host_and_a_parked_row_its_taker_and_park_age() {
     let mut rt = listed(WIDEST);
-    let rows_of = |rt: &mut Runtime<State>| read(rt, |st| match &top(st).unwrap().read {
-        Read::Ready(v) => v.clone(),
-        _ => vec![],
-    });
+    let rows_of = |rt: &mut Runtime<State>| {
+        read(rt, |st| match &top(st).unwrap().read {
+            Read::Ready(v) => v.clone(),
+            _ => vec![],
+        })
+    };
     let all = rows_of(&mut rt);
     let running = all.iter().find(|x| x.id == "t-44").unwrap();
-    assert_eq!(doing(running, NOW).unwrap().0.rsplit(" on ").next(), Some("mac"));
+    assert_eq!(
+        doing(running, NOW).unwrap().0.rsplit(" on ").next(),
+        Some("mac")
+    );
     let parked = all.iter().find(|x| x.id == "t-49").unwrap();
     let (words, warn) = doing(parked, NOW).unwrap();
-    assert!(warn && words.starts_with("for surveyor: questions, "), "{words}");
-    assert!(words.ends_with(&crate::time::ago(parked.park.as_ref().unwrap().since, NOW)), "{words}");
+    assert!(
+        warn && words.starts_with("for surveyor: questions, "),
+        "{words}"
+    );
+    assert!(
+        words.ends_with(&crate::time::ago(parked.park.as_ref().unwrap().since, NOW)),
+        "{words}"
+    );
     // The same words are drawn on the rows.
     let drawn = texts(&rt);
     assert!(drawn.iter().any(|t| t.contains("on mac")), "{drawn:?}");
-    assert!(drawn.iter().any(|t| t.contains("for surveyor: questions, ") && t.ends_with("ago")), "{drawn:?}");
+    assert!(
+        drawn
+            .iter()
+            .any(|t| t.contains("for surveyor: questions, ") && t.ends_with("ago")),
+        "{drawn:?}"
+    );
     click(&mut rt, "tickets-tab-parked");
-    assert!(texts(&rt).iter().any(|t| t.contains("for flywheel: merge conflict, ")));
+    assert!(
+        texts(&rt)
+            .iter()
+            .any(|t| t.contains("for flywheel: merge conflict, "))
+    );
 }
 
 #[test]
@@ -352,11 +425,20 @@ fn the_urgent_chip_says_why_to_a_screen_reader_and_in_a_tooltip() {
         _ => vec![],
     });
     let own = rows.iter().find(|x| x.id == "t-52").unwrap().urgent_why();
-    assert_eq!(own, "urgent, set by surveyor: the backup test fails every ticket's check");
+    assert_eq!(
+        own,
+        "urgent, set by surveyor: the backup test fails every ticket's check"
+    );
     let inherited = rows.iter().find(|x| x.id == "t-47").unwrap().urgent_why();
     assert_eq!(inherited, "urgent, as t-52 is");
-    let labels: Vec<String> = crate::ui_tests::on_screen(&rt).into_iter().filter_map(|e| e.label).collect();
-    assert!(labels.contains(&own) && labels.contains(&inherited), "{labels:?}");
+    let labels: Vec<String> = crate::ui_tests::on_screen(&rt)
+        .into_iter()
+        .filter_map(|e| e.label)
+        .collect();
+    assert!(
+        labels.contains(&own) && labels.contains(&inherited),
+        "{labels:?}"
+    );
 }
 
 #[test]
@@ -414,4 +496,236 @@ fn the_list_opened_again_draws_the_last_read_at_once_and_keeps_it_when_the_read_
     until(&mut rt, |st| st.ran > failing);
     assert_eq!(rows(&rt), first);
     assert!(!has(&rt, "tickets-error"));
+}
+
+#[test]
+fn done_reads_the_closed_tickets_when_opened_and_the_next_page_at_the_lists_end() {
+    let fake = Arc::new(Fake::console());
+    let row = |n: u32, state: &str| {
+        format!(
+            r#"{{"id": "t-{n}", "title": "Ticket {n}", "state": "{state}", "group": "{state}"}}"#
+        )
+    };
+    fake.serve(
+        "/api/tickets",
+        format!(r#"{{"tickets": [{}]}}"#, row(10, "ready")),
+    );
+    let first = format!(
+        r#"{{"tickets": [{}, {}], "next_before": "t-8"}}"#,
+        row(9, "done"),
+        row(8, "done")
+    );
+    fake.serve("/api/tickets?state=closed", first);
+    let last = format!(
+        r#"{{"tickets": [{}], "next_before": null}}"#,
+        row(3, "done")
+    );
+    fake.serve("/api/tickets?state=closed&before=t-8", last);
+    let mut rt = home(&fake, WIDEST);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    // Open asks for no closed ticket.
+    assert!(
+        !fake.asked().iter().any(|p| p.contains("state=closed")),
+        "{:?}",
+        fake.asked()
+    );
+    assert_eq!(rows(&rt), ["t-10"]);
+    click(&mut rt, "tickets-tab-done");
+    // The first page lands, its foot comes into view and the next page follows; then the
+    // last page leaves no foot to read from.
+    until(&mut rt, |st| {
+        top(st).is_some_and(|t| t.closed_read && t.next_before.is_none() && !t.paging)
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rows(&rt), ["t-9", "t-8", "t-3"]);
+    assert!(!has(&rt, "tickets-more"));
+    let closed: Vec<String> = fake
+        .asked()
+        .into_iter()
+        .filter_map(|url| url.split_once("/api/").map(|(_, p)| p.to_owned()))
+        .filter(|p| p.contains("state=closed"))
+        .collect();
+    assert_eq!(
+        closed,
+        ["tickets?state=closed", "tickets?state=closed&before=t-8"]
+    );
+}
+
+/// t-1189: a ticket closed after Done read its pages shows up on the next tick; the older pages
+/// read stay, and a ticket that was reopened and is open now is not drawn twice.
+#[test]
+fn done_shows_a_ticket_closed_since_on_the_next_tick_and_keeps_the_older_pages() {
+    let fake = Arc::new(Fake::console());
+    let row = |n: u32, state: &str| {
+        format!(
+            r#"{{"id": "t-{n}", "title": "Ticket {n}", "state": "{state}", "group": "{state}"}}"#
+        )
+    };
+    fake.serve(
+        "/api/tickets",
+        format!(r#"{{"tickets": [{}]}}"#, row(10, "ready")),
+    );
+    let first = format!(
+        r#"{{"tickets": [{}, {}], "next_before": "t-8"}}"#,
+        row(9, "done"),
+        row(8, "done")
+    );
+    fake.serve("/api/tickets?state=closed", first);
+    let last = format!(
+        r#"{{"tickets": [{}], "next_before": null}}"#,
+        row(3, "done")
+    );
+    fake.serve("/api/tickets?state=closed&before=t-8", last);
+    let mut rt = home(&fake, WIDEST);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    click(&mut rt, "tickets-tab-done");
+    until(&mut rt, |st| {
+        top(st).is_some_and(|t| t.closed_read && t.next_before.is_none() && !t.paging)
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rows(&rt), ["t-9", "t-8", "t-3"]);
+    // t-11 closes on the server: the first page now leads with it.
+    let fresh = format!(
+        r#"{{"tickets": [{}, {}], "next_before": "t-9"}}"#,
+        row(11, "done"),
+        row(9, "done")
+    );
+    fake.serve("/api/tickets?state=closed", fresh);
+    rt.update(|st, _| {
+        crate::ui::tickets::tick(st);
+    });
+    until(&mut rt, |st| {
+        top(st).is_some_and(|t| t.closed.iter().any(|x| x.id == "t-11"))
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rows(&rt), ["t-11", "t-9", "t-8", "t-3"]);
+}
+
+/// t-1255: the filter's edit hook gives nothing, and does not panic, with no list open.
+#[test]
+fn the_filter_hook_is_none_with_no_list_open() {
+    let mut rt = crate::ui_tests::home_ready(crate::ui_tests::PHONE);
+    assert!(filter_edit(&mut rt.state, 1).is_none());
+}
+
+#[test]
+fn refreshed_first_page_keeps_exhausted_cursor_after_all_old_pages_were_read() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = home(&fake, WIDEST);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    let ticket = |n: u32| -> crate::client::tickets::Ticket {
+        serde_json::from_value(
+            serde_json::json!({"id": format!("t-{n}"), "title": "Ticket", "state": "done"}),
+        )
+        .unwrap()
+    };
+    rt.update(|st, _| {
+        let uid = top(st).unwrap().uid;
+        let t = find(st, uid).unwrap();
+        t.closed = (1..=60).rev().map(ticket).collect();
+        t.closed_read = true;
+        t.next_before = None;
+        refreshed(
+            st,
+            uid,
+            Some(((62..=111).rev().map(ticket).collect(), Some("t-62".into()))),
+        );
+        assert_eq!(find(st, uid).unwrap().next_before.as_deref(), Some("t-62"));
+        paged(st, uid, Some(((12..=61).rev().map(ticket).collect(), Some("t-12".into()))));
+        assert_eq!(find(st, uid).unwrap().closed.iter().filter(|t| t.id == "t-61").count(), 1);
+        let t = find(st, uid).unwrap();
+        t.closed = (1..=50).rev().map(ticket).collect();
+        t.next_before = None;
+        refreshed(st, uid, Some(((1..=50).rev().map(ticket).collect(), Some("t-1".into()))));
+        assert_eq!(find(st, uid).unwrap().next_before, None);
+    });
+}
+
+#[test]
+fn reopening_done_refreshes_first_page_without_requesting_the_next() {
+    let fake = Arc::new(Fake::console());
+    fake.hold_reads("/api/tickets?state=closed");
+    let mut rt = home(&fake, WIDEST);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    rt.update(|st, _| {
+        let uid = top(st).unwrap().uid;
+        let t = find(st, uid).unwrap();
+        t.closed_read = true;
+        t.next_before = Some("t-8".into());
+        apply(st, uid, Act::Tab(Tab::Done));
+    });
+    let start = std::time::Instant::now();
+    while fake.blocked() == 0 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let asked = fake.asked();
+    assert!(
+        asked
+            .iter()
+            .any(|url| url.ends_with("/api/tickets?state=closed")),
+        "{asked:?}"
+    );
+    assert!(
+        !asked.iter().any(|url| url.contains("before=t-8")),
+        "{asked:?}"
+    );
+    fake.release_reads();
+}
+
+#[test]
+fn refreshed_page_replaces_cursor_when_its_old_cursor_was_reopened() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = home(&fake, WIDEST);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    let ticket = |n: u32, state: &str| -> crate::client::tickets::Ticket {
+        serde_json::from_value(
+            serde_json::json!({"id": format!("t-{n}"), "title": "Ticket", "state": state}),
+        )
+        .unwrap()
+    };
+    rt.update(|st, _| {
+        let uid = top(st).unwrap().uid;
+        let t = find(st, uid).unwrap();
+        t.closed = vec![
+            ticket(52, "done"),
+            ticket(48, "done"),
+            ticket(47, "done"),
+            ticket(51, "done"),
+        ];
+        t.open = vec![ticket(51, "ready")];
+        t.closed_read = true;
+        t.next_before = Some("t-51".into());
+        let uid = t.uid;
+        refreshed(
+            st,
+            uid,
+            Some((
+                vec![ticket(52, "done"), ticket(50, "done")],
+                Some("t-50".into()),
+            )),
+        );
+        assert_eq!(find(st, uid).unwrap().next_before.as_deref(), Some("t-47"));
+        paged(st, uid, Some((vec![ticket(46, "done")], None)));
+        let ids: Vec<_> = find(st, uid)
+            .unwrap()
+            .closed
+            .iter()
+            .map(|t| t.id.as_str())
+            .collect();
+        assert_eq!(ids, ["t-52", "t-50", "t-48", "t-47", "t-46"]);
+        let t = find(st, uid).unwrap();
+        t.closed = vec![ticket(52, "done"), ticket(51, "done")];
+        t.next_before = Some("t-51".into());
+        refreshed(st, uid, Some((vec![ticket(52, "done"), ticket(50, "done")], Some("t-50".into()))));
+        assert_eq!(find(st, uid).unwrap().next_before.as_deref(), Some("t-50"));
+        paged(st, uid, Some((vec![ticket(50, "done"), ticket(49, "done")], None)));
+        let ids: Vec<_> = find(st, uid).unwrap().closed.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["t-52", "t-50", "t-49"]);
+    });
 }

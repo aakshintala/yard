@@ -1,5 +1,6 @@
 use std::sync::Mutex;
 
+mod activations;
 mod backup_files;
 mod bad_events;
 mod builds;
@@ -20,6 +21,7 @@ mod mark_refusals;
 mod open_prs;
 mod outside_main;
 mod panics;
+mod quarantine_read;
 mod quota;
 mod quota_feed;
 mod reserve;

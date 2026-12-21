@@ -8,7 +8,8 @@
 //! `seen_at`; a `repo` decision when any role recorded a `repo` decision in
 //! that repo after `seen_at`. A decision this activation recorded itself
 //! never counts: "own" is by activation id, so two activations of one role
-//! still guard each other.
+//! still guard each other. The id minted for a decision post (t-1231) is
+//! not listed beside the post.
 //!
 //! A decision delivered to the activation while it ran (a `sends` row
 //! answered `sent` or `held`, `docs/design/harness.md` section 2) counts as
@@ -86,6 +87,7 @@ impl Store {
                  SELECT 'D-' || ticket_id || '-' || n, decided_by, at, text FROM decisions
                  WHERE ticket_id = ?1 AND decided_by = ?2 AND at > ?3 AND activation IS NOT ?4
                    AND retracted_at IS NULL AND (kind != 'team' OR ratified_by IS NOT NULL)
+                   AND post IS NULL
                  ORDER BY 3, 1",
             )?;
             let found = statement
@@ -263,16 +265,7 @@ impl Store {
             return Ok(Vec::new());
         };
         let tx = self.join()?;
-        let new: Vec<i64> = self
-            .repo_decisions_since(None, seen)?
-            .iter()
-            .map(|(post, _)| post.id)
-            .collect();
-        let decisions = self
-            .repo_decisions(None, None)?
-            .into_iter()
-            .filter(|decision| new.contains(&decision.post.id))
-            .collect();
+        let decisions = self.repo_decisions_matching(None, None, None, Some(seen), false)?;
         self.conn.execute(
             "UPDATE activations SET seen_at = ?2 WHERE id = ?1",
             params![id, self.horizon()?],

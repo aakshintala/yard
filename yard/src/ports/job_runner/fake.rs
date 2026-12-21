@@ -660,6 +660,12 @@ fn default_output(kind: JobKind) -> JobOutput {
             written: false,
             test_patch: None,
         }),
+        JobKind::Plan => JobOutput::Plan {
+            plan: "Change src/lib.rs; test it in tests/lib.rs.".to_string(),
+        },
+        JobKind::PlanVerify => JobOutput::PlanVerify {
+            findings: Vec::new(),
+        },
         _ => JobOutput::None,
     }
 }

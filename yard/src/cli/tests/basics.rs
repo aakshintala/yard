@@ -11,15 +11,70 @@ fn a_delegated_job_may_read_and_is_refused_every_write() {
     };
     let write = parse(&["note", "t-1", "--text", "hi"]);
     let start = parse(&["activation", "stop", "3"]);
+    let resume = parse(&["activation", "resume"]);
     let read = parse(&["read", "--for", "surveyor"]);
-    let wait = parse(&["job", "wait", "7"]);
-    for command in [&write, &start] {
-        let error = delegated_refuses_writes(command, Some(flag)).unwrap_err();
-        assert!(error.to_string().contains("YARD_DELEGATED"), "{error}");
-        assert!(delegated_refuses_writes(command, None).is_ok());
+    let status_write = parse(&["status", "--role", "surveyor", "--doing", "work"]);
+    assert!(delegated_refuses_writes(&status_write, Some(flag), None).is_err());
+    assert!(Cli::try_parse_from(["yard", "status", "--role", "surveyor"]).is_err());
+    for args in [
+        &["ticket", "template"][..],
+        &["ticket", "ready"][..],
+        &["milestone", "list"][..],
+        &["lesson", "list"][..],
+        &["card", "check", "card.json"][..],
+        &["flake", "list"][..],
+        &["role", "mark", "--list"][..],
+    ] {
+        assert!(
+            delegated_refuses_writes(&parse(args), Some(flag), None).is_ok(),
+            "{args:?}"
+        );
     }
+    let wait = parse(&["job", "wait", "7"]);
+    for command in [&write, &start, &resume] {
+        let error = delegated_refuses_writes(command, Some(flag), None).unwrap_err();
+        assert!(error.to_string().contains("YARD_DELEGATED"), "{error}");
+        assert!(delegated_refuses_writes(command, None, None).is_ok());
+    }
+    // A `--slot` helper builds through `yard slot run`, which its token
+    // alone may take a slot with (harness.md section 1).
+    let slot = parse(&["slot", "run", "--job", "t-0-helper-1-2", "--", "true"]);
     for command in [&read, &wait] {
-        assert!(delegated_refuses_writes(command, Some(flag)).is_ok());
+        assert!(delegated_refuses_writes(command, Some(flag), None).is_ok());
+    }
+    assert!(delegated_refuses_writes(&slot, Some(flag), None).is_err());
+    assert!(delegated_refuses_writes(&slot, Some(flag), Some(flag)).is_ok());
+}
+
+/// An edit job (t-1211) runs as a helper with `YARD_DELEGATED`, as every
+/// other: it is refused git's credentials, so it cannot push its worktree
+/// itself, and refused a job of its own, an edit job or any other.
+#[test]
+fn an_edit_jobs_helper_still_cannot_take_credentials_or_start_a_job() {
+    let flag = std::ffi::OsStr::new("1");
+    let parse = |args: &[&str]| {
+        let mut full = vec!["yard"];
+        full.extend(args);
+        Cli::try_parse_from(full).unwrap().command
+    };
+    for command in [
+        parse(&["credential", "get"]),
+        parse(&["job", "run", "--model", "m", "--prompt-file", "-"]),
+        parse(&[
+            "job",
+            "run",
+            "--model",
+            "m",
+            "--prompt-file",
+            "-",
+            "--edit",
+            "--repo",
+            "o/r",
+        ]),
+        parse(&["job", "kill", "3"]),
+    ] {
+        let error = delegated_refuses_writes(&command, Some(flag), None).unwrap_err();
+        assert!(error.to_string().contains("YARD_DELEGATED"), "{error}");
     }
 }
 
@@ -640,6 +695,8 @@ fn yard_url_with_no_token_fails_naming_the_token_though_a_config_names_a_socket(
             role: None,
             doing: None,
             waiting: Vec::new(),
+            note: None,
+            by: None,
         }),
         stdin: String::new(),
         token: None,

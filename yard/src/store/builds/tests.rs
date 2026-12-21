@@ -525,6 +525,83 @@ fn passed_then_ci_failed(store: &Store, ticket: TicketId, host: &str, commit: &s
         .unwrap();
 }
 
+/// The system read uses a fixed number of queries regardless of the number
+/// of suspects, while retaining the old per-test flake lookup's results.
+#[test]
+fn cache_suspects_uses_constant_queries_and_matches_per_test_lookup() {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let (mut store, _) = store();
+    let id = ticket(&store, "suspects", &[]).id;
+    for n in 0..1000 {
+        store
+            .append_event(id, "unrelated", &json!({"n": n}))
+            .unwrap();
+    }
+    store
+        .append_event(id, "flake.seen", &json!({"test": "flaky"}))
+        .unwrap();
+    store
+        .append_event(id, "flake.seen", &json!({"test": null}))
+        .unwrap();
+    let queries = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&queries);
+    store
+        .conn
+        .authorizer(Some(move |context: AuthContext<'_>| {
+            if matches!(context.action, AuthAction::Select) {
+                counter.fetch_add(1, Ordering::Relaxed);
+            }
+            Authorization::Allow
+        }))
+        .unwrap();
+
+    let mut expected = 0;
+    let mut first_queries = None;
+    for n in 0..40 {
+        let tests: Vec<&str> = match n % 4 {
+            0 => vec!["flaky"],
+            1 => vec!["flaky", "unrecorded"],
+            2 => vec!["unrecorded"],
+            _ => vec![],
+        };
+        store
+            .append_event(id, "cache.suspect", &json!({"host": "h", "tests": tests}))
+            .unwrap();
+        let mut flaked = !tests.is_empty();
+        for test in &tests {
+            let recorded: bool = store.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM events WHERE name = 'flake.seen' AND json_extract(payload, '$.test') = ?1)",
+                [test], |row| row.get(0),
+            ).unwrap();
+            flaked &= recorded;
+        }
+        expected += u32::from(!flaked);
+        if n == 0 || n == 39 {
+            queries.store(0, Ordering::Relaxed);
+            let actual = store.cache_suspects().unwrap();
+            let count = queries.load(Ordering::Relaxed);
+            assert_eq!(
+                actual
+                    .get(&("example/widgets".to_string(), "h".to_string()))
+                    .copied()
+                    .unwrap_or(0),
+                expected
+            );
+            if let Some(first) = first_queries {
+                assert_eq!(count, first, "query count grew with the number of suspects");
+            } else {
+                assert!(count > 0);
+                first_queries = Some(count);
+            }
+        }
+    }
+}
+
 /// One cache-suspect sequence and one whose failed test has a flake record
 /// count 1, against the host whose check passed; the same commit failing
 /// again counts no second time, and a commit no local check passed counts
@@ -624,4 +701,97 @@ fn a_test_slots_peak_memory_and_disk_are_kept_with_its_build() {
     let one = |mb| Pair { mid: mb, high: mb };
     assert_eq!(figures.test_peak_mem_mb, Some(one(5000)));
     assert_eq!(figures.test_disk_mb, Some(one(900)));
+}
+
+#[test]
+fn old_build_history_does_not_increase_sql_work() {
+    fn work(old: usize) -> (usize, usize) {
+        let (mut store, _) = store();
+        let now = store.now().0;
+        let merged = ticket(&store, "merged", &[]).id;
+        store
+            .append_event(merged, "merge.done", &json!({}))
+            .unwrap();
+        store.conn.execute("INSERT INTO builds (key, host, repo, kind, slot, ticket, taken_ms, freed_ms) VALUES ('current', 'host', 'repo', 'check', 1, ?1, ?2, ?3)", params![merged.0, now - MIN, now]).unwrap();
+        for i in 0..old {
+            store.conn.execute("INSERT INTO builds (key, host, repo, kind, slot, ticket, taken_ms, freed_ms) VALUES (?1, 'host', 'repo', 'check', 1, NULL, ?2, ?3)", params![format!("old-{i}"), now - 10 * DAY, now - 9 * DAY]).unwrap();
+        }
+        let counted = crate::store::testing::count_work(&mut store);
+        assert_eq!(store.repo_host_builds(&BTreeMap::new()).unwrap().len(), 1);
+        counted.taken()
+    }
+    let (store, _) = store();
+    for (sql, index, args) in [
+        (
+            WINDOW_BUILDS,
+            "builds_freed_taken",
+            vec![store.now().0, store.now().0 - BUILD_DAYS * DAY],
+        ),
+        (
+            MERGED_CHECK_COUNTS,
+            "builds_check_ticket",
+            vec![store.now().0 - BUILD_DAYS * DAY],
+        ),
+    ] {
+        let mut explain = store
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let details: Vec<String> = explain
+            .query_map(rusqlite::params_from_iter(args), |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            details
+                .iter()
+                .any(|detail| detail.contains("SEARCH builds") && detail.contains(index)),
+            "{details:?}"
+        );
+        assert!(
+            !details.iter().any(|detail| detail.contains("SCAN builds")),
+            "{details:?}"
+        );
+    }
+    let small = work(100);
+    let big = work(1000);
+    assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
+}
+
+#[test]
+fn old_build_history_does_not_add_window_rows_or_change_figures() {
+    let (store, _clock) = store();
+    let now = store.now().0;
+    let insert = |key: &str, taken: i64, freed: i64| {
+        store
+            .conn
+            .execute(
+                "INSERT INTO builds (key, host, repo, kind, slot, taken_ms, freed_ms)
+             VALUES (?1, 'host', 'repo', 'check', 1, ?2, ?3)",
+                params![key, taken, freed],
+            )
+            .unwrap();
+    };
+    insert("current", now - MIN, now);
+    for i in 0..10 {
+        insert(&format!("old-{i}"), now - 10 * DAY, now - 9 * DAY);
+    }
+    let window_rows = || {
+        store
+            .conn
+            .prepare(WINDOW_BUILDS)
+            .unwrap()
+            .query_map(params![now, now - BUILD_DAYS * DAY], |_| Ok(()))
+            .unwrap()
+            .count()
+    };
+    let before = store.repo_host_builds(&BTreeMap::new()).unwrap();
+    let rows = window_rows();
+    assert_eq!(rows, 1);
+    for i in 10..100 {
+        insert(&format!("old-{i}"), now - 10 * DAY, now - 9 * DAY);
+    }
+    assert_eq!(window_rows(), rows);
+    assert_eq!(store.repo_host_builds(&BTreeMap::new()).unwrap(), before);
 }

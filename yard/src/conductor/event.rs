@@ -172,6 +172,34 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
     },
+    /// The plan job `job` ended done: its form's `plan` is the ticket's plan,
+    /// posted on the ticket, and the plan verify and the build read the
+    /// newest (`docs/design/pipeline.md`, section 1).
+    #[serde(rename = "plan.done")]
+    Planned {
+        job: JobId,
+        /// The plan, as its form gave it.
+        #[serde(default)]
+        plan: String,
+        /// The `job` node this was the result of. Absent when it is the
+        /// `plan` node, which is what a record with none reads as.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
+    /// The plan verify job `job` read the newest plan against the ticket and
+    /// the docs, on a family other than the planner's: no `findings` passes
+    /// it (outcome `done`), any sends it back to the plan node (outcome
+    /// `findings`), whose next job revises the plan with them.
+    #[serde(rename = "plan_verify.done")]
+    PlanVerified {
+        job: JobId,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        findings: Vec<String>,
+        /// The `job` node this was the result of. Absent when it is the
+        /// `plan_verify` node, which is what a record with none reads as.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        node: Option<String>,
+    },
     /// The local check passed on `commit`, the worktree's head when the check
     /// started; a check whose head moved while it ran is not recorded. With
     /// `receipt`, no check ran: the receipt (`check_receipts`) that check job
@@ -637,11 +665,18 @@ pub enum Event {
     /// or `job:<check>` for a failed check whose log names no test, when CI's
     /// failure was the reason: a failure on `commit` that names one of them
     /// again goes to the fix, with no second merge of main (t-1104).
+    /// `check_failed` names what failed in the local check on the head
+    /// merged onto, when that check's failure was the reason: each failed
+    /// test, `format:<file>` or `lint:<lint>`, else `check` or `timeout`. A
+    /// local check on `commit` that fails on one of them again goes to the
+    /// repair, with no second merge of main (t-1226).
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
     MainMergedBeforeRerun {
         commit: CommitSha,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         failed: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        check_failed: Vec<String>,
     },
     /// `test` failed on `commit` and passed when rerun: in CI (`source` and
     /// `host` both `ci`) or in the local check on the conductor's `host`
@@ -779,6 +814,13 @@ pub enum Event {
         finding: FindingId,
         text: String,
     },
+    /// The free `evidence` a fix job's form gives as one text, keyed by no
+    /// finding: a fix a placement sent with no open finding has no `F-<id>`
+    /// to key it by (t-1237). At most 20 lines. Appended in one transaction
+    /// with the job's `fix.done`, commit or none. The latest is listed in the
+    /// PR body under `## Evidence` and shown in the next verify brief.
+    #[serde(rename = "fix.evidence")]
+    FixEvidence { job: JobId, text: String },
     /// A sign the pipeline is going round in a circle, recorded for a reader
     /// and read by no step. `smell` `why_not_quoted` (t-292, D-292-1): fix job
     /// `job` was sent `finding` with the latest verify's quote under it (the
@@ -1426,6 +1468,8 @@ impl Event {
             Event::Built { .. } => Some("build"),
             Event::CheckRepaired { .. } => Some("repair"),
             Event::Fixed { .. } => Some("fix"),
+            Event::Planned { .. } => Some("plan"),
+            Event::PlanVerified { .. } => Some("plan_verify"),
             _ => None,
         }
     }
@@ -1446,10 +1490,19 @@ impl Event {
             | Event::Diagnosed { node, .. }
             | Event::Built { node, .. }
             | Event::CheckRepaired { node, .. }
-            | Event::Fixed { node, .. } => mark(
+            | Event::Fixed { node, .. }
+            | Event::Planned { node, .. } => mark(
                 node.as_deref()
                     .unwrap_or_else(|| self.default_job_node().unwrap_or_default()),
                 "done",
+            ),
+            Event::PlanVerified { findings, node, .. } => mark(
+                node.as_deref().unwrap_or("plan_verify"),
+                if findings.is_empty() {
+                    "done"
+                } else {
+                    "findings"
+                },
             ),
             Event::Checked { .. } => mark("check", "pass"),
             Event::CheckFailed { .. } => mark("check", "fail"),
@@ -1527,6 +1580,8 @@ impl Event {
                         | "build.done"
                         | "check.repaired"
                         | "fix.done"
+                        | "plan.done"
+                        | "plan_verify.done"
                         | "review.done"
                         | "verify.done"
                         | "command.done"
@@ -1566,7 +1621,9 @@ impl Event {
                 | Event::Diagnosed { node, .. }
                 | Event::Built { node, .. }
                 | Event::CheckRepaired { node, .. }
-                | Event::Fixed { node, .. } = &mut event
+                | Event::Fixed { node, .. }
+                | Event::Planned { node, .. }
+                | Event::PlanVerified { node, .. } = &mut event
                     && node.as_deref() == default
                 {
                     *node = None;

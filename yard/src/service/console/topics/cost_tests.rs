@@ -1,0 +1,156 @@
+//! The badge reads' cost (t-1189): nav, needs-you and inbox read the open
+//! and unread threads, not every thread ever, so their work stays put as
+//! closed topics pile up.
+
+use serde_json::Value;
+
+use super::inbox::inbox;
+use super::{nav, needs_you};
+use crate::store::testing::count_work;
+use crate::store::{NewPost, OWNER, PostKind, Store, YARDD};
+
+const ROLES: [&str; 2] = ["flywheel", "switchyard"];
+
+fn post(store: &Store, sender: &str, to: &str, reply_to: Option<i64>) -> i64 {
+    said(store, PostKind::Post, sender, to, reply_to)
+}
+
+fn said(store: &Store, kind: PostKind, sender: &str, to: &str, reply_to: Option<i64>) -> i64 {
+    let new = NewPost {
+        sender: sender.to_string(),
+        addressee: reply_to.is_none().then(|| to.to_string()),
+        kind,
+        ticket: None,
+        reply_to,
+        body: format!("From {sender}.\nMore."),
+    };
+    store.new_post(&new).unwrap().id
+}
+
+/// A store holding `closed` settled threads, each answered and resolved
+/// before anything else, then what the badges show: a question a role asked
+/// the owner, an open thread with an unread reply, and a closed one with a
+/// reply after its settling.
+fn store(closed: usize) -> Store {
+    let (store, _) = crate::store::testing::store();
+    for n in 0..closed {
+        let role = ROLES[n % 2];
+        let root = post(&store, OWNER, role, None);
+        post(&store, role, "", Some(root));
+        store.resolve_topic(root, YARDD, None).unwrap();
+        let later = post(&store, role, "", Some(root));
+        store.mark_read(root, later).unwrap();
+    }
+    said(&store, PostKind::Question, "flywheel", OWNER, None);
+    let asked = post(&store, OWNER, "switchyard", None);
+    post(&store, "switchyard", "", Some(asked));
+    let settled = post(&store, OWNER, "flywheel", None);
+    store.resolve_topic(settled, YARDD, None).unwrap();
+    post(&store, "flywheel", "", Some(settled));
+    store
+}
+
+/// Each read's work `(selects, steps in thousands)` on `store`, with its reply.
+fn reads(store: &mut Store) -> Vec<(&'static str, (usize, usize), Value)> {
+    type Read = fn(&Store) -> Value;
+    let list: [(&'static str, Read); 3] = [
+        ("nav", |store| nav(store, &ROLES, false).unwrap()),
+        ("needs-you", |store| needs_you(store).unwrap()),
+        ("inbox", |store| inbox(store, &ROLES).unwrap()),
+    ];
+    list.into_iter()
+        .map(|(name, read)| {
+            let work = count_work(store);
+            let reply = read(store);
+            (name, work.taken(), reply)
+        })
+        .collect()
+}
+
+#[test]
+fn dismissed_yardd_notice_leaves_general_until_a_person_replies() {
+    let (store, clock) = crate::store::testing::store();
+    let root = said(&store, PostKind::Alert, YARDD, OWNER, None);
+    assert!(store.general_last(&ROLES).unwrap().is_some());
+    store.dismiss_waiting(&[root]).unwrap();
+    assert!(store.general_last(&ROLES).unwrap().is_none());
+    clock.advance(std::time::Duration::from_secs(1));
+    let reply = post(&store, OWNER, "all", Some(root));
+    assert_eq!(
+        store.general_last(&ROLES).unwrap(),
+        Some(store.post(reply).unwrap().at.0)
+    );
+}
+
+#[test]
+fn nav_cost_ignores_resolved_yardd_notice_history() {
+    fn work(closed: usize) -> (usize, usize) {
+        let (mut store, _) = crate::store::testing::store();
+        said(&store, PostKind::Post, OWNER, "all", None);
+        for _ in 0..closed {
+            let root = said(&store, PostKind::Alert, YARDD, OWNER, None);
+            store.resolve_topic(root, YARDD, None).unwrap();
+        }
+        let counted = count_work(&mut store);
+        let answer = nav(&store, &ROLES, false).unwrap();
+        assert!(answer["general"]["last_at"].is_number());
+        counted.taken()
+    }
+    let (small, big) = (work(40), work(400));
+    assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
+}
+
+#[test]
+fn ticket_list_cost_ignores_closed_ticket_history() {
+    use crate::service::console::tickets::{Filter, list};
+    use crate::store::testing::ticket;
+    fn work(closed: usize) -> (usize, usize) {
+        let (mut store, _) = crate::store::testing::store();
+        for n in 0..closed {
+            let id = ticket(&store, &format!("old {n}"), &[]).id;
+            store.set_milestone(id, Some("release")).unwrap();
+            store.close_ticket(id).unwrap();
+        }
+        let open = ticket(&store, "open", &[]).id;
+        store.set_milestone(open, Some("release")).unwrap();
+        let counted = count_work(&mut store);
+        let result = list(&store, Filter::Open).unwrap().unwrap();
+        assert_eq!(result["tickets"].as_array().unwrap().len(), 1);
+        counted.taken()
+    }
+    let (small, big) = (work(40), work(400));
+    assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
+}
+
+#[test]
+fn badge_reads_cost_the_same_with_ten_times_the_closed_threads() {
+    let (mut small, mut big) = (store(40), store(400));
+    let (small, big) = (reads(&mut small), reads(&mut big));
+    for ((name, (selects, steps), reply), (_, (big_selects, big_steps), big_reply)) in
+        small.iter().zip(&big)
+    {
+        assert!(
+            *big_selects * 5 <= *selects * 6,
+            "{name}: {selects} statements with 40 closed threads, {big_selects} with 400"
+        );
+        // 20%, with the thousand-step rounding of the count.
+        assert!(
+            *big_steps * 5 <= (*steps).max(1) * 6,
+            "{name}: {steps}k SQL steps with 40 closed threads, {big_steps}k with 400"
+        );
+        let shown = |reply: &Value| {
+            ["needs", "unread", "topics"].map(|list| reply[list].as_array().map(Vec::len))
+        };
+        assert_eq!(shown(reply), shown(big_reply), "{name}");
+    }
+    // The question is owed in both stores; the threads with unread replies
+    // are listed in both.
+    let (nav, big_nav) = (&small[0].2, &big[0].2);
+    assert_eq!(nav["needs_you"], 1, "{nav}");
+    assert_eq!(big_nav["needs_you"], 1, "{big_nav}");
+    let inbox = &small[2].2;
+    assert!(!inbox["needs"].as_array().unwrap().is_empty(), "{inbox}");
+    assert!(!inbox["unread"].as_array().unwrap().is_empty(), "{inbox}");
+}

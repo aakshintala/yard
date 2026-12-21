@@ -224,7 +224,7 @@ fn every_word_must_match_the_last_as_a_prefix_without_case_or_accents() {
         ids(&search(&world, "q=NEAR%28not+or%29")),
         Vec::<String>::new()
     );
-    let answer = get(world.addr, &format!("/api/search?q={}", "x".repeat(201)));
+    let answer = owner_get(&world, &format!("/api/search?q={}", "x".repeat(201)));
     assert_eq!(status(&answer), "400");
 }
 
@@ -302,7 +302,7 @@ fn kind_in_and_from_narrow_and_in_or_from_leave_tickets_out() {
         ("from=nobody", "from"),
         ("before=x", "before"),
     ] {
-        let answer = get(world.addr, &format!("/api/search?q=rollout&{query}"));
+        let answer = owner_get(&world, &format!("/api/search?q=rollout&{query}"));
         assert_eq!(status(&answer), "400", "{query}");
         let value: Value = serde_json::from_str(body(&answer)).unwrap();
         assert_eq!(value["error"], name, "{query}");

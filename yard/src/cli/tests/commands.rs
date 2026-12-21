@@ -15,6 +15,7 @@ fn a_repos_check_timeout_reaches_its_check() {
     let repo = &config.repos["example/widgets"];
     assert_eq!(repo.check_timeout_secs, Some(5400));
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -93,6 +94,7 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
     std::fs::create_dir_all(&own).unwrap();
     std::fs::write(own.join("build.md"), "# OWN-1 {{ticket}}\n").unwrap();
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -305,7 +307,16 @@ fn bad_arguments_are_refused_before_the_store_is_touched() {
         &["ticket", "show", "t-x"][..],
         &["ticket", "show", "0"],
         &[
-            "ticket", "new", "--repo", "r", "--title", "t", "--kind", "epic",
+            "ticket",
+            "new",
+            "--repo",
+            "r",
+            "--summary",
+            "S",
+            "--title",
+            "t",
+            "--kind",
+            "epic",
         ],
         &["ticket", "close", "t-1"],
         &["ticket", "close", "t-1", "--note", "x", "--into", "t-x"],
@@ -328,6 +339,7 @@ fn by_is_optional_and_still_parses() {
         &["ticket", "close", "t-1", "--note", "x"],
         &["ticket", "close", "t-1", "--note", "x", "--into", "t-2"],
         &["ticket", "tier", "t-1", "deep"],
+        &["card", "withdraw", "1", "--why", "Moot"],
     ] {
         let base = ["yard", "--config", "unused.toml"];
         let mut bare = Cli::try_parse_from(base.iter().chain(args)).unwrap();

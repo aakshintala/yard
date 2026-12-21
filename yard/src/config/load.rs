@@ -661,6 +661,15 @@ impl Config {
         for (path, value) in sets {
             put(&mut table, path, value.clone()).map_err(serde::de::Error::custom)?;
         }
+        // Keys removed with the permission prompt, refused by name rather
+        // than as unknown (t-1183).
+        if let Some(owner) = table.get("owner").and_then(toml::Value::as_table)
+            && let Some(key) = super::REMOVED_OWNER_KEYS
+                .into_iter()
+                .find(|key| owner.contains_key(*key))
+        {
+            return Err(serde::de::Error::custom(super::removed_owner_key(key)));
+        }
         // `[roles]` holds settings beside the roles' tables: read them out
         // first, so the rest deserializes as the role tables it is.
         let (authority, authority_given) = authority::take(&mut table)?;
@@ -834,22 +843,32 @@ impl Config {
                 moved.len()
             )));
         }
-        // The wait counts toward the activation's timeout, so it must fit in
-        // every role's (harness.md, Amendment 2026-12-05).
-        let wait = config.owner.permission_wait_secs;
-        if wait == 0 {
-            return Err(serde::de::Error::custom(
-                "[owner] permission_wait_secs must be at least 1",
-            ));
+        // The chief is one role, and one that never activates: it runs jobs
+        // outside an activation, which an activating role's own would not be.
+        let chiefs: Vec<&str> = config
+            .roles
+            .iter()
+            .flatten()
+            .filter(|(_, role)| role.chief)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if chiefs.len() > 1 {
+            return Err(serde::de::Error::custom(format!(
+                "chief = true is on {} roles ({}): the chief of staff is one role",
+                chiefs.len(),
+                chiefs.join(", ")
+            )));
         }
-        for (name, role) in config.roles.iter().flatten() {
-            if wait > role.activation_max_minutes * 60 {
-                return Err(serde::de::Error::custom(format!(
-                    "[owner] permission_wait_secs {wait} is above role {name}'s activation \
-                     timeout of {} minutes: a permission wait counts toward it",
-                    role.activation_max_minutes
-                )));
-            }
+        if let Some((name, _)) = config
+            .roles
+            .iter()
+            .flatten()
+            .find(|(_, role)| role.chief && role.activations)
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{name}] chief = true needs activations = false: the chief is a session \
+                 outside yard"
+            )));
         }
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
@@ -940,6 +959,11 @@ impl Config {
             }
         }
         config.authority.path.iter_mut().for_each(resolve);
+        config
+            .authority
+            .auto_mode_rules
+            .iter_mut()
+            .for_each(resolve);
         for (name, role) in config.roles.iter_mut().flatten() {
             if let Some(path) = &mut role.charter {
                 resolve(path);
@@ -948,10 +972,20 @@ impl Config {
             role.check(name).map_err(serde::de::Error::custom)?;
         }
         (config.authority.check_roles(&config.roles)).map_err(serde::de::Error::custom)?;
+        let activating = config
+            .activating_roles()
+            .first()
+            .map(|(name, _)| name.to_string());
+        super::auto_mode::check(&config.authority, activating.as_deref())
+            .map_err(serde::de::Error::custom)?;
         config
             .models
             .check_families()
             .map_err(serde::de::Error::custom)?;
+        let planned = config.pipelines.plan_family_refusals(&config.models);
+        if !planned.is_empty() {
+            return Err(serde::de::Error::custom(planned.join("\n")));
+        }
         let mut pooled = BTreeSet::new();
         if let Some(twice) = config
             .models
@@ -1007,6 +1041,21 @@ impl Config {
                 "[service] backup_retry_secs is 0: it is at least 1, or a failed backup \
                  is tried again every tick",
             ));
+        }
+        for entry in &config.service.backup_push {
+            use crate::service::backup_push::Destination;
+            let tilde = match Destination::parse(entry) {
+                Destination::Ssh { dir, .. } => dir.starts_with('~'),
+                Destination::Local(dir) => dir.to_string_lossy().starts_with('~'),
+                Destination::Rclone(_) => false,
+            };
+            if tilde {
+                return Err(serde::de::Error::custom(format!(
+                    "[service] backup_push entry {entry:?} starts its path with ~, which is \
+                     never expanded: use a relative path (over SSH, from the login's home) \
+                     or an absolute one"
+                )));
+            }
         }
         if config.owner.once_days == 0 {
             return Err(serde::de::Error::custom(

@@ -41,6 +41,11 @@ pub enum Brief {
     /// The fix of a CI failure that stood after wait_ci's own rerun: the
     /// fix step runs it, on the failure alone.
     FixCi,
+    /// The plan of the change, posted on the ticket before the build.
+    Plan,
+    /// The read of the plan against the ticket and the docs, on a family
+    /// other than the planner's: `done`, or `findings` back to the plan.
+    PlanVerify,
 }
 
 impl Brief {
@@ -52,6 +57,8 @@ impl Brief {
             Brief::Diagnose => Some(Step::Diagnose),
             Brief::Build => Some(Step::Build),
             Brief::Fix => Some(Step::Fix),
+            Brief::Plan => Some(Step::Plan),
+            Brief::PlanVerify => Some(Step::PlanVerify),
             Brief::Repair | Brief::FixCi => None,
         }
     }
@@ -64,6 +71,8 @@ impl Brief {
             Brief::Repair => "check-repair",
             Brief::Fix => "fix",
             Brief::FixCi => "fix-ci",
+            Brief::Plan => "plan",
+            Brief::PlanVerify => "plan-verify",
         }
     }
 }
@@ -102,6 +111,7 @@ impl NodeType {
     /// The outcomes a node of this type can end with.
     pub fn outcomes(self) -> &'static [&'static str] {
         match self {
+            NodeType::Job(Brief::PlanVerify) => &["done", "findings", "question", "blocked"],
             NodeType::Job(_) => &["done", "question", "blocked"],
             NodeType::Review(_) => &["approved", "findings"],
             NodeType::Check | NodeType::Command | NodeType::WaitCi => &["pass", "fail"],
@@ -118,6 +128,9 @@ impl NodeType {
     /// node.
     pub fn routed(self) -> &'static [&'static str] {
         match self {
+            // A plan verify's findings go back to the plan, which revises
+            // it (D-1198-1).
+            NodeType::Job(Brief::PlanVerify) => &["done", "findings"],
             NodeType::Job(_) | NodeType::Publish => &["done"],
             NodeType::Review(_) => &["approved", "findings"],
             NodeType::Check | NodeType::Command => &["pass", "fail"],
@@ -656,7 +669,9 @@ impl Pipeline {
                     1
                 }
             };
-            if at.kind == NodeType::Park {
+            // A park node its `when` does not match passes the ticket along
+            // `released`, and is not one an unpark releases.
+            if at.kind == NodeType::Park && at.when.is_none_or(|when| when.runs(shape)) {
                 parks += 1;
                 if facts.park_releases < parks {
                     return (Step::Park, Some(at));
@@ -785,6 +800,24 @@ impl Pipeline {
             // on the head, and a new head ends it.
             NodeType::Job(Brief::FixCi) if facts.ci_failed_on(head) => State::Run(Step::Fix),
             NodeType::Job(Brief::FixCi) => State::Done("done"),
+            // The k-th visit needs the k-th plan: a revisit came by the plan
+            // verify's findings, and the plan revises with them.
+            NodeType::Job(Brief::Plan) => {
+                let base = self.plan_base(facts).0;
+                match facts.node_runs.get("plan").copied().unwrap_or(0) >= base + visit {
+                    true => State::Done("done"),
+                    false => State::Run(Step::Plan),
+                }
+            }
+            // The k-th visit is done by the k-th verify of a plan.
+            NodeType::Job(Brief::PlanVerify) => match facts
+                .plan_verdicts
+                .get(self.plan_base(facts).1 + visit as usize - 1)
+            {
+                Some(true) => State::Done("done"),
+                Some(false) => State::Done("findings"),
+                None => State::Run(Step::PlanVerify),
+            },
             // A visit in a cycle is done by its own record: the k-th visit
             // needs the k-th check that ended on the head.
             NodeType::Check if !facts.check_results.is_empty() => {
@@ -867,6 +900,23 @@ impl Pipeline {
         }
     }
 
+    /// The plans and verdicts a visit of the plan nodes does not count: those
+    /// before a placement at a plan or plan-verify node (t-1198).
+    fn plan_base(&self, facts: &Facts) -> (u32, usize) {
+        let at_plan = facts
+            .placed
+            .as_deref()
+            .and_then(|name| self.node(name))
+            .is_some_and(|node| {
+                matches!(node.kind, NodeType::Job(Brief::Plan | Brief::PlanVerify))
+            });
+        if at_plan {
+            facts.placed_plan_base
+        } else {
+            (0, 0)
+        }
+    }
+
     /// Whether a walk placed at job node `node` must run its job on this
     /// visit: it is the first, and no job of it has ended since the
     /// placement (t-1037).
@@ -882,6 +932,11 @@ impl Pipeline {
             }
             NodeType::Job(Brief::Fix) => !facts.placed_fixed,
             NodeType::Job(Brief::Repair) => !facts.placed_repaired,
+            // No plan has ended since the placement: the replan answers it
+            // (t-1260).
+            NodeType::Job(Brief::Plan) => {
+                facts.node_runs.get("plan").copied().unwrap_or(0) <= facts.placed_plan_base.0
+            }
             _ => false,
         }
     }
@@ -1095,6 +1150,8 @@ impl Pipeline {
                 job(Brief::FixCi, node)
             }
             Event::Fixed { node, .. } => job(Brief::Fix, node),
+            Event::Planned { node, .. } => job(Brief::Plan, node),
+            Event::PlanVerified { node, .. } => job(Brief::PlanVerify, node),
             Event::Checked { .. } | Event::CheckFailed { .. } => typed(NodeType::Check, "check"),
             Event::Pushed { .. } | Event::PrOpened { .. } => typed(NodeType::Publish, "publish"),
             Event::CiPassed { .. } => typed(NodeType::WaitCi, "wait_ci"),

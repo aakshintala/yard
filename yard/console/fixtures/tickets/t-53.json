@@ -86,8 +86,10 @@
       }
     ]
   },
+  "summary": null,
   "threads": [],
   "title": "After the freeze",
   "tone": "normal",
+  "visible": false,
   "waiting": null
 }

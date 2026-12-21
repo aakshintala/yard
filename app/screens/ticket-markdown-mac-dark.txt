@@ -65,7 +65,7 @@ ticket-block "" 324 122 504 44 bg=#000000 ink=#e0e0e0
 - "☐" 324 466 9 22 bg=#000000 ink=#e0e0e0 label="Not done"
 - "The \u{2066}\u{202f}\u{202f}\u{2066}lease\u{2069}\u{202f}\u{202f}\u{2069} is renewed" 341 466 487 22 bg=#000000 ink=#e0e0e0
 - "☐" 324 497 9 22 bg=#000000 ink=#e0e0e0 label="Not done"
-- "\u{2066}t-39\u{2069} says so" 341 497 487 22 bg=#000000 ink=#e0e0e0
+- "t-39 says so" 341 497 487 22 bg=#000000 ink=#e0e0e0
 - "Activity" 324 547 51 21 bg=#000000 ink=#e0e0e0
 - "1 step, 0 failures" 383 552 445 12 bg=#000000 ink=#e0e0e0
 - "◉" 324 580 9 20 bg=#000000 ink=#e0e0e0 label="now"
@@ -98,6 +98,6 @@ ticket-rail "" 852 89 240 623 bg=#000000 ink=#e0e0e0
 - "Blocked" 892 111 49 20 bg=#000000 ink=#e0e0e0
 - "Filed" 868 143 208 12 bg=#000000 ink=#e0e0e0
 - "2 Dec 05:40" 868 157 208 20 bg=#000000 ink=#e0e0e0
-- "t-38" 627 223 28 23 bg=#000000 ink=#a0e0e0 label="t-38"
-- "the doc" 687 223 50 23 bg=#000000 ink=#a0e0e0 label="the doc"
-- "t-39" 341 497 28 23 bg=#000000 ink=#a0e0e0 label="t-39"
+- "t-38" 627 223 28 23 bg=#000000 ink=#80c0e0 label="t-38"
+- "the doc" 687 223 50 23 bg=#000000 ink=#80c0e0 label="the doc"
+- "t-39" 341 497 28 23 bg=#000000 ink=#80c0e0 label="t-39"

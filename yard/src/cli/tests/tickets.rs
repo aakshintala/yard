@@ -348,12 +348,23 @@ fn the_config_names_a_model_for_every_model_job_kind() {
         JobKind::Fix,
         JobKind::Verify,
         JobKind::Summarise,
+        JobKind::Plan,
+        JobKind::PlanVerify,
     ] {
         for tier in Tier::ALL {
             assert!(models.contains_key(&(kind, tier)), "{kind} {tier}");
         }
     }
-    assert_eq!(models.len(), 8 * 3);
+    assert_eq!(models.len(), 10 * 3);
+    // A plan runs on the build list, its verify on the verify list.
+    assert_eq!(
+        models[&(JobKind::Plan, Tier::Normal)],
+        models[&(JobKind::Build, Tier::Normal)]
+    );
+    assert_eq!(
+        models[&(JobKind::PlanVerify, Tier::Normal)],
+        models[&(JobKind::Verify, Tier::Normal)]
+    );
     // With no `summarise` step, a summary runs on the `fix` list.
     assert_eq!(
         models[&(JobKind::Summarise, Tier::Small)],
@@ -387,6 +398,8 @@ fn a_ticket_takes_a_tier_at_creation_and_a_role_changes_it_on_the_record() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "Typo",
         "--tier",
@@ -452,6 +465,8 @@ fn a_role_sets_a_priority_on_the_record_and_show_and_ready_print_it() {
             "new",
             "--repo",
             "example/widgets",
+            "--summary",
+            "S",
             "--title",
             title,
         ];
@@ -581,6 +596,8 @@ fn a_role_or_the_owner_marks_a_ticket_as_fixing_main_and_a_lane_may_not() {
             "new",
             "--repo",
             "example/widgets",
+            "--summary",
+            "S",
             "--title",
             "fix",
         ];
@@ -594,7 +611,17 @@ fn a_role_or_the_owner_marks_a_ticket_as_fixing_main_and_a_lane_may_not() {
     assert!(error.to_string().contains("lane:t-1 may not"), "{error}");
     // --why with neither --priority nor --fixes-main says nothing.
     let args = [
-        "yard", "ticket", "new", "--repo", "o/r", "--title", "t", "--why", "w",
+        "yard",
+        "ticket",
+        "new",
+        "--repo",
+        "o/r",
+        "--summary",
+        "S",
+        "--title",
+        "t",
+        "--why",
+        "w",
     ];
     assert!(Cli::try_parse_from(args).is_err());
 
@@ -776,6 +803,8 @@ fn labels_go_on_with_new_and_edit() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "Blank",
         "--label",
@@ -967,6 +996,8 @@ fn ticket_new_show_list_and_ready_print_tickets() {
             "host_mark": null,
             "not_harness": [],
             "run_mark": false,
+            "summary": "S",
+            "visible": false,
         })
     );
     let body = world.dir.join("body.md");
@@ -1007,7 +1038,7 @@ fn ticket_new_show_list_and_ready_print_tickets() {
     assert_eq!(shown.value["spent"]["jobs"], 0);
     assert_eq!(
         shown.text,
-        "t-2\topen\tsweep\texample/widgets\tSecond\ntier: normal\nfiled by: surveyor\n\
+        "t-2\topen\tsweep\texample/widgets\tSecond\nsummary: S\nvisible: no\ntier: normal\nfiled by: surveyor\n\
              revision: 1\npriority: normal\nissue: #12\ninternal\nblocked by: t-1\n\nSweep the lot."
     );
     let list = world.yard(&["ticket", "list"]).unwrap();
@@ -1032,6 +1063,8 @@ fn a_body_of_dash_is_read_from_stdin() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "T",
         "--body-file",
@@ -1044,6 +1077,8 @@ fn a_body_of_dash_is_read_from_stdin() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "T",
         "--body-file",
@@ -1065,6 +1100,8 @@ fn a_failed_issue_filing_leaves_the_ticket_made_and_says_so() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         "Unfiled",
     ];
@@ -1112,6 +1149,8 @@ fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
         "new",
         "--repo",
         "example/widgets",
+        "--summary",
+        "S",
         "--title",
         long.as_str(),
     ];
@@ -1126,6 +1165,93 @@ fn a_title_over_title_max_is_refused_naming_the_limit_and_the_length() {
     let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
     assert_eq!(shown.value["title"], fits.as_str());
     assert_eq!(shown.value["revision"], 1);
+}
+
+/// `ticket new` refuses a ticket without `--summary`, naming the flag, and
+/// one that is blank, two lines or over 140 bytes; `--visible` marks it.
+/// `ticket edit --summary` and `--visible` change them with no `--at` and no
+/// revision, and `ticket show` prints both (descriptions.md, section 3).
+#[test]
+fn ticket_new_needs_a_summary_and_edit_changes_it_and_the_visible_mark() {
+    let world = World::new("summary");
+    let bare = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
+    let full = ["yard", "--config", "unused.toml"].iter().chain(&bare);
+    let error = Cli::try_parse_from(full).unwrap_err().to_string();
+    assert!(error.contains("--summary"), "{error}");
+    let long = "a".repeat(141);
+    for (summary, says) in [
+        ("  ", "--summary is blank"),
+        ("one\ntwo", "--summary is one line"),
+        (long.as_str(), "--summary is at most 140 bytes, not 141"),
+    ] {
+        let error = world
+            .yard(&[&bare[..], &["--summary", summary]].concat())
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(says), "{error}");
+    }
+    assert_eq!(world.value(&["ticket", "list"]), json!([]));
+
+    let fits = "a".repeat(140);
+    let made = world.value(&[&bare[..], &["--summary", &fits, "--visible"]].concat());
+    assert_eq!(made["summary"], fits.as_str());
+    assert_eq!(made["visible"], true);
+    let quiet = world.new_ticket("Quiet", &[]);
+    assert_eq!(quiet["visible"], false);
+    let said = world.new_ticket("Said no", &["--visible", "no"]);
+    assert_eq!(said["visible"], false);
+
+    world
+        .yard(&[
+            "ticket",
+            "edit",
+            "t-1",
+            "--summary",
+            "The app shows the cost",
+            "--visible",
+            "no",
+            "--by",
+            "surveyor",
+        ])
+        .unwrap();
+    let shown = world.yard(&["ticket", "show", "t-1"]).unwrap();
+    assert_eq!(shown.value["summary"], "The app shows the cost");
+    assert_eq!(shown.value["visible"], false);
+    assert_eq!(shown.value["revision"], 1, "the summary is not brief text");
+    assert!(
+        shown.text.starts_with(
+            "t-1\topen\ttask\texample/widgets\tT\nsummary: The app shows the cost\nvisible: no\n"
+        ),
+        "{}",
+        shown.text
+    );
+    world
+        .yard(&["ticket", "edit", "t-2", "--visible", "--by", "surveyor"])
+        .unwrap();
+    assert_eq!(world.value(&["ticket", "show", "t-2"])["visible"], true);
+    let error = world
+        .yard(&[
+            "ticket",
+            "edit",
+            "t-2",
+            "--summary",
+            &long,
+            "--by",
+            "surveyor",
+        ])
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("at most 140 bytes"), "{error}");
+    let events = world.value(&["events", "t-1"]);
+    let marks: Vec<&Value> = events
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["name"] == "ticket.summary")
+        .collect();
+    assert_eq!(marks.len(), 1, "the filing records none: {events}");
+    assert_eq!(marks[0]["payload"]["summary"], fits.as_str());
+    assert_eq!(marks[0]["payload"]["visible"], true);
 }
 
 #[test]
@@ -1218,6 +1344,126 @@ fn close_closes_a_ticket_nothing_of_which_is_on_a_host_in_the_command() {
     assert!(world.jobs.started().is_empty());
     let again = world.yard(&[&close[..], &["--by", "surveyor"]].concat());
     assert_eq!(again.unwrap_err().to_string(), "ticket t-1 is closed");
+}
+
+/// t-1188: a close with no merge withdraws each question to the owner still
+/// waiting on the ticket, keep_list ones included, with the close reason;
+/// another ticket's question stays.
+#[test]
+fn a_close_withdraws_the_owners_waiting_questions_on_the_ticket() {
+    use crate::store::{NewPost, PostKind};
+
+    let world = World::new("close-withdraws");
+    world.new_ticket("A", &[]);
+    world.new_ticket("B", &[]);
+    let ask = |ticket: i64, keep_list: bool| {
+        let body = json!({"topic": "yard", "keep_list": keep_list, "title": "Test the buttons",
+            "context": [], "options": [{"key": "A", "label": "Works", "recommended": false,
+            "for": [], "against": []}], "recommendation": "R"});
+        world
+            .store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Question,
+                ticket: Some(TicketId(ticket)),
+                reply_to: None,
+                body: body.to_string(),
+            })
+            .unwrap()
+    };
+    let checklist = ask(1, false);
+    let keep = ask(1, true);
+    let other = ask(2, false);
+
+    world
+        .yard(&[
+            "ticket",
+            "close",
+            "t-1",
+            "--note",
+            "Buttons removed\nby t-3",
+            "--by",
+            "surveyor",
+        ])
+        .unwrap();
+
+    for question in [&checklist, &keep] {
+        let topic = world.store.topic(question.id).unwrap();
+        assert!(!topic.open, "question {} is still waiting", question.id);
+        let last = topic.replies.last().unwrap();
+        assert_eq!(last.sender, "yardd");
+        assert_eq!(last.kind, PostKind::Event);
+        assert_eq!(last.body, "Withdrawn: t-1 closed: Buttons removed");
+        assert!(
+            topic
+                .replies
+                .iter()
+                .all(|post| post.kind != PostKind::Answer)
+        );
+    }
+    assert!(world.store.topic(other.id).unwrap().open);
+}
+
+/// t-1188, D-1188-1: the conductor's close of a placed ticket withdraws its
+/// waiting questions to the owner; a merged ticket's stay, so a post-merge
+/// check survives the merge.
+#[test]
+fn the_close_steps_withdraw_waiting_questions_and_a_merge_keeps_them() {
+    use crate::store::{NewPost, PostKind};
+
+    let world = World::new("close-steps-withdraw");
+    world.new_ticket("Merged", &[]);
+    world.new_ticket("Abandoned", &[]);
+    let ask = |ticket: i64| {
+        let body = json!({"topic": "yard", "title": "Check it", "context": [],
+            "options": [{"key": "A", "label": "Fine", "recommended": false,
+            "for": [], "against": []}], "recommendation": "R"});
+        world
+            .store
+            .new_post(&NewPost {
+                sender: "yardd".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Question,
+                ticket: Some(TicketId(ticket)),
+                reply_to: None,
+                body: body.to_string(),
+            })
+            .unwrap()
+            .id
+    };
+    let (kept, withdrawn) = (ask(1), ask(2));
+
+    world.yard(&["run", "t-1", "--host", "lane-host"]).unwrap();
+    assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "closed");
+    assert!(world.store.topic(kept).unwrap().open);
+
+    world
+        .store
+        .append_event(TicketId(2), "placed", &json!({"host": "lane-host"}))
+        .unwrap();
+    let close = [
+        "ticket",
+        "close",
+        "t-2",
+        "--note",
+        "Not needed",
+        "--by",
+        "surveyor",
+    ];
+    world.yard(&close).unwrap();
+    assert!(
+        world.store.topic(withdrawn).unwrap().open,
+        "the request alone withdrew it"
+    );
+    world.yard(&["run", "t-2", "--host", "lane-host"]).unwrap();
+    assert_eq!(world.value(&["ticket", "show", "t-2"])["state"], "closed");
+    let topic = world.store.topic(withdrawn).unwrap();
+    assert!(!topic.open);
+    assert_eq!(
+        topic.replies.last().unwrap().body,
+        "Withdrawn: t-2 closed: Not needed"
+    );
 }
 
 #[test]
@@ -1753,6 +1999,131 @@ fn ticket_place_puts_a_ticket_at_a_node_and_releases_a_pipeline_changed_park() {
     assert_eq!(rows.last().unwrap().name, "ticket.placed");
 }
 
+/// t-1231: a role's decision post on a ticket mints a `D-<ticket>-<n>` id
+/// that `yard ticket place` accepts.
+#[test]
+fn a_decision_post_on_a_ticket_can_be_placed() {
+    let world = World::new("place-posted-decision");
+    world.new_ticket("Work", &[]);
+    let posted = world
+        .yard_as(
+            "flywheel",
+            &[
+                "post",
+                "--from",
+                "flywheel",
+                "--to",
+                "owner",
+                "--kind",
+                "decision",
+                "--ticket",
+                "t-1",
+                "--text",
+                "Run fix before merge.",
+            ],
+        )
+        .unwrap();
+    // The minted id prints beside the post's.
+    let post = posted.value["id"].as_i64().unwrap();
+    assert_eq!(posted.text, post.to_string());
+    assert!(posted.notes[0].starts_with("D-1-1: "), "{:?}", posted.notes);
+    assert_eq!(posted.value["decision"], "D-1-1");
+    // The brief's Amendments carry the decision once, as the post.
+    let lines: Vec<String> = crate::conductor::amendment_items(&world.store, TicketId(1))
+        .unwrap()
+        .into_iter()
+        .map(|item| item.line)
+        .collect();
+    assert_eq!(
+        lines,
+        [format!("- P-{post} by flywheel: Run fix before merge.")]
+    );
+    let place = |node: &str, decision: &str| {
+        world.yard_as(
+            "flywheel",
+            &[
+                "ticket",
+                "place",
+                "t-1",
+                node,
+                "--decision",
+                decision,
+                "--by",
+                "flywheel",
+            ],
+        )
+    };
+    // A post's id is refused, naming the D- form, and writes nothing.
+    let before = world.store.events(TicketId(1)).unwrap().len();
+    let error = place("fix", &format!("P-{post}")).unwrap_err().to_string();
+    assert!(error.contains("D-1-<n>"), "{error}");
+    assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+    let placed = place("fix", "D-1-1").unwrap();
+    assert_eq!(placed.value["node"], "fix");
+    assert_eq!(placed.value["decision"], "D-1-1");
+    let placed = place("merge", "D-1-1").unwrap();
+    assert_eq!(placed.value["decision"], "D-1-1");
+}
+
+/// t-1231: `yard read --decisions --ticket` lists a decision post once, as
+/// its post, not again as the `D-` id minted for it.
+#[test]
+fn a_decision_post_is_listed_once_by_the_ticket_s_decision_read() {
+    let world = World::new("posted-decision-read");
+    world.new_ticket("Work", &[]);
+    let posted = world
+        .yard_as(
+            "flywheel",
+            &[
+                "post",
+                "--from",
+                "flywheel",
+                "--to",
+                "owner",
+                "--kind",
+                "decision",
+                "--ticket",
+                "t-1",
+                "--text",
+                "Run fix before merge.",
+            ],
+        )
+        .unwrap();
+    let post = posted.value["id"].as_i64().unwrap();
+    let read = world
+        .yard_as("flywheel", &["read", "--decisions", "--ticket", "t-1"])
+        .unwrap();
+    assert_eq!(
+        read.text.matches("Run fix before merge.").count(),
+        1,
+        "{}",
+        read.text
+    );
+    assert!(read.text.contains(&format!("P-{post}")), "{}", read.text);
+    assert!(!read.text.contains("D-1-1"), "{}", read.text);
+}
+
+/// t-1231: `yard note` records a post and mints no `D-` id.
+#[test]
+fn a_note_mints_no_decision() {
+    let world = World::new("note-mints-none");
+    world.new_ticket("Work", &[]);
+    world
+        .yard_as(
+            "flywheel",
+            &[
+                "note",
+                "t-1",
+                "--text",
+                "Run fix before merge.",
+                "--by",
+                "flywheel",
+            ],
+        )
+        .unwrap();
+    assert!(world.store.decisions(TicketId(1)).unwrap().is_empty());
+}
+
 #[test]
 fn check_forget_deletes_the_ticket_s_receipts() {
     let world = World::new("check-forget");
@@ -2039,7 +2410,16 @@ fn run_prints_a_park_report_and_exits_twenty() {
 #[test]
 fn ticket_new_refuses_a_repo_the_config_does_not_name_and_names_those_it_does() {
     let world = World::new("new-refused");
-    let new = ["ticket", "new", "--repo", "example/other", "--title", "X"];
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/other",
+        "--summary",
+        "S",
+        "--title",
+        "X",
+    ];
     let error = world.yard(&new).unwrap_err();
     assert_eq!(
         error.to_string(),
@@ -2053,7 +2433,16 @@ fn ticket_new_refuses_a_repo_the_config_does_not_name_and_names_those_it_does() 
 #[test]
 fn ticket_new_with_a_host_needs_yardd_and_its_help_lists_the_flag() {
     let world = World::new("new-host-direct");
-    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "X"];
+    let new = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--summary",
+        "S",
+        "--title",
+        "X",
+    ];
     let error = world.yard(&[&new[..], &["--host", "lane-host"]].concat());
     assert!(
         matches!(error, Err(CliError::NeedsService("ticket new --host"))),
@@ -2531,6 +2920,100 @@ fn a_moved_too_big_park_is_ruled_and_split_by_the_role_that_holds_it() {
     );
 }
 
+#[test]
+fn split_slice_jobs_receive_parent_body_and_decision() {
+    let world = parked_too_big("split-parent-brief");
+    let parent = TicketId(1);
+    let revision = world.store.ticket(parent).unwrap().revision;
+    world
+        .store
+        .edit_ticket(
+            parent,
+            &crate::store::TicketEdit {
+                at: Some(revision),
+                title: None,
+                body: Some("## Problem\n\nA problem.\n\n## After\n\nPARENT DESIGN RULE.\n"),
+                by: "admin",
+                running: true,
+            },
+        )
+        .unwrap();
+    world
+        .store
+        .record_decision(
+            parent,
+            crate::store::DecisionKind::Owner,
+            "PARENT DECISION RULE",
+            None,
+            Some("owner"),
+            None,
+        )
+        .unwrap();
+    world
+        .store
+        .record_decision(
+            parent,
+            crate::store::DecisionKind::Owner,
+            "SECOND PARENT RULE",
+            None,
+            Some("owner"),
+            None,
+        )
+        .unwrap();
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let filed = world
+        .store
+        .split_by_hand(parent, "admin", &json!([slice("a"), slice("b")]))
+        .unwrap();
+    world
+        .store
+        .record_decision(
+            parent,
+            crate::store::DecisionKind::Owner,
+            "LATER PARENT RULE",
+            None,
+            Some("owner"),
+            None,
+        )
+        .unwrap();
+    for slice in &filed {
+        let _ = drive_ticket(&world, *slice);
+    }
+    let jobs = world.jobs.started();
+    assert!(!jobs.is_empty(), "no jobs started");
+    for slice in &filed {
+        for kind in [JobKind::Questions, JobKind::Build] {
+            assert!(
+                jobs.iter()
+                    .any(|job| job.ticket == *slice && job.kind == kind),
+                "missing {kind:?} job for {slice}"
+            );
+        }
+    }
+    for job in jobs.iter().filter(|job| filed.contains(&job.ticket)) {
+        assert!(
+            job.brief.contains("PARENT DESIGN RULE"),
+            "missing parent body: {}",
+            job.brief
+        );
+        assert!(
+            job.brief.contains("PARENT DECISION RULE"),
+            "missing parent decision: {}",
+            job.brief
+        );
+        assert!(
+            job.brief.contains("LATER PARENT RULE"),
+            "missing later decision: {}",
+            job.brief
+        );
+        assert!(job.brief.contains("## Parent ticket t-1"));
+        assert!(job.brief.contains("D-1-1 (owner): PARENT DECISION RULE"));
+        assert!(job.brief.contains("D-1-2 (owner): SECOND PARENT RULE"));
+        assert!(job.brief.contains("D-1-3 (owner): LATER PARENT RULE"));
+        assert!(job.brief.contains("### Parent decisions (t-1)"));
+    }
+}
+
 /// t-1109: a slice is filed with the parent's `host:` and `not-harness:` marks.
 #[test]
 fn a_split_slices_carry_the_parents_marks() {
@@ -2553,4 +3036,87 @@ fn a_split_slices_carry_the_parents_marks() {
         assert_eq!(ticket.host_mark.as_deref(), Some("mac"), "{id:?}");
         assert_eq!(ticket.not_harness, vec!["claude".to_string()], "{id:?}");
     }
+}
+
+/// t-1250: a slice's body carries the parent's problem under `## Problem`,
+/// so the question pass on the slice finds one.
+#[test]
+fn a_split_slices_carry_the_parents_problem() {
+    let world = parked_too_big("split-problem");
+    let revision = world.store.ticket(TicketId(1)).unwrap().revision;
+    let body = "## Problem\n\nThe test file is 2430 lines and every ticket conflicts in it.\n\n\
+                ## Done when\n\n- [ ] split\n";
+    world
+        .store
+        .edit_ticket(
+            TicketId(1),
+            &crate::store::TicketEdit {
+                at: Some(revision),
+                title: None,
+                body: Some(body),
+                by: "admin",
+                running: true,
+            },
+        )
+        .unwrap();
+    world.store.label(TicketId(1), "area:app", false).unwrap();
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let filed = world
+        .store
+        .split_by_hand(TicketId(1), "admin", &json!([slice("a"), slice("b")]))
+        .unwrap();
+    for id in filed {
+        // P-9740: a slice keeps the parent's labels too.
+        let labels = world.store.ticket(id).unwrap().labels;
+        assert_eq!(labels, vec!["area:app".to_string()], "{id:?}");
+        let slice_body = world.store.ticket(id).unwrap().body;
+        assert!(
+            slice_body.contains(
+                "## Problem\n\nThe test file is 2430 lines and every ticket conflicts in it."
+            ),
+            "{id:?}: {slice_body}"
+        );
+    }
+}
+
+/// t-1250: a slice whose body already has a `## Problem` section, empty or
+/// not, still carries the parent's problem, with its own text after it.
+#[test]
+fn a_split_slice_with_its_own_problem_section_still_carries_the_parents() {
+    let world = parked_too_big("split-own-problem");
+    let revision = world.store.ticket(TicketId(1)).unwrap().revision;
+    let body = "## Problem\n\nThe test file is 2430 lines.\n\n## Done when\n\n- [ ] split\n";
+    world
+        .store
+        .edit_ticket(
+            TicketId(1),
+            &crate::store::TicketEdit {
+                at: Some(revision),
+                title: None,
+                body: Some(body),
+                by: "admin",
+                running: true,
+            },
+        )
+        .unwrap();
+    let empty = json!({"title": "a", "leaves": "main green",
+        "body": "## Problem\n\n## Done when\n\n- [ ] Extract tests."});
+    let own = json!({"title": "b", "leaves": "main green",
+        "body": "## Problem\n\nThis part is slow.\n\n## Done when\n\n- [ ] Speed it."});
+    let filed = world
+        .store
+        .split_by_hand(TicketId(1), "admin", &json!([empty, own]))
+        .unwrap();
+    let first = world.store.ticket(filed[0]).unwrap().body;
+    assert_eq!(first.matches("## Problem").count(), 1, "{first}");
+    assert!(
+        first.ends_with("## Problem\n\nThe test file is 2430 lines."),
+        "{first}"
+    );
+    let second = world.store.ticket(filed[1]).unwrap().body;
+    assert_eq!(second.matches("## Problem").count(), 1, "{second}");
+    assert!(
+        second.ends_with("## Problem\n\nThe test file is 2430 lines.\n\nThis part is slow."),
+        "{second}"
+    );
 }

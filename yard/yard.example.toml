@@ -282,7 +282,7 @@ check_env = []
 # looked up on. Required: nothing of yardd's own PATH reaches a job, and a
 # config without it does not load. Name every directory a check's programs
 # (cargo, gh) and the harnesses live in.
-path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
 # Optional: how long a model job's harness may give no output
 # before it is stopped and fails, in seconds. Default 300.
 # idle_secs = 300
@@ -579,6 +579,13 @@ worker_token_days = 30
 # brief_max_bytes.
 # authority = "authority.md"
 # authority_max_bytes = 6000
+# The owner's auto-mode rules, also the owner's alone: a JSON file with an
+# autoMode object (environment and allow lists). Every activation on Claude
+# is launched with --settings holding its autoMode and the authority file
+# whole as one more environment entry. Required, with authority, once a role
+# starts activations; config load fails when it is missing, not JSON or has
+# no autoMode object.
+# auto_mode_rules = "auto-mode.json"
 #
 # roles.d/coordinator.toml, every key optional:
 # Open commitments the role may have at most. Default 30.
@@ -689,6 +696,14 @@ github_call_days = 30
 [parks]
 stale_hours = 4
 absent_minutes = 30
+
+# Each repo's status note (docs/design/roles.md, section 3, The status
+# note): every every_hours, while the repo has had pipeline activity since
+# its last note, yardd starts one `status` activation for the repo's role,
+# when that role has activations on. 0 turns the schedule off; `yard status
+# --note <repo>` still starts one.
+[status]
+every_hours = 4
 
 # Who gets the alerts a role acts on (docs/design/console-api.md, Amendment
 # 15): each key names a configured role, or a list of them where the first

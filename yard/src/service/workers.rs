@@ -594,26 +594,13 @@ impl Listener {
         }
     }
 
-    /// Drop `connection` from the registry, note when the worker went and,
-    /// when it was the last worker of `[service] host`, expire the requests
-    /// its activations put to the owner: they can no longer be answered
-    /// (D-283-1, 1). Both happen under the registration lock, so a
-    /// replacement worker cannot register in between and have its new request
-    /// expired as the old one's; one that registered before the lock was
-    /// taken is left its requests.
+    /// Drop `connection` from the registry and note when the worker went,
+    /// under the registration lock.
     fn lost(&self, host: &str, connection: &Arc<Connection>) {
         let _registering = self.shared.workers.registering();
         if self.shared.workers.remove(connection) {
             let at = crate::ports::job_runner::remote::now_ms();
             self.keep_worker(|store| store.worker_gone(host, at));
-        }
-        if host != self.config.get().service.host || self.shared.workers.get(host).is_some() {
-            return;
-        }
-        let expired = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
-            .and_then(|store| store.expire_permissions(None, crate::store::ExpiredWhy::WorkerGone));
-        if let Err(error) = expired {
-            eprintln!("yardd: expiring the permission requests on {host}: {error}");
         }
     }
 
@@ -798,7 +785,9 @@ impl Listener {
     /// at. A batch with no events only asks for that number. A job the store
     /// records on another host is refused: one worker never writes another
     /// host's log. The review worker's jobs are recorded on the lane's host,
-    /// so it may write the log of a review side job only.
+    /// so it may write the log of a review side job only. An activation and
+    /// its helper jobs have no host in the store: they are the service
+    /// host's.
     fn log_append(
         &self,
         store: &mut Option<Store>,
@@ -818,13 +807,25 @@ impl Listener {
         let kind = key_kind(job).ok_or_else(|| format!("{job} is not a job's key"))?;
         let review_side = matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
         let ran_on = store.job_host(job).map_err(|e| e.to_string())?;
-        let theirs = match (host == REVIEW_WORKER, ran_on) {
-            (true, _) => review_side,
-            (false, Some(ran_on)) => ran_on == host,
-            // An activation runs on `[service] host`; any other job the
-            // store does not know is not this worker's to write.
-            (false, None) => kind == JobKind::Activation && host == self.config.get().service.host,
-        };
+        let theirs =
+            if kind == JobKind::Helper && store.job_is_helper(job).map_err(|e| e.to_string())? {
+                // Helpers have no run_id; their logs may arrive from their build host.
+                true
+            } else {
+                match (host == REVIEW_WORKER, ran_on) {
+                    (true, _) => review_side,
+                    (false, Some(ran_on)) => ran_on == host,
+                    // An activation, and the helper jobs it started (their rows
+                    // have no run, t-1220), run on `[service] host`; any other job
+                    // the store does not know is not this worker's to write.
+                    (false, None) => {
+                        host == self.config.get().service.host
+                            && (kind == JobKind::Activation
+                                || (kind == JobKind::Helper
+                                    && store.job_is_helper(job).map_err(|e| e.to_string())?))
+                    }
+                }
+            };
         if !theirs {
             return Err(format!("{job} did not run on {host}"));
         }
@@ -1491,6 +1492,37 @@ mod tests {
     use std::cell::Cell;
     use std::io::{Read, Write};
 
+    #[test]
+    fn a_placed_helpers_log_is_accepted_from_a_remote_build_host() {
+        let (store, _) = crate::store::testing::as_running_activation(
+            crate::store::testing::store().0,
+            "coordinator",
+        );
+        let helper = store.new_helper("model-a").unwrap();
+        store
+            .place_helper(helper.id, "example/widgets", "build-host")
+            .unwrap();
+        let dir = crate::testing::TempDir::new("worker-log", "slot-helper");
+        let config = config(dir.path(), "127.0.0.1:0", TOKEN);
+        let service_host = config.service.host.clone();
+        let listener = serving(config.into(), Arc::new(Shared::new(1)));
+        let mut store = Some(store);
+        let events = [serde_json::json!({"kind": "said", "text": "hello"})];
+        assert_eq!(
+            listener
+                .log_append(&mut store, "build-host", &helper.key, 0, &events)
+                .unwrap(),
+            (1, false)
+        );
+        assert_eq!(store.as_ref().unwrap().log_next(&helper.key).unwrap(), 1);
+        assert_eq!(
+            listener
+                .log_append(&mut store, &service_host, &helper.key, 1, &[])
+                .unwrap(),
+            (1, false)
+        );
+    }
+
     const TOKEN: &str = "a-worker-token-of-thirty-two-byt";
 
     /// A listener on `config` and `shared`, with the production timeouts.
@@ -2036,6 +2068,7 @@ mod tests {
         Message::Finished {
             key: key.to_string(),
             ended: Ended {
+                manifest: None,
                 state: crate::ports::job_runner::JobState::Failed,
                 exit: "exit 1".to_string(),
                 log: "stdout".to_string(),
@@ -2928,6 +2961,7 @@ mod tests {
             check_env: Vec::new(),
             test_threads: None,
             os: None,
+            split: false,
         };
         stream.write_all(capacity.line().as_bytes()).unwrap();
         wait_until(
@@ -3009,6 +3043,7 @@ mod tests {
         };
         let head = "0123456789abcdef";
         let spec = |kind: JobKind| JobSpec {
+            edit: false,
             command: None,
             models: None,
             quota: Default::default(),
@@ -3257,6 +3292,7 @@ mod tests {
                 panic!("no result");
             };
             let how = Ended {
+                manifest: None,
                 state: JobState::Succeeded,
                 exit: "0".to_string(),
                 log: "text".to_string(),
@@ -3302,66 +3338,5 @@ mod tests {
             .finish_job(ended.id, JobState::Succeeded, "", None)
             .unwrap();
         assert!(!granted(&ended.key));
-    }
-
-    /// A worker's disconnect expires the owner's waiting requests as
-    /// `worker_gone`, unless a replacement worker is already connected: its
-    /// requests are its own and stay waiting.
-    #[test]
-    fn a_disconnect_expires_requests_unless_a_replacement_is_connected() {
-        let dir = crate::testing::temp_path("gone");
-        std::fs::create_dir_all(&dir).unwrap();
-        crate::testing::remove_at_exit(&dir);
-        let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
-        let config = config(&dir, &tcp.local_addr().unwrap().to_string(), TOKEN);
-        let host = config.service.host.clone();
-        let listener = serving(config.clone().into(), Arc::new(Shared::new(1)));
-        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
-            crate::types::Timestamp(1_000),
-        ));
-        let store = Store::open_configured(&config, clock).unwrap();
-        let ask = |activation| crate::store::PermissionAsk {
-            activation,
-            tool: "Bash".to_string(),
-            input: "{}".to_string(),
-            removed: 0,
-            reason: String::new(),
-            session: None,
-            input_hash: "h".to_string(),
-        };
-        let waiting = |activation| match store.ask_permission(&ask(activation), 600_000, 5) {
-            Ok(crate::store::Asked::Waiting(request)) => request.id,
-            _ => panic!("not waiting"),
-        };
-        let connect_as = |host: &str| {
-            let near = TcpStream::connect(tcp.local_addr().unwrap()).unwrap();
-            let far = tcp.accept().unwrap().0;
-            (Arc::new(Connection::new(host, far)), near)
-        };
-
-        // The only worker goes: its request expires.
-        let (old, _old_peer) = connect_as(&host);
-        assert!(listener.shared.workers.insert(old.clone()));
-        let activation = crate::store::testing::running_activation(&store, "flywheel");
-        let first = waiting(activation);
-        listener.lost(&host, &old);
-        let first = store.permission_request(first).unwrap();
-        assert_eq!(
-            (first.state.as_str(), first.why.as_deref()),
-            ("expired", Some("worker_gone"))
-        );
-
-        // A replacement is connected when the old one's cleanup runs: its
-        // request is not the old worker's to expire.
-        let (old, _old_peer) = connect_as(&host);
-        assert!(listener.shared.workers.insert(old.clone()));
-        old.close();
-        let (replacement, _replacement_peer) = connect_as(&host);
-        assert!(listener.shared.workers.insert(replacement));
-        let second = waiting(crate::store::testing::running_activation(
-            &store, "surveyor",
-        ));
-        listener.lost(&host, &old);
-        assert_eq!(store.permission_request(second).unwrap().state, "waiting");
     }
 }

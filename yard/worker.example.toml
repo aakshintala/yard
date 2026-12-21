@@ -33,7 +33,7 @@ worktrees = "worktrees"
 # program is looked up on: name each directory a check's programs (cargo, gh)
 # and the harnesses live in. Nothing of the worker's or the runner's own PATH
 # reaches a job, and a file without it does not load.
-path = "/home/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
+path = "/home/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
 # Optional: yardd's network API, as [client] url takes it. Set, each job and
 # each git command in a worktree gets YARD_URL and the lane's token in
 # YARD_TOKEN, never this worker's, and no yard config path, so
@@ -48,8 +48,9 @@ path = "/home/yard/.cargo/bin:/usr/local/bin:/usr/bin:/bin"
 # SIGHUP.
 # jobs = 2
 # Optional: take only tickets marked `host:<host>` (`yard ticket mark`) whose
-# text came from inside the team. Set it on a host whose lanes run as the
-# owner's own account. Default false. Reread on SIGHUP.
+# text came from inside the team. Set it on a host whose jobs run as a user
+# that can read something no job may, such as the owner's own account; a
+# host with its own lane user, the Mac included, leaves it off. Default false. Reread on SIGHUP.
 # only_marked = true
 # Optional: the runner's socket, which the worker forwards every job, check
 # and git call to. Default /run/yard-runner/runner.sock. The runner reads this

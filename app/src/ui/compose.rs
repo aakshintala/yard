@@ -769,7 +769,9 @@ pub fn panel<S: 'static>(
 
 /// What the box does: each edit, key, send and paste, and the buttons that attach files.
 pub struct Hooks<S> {
-    pub edit: fn(&mut S) -> &mut TextEdit,
+    /// The box's text, or `None` once its screen has gone: Rune may call it late, as a leaving
+    /// screen slides off, and then drops the event (t-1255).
+    pub edit: fn(&mut S) -> Option<&mut TextEdit>,
     pub changed: fn(&mut S),
     pub key: fn(&mut S, &KeyEvent, &mut Tx) -> bool,
     pub send: fn(&mut S),
@@ -806,7 +808,7 @@ pub fn area<S: 'static>(
         .label("New thread")
         .width(None)
         .read_only(sending)
-        .on_edit(edit)
+        .on_edit_opt(edit)
         .on_change(move |st: &mut S, _| changed(st))
         .on_key_preview(move |st: &mut S, ev: &KeyEvent, tx: &mut Tx| key(st, ev, tx))
         .on_submit(move |st: &mut S, _| send(st))

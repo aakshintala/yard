@@ -3,8 +3,8 @@
 //!
 //! A topic (a thread) is a root post and every post that replies into it.
 //! Each of those carries the root's id in `topic`. Threads never close: a
-//! question's is settled by its answer, and an alert, park or permission
-//! request at its root by `yardd`'s resolving `event` (console-api.md, The
+//! question's is settled by its answer, and an alert or park at its root
+//! by `yardd`'s resolving `event` (console-api.md, The
 //! board). `closed` rows written before t-695 stay in the table and are
 //! left out of every read.
 //!
@@ -41,11 +41,6 @@ pub enum PostKind {
     /// A fact about a topic, such as a placement: written by `yardd`
     /// only, inside a topic. It subscribes no one and starts nothing.
     Event,
-    /// A role's session asks the owner for a tool call (harness.md,
-    /// Amendment 2026-12-05): written by `yardd` only, from the role to the
-    /// owner. It opens a topic in Needs you until the request is answered
-    /// or expires, which closes it.
-    Permission,
 }
 
 impl PostKind {
@@ -61,18 +56,13 @@ impl PostKind {
             PostKind::Due => "due",
             PostKind::Park => "park",
             PostKind::Event => "event",
-            PostKind::Permission => "permission",
         }
     }
 
-    /// A question, a plain post or a permission: the kinds whose root
-    /// opens a topic. A park opens none: its notice goes to its taker in no
+    /// A question or a plain post: the kinds whose root opens a topic. A park opens none: its notice goes to its taker in no
     /// thread (console-api.md, "A stop's notice").
     pub(super) fn opens_topic(self) -> bool {
-        matches!(
-            self,
-            PostKind::Question | PostKind::Post | PostKind::Permission
-        )
+        matches!(self, PostKind::Question | PostKind::Post)
     }
 }
 
@@ -388,14 +378,12 @@ impl Topic {
 
     /// What in the open thread waits on `name` (console-api.md, The board,
     /// Needs you): the oldest of a question to it with no answer, and a
-    /// root to it that is an alert `yardd` has not resolved. A permission
-    /// request's thread is never in it, whatever it holds: its card is gone
-    /// and the thread is shown nowhere (t-1184, D-1184-1). `None` on a
+    /// root to it that is an alert `yardd` has not resolved. `None` on a
     /// closed thread. A park is in Needs you by
     /// [`Store::parks`], not by a thread: a park thread of old is not
     /// counted twice.
     pub fn needs(&self, name: &str) -> Option<&Post> {
-        if !self.open || self.root.kind == PostKind::Permission {
+        if !self.open {
             return None;
         }
         let resolved = self.resolved;
@@ -478,7 +466,7 @@ pub fn check_title(title: &str) -> Result<String, String> {
 
 /// The question an answer answers: the question inside the topic its
 /// `reply_to` names, else the root.
-fn answered_by(answer: &Post, root: &Post, replies: &[Post]) -> i64 {
+pub(super) fn answered_by(answer: &Post, root: &Post, replies: &[Post]) -> i64 {
     replies
         .iter()
         .find(|post| Some(post.id) == answer.reply_to && post.kind == PostKind::Question)
@@ -504,8 +492,8 @@ pub(super) const CLOSES: &str = "((c.kind = 'answer' AND NOT EXISTS
      (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
      OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved'))";
 
-/// The detail of the `event` from `yardd` that resolves a thread's alert,
-/// park or permission request when its cause ends (console-api.md, "When
+/// The detail of the `event` from `yardd` that resolves a thread's alert
+/// or park when its cause ends (console-api.md, "When
 /// it ends": the thread shows the clearing line and reads as resolved).
 pub(super) const RESOLVED_DETAIL: &str = "card resolved";
 
@@ -799,7 +787,22 @@ fn json_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<serde_jso
     .transpose()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Decoded payload rows on this test thread, not rows SQLite scans.
+    static POST_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn measured_post_reads<T>(read: impl FnOnce() -> T) -> (T, usize) {
+    POST_READS.with(|count| count.set(0));
+    let result = read();
+    (result, POST_READS.with(|count| count.get()))
+}
+
 pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
+    #[cfg(test)]
+    POST_READS.with(|count| count.set(count.get() + 1));
     let kind: PostKind = parsed(row, 4)?;
     let names = |index: usize| -> rusqlite::Result<Vec<String>> {
         let text: String = row.get(index)?;
@@ -963,6 +966,7 @@ pub use between::{BETWEEN_PAGE, BetweenPage};
 
 mod between;
 mod dm_threads;
+mod nav;
 mod rows;
 mod topics;
 mod write;

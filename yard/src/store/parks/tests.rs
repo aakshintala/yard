@@ -11,6 +11,27 @@ fn park(store: &Store, id: TicketId, reason: &str, seen: &str) -> EventRow {
 }
 
 #[test]
+fn open_ticket_and_park_reads_ignore_closed_park_history() {
+    fn work(closed: usize) -> (usize, usize) {
+        let (mut store, _) = store();
+        for n in 0..closed {
+            let id = ticket(&store, &format!("old {n}"), &[]).id;
+            park(&store, id, "ci_failed", "old");
+            store.close_ticket(id).unwrap();
+        }
+        let open = ticket(&store, "open", &[]).id;
+        park(&store, open, "ci_failed", "current");
+        let counted = crate::store::testing::count_work(&mut store);
+        assert_eq!(store.open_tickets().unwrap().len(), 1);
+        assert_eq!(store.parks().unwrap().len(), 1);
+        counted.taken()
+    }
+    let (small, big) = (work(20), work(200));
+    assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
+}
+
+#[test]
 fn a_park_moved_to_an_activating_role_wakes_it_with_no_thread() {
     let (store, _) = store();
     let mut routing = ParkRouting::default();
@@ -543,7 +564,7 @@ fn a_ticket_that_closes_while_parked_ends_its_park() {
     assert!(store.open_park(id).unwrap().is_some());
     store.claim(id, "lane-a", lease).unwrap();
     store
-        .finish_ticket(held(id), |_| {
+        .finish_ticket(held(id), None, |_| {
             Ok(("after_merge.done".to_string(), json!({})))
         })
         .unwrap();

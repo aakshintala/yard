@@ -205,6 +205,30 @@ pub struct Jobs {
         deserialize_with = "keep_days_at_least_one"
     )]
     pub session_keep_days: u64,
+    /// Maximum number of files kept from a helper's output directory.
+    #[serde(
+        default = "default_output_max_files",
+        deserialize_with = "positive_output_limit"
+    )]
+    pub output_max_files: u64,
+    /// Maximum size of one helper output file, in MB.
+    #[serde(
+        default = "default_output_max_mb",
+        deserialize_with = "positive_output_limit"
+    )]
+    pub output_max_mb: u64,
+    /// Maximum combined size of helper output files, in MB.
+    #[serde(
+        default = "default_output_total_mb",
+        deserialize_with = "positive_output_limit"
+    )]
+    pub output_total_mb: u64,
+    /// Days to retain helper outputs on yardd's host.
+    #[serde(
+        default = "default_output_keep_days",
+        deserialize_with = "positive_output_limit"
+    )]
+    pub output_keep_days: u64,
     /// The transcript size, in tokens, under which a session past its
     /// harness's cache TTL is still resumed; over it a fresh session starts
     /// with a handoff (`docs/design/pipeline.md`, section 4, "The
@@ -228,6 +252,29 @@ pub struct Jobs {
     /// The same while a tool the model called runs. At least 1.
     #[serde(default = "default_tool_idle_secs")]
     pub tool_idle_secs: u64,
+}
+
+fn default_output_max_files() -> u64 {
+    40
+}
+fn default_output_max_mb() -> u64 {
+    4
+}
+fn default_output_total_mb() -> u64 {
+    32
+}
+fn default_output_keep_days() -> u64 {
+    7
+}
+
+fn positive_output_limit<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u64, D::Error> {
+    use serde::de::Error;
+    match u64::deserialize(deserializer)? {
+        0 => Err(D::Error::custom("output limit must be at least 1")),
+        value => Ok(value),
+    }
 }
 
 fn default_idle_secs() -> u64 {
@@ -338,11 +385,15 @@ impl Models {
             .as_deref()
     }
 
-    /// The list of a `kind` job, by tier; `None` for a kind with none.
+    /// The list of a `kind` job, by tier; `None` for a kind with none. A
+    /// plan job runs on the build list and a plan-verify job on the verify
+    /// list, unless its node names another (`docs/design/models.md`,
+    /// section 1).
     pub fn of(&self, kind: JobKind) -> Option<&Step> {
         Some(match kind {
             JobKind::Diagnose => &self.diagnose,
-            JobKind::Build => &self.build,
+            JobKind::Build | JobKind::Plan => &self.build,
+            JobKind::PlanVerify => &self.verify,
             JobKind::Review => &self.review,
             JobKind::Behaviour => &self.behaviour,
             JobKind::Questions => &self.questions,
