@@ -28,7 +28,17 @@ const DAY_MS: i64 = 86_400_000;
 const WINDOW_BUILDS: &str =
     "SELECT repo, host, kind, waited_ms, taken_ms, freed_ms, run_ms, base_ms,
     peak_mem_mb, rerun_peak_mem_mb, base_peak_mem_mb, claimed_ms, test_peak_mem_mb, test_disk_mb
-    FROM builds WHERE taken_ms <= ?1 AND (freed_ms IS NULL OR freed_ms >= ?2) ORDER BY id";
+    FROM builds INDEXED BY builds_freed_taken WHERE freed_ms IS NULL AND taken_ms <= ?1
+    UNION ALL
+    SELECT repo, host, kind, waited_ms, taken_ms, freed_ms, run_ms, base_ms,
+    peak_mem_mb, rerun_peak_mem_mb, base_peak_mem_mb, claimed_ms, test_peak_mem_mb, test_disk_mb
+    FROM builds INDEXED BY builds_freed_taken WHERE freed_ms >= ?2 AND taken_ms <= ?1";
+
+const MERGED_CHECK_COUNTS: &str =
+    "SELECT repo, host, COUNT(*) FROM builds INDEXED BY builds_check_ticket
+    WHERE kind = 'check' AND ticket IN
+        (SELECT ticket_id FROM events WHERE name = 'merge.done' AND at >= ?1)
+    GROUP BY repo, host, ticket";
 
 mod cache;
 
@@ -292,12 +302,7 @@ impl Store {
         let now = self.now().0;
         let since = now - BUILD_DAYS * DAY_MS;
         // Checks for tickets merged in the window include checks before it.
-        let mut counts = self.conn.prepare(
-            "SELECT repo, host, COUNT(*) FROM builds
-             WHERE kind = 'check' AND ticket IN
-                 (SELECT ticket_id FROM events WHERE name = 'merge.done' AND at >= ?1)
-             GROUP BY repo, host, ticket",
-        )?;
+        let mut counts = self.conn.prepare(MERGED_CHECK_COUNTS)?;
         let mut per_group: BTreeMap<(String, String), Vec<i64>> = BTreeMap::new();
         for count in counts.query_map([since], |row| {
             Ok((

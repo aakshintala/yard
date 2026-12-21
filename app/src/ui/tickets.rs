@@ -427,6 +427,7 @@ fn refreshed(st: &mut State, uid: u64, page: Option<(Vec<Ticket>, Option<String>
     // A failed read keeps the pages it has.
     let Some((mut list, next)) = page else { return };
     let old_cursor = t.next_before.clone();
+    let overlaps = t.closed.iter().any(|old| list.iter().any(|new| new.id == old.id));
     let kept: Vec<Ticket> = std::mem::take(&mut t.closed)
         .into_iter()
         .filter(|x| !list.iter().any(|n| n.id == x.id))
@@ -434,8 +435,10 @@ fn refreshed(st: &mut State, uid: u64, page: Option<(Vec<Ticket>, Option<String>
         .collect();
     t.next_before = if next.is_none() {
         None
-    } else if kept.is_empty() {
+    } else if !overlaps {
         next
+    } else if kept.is_empty() {
+        old_cursor.map(|_| next.expect("next is present"))
     } else {
         old_cursor.map(|cursor| {
             if kept.iter().any(|x| x.id == cursor) {

@@ -625,14 +625,21 @@ fn refreshed_first_page_keeps_exhausted_cursor_after_all_old_pages_were_read() {
     rt.update(|st, _| {
         let uid = top(st).unwrap().uid;
         let t = find(st, uid).unwrap();
-        t.closed = vec![ticket(1)];
+        t.closed = (1..=60).rev().map(ticket).collect();
         t.closed_read = true;
         t.next_before = None;
         refreshed(
             st,
             uid,
-            Some((vec![ticket(100), ticket(51)], Some("t-51".into()))),
+            Some(((62..=111).rev().map(ticket).collect(), Some("t-62".into()))),
         );
+        assert_eq!(find(st, uid).unwrap().next_before.as_deref(), Some("t-62"));
+        paged(st, uid, Some(((12..=61).rev().map(ticket).collect(), Some("t-12".into()))));
+        assert_eq!(find(st, uid).unwrap().closed.iter().filter(|t| t.id == "t-61").count(), 1);
+        let t = find(st, uid).unwrap();
+        t.closed = (1..=50).rev().map(ticket).collect();
+        t.next_before = None;
+        refreshed(st, uid, Some(((1..=50).rev().map(ticket).collect(), Some("t-1".into()))));
         assert_eq!(find(st, uid).unwrap().next_before, None);
     });
 }

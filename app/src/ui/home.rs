@@ -443,8 +443,7 @@ fn reread(st: &mut State) {
             return;
         };
         home.reading = None;
-        home.busy = false;
-        home.inbox_busy = false;
+        finish_pull(home);
         if answer.is_ok() {
             home.down = false;
             home.fails = 0;
@@ -518,10 +517,19 @@ fn reread(st: &mut State) {
     );
 }
 
+/// Clear a pull only when every read in its pass has landed or failed.
+fn finish_pull(home: &mut Home) {
+    if home.reading.is_none() && !home.needs_pending && !home.unread_pending {
+        home.busy = false;
+        home.inbox_busy = false;
+    }
+}
+
 /// Needs you's read of this pass landed (`None`: it failed and the last list stays).
 fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
     let Some(home) = find(st) else { return };
     home.needs_pending = false;
+    finish_pull(home);
     let Read::Ready(lists) = &mut home.read else {
         home.early.needs = Some(got);
         return;
@@ -538,6 +546,7 @@ fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
 fn unread_landed(st: &mut State, got: Option<Vec<Unread>>) {
     let Some(home) = find(st) else { return };
     home.unread_pending = false;
+    finish_pull(home);
     let Read::Ready(lists) = &mut home.read else {
         home.early.unread = Some(got);
         return;
@@ -1964,6 +1973,29 @@ mod tests {
         assert!(read(&mut rt, |st| !home_settled(st)));
         fake.release_reads();
         until(&mut rt, home_settled);
+    }
+
+    #[test]
+    fn pull_remains_busy_until_held_parts_land() {
+        for inbox in [false, true] {
+            for path in ["/api/needs-you", "/api/inbox"] {
+                let fake = Arc::new(Fake::console());
+                let mut rt = runtime(&fake, kept(KEPT), PHONE);
+                rt.update(|st, _| refresh(st));
+                until(&mut rt, home_settled);
+                fake.hold_reads(path);
+                rt.update(|st, _| assert!(begin_pull(st, inbox)));
+                until(&mut rt, |st| matches!(st.top(), Screen::Home(h)
+                    if h.reading.is_none() && (h.needs_pending || h.unread_pending)));
+                assert!(read(&mut rt, |st| matches!(st.top(), Screen::Home(h)
+                    if if inbox { h.inbox_busy } else { h.busy })));
+                rt.update(|st, _| assert!(!begin_pull(st, inbox)));
+                fake.release_reads();
+                until(&mut rt, home_settled);
+                assert!(read(&mut rt, |st| matches!(st.top(), Screen::Home(h)
+                    if !h.busy && !h.inbox_busy)));
+            }
+        }
     }
 
     #[test]
