@@ -13,23 +13,6 @@ fn call1_line(role: &str, hours: u32, average: Option<f64>, count: i64) -> Strin
     )
 }
 
-#[cfg(test)]
-mod call1_tests {
-    use super::call1_line;
-
-    #[test]
-    fn reports_the_window_average_and_number_counted() {
-        assert_eq!(
-            call1_line("coordinator", 24, Some(123.5), 2),
-            "coordinator fresh activations, last 24h: call-1 cache write average 123.5 tokens (2 counted)"
-        );
-        assert_eq!(
-            call1_line("design", 4, None, 0),
-            "design fresh activations, last 4h: call-1 cache write average - tokens (0 counted)"
-        );
-    }
-}
-
 /// One line of `yard activation cost`: the activations' figures, then the
 /// long session's recorded day. An unknown figure prints as `-`.
 pub fn cost_line(day: &crate::store::CostDay) -> String {
@@ -524,4 +507,21 @@ pub(super) fn activation_command(
         "lessons_left_out": brief.lessons_left_out,
     });
     Output::raw(value, text)
+}
+
+#[cfg(test)]
+mod call1_tests {
+    use super::call1_line;
+
+    #[test]
+    fn reports_the_window_average_and_number_counted() {
+        assert_eq!(
+            call1_line("coordinator", 24, Some(123.5), 2),
+            "coordinator fresh activations, last 24h: call-1 cache write average 123.5 tokens (2 counted)"
+        );
+        assert_eq!(
+            call1_line("design", 4, None, 0),
+            "design fresh activations, last 4h: call-1 cache write average - tokens (0 counted)"
+        );
+    }
 }
