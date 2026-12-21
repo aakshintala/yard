@@ -1609,7 +1609,8 @@ impl RemoteJobRunner {
             }
             let bytes = serde_json::to_vec(manifest).map_err(|e| failed(e.to_string()))?;
             let temp = outputs.join(format!(".outputs.{}.tmp", std::process::id()));
-            fs::write(&temp, bytes).and_then(|()| fs::rename(&temp, outputs.join("outputs.json")))
+            fs::write(&temp, bytes)
+                .and_then(|()| fs::rename(&temp, outputs.join("outputs.json")))
                 .map_err(|e| failed(format!("output manifest: {e}")))?;
         }
         // Last, so a copy made in part is not taken as whole: the mark that
@@ -1682,7 +1683,10 @@ fn copy(
             .decode(&fetched.data)
             .map_err(|e| failed(format!("a fetch reply: {e}")))?;
         if data.len() as u64 > max {
-            return Err(failed(format!("fetch {key} {}: reply exceeds requested size", file.name)));
+            return Err(failed(format!(
+                "fetch {key} {}: reply exceeds requested size",
+                file.name
+            )));
         }
         out.write_all(&data).map_err(|e| io(&temp, e))?;
         offset += data.len() as u64;
