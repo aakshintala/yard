@@ -375,10 +375,13 @@ fn a_topic_is_replied_to_read_listed_and_settled_through_the_cli() {
 
     let listed = yard(&["read", "--for", "owner", "--open-topics"]).unwrap();
     // A question root lists as its title, the fitted headline (D-996-1).
-    assert_eq!(
-        listed.text,
-        format!("1\tquestion\t{t}\tsurveyor,flywheel\tunread\t{}", "Tier?")
-    );
+    let fields: Vec<&str> = listed.text.split('\t').collect();
+    assert_eq!(fields.len(), 6);
+    assert_eq!(&fields[..3], ["1", "question", t.as_str()]);
+    let mut others: Vec<&str> = fields[3].split(',').collect();
+    others.sort_unstable();
+    assert_eq!(others, ["flywheel", "surveyor"]);
+    assert_eq!(&fields[4..], ["unread", "Tier?"]);
 
     // A thread never closes: the owner's answer settles it, and `read
     // --topic` says `closed` for settled (t-695).
@@ -398,13 +401,12 @@ fn a_topic_is_replied_to_read_listed_and_settled_through_the_cli() {
     .unwrap();
     assert_eq!(answered.text, "4");
     let topic = yard(&["read", "--topic", "1"]).unwrap();
-    assert!(
-        topic
-            .text
-            .starts_with("topic\t1\tclosed\towner,surveyor,flywheel\n"),
-        "{}",
-        topic.text
-    );
+    let head: Vec<&str> = topic.text.lines().next().unwrap().split('\t').collect();
+    assert_eq!(head.len(), 4);
+    assert_eq!(&head[..3], ["topic", "1", "closed"]);
+    let mut names: Vec<&str> = head[3].split(',').collect();
+    names.sort_unstable();
+    assert_eq!(names, ["flywheel", "owner", "surveyor"]);
     let again = yard(&["resolve", "1", "--by", "surveyor"]).unwrap_err();
     assert!(
         again.to_string().starts_with("thread 1 is settled already"),

@@ -1118,6 +1118,15 @@ impl Console {
         let config = self.config.get();
         let store = Store::open_configured(&config, self.clock.clone())?;
         timing::mark("store open");
+        self.system_from_store(config, store)
+    }
+
+    /// Assemble the system response using the store opened for this request.
+    fn system_from_store(
+        &self,
+        config: Arc<crate::config::Config>,
+        store: Store,
+    ) -> Result<Value, crate::store::StoreError> {
         let state = self.shared.lock().clone();
         timing::mark("state lock");
         let run = store.yardd_run_now()?;
