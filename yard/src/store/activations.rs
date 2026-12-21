@@ -566,6 +566,24 @@ impl Store {
         {
             return Ok(());
         }
+        if post.sender == YARDD
+            && let Some(root) = post.topic
+            && self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM alert_delivery WHERE post = ?1)",
+                [root],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(());
+        }
+        if post.sender == YARDD
+            && post.kind == PostKind::Alert
+            && self.activating(&post.addressee).is_some()
+            && post.topic.is_none()
+        {
+            self.track_alert_delivery(post.id, &post.addressee)?;
+            return Ok(());
+        }
         let subject = |kind| Subject::of(kind, Some(post.id));
         // A role with no daily budget is started only by the owner's post.
         let startable = |role: &str| {
@@ -904,7 +922,7 @@ impl Store {
                 let commitment = self.commitment(id)?;
                 self.commitment_ticket(&commitment)?
             }
-            (SubjectKind::Improve, None) => None,
+            (SubjectKind::Alerts, Some(_)) | (SubjectKind::Improve, None) => None,
             // A status note is about a repo, not a ticket (t-1181).
             (SubjectKind::Status, Some(id)) => {
                 self.status_note(id)?;
@@ -1035,6 +1053,29 @@ impl Store {
         Ok(used.saturating_add(helpers).max(0) as u64)
     }
 
+    /// End a queued alert batch that has no current members at launch.
+    pub fn skip_empty_alert_activation(&self, id: i64) -> Result<bool, StoreError> {
+        let tx = self.transaction()?;
+        let row = self.activation(id)?;
+        let subject = row.subject()?;
+        if row.state != ActivationState::Queued || subject.kind != SubjectKind::Alerts {
+            return Ok(false);
+        }
+        let Some(batch) = subject.id else {
+            return Ok(false);
+        };
+        if !self.current_alert_batch_members(batch)?.is_empty() {
+            return Ok(false);
+        }
+        self.conn.execute(
+            "UPDATE activations SET state = 'ended', end_reason = 'settled', ended_at = ?2, again = 0 WHERE id = ?1 AND state = 'queued'",
+            params![id, self.now().0],
+        )?;
+        self.end_alert_batch(batch)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// The queued activations that may start now, in `queued_at` order
     /// (section 5): none on a subject or, for the same role, a ticket that
     /// has one running or ahead of it in the queue; at most `max_parallel`
@@ -1068,6 +1109,12 @@ impl Store {
                     "UPDATE activations SET state = 'ended', end_reason = 'settled', ended_at = ?2, again = 0 WHERE id = ?1",
                     params![row.id, self.now().0],
                 )?;
+                if let Ok(subject) = row.subject()
+                    && subject.kind == SubjectKind::Alerts
+                    && let Some(batch) = subject.id
+                {
+                    self.end_alert_batch(batch)?;
+                }
                 continue;
             }
             let subject = (row.role.clone(), row.subject.clone());
@@ -1334,6 +1381,12 @@ impl Store {
                 return Err(StoreError::Activation(format!("A-{id} has already ended")));
             }
             ActivationState::Queued => {
+                let subject = row.subject()?;
+                if subject.kind == SubjectKind::Alerts
+                    && let Some(batch) = subject.id
+                {
+                    self.end_alert_batch(batch)?;
+                }
                 self.conn.execute(
                     "UPDATE activations SET state = 'ended', end_reason = 'stopped', ended_at = ?2
                      WHERE id = ?1",
@@ -1470,6 +1523,8 @@ impl Store {
             }));
         }
         Ok(match subject.kind {
+            SubjectKind::Alerts => (!self.current_alert_batch_members(id)?.is_empty())
+                .then(|| "the alert batch still has current unanswered alerts".to_string()),
             SubjectKind::Park => match row.ticket {
                 Some(ticket) if self.park_still_parked(ticket, id)? => Some(format!(
                     "{ticket}'s park is still open: unpark it, answer it, or close the ticket"
@@ -1554,14 +1609,6 @@ impl Store {
             Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
         };
         self.activation_host_ended(reason, ended)?;
-        if reason == EndReason::Settled
-            && let Ok(subject) = row.subject()
-            && subject.kind == SubjectKind::Post
-            && let Some(post) = subject.id
-            && self.alert_answered(&row.role, post, Some(row.id))?
-        {
-            self.resolve_answered_alert(&row, post)?;
-        }
         let now = self.now();
         let figure = |value: Option<u64>| value.map(|value| value as i64);
         self.conn.execute(
@@ -1618,6 +1665,22 @@ impl Store {
             }
             _ => None,
         };
+        if subject.kind == SubjectKind::Alerts {
+            if let Some(writes) = &writes {
+                let (card, more) = super::alerts::writes_list::compacted_card(
+                    &row.role,
+                    id,
+                    self.subject_words(subject, row.ticket)?,
+                    writes,
+                );
+                let post = self.write_card(PostKind::Alert, &row.role, row.ticket, None, &card)?;
+                self.continue_card(&post, &more)?;
+            }
+            self.end_alert_batch(subject.id.unwrap_or_default())?;
+            let row = self.activation(id)?;
+            tx.commit()?;
+            return Ok(row);
+        }
         // While a live session is attached to its thread, nothing starts
         // for it: no restart and no follow-up (section 8).
         let attached = self.thread_attached(&row)?;
@@ -1785,15 +1848,18 @@ impl Store {
             SubjectKind::Topic | SubjectKind::Post => {
                 let post = self.post(id)?;
                 let root = post.topic.unwrap_or(id);
+                let yardd_alert = subject.kind == SubjectKind::Post
+                    && post.kind == PostKind::Alert
+                    && post.sender == YARDD
+                    && post.addressee == row.role;
                 self.refuse_settled(root).is_err()
-                    || (subject.kind == SubjectKind::Post
-                        && self.alert_answered(&row.role, id, Some(row.id))?)
-                    || self.conn.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                    || (!yardd_alert
+                        && self.conn.query_row(
+                            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
                                         AND (reply_to = ?2 OR topic = ?2))",
-                        params![row.role, id],
-                        |row| row.get(0),
-                    )?
+                            params![row.role, id],
+                            |row| row.get(0),
+                        )?)
             }
             SubjectKind::Park => match row.ticket {
                 Some(ticket) => self.conn.query_row(
@@ -1808,6 +1874,7 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Done | CommitmentState::Dropped
             ),
+            SubjectKind::Alerts => self.current_alert_batch_members(id)?.is_empty(),
             SubjectKind::Due | SubjectKind::Improve | SubjectKind::Status => false,
         })
     }
@@ -1826,64 +1893,6 @@ impl Store {
             }
             _ => false,
         })
-    }
-
-    /// Whether `role` has answered alert `id` (D-1269-1): `id` is an alert
-    /// `yardd` sent `role`, the first or a copy, and since it was written
-    /// the role posted on its ticket, recorded an unpark, a stop, a settle
-    /// or a close request on that ticket, or, from `activation` (the one
-    /// woken on it), posted anywhere: a reply in a related ticket's thread
-    /// answers it too (t-1269). An answered alert wakes its role no more;
-    /// it is resolved only as before, so a condition alert stays open until
-    /// `yardd` sees its cause end.
-    fn alert_answered(
-        &self,
-        role: &str,
-        id: i64,
-        activation: Option<i64>,
-    ) -> Result<bool, StoreError> {
-        let post = self.post(id)?;
-        if post.kind != PostKind::Alert || post.sender != YARDD || post.addressee != role {
-            return Ok(false);
-        }
-        let ticket = post.ticket.map(|ticket| ticket.0);
-        Ok(self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
-                            AND ((?3 IS NOT NULL AND ticket = ?3)
-                                 OR (?4 IS NOT NULL AND activation = ?4)))
-                 OR EXISTS (SELECT 1 FROM events WHERE ?3 IS NOT NULL AND ticket_id = ?3
-                            AND at >= ?5
-                            AND name IN ('unparked', 'job.stopped', 'findings.settled',
-                                         'close.requested')
-                            AND json_extract(payload, '$.by') = ?1)",
-            params![role, id, ticket, activation, post.at.0],
-            |row| row.get(0),
-        )?)
-    }
-
-    /// Resolve an answered alert when its role may close it. A condition
-    /// alert whose cause is still open stays open (D-1269-1).
-    fn resolve_answered_alert(&self, row: &Activation, id: i64) -> Result<(), StoreError> {
-        let post = self.post(id)?;
-        if post.topic.is_some() || self.refuse_settled(id).is_err() || row.role == OWNER {
-            return Ok(());
-        }
-        match self.check_alert_close(&post, &row.role) {
-            Ok(()) => {}
-            Err(StoreError::Board(_)) => return Ok(()),
-            Err(error) => return Err(error),
-        }
-        let latest: i64 = self.conn.query_row(
-            "SELECT COALESCE(MAX(id), 0) FROM posts WHERE topic = ?1 OR id = ?1",
-            [id],
-            |row| row.get(0),
-        )?;
-        let text = match post.ticket {
-            Some(ticket) => format!("answered on {ticket}"),
-            None => "answered".to_string(),
-        };
-        self.resolve_topic_seen(id, &row.role, Some(&text), Some(latest))?;
-        Ok(())
     }
 
     /// Section 3's end reason of a job that exited.
@@ -1973,7 +1982,16 @@ impl Store {
             {
                 true
             }
-            SubjectKind::Post if self.alert_answered(&row.role, id, Some(row.id))? => true,
+            SubjectKind::Post
+                if {
+                    let post = self.post(id)?;
+                    post.kind == PostKind::Alert
+                        && post.sender == YARDD
+                        && post.addressee == row.role
+                } =>
+            {
+                return Ok(EndReason::Unsettled);
+            }
             SubjectKind::Post => self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
                                 AND (reply_to = ?2 OR topic = ?2))
@@ -1997,6 +2015,7 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Done | CommitmentState::Dropped
             ),
+            SubjectKind::Alerts => self.current_alert_batch_members(id)?.is_empty(),
             SubjectKind::Improve | SubjectKind::Status => true,
         };
         if !settled && (self.awaits_opened_topic(row)? || self.awaits_its_writes(row)?) {

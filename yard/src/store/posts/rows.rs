@@ -394,6 +394,16 @@ impl Store {
     /// with no recipients recorded, written before they were, is judged by
     /// the current subscriptions. `all` reads the posts addressed to `all`.
     pub fn read_posts(&self, filter: &PostFilter<'_>) -> Result<Vec<Post>, StoreError> {
+        self.read_posts_since(filter, None)
+    }
+
+    /// A board read whose time window is applied before payloads are
+    /// decoded, for the console's recent alerts.
+    pub(crate) fn read_posts_since(
+        &self,
+        filter: &PostFilter<'_>,
+        since: Option<Timestamp>,
+    ) -> Result<Vec<Post>, StoreError> {
         if filter.addressee != "all" {
             check_name(filter.addressee)?;
         }
@@ -433,6 +443,7 @@ impl Store {
                     ELSE p.addressee IN (?1, 'all')
                     END)
                AND p.id > ?2
+               AND (?7 IS NULL OR p.at >= ?7)
                AND p.kind <> 'closed'
                AND {kind_clause}
                AND (?4 = 0 OR (p.topic IS NULL AND p.addressee = 'owner'
@@ -447,6 +458,7 @@ impl Store {
                 i64::from(filter.open_questions),
                 serde_json::to_string(&self.routing.roles)?,
                 OWNER,
+                since.map(|at| at.0),
             ],
             row_post,
         )?;

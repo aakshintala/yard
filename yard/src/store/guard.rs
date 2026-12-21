@@ -265,16 +265,7 @@ impl Store {
             return Ok(Vec::new());
         };
         let tx = self.join()?;
-        let new: Vec<i64> = self
-            .repo_decisions_since(None, seen)?
-            .iter()
-            .map(|(post, _)| post.id)
-            .collect();
-        let decisions = self
-            .repo_decisions(None, None)?
-            .into_iter()
-            .filter(|decision| new.contains(&decision.post.id))
-            .collect();
+        let decisions = self.repo_decisions_matching(None, None, None, Some(seen), false)?;
         self.conn.execute(
             "UPDATE activations SET seen_at = ?2 WHERE id = ?1",
             params![id, self.horizon()?],

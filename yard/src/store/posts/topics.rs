@@ -5,11 +5,25 @@ use crate::store::YARDD;
 use rusqlite::OptionalExtension;
 
 impl Store {
-    /// Every topic, open or closed, whoever its subscribers are, oldest
-    /// first.
-    // debt: reads every topic with its posts; read a page in SQL once the
-    // board holds thousands of topics.
+    /// Every topic for tests and diagnostics that explicitly need the whole
+    /// board. Request paths use `visit_topics` or metadata-only queries.
+    #[cfg(test)]
     pub fn all_topics(&self) -> Result<Vec<Topic>, StoreError> {
+        let mut topics = Vec::new();
+        self.visit_topics(|topic| {
+            topics.push(topic);
+            Ok(())
+        })?;
+        Ok(topics)
+    }
+
+    /// Visit one topic at a time in a read snapshot. The visitor must not
+    /// retain unrelated reply vectors: list reads keep only their page or
+    /// serialize the rows they actually return.
+    pub(crate) fn visit_topics(
+        &self,
+        mut visit: impl FnMut(Topic) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
         // A read transaction, or the caller's own: Mark all read reads every
         // topic inside its write.
         let _snapshot = match self.conn.is_autocommit() {
@@ -19,19 +33,15 @@ impl Store {
             )?),
             false => None,
         };
-        let roots: Vec<Post> = self
-            .conn
-            .prepare(&format!(
-                "SELECT {COLUMNS} FROM posts r WHERE r.topic IS NULL
-                   AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
-                 ORDER BY r.id"
-            ))?
-            .query_map([], row_post)?
-            .collect::<Result<_, _>>()?;
-        roots
-            .into_iter()
-            .map(|root| self.read_topic(root))
-            .collect()
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM posts r WHERE r.topic IS NULL
+               AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
+             ORDER BY r.id"
+        ))?;
+        for root in statement.query_map([], row_post)? {
+            visit(self.read_topic(root?)?)?;
+        }
+        Ok(())
     }
 
     /// The roots of the topics that continue the topic of root `root`:

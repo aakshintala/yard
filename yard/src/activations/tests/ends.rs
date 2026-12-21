@@ -619,9 +619,8 @@ fn a_job_the_supervisor_cancelled_while_yardd_was_down_ends_as_a_timeout() {
     assert_eq!(h.row(restart).retry_of, Some(id));
 }
 
-/// t-1269: a role that answers an alert in a related ticket's thread, not
-/// the alert's own, leaves the alert open: the activation ends `unsettled`
-/// and a second one is started on the same alert.
+/// A reply on a related ticket answers no batch member: the batch ends
+/// unsettled and starts nothing until the next clock sweep.
 #[test]
 fn a_reply_outside_the_alerts_thread_starts_no_second_activation() {
     let mut h = harness("");
@@ -637,13 +636,15 @@ fn a_reply_outside_the_alerts_thread_starts_no_second_activation() {
         body: "t-1 stalled".to_string(),
     };
     h.store.new_post(&alert).unwrap();
+    let ms = 600_000 - h.store.now().0.rem_euclid(600_000);
+    h.clock.advance(Duration::from_millis(ms as u64));
     let [id] = h.tick().try_into().unwrap();
     h.writing(Some(id));
     h.post_on(ROLE, "surveyor", t2);
     h.writing(None);
     h.jobs.hold(false);
     assert!(h.tick().is_empty());
-    assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
+    assert_eq!(h.row(id).end_reason, Some(EndReason::Unsettled));
     assert!(h.tick().is_empty());
     assert_eq!(h.rows().len(), 1);
 }

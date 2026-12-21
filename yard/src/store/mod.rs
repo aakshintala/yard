@@ -91,6 +91,8 @@ mod overrides;
 mod owner;
 mod owner_rulings;
 pub use owner_rulings::OwnerRuling;
+#[cfg(test)]
+mod board_memory_tests;
 mod owner_said;
 mod park_offers;
 mod park_waits;
@@ -101,6 +103,8 @@ mod pickups;
 mod pictures;
 pub mod pipeline_stats;
 mod posts;
+#[cfg(test)]
+pub(crate) use posts::measured_post_reads;
 mod push;
 mod question_card;
 mod quota;

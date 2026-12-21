@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use super::tickets::repo_name;
 use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
 use crate::store::{
-    DmMarks, OWNER, Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError,
-    TicketState, Topic, Work, resolves,
+    DmMarks, OWNER, Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError, Topic,
+    Work, resolves,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -22,7 +22,9 @@ pub mod channel;
 mod cost_tests;
 pub mod dm;
 pub mod inbox;
+mod nav;
 pub mod search;
+pub use nav::nav;
 
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;
@@ -257,12 +259,20 @@ fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
 
 /// `GET /api/needs-you`.
 pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
+<<<<<<< HEAD
     needs_you_with(store, &live_threads(store)?)
 }
 
 /// [`needs_you`] over `live`, the request's [`live_threads`].
 fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
     let all = store.open_topics(OWNER)?;
+=======
+    let all = store
+        .owner_needs_roots(true)?
+        .into_iter()
+        .map(|root| store.topic(root))
+        .collect::<Result<Vec<_>, _>>()?;
+>>>>>>> 651fe59b24ab2444843429b45d7b29e58671da97
     // The sender of the oldest post that waits on the owner: the one that
     // has waited longest; `yardd` for its own alert.
     let asked_by: BTreeMap<i64, Option<String>> = all
@@ -273,7 +283,10 @@ fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
         })
         .collect();
     let open = shown(all);
+<<<<<<< HEAD
     let thread_of = |root: i64| live.iter().find(|thread| thread.topic.root.id == root);
+=======
+>>>>>>> 651fe59b24ab2444843429b45d7b29e58671da97
     let mut owed: Vec<&Topic> = open
         .iter()
         .filter(|topic| topic.needs(OWNER).is_some())
@@ -285,13 +298,8 @@ fn needs_you_with(store: &Store, live: &[Thread]) -> Result<Value, StoreError> {
             let mut value = summary(store, topic)?;
             value["asked_by"] = json!(asked_by.get(&topic.root.id));
             value["work"] = json!(store.work_of(topic.root.id)?.map(|work| work.slug));
-            match thread_of(topic.root.id) {
-                Some(thread) => inbox::direct(store, thread, false, &mut value)?,
-                None => {
-                    value["direct_role"] = Value::Null;
-                    value["direct_thread"] = Value::Null;
-                }
-            }
+            let thread = Thread::read(store, topic.clone())?;
+            inbox::direct(store, &thread, false, &mut value)?;
             Ok(value)
         })
         .collect::<Result<Vec<_>, StoreError>>()?;
@@ -334,14 +342,26 @@ fn owner_parks(store: &Store) -> Result<Vec<crate::store::Park>, StoreError> {
 /// once. An alert post has no state yet, so each is `open`.
 fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
     let since = Timestamp(store.now().0 - ALERT_WINDOW_MS);
+<<<<<<< HEAD
     let posts = store.read_posts(&PostFilter {
         addressee: OWNER,
         after: store.post_id_before(since)?,
         kind: Some(PostKind::Alert),
         open_questions: false,
     })?;
+=======
+    let posts = store.read_posts_since(
+        &PostFilter {
+            addressee: OWNER,
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        },
+        Some(since),
+    )?;
+>>>>>>> 651fe59b24ab2444843429b45d7b29e58671da97
     let mut alerts = Vec::new();
-    for post in posts.iter().filter(|post| post.at >= since) {
+    for post in &posts {
         if store.is_root(post)? {
             continue;
         }
@@ -367,10 +387,15 @@ fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
 /// its round shows too.
 fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
     let mut alerts = Vec::new();
+<<<<<<< HEAD
     for ticket in store.open_tickets()? {
         if ticket.state == TicketState::Closed {
             continue;
         }
+=======
+    for id in store.round_alert_tickets()? {
+        let ticket = store.ticket(id)?;
+>>>>>>> 651fe59b24ab2444843429b45d7b29e58671da97
         let rows = store.events(ticket.id)?;
         let events: Vec<Event> = rows
             .iter()
@@ -740,6 +765,7 @@ fn cut(text: &str, max: usize) -> (&str, bool) {
     (&text[..end], true)
 }
 
+<<<<<<< HEAD
 /// Threads in started order: a page of [`STARTED_PAGE`] below `before` by
 /// the root's id, oldest first within the page; and the next page's
 /// cursor, the page's smallest root id, when there is one.
@@ -783,6 +809,14 @@ fn threads(store: &Store) -> Result<Vec<Thread>, StoreError> {
         .into_iter()
         .map(|topic| Thread::read(store, topic))
         .collect()
+=======
+/// Visit threads without retaining the board's reply vectors.
+fn visit_threads(
+    store: &Store,
+    mut visit: impl FnMut(Thread) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    store.visit_topics(|topic| visit(Thread::read(store, topic)?))
+>>>>>>> 651fe59b24ab2444843429b45d7b29e58671da97
 }
 
 /// The threads the badge reads (nav, needs-you, inbox) can show, from
@@ -957,53 +991,86 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
                 .ticket
                 .is_none_or(|ticket| ticket.is_some() && topic.root.ticket == ticket)
     };
-    let all = threads(store)?;
-    // A channel's read carries its whole unread count (New replies).
+    let mut listed: Vec<Thread> = Vec::new();
+    let limit = if query.started { STARTED_PAGE } else { PAGE };
+    let mut more = false;
     let channel = match (&query.work, query.general) {
         (Some(slug), _) => Some(channel::Channel::Work(slug.clone())),
         (None, true) => Some(channel::Channel::General),
         (None, false) => None,
     };
-    let unread = channel
-        .map(|channel| channel::unread(store, roles, channel, &all))
-        .transpose()?;
-    let mut listed: Vec<Thread> = all.into_iter().filter(keep).collect();
+    let mut unread = channel::Unread::new(store, roles, channel)?;
+    let has_unread = query.work.is_some() || query.general;
     // The cursor of a page: the id of the post that closed a closed topic,
     // or of the newest post in a list of any state.
     let cursor = |thread: &Thread| match query.state {
         State::Closed => closing(&thread.topic).map_or(0, |post| post.id),
         _ => thread.last().id,
     };
+    let mut open_rows = Vec::new();
+    visit_threads(store, |thread| {
+        unread.add(&thread);
+        if !keep(&thread) {
+            return Ok(());
+        }
+        let key = if query.started {
+            thread.topic.root.id
+        } else {
+            cursor(&thread)
+        };
+        if (query.started || query.state != State::Open)
+            && query.before.is_some_and(|before| key >= before)
+        {
+            return Ok(());
+        }
+        if query.state == State::Open && !query.started {
+            // This view returns every open row. Serialize it now rather
+            // than retaining every topic's replies until the end.
+            open_rows.push((
+                thread.last().at,
+                thread.topic.root.id,
+                thread_summary(store, roles, &thread)?,
+            ));
+        } else {
+            listed.push(thread);
+            listed.sort_by_key(|thread| {
+                Reverse(if query.started {
+                    thread.topic.root.id
+                } else {
+                    cursor(thread)
+                })
+            });
+            if listed.len() > limit {
+                listed.truncate(limit);
+                more = true;
+            }
+        }
+        Ok(())
+    })?;
     let next_before = match query.state {
         _ if query.started => {
-            let (page, next) = started_page(listed, query.before);
-            listed = page;
+            let next = listed
+                .last()
+                .filter(|_| more)
+                .map(|thread| thread.topic.root.id);
+            listed.reverse();
             next
         }
-        State::Open => {
-            listed.sort_by_key(|thread| (thread.last().at, thread.topic.root.id));
-            None
-        }
-        State::Closed | State::Any => {
-            if let Some(before) = query.before {
-                listed.retain(|thread| cursor(thread) < before);
-            }
-            listed.sort_by_key(|thread| Reverse(cursor(thread)));
-            let more = listed.len() > PAGE;
-            listed.truncate(PAGE);
-            match more {
-                true => listed.last().map(cursor),
-                false => None,
-            }
-        }
+        State::Open => None,
+        State::Closed | State::Any => listed.last().filter(|_| more).map(cursor),
     };
-    let topics = listed
-        .iter()
-        .map(|thread| thread_summary(store, roles, thread))
-        .collect::<Result<Vec<_>, _>>()?;
+    open_rows.sort_by_key(|(at, root, _)| (*at, *root));
+    let topics = if query.state == State::Open && !query.started {
+        open_rows.into_iter().map(|(_, _, row)| row).collect()
+    } else {
+        listed
+            .iter()
+            .map(|thread| thread_summary(store, roles, thread))
+            .collect::<Result<Vec<_>, _>>()?
+    };
     let mut value = json!({ "topics": topics, "next_before": next_before });
-    if let Some(unread) = unread {
-        value["unread"] = unread;
+    if has_unread {
+        value["unread"] = unread.json();
     }
     Ok(value)
 }
@@ -1269,17 +1336,18 @@ pub fn direct(
     // The standing topic is Direct with its role by what it is, so it stays
     // in this stream whoever is tagged into it (roles.md section 10; t-1257).
     let standing = store.standing_topic(role)?;
-    let all = threads(store)?;
-    let unread = channel::unread(store, roles, channel::Channel::Role(role.into()), &all)?;
-    let listed: Vec<Thread> = all
-        .into_iter()
-        .filter(|thread| thread.direct_with(role))
-        .collect();
+    let mut unread = channel::Unread::new(store, roles, Some(channel::Channel::Role(role.into())))?;
+    let mut listed: Vec<Thread> = Vec::new();
     // The activity over all its Direct threads, one entry per role as in a
     // thread: `working` first, then the newest `since`, as the conversation
     // should show the latest (D-278-1).
     let mut activity: Vec<(u8, i64, String)> = Vec::new();
-    for thread in &listed {
+    let mut more = false;
+    visit_threads(store, |thread| {
+        unread.add(&thread);
+        if !thread.direct_with(role) && Some(thread.topic.root.id) != standing {
+            return Ok(());
+        }
         for entry in activity_entries(store, &thread.topic)? {
             match activity.iter_mut().find(|(_, _, role)| *role == entry.2) {
                 Some(held) if (entry.0, Reverse(entry.1)) < (held.0, Reverse(held.1)) => {
@@ -1289,11 +1357,24 @@ pub fn direct(
                 None => activity.push(entry),
             }
         }
-    }
+        if before.is_none_or(|before| thread.topic.root.id < before) {
+            listed.push(thread);
+            listed.sort_by_key(|thread| Reverse(thread.topic.root.id));
+            if listed.len() > STARTED_PAGE {
+                listed.truncate(STARTED_PAGE);
+                more = true;
+            }
+        }
+        Ok(())
+    })?;
     activity.sort_by(|a, b| (a.0, Reverse(a.1), &a.2).cmp(&(b.0, Reverse(b.1), &b.2)));
     let activity: Vec<Value> = activity.iter().map(entry_json).collect();
-    let (page, next_before) = started_page(listed, before);
-    let topics = page
+    let next_before = listed
+        .last()
+        .filter(|_| more)
+        .map(|thread| thread.topic.root.id);
+    listed.reverse();
+    let topics = listed
         .iter()
         .map(|thread| thread_summary(store, roles, thread))
         .collect::<Result<Vec<_>, _>>()?;
@@ -1306,17 +1387,13 @@ pub fn direct(
         "topics": topics,
         "next_before": next_before,
         "activity": activity,
-        "unread": unread,
+        "unread": unread.json(),
     })))
-}
-
-/// Whether `work` is the channel of `thread`.
-fn in_work(thread: &Thread, work: &Work) -> bool {
-    thread.work.as_ref().is_some_and(|its| its.id == work.id)
 }
 
 /// The Needs you count, as `nav.needs_you` gives it: the app's badge.
 pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
+<<<<<<< HEAD
     let all = live_threads(store)?;
     let owed = all.iter().filter(|t| t.topic.open && t.owed()).count();
     Ok(owed + owner_parks(store)?.len() + store.pending_answers()?.len())
@@ -1455,6 +1532,16 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
         "system": { "state": state },
     }))
 }
+=======
+    Ok(store.owner_needs_roots(false)?.len()
+        + owner_parks(store)?.len()
+        + store.pending_answers()?.len())
+}
+
+#[cfg(test)]
+#[path = "topics/nav_legacy.rs"]
+mod nav_legacy;
+>>>>>>> 651fe59b24ab2444843429b45d7b29e58671da97
 
 #[cfg(test)]
 mod tests {
