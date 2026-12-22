@@ -23,7 +23,7 @@ ticket-facts "" 16 230 358 212 bg=#e0e0e0 ink=#202020
 - "Problem" 16 470 55 21 bg=#e0e0e0 ink=#202020
 - "A Mac conductor loses its events while yardd is unreachable." 16 499 358 45 bg=#e0e0e0 ink=#202020
 - "After this" 16 552 358 12 bg=#e0e0e0 ink=#404040
-- "Every event reaches the store once, oldest first, after an outage." 16 572 358 45 bg=#e0e0e0 ink=#202020
+- "Every event reaches the store once, oldest first, after an outage." 16 572 358 45 under the shadow ink=#1a1c1fff
 - "Done when" 16 645 76 21 bg=#c0c0c0 ink=#202020
 - "0 of 3" 100 649 274 12 bg=#c0c0c0 ink=#404040
 - "☐" 16 674 9 45 bg=#c0c0c0 ink=#404040 label="Not done"

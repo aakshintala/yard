@@ -68,7 +68,7 @@ ticket-block "" 324 155 604 58 bg=#c0c0c0 ink=#202020
 - "Expand all" 336 542 64 20 bg=#c0c0c0 ink=#202020
 - "✓" 324 576 12 20 bg=#c0c0c0 ink=#404040 label="done"
 - "Filed" 344 576 30 20 bg=#c0c0c0 ink=#202020
-- "Filed" 381 580 382 12 bg=#a0a0a0 ink=#404040
+- "Filed" 381 580 382 12 under the shadow ink=#606369ff
 - "2 Dec 05:40 – 2 Dec 08:02" 771 580 140 12 bg=#c0c0c0 ink=#606060
 - "▸" 919 576 9 20 bg=#c0c0c0 ink=#606060
 - "✓" 324 612 12 20 bg=#c0c0c0 ink=#404040 label="done"

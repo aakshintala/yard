@@ -13,9 +13,9 @@ mark-owner "" 16 180 28 28 bg=#a0a0a0 ink=#202020
 - "You" 54 180 24 20 bg=#e0e0e0 ink=#202020
 - "12:20" 84 184 28 12 bg=#e0e0e0 ink=#406060
 - "How long until the Touch ID prompt is gone?" 54 202 320 22 bg=#e0e0e0 ink=#202020
-- "Reply" 39 661 29 12 bg=#a0a0a0 ink=#202020
-- "Coordinator" 54 650 74 20 bg=#e0e0e0 ink=#202020
-- "12:23" 134 654 28 12 bg=#e0e0e0 ink=#404040
+- "Reply" 39 661 29 12 under the shadow ink=#1a1c1fff
+- "Coordinator" 54 650 74 20 under the shadow ink=#1a1c1fff
+- "12:23" 134 654 28 12 under the shadow ink=#606369cc
 - "About two hours." 54 672 320 22 bg=#c0c0c0 ink=#202020
 phone-shell "" 16 719 358 51 bg=#c0c0c0 ink=#202020
 attach-plus "" 20 723 44 44 bg=#c0c0c0 ink=#202020 label="Attach"
