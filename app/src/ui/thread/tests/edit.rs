@@ -270,6 +270,124 @@ fn an_unfinished_edit_and_the_draft_it_set_aside_are_kept_across_a_relaunch() {
     }
 }
 
+fn quoting(rt: &mut Runtime<State>) -> Option<u64> {
+    read(rt, |st| shown(st).and_then(|t| t.quoting))
+}
+
+/// A runtime on the settings in `file`, with thread 10 open and read.
+fn relaunched(fake: &Arc<Fake>, file: &std::path::Path, size: (f32, f32)) -> Runtime<State> {
+    let mut prefs = rune::prefs::Prefs::at(file);
+    prefs.set("origin", KEPT).unwrap();
+    let mut rt = runtime(fake, prefs, size);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    reopen(&mut rt);
+    rt
+}
+
+fn reopen(rt: &mut Runtime<State>) {
+    rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+    until(rt, |st| shown(st).is_some_and(|t| t.idle()));
+    frames(rt);
+}
+
+#[test]
+fn the_quote_of_the_draft_set_aside_is_kept_across_leaving_and_a_relaunch() {
+    for size in SIZES {
+        for cancel in [true, false] {
+            let fake = fake();
+            let name = format!("yard-edit-quote-{}-{}-{cancel}", std::process::id(), size.0);
+            let dir = std::env::temp_dir().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("prefs.json");
+            let mut rt = relaunched(&fake, &file, size);
+            retype(&mut rt, "Half a reply");
+            rt.update(|st, _| answer(st, 10, 11));
+            choose_edit(&mut rt, size, "acts-12");
+            retype(&mut rt, "Half changed");
+            // Left and opened again, then quit and started again.
+            rt.update(|st, _| crate::ui::back(st));
+            frames(&mut rt);
+            reopen(&mut rt);
+            assert!(editing(&mut rt), "{size:?}");
+            drop(rt);
+            let mut rt = relaunched(&fake, &file, size);
+            assert!(editing(&mut rt), "{size:?}");
+            if cancel {
+                crate::ui_tests::tap(&mut rt, "editing-cancel");
+            } else {
+                fake.answer_writes(200, r#"{"ok":true,"post":12,"revision":3,"edited":true}"#);
+                crate::ui_tests::tap(&mut rt, "send");
+            }
+            until(&mut rt, ended);
+            frames(&mut rt);
+            assert_eq!(draft_text(&mut rt), "Half a reply", "{size:?}");
+            assert!(has(&rt, "quoting"), "{size:?}: the box shows what it answers");
+            fake.answer_writes(200, r#"{"ok":true}"#);
+            crate::ui_tests::tap(&mut rt, "send");
+            until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty()));
+            assert_eq!(writes(&fake, 10, "reply")[0]["reply_to"], 11, "{size:?}");
+            // The quote went with the reply: the next visit answers no post.
+            drop(rt);
+            let mut rt = relaunched(&fake, &file, size);
+            assert_eq!(quoting(&mut rt), None, "{size:?}");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+}
+
+#[test]
+fn an_edit_that_ends_with_its_thread_closed_leaves_the_drafts_quote_for_the_next_visit() {
+    let fake = fake();
+    fake.answer_writes(200, r#"{"ok":true,"post":12,"revision":3,"edited":true}"#);
+    let mut rt = opened(&fake, PHONE, 10);
+    retype(&mut rt, "Half a reply");
+    rt.update(|st, _| answer(st, 10, 11));
+    choose_edit(&mut rt, PHONE, "acts-12");
+    retype(&mut rt, "Mine");
+    fake.hold_writes();
+    crate::ui_tests::tap(&mut rt, "send");
+    rt.update(|st, _| crate::ui::back(st));
+    frames(&mut rt);
+    fake.release_writes();
+    until(&mut rt, |st| st.saving.is_empty());
+    assert_eq!(saves(&fake).len(), 1);
+    reopen(&mut rt);
+    assert!(!editing(&mut rt));
+    assert_eq!(draft_text(&mut rt), "Half a reply");
+    assert_eq!(quoting(&mut rt), Some(11));
+    // Held by that screen now, as any draft's quote is: a later visit starts without it.
+    rt.update(|st, _| crate::ui::back(st));
+    frames(&mut rt);
+    reopen(&mut rt);
+    assert_eq!(quoting(&mut rt), None);
+}
+
+#[test]
+fn a_reply_taken_while_an_edit_is_open_takes_its_quote_with_it() {
+    let fake = fake();
+    fake.answer_writes(200, r#"{"ok":true}"#);
+    let mut rt = opened(&fake, PHONE, 10);
+    retype(&mut rt, "A whole reply");
+    rt.update(|st, _| answer(st, 10, 11));
+    frames(&mut rt);
+    fake.hold_writes();
+    crate::ui_tests::tap(&mut rt, "send");
+    choose_edit(&mut rt, PHONE, "acts-12");
+    assert!(editing(&mut rt) && read(&mut rt, |st| shown(st).unwrap().sending));
+    fake.release_writes();
+    until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.idle()));
+    assert_eq!(writes(&fake, 10, "reply")[0]["reply_to"], 11);
+    rt.update(|st, _| crate::ui::back(st));
+    frames(&mut rt);
+    reopen(&mut rt);
+    assert!(editing(&mut rt));
+    crate::ui_tests::tap(&mut rt, "editing-cancel");
+    frames(&mut rt);
+    assert_eq!(draft_text(&mut rt), "");
+    assert_eq!(quoting(&mut rt), None);
+}
+
 #[test]
 fn a_post_changed_since_it_was_opened_shows_the_current_text_and_waits_for_a_second_save() {
     for size in SIZES {

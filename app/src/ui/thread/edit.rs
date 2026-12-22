@@ -59,6 +59,17 @@ fn key(origin: &str, id: u64) -> String {
     format!("edit:thread:{origin}:{id}")
 }
 
+/// Where the post that the draft set aside answers is kept. The draft's text and files have keys
+/// of their own; its quote is kept only while an edit holds the box.
+fn quote_key(origin: &str, id: u64) -> String {
+    format!("edit-quote:thread:{origin}:{id}")
+}
+
+/// Drops the quote kept with the draft set aside: the reply that carried it was taken.
+pub(super) fn drop_quote(st: &mut State, origin: &str, id: u64) {
+    st.unset(&quote_key(origin, id));
+}
+
 fn unchanged(original: &str, phone: bool) -> String {
     rich::to_markdown(&rich::restore(original, &[], phone))
         .trim()
@@ -118,10 +129,14 @@ fn enter(t: &mut Thread, kept: Kept, edit: TextEdit, saving: bool, phone: bool) 
     });
 }
 
-/// Puts the edit kept for this thread back in its box, on a screen just opened.
-pub(super) fn restore(st: &State, t: &mut Thread) {
+/// Puts the edit kept for this thread back in its box, on a screen just opened, and the quote of
+/// the draft it set aside back with that draft.
+pub(super) fn restore(st: &mut State, t: &mut Thread) {
+    t.quoting = crate::prefs::get(&st.prefs, &quote_key(&t.origin, t.id));
     let key = key(&t.origin, t.id);
     let Some(mut kept) = crate::prefs::get::<Kept>(&st.prefs, &key) else {
+        // The edit ended with the thread closed, and this screen now holds its draft's quote.
+        drop_quote(st, &t.origin, t.id);
         return;
     };
     let phone = st.device.phone;
@@ -161,6 +176,10 @@ pub(in crate::ui) fn begin(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
         problem: None,
     };
     enter(t, kept, edit, false, phone);
+    let quote = t.quoting.map(|quote| (quote_key(&t.origin, id), quote));
+    if let Some((key, quote)) = quote {
+        st.put(&key, &quote);
+    }
     keep(st, id);
     focus_reply(st, tx);
 }
@@ -189,8 +208,12 @@ fn screens<'a>(
     })
 }
 
-/// Ends the edit: the draft goes back in the box, and nothing of the edit is kept.
+/// Ends the edit: the draft goes back in the box, and nothing of the edit is kept. With the
+/// thread closed, the draft's quote stays kept for the screen that opens next.
 fn leave(st: &mut State, origin: &str, id: u64) {
+    if find(st, id).is_some_and(|t| t.origin == origin) {
+        drop_quote(st, origin, id);
+    }
     for t in screens(st, origin, id) {
         if let Some(e) = t.editing.take() {
             t.draft = e.aside;

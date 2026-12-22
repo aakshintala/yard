@@ -1087,11 +1087,13 @@ pub(super) fn taken(st: &mut State, id: u64, sent: &str, files: &[u64], tx: &mut
             }
         }
         t.quoting = None;
+        edit::drop_quote(st, &origin, id);
         attach::sent(st, Target::Reply(id), files);
         newest(st, id, tx);
         refresh(st, id);
         forget(st, &origin, id, sent);
     } else if let Some(origin) = st.kept() {
+        edit::drop_quote(st, &origin, id);
         attach::sent_closed(st, &draft_key(&origin, id), files);
         forget(st, &origin, id, sent);
     }

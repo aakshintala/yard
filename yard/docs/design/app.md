@@ -78,7 +78,7 @@ The owner changes the text of one of their own posts in place. `console-api.md`,
 | Text only | +, and a paste or drop of files, add nothing while editing, and the post's files stay as they are |
 | What waits | Reply (the swipe and Command-R too), Quote and a question card's Send answer leave the draft alone while its thread has an edit, and say "Finish or cancel your edit first" |
 | One per thread | Edit on another post keeps the unfinished edit, focuses the box and says the same |
-| Kept | An unfinished edit is kept on the device beside the draft, with the post's id and the revision it read, so it survives leaving the thread and a restart |
+| Kept | An unfinished edit is kept on the device beside the draft, with the post's id and the revision it read, so it survives leaving the thread and a restart. The post the set-aside draft answers (its quote) is kept with it, so the draft comes back still answering that post; a reply already on its way when the edit began takes its quote with it once it is sent |
 | A changed post | A Save refused for its revision keeps the typed text and shows "This post changed since you opened it" with the current text under it, read only. The box takes the new revision, so a second Save replaces that text. The app never saves over a changed post without a press |
 | Other refusals | The typed text stays, under "Not saved: " and the server's reason |
 | Sign-in | A Save refused for sign-in asks for it, and once signed in is sent once more without a second press |
