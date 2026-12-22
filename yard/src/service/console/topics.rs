@@ -74,6 +74,7 @@ pub(super) fn title_and_place(store: &Store, root: i64) -> Result<(String, Strin
     // replies and place nothing.
     let thread = Thread {
         standing: store.standing_role(root)?,
+        split_role: store.split_direct_role(root)?,
         inside: false,
         work: store.work_of(root)?,
         key: None,
