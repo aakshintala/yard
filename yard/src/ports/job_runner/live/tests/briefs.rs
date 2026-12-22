@@ -374,7 +374,7 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/merge.md");
     let brief = fs::read_to_string(path).unwrap();
     assert!(brief.contains(
-        "Run the repo's check (fmt and clippy) and the tests for the files the conflict touched. A formatter (fmt) compiles nothing: run it directly in the worktree, never through `yard slot run`. Run clippy and the tests through `yard slot run --`. A failure in code identical to main's is main's, not yours: name it in `traps` and finish."
+        "Run the repo's formatter directly (it compiles nothing), then clippy and the conflicted files' tests through `yard slot run --`. A failure in code identical to main's is main's, not yours: name it in `traps` and finish."
     ));
     assert!(!brief.contains("until it passes"));
     assert!(!brief.contains("committed and the check passes."));
