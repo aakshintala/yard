@@ -452,7 +452,13 @@ fn run_into(args: &Args, check: bool, target_dir: Option<String>) -> io::Result<
     // workspace's crates there when it last built another tree (D-1171-1).
     let target = check_target(args, check, target_dir);
     if let (Some(target), Some(cwd)) = (&target, &args.cwd) {
-        let prepared = super::build_tree::prepare(cwd, cwd, target, &[])?;
+        // This process's environment is the check's: cleared, then what
+        // `check_env` names. A toolchain in it is the build's own.
+        let toolchain: Vec<(String, String)> = std::env::var("RUSTUP_TOOLCHAIN")
+            .map(|name| ("RUSTUP_TOOLCHAIN".to_string(), name))
+            .into_iter()
+            .collect();
+        let prepared = super::build_tree::prepare(cwd, cwd, target, &toolchain)?;
         if let Some(note) = prepared.note() {
             // Through the log's own handle, which the command's output
             // shares, so it is not written over.
@@ -1068,6 +1074,31 @@ mod tests {
         assert_eq!(check("b", &two), "B", "linked the other tree's crate");
         trees::age(&one.join("src/main.rs"));
         assert_eq!(check("c", &one), "A", "linked the other tree's crate");
+    }
+
+    /// t-1381: a `RUSTUP_TOOLCHAIN` in a check's environment is the one its
+    /// build runs, so the clean before it keeps it over the checkout's pin,
+    /// which here names a toolchain no host has. `cargo test` under rustup
+    /// sets the variable; without it there is nothing to keep.
+    #[test]
+    fn a_checks_clean_keeps_the_toolchain_its_environment_sets() {
+        use super::super::build_tree::tests as trees;
+        if crate::testing::opt_in("RUSTUP_TOOLCHAIN").is_none() {
+            eprintln!("skipped: no RUSTUP_TOOLCHAIN is set, so there is none to keep");
+            return;
+        }
+        let root = crate::testing::TempDir::new("supervise", "clean-toolchain");
+        let (tree, target) = (root.join("tree"), root.join("target"));
+        trees::tree(&tree, "A", None);
+        fs::write(
+            tree.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"yard-no-such-toolchain\"\n",
+        )
+        .unwrap();
+        fs::create_dir_all(target.join("debug")).unwrap();
+        assert_eq!(check_in(&root.join("check"), &tree, &target, "true"), "0");
+        let log = fs::read_to_string(root.join("check/stdout")).unwrap();
+        assert!(log.contains("cleaned 1 workspace crate(s)"), "{log}");
     }
 
     /// A job dir naming a checkout gets that checkout's peak size in its

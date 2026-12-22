@@ -37,10 +37,12 @@ impl Conductor<'_> {
             &ticket.branch,
         ) {
             (Some(pr), ..) => Some(pr),
-            (None, Some(lane), Some(_), _) => {
-                github.find_pr(&ticket.repo, &pr_branch(ticket, lane))?
-            }
-            (None, None, Some(_), Some(branch)) => github.find_pr(&ticket.repo, branch)?,
+            (None, Some(lane), Some(_), _) => github.find_pr(
+                &ticket.repo,
+                &pr_branch(ticket, lane),
+                ticket.branch.is_none().then_some(ticket.created_at),
+            )?,
+            (None, None, Some(_), Some(branch)) => github.find_pr(&ticket.repo, branch, None)?,
             _ => None,
         };
         // A close request does not say whether its PR merged. GitHub does, and
