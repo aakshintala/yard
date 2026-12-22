@@ -421,6 +421,11 @@ fn the_help_of_pause_does_not_say_the_pause_is_in_memory() {
     let help = pause.render_long_help().to_string();
     let words = help.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(!words.contains("in memory"), "{help}");
+    assert!(words.contains("stores it with the pause"), "{help}");
+    assert!(
+        words.contains("a restart keeps both, until a resume"),
+        "{help}"
+    );
 }
 
 #[test]
