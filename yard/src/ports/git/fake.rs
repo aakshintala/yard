@@ -82,6 +82,7 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    fail_changed_paths: Cell<bool>,
     already_on_main: RefCell<Option<OnMain>>,
     /// A worktree path the host-check reads (`pushed_paths`, `merge_base`,
     /// `tree`) refuse, as a path another host recorded.
@@ -321,6 +322,7 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            fail_changed_paths: Cell::new(false),
             already_on_main: RefCell::new(None),
             barred: RefCell::new(None),
             read_paths: RefCell::new(Vec::new()),
@@ -782,6 +784,11 @@ impl FakeGit {
     /// the branch's change already.
     pub fn set_already_on_main(&self, on_main: Option<OnMain>) {
         *self.already_on_main.borrow_mut() = on_main;
+    }
+
+    /// Make the next changed-path read fail, as a failed main fetch does.
+    pub fn fail_next_changed_paths(&self) {
+        self.fail_changed_paths.set(true);
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -1436,6 +1443,12 @@ impl Git for FakeGit {
     }
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        if self.fail_changed_paths.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "main fetch failed".to_string(),
+            });
+        }
         Ok(self.changed_paths.borrow().clone())
     }
 

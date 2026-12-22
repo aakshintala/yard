@@ -83,6 +83,15 @@ impl Lanes for LiveLanes {
         Ok(self.git_on(&self.config.get().service.host, repo)?)
     }
 
+    fn ticket_pr_state(
+        &self,
+        repo: &str,
+        pr: crate::types::PrNumber,
+    ) -> Result<Option<crate::ports::github::PrState>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(Some(live.github.fetch_pr(repo, pr)?.state))
+    }
+
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.base_ci(repo)?)

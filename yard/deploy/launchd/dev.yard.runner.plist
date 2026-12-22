@@ -15,6 +15,10 @@
   GroupName yard-worker lets the worker reach the runner's socket (0660), as
   Group=yard-worker does in the systemd unit. AbandonProcessGroup keeps model
   jobs running through a runner restart, as KillMode=process does there.
+
+  Before that it asks the update helper, on a Mac that has it, whether an
+  install is unfinished; then this daemon stays down and launchd tries again
+  every few seconds (docs/design/worker.md section 9a).
 -->
 <plist version="1.0">
 <dict>
@@ -28,7 +32,7 @@
   <array>
     <string>/bin/sh</string>
     <string>-c</string>
-    <string>f=/var/lib/yard-lane/.config/yard/harness.env; if [ -r "$f" ]; then set -a; . "$f"; set +a; fi; exec /usr/local/bin/yard runner --confined</string>
+    <string>if [ -e /usr/local/sbin/yard-update ]; then /usr/local/sbin/yard-update --gate || exit 1; fi; f=/var/lib/yard-lane/.config/yard/harness.env; if [ -r "$f" ]; then set -a; . "$f"; set +a; fi; exec /usr/local/bin/yard runner --confined</string>
   </array>
   <key>EnvironmentVariables</key>
   <dict>

@@ -683,6 +683,25 @@ fn a_bad_request_on_the_socket_is_answered_and_logged() {
     );
 }
 
+/// t-1357: the deploy helper asks for the running build with no token, in the
+/// exact line an installed helper sends, and it is no dropped request.
+#[test]
+fn the_build_query_is_answered_with_the_running_build() {
+    use std::io::Write;
+    let server = quiet_server();
+    let (mut client, ours) = UnixStream::pair().unwrap();
+    client.write_all(b"{\"build\":true}\n").unwrap();
+    server.connection(ours);
+    let mut answer = String::new();
+    std::io::BufReader::new(client)
+        .read_line(&mut answer)
+        .unwrap();
+    let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    let build = crate::service::deploy_pick::running_build();
+    assert_eq!(answer, serde_json::json!({ "build": build }));
+    assert!(server.shared.drops.lines().is_empty());
+}
+
 /// t-825: a command admission refuses is logged with the caller's name,
 /// after `unix` on the socket and after the address on the network.
 #[test]

@@ -14,6 +14,7 @@
 #   leak-scan    `leak_scan`, below, on harness/tests/streams
 #   deploy       the systemd units, the Mac's launchd plists and
 #                deploy/INSTALL.md say what yardd and the workers need
+#   release      the release jobs and their push-to-main conditions remain in CI
 #   briefs       the briefs carry the phrases their jobs depend on
 #   fixtures     each GitHub fixture is replayed by a test in replay.rs
 #   hermetic     scripts/hermetic.sh, the hermetic-test lint (its header owns
@@ -184,7 +185,7 @@ if [ ! -d yard/scripts ]; then
   exit 2
 fi
 
-all="merge-check leak-scan deploy briefs fixtures hermetic features"
+all="merge-check leak-scan deploy release briefs fixtures hermetic features"
 checks="${*:-$all}"
 for name in $checks; do
   case " $all " in
@@ -504,6 +505,7 @@ check_deploy() {
 *;;has;;<key>GroupName</key>
 *;;has;;<key>AbandonProcessGroup</key>
 *;;has;;exec /usr/local/bin/yard runner --confined
+*;;has;;then /usr/local/sbin/yard-update --gate || exit 1; fi;
 *;;has;;/var/lib/yard-lane/.config/yard/harness.env
 *;;has;;/var/lib/yard-lane/.cargo/bin
 *;;lacks;;TOKEN
@@ -514,7 +516,40 @@ check_deploy() {
 *;;has;;<string>yard-worker</string>
 *;;has;;<string>/etc/yard/worker.toml</string>
 *;;has;;<string>worker</string>
+*;;has;;then /usr/local/sbin/yard-update --gate || exit 1; fi; exec /usr/local/bin/yard
 *;;lacks;;yard-lane</string>
+
+# The update helper on a Mac: launchd orders no jobs, so both daemons ask its
+# gate before anything else (docs/design/worker.md, section 9a, D-1358-1).
+= yard/deploy/launchd/dev.yard.update.plist
+*;;has;;<string>/usr/local/sbin/yard-update</string>
+*;;has;;<string>/private/var/lib/yard-update/request</string>
+*;;has;;<key>RunAtLoad</key>
+*;;lacks;;<key>UserName</key>
+
+= yard/deploy/systemd/yard-update-gate.conf
+# The gate is a check at each start. Requires= or Wants= on the boot unit would
+# start it from inside a helper that starts yardd, while that holds the lock.
+[Unit];;line;;After=yard-update-boot.service
+[Unit];;noprefix;;Requires
+[Unit];;noprefix;;Wants
+[Service];;line;;ExecStartPre=+/usr/local/sbin/yard-update --gate
+
+= yard/deploy/systemd/yard-update-boot.service
+[Service];;line;;Type=oneshot
+[Service];;line;;ExecStart=/usr/local/sbin/yard-update --boot
+[Service];;line;;TimeoutStartSec=infinity
+[Install];;line;;WantedBy=multi-user.target
+
+= yard/deploy/systemd/yard-update.path
+[Path];;line;;PathExists=/var/lib/yard-update/request/request.json
+[Path];;line;;Unit=yard-update.service
+
+= yard/deploy/systemd/yard-update.service
+[Unit];;inlist;;After=;;yard-update-boot.service
+[Unit];;line;;StartLimitIntervalSec=0
+[Service];;line;;ExecStart=/usr/local/sbin/yard-update
+[Service];;line;;TimeoutStartSec=infinity
 
 = yard/deploy/systemd/yard-lanes.slice
 [Slice];;exactly;;MemoryHigh=70%|MemoryMax=80%|CPUWeight=50
@@ -779,6 +814,7 @@ for name in $checks; do
     merge-check) check_merge_check || status=$? ;;
     leak-scan) check_leak_scan || status=$? ;;
     deploy) check_deploy || status=$? ;;
+    release) python3 yard/scripts/check-release-workflow.py .github/workflows/yard.yml || status=$? ;;
     briefs) check_briefs || status=$? ;;
     fixtures) check_fixtures || status=$? ;;
     hermetic) check_hermetic || status=$? ;;
