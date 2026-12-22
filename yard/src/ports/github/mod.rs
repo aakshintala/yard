@@ -1392,8 +1392,9 @@ pub fn log_failed_tests(pattern: Option<&FailedTestPattern>, log: &str) -> Vec<S
     pattern.failed_tests(&plain.join("\n"))
 }
 
-/// `line` without its SGR colour sequences (`ESC [` digits and `;` then `m`).
-/// Any other `ESC [` is kept as it is.
+/// `line` without its SGR colour sequences (`ESC [`, then digits, `;`
+/// and the `:` of subparameters such as `38:2::255:0:0`, then `m`). Any other
+/// `ESC [` is kept as it is.
 fn without_colour(line: &str) -> String {
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
@@ -1404,7 +1405,7 @@ fn without_colour(line: &str) -> String {
             Some(end)
                 if after[..end]
                     .bytes()
-                    .all(|b| b.is_ascii_digit() || b == b';') =>
+                    .all(|b| b.is_ascii_digit() || b == b';' || b == b':') =>
             {
                 rest = &after[end + 1..];
             }
@@ -1602,6 +1603,14 @@ mod tests {
         // nextest under `CARGO_TERM_COLOR=always`.
         let log = "2026-12-01T10:00:00.1Z \x1b[31;1m        FAIL\x1b[0m [   0.004s] \
                    \x1b[35;1mwidgets\x1b[0m \x1b[36mstore\x1b[0m\x1b[36m::\x1b[0m\x1b[34;1mb\x1b[0m\n";
+        assert_eq!(log_failed_tests(Some(&pattern), log), ["store::b"]);
+    }
+
+    #[test]
+    fn a_colon_separated_colour_in_a_ci_log_names_the_plain_test() {
+        let pattern = FailedTestPattern::new(r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$").unwrap();
+        let log = "2026-12-01T10:00:00.1Z \x1b[1;38:2::255:0:0m        FAIL\x1b[0m [   0.004s] \
+                   widgets \x1b[38:5:6mstore\x1b[0m::\x1b[38:2::255:0:0mb\x1b[0m\n";
         assert_eq!(log_failed_tests(Some(&pattern), log), ["store::b"]);
     }
 
