@@ -650,9 +650,10 @@ fn forward_picker_label_starts_at_the_list_row_inset() {
         .into_iter()
         .find(|e| e.text.as_deref() == Some("General") && e.rect[1] >= y && e.rect[1] < y + h)
         .expect("General label in forward row");
+    // The row's 16-point inset, the 22-point sign and the 10-point gap, as in the left column.
     assert!(
-        (label.rect[0] - (x + 16.0)).abs() < 1.0,
-        "label x = {}, row x = {x}; expected 16-point inset",
+        (label.rect[0] - (x + 48.0)).abs() < 1.0,
+        "label x = {}, row x = {x}; expected the name after the sign",
         label.rect[0]
     );
 }
@@ -746,17 +747,21 @@ fn forward_picker_rows_match_the_sidebar_inset_on_mac_and_iphone() {
             if size == PHONE {
                 assert!(h >= 44.0, "phone rows keep their touch target: {h}");
             }
+            // Searched from the list on: the thread behind the panel holds the same names.
             let label = elements
                 .iter()
+                .skip_while(|e| e.key.as_deref() != Some("forward-list"))
                 .find(|e| {
                     e.text == line.accessible_name
                         && e.text.is_some()
+                        && e.rect[0] >= x
+                        && e.rect[0] < x + w
                         && e.rect[1] >= y
                         && e.rect[1] < y + h
                 })
                 .expect("destination label in its row");
             assert!(
-                (label.rect[0] - x - 16.0).abs() < 1.0,
+                (label.rect[0] - x - 48.0).abs() < 1.0,
                 "{}",
                 label.text.as_deref().unwrap()
             );

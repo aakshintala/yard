@@ -92,6 +92,7 @@ pub mod bar;
 pub mod card;
 pub mod cards;
 pub mod compose;
+mod destination_picker;
 mod dialog_surface;
 mod emoji;
 pub mod enrol;
@@ -225,6 +226,8 @@ pub struct State {
     new_thread: bool,
     /// A shelf item's ⋯ menu and the "Put on shelf" picker (`shelf.rs`).
     shelf: shelf::Open,
+    /// What is typed in the open destination picker.
+    destination: destination_picker::Typed,
     /// The thread whose Move menu is open (`thread/bar/moving.rs`).
     thread_move: Option<u64>,
     /// A thread's rail, open as a panel or in its ⋯ sheet (`thread/rail.rs`).
@@ -431,6 +434,7 @@ impl State {
             channel_more: false,
             new_thread: false,
             shelf: shelf::Open::default(),
+            destination: Default::default(),
             thread_move: None,
             rail: thread::rail::Open::default(),
             solo: None,
@@ -851,6 +855,10 @@ fn keep_clock_fresh(handle: AppHandle<State>) {
 /// Keys the whole window answers: Command-K opens search, Escape closes it, and Up, Down and
 /// Return go through its rows (Amendment 2026-12-06 (11)).
 fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // An open destination picker is over everything: these keys are its own.
+    if destination_picker::is_open(st) && !ev.mods.cmd {
+        return destination_picker::key(st, ev, tx);
+    }
     match &ev.key {
         Key::Text(t) if ev.mods.cmd && t.eq_ignore_ascii_case("k") => {
             search::open(st);

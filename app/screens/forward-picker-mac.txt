@@ -61,7 +61,7 @@ mark-owner "" 317 495 28 28 bg=#a0a0a0 ink=#202020
 - "12:30" 387 499 28 12 bg=#c0c0c0 ink=#606060
 - "Nothing has merged since noon. What's stuck?" 355 519 252 40 bg=#e0e0e0 ink=#202020
 - "1 reply" 367 565 34 12 bg=#c0c0c0 ink=#202020
-- "Last reply 12:48" 429 565 83 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:48" 429 565 83 12 bg=#e0e0e0 ink=#404060
 new-replies "" 338 101 135 24 bg=#c0c0c0 ink=#202020 label="↑ 1 unread thread"
 - "↑ 1 unread thread" 350 103 111 20 bg=#c0c0c0 ink=#202020
 - "Mark all read" 493 103 81 20 bg=#c0c0c0 ink=#202020
@@ -89,15 +89,23 @@ mark-owner "" 648 90 28 28 bg=#a0a0a0 ink=#202020
 - "About two hours." 686 582 490 22 bg=#c0c0c0 ink=#202020
 reply "" 650 675 524 51 bg=#c0c0c0 ink=#606060
 send "" 1118 726 44 44 bg=#808080 ink=#c0c0c0 label="Send"
-- "Forward to" 456 211 270 16 bg=#e0e0e0 ink=#202020
-- "General" 456 253 288 20 bg=#e0e0e0 ink=#202020
-- "#eval" 456 291 288 20 bg=#e0e0e0 ink=#202020
-- "#identities" 456 329 288 20 bg=#e0e0e0 ink=#202020
-- "#fiber-cutover" 456 367 288 20 bg=#e0e0e0 ink=#202020
-- "#release-notes" 456 405 288 20 bg=#e0e0e0 ink=#202020
-- "#flaky-tests" 456 443 288 20 bg=#e0e0e0 ink=#202020
-- "Coordinator" 456 481 288 20 bg=#e0e0e0 ink=#202020
-- "Design" 456 519 288 20 bg=#e0e0e0 ink=#202020
-- "Flywheel" 456 557 288 20 bg=#e0e0e0 ink=#202020
-- "Surveyor" 456 595 288 20 bg=#e0e0e0 ink=#202020
-- "Switchyard" 456 633 288 20 bg=#c0c0c0 ink=#202020
+- "Forward to" 456 183 270 16 bg=#e0e0e0 ink=#202020
+- "Channels" 440 266 320 32 bg=#e0e0e0 ink=#808080
+- "#" 456 313 22 20 bg=#e0e0e0 ink=#808080
+- "General" 488 313 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 456 353 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 488 353 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 456 393 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 488 393 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 456 433 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 488 433 256 20 bg=#e0e0e0 ink=#202020
+- "◇" 456 473 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 488 473 256 20 bg=#e0e0e0 ink=#202020
+- "≈" 456 513 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 488 513 256 20 bg=#e0e0e0 ink=#202020
+- "Direct" 440 544 320 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 488 591 256 20 bg=#e0e0e0 ink=#202020
+- "Design" 488 631 256 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 488 671 256 20 bg=#c0c0c0 ink=#606060
+- "Surveyor" 488 711 256 20 bg=#c0c0c0 ink=#808080
+- "Switchyard" 488 751 256 20 bg=#c0c0c0 ink=#202020

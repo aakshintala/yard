@@ -10,9 +10,10 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use rune::{El, ScrollPos, ScrollSpec, Tx, col, row, text};
-use rune_kit::{ButtonVariant, Dialog, Kit, Menu, MenuItem};
+use rune_kit::{Kit, Menu, MenuItem};
 
 use super::channel::Place;
+use super::destination_picker::{self, Choice, Picker, Sign};
 use super::icons::{self, CLOSE, FILE, LINK, MORE, TICKETS};
 use rune::Icon;
 use super::settings::note;
@@ -54,7 +55,7 @@ struct Picking {
     what: Put,
     /// A post with several links asks which one first; empty once it is chosen.
     links: Vec<Put>,
-    to: Vec<(Channel, String)>,
+    to: Vec<Channel>,
     ticket: Option<u64>,
 }
 
@@ -373,19 +374,14 @@ pub(super) fn open(st: &mut State, origin: &str, item: &Item, tx: &mut Tx) {
 
 /// Asks where to put `what`: the current channel first, then General and each piece of work.
 /// `ticket` is the page that asked, read again once the write lands.
-pub(super) fn ask(st: &mut State, what: Put, ticket: Option<u64>) {
-    let mut to = Vec::new();
-    if let Some(now) = current(st) {
-        to.push(now);
-    }
-    to.push((Channel::General, "General".to_owned()));
+pub(super) fn ask(st: &mut State, what: Put, ticket: Option<u64>, tx: &mut Tx) {
+    let mut to: Vec<Channel> = current(st).into_iter().collect();
+    to.push(Channel::General);
     if let Some(nav) = home::nav_now(st) {
-        for w in &nav.works {
-            to.push((Channel::Work(w.slug.clone()), format!("#{}", w.slug)));
-        }
+        to.extend(nav.works.iter().map(|w| Channel::Work(w.slug.clone())));
     }
     let mut seen = Vec::new();
-    to.retain(|(c, _)| {
+    to.retain(|c| {
         let new = !seen.contains(c);
         seen.push(c.clone());
         new
@@ -396,12 +392,13 @@ pub(super) fn ask(st: &mut State, what: Put, ticket: Option<u64>) {
         to,
         ticket,
     });
+    destination_picker::reset(st, Some(tx));
 }
 
 /// "Put on shelf" for a post's `links`: the one link, or a choice among them first.
-pub(super) fn ask_links(st: &mut State, mut links: Vec<Put>) {
+pub(super) fn ask_links(st: &mut State, mut links: Vec<Put>, tx: &mut Tx) {
     let Some(first) = links.first().cloned() else { return };
-    ask(st, first, None);
+    ask(st, first, None, tx);
     if let (true, Some(p)) = (links.len() > 1, st.shelf.put.as_mut()) {
         p.links = std::mem::take(&mut links);
     }
@@ -499,13 +496,9 @@ fn bare(text: &str) -> Vec<String> {
 }
 
 /// The channel open under the screen drawn: a shelf's, a channel's, or an open thread's.
-fn current(st: &State) -> Option<(Channel, String)> {
-    let label = |c: &Channel| match c {
-        Channel::General => "General".to_owned(),
-        Channel::Work(slug) => format!("#{slug}"),
-    };
+fn current(st: &State) -> Option<Channel> {
     st.open().collect::<Vec<_>>().into_iter().rev().find_map(|s| {
-        let c = match s {
+        Some(match s {
             Screen::Shelf(s) => s.channel.clone(),
             Screen::Channel(c) => match &c.place {
                 Place::Channel(c, _) => c.clone(),
@@ -519,13 +512,11 @@ fn current(st: &State) -> Option<(Channel, String)> {
                 _ => return None,
             },
             _ => return None,
-        };
-        let l = label(&c);
-        Some((c, l))
+        })
     })
 }
 
-/// The item's ⋯ menu and the "Put on shelf" picker.
+/// The item's ⋯ menu.
 pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     if let Some(item) = &st.shelf.menu {
         let pinned = item.pinned_by.is_some();
@@ -553,63 +544,73 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
             )
             .build_overlay(k, layer);
     }
-    let Some(p) = &st.shelf.put else { return };
-    let mut list = col().key("shelf-to").w_full().gap(2.0);
-    if !p.links.is_empty() {
-        for (i, put) in p.links.iter().enumerate() {
-            let Put::Link { url, title } = put else { continue };
-            let chosen = put.clone();
-            list = list.child(
-                rune_kit::Button::new(format!("{title} · {url}"))
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(move |st: &mut State| {
-                        if let Some(p) = &mut st.shelf.put {
-                            p.what = chosen.clone();
-                            p.links.clear();
-                        }
-                    })
-                    .build(k)
-                    .key(format!("shelf-link-{i}"))
-                    .w_full(),
-            );
-        }
-        return picker(list, "Which link?", layer, k);
-    }
-    for (c, shown) in &p.to {
-        let key = match c {
-            Channel::General => "shelf-to-general".to_owned(),
-            Channel::Work(slug) => format!("shelf-to-{slug}"),
-        };
-        let c = c.clone();
-        list = list.child(
-            rune_kit::Button::new(shown.clone())
-                .variant(ButtonVariant::Ghost)
-                .on_press(move |st: &mut State| {
-                    let Some(p) = st.shelf.put.take() else { return };
-                    send(st, Some(c.clone()), Act::Put(p.what), p.ticket, false);
-                })
-                .build(k)
-                .key(key)
-                .w_full(),
-        );
-    }
-    picker(list, "Put on shelf", layer, k);
 }
 
-fn picker(list: El, title: &str, layer: &mut Vec<El>, k: &Kit) {
-    Dialog::new("shelf-put", title)
-        .open(true)
-        .width(320.0)
-        .fit()
-        .child(
-            col()
-                .child(list)
-                .scroll(ScrollSpec::default())
-                .w_full()
-                .max_h(360.0),
-        )
-        .on_close(|st: &mut State| st.shelf.put = None)
-        .build(k, layer);
+/// Whether "Put on shelf" or its "Which link?" is open.
+pub(super) fn picking(st: &State) -> bool {
+    st.shelf.put.is_some()
+}
+
+pub(super) fn close_picker(st: &mut State) {
+    st.shelf.put = None;
+}
+
+/// The "Put on shelf" picker while it is open, on "Which link?" while a post's links wait for
+/// the choice.
+pub(super) fn destinations(st: &State) -> Option<Picker> {
+    let p = st.shelf.put.as_ref()?;
+    let picker = |title, field, rows| Picker {
+        title,
+        key: "shelf-put",
+        list: "shelf-to",
+        field,
+        groups: vec![("Channels", rows)],
+    };
+    if !p.links.is_empty() {
+        let rows = p.links.iter().enumerate().filter_map(|(i, put)| {
+            let Put::Link { url, title } = put else { return None };
+            let chosen = put.clone();
+            Some(Choice {
+                key: format!("shelf-link-{i}"),
+                name: format!("{title} · {url}"),
+                finds: vec![title.clone(), url.clone()],
+                sign: Sign::None,
+                pick: Rc::new(move |st: &mut State, tx: &mut Tx| {
+                    if let Some(p) = &mut st.shelf.put {
+                        p.what = chosen.clone();
+                        p.links.clear();
+                    }
+                    destination_picker::reset(st, Some(tx));
+                }),
+            })
+        });
+        return Some(picker("Which link?", "Filter links", rows.collect()));
+    }
+    let works = home::nav_now(st).map(|n| n.works.as_slice()).unwrap_or_default();
+    let rows = p.to.iter().map(|c| {
+        let (key, name, sign) = match c {
+            Channel::General => ("shelf-to-general".to_owned(), "General".to_owned(), "#"),
+            Channel::Work(slug) => {
+                let (name, kind) = works
+                    .iter()
+                    .find(|w| w.slug == *slug)
+                    .map_or((slug.as_str(), "work"), |w| (&w.name, &w.kind));
+                (format!("shelf-to-{slug}"), name.to_owned(), home::sign(kind))
+            }
+        };
+        let c = c.clone();
+        Choice {
+            key,
+            finds: vec![name.clone()],
+            name,
+            sign: Sign::Channel(sign),
+            pick: Rc::new(move |st: &mut State, _: &mut Tx| {
+                let Some(p) = st.shelf.put.take() else { return };
+                send(st, Some(c.clone()), Act::Put(p.what), p.ticket, false);
+            }),
+        }
+    });
+    Some(picker("Put on shelf", "Filter destinations", rows.collect()))
 }
 
 /// The channel of the open shelf that holds item `id`.
