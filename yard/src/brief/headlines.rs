@@ -136,6 +136,27 @@ pub(super) fn first_and_newest(entries: &[String], room: usize, left_out: &str) 
     text
 }
 
+/// The post revisions in rendered entries. Read the rendered text rather than
+/// current store rows: an edit may race the harness launch.
+pub fn delivered_post_revisions(text: &str) -> Vec<(i64, i64)> {
+    text.lines()
+        .filter_map(|line| {
+            let head = line
+                .strip_prefix("### P-")
+                .or_else(|| line.strip_prefix("- P-"))?;
+            let id = head.split(' ').next()?.parse().ok()?;
+            let revision = head
+                .split_once(" [revision ")?
+                .1
+                .split(']')
+                .next()?
+                .parse()
+                .ok()?;
+            Some((id, revision))
+        })
+        .collect()
+}
+
 /// The ids of the post entries in `text`: each line that opens with
 /// `### P-<id> `, the head [`post_entry`] writes and a cut entry keeps.
 /// Free text is passed through [`plain`] first, so only a head [`post_entry`]

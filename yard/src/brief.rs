@@ -23,8 +23,8 @@ pub use decisions::{
     new_repo_decision_lines, repo_decision_lines, role_decision_line, ticket_decision_lines,
     topic_decision_lines,
 };
+pub use headlines::{delivered_post_revisions, shown_posts, write_line};
 use headlines::{first_and_newest, headlines};
-pub use headlines::{shown_posts, write_line};
 pub use lessons::matched_lessons;
 use lessons::{always, commitments, matched};
 pub use prompts::{Resuming, resume_prompt, resume_prompt_shown, stopped_prompt, unsettled_prompt};
@@ -876,12 +876,13 @@ fn post_entry(post: &Post, new_since: Option<Timestamp>) -> String {
         _ => "",
     };
     let head = format!(
-        "### P-{} {} from {} to {}, {}{new}\n",
+        "### P-{} {} from {} to {}, {}{new} [revision {}]\n",
         post.id,
         post.kind.word(),
         post.sender,
         post.addressee,
-        when(post.at)
+        when(post.at),
+        post.revision
     );
     format!("{head}{}\n\n", plain(post.brief_body().trim_end()))
 }

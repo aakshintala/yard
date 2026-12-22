@@ -419,7 +419,8 @@ fn restore_keeps_a_smaller_older_post_when_the_newest_is_over_the_budget() {
 
 #[test]
 fn restore_keeps_a_newest_post_that_fits_the_budget_without_the_omission_note() {
-    let h = harness("restore_posts_max_bytes = 1000");
+    // Keep the same spare room after adding the 13-byte revision marker.
+    let h = harness("restore_posts_max_bytes = 1013");
     let root = h.post("surveyor", ROLE, PostKind::Post, None);
     h.jobs.hold(true);
     let [id] = h.tick().try_into().unwrap();

@@ -222,6 +222,13 @@ pub fn resume_prompt_shown(
     let about = about(store, subject)?;
     // Corrections first, never cut: the session holds its own earlier
     // conclusion word for word.
+    let edited = store.edited_session_posts(last.session)?;
+    if !edited.is_empty() {
+        text += &heading("Edited posts");
+        for post in &edited {
+            text += &post_entry(post, None).replacen(" [revision ", " (edited) [revision ", 1);
+        }
+    }
     let corrections = store.corrections(last.session, last.shown_seq)?;
     let corrected: std::collections::BTreeSet<String> = corrections
         .iter()
@@ -349,12 +356,13 @@ fn new_on_topic(
                 None
             } else {
                 Some(format!(
-                    "- P-{} {} from {} to {}, {} ago: {}\n",
+                    "- P-{} {} from {} to {}, {} ago [revision {}]: {}\n",
                     post.id,
                     post.kind.word(),
                     post.sender,
                     post.addressee,
                     crate::store::age_words(now.0 - post.at.0),
+                    post.revision,
                     crate::cli::escape(&first_bytes(post.brief_body().trim(), HEADLINE_TEXT_MAX))
                 ))
             }
