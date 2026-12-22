@@ -479,7 +479,7 @@ impl LiveJobRunner {
         {
             return self.phase_command(key, dir, cwd, split, phase, check);
         }
-        let split = split.filled(&self.config.check_tmp.join(key), cwd);
+        let split = split.filled(&temp_dir(&self.config.check_tmp, key), cwd);
         let shell = ["-c".to_string(), split.build];
         self.check_command_then(key, dir, cwd, &shell, Some((&split.test, total)), check)
     }
@@ -495,7 +495,7 @@ impl LiveJobRunner {
         then: Option<(&str, Option<Duration>)>,
         check: &CheckOrder,
     ) -> Result<Command, PortError> {
-        let tmp = self.config.check_tmp.join(key);
+        let tmp = temp_dir(&self.config.check_tmp, key);
         let mut command = self.supervisor(dir);
         // The supervisor ends the check once this process is not its parent.
         command.arg("--runner").arg(std::process::id().to_string());
@@ -771,8 +771,12 @@ impl LiveJobRunner {
                 .map_err(|e| EndError::TokenKept(io_failed(&dir.join(builtin::TOKEN_FILE))(e)))?;
         }
         if !model {
-            let tmp = self.config.check_tmp.join(key);
-            supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
+            // And the dir named by the whole key, which a run started before
+            // t-1442 left.
+            let check_tmp = &self.config.check_tmp;
+            for tmp in [temp_dir(check_tmp, key), check_tmp.join(key)] {
+                supervise::remove_tree(&tmp).map_err(io_failed(&tmp))?;
+            }
         }
         // The supervisor may have written `exit` just before it was stopped.
         if read(&exit)?.is_some() {

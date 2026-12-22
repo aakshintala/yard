@@ -18,7 +18,7 @@ fn the_check_runs_in_the_worktree_with_its_own_temp_dir_which_is_removed_after()
     );
     let result = runner.result(&job).unwrap();
     let log = fs::read_to_string(&result.log).unwrap();
-    let tmp = setup.root.join("tmp").join(key);
+    let tmp = temp_dir(&setup.root.join("tmp"), key);
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 2);
     assert!(Path::new(lines[0]).ends_with("worktree"));
@@ -51,14 +51,14 @@ fn a_check_starts_sccache_with_a_temp_dir_that_outlives_the_run() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let tmp = setup.root.join("tmp");
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    assert_eq!(log.trim(), tmp.join(key).display().to_string());
+    assert_eq!(log.trim(), temp_dir(&tmp, key).display().to_string());
     let started = fs::read_to_string(setup.root.join("sccache.log")).unwrap();
     let shown = tmp.display();
     assert_eq!(
         started,
         format!("--start-server {shown}\n--show-stats {shown}\n")
     );
-    assert!(!tmp.join(key).exists());
+    assert!(!temp_dir(&tmp, key).exists());
     assert!(tmp.is_dir());
 }
 
@@ -243,7 +243,7 @@ fn a_check_that_outlasts_its_timeout_is_killed_and_fails() {
     assert_eq!(exit, "timeout");
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     assert!(log.contains("yard: the check timed out after 0.2 s"));
-    assert!(!setup.root.join("tmp").join(key).exists());
+    assert!(!temp_dir(&setup.root.join("tmp"), key).exists());
 }
 
 /// A check's failed tests are read with the repo's `failed_test_pattern`.
@@ -455,7 +455,7 @@ fn a_temp_dir_the_check_locked_is_still_removed() {
     let runner = LiveJobRunner::new(config);
     let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    assert!(!setup.root.join("tmp").join(key).exists());
+    assert!(!temp_dir(&setup.root.join("tmp"), key).exists());
 }
 
 /// Runs `unlock <path>` when dropped, so a panic or an early error cannot
@@ -532,7 +532,7 @@ fn a_temp_dir_that_cannot_be_removed_fails_the_check() {
     let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
     assert_eq!(exit, "cleanup");
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    let tmp = tmp_root.join(key);
+    let tmp = temp_dir(&tmp_root, key);
     assert!(
         log.contains(&format!("yard: could not remove {}: ", tmp.display())),
         "{log}"
@@ -715,4 +715,24 @@ fn a_check_with_a_command_runs_it_under_the_checks_settings_with_no_base_run() {
     assert_eq!(check.check_timeout_ms, plain.check_timeout_ms);
     assert_eq!(check.check_env, plain.check_env);
     assert_eq!(plain.check, "cargo test");
+}
+
+/// Tests open Unix sockets under a check's `TMPDIR`, and a socket path holds
+/// at most 103 bytes on macOS, 107 on Linux: the temp dir's name is short,
+/// whatever the job's key (t-1442).
+#[test]
+fn a_checks_temp_dir_is_at_most_12_bytes_below_check_tmp() {
+    let setup = Setup::new("check-tmp-short");
+    let mut config = setup.config();
+    config.check = "echo \"$TMPDIR\"".to_string();
+    let runner = LiveJobRunner::new(config);
+    let key = "t-1434-check-1797972435443-28113";
+
+    let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
+    let below = Path::new(log.trim())
+        .strip_prefix(setup.root.join("tmp"))
+        .unwrap();
+    assert!(below.as_os_str().len() <= 12, "{}", below.display());
 }
