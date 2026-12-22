@@ -123,10 +123,13 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           docs='^([^/]+\.md|LICENSE|docs/.+|yard/docs/.+|(.+/)?(AGENTS|CLAUDE)\.md)$'
-          # Read by a test or build: include_str! in yard/src/settings.rs (its test).
+          # Documentation that a test or build reads, so never skipped: settings.md
+          # (include_str! in yard/src/settings.rs, its test). A new reader adds its path.
           read_by_build='^yard/docs/design/settings\.md$'
           docs_only=false
-          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ] \
+          # --no-renames lists a moved file under its old path too: moving a file the
+          # build reads out of yard/briefs/ into docs/ then runs the suite (t-1445).
+          if [ "$EVENT" = pull_request ] && files=$(git diff --no-renames --name-only HEAD^1 HEAD) && [ -n "$files" ] \
             && ! grep -qvE "$docs" <<< "$files" \
             && ! grep -qE "$read_by_build" <<< "$files"; then
             docs_only=true
@@ -321,10 +324,13 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           docs='^([^/]+\.md|LICENSE|docs/.+|yard/docs/.+|(.+/)?(AGENTS|CLAUDE)\.md)$'
-          # Read by a test or build: include_str! in yard/src/settings.rs (its test).
+          # Documentation that a test or build reads, so never skipped: settings.md
+          # (include_str! in yard/src/settings.rs, its test). A new reader adds its path.
           read_by_build='^yard/docs/design/settings\.md$'
           docs_only=false
-          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ] \
+          # --no-renames lists a moved file under its old path too: moving a file the
+          # build reads out of yard/briefs/ into docs/ then runs the suite (t-1445).
+          if [ "$EVENT" = pull_request ] && files=$(git diff --no-renames --name-only HEAD^1 HEAD) && [ -n "$files" ] \
             && ! grep -qvE "$docs" <<< "$files" \
             && ! grep -qE "$read_by_build" <<< "$files"; then
             docs_only=true
