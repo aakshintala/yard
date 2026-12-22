@@ -332,7 +332,7 @@ fn migration_backfills_old_direct_splits() {
         .unwrap();
     store
         .conn
-        .execute_batch(include_str!("../migrations/202612212011_direct_splits.sql"))
+        .execute_batch(include_str!("../migrations/202612212012_direct_splits.sql"))
         .unwrap();
     assert_eq!(
         store.split_direct_role(message.id).unwrap().as_deref(),

@@ -1719,12 +1719,10 @@ impl Store {
         Ok(count as usize)
     }
 
-    /// How many open tickets of `repo` have an open pull request, by yard's
-    /// own record: an `open_pr.done` with no `merge.done` or
-    /// `after_merge.pr_closed` after it, and whose latest park or unpark is
-    /// not a `pr_closed` park (a PR seen closed without merging, until an
-    /// unpark says it was reopened). A pull request no ticket owns is not
-    /// counted (order.md section 3, Open pull requests limit new starts).
+    /// How many open tickets of `repo` have an open pull request, from the
+    /// open/merge/close events and the latest GitHub observation. A closed
+    /// observation or a `pr_closed` park excludes it until it is reopened.
+    /// A pull request no ticket owns is not counted (order.md section 3).
     pub fn open_ticket_prs(&self, repo: &str) -> Result<usize, StoreError> {
         let count: i64 = self.conn.query_row(
             "SELECT COUNT(*) FROM tickets
@@ -1737,8 +1735,19 @@ impl Store {
                          WHERE ended.ticket_id = tickets.id AND ended.seq > opened.seq
                            AND ended.name IN ('merge.done', 'after_merge.pr_closed'))
                      AND NOT COALESCE((
+                         SELECT observed.name = 'pr.observed_closed'
+                         FROM events observed
+                         WHERE observed.ticket_id = tickets.id AND observed.seq > opened.seq
+                           AND observed.name IN ('pr.observed_closed', 'pr.observed_open')
+                         ORDER BY observed.seq DESC LIMIT 1), 0)
+                     AND NOT COALESCE((
                          SELECT latest.name = 'parked'
                                 AND json_extract(latest.payload, '$.reason') = 'pr_closed'
+                                AND NOT EXISTS (
+                                    SELECT 1 FROM events reopened
+                                    WHERE reopened.ticket_id = tickets.id
+                                      AND reopened.name = 'pr.observed_open'
+                                      AND reopened.seq > latest.seq)
                          FROM events latest
                          WHERE latest.ticket_id = tickets.id AND latest.seq > opened.seq
                            AND latest.name IN ('parked', 'unparked')
