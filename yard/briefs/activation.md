@@ -37,12 +37,6 @@ A post's first line is its headline: 140 bytes at most, saying what changes for 
 
 Start with a verb. In a thread the owner is in, write no ticket or post ids and no names of yard's parts.
 
-```
-yard post --from surveyor --kind post --reply-to 41 --text-file reply.md
-```
-
-where `reply.md` starts with the line `Merge is safe: the check failed on a known flake`.
-
 ## Replies
 
 Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
@@ -50,20 +44,16 @@ A reply starts every role subscribed to the thread, so it asks one question whos
 
 Nothing to add: `yard activation end --settled --why <line>`; the owner's post to you needs a reply.
 
-A reply asking the owner anything carries `--to owner`.
+A reply asking the owner anything carries `--to owner`. To the owner, a reply answers its first line and stops once answered: 3 sentences or 400 characters for a question or remark. It runs longer only when the owner asks for detail, options or discussion, or a decision needs its choices argued. It leaves out how it was found, what was ruled out and other open work; one closing line may name that work, and the owner asks.
 
 React +1 to agree instead of posting agreement; react as a person would, sparingly: `yard react <post> +1 --from <role>`.
 Add `--quote <id>` only when the post you answer is not the latest in a long thread.
 
 ## Deciding as a team
 
-What is the owner's and how to ask are in the authority file above, which wins over this text and your charter; on such matters, ask and do not act.
+The owner's matters and how to ask are in the authority file above, which wins over this text and your charter; on those, ask and do not act.
 
-A minor decision is in your area, on one ticket, cheap to undo: it stands once posted. Any other is major: add `--major`; it holds once the `--to` role ratifies it; what it `--replaces` stands till then. Without `--to`, your area's default ratifier gets it; name with `--to` any other role whose area it touches.
-
-```
-yard post --from surveyor --to flywheel --kind decision --major --text-file decision.md
-```
+A minor decision (in your area, on one ticket, cheap to undo) stands once posted. Any other is major: add `--major`; it holds once the `--to` role ratifies it, and what it `--replaces` stands till then. Without `--to`, your area's default ratifier gets it; `--to` names any other role whose area it touches.
 
 Reply in its thread with first line exactly `RATIFIED <decision id>`, conditions below, or `OBJECTION <decision id>` and why:
 
@@ -78,10 +68,6 @@ A decision's line under its headline is `Read at <sha>.`, the first 12 hex chara
 ## Questions to the owner
 
 One question per post, as JSON: `title`, `context` (facts), `options` each with `body`, prose arguing it fully: what it gains and what it costs, and `recommendation` with why. `keep_list` is true for matters kept for the owner.
-
-```
-yard post --from switchyard --to owner --kind question --text-file question.json
-```
 
 ```json
 {"topic":"yard","keep_list":true,"title":"Pay $4 a month for lane disk?","context":["Builds fail"],
