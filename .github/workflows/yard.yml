@@ -20,6 +20,69 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  release-linux:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: yard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: rustup toolchain install && rustup target add x86_64-unknown-linux-musl
+      - run: cargo build --locked --release --target x86_64-unknown-linux-musl --bin yard --bin yardd
+      # Static musl needs no host glibc. Fail closed if either ELF has an
+      # interpreter or a shared-library dependency, and verify the build stamp.
+      - run: |
+          for binary in yard yardd; do
+            file="target/x86_64-unknown-linux-musl/release/$binary"
+            readelf -l "$file" > "$RUNNER_TEMP/program-headers"
+            readelf -d "$file" > "$RUNNER_TEMP/dynamic-section"
+            if grep -q 'INTERP' "$RUNNER_TEMP/program-headers" || grep -q '(NEEDED)' "$RUNNER_TEMP/dynamic-section"; then
+              echo "$binary is not static" >&2
+              exit 1
+            fi
+            "$file" --version | grep -F "${GITHUB_SHA:0:12}"
+          done
+          mkdir -p release/briefs
+          cp target/x86_64-unknown-linux-musl/release/{yard,yardd} release/
+          cp briefs/*.md release/briefs/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yard-release-linux
+          path: yard/release/
+          if-no-files-found: error
+          retention-days: 30
+
+  release-macos:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-14
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: yard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && cargo build --locked --release --bin yard --bin yardd
+      - run: |
+          for binary in yard yardd; do
+            "target/release/$binary" --version | grep -F "${GITHUB_SHA:0:12}"
+          done
+          mkdir -p release/briefs
+          cp target/release/{yard,yardd} release/
+          cp briefs/*.md release/briefs/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yard-release-macos
+          path: yard/release/
+          if-no-files-found: error
+          retention-days: 30
+
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -89,7 +152,7 @@ jobs:
           DOCS_ONLY: ${{ steps.scope.outputs.docs_only }}
         run: |
           if [ "$DOCS_ONLY" = true ]; then
-            sh yard/scripts/repo-checks.sh merge-check leak-scan deploy briefs fixtures hermetic
+            sh yard/scripts/repo-checks.sh merge-check leak-scan deploy release briefs fixtures hermetic
           else
             sh yard/scripts/repo-checks.sh
           fi
