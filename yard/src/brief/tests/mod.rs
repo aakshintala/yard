@@ -715,7 +715,10 @@ fn a_topic_ask_names_no_removed_command_and_its_post_id_is_one_the_cli_takes() {
         .err()
         .map(|error| error.to_string());
     assert_eq!((text.contains("yard close"), refused), (false, None));
-    assert!(text.contains("yard activation end --settled"), "{text}");
+    assert!(
+        text.contains("yard activation end --settled --why <line>"),
+        "{text}"
+    );
 }
 
 /// Section 10, Looking things up: the three layers, and an example of
