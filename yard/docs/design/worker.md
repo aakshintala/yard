@@ -500,6 +500,8 @@ The steps, each recorded in the store before it starts, so a restarted yardd goe
 4. Workers. As each old worker is refused (section 2), its helper installs the build and restarts the worker and the runner. A host that does not come back on the new build within five minutes takes no jobs, and the chief is told. The other hosts go on.
 5. Caps return to what they were, and yardd posts the result to the chief: the commit, the time the factory was paused, and any host left behind.
 
+The builds are made by two jobs of the `yard` workflow, `release-linux` and `release-macos`, on push runs on main only. Each uploads one artifact, `yard-release-linux` (x86-64) or `yard-release-macos` (arm64), holding `yard`, `yardd` and the briefs, stamped with the run's commit and kept for 30 days. The Linux build needs no newer glibc than the oldest supported host's. A failed release job makes the run not green, so its commit cannot be deployed.
+
 The helper, `yard-update`:
 
 - It is a program of root's, with its own small config, also root's, that names the one repo it installs from. It is installed once per host, by hand, and never replaces itself.
