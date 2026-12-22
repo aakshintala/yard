@@ -75,7 +75,7 @@ enum Go {
     /// "<n> done": opens the done tickets in place.
     Fold,
     /// A file on the shelf, by its id: opens in the console's viewer.
-    File(crate::client::shelf::Item),
+    File(Box<crate::client::shelf::Item>),
     /// A link on the shelf: opens at its address.
     Link(String),
 }
@@ -123,7 +123,7 @@ fn of_ref(r: &Ref) -> Line {
 /// A shelf item from this thread: "Pinned" at the right when pinned, and a ticket's id.
 fn shelved(item: &crate::client::shelf::Item) -> Line {
     let (mark, go) = match item.kind.as_str() {
-        "file" => (Mark::File, Go::File(item.clone())),
+        "file" => (Mark::File, Go::File(Box::new(item.clone()))),
         "ticket" => (Mark::Ticket, Go::Ticket(item.reference.clone())),
         _ => (Mark::Link, Go::Link(item.reference.clone())),
     };
@@ -694,7 +694,7 @@ mod tests {
 
     #[test]
     fn shelf_rows_go_to_their_item_and_a_pinned_ticket_keeps_its_id() {
-        assert_eq!(shelved(&item("file", "4", false)).go, Go::File(item("file", "4", false)));
+        assert_eq!(shelved(&item("file", "4", false)).go, Go::File(Box::new(item("file", "4", false))));
         assert_eq!(shelved(&item("link", "https://e.test/", false)).go, Go::Link("https://e.test/".into()));
         assert_eq!(shelved(&item("ticket", "t-9", false)).go, Go::Ticket("t-9".into()));
         assert_eq!(shelved(&item("ticket", "t-9", false)).shown.as_deref(), Some("t-9"));
