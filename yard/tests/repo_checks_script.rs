@@ -39,6 +39,7 @@ fn every_check_passes_on_this_tree() {
         "merge-check",
         "leak-scan",
         "deploy",
+        "release",
         "briefs",
         "fixtures",
         "hermetic",
@@ -49,6 +50,41 @@ fn every_check_passes_on_this_tree() {
             "{text}"
         );
     }
+}
+
+/// The release guard's mutation tests run with the rest of the repo checks.
+#[test]
+fn release_workflow_guard_tests_pass() {
+    let output = hermetic::command("python3")
+        .args([
+            "-B",
+            "-m",
+            "unittest",
+            "discover",
+            "-s",
+            "scripts",
+            "-p",
+            "test_release_workflow.py",
+        ])
+        .current_dir(CRATE)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// The macOS release uses the supported arm64 runner image.
+#[test]
+fn release_macos_uses_macos_latest() {
+    let workflow =
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
+    assert!(workflow.contains(
+        "  release-macos:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    runs-on: macos-latest\n"
+    ));
 }
 
 /// The files the text checks read, as paths under `yard/`.
