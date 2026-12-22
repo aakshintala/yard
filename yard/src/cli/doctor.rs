@@ -503,81 +503,240 @@ fn jobs_path(config: &Config) -> OsString {
     OsString::from(&config.jobs.path)
 }
 
-/// A shell word with its quoting removed, and whether any of it was quoted
-/// or escaped: only an unquoted word can be a keyword, as `"if"` names a
-/// command.
-type Word = (String, bool);
+/// A shell word with its quoting removed. `quoted` is set when any of it was
+/// quoted or escaped, so only a plain word can be a keyword (`"if"` names a
+/// command). `unknown` is set when a substitution (`$(`, `<(`, `((`, a
+/// backtick) is part of it: its text is not read, so no program is named.
+#[derive(Default)]
+struct Word {
+    text: String,
+    quoted: bool,
+    unknown: bool,
+}
 
-/// The program each simple command in a shell line starts: the first word
-/// after any `&&`, `||`, `;` or `|` outside quotes and not escaped with a
-/// backslash, past `NAME=value` assignments, with its quoting removed.
+impl Word {
+    /// The text of a word that is neither quoted nor part of a substitution.
+    fn plain(&self) -> Option<&str> {
+        (!self.quoted && !self.unknown).then_some(self.text.as_str())
+    }
+}
+
+/// One piece of a shell line: a word, or an unquoted, unescaped `;`, `&`,
+/// `|`, `(` or `)`, each of which ends a simple command.
+enum Token {
+    Word(Word),
+    Break,
+}
+
+/// The characters of a shell line, read one at a time with one ahead.
+type Source<'a> = std::iter::Peekable<std::str::Chars<'a>>;
+
+/// The keywords that may precede a command; the command's program follows.
+const LEADING: [&str; 10] = [
+    "if", "then", "elif", "else", "while", "until", "do", "!", "time", "{",
+];
+
+/// The program each simple command in a shell line starts, with its quoting
+/// removed. A command ends at an unquoted, unescaped `&`, `|`, `;`, `(` or
+/// `)`, so the commands of a subshell are read. Nothing the shell reads late
+/// is named: a `case` is skipped through its `esac`, and a substitution is
+/// skipped through the `)` that matches its opening, leaving its word
+/// unknown. A quoted or escaped character stays in its word.
 fn programs(line: &str) -> Vec<String> {
     let mut programs = Vec::new();
     let mut words: Vec<Word> = Vec::new();
-    let mut word: Option<Word> = None;
-    let mut quote = None;
-    let mut escaped = false;
-    // A final `;` ends the last command.
-    for c in line.chars().chain([';']) {
-        if escaped {
-            escaped = false;
-            let word = word.get_or_insert_default();
-            word.0.push(c);
-            word.1 = true;
-            continue;
-        }
-        match (quote, c) {
-            (None | Some('"'), '\\') => escaped = true,
-            (Some(open), c) if c == open => quote = None,
-            (Some(_), c) => word.get_or_insert_default().0.push(c),
-            (None, '\'' | '"') => {
-                quote = Some(c);
-                word.get_or_insert_default().1 = true;
-            }
-            (None, c) if c.is_whitespace() => words.extend(word.take()),
-            (None, '&' | '|' | ';') => {
-                words.extend(word.take());
+    let mut tokens = tokens(line).into_iter();
+    while let Some(token) = tokens.next() {
+        match token {
+            Token::Break => {
                 programs.extend(program(&words));
                 words.clear();
             }
-            (None, c) => word.get_or_insert_default().0.push(c),
+            Token::Word(word) if word.plain() == Some("case") && words.iter().all(leading) => {
+                skip_case(&mut tokens);
+                words.clear();
+            }
+            Token::Word(word) => words.push(word),
         }
     }
+    programs.extend(program(&words));
     programs
 }
 
-/// The program a simple command's words start, if any. Leading
-/// assignments and the keywords that precede a command (`if`, `then`, `do`,
-/// `!`, ...) are dropped and the next word taken; `time` also takes its
-/// `-p` and `--`. A command that is only a closing keyword, only
-/// assignments, or a `for` or `case` head starts none.
+/// Splits a shell line into its words and command ends.
+fn tokens(line: &str) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut chars = line.chars().peekable();
+    let mut word: Option<Word> = None;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                let word = word.get_or_insert_default();
+                word.quoted = true;
+                word.text.extend(chars.next());
+            }
+            '\'' => {
+                let word = word.get_or_insert_default();
+                word.quoted = true;
+                word.text.extend(chars.by_ref().take_while(|&c| c != '\''));
+            }
+            '"' => double_quoted(&mut chars, word.get_or_insert_default()),
+            '`' => {
+                skip_backtick(&mut chars);
+                word.get_or_insert_default().unknown = true;
+            }
+            '$' | '<' | '>' if chars.peek() == Some(&'(') => {
+                chars.next();
+                skip_substitution(&mut chars);
+                word.get_or_insert_default().unknown = true;
+            }
+            // `((` opens arithmetic, or a subshell that starts with one: the
+            // shell decides late, so the command is not named.
+            '(' if chars.peek() == Some(&'(') => {
+                skip_substitution(&mut chars);
+                word.get_or_insert_default().unknown = true;
+            }
+            c if c.is_whitespace() => tokens.extend(word.take().map(Token::Word)),
+            ';' | '&' | '|' | '(' | ')' => {
+                tokens.extend(word.take().map(Token::Word));
+                tokens.push(Token::Break);
+            }
+            c => word.get_or_insert_default().text.push(c),
+        }
+    }
+    tokens.extend(word.map(Token::Word));
+    tokens
+}
+
+/// Reads a double-quoted string's text into `word`, its opening `"` read.
+fn double_quoted(chars: &mut Source<'_>, word: &mut Word) {
+    word.quoted = true;
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => return,
+            '\\' => word.text.extend(chars.next()),
+            '`' => {
+                skip_backtick(chars);
+                word.unknown = true;
+            }
+            '$' if chars.peek() == Some(&'(') => {
+                chars.next();
+                skip_substitution(chars);
+                word.unknown = true;
+            }
+            c => word.text.push(c),
+        }
+    }
+}
+
+/// Skips a substitution's text, its opening `(` read, through the `)` that
+/// closes it. Parentheses inside it count, nested ones included, and quotes
+/// hide theirs.
+fn skip_substitution(chars: &mut Source<'_>) {
+    let mut depth = 1;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '\'' => {
+                for c in chars.by_ref() {
+                    if c == '\'' {
+                        break;
+                    }
+                }
+            }
+            '"' => double_quoted(chars, &mut Word::default()),
+            '`' => skip_backtick(chars),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Skips a backtick substitution's text, its opening backtick read.
+fn skip_backtick(chars: &mut Source<'_>) {
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '`' => return,
+            _ => {}
+        }
+    }
+}
+
+/// Skips the tokens of a `case` command through its `esac`, the `case` read.
+/// A `case` nested in it adds one that its own `esac` closes. A `case` or
+/// `esac` counts only where a command may start: after a command end, a
+/// keyword or `in`, so an `esac` argument does not close it.
+fn skip_case(tokens: &mut impl Iterator<Item = Token>) {
+    let mut depth = 1;
+    let mut starts = false;
+    for token in tokens {
+        starts = match token {
+            Token::Break => true,
+            Token::Word(word) => {
+                match word.plain() {
+                    Some("case") if starts => depth += 1,
+                    Some("esac") if starts => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return;
+                        }
+                    }
+                    _ => {}
+                }
+                word.plain()
+                    .is_some_and(|text| LEADING.contains(&text) || text == "in")
+            }
+        };
+    }
+}
+
+/// The program a simple command's words start, if any. Leading assignments
+/// and keywords are dropped and the next word taken; `time` also takes its
+/// `-p` and `--`. A command that is only a closing keyword, only assignments,
+/// starts with a substitution, or is a `for` head starts none.
 fn program(words: &[Word]) -> Option<String> {
-    const LEADING: [&str; 10] = [
-        "if", "then", "elif", "else", "while", "until", "do", "!", "time", "{",
-    ];
     let mut rest = words.iter();
     let first = loop {
-        let (word, quoted) = rest.next()?;
-        let keyword = !quoted && LEADING.contains(&word.as_str());
-        if !quoted && word == "time" {
+        let word = rest.next()?;
+        if word.plain() == Some("time") {
             let mut flags = rest.clone().peekable();
             while flags
-                .next_if(|(w, quoted)| !quoted && (w == "-p" || w == "--"))
+                .next_if(|w| w.plain().is_some_and(|f| f == "-p" || f == "--"))
                 .is_some()
             {
                 rest.next();
             }
-        } else if !(keyword || assignment(word)) {
-            break (word, *quoted);
+        } else if !leading(word) {
+            break word;
         }
     };
-    let (name, quoted) = first;
-    let closing = !quoted && ["fi", "done", "esac", "}"].contains(&name.as_str());
-    match name.as_str() {
-        "for" | "case" if !quoted => None,
-        _ if closing && rest.next().is_none() => None,
-        _ => Some(name.clone()),
+    if first.unknown {
+        return None;
     }
+    let closing = first
+        .plain()
+        .is_some_and(|name| matches!(name, "fi" | "done" | "esac" | "}"));
+    match first.plain() {
+        Some("for") => None,
+        _ if closing && rest.next().is_none() => None,
+        _ => Some(first.text.clone()),
+    }
+}
+
+/// Whether a word before a command's program is a keyword or an assignment.
+fn leading(word: &Word) -> bool {
+    word.plain().is_some_and(|text| LEADING.contains(&text)) || assignment(&word.text)
 }
 
 /// Whether a shell word is a `NAME=value` assignment.
