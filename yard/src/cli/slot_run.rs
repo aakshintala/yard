@@ -119,7 +119,28 @@ fn run_with(
         });
         ask(command, String::new(), None).map(|_| ())
     };
+    let record_wait = |cause: &str,
+                       ask: &mut dyn FnMut(
+        Command,
+        String,
+        Option<Duration>,
+    ) -> Result<Output, CliError>| {
+        let record = Command::Build(BuildCommand::Slot {
+            command: SlotCommand::Waited {
+                job: job.to_string(),
+                cause: cause.to_string(),
+            },
+        });
+        match ask(record, String::new(), Some(ANSWER_GRACE)) {
+            Err(error) => eprintln!("yard: could not record slot wait: {error}"),
+            Ok(answer) if answer.code != 0 => {
+                eprintln!("yard: could not record slot wait: {}", answer.text)
+            }
+            Ok(_) => {}
+        }
+    };
     let mut said = None;
+    let mut last_held = None;
     let mut taken = loop {
         // Each take waits no longer than what is left of the cap, at least a
         // millisecond: one ask always goes.
@@ -154,27 +175,21 @@ fn run_with(
                     }
                     let why = "a slot came after the cap";
                     eprintln!("{}", no_slot_line(max_wait, why));
-                    return Ok(no_slot("slots"));
+                    // A grant in the answer grace was never claimed. Keep
+                    // the actual preceding cause, not a synthetic `slots`.
+                    if let Some(held) = last_held.as_deref() {
+                        record_wait(held, ask);
+                    }
+                    return Ok(no_slot(last_held.as_deref().unwrap_or("slots")));
                 }
                 break answer;
             }
             Some(held) => {
+                last_held = Some(held.to_string());
                 let why = answer["why"].as_str().unwrap_or_default().to_string();
                 if left() == Some(Duration::ZERO) {
                     eprintln!("{}", no_slot_line(max_wait, &why));
-                    let record = Command::Build(BuildCommand::Slot {
-                        command: SlotCommand::Waited {
-                            job: job.to_string(),
-                            cause: held.to_string(),
-                        },
-                    });
-                    match ask(record, String::new(), Some(ANSWER_GRACE)) {
-                        Err(error) => eprintln!("yard: could not record slot wait: {error}"),
-                        Ok(answer) if answer.code != 0 => {
-                            eprintln!("yard: could not record slot wait: {}", answer.text)
-                        }
-                        Ok(_) => {}
-                    }
+                    record_wait(held, ask);
                     return Ok(no_slot(held));
                 }
                 if said.as_ref() != Some(&why) {
@@ -1392,6 +1407,65 @@ mod tests {
             .unwrap();
             assert_eq!(output.code, 75);
             assert_eq!(calls, 2);
+        }
+    }
+
+    /// A final take can be granted in the answer grace after the cap.
+    /// Giving that slot back must not lose the preceding structured cause.
+    #[test]
+    fn a_late_grant_records_the_last_held_cause_before_exiting_75() {
+        for causes in [vec!["full"], vec!["full", "disk"]] {
+            let base = Instant::now();
+            let at = std::cell::Cell::new(Duration::ZERO);
+            let mut takes = 0;
+            let mut recorded = Vec::new();
+            let given = std::cell::RefCell::new(Vec::new());
+            let mut ask = |command: Command, _: String, _: Option<Duration>| {
+                let value = match command {
+                    Command::Build(BuildCommand::Slot {
+                        command: SlotCommand::Take { .. },
+                    }) => {
+                        takes += 1;
+                        if takes <= causes.len() {
+                            at.set(Duration::from_millis(100 * takes as u64));
+                            serde_json::json!({"held": causes[takes - 1], "why": "still held"})
+                        } else {
+                            at.set(Duration::from_secs(1) + ANSWER_GRACE);
+                            serde_json::json!({"key": "late-slot", "slot": 1})
+                        }
+                    }
+                    Command::Build(BuildCommand::Slot {
+                        command: SlotCommand::Waited { job, cause },
+                    }) => {
+                        assert_eq!(job, "job");
+                        recorded.push(cause);
+                        serde_json::json!({"recorded": true})
+                    }
+                    other => panic!("unexpected command: {other:?}"),
+                };
+                Ok(Output {
+                    value,
+                    text: String::new(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            };
+            let output = run_with(
+                "job",
+                &["true".to_string()],
+                1,
+                None,
+                &mut ask,
+                &|| base + at.get(),
+                &|key| given.borrow_mut().push(key.to_string()),
+            )
+            .unwrap();
+            assert_eq!(output.code, 75);
+            assert_eq!(*given.borrow(), ["late-slot"]);
+            assert_eq!(takes, causes.len() + 1);
+            assert_eq!(output.value["held"], *causes.last().unwrap());
+            assert_eq!(recorded, [causes.last().unwrap().to_string()]);
         }
     }
 
