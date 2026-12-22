@@ -16,7 +16,6 @@ use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
 pub use dm_threads::DmMarks;
-pub(super) use dm_threads::thread_tops;
 
 use super::{Store, StoreError, parsed};
 use crate::ports::github::redact::Known;
@@ -975,6 +974,8 @@ mod edits;
 pub use edits::{POST_EDITED, PostEdit, PostVersion};
 mod between;
 mod dm_threads;
+mod names;
+pub(super) use names::index_stored;
 mod nav;
 mod pages;
 pub(crate) use pages::TopicPage;

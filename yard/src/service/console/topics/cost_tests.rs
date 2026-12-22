@@ -9,9 +9,9 @@ use super::{nav, needs_you};
 use crate::store::testing::count_work;
 use crate::store::{Ended, Exit, NewPost, OWNER, PostKind, Store, Subject, YARDD};
 
-const ROLES: [&str; 2] = ["flywheel", "switchyard"];
+pub(super) const ROLES: [&str; 2] = ["flywheel", "switchyard"];
 
-fn post(store: &Store, sender: &str, to: &str, reply_to: Option<i64>) -> i64 {
+pub(super) fn post(store: &Store, sender: &str, to: &str, reply_to: Option<i64>) -> i64 {
     said(store, PostKind::Post, sender, to, reply_to)
 }
 
@@ -31,7 +31,7 @@ fn said(store: &Store, kind: PostKind, sender: &str, to: &str, reply_to: Option<
 /// before anything else, then what the badges show: a question a role asked
 /// the owner, an open thread with an unread reply, and a closed one with a
 /// reply after its settling.
-fn store(closed: usize) -> Store {
+pub(super) fn store(closed: usize) -> Store {
     let (store, _) = crate::store::testing::store();
     for n in 0..closed {
         let role = ROLES[n % 2];
