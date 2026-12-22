@@ -20,6 +20,78 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  release-linux:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: yard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && rustup target add x86_64-unknown-linux-gnu
+      - run: cargo build --locked --release --target x86_64-unknown-linux-gnu --bin yard --bin yardd
+      # The build is glibc, as the tests are, and must run on the oldest host
+      # we support: no symbol version above GLIBC_2.35 (this runner's glibc).
+      # readelf lists every glibc version each ELF needs; fail closed on the
+      # first one newer than 2.35, naming it, and verify the build stamp. It
+      # also fails when no version is found, or readelf itself fails: GitHub
+      # runs this step with bash -e, so a failed readelf stops it.
+      - run: |
+          for binary in yard yardd; do
+            file="target/x86_64-unknown-linux-gnu/release/$binary"
+            readelf -W --version-info "$file" > "$RUNNER_TEMP/version-info"
+            versions="$(sed -n 's/.*Name: GLIBC_\([0-9][0-9.]*\).*/\1/p' "$RUNNER_TEMP/version-info")"
+            if [ -z "$versions" ]; then
+              echo "$binary: readelf found no GLIBC version" >&2
+              exit 1
+            fi
+            for version in $versions; do
+              if [ "$(printf '%s\n%s\n' "$version" 2.35 | sort -V | tail -n 1)" != 2.35 ]; then
+                echo "$binary needs GLIBC_$version, newer than GLIBC_2.35" >&2
+                exit 1
+              fi
+            done
+            "$file" --version | grep -F "${GITHUB_SHA:0:12}"
+          done
+          mkdir -p release/briefs
+          cp target/x86_64-unknown-linux-gnu/release/{yard,yardd} release/
+          cp briefs/*.md release/briefs/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yard-release-linux
+          path: yard/release/
+          if-no-files-found: error
+          retention-days: 30
+
+  release-macos:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: yard
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install && cargo build --locked --release --bin yard --bin yardd
+      - run: |
+          for binary in yard yardd; do
+            "target/release/$binary" --version | grep -F "${GITHUB_SHA:0:12}"
+          done
+          mkdir -p release/briefs
+          cp target/release/{yard,yardd} release/
+          cp briefs/*.md release/briefs/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: yard-release-macos
+          path: yard/release/
+          if-no-files-found: error
+          retention-days: 30
+
   check:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -89,7 +161,7 @@ jobs:
           DOCS_ONLY: ${{ steps.scope.outputs.docs_only }}
         run: |
           if [ "$DOCS_ONLY" = true ]; then
-            sh yard/scripts/repo-checks.sh merge-check leak-scan deploy briefs fixtures hermetic
+            sh yard/scripts/repo-checks.sh merge-check leak-scan deploy release briefs fixtures hermetic
           else
             sh yard/scripts/repo-checks.sh
           fi

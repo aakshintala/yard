@@ -1220,7 +1220,7 @@ mod tests {
     };
     use crate::store::testing::{dump, store};
     use crate::store::{GATE_BODY, parse_day};
-    use crate::types::{CommitSha, PrNumber};
+    use crate::types::{CommitSha, PrNumber, Timestamp};
 
     const REPO: &str = "example/widgets";
 
@@ -2406,8 +2406,13 @@ then = { park = "owner" }
         fn open_pr(&self, _: &crate::ports::github::OpenPr) -> Result<PrNumber, PortError> {
             wrote("open_pr")
         }
-        fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
-            self.0.find_pr(repo, branch)
+        fn find_pr(
+            &self,
+            repo: &str,
+            branch: &str,
+            created_since: Option<Timestamp>,
+        ) -> Result<Option<PrNumber>, PortError> {
+            self.0.find_pr(repo, branch, created_since)
         }
         fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {
             self.0.fetch_pr(repo, pr)
