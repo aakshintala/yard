@@ -582,7 +582,7 @@ impl LiveJobRunner {
             };
             // A rerun that passed without running a failed test (a
             // `check_tests` that matches none of them) leaves it failed.
-            let failed = self.after_rerun(key)?.0;
+            let failed = self.after_rerun(key)?.failed;
             if check_state(&again) == JobState::Succeeded && failed.is_empty() {
                 self.stop_base(key)?;
                 return Ok(Some(JobState::Succeeded));

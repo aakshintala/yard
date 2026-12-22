@@ -10,11 +10,14 @@
 
 pub mod batches;
 mod current;
+mod failing;
 mod owner_pass;
 mod presence;
 #[cfg(test)]
 mod subject_migration_tests;
 pub(super) mod writes_list;
+
+pub use failing::STILL_FAILING;
 
 use rusqlite::{OptionalExtension, params};
 
@@ -70,8 +73,8 @@ impl AlertKind {
         }
     }
 
-    /// Whether `yardd` sees its cause end. A failed activation has no end
-    /// it can see: its role closes it.
+    /// Whether `yardd` sees its cause end by its key. A failed activation
+    /// has none: its role closes it, or runs well again.
     fn end_seen(word: &str) -> bool {
         word != AlertKind::ActivationFailed.word()
     }
@@ -460,6 +463,7 @@ impl Store {
             "UPDATE role_alerts SET owner = ?2, handed_by = ?3 WHERE id = ?1",
             params![id, post.id, handed_by],
         )?;
+        self.replay_work(id, &post)?;
         Ok(post)
     }
 

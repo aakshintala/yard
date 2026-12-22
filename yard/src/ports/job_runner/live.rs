@@ -29,7 +29,8 @@
 //! as a run is run again once in `<key>-rerun`, in the lane worktree on the
 //! same head: its failed tests with `check_tests`, or the whole check when it
 //! names none or the repo has no `check_tests` (D-424-1). Only the tests that
-//! fail again go on to the base run.
+//! fail again go on to the base run. When none does yet the rerun failed, the
+//! rerun's failed tests go on and its `stdout` is the check's log (t-1386).
 //!
 //! A supervisor that died with no `exit` written leaves a job that may still
 //! run. Before it is recorded as `lost`, and so before the ticket can start
@@ -687,6 +688,25 @@ pub const BASE_SUFFIX: &str = "-base";
 
 /// The suffix of a failed check's rerun's job dir: `<check key>-rerun`.
 pub const RERUN_SUFFIX: &str = "-rerun";
+
+/// Whether `log`, a check result's log, is its rerun's and not its own: the
+/// runner's `<check key>-rerun/stdout`, or yardd's copy of a worker's,
+/// `<check key>/rerun/stdout`. The result's failed tests are then the
+/// rerun's, and its flaky ones are not failed in that log (t-1386).
+pub fn is_rerun_log(log: &str) -> bool {
+    let dir = Path::new(log).parent().and_then(Path::file_name);
+    dir.and_then(|name| name.to_str())
+        .is_some_and(|name| name == "rerun" || name.ends_with(RERUN_SUFFIX))
+}
+
+/// What a failed check leaves after its rerun
+/// ([`LiveJobRunner::after_rerun`]).
+struct AfterRerun {
+    failed: Vec<String>,
+    flaky: Vec<String>,
+    /// The log that says `failed` failed.
+    log: PathBuf,
+}
 
 /// The commit a review runner fetches, and from where.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

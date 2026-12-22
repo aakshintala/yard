@@ -472,3 +472,71 @@ fn a_check_whose_base_run_cannot_start_ends_and_the_pass_parks_the_ticket() {
         .count();
     assert_eq!(waiting, 0);
 }
+
+/// A worker's check whose first failure passes the rerun, which fails a test
+/// the first run passed: `check.failed` names the rerun's test, and its log
+/// is yardd's copy of the rerun's, which says that test failed (t-1386).
+#[test]
+fn a_check_failed_by_its_rerun_alone_records_the_reruns_log_on_yardds_side() {
+    let ran = crate::testing::temp_path("rerun-log-ran");
+    let _ = fs::remove_file(&ran);
+    // The rerun passes `a` and fails `b`; the base run after it passes.
+    let tests = format!(
+        "if [ -e '{ran}' ]; then echo 'test widgets::b ... ok'; exit 0; fi; touch '{ran}'; \
+         echo 'test widgets::a ... ok'; echo 'test widgets::b ... FAILED'; exit 101; :",
+        ran = ran.display()
+    );
+    let lane = Lane::open_tests(
+        "rerun-log",
+        "echo 'test widgets::b ... ok'; echo 'test widgets::a ... FAILED'; exit 101",
+        None,
+        Some(&tests),
+        FAKE_CLAUDE,
+        false,
+        None,
+    );
+    lane.pass();
+    let failed = lane.payload("check.failed");
+    assert_eq!(
+        failed["tests"],
+        serde_json::json!(["widgets::b"]),
+        "{failed}"
+    );
+    let log = PathBuf::from(failed["log"].as_str().unwrap());
+    assert!(log.starts_with(&lane.config.jobs.state), "{log:?}");
+    assert!(log.ends_with("rerun/stdout"), "{log:?}");
+    let output = fs::read_to_string(&log).unwrap();
+    assert!(output.contains("test widgets::b ... FAILED"), "{output}");
+    let _ = fs::remove_file(&ran);
+}
+
+/// The same check when its base run cannot start: the end the worker reports
+/// for it names the rerun's log too, with the error added there (t-1386).
+#[test]
+fn a_check_failed_by_its_rerun_whose_base_run_cannot_start_keeps_the_reruns_log() {
+    let lane = Lane::open_tests(
+        "rerun-log-no-base",
+        "echo 'test widgets::b ... ok'; echo 'test widgets::a ... FAILED'; exit 101",
+        None,
+        Some(
+            "echo 'test widgets::a ... ok'; echo 'test widgets::b ... FAILED'; \
+             git update-ref -d refs/remotes/origin/main; \
+             git update-ref -d refs/heads/main; exit 101; :",
+        ),
+        FAKE_CLAUDE,
+        false,
+        None,
+    );
+    lane.pass();
+    let failed = lane.payload("check.failed");
+    assert_eq!(
+        failed["tests"],
+        serde_json::json!(["widgets::b"]),
+        "{failed}"
+    );
+    let log = PathBuf::from(failed["log"].as_str().unwrap());
+    assert!(log.ends_with("rerun/stdout"), "{log:?}");
+    let output = fs::read_to_string(&log).unwrap();
+    assert!(output.contains("test widgets::b ... FAILED"), "{output}");
+    assert!(output.contains("waiting on it after failed"), "{output}");
+}

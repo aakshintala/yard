@@ -282,7 +282,7 @@ impl JobRunner for LiveJobRunner {
             return Ok(result);
         }
         if kind == JobKind::Check {
-            let (failed, flaky) = self.after_rerun(key)?;
+            let AfterRerun { failed, flaky, log } = self.after_rerun(key)?;
             let running = self.check_named(key)?.1;
             // With no `check_tests` there is no base run, so none fails there.
             // A base run killed at its timeout fails the tests it names as
@@ -312,7 +312,7 @@ impl JobRunner for LiveJobRunner {
                 .trim()
                 .to_string();
             return Ok(JobResult {
-                log: dir.join("stdout").display().to_string(),
+                log: log.display().to_string(),
                 tokens: None,
                 usage: Usage {
                     build: self.check_measure(key),

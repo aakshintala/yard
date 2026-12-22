@@ -445,6 +445,100 @@ fn each_kind_is_served_with_its_headers_and_a_text_kind_only_framed() {
     assert_eq!(status(&head), "404");
 }
 
+/// `GET /api/files/{id}/text` with `head` as its credential line: the
+/// answer's head and JSON.
+fn text_of(world: &World, head: &str, id: i64) -> (String, Value) {
+    let path = format!("/api/files/{id}/text");
+    let (head, body) = call(world, None, "GET", &path, head, b"");
+    (head, serde_json::from_slice(&body).unwrap())
+}
+
+#[test]
+fn a_text_file_is_read_as_json_and_other_kinds_are_refused() {
+    let (world, phone) = enrolled_with("files-text", false);
+    let s = &phone.session;
+    let cookie = format!("Cookie: yard_session={s}\r\n");
+    let readable: [(&str, &str, &str); 4] = [
+        ("räk.md", "markdown", "# räk\n<script>x()</script>\n"),
+        ("notes.log", "text", "one\ntwo\n"),
+        ("t.csv", "csv", "a,b\n1,\"2\"\n"),
+        ("t.json", "json", "{\"a\": 1}\n"),
+    ];
+    let ids: Vec<i64> = readable
+        .iter()
+        .map(|(name, _, text)| uploaded(&world, s, name, text.as_bytes()))
+        .collect();
+    let others = [
+        uploaded(&world, s, "a.html", HTML),
+        uploaded(
+            &world,
+            s,
+            "a.svg",
+            b"<svg xmlns='http://www.w3.org/2000/svg'/>",
+        ),
+        uploaded(&world, s, "a.png", &png(2, 2)),
+        uploaded(&world, s, "a.pdf", b"%PDF-1.7\n"),
+    ];
+    thread(&world, s, &[ids.as_slice(), &others].concat());
+
+    for (id, (name, kind, text)) in ids.iter().zip(readable) {
+        let (head, value) = text_of(&world, &cookie, *id);
+        assert_eq!(status(&head), "200", "{head}");
+        assert_eq!(header(&head, "content-type"), Some("application/json"));
+        assert_eq!(header(&head, "x-content-type-options"), Some("nosniff"));
+        assert_eq!(header(&head, "cache-control"), Some("no-store"));
+        assert_eq!(
+            value,
+            json!({ "id": id, "name": name, "kind": kind, "text": text })
+        );
+    }
+    for id in others {
+        let (head, value) = text_of(&world, &cookie, id);
+        assert_eq!(status(&head), "404", "{head}");
+        assert_eq!(value["error"], "kind", "{value}");
+    }
+
+    let (head, value) = text_of(&world, "", ids[0]);
+    assert_eq!(
+        (status(&head), &value["error"]),
+        ("401", &json!("sign_in")),
+        "{value}"
+    );
+    let token = "yard_worker_testtokenfortextread";
+    let worker = crate::store::NewToken {
+        identity: "worker:box".to_string(),
+        hash: crate::service::actor::hash(token),
+        scope: json!({}),
+        bind_uid: None,
+        ticket: None,
+        claim_gen: None,
+        expires_at: Some(Timestamp(i64::MAX)),
+    };
+    world.store.issue_token(&worker, "owner").unwrap();
+    let (head, value) = text_of(
+        &world,
+        &format!("Authorization: Bearer {token}\r\n"),
+        ids[0],
+    );
+    assert_eq!(
+        (status(&head), &value["error"]),
+        ("403", &json!("forbidden")),
+        "{value}"
+    );
+
+    // Removed, and bytes gone: 404 as the bytes' read answers them.
+    let path = format!("/api/files/{}", ids[0]);
+    let (head, _) = call(&world, Some(s), "DELETE", &path, "", b"");
+    assert_eq!(status(&head), "200", "{head}");
+    let hash = world.store.file(ids[1]).unwrap().unwrap().hash;
+    std::fs::remove_file(world.dir.join("files").join(hash)).unwrap();
+    for id in [ids[0], ids[1], 999_999] {
+        let (head, value) = text_of(&world, &cookie, id);
+        assert_eq!(status(&head), "404", "{head}");
+        assert_eq!(value["error"], "Not Found", "{value}");
+    }
+}
+
 #[test]
 fn the_viewer_frames_a_text_kind_and_sends_a_pdf_to_its_download() {
     let (world, phone) = enrolled_with("files-viewer", false);

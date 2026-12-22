@@ -78,20 +78,32 @@ impl Store {
 
     fn batch_alert_current(&self, post: i64) -> Result<bool, StoreError> {
         let p = self.post(post)?;
+        // The alert's own post and each routing copy lead to its key.
+        let root = p.topic.unwrap_or(post);
+        let key = match self.alert_of_post(root)? {
+            Some(alert) => Some(alert.key),
+            None => self
+                .conn
+                .query_row(
+                    "SELECT key FROM alert_copies WHERE post = ?1",
+                    [root],
+                    |row| row.get(0),
+                )
+                .optional()?,
+        };
+        // An alert that counts other work outlives its first ticket.
+        let open = match &key {
+            Some(key) => self.open_alert(key)?,
+            None => None,
+        };
+        let shared = match open {
+            Some(alert) => self.alert_work_count(alert.id)? > 1,
+            None => false,
+        };
         if let Some(ticket) = p.ticket
+            && !shared
             && self.ticket(ticket)?.state == TicketState::Closed
         {
-            let key = match self.alert_of_post(post)? {
-                Some(alert) => Some(alert.key),
-                None => self
-                    .conn
-                    .query_row(
-                        "SELECT key FROM alert_copies WHERE post = ?1",
-                        [post],
-                        |row| row.get(0),
-                    )
-                    .optional()?,
-            };
             if let Some(key) = key {
                 self.end_alerts(&key, "The alert's ticket closed.")?;
             }
