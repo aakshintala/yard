@@ -10,10 +10,18 @@ eval "$helpers"
 # Extract by section, not the old fragile sed line numbers 42,50.
 sudo() { return 1; }
 # Simulate failure in the replacement privilege-drop mechanism too.
-perl() { return 125; }
-output=$(refuse 'lane cannot list protected path' as_lane ls /)
-unset -f perl
-case $output in FAIL*) ;; *) echo "BUG: setup failure counted as confinement"; exit 1 ;; esac
+id() { echo '450 452'; }
+perl() { echo 'cannot become yard-lane: failed; groups wanted: 450 452; found: 450' >&2; return 125; }
+for check in expect refuse; do
+  output=$($check 'lane probe' as_lane ls /)
+  case $output in *'FAIL  lane probe'*'groups wanted: 450 452; found: 450'*) ;; *) echo "BUG: $check hid setup failure: $output"; exit 1 ;; esac
+done
+unset -f perl id
+# Run the comparison inside the actual Perl probe without switching identities.
+probe=$(sed -n "/^  perl -e '/,/^  ' --/{ /^  ' --/q; /^  perl -e '/d; p; }" "$script")
+perl -e "$probe" -- --compare '450 452 12' '12 450 452'
+if perl -e "$probe" -- --compare '450 452' '450 452 12'; then exit 1; fi
+if perl -e "$probe" -- --compare '450 452' '450'; then exit 1; fi
 for status in 0 125 126 127; do
   command_status() { return "$status"; }
   output=$(refuse probe command_status)

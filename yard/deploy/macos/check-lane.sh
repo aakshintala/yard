@@ -48,31 +48,73 @@ failed=0
 pass() { echo "ok    $1"; }
 fail() { echo "FAIL  $1"; failed=1; }
 # expect <what> <command...>: the command must succeed.
-expect() { what=$1; shift; if "$@" >/dev/null 2>&1; then pass "$what"; else fail "$what"; fi; }
+expect() {
+  what=$1; shift
+  if detail=$("$@" 2>&1 >/dev/null); then pass "$what"; else
+    result=$?; fail "$what"; [ "$result" != 125 ] || echo "  $detail"
+  fi
+}
 # refuse <what> <command...>: the command must fail.
 refuse() {
   what=$1; shift
-  if "$@" >/dev/null 2>&1; then result=0; else result=$?; fi
-  case $result in 0|125|126|127) fail "$what" ;; *) pass "$what" ;; esac
+  if detail=$("$@" 2>&1 >/dev/null); then result=0; else result=$?; fi
+  case $result in 0|125|126|127) fail "$what"; [ "$result" != 125 ] || echo "  $detail" ;; *) pass "$what" ;; esac
 }
 # A job's groups: the runner starts jobs as yard-lane with primary group
 # yard-worker (dev.yard.runner.plist), so the probes do too.
 as_lane() {
   # macOS sudoers can deny -g even to root. Drop groups before the uid.
   # Reserve 125 for setup errors, which must never count as confinement.
+  groups=$(id -G yard-lane) || { echo 'cannot become yard-lane: id -G failed; groups wanted: unknown; found: unknown' >&2; return 125; }
   perl -e '
-    sub abort_drop { print STDERR "cannot become yard-lane: $!\n"; exit 125 }
+    sub same_groups {
+      my ($wanted, $found) = @_;
+      my %wanted = map { $_ => 1 } @$wanted;
+      my %found = map { $_ => 1 } @$found;
+      return join(" ", sort { $a <=> $b } keys %wanted) eq
+             join(" ", sort { $a <=> $b } keys %found);
+    }
+    # This mode exercises the exact comparison without changing credentials.
+    if (@ARGV && $ARGV[0] eq "--compare") {
+      shift @ARGV;
+      my ($wanted, $found) = @ARGV;
+      exit(same_groups([split / /, $wanted], [split / /, $found]) ? 0 : 1);
+    }
+    my ($groups, @command) = @ARGV;
+    my @wanted;
+    my $found = "unknown";
+    sub abort_drop {
+      my ($reason) = @_;
+      print STDERR "cannot become yard-lane: $reason; groups wanted: ",
+        (@wanted ? join(" ", @wanted) : "unknown"), "; found: $found\n";
+      exit 125;
+    }
     my @user = getpwnam("yard-lane");
     my @group = getgrnam("yard-worker");
-    @user && @group or abort_drop();
+    @user && @group or abort_drop("account lookup failed: $!");
     my ($uid, $gid) = ($user[2], $group[2]);
-    $( = $gid; $) = "$gid $gid";
-    $< = $uid; $> = $uid;
-    $< == $uid && $> == $uid && $( == $gid && $) eq "$gid $gid"
-      or abort_drop();
+    $groups =~ /^\d+(?:\s+\d+)*\s*$/ or abort_drop("invalid group list");
+    my %seen;
+    @wanted = grep { !$seen{$_}++ } ($gid, split /\s+/, $groups);
+    @wanted <= 16 or abort_drop("more than 16 groups");
+    $! = 0; $( = $gid; $! and abort_drop("real gid: $!");
+    # Perl treats the first value as egid and the rest as supplementary groups.
+    $! = 0; $) = join(" ", $gid, @wanted); $! and abort_drop("groups: $!");
+    $! = 0; $< = $uid; $! and abort_drop("real uid: $!");
+    $! = 0; $> = $uid; $! and abort_drop("effective uid: $!");
+    # Darwin getgroups(2): read the kernel credentials, not Perl $).
+    my $buffer = "\0" x (16 * 4);
+    my $count = syscall(79, 16, $buffer);
+    $count >= 0 && $count <= 16 or abort_drop("getgroups failed: $!");
+    my @found = unpack("L$count", $buffer);
+    $found = join(" ", @found);
+    $< == $uid && $> == $uid && $( == $gid && same_groups(\@wanted, \@found)
+      or abort_drop("credentials do not match");
+    $! = 0; $> = 0;
+    $> != 0 or abort_drop("can regain uid 0");
     $ENV{HOME} = $user[7];
-    exec @ARGV; abort_drop();
-  ' -- "$@"
+    exec @command; abort_drop("exec failed: $!");
+  ' -- "$groups" "$@"
 }
 # refuse_at <what> <path> <command...>: the path must exist, as root sees it,
 # and the command must fail. A command that fails on a path that is not there
@@ -189,7 +231,7 @@ else
   # Its bounded socket exchange must report the boolean running=true.
   hub_answers() {
     status=$(as_lane env FIBER_HOME=/var/lib/yard-lane/.fiber \
-      /var/lib/yard-lane/.local/bin/fiber hub status --json) || return 1
+      /var/lib/yard-lane/.local/bin/fiber hub status --json) || return $?
     running=$(printf '%s\n' "$status" | plutil -extract running raw -expect bool -o - -) || return 1
     [ "$running" = true ]
   }
