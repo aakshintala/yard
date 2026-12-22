@@ -78,6 +78,7 @@ pub(super) fn post_command(
             ))
         })?;
     }
+    super::post_refs::check(store, config, from, &body)?;
     let asked = (reach.is_some()
         || *major
         || repo.is_some()

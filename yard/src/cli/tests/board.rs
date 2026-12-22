@@ -1798,3 +1798,141 @@ fn a_wait_for_a_role_records_its_pick_up_by_the_role_or_admin_and_not_by_another
     assert_eq!(picked[&second.id].len(), 1);
     assert_eq!(picked[&second.id][0].role, "flywheel");
 }
+
+#[test]
+fn a_roles_post_and_edit_with_a_bare_number_naming_no_post_are_refused() {
+    let world = World::new("bare-number");
+    let post = |text: &str| {
+        world.yard(&[
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", text,
+        ])
+    };
+    let root = post("hi").unwrap().text;
+    let posted = post("see #11780").map(|out| out.text);
+    let edited = world
+        .yard(&[
+            "edit",
+            &root,
+            "--at",
+            "1",
+            "--by",
+            "surveyor",
+            "--text",
+            "see #11780",
+        ])
+        .map(|out| out.text);
+    assert!(
+        posted.is_err() && edited.is_err(),
+        "no post #11780: post gave {posted:?}, edit gave {edited:?}"
+    );
+}
+
+#[test]
+fn a_refused_bare_number_names_each_number_it_refuses_and_writes_nothing() {
+    let world = World::new("bare-number-refused");
+    let root = world
+        .yard(&[
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+        ])
+        .unwrap()
+        .text;
+    // A PR's number is no bare number; the one after no kind is.
+    let text = "PR #11780 and then #11781";
+    let Err(CliError::Usage(message)) = world.yard(&[
+        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", text,
+    ]) else {
+        panic!("a post naming no post was not refused");
+    };
+    assert!(message.contains("#11781"), "{message}");
+    assert!(!message.contains("#11780"), "{message}");
+    assert!(message.contains("<owner>/<repo>#<n>"), "{message}");
+    assert!(message.contains("owner/repo#11781"), "{message}");
+    assert!(world.store.post(2).is_err(), "a refused post was stored");
+    // An edit of the root names the same number and changes nothing.
+    let Err(CliError::Usage(message)) = world.yard(&[
+        "edit",
+        &root,
+        "--at",
+        "1",
+        "--by",
+        "surveyor",
+        "--text",
+        "see #11780 and #11781",
+    ]) else {
+        panic!("an edit naming no post was not refused");
+    };
+    assert!(
+        message.contains("#11780") && message.contains("#11781"),
+        "{message}"
+    );
+    assert_eq!(world.store.post(root.parse().unwrap()).unwrap().revision, 1);
+}
+
+#[test]
+fn a_roles_bare_number_that_is_not_a_post_link_is_not_refused() {
+    let world = World::new("bare-number-kept");
+    let root = world
+        .yard(&[
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+        ])
+        .unwrap()
+        .text;
+    // Each text is one post and one edit of the root: none names a post
+    // with a bare number, so all are kept.
+    let texts = [
+        "PR #11780",
+        "pull request #11780",
+        "issue #11780",
+        "owner/repo#11780",
+        "a code span `#11780` here",
+        "```\n#11780\n```",
+        "~~~\n#11780\n~~~",
+        "    #11780",
+        "[see #11780](https://example.com/x)",
+        "[the one](#11780)",
+        "https://example.com/?x=1#11780",
+        "see #1",
+    ];
+    for text in texts {
+        let posted = world.yard(&[
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", text,
+        ]);
+        assert!(posted.is_ok(), "{text:?} was refused: {posted:?}");
+        let edited = world.yard(&[
+            "edit",
+            &root,
+            "--at",
+            &world
+                .store
+                .post(root.parse().unwrap())
+                .unwrap()
+                .revision
+                .to_string(),
+            "--by",
+            "surveyor",
+            "--text",
+            text,
+        ]);
+        assert!(
+            edited.is_ok(),
+            "{text:?} was refused as an edit: {edited:?}"
+        );
+    }
+}
+
+#[test]
+fn the_owners_bare_number_naming_no_post_is_not_refused() {
+    let world = World::new("bare-number-owner");
+    let posted = world.yard(&[
+        "post",
+        "--from",
+        "owner",
+        "--to",
+        "all",
+        "--kind",
+        "post",
+        "--text",
+        "see #11780",
+    ]);
+    assert!(posted.is_ok(), "the owner's post was refused: {posted:?}");
+}
