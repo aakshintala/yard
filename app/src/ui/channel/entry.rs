@@ -133,8 +133,10 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
 /// keep a single long word and leave a cut at a Markdown marker to the renderer.
 fn cut_for_drawing(src: &str) -> String {
     let end = if src.chars().last().is_some_and(char::is_alphanumeric) {
-        src.char_indices().rev().find(|(_, c)| c.is_whitespace())
-            .map_or(src.len(), |(i, _)| i)
+        let prefix = src.char_indices().rev().find(|(_, c)| c.is_whitespace())
+            .map_or("", |(i, _)| &src[..i]);
+        prefix.split_whitespace().rev().find(|word| word.chars().any(char::is_alphanumeric))
+            .map_or(src.len(), |word| prefix.rfind(word).unwrap() + word.len())
     } else {
         src.len()
     };
@@ -340,6 +342,10 @@ mod tests {
 
     #[test]
     fn excerpts_end_safely_at_words_and_markers() {
+        assert_eq!(super::cut_for_drawing("## Title\n\n- one\n- it"), "## Title\n\n- one…");
+        assert_eq!(super::cut_for_drawing("## Hea"), "## Hea…");
+        assert_eq!(super::cut_for_drawing("one - tw"), "one…");
+        assert_eq!(super::cut_for_drawing("café - él"), "café…");
         assert_eq!(super::cut_for_drawing("hello wor"), "hello…");
         assert_eq!(super::cut_for_drawing("longword"), "longword…");
         assert_eq!(super::cut_for_drawing("café él"), "café…");
