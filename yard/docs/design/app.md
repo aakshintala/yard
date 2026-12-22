@@ -88,7 +88,7 @@ Each row has a test of its match and of where a press goes, including `PR #<n>` 
 
 ## Dialog surfaces
 
-Every app `Dialog` uses the theme's raised surface, with a hairline in the theme's border colour and the theme's soft overlay shadow. The surface is lighter than the page in dark mode and distinguishable from it in light mode. This is shared by all dialogs without changing their layout, focus, dismissal or actions (D-1373-1).
+Every app `Dialog` uses a surface derived from the theme's page and text colours, with a hairline in the theme's border colour and the theme's soft overlay shadow. Compared with the app's painted page (`bg_base`), the surface is lighter in dark mode and distinguishable in light mode. This is shared by all dialogs without changing their layout, focus, dismissal or actions (D-1373-1).
 
 ## Glyphs and words on buttons
 

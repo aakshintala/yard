@@ -4,8 +4,13 @@ use rune_kit::{DialogMetrics, Kit};
 
 /// Keep Rune's dialog layout and overlay shadow, changing only its surface and edge.
 pub(super) fn apply(k: &mut Kit) {
+    // The app paints bg_base behind dialogs; neutral's surface_raised is the same colour.
+    // A small amount of the theme's text colour separates the panel in both modes.
+    let fill =
+        k.c.bg_base
+            .mix(k.c.text_base, if k.dark { 0.10 } else { 0.025 });
     k.metrics.dialog = Some(DialogMetrics {
-        fill: Some(k.c.surface_raised),
+        fill: Some(fill),
         border_width: 1.0,
         border_color: Some(k.c.border_base),
         ..DialogMetrics::kit(k)
@@ -39,12 +44,12 @@ mod tests {
         for dark in [false, true] {
             let k = super::super::text_size::kit(dark, 1.0, 100);
             let metrics = k.metrics.dialog.unwrap();
-            assert_eq!(metrics.fill, Some(k.c.surface_raised));
+            let fill = metrics.fill.expect("dialog has a surface");
             assert_eq!(metrics.border_width, 1.0);
             assert_eq!(metrics.border_color, Some(k.c.border_base));
-            assert_ne!(k.c.surface_raised, k.c.page);
+            assert_ne!(fill, k.c.bg_base);
             if dark {
-                assert!(k.c.surface_raised.r > k.c.page.r);
+                assert!(fill.r > k.c.bg_base.r);
             }
             let mut rt = Runtime::new(
                 State { dark, open: true },
@@ -60,7 +65,7 @@ mod tests {
                 .iter()
                 .find(|e| e.key.as_deref() == Some("surface-test-dialog"))
                 .unwrap();
-            assert_eq!(panel.fill, k.c.surface_raised);
+            assert_eq!(panel.fill, fill);
             assert_eq!(panel.border_color, Some(k.c.border_base));
             assert!(!rt.presented_pose(&panel.path).unwrap().shadows().is_empty());
             rt.key(KeyEvent {
