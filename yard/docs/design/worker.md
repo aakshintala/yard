@@ -487,7 +487,7 @@ Decided 2026-12-22, not built yet. The chief deploys yard itself, with one comma
 |---|---|
 | `yard deploy start [<sha>]` | Starts a deploy of the commit `yard deploy pick` prints, or of the one named, under the same rules. The chief's role and admin only. One deploy at a time |
 | `yard deploy status` | The deploy's step, each host's build, and what it waits on. Every role |
-| `yard deploy stop` | Ends a deploy before any host has changed, and restores the caps. The chief's role and admin only |
+| `yard deploy stop` | Ends a deploy before any host has changed, and restores the caps. After that it is refused, except on an unconfirmed yardd that has no result to read (below). The chief's role and admin only |
 | `yard deploy rollback` | Goes back to the build before this one, when no migration has run since. Otherwise it refuses, and names the store's copy and its age: an old build refuses a migrated store, and restoring the copy loses every record made since. Restoring it is then its own ratified decision. The chief's role and admin only |
 
 The steps, each recorded in the store before it starts, so a restarted yardd goes on from the one it was in:
