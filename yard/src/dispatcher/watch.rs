@@ -44,8 +44,8 @@ const MERGES: [&str; 3] = [
     "merge.repair_started",
 ];
 
-/// Whether `events` leave a pull request open: an `open_pr.done` with no
-/// `merge.done` or `after_merge.pr_closed` after it.
+/// Whether `events` leave a pull request open, including its last GitHub
+/// observation, until a merge or yard close request ends it.
 pub(super) fn pr_open(events: &[EventRow]) -> bool {
     let Some(at) = events
         .iter()
@@ -53,9 +53,109 @@ pub(super) fn pr_open(events: &[EventRow]) -> bool {
     else {
         return false;
     };
-    !events[at + 1..]
+    let tail = &events[at + 1..];
+    if tail
         .iter()
         .any(|event| matches!(event.name.as_str(), "merge.done" | "after_merge.pr_closed"))
+    {
+        return false;
+    }
+    tail.iter()
+        .rev()
+        .find(|event| {
+            matches!(
+                event.name.as_str(),
+                "pr.observed_closed" | "pr.observed_open"
+            )
+        })
+        .is_none_or(|event| event.name != "pr.observed_closed")
+}
+
+/// Refresh recorded PR state from a GitHub reading, retaining the last state
+/// if a read fails. Only transitions are events, not each periodic read.
+/// `pr.observed_closed` and `pr.observed_open` carry `{pr}` and describe
+/// the latest external observation; neither is a conductor close request.
+pub(super) fn reconcile_ticket_prs(
+    store: &Store,
+    mut read: impl FnMut(&str, crate::types::PrNumber) -> Option<crate::ports::github::PrState>,
+) -> Result<(), StoreError> {
+    use crate::ports::github::PrState;
+    for ticket in store
+        .list_tickets()?
+        .into_iter()
+        .filter(|t| t.state == TicketState::Open)
+    {
+        let events = store.events(ticket.id)?;
+        let Some(at) = events.iter().rposition(|e| e.name == "open_pr.done") else {
+            continue;
+        };
+        let tail = &events[at + 1..];
+        if tail
+            .iter()
+            .any(|e| matches!(e.name.as_str(), "merge.done" | "after_merge.pr_closed"))
+        {
+            continue;
+        }
+        let Some(pr) = events[at].payload.get("pr").and_then(|p| p.as_i64()) else {
+            continue;
+        };
+        let observation = tail
+            .iter()
+            .rev()
+            .find(|e| matches!(e.name.as_str(), "pr.observed_closed" | "pr.observed_open"));
+        let park = tail
+            .iter()
+            .rev()
+            .find(|e| matches!(e.name.as_str(), "parked" | "unparked"));
+        let parked_closed = park.is_some_and(|park| {
+            park.name == "parked"
+                && park.payload.get("reason").and_then(|r| r.as_str()) == Some("pr_closed")
+                && observation.is_none_or(|observed| observed.seq < park.seq)
+        });
+        let was_closed =
+            parked_closed || observation.is_some_and(|event| event.name == "pr.observed_closed");
+        let Some(state) = read(&ticket.repo, crate::types::PrNumber(pr)) else {
+            continue;
+        };
+        let closed = state != PrState::Open;
+        if closed != was_closed {
+            store.append_event(
+                ticket.id,
+                if closed {
+                    "pr.observed_closed"
+                } else {
+                    "pr.observed_open"
+                },
+                &json!({"pr": pr}),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+impl Dispatcher {
+    /// Refresh on startup and once a minute, before watching or admitting.
+    pub(super) fn refresh_ticket_prs(&mut self) {
+        let now = self.clock.monotonic();
+        if self
+            .last_pr_refresh
+            .is_some_and(|last| now < last + Duration::from_secs(60))
+        {
+            return;
+        }
+        self.last_pr_refresh = Some(now);
+        if let Err(error) = reconcile_ticket_prs(&self.store, |repo, pr| {
+            match self.lanes.ticket_pr_state(repo, pr) {
+                Ok(state) => state,
+                Err(error) => {
+                    eprintln!("yardd: reading ticket PR: {error}");
+                    None
+                }
+            }
+        }) {
+            eprintln!("yardd: refreshing ticket PRs: {error}");
+        }
+    }
 }
 
 /// The stall's detail when the ticket has been quiet [`STALL_MINUTES`] at
@@ -71,7 +171,12 @@ pub(super) fn stall(
     now: Timestamp,
     wait: Option<&OpenWait>,
 ) -> Option<String> {
-    let last = events.last()?;
+    let last = events.iter().rev().find(|event| {
+        !matches!(
+            event.name.as_str(),
+            "pr.observed_closed" | "pr.observed_open"
+        )
+    })?;
     let minutes = (now.0 - last.at.0) / 60_000;
     let quiet = job.map_or(minutes, |job| (now.0 - job.0) / 60_000);
     if quiet < STALL_MINUTES {

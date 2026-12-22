@@ -11,6 +11,18 @@ fn park(store: &Store, id: TicketId, reason: &str, seen: &str) -> EventRow {
 }
 
 #[test]
+fn pr_observations_leave_the_last_park_answerable() {
+    let (store, _) = store();
+    let id = ticket(&store, "parked PR", &[]).id;
+    park(&store, id, "head_moved", "head changed");
+    for name in ["pr.observed_closed", "pr.observed_open"] {
+        store.append_event(id, name, &json!({"pr": 1})).unwrap();
+        let events = store.events(id).unwrap();
+        assert_eq!(last_record(&events).unwrap().name, "parked", "{name}");
+    }
+}
+
+#[test]
 fn open_ticket_and_park_reads_ignore_closed_park_history() {
     fn work(closed: usize) -> (usize, usize) {
         let (mut store, _) = store();
