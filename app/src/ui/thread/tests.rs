@@ -1,0 +1,291 @@
+//! The tests of a thread (`super`): the helpers they share and the reply box's @ list here,
+//! the rest by area in `tests/`.
+
+use std::sync::Arc;
+
+use rune::{Key, Runtime};
+
+use super::*;
+use crate::client::Method;
+use crate::fixtures::Fake;
+use crate::ui_tests::{
+    KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect, runtime,
+    texts, until,
+};
+
+mod draft;
+mod files;
+mod images;
+mod read;
+mod saves;
+mod send;
+
+pub(crate) use images::{image_open, with_files};
+
+/// Home read from `fake`, with thread `id` opened over it and read.
+pub(crate) fn opened(fake: &Arc<Fake>, size: (f32, f32), id: u64) -> Runtime<State> {
+    let mut rt = runtime(fake, kept(KEPT), size);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt.update(move |st, _| open(st, KEPT.into(), id, "Opened".into()));
+    until(&mut rt, |st| {
+        shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle())
+    });
+    rt
+}
+
+/// The writes to thread `id`, by the part of the address after `/api/topics/{id}/`.
+fn writes(fake: &Fake, id: u64, what: &str) -> Vec<serde_json::Value> {
+    let tail = format!("/api/topics/{id}/{what}");
+    fake.written()
+        .into_iter()
+        .filter(|(_, url, _)| url.ends_with(&tail))
+        .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+        .collect()
+}
+
+fn draft_text(rt: &mut Runtime<State>) -> String {
+    read(rt, |st| shown(st).map(|t| t.draft.text.clone()).unwrap_or_default())
+}
+
+#[test]
+fn pulling_a_thread_starts_a_read_and_waits_for_it() {
+    let fake = Arc::new(Fake::console());
+    let mut thread: serde_json::Value = serde_json::from_str(
+        crate::fixtures::thread::serve("/api/topics/10").unwrap(),
+    ).unwrap();
+    thread["posts"] = serde_json::json!([thread["posts"][0].clone()]);
+    fake.serve("/api/topics/10", thread.to_string());
+    let mut rt = opened(&fake, PHONE, 10);
+    fake.hold_reads("/api/topics/10");
+    let before = fake.asked().len();
+    crate::ui_tests::pull_down(&mut rt);
+    for _ in 0..10 {
+        if fake.blocked() > 0 { break; }
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(fake.blocked() > 0, "the gesture held its read within a few frames");
+    assert!(fake.asked().len() > before, "the gesture starts a thread read before its timer");
+    assert!(has(&rt, "thread-pull-spinner"));
+    rt.update(|_, tx| tx.scroll_to_instant("thread-posts", 0.0, 0.0));
+    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    let asked = fake.asked().len();
+    crate::ui_tests::pull_down(&mut rt);
+    for _ in 0..10 { rt.frame(1.0 / 60.0); }
+    assert_eq!(fake.asked().len(), asked, "a second pull while busy starts no read");
+    assert!(has(&rt, "thread-pull-spinner"), "the first read remains visibly busy");
+    fake.release_reads();
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy));
+    assert!(!has(&rt, "thread-pull-spinner"));
+
+    let posts_before = texts(&rt);
+    rt.update(|_, tx| tx.scroll_to_instant("thread-posts", 0.0, 0.0));
+    for _ in 0..3 { rt.frame(1.0 / 60.0); }
+    let asked_before_failure = fake.asked().len();
+    fake.fail_reads("/api/topics/10", Some(500));
+    crate::ui_tests::pull_down(&mut rt);
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if !t.pull_busy));
+    assert!(fake.asked().len() > asked_before_failure, "the failed pull issued a read");
+    assert!(!has(&rt, "thread-pull-spinner"));
+    assert_eq!(texts(&rt), posts_before, "a failed refresh keeps the thread posts");
+}
+
+#[test]
+fn the_reply_box_starts_empty_with_its_empty_text() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 10);
+    assert_eq!(draft_text(&mut rt), "");
+    assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Message #identities"));
+}
+
+/// Opens thread 10 on `size` with Home unread and every nav read failing.
+fn opened_without_nav(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    fake.fail_reads("/api/nav", Some(500));
+    let mut rt = runtime(fake, kept(KEPT), size);
+    rt.update(move |st, _| open(st, KEPT.into(), 10, "Opened".into()));
+    until(&mut rt, |st| {
+        shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle())
+    });
+    rt
+}
+
+fn type_in_reply(rt: &mut Runtime<State>, words: &str) {
+    crate::ui_tests::tap(rt, "reply");
+    rt.frame(1.0 / 60.0);
+    for c in words.chars() {
+        press(rt, Key::Text(c.to_string()));
+    }
+}
+
+#[test]
+fn a_typed_at_on_the_phone_lists_the_roles_while_the_nav_is_missing_and_a_retry_reads_it() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened_without_nav(&fake, PHONE);
+    assert!(read(&mut rt, |st| shown(st).unwrap().nav.is_none()), "the nav was to be missing");
+    type_in_reply(&mut rt, "@");
+    // No nav: the console's role list stands in, and a row picks a role.
+    assert!(has(&rt, "reply-panel"), "a typed @ opens no list on the phone");
+    assert!(has(&rt, "reply-choice-flywheel"), "the list does not name the roles of /api/roles");
+    crate::ui_tests::tap(&mut rt, "reply-choice-flywheel");
+    assert_eq!(read(&mut rt, |st| shown(st).unwrap().draft.text.clone()), "@flywheel ");
+    // The next scheduled refresh (every five seconds) reads the nav again and keeps the draft.
+    let navs = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+    let before = navs(&fake);
+    fake.fail_reads("/api/nav", None);
+    rt.frame(5.5);
+    until(&mut rt, |st| shown(st).is_some_and(|t| t.nav.is_some()));
+    assert!(navs(&fake) > before, "no scheduled read of the nav");
+    assert_eq!(read(&mut rt, |st| shown(st).unwrap().draft.text.clone()), "@flywheel ");
+}
+
+#[test]
+fn the_at_control_opens_the_list_on_the_mac_while_the_nav_is_missing() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened_without_nav(&fake, MAC);
+    rt.update(|st, _| mention::open(st, 10));
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "reply-choice-flywheel"));
+}
+
+#[test]
+fn a_nav_home_reads_after_the_thread_opened_reaches_it_even_when_home_was_not_ready() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened_without_nav(&fake, PHONE);
+    fake.fail_reads("/api/nav", None);
+    rt.update(|st, _| {
+        home::tick_nav(st);
+    });
+    until(&mut rt, |st| shown(st).is_some_and(|t| t.nav.is_some()));
+}
+
+#[test]
+fn a_nav_that_names_no_role_keeps_the_roles_the_thread_had() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, MAC, 10);
+    rt.update(|st, _| {
+        let empty = Nav { roles: Default::default(), ..shown(st).unwrap().nav.clone().unwrap() };
+        nav_landed(st, KEPT, &empty);
+    });
+    assert!(!read(&mut rt, |st| roles(shown(st).unwrap().nav.as_ref()).is_empty()));
+}
+
+fn kept_draft(rt: &mut Runtime<State>, id: u64) -> Option<String> {
+    read(rt, move |st| st.prefs.get::<String>(&draft_key(KEPT, id)))
+}
+
+/// Replaces the draft of the thread shown, as typing would.
+fn set_draft(st: &mut State, words: &str) {
+    let id = match st.top() {
+        Screen::Thread(t) => t.id,
+        _ => return,
+    };
+    if let Screen::Thread(t) = st.top_mut() {
+        t.draft = TextEdit::new(words);
+    }
+    keep_draft(st, id);
+}
+
+fn shown(st: &State) -> Option<&Thread> {
+    match st.top() {
+        Screen::Thread(t) => Some(t),
+        _ => None,
+    }
+}
+
+/// A thread of `n` posts by two writers, a minute apart, ids 1 to `n`.
+fn long(n: u64) -> String {
+    let posts: Vec<_> = (1..=n)
+        .map(|i| {
+            serde_json::json!({
+                "id": i, "at": 1_796_209_800_000_i64 + i as i64 * 60_000,
+                "sender": if i % 2 == 0 { "design" } else { "surveyor" },
+                "kind": "reply", "text": format!("Post {i}"),
+            })
+        })
+        .collect();
+    serde_json::json!({"id": 500, "title": "A long thread", "state": "open",
+        "members": ["design", "surveyor"], "posts": posts})
+    .to_string()
+}
+
+fn at_bottom(rt: &Runtime<State>) -> bool {
+    rt.scroll_at_bottom("thread-posts") == Some(true)
+}
+
+/// Wheels the posts up by `dy` points.
+fn wheel_up(rt: &mut Runtime<State>, dy: f32) {
+    let [x, y, w, h] = rect(rt, "thread-posts");
+    rt.wheel(x + w / 2.0, y + h / 2.0, dy);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn type_reply(rt: &mut Runtime<State>, words: &str) {
+    crate::ui_tests::tap(rt, "reply");
+    rt.frame(1.0 / 60.0);
+    for c in words.chars() {
+        press(rt, Key::Text(c.to_string()));
+    }
+}
+
+fn png(w: u32, h: u32) -> Vec<u8> {
+    crate::pictures::tests::picture(w, h, false, ::image::ImageFormat::Png)
+}
+
+/// Pastes an image into the reply box.
+fn paste_image(rt: &mut Runtime<State>) {
+    paste_png(rt, png(4, 4));
+}
+
+/// Pastes the PNG `bytes` into the reply box.
+fn paste_png(rt: &mut Runtime<State>, bytes: Vec<u8>) {
+    crate::ui_tests::tap(rt, "reply");
+    rt.frame(1.0 / 60.0);
+    let image = rune::ClipboardImage::from_png(bytes).unwrap();
+    rt.paste_content(rune::ClipboardContent::new("").with_image(image));
+    rt.frame(1.0 / 60.0);
+}
+
+fn files_sent(fake: &Fake) -> Vec<serde_json::Value> {
+    writes(fake, 10, "reply").into_iter().map(|w| w["files"].clone()).collect()
+}
+
+fn sent_back(st: &State) -> bool {
+    shown(st).is_some_and(|t| t.idle() && !t.sending)
+}
+
+/// The text of the element keyed `key`.
+fn text_of(rt: &Runtime<State>, key: &str) -> Option<String> {
+    crate::ui_tests::on_screen(rt)
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .and_then(|e| e.text)
+}
+
+/// Thread 10 with the owner's post `words` carrying file `file`, or none.
+fn with_owner_files(words: &str, file: Option<u64>) -> String {
+    let mut body: serde_json::Value =
+        serde_json::from_str(&with_owner_post(words, crate::ui_tests::NOW + 1000)).unwrap();
+    let files: Vec<_> = file
+        .into_iter()
+        .map(|id| serde_json::json!({"id": id, "name": "pasted-1.png", "kind": "png", "size": 70,
+            "width": 4, "height": 4, "removed": false, "missing": false}))
+        .collect();
+    body["posts"].as_array_mut().unwrap().last_mut().unwrap()["files"] = files.into();
+    body.to_string()
+}
+
+/// Whether the thread shown holds Send, as its button does.
+fn send_disabled(rt: &mut Runtime<State>) -> bool {
+    read(rt, |st| shown(st).is_some_and(|t| t.sending || t.checking()))
+}
+
+/// The thread 10 fixture with the owner's post `words` at `at` added.
+fn with_owner_post(words: &str, at: i64) -> String {
+    let mut body: serde_json::Value = serde_json::from_str(crate::fixtures::thread::serve("/api/topics/10").unwrap()).unwrap();
+    body["posts"].as_array_mut().unwrap().push(serde_json::json!({
+        "id": 99, "at": at, "sender": "owner", "kind": "reply", "text": words,
+    }));
+    body.to_string()
+}

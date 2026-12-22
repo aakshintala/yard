@@ -562,6 +562,38 @@ fn trouble_names_a_role_with_no_budget_whose_posts_started_nothing_until_it_writ
     assert_eq!(json_of(&world, "/api/system")["trouble"], json!([]));
 }
 
+/// A caller's jobs (t-1211) show under the caller in the console: the
+/// chief's as a role, and the `owner` identity's though it is no role.
+#[test]
+fn a_callers_jobs_and_spend_show_in_its_activations_read() {
+    let world = world("roles-callers", Duration::from_secs(5));
+    for (caller, tokens, cost) in [("switchyard", 700, 0.5), ("owner", 900, 1.25)] {
+        let helper = world.store.new_caller_helper(caller, "model-a").unwrap();
+        world
+            .store
+            .finish_helper(
+                helper.id,
+                crate::ports::job_runner::JobState::Succeeded,
+                "",
+                (
+                    Some(tokens),
+                    &crate::ports::job_runner::Usage {
+                        cost_usd: Some(cost),
+                        ..Default::default()
+                    },
+                ),
+                None,
+            )
+            .unwrap();
+        let read = json_of(&world, &format!("/api/roles/{caller}/activations?days=1"));
+        let day = &read["days"][0];
+        assert_eq!(day["delegated_jobs"], 1, "{caller}: {read}");
+        assert_eq!(day["delegated_tokens"], tokens, "{caller}: {read}");
+    }
+    let list = json_of(&world, "/api/roles");
+    assert_eq!(list["callers"][0]["name"], "owner", "{list}");
+}
+
 /// `GET /api/roles/{name}/activations` rebuilds its fixture: the last
 /// seven UTC days of flywheel's activations beside its long session's
 /// recorded days, and each activation in them.

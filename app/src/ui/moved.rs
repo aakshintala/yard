@@ -50,7 +50,6 @@ fn accept(st: &mut State, _: &mut Tx) {
     st.attempt += 1;
     super::reset(st, Screen::Home(home::Home::loading(origin)));
     super::signin::restore(st);
-    home::refresh(st);
     super::signin::open(st);
 }
 

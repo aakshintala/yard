@@ -1,6 +1,8 @@
 //! `yard slot take`, `yard slot free` and `yard cache clear` in yardd: a
 //! lane's `yard slot run` takes one of its host's build slots and frees it,
-//! and a role removes a repo's build cache on a host (repos.md section 3).
+//! as does a reviewer job's and a `--slot` helper job's on the host it was
+//! placed on (harness.md section 1), and a role removes a repo's build cache
+//! on a host (repos.md section 3).
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -31,6 +33,22 @@ pub fn take_wait(wait_ms: Option<u64>) -> Duration {
 /// The marker between a job's key and a `slot run`'s own part in the key
 /// its slot is held under.
 pub const MARK: &str = ".slot.";
+
+/// Whose job a slot is taken for, by the caller's token ([`caller`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Holder {
+    /// A lane's, or a reviewer job's, by its ticket.
+    Lane(TicketId),
+    /// A helper job started with `yard job run --slot`, by its key: it
+    /// builds on the host and repo it was placed on (harness.md section 1).
+    Helper(String),
+}
+
+impl From<TicketId> for Holder {
+    fn from(lane: TicketId) -> Holder {
+        Holder::Lane(lane)
+    }
+}
 
 fn output(value: serde_json::Value, text: String) -> Output {
     Output {
@@ -73,19 +91,46 @@ pub fn take(
     config: &Config,
     store: &Store,
     shared: &Shared,
-    lane: TicketId,
+    holder: impl Into<Holder>,
     job: &str,
     bound: Duration,
     gone: &mut dyn FnMut() -> bool,
 ) -> Result<Output, CliError> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let (repo, kind) = running_job_repo(store, lane, job)?;
-    // A reviewer's worktree is not written (repos.md section 3, slot_copy).
-    let copy_back = !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
-    // A job sent to the review worker runs there, so its build does too.
-    let host = match store.to_review_worker(job)? {
-        true => crate::store::REVIEW_WORKER.to_string(),
-        false => shared.host_of(lane, config),
+    let (repo, host, copy_back, mut need) = match holder.into() {
+        Holder::Lane(lane) => {
+            let (repo, kind) = running_job_repo(store, lane, job)?;
+            // A reviewer's worktree is not written (repos.md section 3,
+            // slot_copy).
+            let copy_back = !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
+            // A job sent to the review worker runs there, so its build does
+            // too.
+            let host = match store.to_review_worker(job)? {
+                true => crate::store::REVIEW_WORKER.to_string(),
+                false => shared.host_of(lane, config),
+            };
+            let need = Need::of_ticket(config, store, &repo, lane).on_host(store, &host);
+            (repo, host, copy_back, need)
+        }
+        Holder::Helper(own) => {
+            let helper = store
+                .running_slot_helper(job)?
+                .filter(|_| own == job)
+                .ok_or_else(|| {
+                    CliError::Service(format!(
+                        "{job} is not a running helper job started with --slot: a helper's \
+                         token takes a slot for its own job only"
+                    ))
+                })?;
+            // Built on the host it was placed on, for no ticket, waiting in
+            // the plain order; what it builds is copied back to its own
+            // worktree, which it may write.
+            let need = Need {
+                ticket: None,
+                ..Need::of(config, &helper.repo, TicketId(1))
+            };
+            (helper.repo, helper.host, true, need)
+        }
     };
     // Unique across restarts: a hold kept from before one keeps its key.
     let key = format!(
@@ -98,7 +143,6 @@ pub fn take(
         || config.check_timeout(),
         |settings| config.repo_check_timeout(settings),
     );
-    let mut need = Need::of_ticket(config, store, &repo, lane).on_host(store, &host);
     need.hold_secs = Some(timeout.as_secs()).filter(|secs| *secs > 0);
     need.claim_within = Some(CLAIM_WITHIN);
     // After a restart a worker host's holds come back only once its worker
@@ -183,26 +227,33 @@ fn restored_within(
     }
 }
 
-/// The ticket whose job `command` is for, sent under the token of `name`
-/// whose scope is `scope`: a lane's, or a reviewer job's for the one job its
-/// token was minted for ([`own_job`]). Refused for any other caller.
+/// Whose job `command` is for, sent under the token of `name` whose scope is
+/// `scope`: a lane's; a reviewer job's or a `--slot` helper job's for the
+/// one job its token was minted for ([`own_job`]). Refused for any other
+/// caller. A helper's take is refused too once its job is not running
+/// ([`take`]).
 pub fn caller(
     name: &str,
     scope: Option<&serde_json::Value>,
     command: &SlotCommand,
-) -> Result<TicketId, CliError> {
+) -> Result<Holder, CliError> {
     let ticket = |prefix: &str| name.strip_prefix(prefix).and_then(|t| t.parse().ok());
     if let Some(lane) = ticket("lane:") {
-        return Ok(lane);
+        return Ok(Holder::Lane(lane));
+    }
+    let token_job = scope.and_then(|scope| scope.get("job")?.as_str());
+    if let Some(key) = name.strip_prefix("helper:") {
+        own_job(name, token_job.filter(|job| *job == key), command)?;
+        return Ok(Holder::Helper(key.to_string()));
     }
     let Some(reviewer) = ticket("reviewer:") else {
         return Err(CliError::Service(format!(
-            "{name} may not take a build slot: only a lane or a reviewer job does"
+            "{name} may not take a build slot: only a lane, a reviewer job or a helper job \
+             started with --slot does"
         )));
     };
-    let token_job = scope.and_then(|scope| scope.get("job")?.as_str());
     own_job(name, token_job, command)?;
-    Ok(reviewer)
+    Ok(Holder::Lane(reviewer))
 }
 
 /// Whether `command`, sent under a reviewer job's token `name` minted for
@@ -219,16 +270,25 @@ pub fn own_job(name: &str, token_job: Option<&str>, command: &SlotCommand) -> Re
     match (token_job, job) {
         (Some(own), Some(job)) if own == job => Ok(()),
         _ => Err(CliError::Service(format!(
-            "{name} may not take a build slot for another job: a reviewer job's token \
-             runs its own job's builds only"
+            "{name} may not take a build slot for another job: a reviewer's or a helper \
+             job's token runs its own job's builds only"
         ))),
     }
 }
 
-/// Whether `key` is a hold of one of `lane`'s jobs.
-fn owned(store: &Store, lane: TicketId, key: &str) -> Result<(), CliError> {
+/// Whether `key` is a hold of one of `holder`'s jobs.
+fn owned(store: &Store, holder: &Holder, key: &str) -> Result<(), CliError> {
     let Some((job, _)) = key.split_once(MARK) else {
         return Err(CliError::Service(format!("{key} is not a slot run's key")));
+    };
+    let lane = match holder {
+        Holder::Lane(lane) => *lane,
+        Holder::Helper(own) if own == job => return Ok(()),
+        Holder::Helper(own) => {
+            return Err(CliError::Service(format!(
+                "{key} is not {own}'s: a helper job frees only its own slot"
+            )));
+        }
     };
     if !store.jobs(lane)?.into_iter().any(|row| row.key == job) {
         return Err(CliError::Service(format!(
@@ -250,17 +310,17 @@ fn hosts(config: &Config) -> impl Iterator<Item = &str> {
 }
 
 /// `yard slot claim`: the guard of the slot `key`, running as `pid`, holds
-/// it, for `lane`'s own job; refused when the slot was given back, so the
+/// it, for one of `holder`'s jobs; refused when the slot was given back, so the
 /// guard runs nothing, or when the claim cannot be kept.
 pub fn claim(
     config: &Config,
     store: &Store,
     shared: &Shared,
-    lane: TicketId,
+    holder: impl Into<Holder>,
     key: &str,
     pid: Option<u32>,
 ) -> Result<Output, CliError> {
-    owned(store, lane, key)?;
+    owned(store, &holder.into(), key)?;
     let mut claimed = false;
     for host in hosts(config) {
         claimed |= shared
@@ -276,18 +336,18 @@ pub fn claim(
     Ok(output(json!({ "key": key }), format!("claimed {key}")))
 }
 
-/// `yard slot free`: free the slot `key` holds, for `lane`'s own job, and
+/// `yard slot free`: free the slot `key` holds, for one of `holder`'s jobs, and
 /// keep the build's peak memory, `peak_mem_mb`, when its guard measured one.
 /// A key that holds none, given back already, is freed all the same.
 pub fn free(
     config: &Config,
     store: &Store,
     shared: &Shared,
-    lane: TicketId,
+    holder: impl Into<Holder>,
     key: &str,
     peak_mem_mb: Option<u32>,
 ) -> Result<Output, CliError> {
-    owned(store, lane, key)?;
+    owned(store, &holder.into(), key)?;
     for host in hosts(config) {
         shared.slots(host).free_key(key);
     }
@@ -764,9 +824,9 @@ mod tests {
         // the job is the lane's), a reviewer for its token's job only.
         let scope = serde_json::json!({ "job": "t-530-verify-1" });
         let lane = caller("lane:t-530", None, &take("t-530-build-1"));
-        assert_eq!(lane.unwrap(), TicketId(530));
+        assert_eq!(lane.unwrap(), Holder::Lane(TicketId(530)));
         let verify = caller(name, Some(&scope), &take("t-530-verify-1"));
-        assert_eq!(verify.unwrap(), TicketId(530));
+        assert_eq!(verify.unwrap(), Holder::Lane(TicketId(530)));
         assert!(caller(name, Some(&scope), &take("t-530-build-1")).is_err());
         assert!(caller(name, None, &take("t-530-verify-1")).is_err());
         assert!(caller("worker:box", None, &take("t-530-build-1")).is_err());
@@ -859,6 +919,132 @@ mod tests {
             .unwrap()
         });
         assert_eq!(waited.value["slot"], 1);
+    }
+
+    /// The reproduction of t-1224: `yard slot run -- true` from a helper
+    /// job an activation started with `yard job run --slot`. Its token
+    /// takes a slot for its own job on the host it was placed on, waits
+    /// while every slot there is held, and frees it; it takes none for
+    /// another job, for a helper started without `--slot`, or once it ended
+    /// (harness.md section 1).
+    #[test]
+    fn a_slot_helper_takes_waits_for_and_frees_a_slot_for_its_own_job_only() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = crate::store::testing::as_running_activation(store().0, "coordinator");
+        let shared = Shared::new(1);
+        let host = config.service.host.clone();
+        shared.slots(&host).set_cap(1);
+        let helper = store.new_helper("model-a").unwrap();
+        store
+            .place_helper(helper.id, "example/widgets", &host)
+            .unwrap();
+        let plain = store.new_helper("model-a").unwrap();
+        let name = format!("helper:{}", helper.key);
+        let scope = serde_json::json!({ "job": helper.key });
+        let take_of = |job: &str| SlotCommand::Take {
+            job: job.to_string(),
+            wait_ms: None,
+        };
+        // By its token: its own job only, and only with the token's scope.
+        let holder = caller(&name, Some(&scope), &take_of(&helper.key)).unwrap();
+        assert_eq!(holder, Holder::Helper(helper.key.clone()));
+        assert!(caller(&name, Some(&scope), &take_of(&plain.key)).is_err());
+        assert!(caller(&name, None, &take_of(&helper.key)).is_err());
+        let theirs = serde_json::json!({ "job": plain.key });
+        assert!(caller(&name, Some(&theirs), &take_of(&plain.key)).is_err());
+        let zero = Duration::ZERO;
+        // A helper without --slot takes no slot, nor one for another key.
+        let plain_holder = Holder::Helper(plain.key.clone());
+        assert!(
+            take(
+                &config,
+                &store,
+                &shared,
+                plain_holder,
+                &plain.key,
+                zero,
+                &mut never()
+            )
+            .is_err()
+        );
+        assert!(
+            take(
+                &config,
+                &store,
+                &shared,
+                holder.clone(),
+                &plain.key,
+                zero,
+                &mut never()
+            )
+            .is_err()
+        );
+        assert_eq!(shared.slots(&host).in_use(), 0);
+        // Every slot is held by a lane: the helper waits and holds none.
+        let (id, job) = lane(&store, &host);
+        let first = take(&config, &store, &shared, id, &job, zero, &mut never()).unwrap();
+        let lane_key = first.value["key"].as_str().unwrap().to_string();
+        let held = take(
+            &config,
+            &store,
+            &shared,
+            holder.clone(),
+            &helper.key,
+            Duration::from_millis(50),
+            &mut never(),
+        )
+        .unwrap();
+        assert_eq!(held.value["held"], "full");
+        assert_eq!(shared.slots(&host).in_use(), 1);
+        // When the lane's frees, the waiting helper takes it.
+        let waited = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                shared.slots(&host).until_queued(1);
+                shared.slots(&host).free_key(&lane_key);
+            });
+            take(
+                &config,
+                &store,
+                &shared,
+                holder.clone(),
+                &helper.key,
+                Duration::from_secs(30),
+                &mut never(),
+            )
+            .unwrap()
+        });
+        assert_eq!(waited.value["slot"], 1);
+        let key = waited.value["key"].as_str().unwrap().to_string();
+        assert!(key.starts_with(&format!("{}{MARK}", helper.key)), "{key}");
+        // Another helper frees it not; its own does.
+        let plain_holder = Holder::Helper(plain.key.clone());
+        assert!(free(&config, &store, &shared, plain_holder, &key, None).is_err());
+        assert_eq!(shared.slots(&host).in_use(), 1);
+        free(&config, &store, &shared, holder.clone(), &key, None).unwrap();
+        assert_eq!(shared.slots(&host).in_use(), 0);
+        // Once it ended it takes none.
+        store
+            .finish_helper(
+                helper.id,
+                crate::ports::job_runner::JobState::Succeeded,
+                "",
+                (None, &crate::ports::job_runner::Usage::default()),
+                None,
+            )
+            .unwrap();
+        assert!(
+            take(
+                &config,
+                &store,
+                &shared,
+                holder,
+                &helper.key,
+                zero,
+                &mut never()
+            )
+            .is_err()
+        );
+        assert_eq!(shared.slots(&host).in_use(), 0);
     }
 
     #[test]
@@ -2635,6 +2821,7 @@ mod tests {
             paused: &|| None,
         };
         let spec = crate::ports::job_runner::JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),

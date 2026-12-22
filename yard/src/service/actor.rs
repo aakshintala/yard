@@ -126,10 +126,10 @@ pub fn resolve(
 }
 
 /// Resolve a caller of the network API from its bearer token alone: no uid
-/// counts, so the caller is never admin. Only a live lane or worker token
-/// is accepted; a role token, a token bound to a uid, and anything not live
-/// are `None`, under every `enforce` value (identities.md, section 1). The
-/// use is recorded as `net:<from>`.
+/// counts, so the caller is never admin. Only a live lane, worker, reviewer,
+/// activation or owner token is accepted; a role token, a token bound to a
+/// uid, and anything not live are `None`, under every `enforce` value
+/// (identities.md, section 1). The use is recorded as `net:<from>`.
 pub fn resolve_bearer(
     store: &Store,
     token: &str,
@@ -140,10 +140,11 @@ pub fn resolve_bearer(
     };
     // A lane's, a worker's, a reviewer job's, or a running activation's,
     // which is what an activation's job on `yardd`'s own host reaches it
-    // with.
+    // with. Or the owner's sessions', which run `yard job run` from
+    // wherever the owner works (t-1211).
     let job = matches!(
         Kind::of(&row.identity),
-        Some(Kind::Lane | Kind::Worker | Kind::Reviewer)
+        Some(Kind::Lane | Kind::Worker | Kind::Reviewer | Kind::Helper | Kind::Owner)
     ) || row.activation_id.is_some();
     let network = job && row.bind_uid.is_none() && row.live(store.now());
     if !network
@@ -178,6 +179,11 @@ fn claim_holds(store: &Store, row: &Token) -> Result<bool, StoreError> {
                 })
         }
         (Some(Kind::Reviewer), _, _) => Ok(false),
+        // A `--slot` helper's token dies with its job.
+        (Some(Kind::Helper), _, _) => match row.scope.get("job").and_then(|job| job.as_str()) {
+            Some(job) => store.job_running(job),
+            None => Ok(false),
+        },
         _ => Ok(true),
     }
 }
@@ -237,7 +243,18 @@ pub enum Kind {
     Lane,
     /// A reviewer job's: `job end` on its own job and nothing else.
     Reviewer,
+    /// A `--slot` helper job's: `yard slot` for its own job and nothing
+    /// else (harness.md section 1).
+    Helper,
+    /// The owner's sessions': `yard job run`, `wait` and `kill` on its own
+    /// jobs, and the reads a role has; no role authority (t-1211).
+    Owner,
 }
+
+/// The identity of the owner-held token, which admin issues with
+/// `yard token issue --identity owner` (identities.md, section 1). Not the
+/// console's passkey owner, though both are named `owner` in figures.
+pub const OWNER_IDENTITY: &str = "owner";
 
 impl Kind {
     pub fn word(self) -> &'static str {
@@ -246,6 +263,8 @@ impl Kind {
             Kind::Worker => "worker",
             Kind::Lane => "lane",
             Kind::Reviewer => "reviewer",
+            Kind::Helper => "helper",
+            Kind::Owner => "owner",
         }
     }
 
@@ -256,6 +275,8 @@ impl Kind {
             _ if identity.strip_prefix("worker:").is_some_and(host_name) => Some(Kind::Worker),
             _ if identity.starts_with("lane:") => Some(Kind::Lane),
             _ if identity.starts_with("reviewer:") => Some(Kind::Reviewer),
+            _ if identity.starts_with("helper:") => Some(Kind::Helper),
+            OWNER_IDENTITY => Some(Kind::Owner),
             _ => None,
         }
     }
@@ -487,7 +508,7 @@ mod tests {
     }
 
     #[test]
-    fn only_role_worker_and_lane_names_have_a_kind() {
+    fn only_role_worker_lane_and_owner_names_have_a_kind() {
         for (name, kind) in [
             ("role:surveyor", Some(Kind::Role)),
             ("role:coordinator", Some(Kind::Role)),
@@ -497,12 +518,62 @@ mod tests {
             ("worker:mac", Some(Kind::Worker)),
             ("worker:review", Some(Kind::Worker)),
             ("lane:t-1", Some(Kind::Lane)),
+            ("helper:t-0-helper-1-2", Some(Kind::Helper)),
             ("worker:", None),
             ("worker:a b", None),
-            ("owner", None),
+            ("owner", Some(Kind::Owner)),
+            ("owner:x", None),
             ("admin", None),
         ] {
             assert_eq!(Kind::of(name), kind, "{name}");
         }
+    }
+
+    /// D-1211-1, 1: admin issues an `owner` token with no uid bound; it is
+    /// taken over the network as the identity `owner`, and refused when
+    /// revoked. A bound one is refused at issue.
+    #[test]
+    fn an_owner_token_is_issued_unbound_and_taken_over_the_network() {
+        use crate::cli::TokenCommand;
+        use crate::service::tokens::token_command;
+        use crate::store::testing::store;
+
+        let (store, _clock) = store();
+        let text = crate::config::testing::text("yard.db");
+        let config = Config::parse(&text, std::path::Path::new("")).unwrap();
+        let admin = Caller {
+            actor: Actor::Admin,
+            token: Presented::None,
+        };
+        let issue = |bind_uid| TokenCommand::Issue {
+            identity: OWNER_IDENTITY.to_string(),
+            bind_uid,
+            expires_days: None,
+        };
+        let bound = token_command(&issue(Some(501)), &admin, &store, &config).unwrap_err();
+        assert!(bound.to_string().contains("not bound to a uid"), "{bound}");
+        let issued = token_command(&issue(None), &admin, &store, &config).unwrap();
+        let token = issued.text.trim();
+        assert!(token.starts_with("yard_"), "{token}");
+        let caller = resolve_bearer(&store, token, "10.0.0.2:1")
+            .unwrap()
+            .unwrap();
+        assert_eq!(caller.actor, Actor::Identity(OWNER_IDENTITY.to_string()));
+
+        // Only admin issues one.
+        let owner = token_command(&issue(None), &caller, &store, &config).unwrap_err();
+        assert!(owner.to_string().contains("only admin"), "{owner}");
+
+        let revoke = TokenCommand::Revoke {
+            id: None,
+            identity: Some(OWNER_IDENTITY.to_string()),
+            all: false,
+        };
+        token_command(&revoke, &admin, &store, &config).unwrap();
+        assert!(
+            resolve_bearer(&store, token, "10.0.0.2:1")
+                .unwrap()
+                .is_none()
+        );
     }
 }

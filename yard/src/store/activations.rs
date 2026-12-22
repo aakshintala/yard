@@ -210,6 +210,10 @@ pub struct Activation {
     pub tokens_in: Option<i64>,
     pub cache_read: Option<i64>,
     pub cache_write: Option<i64>,
+    /// First response usage for a fresh activation, or unknown.
+    pub call1_input: Option<i64>,
+    pub call1_cache_read: Option<i64>,
+    pub call1_cache_write: Option<i64>,
     pub tokens_out: Option<i64>,
     pub wall_ms: Option<i64>,
     pub cost_usd: Option<f64>,
@@ -299,7 +303,7 @@ const COLUMNS: &str = "id, role, subject_kind, subject_id, ticket, state, end_re
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
      (SELECT COUNT(*) - COUNT(jobs.tokens) FROM jobs \
        WHERE jobs.parent = activations.id AND jobs.kind = 'helper'), \
-     pass_post, wait_ticket, wait_why";
+     pass_post, wait_ticket, wait_why, call1_input, call1_cache_read, call1_cache_write";
 
 fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
     let kind: String = row.get(2)?;
@@ -356,6 +360,9 @@ fn row_activation(row: &Row<'_>) -> rusqlite::Result<Activation> {
         tokens_in: row.get(29)?,
         cache_read: row.get(30)?,
         cache_write: row.get(31)?,
+        call1_input: row.get(48)?,
+        call1_cache_read: row.get(49)?,
+        call1_cache_write: row.get(50)?,
         tokens_out: row.get(32)?,
         wall_ms: row.get(33)?,
         cost_usd: row.get(34)?,
@@ -444,6 +451,8 @@ pub enum Exit {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Ended {
     pub log: Option<String>,
+    /// Last stderr line, read by the local activation runner for the host hold.
+    pub startup_error: Option<String>,
     /// The job's reported total; None when it reported none.
     pub tokens: Option<u64>,
     pub tokens_in: Option<u64>,
@@ -562,6 +571,24 @@ impl Store {
         if let Some(root) = post.topic
             && self.standup_of_topic(root)?.is_some()
         {
+            return Ok(());
+        }
+        if post.sender == YARDD
+            && let Some(root) = post.topic
+            && self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM alert_delivery WHERE post = ?1)",
+                [root],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Ok(());
+        }
+        if post.sender == YARDD
+            && post.kind == PostKind::Alert
+            && self.activating(&post.addressee).is_some()
+            && post.topic.is_none()
+        {
+            self.track_alert_delivery(post.id, &post.addressee)?;
             return Ok(());
         }
         let subject = |kind| Subject::of(kind, Some(post.id));
@@ -902,7 +929,12 @@ impl Store {
                 let commitment = self.commitment(id)?;
                 self.commitment_ticket(&commitment)?
             }
-            (SubjectKind::Improve, None) => None,
+            (SubjectKind::Alerts, Some(_)) | (SubjectKind::Improve, None) => None,
+            // A status note is about a repo, not a ticket (t-1181).
+            (SubjectKind::Status, Some(id)) => {
+                self.status_note(id)?;
+                None
+            }
             _ => return Err(bad()),
         })
     }
@@ -949,6 +981,23 @@ impl Store {
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// Average first-call cache writes per role among fresh activations started
+    /// in the last `hours`; unknown values are excluded from average and count.
+    pub fn call1_cache_write_stats(
+        &self,
+        hours: u32,
+    ) -> Result<Vec<(String, Option<f64>, i64)>, StoreError> {
+        let since = self.now().0.saturating_sub(i64::from(hours) * 3_600_000);
+        let mut statement = self.conn.prepare(
+            "SELECT role, AVG(call1_cache_write), COUNT(call1_cache_write)
+             FROM activations WHERE resumed = 0 AND started_at >= ?1
+             GROUP BY role ORDER BY role",
+        )?;
+        let rows =
+            statement.query_map([since], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     pub fn activation(&self, id: i64) -> Result<Activation, StoreError> {
@@ -1028,6 +1077,29 @@ impl Store {
         Ok(used.saturating_add(helpers).max(0) as u64)
     }
 
+    /// End a queued alert batch that has no current members at launch.
+    pub fn skip_empty_alert_activation(&self, id: i64) -> Result<bool, StoreError> {
+        let tx = self.transaction()?;
+        let row = self.activation(id)?;
+        let subject = row.subject()?;
+        if row.state != ActivationState::Queued || subject.kind != SubjectKind::Alerts {
+            return Ok(false);
+        }
+        let Some(batch) = subject.id else {
+            return Ok(false);
+        };
+        if !self.current_alert_batch_members(batch)?.is_empty() {
+            return Ok(false);
+        }
+        self.conn.execute(
+            "UPDATE activations SET state = 'ended', end_reason = 'settled', ended_at = ?2, again = 0 WHERE id = ?1 AND state = 'queued'",
+            params![id, self.now().0],
+        )?;
+        self.end_alert_batch(batch)?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// The queued activations that may start now, in `queued_at` order
     /// (section 5): none on a subject or, for the same role, a ticket that
     /// has one running or ahead of it in the queue; at most `max_parallel`
@@ -1035,6 +1107,9 @@ impl Store {
     /// day unless it is uncapped. The first held start of a role in a day
     /// alerts `owner`, once (D-169-1, 2).
     pub fn startable_activations(&self) -> Result<Vec<Activation>, StoreError> {
+        if self.activations_held()? {
+            return Ok(Vec::new());
+        }
         let tx = self.transaction()?;
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM activations WHERE state IN ('queued', 'running')
@@ -1051,6 +1126,21 @@ impl Store {
         let mut running = std::collections::BTreeMap::<String, u32>::new();
         let mut startable = Vec::new();
         for row in rows {
+            if row.state == ActivationState::Queued
+                && !self.alert_current(Subject::parse(&row.subject)?)?
+            {
+                self.conn.execute(
+                    "UPDATE activations SET state = 'ended', end_reason = 'settled', ended_at = ?2, again = 0 WHERE id = ?1",
+                    params![row.id, self.now().0],
+                )?;
+                if let Ok(subject) = row.subject()
+                    && subject.kind == SubjectKind::Alerts
+                    && let Some(batch) = subject.id
+                {
+                    self.end_alert_batch(batch)?;
+                }
+                continue;
+            }
             let subject = (row.role.clone(), row.subject.clone());
             let ticket = row.ticket.map(|ticket| (row.role.clone(), ticket));
             let session = row.session_id;
@@ -1161,6 +1251,7 @@ impl Store {
             (SubjectKind::Post, _) => vec![words("a post to it")],
             (SubjectKind::Due, _) => vec![words("something it had promised to do")],
             (SubjectKind::Improve, _) => vec![words("its improvement work")],
+            (SubjectKind::Status, _) => vec![words("its status note")],
             _ => vec![words("its work")],
         })
     }
@@ -1314,6 +1405,12 @@ impl Store {
                 return Err(StoreError::Activation(format!("A-{id} has already ended")));
             }
             ActivationState::Queued => {
+                let subject = row.subject()?;
+                if subject.kind == SubjectKind::Alerts
+                    && let Some(batch) = subject.id
+                {
+                    self.end_alert_batch(batch)?;
+                }
                 self.conn.execute(
                     "UPDATE activations SET state = 'ended', end_reason = 'stopped', ended_at = ?2
                      WHERE id = ?1",
@@ -1450,6 +1547,8 @@ impl Store {
             }));
         }
         Ok(match subject.kind {
+            SubjectKind::Alerts => (!self.current_alert_batch_members(id)?.is_empty())
+                .then(|| "the alert batch still has current unanswered alerts".to_string()),
             SubjectKind::Park => match row.ticket {
                 Some(ticket) if self.park_still_parked(ticket, id)? => Some(format!(
                     "{ticket}'s park is still open: unpark it, answer it, or close the ticket"
@@ -1533,6 +1632,7 @@ impl Store {
             Exit::Interrupted => EndReason::Interrupted,
             Exit::Job { succeeded } => self.end_reason(&row, succeeded)?,
         };
+        self.activation_host_ended(reason, ended)?;
         let now = self.now();
         let figure = |value: Option<u64>| value.map(|value| value as i64);
         self.conn.execute(
@@ -1589,6 +1689,22 @@ impl Store {
             }
             _ => None,
         };
+        if subject.kind == SubjectKind::Alerts {
+            if let Some(writes) = &writes {
+                let (card, more) = super::alerts::writes_list::compacted_card(
+                    &row.role,
+                    id,
+                    self.subject_words(subject, row.ticket)?,
+                    writes,
+                );
+                let post = self.write_card(PostKind::Alert, &row.role, row.ticket, None, &card)?;
+                self.continue_card(&post, &more)?;
+            }
+            self.end_alert_batch(subject.id.unwrap_or_default())?;
+            let row = self.activation(id)?;
+            tx.commit()?;
+            return Ok(row);
+        }
         // While a live session is attached to its thread, nothing starts
         // for it: no restart and no follow-up (section 8).
         let attached = self.thread_attached(&row)?;
@@ -1756,13 +1872,18 @@ impl Store {
             SubjectKind::Topic | SubjectKind::Post => {
                 let post = self.post(id)?;
                 let root = post.topic.unwrap_or(id);
+                let yardd_alert = subject.kind == SubjectKind::Post
+                    && post.kind == PostKind::Alert
+                    && post.sender == YARDD
+                    && post.addressee == row.role;
                 self.refuse_settled(root).is_err()
-                    || self.conn.query_row(
-                        "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
+                    || (!yardd_alert
+                        && self.conn.query_row(
+                            "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
                                         AND (reply_to = ?2 OR topic = ?2))",
-                        params![row.role, id],
-                        |row| row.get(0),
-                    )?
+                            params![row.role, id],
+                            |row| row.get(0),
+                        )?)
             }
             SubjectKind::Park => match row.ticket {
                 Some(ticket) => self.conn.query_row(
@@ -1777,7 +1898,8 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Done | CommitmentState::Dropped
             ),
-            SubjectKind::Due | SubjectKind::Improve => false,
+            SubjectKind::Alerts => self.current_alert_batch_members(id)?.is_empty(),
+            SubjectKind::Due | SubjectKind::Improve | SubjectKind::Status => false,
         })
     }
 
@@ -1819,6 +1941,15 @@ impl Store {
         // with no write is the usual end, so a clean exit settles it
         // (section 4).
         if row.standup.is_some() && subject.kind == SubjectKind::Topic {
+            return Ok(match succeeded {
+                true => EndReason::Settled,
+                false => EndReason::Failed,
+            });
+        }
+        // A status note posts only when the owner has something to read:
+        // ending with no post is a settled end, so a clean exit settles it
+        // (section 3, "The status note"; t-1181).
+        if subject.kind == SubjectKind::Status {
             return Ok(match succeeded {
                 true => EndReason::Settled,
                 false => EndReason::Failed,
@@ -1875,6 +2006,16 @@ impl Store {
             {
                 true
             }
+            SubjectKind::Post
+                if {
+                    let post = self.post(id)?;
+                    post.kind == PostKind::Alert
+                        && post.sender == YARDD
+                        && post.addressee == row.role
+                } =>
+            {
+                return Ok(EndReason::Unsettled);
+            }
             SubjectKind::Post => self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
                                 AND (reply_to = ?2 OR topic = ?2))
@@ -1898,7 +2039,8 @@ impl Store {
                 self.commitment(id)?.state,
                 CommitmentState::Done | CommitmentState::Dropped
             ),
-            SubjectKind::Improve => true,
+            SubjectKind::Alerts => self.current_alert_batch_members(id)?.is_empty(),
+            SubjectKind::Improve | SubjectKind::Status => true,
         };
         if !settled && (self.awaits_opened_topic(row)? || self.awaits_its_writes(row)?) {
             return Ok(EndReason::Waiting);

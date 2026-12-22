@@ -73,7 +73,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("yard-app-env-shots-{}", std::process::id()));
         let run = |shots: Option<&std::path::Path>| {
             let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
-            cmd.args(["ui_tests::first_launch_shows_the_field", "--exact"])
+            cmd.args(["ui_tests::field::first_launch_shows_the_field", "--exact"])
                 .env_remove("SCREENSHOTS");
             if let Some(d) = shots {
                 cmd.env("SCREENSHOTS", d);

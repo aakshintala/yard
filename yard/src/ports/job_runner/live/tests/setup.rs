@@ -286,6 +286,7 @@ impl Setup {
             follow_up: None,
         };
         JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),

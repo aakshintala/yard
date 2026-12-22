@@ -41,6 +41,7 @@ fn a_worker_runs_a_checks_tests_in_a_test_slot_after_its_build_ends_alone() {
         .unwrap();
     let head = String::from_utf8(head.stdout).unwrap().trim().to_string();
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

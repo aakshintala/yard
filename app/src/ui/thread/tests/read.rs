@@ -1,0 +1,283 @@
+//! Drawing a thread, its windows of posts, its reads and where the view sits.
+
+use super::*;
+
+#[test]
+fn thread_10_draws_markdown_day_lines_groups_and_ticks_at_390_1200_and_1000() {
+    for (size, name) in [(PHONE, "thread-390"), (WIDE, "thread-1200"), ((1000.0, 800.0), "thread-1000")] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, size, 10);
+        let words = texts(&rt);
+        assert!(words.contains(&"#identities".to_owned()), "the place: {words:?}");
+        assert!(words.iter().any(|w| w.starts_with("Thu 2 Dec") || w.contains("Dec 2026")), "a day line: {words:?}");
+        assert!(has(&rt, "day-10") && !has(&rt, "day-12"), "one day, one line");
+        assert!(has(&rt, "tick-10") && has(&rt, "tick-13"), "the owner's posts carry ticks");
+        assert!(!has(&rt, "tick-12"), "a role's post has none");
+        // The table and the code line scroll inside the post: the post is no wider than
+        // the column it sits in.
+        let column = rect(&rt, "thread-posts");
+        let body = rect(&rt, "body-14");
+        assert!(body[0] >= column[0] && body[0] + body[2] <= column[0] + column[2] + 0.5);
+        compare(&mut rt, name);
+    }
+}
+
+#[test]
+fn a_wide_table_and_a_long_code_line_scroll_sideways_inside_the_post() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 10);
+    let column = rect(&rt, "thread-posts");
+    let at = |rt: &Runtime<State>, part: &str| {
+        crate::ui_tests::on_screen(rt)
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .find(|e| e.text.as_deref().is_some_and(|t| t.contains(part)))
+            .unwrap_or_else(|| panic!("no text with {part}"))
+            .rect
+    };
+    let right = column[0] + column[2];
+    // The last table column starts outside the column, and the end of the code line is
+    // outside it.
+    for part in ["Why it matters to the change", "yard decision record"] {
+        // The question card under it is tall: scroll the part into sight first.
+        for _ in 0..20 {
+            let r = at(&rt, part);
+            if r[1] >= column[1] + 20.0 {
+                break;
+            }
+            rt.wheel_xy(column[0] + 60.0, column[1] + 100.0, 0.0, 200.0);
+            for _ in 0..20 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        let before = at(&rt, part);
+        assert!(before[0] + before[2] > right, "{part} is wider: {before:?}");
+        let y = before[1] + before[3] / 2.0;
+        let x = column[0] + 60.0;
+        for _ in 0..4 {
+            rt.wheel_xy(x, y, -200.0, 0.0);
+            for _ in 0..20 {
+                rt.frame(1.0 / 60.0);
+            }
+        }
+        let after = at(&rt, part);
+        assert!(after[0] < before[0] - 100.0, "{part} moved left: {before:?} then {after:?}");
+        if part.starts_with("Why") {
+            assert!(before[0] >= right, "the column starts out of sight");
+            assert!(after[0] < right - 20.0, "the column shows: {after:?}");
+        } else {
+            assert!(after[0] + after[2] <= right + 0.5, "the end of the line shows: {after:?}");
+        }
+        // The post, and the thread, did not move with it.
+        assert_eq!(rect(&rt, "thread-posts"), column);
+    }
+}
+
+#[test]
+fn a_role_post_is_drawn_in_full() {
+    let fake = Arc::new(Fake::console());
+    let rt = opened(&fake, PHONE, 10);
+    let words = texts(&rt).join("\n");
+    assert!(words.contains("A direct write to the record would be refused by the permission rules."));
+}
+
+#[test]
+fn the_newest_hundred_show_and_reaching_the_top_reveals_a_hundred_more_in_place() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/topics/500", long(250));
+    let mut rt = opened(&fake, PHONE, 500);
+    assert!(has(&rt, "post-250") && has(&rt, "post-151") && !has(&rt, "post-150"));
+    assert!(at_bottom(&rt), "it opens at the newest post");
+    // Up to the top of the window.
+    // Up to the top of the window, in one long throw.
+    wheel_up(&mut rt, 100_000.0);
+    assert!(has(&rt, "post-51") && !has(&rt, "post-50"), "a hundred more");
+    // The post that was at the top stays on screen.
+    let held = rect(&rt, "post-151");
+    let view = rect(&rt, "thread-posts");
+    assert!(held[1] >= view[1] - 1.0 && held[1] < view[1] + view[3], "{held:?} in {view:?}");
+    // A refresh keeps the window.
+    rt.update(|st, _| refresh(st, 500));
+    until(&mut rt, |st| shown(st).is_some_and(|t| !t.reading));
+    assert!(has(&rt, "post-51") && !has(&rt, "post-50"));
+    // Reaching the top again shows the rest.
+    wheel_up(&mut rt, 100_000.0);
+    assert!(has(&rt, "post-1"));
+}
+
+#[test]
+fn older_posts_are_reached_when_the_newest_hundred_fit_the_view() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/topics/500", long(130));
+    // Tall enough for a hundred posts and more: nothing scrolls.
+    let mut rt = opened(&fake, (390.0, 12_000.0), 500);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(has(&rt, "post-130") && has(&rt, "post-31"));
+    assert!(has(&rt, "post-1"), "the view is at the top, so the rest is shown");
+}
+
+#[test]
+fn a_read_that_lands_after_the_thread_was_closed_and_opened_again_changes_nothing() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 10);
+    let stale: client::Thread = serde_json::from_str(&long(3)).unwrap();
+    let old = read(&mut rt, |st| (shown(st).unwrap().uid, shown(st).unwrap().seq));
+    rt.update(move |st, tx| {
+        crate::ui::back(st);
+        open(st, KEPT.into(), 10, "Again".into());
+        // The first screen's read, answered late: its number is the new screen's first.
+        landed(st, 10, old, Some(stale), tx);
+        let t = find(st, 10).unwrap();
+        assert!(!matches!(&t.read, Read::Ready(th) if th.id == 500), "stale posts replaced the new screen's");
+    });
+    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && matches!(t.read, Read::Ready(_))));
+    assert!(has(&rt, "post-18"));
+}
+
+#[test]
+fn a_thread_opened_again_while_the_last_slides_out_reads() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    // Slides, as they do in the app.
+    rt.update(|st, _| {
+        st.nav = rune_kit::NavigationStackState::new(0).with_transition_duration(0.3);
+    });
+    rt.update(|st, _| open(st, KEPT.into(), 10, "Opened".into()));
+    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+    rt.frame(0.5);
+    rt.update(|st, _| {
+        crate::ui::back(st);
+        open(st, KEPT.into(), 10, "Again".into());
+        let threads = st.screens.iter().filter(|(_, s)| matches!(s, Screen::Thread(_))).count();
+        assert_eq!(threads, 2, "the one sliding out is still held");
+    });
+    // Within the first few seconds: the schedule's own read comes at five, and is not it.
+    let mut frames = 0;
+    while !read(&mut rt, |st| shown(st).is_some_and(|t| matches!(t.read, Read::Ready(_)))) {
+        frames += 1;
+        assert!(frames < 200, "the screen opened last never read");
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn an_open_thread_reads_every_five_seconds() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 10);
+    let reads = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/topics/10")).count();
+    let before = reads(&fake);
+    rt.frame(2.0);
+    rt.frame(2.0);
+    assert_eq!(reads(&fake), before, "not before five seconds");
+    rt.frame(1.5);
+    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+    assert_eq!(reads(&fake), before + 1);
+}
+
+#[test]
+fn a_covered_thread_makes_no_requests() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 10);
+    rt.update(|st, _| crate::ui::push(st, Screen::Stub(crate::ui::stub::Stub::new("Over"))));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    let reads = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/topics/10")).count();
+    // A read is counted in `seq` the moment it is asked for, so no wait is needed.
+    let seq = |rt: &mut Runtime<State>| {
+        let mut n = 0;
+        rt.update(|st, _| {
+            n = st.screens.iter().map(|(_, s)| s).filter_map(|s| if let Screen::Thread(t) = s { Some(t.seq) } else { None }).sum::<u64>()
+        });
+        n
+    };
+    let (before, asked) = (seq(&mut rt), reads(&fake));
+    for _ in 0..4 {
+        rt.frame(2.0);
+    }
+    assert_eq!(seq(&mut rt), before, "a covered thread asked for a read");
+    assert_eq!(reads(&fake), asked, "a covered thread reads again");
+    // Back on top: one read at once, then the five-second schedule again.
+    rt.update(|st, _| {
+        crate::ui::back(st);
+    });
+    rt.frame(0.1);
+    assert_eq!(seq(&mut rt), before + 1, "no read at once on return");
+    until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
+    assert_eq!(reads(&fake), asked + 1);
+    rt.frame(4.0);
+    assert_eq!(seq(&mut rt), before + 1, "polled before five seconds");
+    rt.frame(1.5);
+    assert_eq!(seq(&mut rt), before + 2, "no periodic read after return");
+}
+
+#[test]
+fn a_thread_covered_with_a_read_out_reads_again_when_it_lands_on_top() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 10);
+    rt.update(|st, _| {
+        crate::ui::push(st, Screen::Stub(crate::ui::stub::Stub::new("Over")));
+        if let Some(Screen::Thread(t)) = st.screens.iter_mut().map(|(_, s)| s).find(|s| matches!(s, Screen::Thread(_))) {
+            t.reading = true;
+        }
+    });
+    rt.frame(0.1);
+    rt.update(|st, _| {
+        crate::ui::back(st);
+    });
+    let mut seq = 0;
+    rt.update(|st, _| {
+        if let Screen::Thread(t) = st.top() {
+            seq = t.seq;
+        }
+    });
+    rt.frame(0.1);
+    rt.update(|st, _| {
+        if let Screen::Thread(t) = st.top_mut() {
+            assert_eq!(t.seq, seq, "read while one was out");
+            t.reading = false;
+        }
+    });
+    rt.frame(0.1);
+    rt.update(|st, _| {
+        if let Screen::Thread(t) = st.top() {
+            assert_eq!(t.seq, seq + 1, "no catch-up read after it landed");
+        }
+    });
+}
+
+#[test]
+fn the_view_follows_new_posts_and_reading_back_keeps_the_place() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/topics/500", long(40));
+    let mut rt = opened(&fake, PHONE, 500);
+    assert!(at_bottom(&rt));
+    // A new post while at the bottom: the view goes with it.
+    fake.serve("/api/topics/500", long(41));
+    rt.update(|st, _| refresh(st, 500));
+    until(&mut rt, |st| shown(st).is_some_and(|t| !t.reading));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(has(&rt, "post-41") && at_bottom(&rt));
+    // Reading back: a new post leaves the place and offers "New messages".
+    wheel_up(&mut rt, 600.0);
+    assert!(!at_bottom(&rt));
+    let before = rect(&rt, "post-20");
+    fake.serve("/api/topics/500", long(42));
+    rt.update(|st, _| refresh(st, 500));
+    until(&mut rt, |st| shown(st).is_some_and(|t| !t.reading));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rect(&rt, "post-20")[1], before[1]);
+    assert!(has(&rt, "new-messages"));
+    crate::ui_tests::tap(&mut rt, "new-messages");
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(at_bottom(&rt) && !has(&rt, "new-messages"));
+}

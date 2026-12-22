@@ -277,6 +277,7 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
         "job.model_picked",
         "wip.saved",
         "questions.done",
+        "build.baseline",
         "job.model_picked",
         "wip.saved",
         "build.done",

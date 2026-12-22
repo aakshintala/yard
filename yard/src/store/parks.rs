@@ -556,7 +556,7 @@ impl Store {
     }
 
     /// The ticket's repo, when the ticket is in the store.
-    fn ticket_repo(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+    pub(super) fn ticket_repo(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
         Ok(self
             .conn
             .query_row(
@@ -700,7 +700,15 @@ impl Store {
             replaces,
             ..super::NewReach::default()
         };
-        self.new_post_with(&new, &[], (None, None), Some(&reach))
+        self.joined(|| {
+            let post = self.new_post_with(&new, &[], (None, None), Some(&reach))?;
+            self.conn.execute(
+                "INSERT INTO ticket_note_sequences (post, after_seq)
+                 SELECT ?1, COALESCE(MAX(seq), 0) FROM events WHERE ticket_id = ?2",
+                params![post.id, ticket.0],
+            )?;
+            Ok(post)
+        })
     }
 
     /// A park thread as `yardd` opened one before t-697: a `park` root from
@@ -974,7 +982,7 @@ impl Store {
                 }
                 let detail = self.park_body(row, &reason, count)?;
                 let card = self.park_card(row, &reason, &taker, None, detail)?;
-                self.yardd_post(
+                let post = self.yardd_post(
                     Some(row.ticket),
                     &taker,
                     PostKind::Park,
@@ -982,6 +990,7 @@ impl Store {
                     (&card.body(), card.parked_detail()),
                     &card.first,
                 )?;
+                self.record_park_alert(post.id, row)?;
             }
         }
         Ok(())
@@ -1189,7 +1198,7 @@ impl Store {
             at: self.now(),
         };
         let card = self.park_card(&stop, &reason, to, Some(&moved), detail)?;
-        self.yardd_post(
+        let post = self.yardd_post(
             Some(ticket),
             to,
             PostKind::Park,
@@ -1197,6 +1206,7 @@ impl Store {
             (&card.body(), card.parked_detail()),
             &card.first,
         )?;
+        self.record_park_alert(post.id, &stop)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -1456,8 +1466,10 @@ impl Store {
         let tickets: Vec<i64> = self
             .conn
             .prepare(
-                "SELECT DISTINCT ticket FROM posts
-                 WHERE kind = 'park' AND ticket IS NOT NULL ORDER BY ticket",
+                "SELECT t.id FROM tickets t
+                 WHERE t.state <> 'closed' AND EXISTS
+                   (SELECT 1 FROM posts p WHERE p.kind = 'park' AND p.ticket = t.id)
+                 ORDER BY t.id",
             )?
             .query_map(params![], |row| row.get(0))?
             .collect::<Result<_, _>>()?;

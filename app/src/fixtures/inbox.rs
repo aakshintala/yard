@@ -37,12 +37,12 @@ pub const INBOX: &str = r##"{
     {
       "id": 80,
       "kind": "note",
-      "title": "The standing topic between the owner and design (roles.md section 10): the owner's notes",
-      "place": "General",
+      "title": "design",
+      "place": "Direct",
       "work": null,
       "last_at": 1796216000000,
       "last_id": 86,
-      "root_text": "The standing topic between the owner and design (roles.md section 10): the owner's notes to design with no ticket land here, and a matter that grows gets a topic of its own.",
+      "root_text": "",
       "direct_role": "design",
       "direct_thread": null,
       "last": {"by": "design", "line": "Filed t-1166: the Inbox row."}

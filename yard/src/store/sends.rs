@@ -113,6 +113,23 @@ fn row_send(row: &rusqlite::Row<'_>) -> rusqlite::Result<QueuedSend> {
 }
 
 impl Store {
+    /// The tickets whose decisions a job on `ticket` reads: its own and
+    /// its split parent's. Read the relationship afresh at each boundary.
+    pub(crate) fn decision_sources(&self, ticket: TicketId) -> Result<Vec<TicketId>, StoreError> {
+        let mut sources = vec![ticket];
+        for row in self.events(ticket)? {
+            if row.name == super::TICKET_SPLIT
+                && let Some(parent) = row.payload["parent"]
+                    .as_str()
+                    .and_then(|id| id.parse::<TicketId>().ok())
+                && parent != ticket
+            {
+                sources.push(parent);
+                break;
+            }
+        }
+        Ok(sources)
+    }
     /// Queue `text` for the job `job` unless `item` was queued for it
     /// already. Returns the new row's id.
     #[allow(clippy::too_many_arguments)]
@@ -459,9 +476,10 @@ impl Store {
         let item = format!("P-{}", post.id);
         let line = format!("- {item} by {}: {}", post.sender, post.body.trim());
         for job in self.running_ticket_jobs()? {
-            if job.ticket == ticket && in_force_at >= job.briefed_at {
+            if self.decision_sources(job.ticket)?.contains(&ticket) && in_force_at >= job.briefed_at
+            {
                 let text = frame("decision", &item, &post.sender, &line);
-                self.queue_send(&job.key, Some(ticket), None, &item, "decision", &text)?;
+                self.queue_send(&job.key, Some(job.ticket), None, &item, "decision", &text)?;
             }
         }
         Ok(())
@@ -481,9 +499,18 @@ impl Store {
         }
         let item = crate::conductor::decision_amendment(decision);
         for job in self.running_ticket_jobs()? {
-            if job.ticket == ticket && item.in_force_at >= job.briefed_at {
+            if self.decision_sources(job.ticket)?.contains(&ticket)
+                && item.in_force_at >= job.briefed_at
+            {
                 let text = frame("decision", &item.item, &item.by, &item.line);
-                self.queue_send(&job.key, Some(ticket), None, &item.item, "decision", &text)?;
+                self.queue_send(
+                    &job.key,
+                    Some(job.ticket),
+                    None,
+                    &item.item,
+                    "decision",
+                    &text,
+                )?;
             }
         }
         Ok(())

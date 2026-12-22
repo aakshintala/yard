@@ -36,13 +36,15 @@ impl LiveJobRunner {
         Ok(order)
     }
 
-    pub(super) fn prepare_order(
+    pub(crate) fn prepare_order(
         &self,
         spec: &JobSpec,
         refused: &[String],
     ) -> Result<Order, PortError> {
         let mut order = Order {
+            outputs: None,
             kind: spec.kind,
+            edit: spec.edit,
             ticket: (spec.ticket.0 > 0).then_some(spec.ticket),
             worktree: spec.worktree.clone(),
             findings: spec.findings.iter().map(|finding| finding.id.0).collect(),
@@ -136,7 +138,10 @@ impl LiveJobRunner {
         // A helper job's model and prompt are the activation's choice, and
         // it runs with the activation's id, marked delegated, and no token
         // (`docs/design/harness.md`, section 1): the `yard` it runs refuses
-        // every write.
+        // every write. A helper started with `--slot` keeps the token its
+        // activation minted for it, which runs its own job's builds and
+        // nothing else (t-1224); the marker in its environment tells the
+        // launch, which reads the recorded order, to set its job key.
         if spec.kind == JobKind::Helper {
             let job = spec
                 .activation
@@ -145,8 +150,11 @@ impl LiveJobRunner {
             order.model = Some(job.model.clone());
             order.prompt = Some(spec.brief.clone());
             order.job_timeout_ms = Some(job.timeout_ms);
-            order.token = None;
+            order.outputs = job.outputs.clone();
             order.env = helper_env(job.id);
+            if order.token.is_some() {
+                order.env.push((SLOT_HELPER.to_string(), "1".to_string()));
+            }
             return Ok(order);
         }
         order.model = Some(self.model(spec, refused)?);
@@ -273,6 +281,19 @@ impl LiveJobRunner {
                 self.resumable_id(from)?;
             }
             self.write_order(key, order)?;
+            if order.kind == JobKind::Helper {
+                let policy = match &order.outputs {
+                    Some(limits) => Some((
+                        outputs::root_identity(&dir).map_err(io_failed(&dir))?,
+                        limits.clone(),
+                    )),
+                    None => None,
+                };
+                self.output_roots
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(dir.clone(), policy);
+            }
         }
         // The inputs on disk decide, whoever wrote them: the order a job dir
         // recorded is the one that runs, so the settings the worker reads back
@@ -288,7 +309,7 @@ impl LiveJobRunner {
         let order = recorded.as_ref().unwrap_or(order);
         refuse(order, refused, &format!("job {key}"))?;
         let kind = self.kind(key)?;
-        let command = match (kind, &order.check) {
+        let mut command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
                 let rev = order.head.as_ref().map(|head| head.0.clone());
                 let (cwd, check) = self.ready_slot(key, order, check, rev.as_deref())?;
@@ -306,6 +327,10 @@ impl LiveJobRunner {
                 self.model_command(kind, &dir, order)?
             }
         };
+        command.env_remove("YARD_OUTPUT_DIR");
+        if kind == JobKind::Helper && order.outputs.is_some() {
+            command.env("YARD_OUTPUT_DIR", dir.join("out"));
+        }
         // Only a check's token is kept, for its base run; a model job's runs
         // with it in its environment and nothing remembers it.
         if let (JobKind::Check, Some(token)) = (kind, &token) {
@@ -326,6 +351,24 @@ impl LiveJobRunner {
             // A helper holds no token, whatever the host's or the order's,
             // and nothing in its order's environment can give it one; nor a
             // job key, since it ends no ticket's job.
+            // A helper started with `--slot` holds the token minted for its
+            // own job, its key as `YARD_JOB` for `yard slot run`, and a git
+            // that has no yard-issued push credential (t-1224).
+            JobKind::Helper if slot_helper(order) => {
+                let token = token.as_ref().ok_or_else(|| {
+                    failed(format!("helper {key} started with --slot has no token"))
+                })?;
+                let mut command = self.with_lane_token(command, Some(token))?;
+                for (name, value) in helper_env_of(order) {
+                    command.env(name, value);
+                }
+                for (name, value) in NO_PUSH {
+                    command.env(name, value);
+                }
+                command.env("YARD_JOB", key);
+                command.env("YARD_WORKTREE", &order.worktree);
+                command
+            }
             JobKind::Helper => {
                 let mut command = self.with_lane_token(command, None)?;
                 command.env_remove("YARD_JOB");

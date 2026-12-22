@@ -330,6 +330,18 @@ impl Store {
             },
             _ => None,
         };
+        if let Some(root) = &thread
+            && let Some(ticket) = new.ticket
+            && Some(ticket) != root.ticket
+        {
+            let root_ticket = root
+                .ticket
+                .map_or_else(|| "no ticket".to_string(), |ticket| ticket.to_string());
+            return Err(StoreError::Board(format!(
+                "reply names ticket {ticket}, but the thread's root names {root_ticket}: \
+                 drop --ticket or match the root's ticket"
+            )));
+        }
         let standup = match &thread {
             Some(root) => self.standup_of_topic(root.id)?,
             None => None,

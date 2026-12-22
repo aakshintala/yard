@@ -15,6 +15,7 @@ fn a_repos_check_timeout_reaches_its_check() {
     let repo = &config.repos["example/widgets"];
     assert_eq!(repo.check_timeout_secs, Some(5400));
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -93,6 +94,7 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
     std::fs::create_dir_all(&own).unwrap();
     std::fs::write(own.join("build.md"), "# OWN-1 {{ticket}}\n").unwrap();
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

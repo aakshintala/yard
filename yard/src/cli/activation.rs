@@ -5,6 +5,14 @@
 
 use super::*;
 
+/// One role's fresh-activation call-1 cache-write measurement.
+fn call1_line(role: &str, hours: u32, average: Option<f64>, count: i64) -> String {
+    let average = average.map_or_else(|| "-".to_string(), |n| format!("{n:.1}"));
+    format!(
+        "{role} fresh activations, last {hours}h: call-1 cache write average {average} tokens ({count} counted)"
+    )
+}
+
 /// One line of `yard activation cost`: the activations' figures, then the
 /// long session's recorded day. An unknown figure prints as `-`.
 pub fn cost_line(day: &crate::store::CostDay) -> String {
@@ -295,6 +303,7 @@ pub(super) fn activation_command(
         ActivationCommand::Cost {
             role,
             days,
+            call1_hours,
             quality,
             day,
         } => {
@@ -315,8 +324,20 @@ pub(super) fn activation_command(
                     .join("\n");
                 return Output::new(rows, text);
             }
+            // The owner's sessions' `yard job run` jobs count under `owner`,
+            // which is no role (t-1211).
+            let mut roles = roles;
+            if role.is_none() {
+                roles.push(crate::store::OWNER);
+            }
             let rows = store.cost_days(&roles, *days)?;
             let mut lines: Vec<String> = rows.iter().map(cost_line).collect();
+            for (name, average, count) in store.call1_cache_write_stats(*call1_hours)? {
+                if role.as_ref().is_some_and(|role| role != &name) {
+                    continue;
+                }
+                lines.push(call1_line(&name, *call1_hours, average, count));
+            }
             lines.extend(github_budget_lines(&store.github_budgets()?));
             return Output::new(rows, lines.join("\n"));
         }
@@ -389,6 +410,13 @@ pub(super) fn activation_command(
             };
             return Output::new(row, text);
         }
+        ActivationCommand::Resume => {
+            store.resume_activations()?;
+            return Output::new(
+                serde_json::json!({"resumed": true}),
+                "Activations resumed".to_string(),
+            );
+        }
         ActivationCommand::Start { role, subject, by } => {
             let subject = crate::store::Subject::parse(subject)?;
             let row = store.start_activation(role, subject, named(by)?)?;
@@ -422,11 +450,22 @@ pub(super) fn activation_command(
     let charter = read(charter_path)?;
     let authority = config.authority.read().map_err(CliError::Usage)?;
     let subject = crate::store::Subject::parse(subject)?;
-    if subject.kind == crate::store::SubjectKind::Improve {
-        let preamble =
-            crate::briefs::improve_preamble(&config.jobs.briefs).map_err(CliError::Usage)?;
-        let brief = crate::improve::build(store, role, &settings, &preamble, &authority, &charter)
-            .map_err(CliError::Usage)?;
+    if subject.kind.own_brief() {
+        let brief = if subject.kind == crate::store::SubjectKind::Status {
+            crate::status_note::build(
+                store,
+                &config.jobs.briefs,
+                &settings,
+                subject.id.unwrap_or_default(),
+                &authority,
+                &charter,
+            )
+        } else {
+            let preamble =
+                crate::briefs::improve_preamble(&config.jobs.briefs).map_err(CliError::Usage)?;
+            crate::improve::build(store, role, &settings, &preamble, &authority, &charter)
+        }
+        .map_err(CliError::Usage)?;
         let text = brief.text();
         let value = json!({
             "brief": text,
@@ -468,4 +507,21 @@ pub(super) fn activation_command(
         "lessons_left_out": brief.lessons_left_out,
     });
     Output::raw(value, text)
+}
+
+#[cfg(test)]
+mod call1_tests {
+    use super::call1_line;
+
+    #[test]
+    fn reports_the_window_average_and_number_counted() {
+        assert_eq!(
+            call1_line("coordinator", 24, Some(123.5), 2),
+            "coordinator fresh activations, last 24h: call-1 cache write average 123.5 tokens (2 counted)"
+        );
+        assert_eq!(
+            call1_line("design", 4, None, 0),
+            "design fresh activations, last 4h: call-1 cache write average - tokens (0 counted)"
+        );
+    }
 }

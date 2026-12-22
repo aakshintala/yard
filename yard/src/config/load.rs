@@ -843,6 +843,33 @@ impl Config {
                 moved.len()
             )));
         }
+        // The chief is one role, and one that never activates: it runs jobs
+        // outside an activation, which an activating role's own would not be.
+        let chiefs: Vec<&str> = config
+            .roles
+            .iter()
+            .flatten()
+            .filter(|(_, role)| role.chief)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if chiefs.len() > 1 {
+            return Err(serde::de::Error::custom(format!(
+                "chief = true is on {} roles ({}): the chief of staff is one role",
+                chiefs.len(),
+                chiefs.join(", ")
+            )));
+        }
+        if let Some((name, _)) = config
+            .roles
+            .iter()
+            .flatten()
+            .find(|(_, role)| role.chief && role.activations)
+        {
+            return Err(serde::de::Error::custom(format!(
+                "[roles.{name}] chief = true needs activations = false: the chief is a session \
+                 outside yard"
+            )));
+        }
         let resolve = |path: &mut PathBuf| *path = base.join(&*path);
         let jobs = &mut config.jobs;
         for path in [

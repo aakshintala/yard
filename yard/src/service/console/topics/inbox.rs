@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 
-use super::{Thread, needs_you, thread_summary, threads};
+use super::{Thread, live_threads, needs_you_with, thread_summary};
 use crate::store::{Store, StoreError};
 
 /// `GET /api/inbox`: `{needs, unread}`. `needs` is Needs you in the order
@@ -19,43 +19,40 @@ use crate::store::{Store, StoreError};
 /// `direct_role`, and `direct_thread` names the thread inside it its newest
 /// post is in (app.md, Inbox rows; t-1169).
 pub fn inbox(store: &Store, roles: &[&str]) -> Result<Value, StoreError> {
-    let all = threads(store)?;
-    let by_root: HashMap<i64, &Thread> = all
-        .iter()
-        .map(|thread| (thread.topic.root.id, thread))
-        .collect();
-    let fill = needs_you(store)?;
+    // Build each live thread once for both parts of the inbox.
+    let all = live_threads(store)?;
+    let by_root: HashMap<i64, &Thread> = all.iter().map(|t| (t.topic.root.id, t)).collect();
+    let fill = needs_you_with(store, &all)?;
     let mut owed = BTreeSet::new();
     let mut needs = Vec::new();
     for entry in fill["topics"].as_array().into_iter().flatten() {
-        let thread = entry["id"].as_i64().and_then(|id| by_root.get(&id));
-        let Some(thread) = thread else {
+        let Some(root) = entry["id"].as_i64() else {
             needs.push(entry.clone());
             continue;
         };
-        owed.insert(thread.topic.root.id);
+        let Some(thread) = by_root.get(&root).copied() else {
+            continue;
+        };
+        owed.insert(root);
         let mut value = thread_summary(store, roles, thread)?;
         value["place"] = json!(thread.place());
         value["asked_by"] = entry["asked_by"].clone();
         direct(store, thread, false, &mut value)?;
         needs.push(value);
     }
-    let mut unread: Vec<&Thread> = all
-        .iter()
-        .filter(|thread| thread.unread() && !thread.owed() && !owed.contains(&thread.topic.root.id))
-        .collect();
-    unread.sort_by_key(|thread| Reverse((thread.last().at, thread.last().id)));
-    let unread = unread
-        .into_iter()
-        .map(|thread| {
+    let mut unread = Vec::new();
+    for thread in &all {
+        if thread.unread() && !thread.owed() && !owed.contains(&thread.topic.root.id) {
             let last = thread.last();
             let mut value = thread_summary(store, roles, thread)?;
             value["place"] = json!(thread.place());
-            value["last"] = json!({ "by": last.sender, "line": last.headline() });
+            value["last"] = json!({ "by": last.sender, "line": thread.line_of(last) });
             direct(store, thread, true, &mut value)?;
-            Ok(value)
-        })
-        .collect::<Result<Vec<_>, StoreError>>()?;
+            unread.push((last.at, last.id, value));
+        }
+    }
+    unread.sort_by_key(|(at, id, _)| Reverse((*at, *id)));
+    let unread: Vec<Value> = unread.into_iter().map(|(_, _, row)| row).collect();
     Ok(json!({ "needs": needs, "unread": unread }))
 }
 
@@ -80,7 +77,7 @@ pub(super) fn direct(
         value["last_id"] = json!(last.id);
     }
     if unread && role.is_some() {
-        value["last"] = json!({ "by": last.sender, "line": last.headline() });
+        value["last"] = json!({ "by": last.sender, "line": thread.line_of(last) });
     }
     let top = thread
         .dm

@@ -128,6 +128,10 @@ pub struct Config {
     /// When a park nobody acts on reaches the owner.
     #[serde(default)]
     pub parks: Parks,
+    /// `[status]`: how often each repo's role writes its status note
+    /// (`docs/design/roles.md`, section 3, "The status note").
+    #[serde(default)]
+    pub status: StatusNotes,
     /// What the session log removes, cuts and keeps
     /// (`docs/design/harness.md`, section 3).
     #[serde(default)]

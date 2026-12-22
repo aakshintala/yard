@@ -6,10 +6,13 @@
 //! Edit it for: a helper two areas share; an area's own helpers stay in
 //! its file.
 
+mod alert_answers;
 mod attach;
+mod callers;
 mod compaction;
 mod cost;
 mod declared;
+mod edit;
 mod ends;
 mod failures;
 mod handoff;
@@ -22,6 +25,8 @@ mod sessions;
 mod standing;
 mod standup;
 mod starts;
+mod status;
+mod sweeps;
 mod ticket_wait;
 mod triggers;
 
@@ -170,7 +175,11 @@ pub(super) fn build_chaired(role: &str, chair: &str) -> Harness {
          model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n{role}\n",
             charter.display().to_string()
         );
-    let config = Config::parse(&text, Path::new("")).unwrap();
+    let mut config = Config::parse(&text, Path::new("")).unwrap();
+    // A park would make a status note due (roles.md section 3, The status
+    // note); `status.rs` turns it back on.
+    config.status.every_hours = 0;
+    config.jobs.state = dir.join("jobs");
     let clock = Arc::new(FakeClock::new(crate::types::Timestamp(1_000)));
     let store = Store::in_memory(clock.clone())
         .unwrap()

@@ -193,19 +193,81 @@ fn unparking_a_nothing_built_park_runs_a_new_build_job() {
 }
 
 #[test]
-fn a_build_that_changes_nothing_on_a_branch_with_a_commit_records_that_head() {
+fn an_unchanged_build_on_an_existing_branch_parks() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_head(sha("B"));
+    world.git.leave_unchanged();
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected nothing_built park for an unchanged build");
+    };
+    assert_eq!(report.reason, ParkReason::NothingBuilt);
+    assert!(!world.record(ticket).contains(&"build.done".to_string()));
+}
+
+#[test]
+fn an_unchanged_build_still_parks_after_its_result_is_adopted() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_head(sha("B"));
+    world.git.leave_unchanged();
+    lose_claim_after(&world, ticket, JobKind::Build);
+    world.git.leave_unchanged();
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park after adoption");
+    };
+    assert_eq!(report.reason, ParkReason::NothingBuilt);
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), 1);
+    assert!(!world.record(ticket).contains(&"build.done".to_string()));
+    let baselines: Vec<_> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "build.baseline")
+        .collect();
+    assert_eq!(baselines.len(), 1);
+    assert_eq!(baselines[0].payload["head"], "B");
+}
+
+#[test]
+fn a_build_that_commits_its_own_work_records_the_new_head() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_head(sha("B"));
+    world.git.leave_unchanged();
+    let started = |kind| {
+        if kind == JobKind::Build {
+            world.git.set_head(sha("C"));
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    world.conductor_over("lane-a", &jobs).run(ticket).unwrap();
+    let events = world.store.events(ticket).unwrap();
+    let built = events.iter().find(|e| e.name == "build.done").unwrap();
+    assert_eq!(built.payload["commit"], "C");
+}
+
+#[test]
+fn a_build_that_changes_nothing_on_a_branch_with_a_commit_parks() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     // A role's commit, already on the branch when the build job runs.
     world.git.set_head(sha("B"));
     world.git.leave_unchanged();
 
-    world.run(ticket);
-
-    let events = world.store.events(ticket).unwrap();
-    let built = events.iter().find(|e| e.name == "build.done").unwrap();
-    assert_eq!(built.payload["commit"], "B");
-    assert!(!world.record(ticket).contains(&"parked".to_string()));
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::NothingBuilt);
+    assert!(!world.record(ticket).contains(&"build.done".to_string()));
 }
 
 /// A ticket waiting on CI at the pushed c1, whose PR then shows `head`, a
@@ -623,6 +685,7 @@ fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_find
     let left = world.store.new_job(run, ticket, JobKind::Verify).unwrap();
     world.store.set_job_commit(left.id, &sha("c2")).unwrap();
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

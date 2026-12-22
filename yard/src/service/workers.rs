@@ -807,19 +807,25 @@ impl Listener {
         let kind = key_kind(job).ok_or_else(|| format!("{job} is not a job's key"))?;
         let review_side = matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
         let ran_on = store.job_host(job).map_err(|e| e.to_string())?;
-        let theirs = match (host == REVIEW_WORKER, ran_on) {
-            (true, _) => review_side,
-            (false, Some(ran_on)) => ran_on == host,
-            // An activation, and the helper jobs it started (their rows
-            // have no run, t-1220), run on `[service] host`; any other job
-            // the store does not know is not this worker's to write.
-            (false, None) => {
-                host == self.config.get().service.host
-                    && (kind == JobKind::Activation
-                        || (kind == JobKind::Helper
-                            && store.job_is_helper(job).map_err(|e| e.to_string())?))
-            }
-        };
+        let theirs =
+            if kind == JobKind::Helper && store.job_is_helper(job).map_err(|e| e.to_string())? {
+                // Helpers have no run_id; their logs may arrive from their build host.
+                true
+            } else {
+                match (host == REVIEW_WORKER, ran_on) {
+                    (true, _) => review_side,
+                    (false, Some(ran_on)) => ran_on == host,
+                    // An activation, and the helper jobs it started (their rows
+                    // have no run, t-1220), run on `[service] host`; any other job
+                    // the store does not know is not this worker's to write.
+                    (false, None) => {
+                        host == self.config.get().service.host
+                            && (kind == JobKind::Activation
+                                || (kind == JobKind::Helper
+                                    && store.job_is_helper(job).map_err(|e| e.to_string())?))
+                    }
+                }
+            };
         if !theirs {
             return Err(format!("{job} did not run on {host}"));
         }
@@ -1486,6 +1492,37 @@ mod tests {
     use std::cell::Cell;
     use std::io::{Read, Write};
 
+    #[test]
+    fn a_placed_helpers_log_is_accepted_from_a_remote_build_host() {
+        let (store, _) = crate::store::testing::as_running_activation(
+            crate::store::testing::store().0,
+            "coordinator",
+        );
+        let helper = store.new_helper("model-a").unwrap();
+        store
+            .place_helper(helper.id, "example/widgets", "build-host")
+            .unwrap();
+        let dir = crate::testing::TempDir::new("worker-log", "slot-helper");
+        let config = config(dir.path(), "127.0.0.1:0", TOKEN);
+        let service_host = config.service.host.clone();
+        let listener = serving(config.into(), Arc::new(Shared::new(1)));
+        let mut store = Some(store);
+        let events = [serde_json::json!({"kind": "said", "text": "hello"})];
+        assert_eq!(
+            listener
+                .log_append(&mut store, "build-host", &helper.key, 0, &events)
+                .unwrap(),
+            (1, false)
+        );
+        assert_eq!(store.as_ref().unwrap().log_next(&helper.key).unwrap(), 1);
+        assert_eq!(
+            listener
+                .log_append(&mut store, &service_host, &helper.key, 1, &[])
+                .unwrap(),
+            (1, false)
+        );
+    }
+
     const TOKEN: &str = "a-worker-token-of-thirty-two-byt";
 
     /// A listener on `config` and `shared`, with the production timeouts.
@@ -2031,6 +2068,7 @@ mod tests {
         Message::Finished {
             key: key.to_string(),
             ended: Ended {
+                manifest: None,
                 state: crate::ports::job_runner::JobState::Failed,
                 exit: "exit 1".to_string(),
                 log: "stdout".to_string(),
@@ -3005,6 +3043,7 @@ mod tests {
         };
         let head = "0123456789abcdef";
         let spec = |kind: JobKind| JobSpec {
+            edit: false,
             command: None,
             models: None,
             quota: Default::default(),
@@ -3253,6 +3292,7 @@ mod tests {
                 panic!("no result");
             };
             let how = Ended {
+                manifest: None,
                 state: JobState::Succeeded,
                 exit: "0".to_string(),
                 log: "text".to_string(),

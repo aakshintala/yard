@@ -251,6 +251,15 @@ impl Store {
             .collect()
     }
 
+    /// The navigation counter, without materialising event payloads.
+    pub(crate) fn merged_count_since(&self, since: Timestamp) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM events WHERE name = 'merge.done' AND at >= ?1",
+            [since.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Every ticket's events from `since` on, oldest first.
     pub fn events_since(&self, since: Timestamp) -> Result<Vec<EventRow>, StoreError> {
         let mut statement = self.conn.prepare(

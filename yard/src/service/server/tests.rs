@@ -559,6 +559,108 @@ fn quiet_server() -> Server {
     }
 }
 
+#[test]
+fn helper_reads_are_held_to_the_table_under_every_enforce_mode() {
+    let caller = actor::Caller {
+        actor: actor::Actor::Identity("helper:t-0-helper-1-2".to_string()),
+        token: Presented::None,
+    };
+    for enforce in [Enforce::Off, Enforce::Warn, Enforce::On] {
+        let mut server = quiet_server();
+        let mut config = server.config.get().as_ref().clone();
+        config.identity.enforce = enforce;
+        server.config = config.into();
+        for args in [
+            &["token", "list"][..],
+            &["session", "list"][..],
+            &["ledger", "list"][..],
+        ] {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(args.iter().copied()),
+            )
+            .unwrap()
+            .command;
+            assert!(
+                server.admit(&command, "", &caller).is_err(),
+                "{enforce:?} {args:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn status_activation_token_is_held_to_its_note_by_the_server() {
+    use crate::store::Activating;
+    use crate::types::Timestamp;
+
+    for enforce in [Enforce::Off, Enforce::Warn, Enforce::On] {
+        let dir = crate::testing::temp_path("status-token-server");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        config.identity.enforce = enforce;
+        let mut server = quiet_server();
+        server.config = config.clone().into();
+        let store = Store::open_configured(&config, server.clock.clone()).unwrap();
+        let mut routing = crate::store::testing::routing();
+        routing.activating.insert(
+            "flywheel".to_string(),
+            Activating {
+                wake_on: Vec::new(),
+                max_parallel: 4,
+                max_minutes: 60,
+                max_tokens_per_day: None,
+                improve_every_hours: 0,
+                always_max_bytes: 8000,
+            },
+        );
+        let store = store.with_routing(routing);
+        let activation = store.note_status("example/widgets", "owner").unwrap();
+        crate::store::testing::execute(
+            &store,
+            "UPDATE activations SET state = 'running' WHERE id = ?1",
+            [activation],
+        );
+        let token = "yard_role_status_server_test";
+        store
+            .issue_activation_token(
+                activation,
+                "flywheel",
+                &actor::hash(token),
+                Timestamp(i64::MAX),
+            )
+            .unwrap();
+
+        let send = |words: &str| {
+            let command = crate::cli::Cli::try_parse_from(
+                std::iter::once("yard").chain(words.split_whitespace()),
+            )
+            .unwrap()
+            .command;
+            server.answer(&Request {
+                command,
+                stdin: String::new(),
+                token: Some(token.to_string()),
+            })
+        };
+        let read = send("read --for flywheel");
+        assert!(matches!(read, Response::Ok(_)), "{read:?}");
+        for words in [
+            "post --from flywheel --to owner --kind post --work yard-status --text x",
+            "ticket new --repo example/widgets --title x --summary x",
+        ] {
+            let response = send(words);
+            assert!(
+                matches!(&response, Response::Error(error) if error.contains("a status activation only reads")),
+                "{words}: {response:?}"
+            );
+        }
+        let post =
+            send("post --from flywheel --to owner --kind post --work widgets-status --text x");
+        assert!(matches!(post, Response::Ok(_)), "{post:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
 /// t-825: a request that is not JSON is answered with the error and logged
 /// as from `unix`, the peer's name before any token is read.
 #[test]
@@ -1010,6 +1112,60 @@ fn a_command_that_changes_a_ticks_work_wakes_the_dispatcher() {
     }
     for args in [&["status"][..], &["ticket", "show", "t-1"]] {
         assert!(!wakes_dispatcher(&parse(args)), "{args:?}");
+    }
+}
+
+/// Gates reach normal edit admission even on a worker-backed service host.
+#[test]
+fn edit_mode_on_a_worker_backed_service_host_accepts_a_gate() {
+    use crate::activations::EditAsk;
+    use crate::service::actor::{Actor, Caller, Presented};
+    let dir = crate::testing::TempDir::new("server", "edit-service-gate");
+    let mut server = quiet_server();
+    let mut config = (*server.config.get()).clone();
+    config.database = dir.join("yard.db");
+    let host = config.service.host.clone();
+    config.hosts.get_mut(&host).unwrap().worker_token = Some("keys/worker.token".into());
+    server.config = config.into();
+    let request = Request {
+        command: crate::cli::Cli::try_parse_from(["yard", "--config", "c", "status"])
+            .unwrap()
+            .command,
+        stdin: "Edit it.".to_string(),
+        token: None,
+    };
+    let caller = Caller {
+        actor: Actor::Identity(crate::service::actor::OWNER_IDENTITY.to_string()),
+        token: Presented::Valid(Box::new(crate::store::Token {
+            id: 1,
+            identity: crate::service::actor::OWNER_IDENTITY.to_string(),
+            scope: serde_json::json!({}),
+            bind_uid: None,
+            ticket: None,
+            claim_gen: None,
+            created_at: crate::types::Timestamp(0),
+            expires_at: None,
+            revoked_at: None,
+            revoked_by: None,
+            last_used_at: None,
+            last_used_from: None,
+            replaces: None,
+            activation_id: None,
+        })),
+    };
+    let mut edit = EditAsk {
+        repo: "example/widgets".to_string(),
+        base: None,
+        gate: Some("cargo test".to_string()),
+    };
+    // This quiet server has no live adapters, so admission stops later.
+    for gate in [None, Some("  ".to_string()), Some("cargo test".to_string())] {
+        edit.gate = gate;
+        let error = server
+            .job_run("model-a", None, None, Some(&edit), &request, &caller)
+            .unwrap_err();
+        assert!(!error.to_string().contains("t-1280"), "{error}");
+        assert!(!error.to_string().contains("through a worker"), "{error}");
     }
 }
 

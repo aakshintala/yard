@@ -134,35 +134,80 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
     })
 }
 
-/// The reads for every ticket, open or closed (D-713-1), newest first within
-/// each group: flight, parked, ready, then those blocked or held, then done
-/// by close time.
-fn read_all(store: &Store) -> Result<Vec<Read>, StoreError> {
+/// The closed tickets one `GET /api/tickets?state=closed` page holds.
+pub const CLOSED_PAGE: usize = 50;
+
+/// What `GET /api/tickets` lists: the open tickets, or one page of the
+/// closed ones newest closed first, from after `before` (D-1189-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Filter {
+    Open,
+    Closed { before: Option<TicketId> },
+}
+
+impl Filter {
+    /// The filter of a query string: none, `state=open`, or `state=closed`
+    /// with an optional `before=t-<n>`. `None` for any other key or value.
+    pub fn parse(query: &str) -> Option<Filter> {
+        let (mut state, mut before) = (None, None);
+        for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+            match pair.split_once('=')? {
+                ("state", "open") if state.is_none() => state = Some(false),
+                ("state", "closed") if state.is_none() => state = Some(true),
+                ("before", id) if before.is_none() => before = Some(id.parse().ok()?),
+                _ => return None,
+            }
+        }
+        match (state, before) {
+            (Some(true), before) => Some(Filter::Closed { before }),
+            (_, Some(_)) => None,
+            _ => Some(Filter::Open),
+        }
+    }
+}
+
+/// The reads for every open ticket, newest first within each group: flight,
+/// parked, ready, then those blocked or held.
+fn read_open(store: &Store) -> Result<Vec<Read>, StoreError> {
     let ready: Vec<TicketId> = store.ready_list()?.iter().map(|t| t.id).collect();
     let mut reads = Vec::new();
-    for ticket in store.list_tickets()? {
+    for ticket in store.open_tickets()? {
         reads.push(read(store, ticket, &ready)?);
     }
     reads.sort_by_key(|read| {
-        let at = read.closed_at.filter(|_| read.group == Some(Group::Done));
-        // Blocked and held tickets come after ready and before done.
-        let segment = read.group.map_or(3, |group| match group {
-            Group::Done => 4,
-            group => group as u8,
-        });
-        (segment, Reverse(at), Reverse(read.ticket.id.0))
+        // Blocked and held tickets come after ready.
+        let segment = read.group.map_or(3, |group| group as u8);
+        (segment, Reverse(read.ticket.id.0))
     });
     Ok(reads)
 }
 
-/// `GET /api/tickets`: every ticket, open or closed, with the fields the
-/// Tickets place filters and sorts by (D-713-1).
-pub fn list(store: &Store) -> Result<Value, StoreError> {
+/// `GET /api/tickets`: the open tickets, or one page of the closed ones,
+/// with the fields the Tickets place draws, filters and sorts by (D-713-1,
+/// D-1189-1). A closed page carries `next_before`, the cursor of the page
+/// after it, null on the last. `None` when `before` names no closed ticket.
+pub fn list(store: &Store, filter: Filter) -> Result<Option<Value>, StoreError> {
+    let (reads, next_before) = match filter {
+        Filter::Open => (read_open(store)?, None),
+        Filter::Closed { before } => {
+            let Some(page) = store.closed_page(before, CLOSED_PAGE)? else {
+                return Ok(None);
+            };
+            let next = (page.len() == CLOSED_PAGE)
+                .then(|| page.last().map(|ticket| ticket.id.to_string()))
+                .flatten();
+            let mut reads = Vec::new();
+            for ticket in page {
+                reads.push(read(store, ticket, &[])?);
+            }
+            (reads, next)
+        }
+    };
     let effective = store.effective_priorities()?;
     let ranks: BTreeMap<(String, String), i64> = store
-        .milestone_list(None)?
+        .milestone_ranks()?
         .into_iter()
-        .map(|m| ((m.repo, m.name), m.rank))
+        .map(|(repo, name, rank)| ((repo, name), rank))
         .collect();
     // Each parked ticket's open park, for the row's taker, cause and age.
     let mut parks: BTreeMap<TicketId, crate::store::Park> = BTreeMap::new();
@@ -170,7 +215,7 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
         parks.entry(park.ticket).or_insert(park);
     }
     let mut tickets = Vec::new();
-    for read in read_all(store)? {
+    for read in reads {
         let mut row = summary(&read, &effective);
         let ticket = &read.ticket;
         let open = ticket.state != TicketState::Closed;
@@ -218,7 +263,10 @@ pub fn list(store: &Store) -> Result<Value, StoreError> {
         }
         tickets.push(row);
     }
-    Ok(json!({ "tickets": tickets }))
+    Ok(Some(match filter {
+        Filter::Open => json!({ "tickets": tickets }),
+        Filter::Closed { .. } => json!({ "tickets": tickets, "next_before": next_before }),
+    }))
 }
 
 /// A list row's `state`: its group's, and for an open ticket in none, blocked
@@ -248,7 +296,9 @@ pub(super) fn state_of(store: &Store, ticket: Ticket) -> Result<&'static str, St
 /// their head (`waiting`): every review approves, as after a merge of main.
 pub fn merging(store: &Store) -> Result<Value, StoreError> {
     let (mut now, mut waiting) = (0, 0);
-    for read in read_all(store)?
+    // Open tickets only: a closed one is never in flight, and reading every
+    // closed ticket's history was most of `GET /api/system` (t-1189).
+    for read in read_open(store)?
         .iter()
         .filter(|read| read.group == Some(Group::Flight))
     {
@@ -332,7 +382,7 @@ pub fn waiting(store: &Store) -> Result<Vec<Value>, StoreError> {
             Some(json!({ "reason": words, "cause": park.cause })),
         ));
     }
-    for ticket in store.list_tickets()? {
+    for ticket in store.open_tickets()? {
         if ticket.state != TicketState::Open || parked.contains(&ticket.id) {
             continue;
         }
@@ -1081,6 +1131,7 @@ pub(crate) fn step_text(event: &Event) -> Option<String> {
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
         Event::JobStopped { by, .. } => format!("Job stopped by {by}"),
         Event::JobEnded { outcome, .. } => format!("Job ended: {outcome}"),
+        Event::BuildMainRefreshed { .. } => "Preparing main for the build".to_string(),
         Event::MainMerged { .. } => "Merged main into the branch".to_string(),
         Event::MergeRepairStarted { files, .. } => {
             format!(

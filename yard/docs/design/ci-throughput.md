@@ -56,6 +56,8 @@ When every Actions run that a PR's head started has finished, yardd reads each r
 
 The status's description names what was forgiven: "passed; 2 tests known failing on main at <commit>", or the first new failure. The ticket's record and the PR body get the full list.
 
+After a CI rerun, only an original failure absent from the head's latest verdict failures and forgiven list is a flake sighting; a forgiven failure neither files nor reopens a flake ticket. Log-derived names are compared to verdict identities by their bare test name. With `flake = "fail"`, a rerun with a passing test still parks, but one whose named failures all remain forgiven passes without a flake park. Without a verdict, reruns keep their existing behavior.
+
 ### What "main fails now" means
 
 main's failing tests are read the way order.md section 4 reads main ("Which run decides main"), test by test from main's runs' JUnit reports, by the same identity. A test is on the list when it failed on main's newest decided head. When main's newest head is still running, the last decided head's list stands.

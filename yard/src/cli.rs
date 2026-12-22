@@ -751,8 +751,12 @@ pub struct Env<'a> {
 fn delegated_refuses_writes(
     command: &Command,
     delegated: Option<&std::ffi::OsStr>,
+    slot_helper: Option<&std::ffi::OsStr>,
 ) -> Result<(), CliError> {
-    if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) {
+    // Only a placed helper may use the slot command before token lookup.
+    let builds = matches!(command, Command::Build(BuildCommand::Slot { .. }))
+        && slot_helper.is_some_and(|value| !value.is_empty());
+    if delegated.is_none_or(|value| value.is_empty()) || reads_only(command) || builds {
         return Ok(());
     }
     Err(CliError::Usage(
@@ -763,7 +767,7 @@ fn delegated_refuses_writes(
 }
 
 /// Whether `command` only reads. A command not listed is a write.
-fn reads_only(command: &Command) -> bool {
+pub(crate) fn reads_only(command: &Command) -> bool {
     match command {
         Command::Read { .. }
         | Command::Export(ExportArgs { topic: Some(_), .. })
@@ -773,20 +777,42 @@ fn reads_only(command: &Command) -> bool {
         | Command::Query(_)
         | Command::Search { .. }
         | Command::Pipeline { .. }
-        | Command::Stats { .. } => true,
-        Command::Status(StatusArgs { role, .. }) => role.is_none(),
+        | Command::Stats { .. }
+        | Command::Flake { .. }
+        | Command::Card(CardArgs {
+            command: CardCommand::Check { .. },
+        }) => true,
+        Command::Status(StatusArgs { role, note, .. }) => role.is_none() && note.is_none(),
         Command::Ticket { command } => {
-            matches!(command, TicketCommand::Show(_) | TicketCommand::List(_))
+            matches!(
+                command,
+                TicketCommand::Show(_)
+                    | TicketCommand::List(_)
+                    | TicketCommand::Template(_)
+                    | TicketCommand::Ready
+            )
         }
-        Command::Activation { command } => !matches!(
+        Command::Activation { command } => matches!(
             command,
-            ActivationCommand::Start { .. }
-                | ActivationCommand::Stop { .. }
-                | ActivationCommand::End { .. }
+            ActivationCommand::Brief { .. }
+                | ActivationCommand::List { .. }
+                | ActivationCommand::Show { .. }
+                | ActivationCommand::Cost { .. }
         ),
-        Command::Job { command } => {
-            matches!(command, JobCommand::Show { .. } | JobCommand::Wait { .. })
+        Command::File { command } => {
+            matches!(command, FileCommand::Get { .. } | FileCommand::Read { .. })
         }
+        Command::Job { command } => {
+            matches!(
+                command,
+                JobCommand::Show { .. } | JobCommand::Wait { .. } | JobCommand::Output { .. }
+            )
+        }
+        Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
+        Command::Lesson { command } => matches!(command, LessonCommand::List { .. }),
+        Command::Role {
+            command: RoleCommand::Mark { glyph, colour, .. },
+        } => glyph.is_none() && colour.is_none(),
         Command::Work { command } => matches!(command, WorkCommand::List),
         Command::Topic { command } => matches!(command, TopicCommand::List { .. }),
         Command::Commitment { command } => matches!(command, CommitmentCommand::List { .. }),
@@ -836,7 +862,11 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
 /// own and never the one a lane's check runs under.
 pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
-    delegated_refuses_writes(&cli.command, std::env::var_os("YARD_DELEGATED").as_deref())?;
+    delegated_refuses_writes(
+        &cli.command,
+        std::env::var_os("YARD_DELEGATED").as_deref(),
+        std::env::var_os("YARD_JOB").as_deref(),
+    )?;
     // A read over a backup copy never reaches yardd or the live store; a
     // write is refused before anything is opened.
     if let Some(path) = &cli.backup {
@@ -1784,9 +1814,18 @@ pub fn execute_store_on(
             settings_command(command, store, config, crate::store::ADMIN)
         }
         Command::Status(StatusArgs {
+            note: Some(repo),
+            by,
+            ..
+        }) => {
+            let id = store.note_status(repo, named(by)?)?;
+            Output::new(json!({ "activation": id, "repo": repo }), format!("A-{id}"))
+        }
+        Command::Status(StatusArgs {
             role: Some(role),
             doing,
             waiting,
+            ..
         }) => {
             let status = store.set_role_status(
                 &config.role_names(),

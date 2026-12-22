@@ -680,6 +680,12 @@ pub trait Lanes: Send + Sync {
         }))
     }
 
+    /// The service host's git for edit jobs, including their finish and
+    /// cleanup retries. Live adapters use the same host as activation jobs.
+    fn edit_git(&self, repo: &str) -> Result<Box<dyn crate::ports::git::Git>, ConductorError> {
+        self.move_ports(repo).map(|(git, _)| git)
+    }
+
     /// Whether `host` can run no harness entry of `ticket`'s `kind` job at
     /// `tier` under the ticket's `not-harness` marks now (D-164-1), read the
     /// way a pick reads it. Lanes with no job runner refuse no harness, so
@@ -748,6 +754,32 @@ pub trait Lanes: Send + Sync {
             port: "job_runner",
             message: "this yardd runs no jobs, so starts no activation".to_string(),
         })
+    }
+
+    /// A `yard job run --slot` helper's place on `host`
+    /// (`docs/design/harness.md`, section 1): a fresh detached checkout of
+    /// `commit` of `repo` named by `ticket` ([`crate::activations::slot_checkout`]),
+    /// removed by [`Lanes::remove_scratch_checkout`], and `host`'s job
+    /// runner. Lanes that start no job have none.
+    fn slot_helper_place(
+        &self,
+        host: &str,
+        repo: &str,
+        ticket: TicketId,
+        commit: &crate::types::CommitSha,
+    ) -> Result<(std::path::PathBuf, Box<dyn JobRunner>), PortError> {
+        let _ = (host, repo, ticket, commit);
+        Err(PortError::Failed {
+            port: "job_runner",
+            message: "this yardd runs no jobs, so places no helper job".to_string(),
+        })
+    }
+
+    /// The head of `repo`'s base branch on GitHub, which a `--slot` helper's
+    /// worktree checks out. `None` for lanes with no GitHub.
+    fn base_head(&self, repo: &str) -> Result<Option<crate::types::CommitSha>, PortError> {
+        let _ = repo;
+        Ok(None)
     }
 
     /// The ticket's worktree's head and uncommitted paths on its host, read

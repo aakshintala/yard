@@ -9,6 +9,7 @@ pub mod format;
 pub mod live;
 pub mod peak_mem;
 pub mod pin;
+pub mod placed;
 pub mod reading;
 pub mod remote;
 pub mod slots;
@@ -69,9 +70,19 @@ pub enum JobKind {
     Summarise,
 }
 
+/// Collection limits resolved by yardd, in MiB as for the jobs config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputLimits {
+    pub files: u64,
+    pub mb: u64,
+    pub total_mb: u64,
+}
+
 /// What an activation's job needs beyond its brief.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ActivationJob {
+    /// Resolved limits for an opted-in slot helper only.
+    pub outputs: Option<OutputLimits>,
     /// The activation's id, set in the job's environment as
     /// `YARD_ACTIVATION`.
     pub id: i64,
@@ -142,6 +153,8 @@ pub struct JobSpec {
     /// section.
     pub ticket_kind: TicketKind,
     pub kind: JobKind,
+    /// Whether this helper is an edit job with a runner-owned worktree.
+    pub edit: bool,
     pub worktree: PathBuf,
     /// The ticket's text and, for a build, where the diagnosis report is.
     pub brief: String,

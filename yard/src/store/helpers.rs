@@ -2,7 +2,9 @@
 //! rows of `jobs` with kind `helper`, no run, and the activation that
 //! started them as `parent`. Their usage is on their own rows and counts
 //! against the role's day; an activation's delegated figures are sums over
-//! them.
+//! them. A job the chief or an `owner` token ran outside any activation
+//! (t-1211) has no parent and names its caller in `jobs.caller`; it counts
+//! against the caller's day the same way.
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
@@ -15,9 +17,11 @@ use crate::types::{JobId, Timestamp};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Helper {
     pub id: JobId,
-    /// The activation that started it.
-    pub parent: i64,
-    /// The parent's role.
+    /// The activation that started it; `None` for a job a caller ran
+    /// outside any activation.
+    pub parent: Option<i64>,
+    /// The parent's role, or the caller (`chief`, `owner`) of a job with no
+    /// parent: who may wait for it and cancel it, and whose day it counts in.
     pub role: String,
     pub key: String,
     pub handle: Option<String>,
@@ -43,6 +47,25 @@ impl Helper {
             .as_deref()
             .is_some_and(|reason| reason.starts_with(CANCELLED))
     }
+}
+
+/// A helper job started with `yard job run --slot`: where it runs and what
+/// it builds (harness.md section 1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SlotHelper {
+    pub id: JobId,
+    pub key: String,
+    pub repo: String,
+    pub host: String,
+}
+
+fn slot_helper_from(row: &Row<'_>) -> rusqlite::Result<SlotHelper> {
+    Ok(SlotHelper {
+        id: JobId(row.get(0)?),
+        key: row.get(1)?,
+        repo: row.get(2)?,
+        host: row.get(3)?,
+    })
 }
 
 /// The start of a cancelled helper's `reason`.
@@ -82,7 +105,7 @@ impl Delegated {
     }
 }
 
-const COLUMNS: &str = "jobs.id, jobs.parent, activations.role, jobs.key, jobs.handle, jobs.model, \
+const COLUMNS: &str = "jobs.id, jobs.parent, COALESCE(activations.role, jobs.caller), jobs.key, jobs.handle, jobs.model, \
      jobs.state, jobs.log, jobs.tokens, jobs.reason, jobs.started_at, jobs.ended_at";
 
 fn helper_from(row: &Row<'_>) -> rusqlite::Result<Helper> {
@@ -112,7 +135,7 @@ impl Store {
     pub fn new_helper(&self, model: &str) -> Result<Helper, StoreError> {
         let Some((activation, _)) = self.activation.clone() else {
             return Err(StoreError::Activation(
-                "yard job run runs only from an activation: it needs the activation's own token"
+                "yard job run runs only from an activation, the chief or an owner token"
                     .to_string(),
             ));
         };
@@ -123,21 +146,42 @@ impl Store {
                 "A-{activation} is not running, so it starts no helper job"
             )));
         }
-        let at = self.now();
-        let prefix = format!("t-0-{}-{}", text(&JobKind::Helper)?, at.0);
-        let id: i64 = self.conn.query_row(
-            "INSERT INTO jobs (run_id, parent, kind, key, model, started_at)
-             VALUES (NULL, ?1, ?2, ?3 || '-' || (SELECT COALESCE(MAX(id), 0) + 1 FROM jobs),
-                     ?4, ?5)
-             RETURNING id",
-            params![activation, text(&JobKind::Helper)?, prefix, model, at.0],
-            |row| row.get(0),
-        )?;
-        let helper = self.helper(JobId(id))?;
+        let helper = self.insert_helper(Some(activation), None, model)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
         Ok(helper)
+    }
+
+    /// Record a job `caller` (the chief's role name, or `owner`) runs
+    /// outside any activation, on `model`, before the runner is asked to
+    /// start it (t-1211). Who may be a caller is the service's rule.
+    pub fn new_caller_helper(&self, caller: &str, model: &str) -> Result<Helper, StoreError> {
+        let tx = self.join()?;
+        let helper = self.insert_helper(None, Some(caller), model)?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(helper)
+    }
+
+    fn insert_helper(
+        &self,
+        parent: Option<i64>,
+        caller: Option<&str>,
+        model: &str,
+    ) -> Result<Helper, StoreError> {
+        let at = self.now();
+        let prefix = format!("t-0-{}-{}", text(&JobKind::Helper)?, at.0);
+        let id: i64 = self.conn.query_row(
+            "INSERT INTO jobs (run_id, parent, caller, kind, key, model, started_at)
+             VALUES (NULL, ?1, ?2, ?3, ?4 || '-' || (SELECT COALESCE(MAX(id), 0) + 1 FROM jobs),
+                     ?5, ?6)
+             RETURNING id",
+            params![parent, caller, text(&JobKind::Helper)?, prefix, model, at.0],
+            |row| row.get(0),
+        )?;
+        self.helper(JobId(id))
     }
 
     /// Helper job `id`; refused for a job that is not a helper.
@@ -145,7 +189,7 @@ impl Store {
         self.conn
             .query_row(
                 &format!(
-                    "SELECT {COLUMNS} FROM jobs JOIN activations ON activations.id = jobs.parent
+                    "SELECT {COLUMNS} FROM jobs LEFT JOIN activations ON activations.id = jobs.parent
                      WHERE jobs.id = ?1 AND jobs.kind = ?2"
                 ),
                 params![id.0, text(&JobKind::Helper)?],
@@ -153,6 +197,15 @@ impl Store {
             )
             .optional()?
             .ok_or_else(|| StoreError::Activation(format!("no helper job {}", id.0)))
+    }
+
+    /// Keys of jobs that ended strictly before the retention cutoff.
+    pub fn jobs_ended_before(&self, before: Timestamp) -> Result<Vec<String>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT key FROM jobs WHERE ended_at < ?1")?;
+        let rows = statement.query_map([before.0], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// The helper jobs of `activation`, oldest first; only those still
@@ -167,6 +220,19 @@ impl Store {
             params![activation, text(&JobKind::Helper)?, running],
             helper_from,
         )?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// The jobs callers ran outside any activation that are still running,
+    /// oldest first: the tick records each as it ends.
+    pub fn running_caller_helpers(&self) -> Result<Vec<Helper>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT {COLUMNS} FROM jobs LEFT JOIN activations ON activations.id = jobs.parent
+             WHERE jobs.parent IS NULL AND jobs.caller IS NOT NULL AND jobs.kind = ?1
+               AND jobs.state IS NULL
+             ORDER BY jobs.id"
+        ))?;
+        let rows = statement.query_map(params![text(&JobKind::Helper)?], helper_from)?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
@@ -191,6 +257,8 @@ impl Store {
                 "UPDATE jobs SET reason = COALESCE(?2, reason) WHERE id = ?1",
                 params![id.0, reason],
             )?;
+            // A `--slot` helper's token ends with it.
+            self.revoke_helper_tokens(&helper.key)?;
         }
         let helper = self.helper(id)?;
         if let Some(tx) = tx {
@@ -199,17 +267,83 @@ impl Store {
         Ok(helper)
     }
 
-    /// The tokens `role`'s helper jobs that ended this UTC day reported. A
+    /// The tokens `role`'s helper jobs that ended this UTC day reported,
+    /// those of its activations and those it ran as a caller with none. A
     /// helper that reported none adds 0, as an activation's own unreported
     /// usage does (roles.md section 3).
     pub(super) fn helper_tokens_since(&self, role: &str, day: i64) -> Result<i64, StoreError> {
         Ok(self.conn.query_row(
             "SELECT COALESCE(SUM(jobs.tokens), 0) FROM jobs
-             JOIN activations ON activations.id = jobs.parent
-             WHERE jobs.kind = ?1 AND activations.role = ?2 AND jobs.ended_at >= ?3",
+             LEFT JOIN activations ON activations.id = jobs.parent
+             WHERE jobs.kind = ?1 AND COALESCE(activations.role, jobs.caller) = ?2
+               AND jobs.ended_at >= ?3",
             params![text(&JobKind::Helper)?, role, day],
             |row| row.get(0),
         )?)
+    }
+
+    /// Place helper `id` on `host` to build `repo` (`yard job run --slot`,
+    /// harness.md section 1), before its runner is asked to start it.
+    pub fn place_helper(&self, id: JobId, repo: &str, host: &str) -> Result<(), StoreError> {
+        let changed = self.conn.execute(
+            "UPDATE jobs SET slot_repo = ?2, slot_host = ?3
+             WHERE id = ?1 AND kind = ?4 AND state IS NULL",
+            params![id.0, repo, host, text(&JobKind::Helper)?],
+        )?;
+        match changed {
+            1 => Ok(()),
+            _ => Err(StoreError::Activation(format!(
+                "helper job {} is not running, so it is not placed",
+                id.0
+            ))),
+        }
+    }
+
+    /// The running helper job keyed `key` that was started with `--slot`,
+    /// with the repo it builds and the host it runs on; `None` for any other
+    /// job, and for one that ended.
+    pub fn running_slot_helper(&self, key: &str) -> Result<Option<SlotHelper>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT id, key, slot_repo, slot_host FROM jobs
+                 WHERE key = ?1 AND kind = ?2 AND state IS NULL
+                   AND slot_repo IS NOT NULL AND slot_host IS NOT NULL",
+                params![key, text(&JobKind::Helper)?],
+                slot_helper_from,
+            )
+            .optional()?)
+    }
+
+    /// Every running helper job started with `--slot`, oldest first: the
+    /// jobs whose runner is their host's, not the control host's.
+    pub fn running_slot_helpers(&self) -> Result<Vec<SlotHelper>, StoreError> {
+        self.slot_helpers_where("state IS NULL")
+    }
+
+    /// The helper jobs started with `--slot` that ended and whose worktree
+    /// is not yet removed, oldest first.
+    pub fn slot_helpers_to_remove(&self) -> Result<Vec<SlotHelper>, StoreError> {
+        self.slot_helpers_where("state IS NOT NULL AND slot_removed_at IS NULL")
+    }
+
+    fn slot_helpers_where(&self, clause: &str) -> Result<Vec<SlotHelper>, StoreError> {
+        let mut statement = self.conn.prepare(&format!(
+            "SELECT id, key, slot_repo, slot_host FROM jobs
+             WHERE kind = ?1 AND slot_repo IS NOT NULL AND slot_host IS NOT NULL AND {clause}
+             ORDER BY id"
+        ))?;
+        let rows = statement.query_map([text(&JobKind::Helper)?], slot_helper_from)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Record that the worktree of the `--slot` helper `id` was removed.
+    pub fn slot_helper_removed(&self, id: JobId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET slot_removed_at = ?2 WHERE id = ?1 AND slot_removed_at IS NULL",
+            params![id.0, self.now().0],
+        )?;
+        Ok(())
     }
 
     /// Job `id`'s kind, run and parent, as its row holds them.
@@ -223,5 +357,91 @@ impl Store {
             [id.0],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )?)
+    }
+
+    /// Job `id`'s caller, as its row holds it.
+    #[cfg(test)]
+    pub(crate) fn job_caller(&self, id: JobId) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT caller FROM jobs WHERE id = ?1", [id.0], |row| {
+                row.get(0)
+            })?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ports::job_runner::{JobState, Usage};
+    use crate::store::testing::{as_running_activation, store};
+    use crate::types::Timestamp;
+
+    /// A `--slot` helper is placed, found by its key while it runs, its
+    /// token ends with it, and its worktree is to be removed once
+    /// (harness.md section 1, t-1224).
+    #[test]
+    fn a_placed_helper_is_found_while_it_runs_and_its_worktree_removed_once_after() {
+        let (store, activation) = as_running_activation(store().0, "coordinator");
+        let plain = store.new_helper("model-a").unwrap();
+        let placed = store.new_helper("model-a").unwrap();
+        store
+            .place_helper(placed.id, "example/widgets", "box")
+            .unwrap();
+        // A plain helper is no slot helper.
+        assert_eq!(store.running_slot_helper(&plain.key).unwrap(), None);
+        assert_eq!(store.job_host(&plain.key).unwrap(), None);
+        assert_eq!(store.job_host(&placed.key).unwrap().as_deref(), Some("box"));
+        let found = store.running_slot_helper(&placed.key).unwrap().unwrap();
+        assert_eq!(
+            (
+                found.id,
+                found.key.as_str(),
+                found.repo.as_str(),
+                found.host.as_str()
+            ),
+            (placed.id, placed.key.as_str(), "example/widgets", "box")
+        );
+        assert_eq!(store.running_slot_helpers().unwrap(), vec![found.clone()]);
+        assert!(store.slot_helpers_to_remove().unwrap().is_empty());
+        store
+            .issue_helper_token(activation, &placed.key, "hash-1", Timestamp(i64::MAX))
+            .unwrap();
+        assert!(
+            store
+                .token_by_hash("hash-1")
+                .unwrap()
+                .unwrap()
+                .live(store.now())
+        );
+        store
+            .finish_helper(
+                placed.id,
+                JobState::Succeeded,
+                "",
+                (None, &Usage::default()),
+                None,
+            )
+            .unwrap();
+        // Ended: no slot helper by its key, its token is revoked, and its
+        // worktree is to be removed, once.
+        assert_eq!(store.job_host(&placed.key).unwrap().as_deref(), Some("box"));
+        assert_eq!(store.running_slot_helper(&placed.key).unwrap(), None);
+        assert!(store.running_slot_helpers().unwrap().is_empty());
+        assert!(
+            !store
+                .token_by_hash("hash-1")
+                .unwrap()
+                .unwrap()
+                .live(store.now())
+        );
+        assert_eq!(store.slot_helpers_to_remove().unwrap(), vec![found]);
+        store.slot_helper_removed(placed.id).unwrap();
+        assert!(store.slot_helpers_to_remove().unwrap().is_empty());
+        // An ended helper is placed no more.
+        assert!(
+            store
+                .place_helper(placed.id, "example/widgets", "box")
+                .is_err()
+        );
     }
 }

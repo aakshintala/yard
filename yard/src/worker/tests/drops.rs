@@ -39,6 +39,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
             let reply = match message {
                 Message::Result { id, .. } => {
                     let ended = Ended {
+                        manifest: None,
                         state: JobState::Failed,
                         exit: "exit 1".to_string(),
                         log: log.clone(),
@@ -136,6 +137,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
     assert!(error.to_string().contains("is not a job file"), "{error}");
 
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),
@@ -519,6 +521,7 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             paused: &|| None,
         };
         let spec = crate::ports::job_runner::JobSpec {
+            edit: false,
             models: None,
             command: None,
             quota: Default::default(),

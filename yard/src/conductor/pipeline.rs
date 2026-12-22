@@ -742,6 +742,7 @@ impl Pipeline {
             NodeType::Job(Brief::Build) if self.placed_owed(node, facts, visit) => {
                 State::Run(Step::Build)
             }
+            NodeType::Job(Brief::Build) if facts.build_refresh_pending => State::Run(Step::Build),
             NodeType::Job(Brief::Build) => match head {
                 Some(_) if runs("build") => State::Done("done"),
                 _ => State::Run(Step::Build),

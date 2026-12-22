@@ -13,6 +13,8 @@ Screens are built at once, each against fixtures (`yard/docs/design/app.md`, Tic
 
 ## Check
 
+Run every Cargo command from inside `app/`, never from the repo root with `--manifest-path app/Cargo.toml`. That form uses the root toolchain instead of `app/rust-toolchain.toml`; `no matching package named `rune` found` is the sign Cargo ran from the wrong directory, not that the host is broken. For a slot, use `yard slot run -- sh -c 'cd app && cargo test --locked <filter>'`.
+
 ```sh
 cd app
 cargo fmt --check
@@ -26,7 +28,7 @@ The tests open no window, so they run on any lane host and in CI.
 
 Each screen has a test in `src/ui_tests.rs` that renders it with no window, from the console's fixtures, and compares its drawing with the one kept in `screens/<name>.txt`. A drawing lists each of the app's keyed elements and each text, with its place and size in points and the colours rendered there: the one most common (the background) and the one furthest from it (the ink), so text drawn in its background's colour shows as a diff.
 
-A drawing is the same file on the Mac and on Linux: the tests load no font from the machine. Sans text is Rune's bundled Inter, code is IBM Plex Mono from `tests/fonts/` (the app itself draws code in the system's monospace), and the scale and languages are fixed (`headless` in `src/ui_tests.rs`). A test that fails prints the first line that differs.
+A drawing is the same file on the Mac and on Linux: the tests load no font from the machine. Sans text is Rune's bundled Inter, code is IBM Plex Mono from `tests/fonts/` (the app itself draws code in the system's monospace), and the scale and languages are fixed (`headless` in `src/ui_tests/support.rs`). A test that fails prints the first line that differs.
 
 The same comparison walks the screen's accessibility tree and fails on a control with no name or no role (Rune writes roles in kebab-case, `text-input` and `check-box`; a control counts by its role or by a click action). It then draws the screen at three of the device's text sizes (the default, iPhone's largest before the accessibility sizes, and the largest the kit draws), and a Mac screen at those three again at the app's own 115%, its first step on the Mac; it scrolls each view that scrolls from its top to its foot in steps of most of its height, and at each step fails on:
 

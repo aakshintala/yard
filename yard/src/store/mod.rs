@@ -7,6 +7,7 @@
 //! else. `build.rs` lists them in name order at compile time, so there is no
 //! list to edit (see the Migrations section of `docs/contracts.md`).
 
+mod activation_host;
 mod activations;
 pub mod alerts;
 mod archive;
@@ -32,10 +33,13 @@ pub use decision_life::{
 };
 mod decisions;
 mod descriptions;
+mod edit_jobs;
+pub use edit_jobs::{EditJob, EditResult, GateResult};
 mod dispatch_stops;
 pub use dispatch_stops::{DispatchStop, STOPPED as DISPATCH_STOPPED, error_key, stopped_why};
 mod events;
 mod experiment;
+mod fact_triggers;
 mod files;
 mod finding_causes;
 pub use finding_causes::{CauseReason, CauseSet};
@@ -87,6 +91,8 @@ mod overrides;
 mod owner;
 mod owner_rulings;
 pub use owner_rulings::OwnerRuling;
+#[cfg(test)]
+mod board_memory_tests;
 mod owner_said;
 mod park_offers;
 mod park_waits;
@@ -97,6 +103,8 @@ mod pickups;
 mod pictures;
 pub mod pipeline_stats;
 mod posts;
+#[cfg(test)]
+pub(crate) use posts::measured_post_reads;
 mod push;
 mod question_card;
 mod quota;
@@ -138,6 +146,8 @@ mod slots;
 mod split;
 pub use split::{TICKET_SPLIT, TICKET_WHOLE, split_faults};
 mod stale_parks;
+mod status_notes;
+pub use status_notes::{StatusNote, status_slug};
 mod standing;
 mod standup;
 mod stop_notice;
@@ -216,7 +226,7 @@ pub use handoffs::{
     AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, QUESTION_KINDS, SESSION_NODES,
     earlier_handoffs_section, finding_key, form, node_of, reviewer_claims, validate,
 };
-pub use helpers::{CANCELLED, Delegated, Helper};
+pub use helpers::{CANCELLED, Delegated, Helper, SlotHelper};
 pub use host_workers::HostWorker;
 pub use import::{FromLabels, GATE_BODY, IMPORT_BY, ImportedText, ImportedTicket, TicketNote};
 pub use issue_sync::Published;
@@ -674,11 +684,61 @@ fn parsed<T: DeserializeOwned>(row: &Row<'_>, index: usize) -> rusqlite::Result<
 #[cfg(test)]
 pub(crate) mod testing {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::Store;
     use crate::ports::clock::fake::FakeClock;
     use crate::store::{NewTicket, Ticket, TicketKind};
     use crate::types::{TicketId, Timestamp};
+
+    /// The work a store does from now on, as [`count_work`] counts it.
+    #[derive(Clone, Default)]
+    pub(crate) struct Work {
+        /// Each `SELECT` the store prepares, subqueries counted: its
+        /// statements.
+        pub selects: Arc<AtomicUsize>,
+        /// Its SQL steps, in thousands.
+        pub steps: Arc<AtomicUsize>,
+    }
+
+    impl Work {
+        /// `(selects, steps in thousands)` so far.
+        pub(crate) fn taken(&self) -> (usize, usize) {
+            (
+                self.selects.load(Ordering::SeqCst),
+                self.steps.load(Ordering::SeqCst),
+            )
+        }
+    }
+
+    /// Count the statements `store` prepares and the SQL steps it runs from
+    /// now on: the cost of a read, without timing it.
+    pub(crate) fn count_work(store: &mut Store) -> Work {
+        use rusqlite::hooks::{AuthAction, Authorization};
+        let work = Work::default();
+        let selects = work.selects.clone();
+        store
+            .conn
+            .authorizer(Some(move |context: rusqlite::hooks::AuthContext<'_>| {
+                if matches!(context.action, AuthAction::Select) {
+                    selects.fetch_add(1, Ordering::SeqCst);
+                }
+                Authorization::Allow
+            }))
+            .unwrap();
+        let steps = work.steps.clone();
+        store
+            .conn
+            .progress_handler(
+                1000,
+                Some(move || {
+                    steps.fetch_add(1, Ordering::SeqCst);
+                    false
+                }),
+            )
+            .unwrap();
+        work
+    }
 
     /// Makes every later read of the stored settings fail.
     pub(crate) fn break_settings(store: &Store) {
@@ -731,6 +791,32 @@ pub(crate) mod testing {
                 edited: false,
             })
             .unwrap()
+    }
+
+    /// `store` with `role` activating, writing as a running activation of
+    /// it, and that activation's id.
+    pub(crate) fn as_running_activation(store: Store, role: &str) -> (Store, i64) {
+        let mut routing = store.routing.clone();
+        routing.activating.insert(
+            role.to_string(),
+            super::Activating {
+                wake_on: Vec::new(),
+                max_parallel: 3,
+                max_minutes: 30,
+                max_tokens_per_day: None,
+                improve_every_hours: 0,
+                always_max_bytes: 8000,
+            },
+        );
+        let store = store.with_routing(routing);
+        let subject = super::Subject::parse("improve").unwrap();
+        let row = store.start_activation(role, subject, "owner").unwrap();
+        let started = super::Started {
+            key: row.job_key(),
+            ..super::Started::default()
+        };
+        store.mark_running(row.id, &started).unwrap();
+        (store.with_activation(row.id, role), row.id)
     }
 
     pub(crate) fn store() -> (Store, Arc<FakeClock>) {

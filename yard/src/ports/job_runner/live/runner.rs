@@ -31,6 +31,7 @@ impl LiveJobRunner {
             config,
             git,
             tokens: Tokens::default(),
+            output_roots: LOCAL_OUTPUT_ROOTS.clone(),
             through_tool: false,
             send_mid_run: true,
             build_threads: None,
@@ -95,6 +96,12 @@ impl LiveJobRunner {
 
     /// This runner sharing `tokens` with others, so a runner made to wait on a
     /// check finds the token the one that launched it was given.
+    /// Share output identities among the worker's per-call runners.
+    pub fn with_output_roots(mut self, roots: OutputRoots) -> LiveJobRunner {
+        self.output_roots = roots;
+        self
+    }
+
     pub fn with_tokens(mut self, tokens: Tokens) -> LiveJobRunner {
         self.tokens = tokens;
         self

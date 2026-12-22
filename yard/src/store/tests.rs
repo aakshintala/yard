@@ -381,3 +381,38 @@ fn a_name_recorded_between_two_migrations_stops_the_rest() {
     assert!(matches!(&error, StoreError::UnknownMigration(name) if name == "209901010000_future"));
     assert!(!names(&store).contains(&"202612021300_second".to_string()));
 }
+
+/// t-1211: the migration that rebuilds `jobs` for a caller's jobs keeps every
+/// column the migrations before it added, `host` (t-1221) included: a rebuild
+/// that left one out made every read of a job fail.
+#[test]
+fn the_jobs_rebuild_for_callers_keeps_every_column_an_earlier_migration_added() {
+    let (store, _) = testing::store();
+    let columns: Vec<String> = store
+        .conn
+        .prepare("SELECT name FROM pragma_table_info('jobs')")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    for column in [
+        "producer",
+        "worktree_build_mb",
+        "host",
+        "caller",
+        "edit",
+        "edit_result",
+        "edit_claimed_at",
+    ] {
+        assert!(columns.iter().any(|name| name == column), "{column}");
+    }
+    let ticket = store.new_ticket(&testing::new_ticket("lane", &[])).unwrap();
+    let run = store.start_run(ticket.id, "box").unwrap();
+    let job = store
+        .new_job(run, ticket.id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    store.set_job_host(job.id, "other").unwrap();
+    let (_, _, host) = store.job_placed(job.id).unwrap().unwrap();
+    assert_eq!(host, "other");
+}

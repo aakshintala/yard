@@ -51,6 +51,7 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         .jobs
         .script(JobKind::Verify, JobState::Succeeded, stale);
     let spec = JobSpec {
+        edit: false,
         models: None,
         command: None,
         quota: Default::default(),

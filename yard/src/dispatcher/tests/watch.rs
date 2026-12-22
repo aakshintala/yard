@@ -8,6 +8,40 @@ use serde_json::json;
 
 use super::*;
 
+mod currency;
+
+/// A pass that takes its claim on the host it was placed on, as the
+/// conductor's does, then waits on another pass: a launched ticket keeps
+/// taking a lane after its pass thread ends (t-1264).
+struct Claiming {
+    config: Config,
+    clock: Arc<dyn Clock>,
+}
+
+impl Lanes for Claiming {
+    fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        let host = shared.lock().on_host.get(&id).cloned();
+        let host = host.unwrap_or_else(|| self.config.service.host.clone());
+        let store = Store::open_configured(&self.config, self.clock.clone()).unwrap();
+        let _ = store.claim(id, &holder(&host), Duration::from_secs(2 * 3600));
+        WaitingOnPass.pass(id, shared)
+    }
+
+    fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
+        WaitingOnPass.main_ci(repo)
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in the watch tests")
+    }
+}
+
 struct Watched {
     fake: Arc<crate::ports::clock::fake::FakeClock>,
     dispatcher: Dispatcher,
@@ -25,13 +59,12 @@ impl Watched {
         let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
         let clock: Arc<dyn Clock> = fake.clone();
         let shared = Arc::new(Shared::new(1));
-        let dispatcher = Dispatcher::new(
-            config.clone(),
-            clock.clone(),
-            Arc::new(WaitingOnPass),
-            shared,
-        )
-        .unwrap();
+        let lanes = Claiming {
+            config: config.clone(),
+            clock: clock.clone(),
+        };
+        let dispatcher =
+            Dispatcher::new(config.clone(), clock.clone(), Arc::new(lanes), shared).unwrap();
         let store = Store::open(&config.database, clock).unwrap();
         Watched {
             fake,
@@ -43,6 +76,16 @@ impl Watched {
     fn tick_after(&mut self, minutes: u64) {
         self.fake.advance(Duration::from_secs(minutes * 60));
         self.dispatcher.tick().unwrap();
+        // The tick's passes end before the test reads what they left.
+        self.dispatcher.settle();
+    }
+
+    /// Model successive post-claim readings while these fixtures deliberately
+    /// leave a lane available instead of letting launch refill it.
+    fn idle_claim_ticks(&mut self) {
+        self.dispatcher.note_idle_tick(self.fake.now()).unwrap();
+        self.fake.advance(Duration::from_secs(30));
+        self.dispatcher.note_idle_tick(self.fake.now()).unwrap();
     }
 
     /// The alerts flywheel, the default route of the watch's keys, has.
@@ -296,6 +339,69 @@ fn a_running_job_whose_stored_session_log_is_fresh_is_not_a_stall() {
         .unwrap();
     watched.tick_after(6);
     assert_eq!(watched.alerts(), Vec::<String>::new());
+}
+
+/// A running job for `id` whose job dir holds a supervisor `lock`, and
+/// whose session log stored a turn at `logged` ms, as a long model turn
+/// leaves it: no ticket event and no `events.jsonl` write since its claim.
+fn job_with_lock(watched: &Watched, dir: &TempDir, id: TicketId, lock: &str, logged: i64) {
+    let run = watched.store.start_run(id, "mac").unwrap();
+    let job = watched
+        .store
+        .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+        .unwrap();
+    let jobdir = dir.path().join("jobs").join(&job.key);
+    std::fs::create_dir_all(&jobdir).unwrap();
+    std::fs::write(jobdir.join("lock"), lock).unwrap();
+    watched.store.set_job_handle(job.id, &job.key).unwrap();
+    watched
+        .store
+        .log_append(&job.key, 0, &[json!({"kind": "usage", "at": logged})])
+        .unwrap();
+}
+
+/// t-1266: a job whose ticket has had no event for 45 minutes, whose
+/// supervisor is up and whose session logged a turn 2 minutes ago, is alive
+/// in a long model turn: no stall.
+#[test]
+fn a_live_job_whose_session_logged_a_turn_2_minutes_ago_is_not_a_stall() {
+    let (mut watched, dir) = Watched::new("watch-live-turn");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    watched.tick_after(0);
+    // This test's own process stands in for the job's supervisor.
+    let lock = std::process::id().to_string();
+    job_with_lock(&watched, &dir, id, &lock, 1_000 + 44 * 60_000);
+    watched.tick_after(46);
+    assert_eq!(watched.alerts(), Vec::<String>::new());
+}
+
+/// t-1266: a job whose supervisor is gone is dead, however fresh its session
+/// log: its ticket's 46 quiet minutes raise the stall.
+#[test]
+fn a_dead_job_with_a_fresh_session_log_is_a_stall() {
+    let (mut watched, dir) = Watched::new("watch-dead-job");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "claim.done", &json!({}))
+        .unwrap();
+    watched.run_job(id);
+    watched.tick_after(0);
+    // A process that ran and was reaped: its pid names no process now.
+    let mut child = crate::testing::command("true").spawn().unwrap();
+    child.wait().unwrap();
+    let lock = child.id().to_string();
+    job_with_lock(&watched, &dir, id, &lock, 1_000 + 44 * 60_000);
+    watched.tick_after(46);
+    let alerts = watched.alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains(&format!("stall:{id}")), "{alerts:?}");
+    assert!(!alerts[0].contains("Its running job"), "{alerts:?}");
 }
 
 /// t-1163: a ticket held with a stale claim and its PR open runs no job and
@@ -624,12 +730,167 @@ fn idle_counts_only_a_ticket_the_host_could_take() {
     watched.store.wait_set(pinned_a, &wait).unwrap();
     watched.fake.advance(Duration::from_secs(11 * 60));
     // Both hosts have lanes free; A's ticket is pinned to A, so only A is idle.
+    watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     let names = watched.open();
     assert!(names.contains(&format!("idle:{a}")), "{names:?}");
     assert!(!names.contains(&"idle:fit-host".to_string()), "{names:?}");
     let alerts = watched.alerts();
     assert_eq!(alerts.len(), 1, "{alerts:?}");
+}
+
+/// The ticket's host: 6 lanes, 5 taken, job cap 4, `jobs` jobs in use, and a
+/// ticket waiting 11 minutes on lane_cap. Returns the open `idle:` detail.
+fn idle_detail(name: &str, jobs: usize) -> Option<String> {
+    idle_detail_at(name, jobs, false, false)
+}
+
+/// [`idle_detail`] with the build slot (cap 1) taken or not, for a ticket
+/// whose next step is the check (`check`) or a build job.
+fn idle_detail_at(name: &str, jobs: usize, check: bool, build_taken: bool) -> Option<String> {
+    let dir = TempDir::new("disp", name);
+    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let a = config.hosts.keys().next().unwrap().clone();
+    config.hosts.get_mut(&a).unwrap().lanes = 6;
+    let mut watched = Watched::with(config, name);
+    let waiting = ticket(&watched.store, "a", &[]).id;
+    watched.tick_after(0);
+    if check {
+        let built = crate::conductor::Event::Built {
+            job: crate::types::JobId(1),
+            commit: crate::types::CommitSha("c1".to_string()),
+            node: None,
+        };
+        let claimed = crate::conductor::Event::Claimed {
+            holder: "lane-a".to_string(),
+            worktree: crate::ports::git::Worktree {
+                path: "worktrees/t-1".into(),
+                branch: "yard/t-1".to_string(),
+            },
+        };
+        let (name, payload) = claimed.to_row().unwrap();
+        watched
+            .store
+            .append_event(waiting, &name, &payload)
+            .unwrap();
+        let asked = crate::conductor::Event::QuestionsAsked {
+            job: crate::types::JobId(9),
+            questions: Vec::new(),
+            description: Default::default(),
+            warning: None,
+            node: None,
+        };
+        let (name, payload) = asked.to_row().unwrap();
+        watched
+            .store
+            .append_event(waiting, &name, &payload)
+            .unwrap();
+        let (name, payload) = built.to_row().unwrap();
+        watched
+            .store
+            .append_event(waiting, &name, &payload)
+            .unwrap();
+    }
+    // The tick already claimed the waiting ticket: four more make five taken.
+    for _ in 0..4 {
+        let id = ticket(&watched.store, "held", &[]).id;
+        watched
+            .store
+            .claim(id, &holder(&a), Duration::from_secs(3600))
+            .unwrap();
+    }
+    watched.store.set_job_cap(&a, 4).unwrap();
+    for n in 0..jobs {
+        let ask = crate::service::gate::JobAsk {
+            ticket: None,
+            repo: "other".to_string(),
+            fix: false,
+        };
+        watched
+            .dispatcher
+            .shared
+            .slots(&a)
+            .reserve_job(&format!("held-{n}"), None, ask);
+    }
+    let slots = watched.dispatcher.shared.slots(&a);
+    slots.set_cap(1);
+    if build_taken {
+        slots.reserve("build-held", None);
+    }
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(a.clone());
+    watched.store.wait_set(waiting, &wait).unwrap();
+    watched.fake.advance(Duration::from_secs(11 * 60));
+    watched.idle_claim_ticks();
+    watched.dispatcher.watch_now().unwrap();
+    watched
+        .store
+        .open_conditions()
+        .unwrap()
+        .into_iter()
+        .find(|open| open.name == format!("idle:{a}"))
+        .map(|open| open.detail.unwrap_or_default())
+}
+
+/// t-1251: a host with a lane free but every job slot taken (or over the
+/// cap) cannot take the waiting ticket, so it is not idle.
+#[test]
+fn idle_does_not_count_a_lane_when_the_job_cap_is_full() {
+    assert_eq!(idle_detail("watch-idle-jobs-full", 4), None);
+    assert_eq!(idle_detail("watch-idle-jobs-over", 5), None);
+}
+
+/// t-1251: with one job slot free the host is idle, and the alert counts
+/// the free job slots, not the free lanes.
+#[test]
+fn idle_counts_a_lane_while_a_job_slot_is_free() {
+    let detail = idle_detail("watch-idle-jobs-free", 3).expect("idle");
+    assert!(detail.starts_with("1 lanes free"), "{detail}");
+}
+
+/// D-1251-1: 3 of 4 job slots free and a lane free, but the one build slot is
+/// taken: a ticket whose next step is the check cannot start, so no idle alert;
+/// the same state with the build slot free, or with a build job next, is idle.
+#[test]
+fn idle_needs_a_build_slot_only_for_a_step_that_runs_in_one() {
+    assert_eq!(idle_detail_at("watch-idle-check-full", 1, true, true), None);
+    assert!(idle_detail_at("watch-idle-check-free", 1, true, false).is_some());
+    assert!(idle_detail_at("watch-idle-build-full", 1, false, true).is_some());
+}
+
+/// t-1251: lanes free beyond the free job slots are not counted.
+#[test]
+fn idle_counts_free_job_slots_when_fewer_than_free_lanes() {
+    let dir = TempDir::new("disp", "watch-idle-min");
+    let mut config = Config::parse(&crate::config::testing::text("yard.db"), dir.path()).unwrap();
+    let a = config.hosts.keys().next().unwrap().clone();
+    config.hosts.get_mut(&a).unwrap().lanes = 6;
+    let mut watched = Watched::with(config, "watch-idle-min");
+    let waiting = ticket(&watched.store, "a", &[]).id;
+    watched.tick_after(0);
+    watched.store.set_job_cap(&a, 4).unwrap();
+    let ask = crate::service::gate::JobAsk {
+        ticket: None,
+        repo: "other".to_string(),
+        fix: false,
+    };
+    watched
+        .dispatcher
+        .shared
+        .slots(&a)
+        .reserve_job("held", None, ask);
+    let wait = Waiting::new(crate::store::Reason::LaneCap).on(a.clone());
+    watched.store.wait_set(waiting, &wait).unwrap();
+    watched.fake.advance(Duration::from_secs(11 * 60));
+    watched.idle_claim_ticks();
+    watched.dispatcher.watch_now().unwrap();
+    let open = watched.store.open_conditions().unwrap();
+    let detail = open
+        .iter()
+        .find(|open| open.name == format!("idle:{a}"))
+        .and_then(|open| open.detail.clone())
+        .expect("idle");
+    // 6 lanes free, 3 job slots free.
+    assert!(detail.starts_with("3 lanes free"), "{detail}");
 }
 
 /// t-1235: a lane freed by a merge seconds ago, with a queue 30 minutes old,
@@ -671,8 +932,9 @@ fn idle_waits_for_the_lane_to_stay_free_not_just_the_queue_to_be_old() {
     watched.dispatcher.watch_now().unwrap();
     assert_eq!(watched.open(), Vec::<String>::new(), "freed 20 s ago");
     assert_eq!(watched.alerts(), Vec::<String>::new());
-    // Still free 10 minutes on: now the host is idle.
+    // Still free 10 minutes on, then a full tick after the claim attempt.
     watched.fake.advance(Duration::from_secs(10 * 60));
+    watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     assert!(watched.open().contains(&format!("idle:{host}")));
 }
@@ -692,6 +954,44 @@ fn idle_rig(name: &str) -> (Watched, TempDir, String, TicketId) {
     let wait = Waiting::new(crate::store::Reason::LaneCap).on(host.clone());
     watched.store.wait_set(waiter, &wait).unwrap();
     (watched, dir, host, filler)
+}
+
+/// D-1251-2: a job cap that fills between watch passes resets the clock,
+/// even when a lane stays free throughout.
+#[test]
+fn idle_clock_restarts_when_the_job_cap_fills_and_frees() {
+    let (mut watched, _dir, host, filler) = idle_rig("watch-idle-job-cycle");
+    watched.store.release_claim(filler, &holder(&host)).unwrap();
+    watched.dispatcher.shared.lock().running.remove(&filler);
+    watched.store.set_job_cap(&host, 1).unwrap();
+    let now = watched.fake.now();
+    watched.dispatcher.note_lanes(now).unwrap();
+    watched.fake.advance(Duration::from_secs(30 * 60));
+
+    let slots = watched.dispatcher.shared.slots(&host);
+    slots.reserve_job(
+        "held",
+        None,
+        crate::service::gate::JobAsk {
+            ticket: None,
+            repo: "other".to_string(),
+            fix: false,
+        },
+    );
+    let now = watched.fake.now();
+    watched.dispatcher.note_lanes(now).unwrap();
+    assert!(!watched.dispatcher.lanes_free_since.contains_key(&host));
+    slots.retain_job("held");
+    slots.reconcile_jobs(&[]);
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("idle:{host}")));
+    watched.fake.advance(Duration::from_secs(9 * 60 + 59));
+    watched.dispatcher.watch_now().unwrap();
+    assert!(!watched.open().contains(&format!("idle:{host}")));
+    watched.fake.advance(Duration::from_secs(1));
+    watched.idle_claim_ticks();
+    watched.dispatcher.watch_now().unwrap();
+    assert!(watched.open().contains(&format!("idle:{host}")));
 }
 
 /// t-1235: a lane free for 30 minutes that a tick's launch fills and a merge
@@ -747,8 +1047,38 @@ fn a_lane_that_fills_and_frees_between_two_watch_passes_starts_its_clock_again()
     watched.dispatcher.watch_now().unwrap();
     assert_eq!(watched.open(), Vec::<String>::new(), "freed 20 s ago");
     watched.fake.advance(Duration::from_secs(10 * 60));
+    watched.idle_claim_ticks();
     watched.dispatcher.watch_now().unwrap();
     assert!(watched.open().contains(&format!("idle:{host}")));
+}
+
+/// t-1264: the tick's launched ticket counts as taking a lane only while its
+/// pass thread runs, since the fake pass never claims it. Joining the passes
+/// makes the order the slow runner sometimes gets.
+#[test]
+fn t1264_a_launched_ticket_counts_only_while_its_pass_runs() {
+    let (mut watched, _dir, host, _filler) = idle_rig("watch-idle-t1264");
+    let one = host_lanes(
+        &watched.store,
+        &watched.dispatcher.config,
+        &watched.dispatcher.shared,
+        &host,
+    )
+    .unwrap()
+    .taking[0];
+    watched.store.release_claim(one, &holder(&host)).unwrap();
+    watched.dispatcher.shared.lock().running.remove(&one);
+    watched.tick_after(0);
+    watched.dispatcher.settle();
+    let taking = host_lanes(
+        &watched.store,
+        &watched.dispatcher.config,
+        &watched.dispatcher.shared,
+        &host,
+    )
+    .unwrap()
+    .taking;
+    assert_eq!(taking.len(), 2, "the tick filled the lane");
 }
 
 /// t-1235: a host a config reload drops from `[hosts]` and a later reload
@@ -806,4 +1136,54 @@ fn three_main_merges_with_no_green_head_are_alerted_as_churn() {
         .unwrap();
     watched.tick_after(2);
     assert!(!watched.open().contains(&churn), "{:?}", watched.open());
+}
+
+/// t-1267: a churn alert on a ticket a role has ruled on since its last
+/// green head wakes nobody until the ticket churns again after the ruling.
+#[test]
+fn churn_after_a_roles_ruling_newer_than_the_green_head_does_not_alert() {
+    let (mut watched, _dir) = Watched::new("watch-churn-ruled");
+    let id = ticket(&watched.store, "a", &[]).id;
+    watched
+        .store
+        .append_event(id, "wait_ci.done", &json!({"commit": "abc"}))
+        .unwrap();
+    watched
+        .store
+        .record_decision(
+            id,
+            crate::store::DecisionKind::Team,
+            "the merges are expected",
+            None,
+            Some("coordinator"),
+            None,
+        )
+        .unwrap();
+    for name in [
+        "wait_ci.merged_main",
+        "merge.repair_started",
+        "wait_ci.merged_main_before_rerun",
+    ] {
+        watched.store.append_event(id, name, &json!({})).unwrap();
+    }
+    // The three merges came before the ruling would be newer only if the
+    // events are older; give the ruling the later time by recording it last.
+    watched
+        .store
+        .record_decision(
+            id,
+            crate::store::DecisionKind::Team,
+            "ruled again",
+            None,
+            Some("coordinator"),
+            None,
+        )
+        .unwrap();
+    watched.tick_after(2);
+    assert_eq!(
+        watched.alerts(),
+        Vec::<String>::new(),
+        "{:?}",
+        watched.alerts()
+    );
 }

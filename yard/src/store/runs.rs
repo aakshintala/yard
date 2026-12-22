@@ -62,8 +62,8 @@ pub struct Job {
     /// recorded with the model. Empty for a check, and for a job recorded
     /// before the tier was kept.
     pub tier: Option<Tier>,
-    /// The commit a check was started on, recorded before it starts. Empty
-    /// for other jobs.
+    /// The commit a check or build was started on, recorded before it starts.
+    /// Empty for other jobs and older builds.
     pub commit: Option<CommitSha>,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
@@ -457,8 +457,8 @@ impl Store {
         Ok(families)
     }
 
-    /// Record the commit a check is started on, before the runner is asked
-    /// to start it.
+    /// Record the commit a check or build is started on, before the runner
+    /// is asked to start it.
     pub fn set_job_commit(&self, job: JobId, commit: &CommitSha) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE jobs SET commit_sha = ?2 WHERE id = ?1",
@@ -646,63 +646,67 @@ impl Store {
         tokens: Option<u64>,
         usage: &Usage,
     ) -> Result<(), StoreError> {
-        let reason = match state {
-            JobState::Succeeded => None,
-            JobState::Failed => Some(self.failure_reason(job, log, usage)?),
-        };
-        self.conn.execute(
-            "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5,
-                 input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
-                 cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
-                 session_id = ?12,
-                 harness = COALESCE(?13, harness,
-                     CASE WHEN model IS NOT NULL THEN 'unknown' END),
-                 harness_version = ?14,
-                 model_reported = ?15, retries = ?16, sends_refused = ?17,
-                 cost_source = ?18, worktree_build_mb = ?19, reason = ?20
-             WHERE id = ?1",
-            params![
-                job.0,
-                text(&state)?,
-                log,
-                stored(tokens),
-                self.now().0,
-                stored(usage.input_tokens),
-                stored(usage.output_tokens),
-                stored(usage.cache_read_tokens),
-                stored(usage.cache_write_tokens),
-                usage.cost_usd,
-                usage.cost_estimated,
-                usage.session_id,
-                usage.harness,
-                usage.harness_version,
-                usage.model_reported,
-                usage.retries,
-                usage.sends_refused,
-                usage.cost_source(),
-                usage.worktree_build_mb,
-                reason,
-            ],
-        )?;
-        // A check's measures go on the build that held its slot, under the
-        // job's key (repos.md section 6).
-        if usage.build != Default::default() {
-            let key: String =
-                self.conn
-                    .query_row("SELECT key FROM jobs WHERE id = ?1", [job.0], |row| {
-                        row.get(0)
-                    })?;
-            self.note_build_measure(&key, &usage.build)?;
-        }
-        // A run stored while the job ran holds what the job row knew then:
-        // the session and harness are known only now.
-        self.conn.execute(
-            "UPDATE session_runs
-             SET session_id = COALESCE(session_id, ?2), harness = COALESCE(harness, ?3)
-             WHERE job = (SELECT key FROM jobs WHERE id = ?1)",
-            params![job.0, usage.session_id, usage.harness],
-        )?;
-        Ok(())
+        self.joined(|| {
+            let reason = match state {
+                JobState::Succeeded => None,
+                JobState::Failed => Some(self.failure_reason(job, log, usage)?),
+            };
+            self.conn.execute(
+                "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5,
+                     input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
+                     cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
+                     session_id = ?12,
+                     harness = COALESCE(?13, harness,
+                         CASE WHEN model IS NOT NULL THEN 'unknown' END),
+                     harness_version = ?14,
+                     model_reported = ?15, retries = ?16, sends_refused = ?17,
+                     cost_source = ?18, worktree_build_mb = ?19, reason = ?20
+                 WHERE id = ?1",
+                params![
+                    job.0,
+                    text(&state)?,
+                    log,
+                    stored(tokens),
+                    self.now().0,
+                    stored(usage.input_tokens),
+                    stored(usage.output_tokens),
+                    stored(usage.cache_read_tokens),
+                    stored(usage.cache_write_tokens),
+                    usage.cost_usd,
+                    usage.cost_estimated,
+                    usage.session_id,
+                    usage.harness,
+                    usage.harness_version,
+                    usage.model_reported,
+                    usage.retries,
+                    usage.sends_refused,
+                    usage.cost_source(),
+                    usage.worktree_build_mb,
+                    reason,
+                ],
+            )?;
+            // A check's measures go on the build that held its slot, under the
+            // job's key (repos.md section 6).
+            if usage.build != Default::default() {
+                let key: String =
+                    self.conn
+                        .query_row("SELECT key FROM jobs WHERE id = ?1", [job.0], |row| {
+                            row.get(0)
+                        })?;
+                self.note_build_measure(&key, &usage.build)?;
+            }
+            // A run stored while the job ran holds what the job row knew then:
+            // the session and harness are known only now.
+            self.conn.execute(
+                "UPDATE session_runs
+                 SET session_id = COALESCE(session_id, ?2), harness = COALESCE(harness, ?3)
+                 WHERE job = (SELECT key FROM jobs WHERE id = ?1)",
+                params![job.0, usage.session_id, usage.harness],
+            )?;
+            // `job:<id>:ended` and `ticket:<id>:job_ended` fire here
+            // (roles.md section 2a).
+            self.fire_on_job_end(job)
+        })
     }
 
     /// Why `job`, ending failed with `log` and `usage`, failed: the short

@@ -1355,6 +1355,7 @@ mod activity;
 mod backup_push;
 mod between;
 mod command;
+mod cost;
 mod dismiss;
 mod drops;
 mod fiber_end;

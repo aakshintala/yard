@@ -833,6 +833,46 @@ fn job_timeout_secs_is_read_defaults_to_four_hours_and_rejects_zero() {
 }
 
 #[test]
+fn helper_output_limits_default_and_validate() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(
+        (
+            config.jobs.output_max_files,
+            config.jobs.output_max_mb,
+            config.jobs.output_total_mb,
+            config.jobs.output_keep_days
+        ),
+        (40, 4, 32, 7)
+    );
+    for name in [
+        "output_max_files",
+        "output_max_mb",
+        "output_total_mb",
+        "output_keep_days",
+    ] {
+        for value in ["0", "-1", "1.5", "\"bad\""] {
+            let setting = format!("{name} = {value}\nsession_keep_days = 60\n");
+            let changed = text.replacen("session_keep_days = 60\n", &setting, 1);
+            assert!(
+                Config::parse(&changed, Path::new("")).is_err(),
+                "{name} = {value}"
+            );
+        }
+        let setting = format!("{name} = 9\nsession_keep_days = 60\n");
+        let changed = text.replacen("session_keep_days = 60\n", &setting, 1);
+        let config = Config::parse(&changed, Path::new("")).unwrap();
+        let value = match name {
+            "output_max_files" => config.jobs.output_max_files,
+            "output_max_mb" => config.jobs.output_max_mb,
+            "output_total_mb" => config.jobs.output_total_mb,
+            _ => config.jobs.output_keep_days,
+        };
+        assert_eq!(value, 9, "{name}");
+    }
+}
+
+#[test]
 fn session_keep_days_defaults_to_sixty_and_rejects_zero() {
     let text = testing::text("yard.db");
     let line = "session_keep_days = 60\n";
@@ -1344,6 +1384,24 @@ fn standup_chair_unset_or_naming_no_role_follows_one_rule() {
         error.contains("[roles] standup_chair \"flywheel\" is not a configured role"),
         "{error}"
     );
+}
+
+/// t-1211: `chief = true` names the one role that runs jobs outside an
+/// activation, and it is a role that never activates.
+#[test]
+fn the_chief_is_one_role_and_one_that_never_activates() {
+    let dir = Path::new("/tmp");
+    let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
+    let one = "[roles]\nstandup_chair = \"a\"\n\n[roles.a]\nactivations = false\nchief = true\n";
+    assert!(Config::parse(&with(one), dir).unwrap().roles.unwrap()["a"].chief);
+    let two = format!("{one}\n[roles.b]\nactivations = false\nchief = true\n");
+    let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
+    assert!(error.contains("the chief of staff is one role"), "{error}");
+    let activating = "[roles]\nstandup_chair = \"a\"\n\n[roles.a]\nchief = true\n";
+    let error = Config::parse(&with(activating), dir)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("needs activations = false"), "{error}");
 }
 
 /// t-1223: a `~` in a `backup_push` entry is never expanded, so a local push

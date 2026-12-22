@@ -714,6 +714,13 @@ fn the_console_is_off_unless_listen_is_set_and_listens_on_loopback_only() {
 fn enforce_on_is_refused_while_yardd_runs_jobs_in_process() {
     let on = testing::text("yard.db").replacen("enforce = \"off\"", "enforce = \"on\"", 1);
     assert!(on.contains("enforce = \"on\""));
+    let off = Config::parse(&testing::text("yard.db"), Path::new("etc")).unwrap();
+    assert!(off.runs_in_process());
+    assert!(
+        off.review_trust_refusal()
+            .unwrap()
+            .contains("as its own children")
+    );
     let error = Config::parse(&on, Path::new("etc")).unwrap_err();
     assert!(
         error
@@ -746,6 +753,9 @@ fn enforce_on_is_refused_while_yardd_runs_jobs_in_process() {
         );
     let config = Config::parse(&worker, Path::new("etc")).unwrap();
     assert_eq!(config.identity.enforce, Enforce::On);
+    assert!(config.remote(&config.service.host));
+    assert!(!config.runs_in_process());
+    assert_eq!(config.review_trust_refusal(), None);
 }
 
 #[test]
