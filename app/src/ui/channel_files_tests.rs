@@ -12,7 +12,7 @@ use crate::fixtures::Fake;
 use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_settled, kept, rect, runtime, texts, until};
 
 /// Home at `size`, then the coordinator's page with its threads read.
-fn coordinator(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+pub(crate) fn coordinator(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
@@ -52,7 +52,7 @@ fn an_entry_whose_root_has_an_image_draws_it_and_a_press_opens_it() {
 /// The coordinator's Direct threads, with thread 90's root files changed by `f`. Thread 90 is the
 /// fixture's standing topic, drawn as messages; it is served here as a split thread, an entry
 /// with its root's files, which these tests are about.
-fn serve_root_files(fake: &Fake, f: impl FnOnce(&mut Value)) {
+pub(crate) fn serve_root_files(fake: &Fake, f: impl FnOnce(&mut Value)) {
     let mut page: Value = serde_json::from_str(include_str!(
         "../../../yard/console/fixtures/direct/coordinator.json"
     ))

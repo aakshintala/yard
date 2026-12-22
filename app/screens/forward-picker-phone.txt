@@ -12,7 +12,7 @@ mark-owner "" 16 180 28 28 bg=#a0a0a0 ink=#202020
 - "Y" 26 188 8 12 bg=#a0a0a0 ink=#202020
 - "You" 54 180 24 20 bg=#c0c0c0 ink=#202020
 - "12:20" 84 184 28 12 bg=#c0c0c0 ink=#606060
-- "How long until the Touch ID prompt is gone?" 54 202 320 22 bg=#e0e0e0 ink=#202020
+- "How long until the Touch ID prompt is gone?" 54 202 320 22 bg=#c0c0c0 ink=#202020
 - "+1 1" 66 616 23 20 bg=#e0e0e0 ink=#202020
 - "Reply" 39 661 29 12 bg=#c0c0c0 ink=#202020
 - "Coordinator" 54 650 74 20 bg=#c0c0c0 ink=#202020

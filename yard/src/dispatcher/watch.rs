@@ -4,7 +4,7 @@
 //!
 //! | Condition | Holds while |
 //! |---|---|
-//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval, has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
+//! | `stall:<ticket>` | the open ticket, not stopped, held by no other wait condition, with no hold, and not waiting with no running job at its merge on a merge hold, an overlap or a second review's approval (nor on `lane_cap` over an open overlap, or over a merge hold with the merge next; t-1383), has a running job whose own activity (its job dir's last `events.jsonl` write, or its stored session log) is [`STALL_MINUTES`] old, whatever its ticket events (a job whose supervisor is gone has no activity, so its ticket events decide), or an open PR with no running job and no ticket event inside [`STALL_MINUTES`] |
 //! | `churn:<ticket>` | the open ticket's last two parks share a reason, or [`CHURN_MERGES`] main merges or repairs came since its last green head |
 //! | `idle:<host>` | the connected host has had a lane free [`IDLE_MINUTES`] while a ticket it may take has waited on a lane as long |
 //!
@@ -590,7 +590,9 @@ impl Dispatcher {
             // A ticket waiting only on a merge hold (ship order, an overlap
             // ahead) runs no job and waits on that hold: no stall (t-1227).
             // The hold's clear is a ticket event, so the clock restarts there.
-            if !running.contains(&id) && merge_held(wait) {
+            if !running.contains(&id)
+                && (merge_held(wait) || self.lane_capped_merge_wait(ticket, &events, wait)?)
+            {
                 continue;
             }
             // The one liveness rule (t-1167): a running job is judged by its
@@ -643,16 +645,43 @@ impl Dispatcher {
 }
 
 impl Dispatcher {
+    /// Whether a `lane_cap` `wait` stands over a merge wait that has not
+    /// ended (t-1383): a full host replaces the stored merge wait, so the
+    /// record's open overlap, or a merge hold on a ticket whose next step is
+    /// the merge (D-1383-1), says why it is quiet.
+    fn lane_capped_merge_wait(
+        &self,
+        ticket: &Ticket,
+        events: &[EventRow],
+        wait: Option<&OpenWait>,
+    ) -> Result<bool, StoreError> {
+        use crate::conductor::{Step, overlap_open};
+        if wait.is_none_or(|wait| wait.reason != "lane_cap") {
+            return Ok(false);
+        }
+        Ok(overlap_open(events)
+            || (self.store.merge_hold(ticket.id)?.is_some()
+                && self.next_step(ticket, events) == Some(Step::Merge)))
+    }
+
+    /// The step `ticket` runs or waits at next, by its record alone.
+    fn next_step(&self, ticket: &Ticket, events: &[EventRow]) -> Option<crate::conductor::Step> {
+        use crate::conductor::{Facts, Position, place};
+        let events = crate::conductor::event_read::lenient(events);
+        match place(self.config.shape(ticket), &Facts::fold(&events), None).position {
+            Position::Run(step) | Position::Wait { step, .. } => Some(step),
+            _ => None,
+        }
+    }
+
     /// Whether the step `ticket` runs next takes a build slot on `host`: the
     /// check, a command node, or a merge that waits on one of the repo's host
     /// checks there. A job node (build, fix, review, verify...) needs only a
     /// lane and a job slot (t-1251).
     fn next_needs_build_slot(&self, ticket: &Ticket, host: &str) -> Result<bool, StoreError> {
-        use crate::conductor::{Facts, Position, Step, place};
-        let events = crate::conductor::event_read::lenient(&self.store.events(ticket.id)?);
-        let step = match place(self.config.shape(ticket), &Facts::fold(&events), None).position {
-            Position::Run(step) | Position::Wait { step, .. } => step,
-            _ => return Ok(false),
+        use crate::conductor::Step;
+        let Some(step) = self.next_step(ticket, &self.store.events(ticket.id)?) else {
+            return Ok(false);
         };
         Ok(match step {
             Step::Check | Step::Command => true,

@@ -152,10 +152,10 @@ fn a_test_that_fails_its_rerun_too_goes_on_alone_to_the_base_run() {
     assert!(log.contains("args: -- --exact widgets::b\n"), "{log}");
 }
 
-/// A rerun that fails a test the first run did not name leaves it failed
-/// beside the first run's own: the base run and the repair deal with both.
+/// A rerun that fails a test the first run did not name, beside one it did,
+/// names only the first run's own, which its log shows (t-1386).
 #[test]
-fn a_rerun_that_fails_a_new_test_besides_the_old_one_names_both() {
+fn a_rerun_that_fails_a_new_test_besides_the_old_one_names_the_old_one_alone() {
     let setup = Setup::new("check-rerun-new");
     let lane = setup.repo();
     let mut config = setup.config();
@@ -183,7 +183,7 @@ fn a_rerun_that_fails_a_new_test_besides_the_old_one_names_both() {
         panic!("expected a check");
     };
     assert!(flaky.is_empty(), "{flaky:?}");
-    assert_eq!(failed, ["widgets::a", "widgets::b"]);
+    assert_eq!(failed, ["widgets::a"]);
 }
 
 /// A rerun that stops at an earlier failing command, whose log only names
@@ -367,4 +367,127 @@ fn a_failed_check_that_names_no_test_reports_none_and_runs_no_base() {
         }
     );
     assert!(!setup.root.join(format!("state/{key}-base")).exists());
+}
+
+/// A host check's rerun runs its whole command. A test the check's own log
+/// shows `SLOW` and then `PASS`, which fails only in that rerun, is not named
+/// beside the one the log says failed (t-1386).
+#[test]
+fn a_test_the_check_log_says_passed_is_not_named_when_only_the_rerun_fails_it() {
+    let setup = Setup::new("check-rerun-slow-pass");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = "unused".to_string();
+    config.check_tests = Some("unused --".to_string());
+    let command = setup.script(
+        "host-check.sh",
+        "fail() { echo \"        FAIL [   1.000s] app $1\"; echo \"test $1 ... FAILED\"; }\n\
+         slow() { echo \"        SLOW [> 60.000s] app $1\"; }\n\
+         if [ ! -e .ran ]; then touch .ran\n\
+         slow live_tests::b; echo '        PASS [  80.000s] app live_tests::b'\n\
+         fail qa::tests::a; exit 100; fi\n\
+         slow live_tests::b; fail live_tests::b; fail qa::tests::a; exit 100\n",
+    );
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        command: Some(crate::ports::job_runner::CheckCommand::new(&command)),
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let log = fs::read_to_string(setup.root.join(format!("state/{key}/stdout"))).unwrap();
+    assert!(log.contains("PASS [  80.000s] app live_tests::b"), "{log}");
+    assert!(!log.contains("test live_tests::b ... FAILED"), "{log}");
+    let JobOutput::Check { failed, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert_eq!(failed, ["qa::tests::a"]);
+}
+
+/// Run the host check `script`, which fails its first run and its rerun,
+/// under `key`: its result.
+fn host_check_failed_twice(setup: &Setup, key: &str, script: &str) -> JobResult {
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = "unused".to_string();
+    config.check_tests = Some("unused --".to_string());
+    let command = setup.script("host-check.sh", script);
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        command: Some(crate::ports::job_runner::CheckCommand::new(&command)),
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    runner.result(&job).unwrap()
+}
+
+/// Every first-run failure passes the whole rerun, which fails a test the
+/// first run's log says passed: the rerun's test is named, and the result's
+/// log is the rerun's, which says it failed (t-1386).
+#[test]
+fn a_test_named_from_the_rerun_comes_with_the_reruns_log() {
+    let setup = Setup::new("check-rerun-swaps");
+    let key = "t-3-check-1-1";
+    let result = host_check_failed_twice(
+        &setup,
+        key,
+        "if [ ! -e .ran ]; then touch .ran\n\
+         echo 'test live_tests::b ... ok'; echo 'test qa::tests::a ... FAILED'; exit 101; fi\n\
+         echo 'test qa::tests::a ... ok'; echo 'test live_tests::b ... FAILED'; exit 101\n",
+    );
+    let JobOutput::Check { failed, flaky, .. } = &result.output else {
+        panic!("expected a check");
+    };
+    assert_eq!(failed, &["live_tests::b"]);
+    assert_eq!(flaky, &["qa::tests::a"]);
+    let rerun = setup.root.join(format!("state/{key}-rerun/stdout"));
+    assert_eq!(result.log, rerun.display().to_string());
+    let log = fs::read_to_string(&result.log).unwrap();
+    assert!(log.contains("test live_tests::b ... FAILED"), "{log}");
+}
+
+/// The same when the first run named no failed test; when the rerun names
+/// none either, the log stays the check's own (t-1386).
+#[test]
+fn a_check_that_named_no_test_has_its_reruns_log_only_when_the_rerun_names_one() {
+    for (name, again, tests, dir) in [
+        (
+            "names",
+            "test live_tests::b ... FAILED",
+            vec!["live_tests::b"],
+            "-rerun",
+        ),
+        ("none", "no test named", vec![], ""),
+    ] {
+        let setup = Setup::new(&format!("check-rerun-first-unnamed-{name}"));
+        let key = "t-3-check-1-1";
+        let script = format!(
+            "if [ ! -e .ran ]; then touch .ran\n\
+             echo 'test live_tests::b ... ok'; echo 'setup broke'; exit 101; fi\n\
+             echo '{again}'; exit 101\n"
+        );
+        let result = host_check_failed_twice(&setup, key, &script);
+        let JobOutput::Check { failed, .. } = &result.output else {
+            panic!("expected a check");
+        };
+        assert_eq!(failed, &tests, "{name}");
+        let log = setup.root.join(format!("state/{key}{dir}/stdout"));
+        assert_eq!(result.log, log.display().to_string(), "{name}");
+    }
 }

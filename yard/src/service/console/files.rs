@@ -1,8 +1,8 @@
 //! Files on a post, as the console serves them (`docs/design/console-api.md`,
 //! Amendment 2026-12-06 (12), ticket 43): the owner's upload and removal,
 //! the bytes to a session with the headers ruled for their kind, the viewer
-//! that frames a text kind, and the browser's report of a load the frame's
-//! policy blocked.
+//! that frames a text kind, a text file's contents as JSON, and the
+//! browser's report of a load the frame's policy blocked.
 
 use serde_json::{Value, json};
 
@@ -28,8 +28,8 @@ impl Console {
         }
     }
 
-    /// `/api/files` and `/api/files/{id}`: the upload, the bytes and the
-    /// removal. `by` is there only for a write past the tiers.
+    /// `/api/files`, `/api/files/{id}` and `/api/files/{id}/text`: the
+    /// upload, the bytes, the removal and the text. `by` is there only for a write past the tiers.
     pub(super) fn files(&self, request: &Request<'_>, by: Option<&passkey::Admitted>) -> Answer {
         let not_allowed = |allow: &'static str| {
             let mut answer = Answer::error(405, true);
@@ -44,7 +44,10 @@ impl Console {
         }
         let id = request.path.strip_prefix(FILES_ONE).unwrap_or("");
         match (by, request.method) {
-            (_, "GET" | "HEAD") => self.file_get(request, id),
+            (_, "GET" | "HEAD") => match id.strip_suffix("/text") {
+                Some(id) => self.file_text(request, id),
+                None => self.file_get(request, id),
+            },
             (Some(by), "DELETE") => self.file_remove(by, id),
             _ => not_allowed("GET, HEAD, DELETE"),
         }
@@ -131,6 +134,51 @@ impl Console {
         }
     }
 
+    /// The bytes of a file [`Console::served`] gave; 404 when they are
+    /// gone.
+    fn bytes(&self, row: &FileRow) -> Result<Vec<u8>, Box<Answer>> {
+        let bytes = Store::open_configured(&self.config.get(), self.clock.clone())
+            .and_then(|store| store.file_bytes(row));
+        match bytes {
+            Ok(bytes) => Ok(bytes),
+            Err(StoreError::File { .. }) => Err(Box::new(Answer::error(404, true))),
+            Err(error) => {
+                eprintln!("yardd: console /api/files/{{id}}: {error}");
+                Err(Box::new(Answer::error(500, true)))
+            }
+        }
+    }
+
+    /// `GET /api/files/{id}/text`: a Markdown, plain text, CSV or JSON
+    /// file as `{id, name, kind, text}`, never under a type a browser would
+    /// run. Any other kind is 404 `kind`.
+    fn file_text(&self, request: &Request<'_>, id: &str) -> Answer {
+        let row = match self.served(request, id) {
+            Ok(row) => row,
+            Err(answer) => return *answer,
+        };
+        if !matches!(
+            row.kind,
+            FileKind::Markdown | FileKind::Text | FileKind::Csv | FileKind::Json
+        ) {
+            return writes::Refusal::new(404, "kind").answer();
+        }
+        let bytes = match self.bytes(&row) {
+            Ok(bytes) => bytes,
+            Err(answer) => return *answer,
+        };
+        match String::from_utf8(bytes) {
+            Ok(text) => Answer::json(
+                200,
+                &json!({ "id": row.id, "name": row.name, "kind": row.kind, "text": text }),
+            ),
+            Err(error) => {
+                eprintln!("yardd: console /api/files/{{id}}/text: {error}");
+                Answer::error(500, true)
+            }
+        }
+    }
+
     /// `GET /api/files/{id}`: the bytes, with the kind stored, never one
     /// taken from the upload. A text kind only into the viewer's frame;
     /// any other request for it is sent to the viewer.
@@ -145,15 +193,9 @@ impl Console {
             answer.location = Some(format!("{VIEWER}{}", row.id));
             return answer;
         }
-        let bytes = Store::open_configured(&self.config.get(), self.clock.clone())
-            .and_then(|store| store.file_bytes(&row));
-        let bytes = match bytes {
+        let bytes = match self.bytes(&row) {
             Ok(bytes) => bytes,
-            Err(StoreError::File { .. }) => return Answer::error(404, true),
-            Err(error) => {
-                eprintln!("yardd: console /api/files/{{id}}: {error}");
-                return Answer::error(500, true);
-            }
+            Err(answer) => return *answer,
         };
         let mut answer = Answer::new(200, row.kind.mime(), bytes);
         answer.cache = Some("private, immutable");

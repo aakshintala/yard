@@ -267,6 +267,7 @@ fn rename(st: &State, id: u64, k: &Kit, layer: &mut Vec<El>) {
         .gap(12.0)
         .child(
             TextField::new("Title", &st.acts.thread.title)
+                .selection_color(crate::ui::theme::selection(k))
                 .on_edit(|st: &mut State| &mut st.acts.thread.title)
                 .build(k)
                 .key("thread-title"),

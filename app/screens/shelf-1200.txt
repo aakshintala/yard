@@ -5,7 +5,7 @@ home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
 needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
@@ -39,8 +39,7 @@ home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
 home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
-side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 332 772 bg=#e0e0e0 ink=#202020
 channel "" 301 36 322 756 bg=#e0e0e0 ink=#202020
 - "Identities" 317 52 64 21 bg=#e0e0e0 ink=#202020
@@ -48,40 +47,42 @@ channel-counts "4 threads, 1 needs you" 389 56 101 12 bg=#e0e0e0 ink=#808080
 channel-shelf "" 499 40 44 44 bg=#e0e0e0 ink=#202020 label="Shelf"
 - "More" 563 52 32 20 bg=#e0e0e0 ink=#202020
 channel-list "" 301 89 322 506 bg=#e0e0e0 ink=#202020
-- "2 Dec" 447 -254 30 12 empty
-- "Reply" 324 -184 29 12 empty
-mark-owner "" 317 -230 28 28 empty
-- "Y" 327 -222 8 12 empty
-- "You" 355 -230 24 20 empty
-- "needs you" 393 -226 55 12 empty
-- "11:10" 461 -226 24 12 empty
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 355 -206 252 60 empty
-- "8 replies" 367 -140 45 12 empty
-- "Last reply 12:06" 484 -140 83 12 empty
-- "Reply" 324 -84 29 12 empty
-mark-owner "" 317 -110 28 28 empty
-- "Y" 327 -102 8 12 empty
-- "You" 355 -110 24 20 empty
-- "11:50" 387 -106 26 12 empty
-- "If I answer in two places, which counts?" 355 -86 252 20 empty
-- "2 replies" 355 -60 44 12 empty
-- "Last reply 12:01" 427 -60 80 12 empty
-- "29 Nov" 443 -26 38 12 empty
-- "Reply" 324 35 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 317 -2 28 28 bg=#e0e0e0 ink=#e0e0e0
-- "Y" 327 7 8 12 bg=#e0e0e0 ink=#e0e0e0
-- "You" 355 -2 24 20 cut by the top
-- "18:20" 387 3 28 12 bg=#e0e0e0 ink=#e0e0e0
-- "The sign-in page reads like a legal notice." 355 23 252 40 bg=#e0e0e0 ink=#202020
-- "2 replies" 355 69 44 12 bg=#e0e0e0 ink=#e0e0e0
-- "Last reply 18:40" 427 69 82 12 bg=#e0e0e0 ink=#e0e0e0
-- "2 Dec" 447 103 30 12 bg=#e0e0e0 ink=#202020
-- "Reply" 324 347 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 317 127 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 327 135 8 12 bg=#e0e0e0 ink=#202020
-- "You" 355 127 24 20 bg=#202020 ink=#e0e0e0
-- "12:40" 387 131 28 12 bg=#e0e0e0 ink=#808080
-- "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 355 151 252 400 bg=#e0e0e0 ink=#202020
+- "2 Dec" 447 -295 30 12 empty
+- "Reply" 324 -221 29 12 empty
+mark-owner "" 317 -271 28 28 empty
+- "Y" 327 -263 8 12 empty
+- "You" 355 -271 24 20 empty
+- "needs you" 393 -267 55 12 empty
+- "11:10" 461 -267 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 355 -247 252 67 empty
+- "8 replies" 367 -174 45 12 empty
+- "Last reply 12:06" 484 -174 83 12 empty
+- "Reply" 324 -105 29 12 empty
+mark-owner "" 317 -144 28 28 empty
+- "Y" 327 -136 8 12 empty
+- "You" 355 -144 24 20 empty
+- "11:50" 387 -140 26 12 empty
+- "If I answer in two places, which counts?" 355 -120 252 45 empty
+- "2 replies" 355 -69 44 12 empty
+- "Last reply 12:01" 427 -69 80 12 empty
+- "29 Nov" 443 -35 38 12 empty
+- "Reply" 324 27 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 317 -11 28 28 bg=#e0e0e0 ink=#e0e0e0
+- "Y" 327 -3 8 12 cut by the top
+- "You" 355 -11 24 20 cut by the top
+- "18:20" 387 -7 28 12 cut by the top
+- "The sign-in page reads like a legal notice." 355 13 252 45 bg=#e0e0e0 ink=#202020
+- "2 replies" 355 64 44 12 bg=#e0e0e0 ink=#202020
+- "Last reply 18:40" 427 64 82 12 bg=#e0e0e0 ink=#808080
+- "2 Dec" 447 98 30 12 bg=#e0e0e0 ink=#202020
+- "Reply" 324 344 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 317 122 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 327 130 8 12 bg=#e0e0e0 ink=#202020
+- "You" 355 122 24 20 bg=#e0e0e0 ink=#202020
+- "12:40" 387 126 28 12 bg=#e0e0e0 ink=#808080
+- "The page on localhost still talks about passkeys that can't work there." 355 146 252 45 bg=#e0e0e0 ink=#202020
+- "On localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is." 355 203 252 179 bg=#e0e0e0 ink=#202020
+- "Also check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.…" 355 394 252 157 bg=#e0e0e0 ink=#202020
 - "Show more" 367 557 70 20 bg=#e0e0e0 ink=#202020
 new-replies "" 338 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
 - "↑ 1 unread thread" 350 103 111 20 bg=#e0e0e0 ink=#202020
