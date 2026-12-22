@@ -161,7 +161,7 @@ jobs:
           DOCS_ONLY: ${{ steps.scope.outputs.docs_only }}
         run: |
           if [ "$DOCS_ONLY" = true ]; then
-            sh yard/scripts/repo-checks.sh merge-check leak-scan deploy release briefs fixtures hermetic
+            sh yard/scripts/repo-checks.sh merge-check leak-scan deploy release briefs fixtures hermetic toolchain
           else
             sh yard/scripts/repo-checks.sh
           fi

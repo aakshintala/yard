@@ -44,6 +44,7 @@ fn every_check_passes_on_this_tree() {
         "fixtures",
         "hermetic",
         "features",
+        "toolchain",
     ] {
         assert!(
             text.contains(&format!("repo-checks.sh: {check}: ok, ")),
@@ -521,6 +522,33 @@ fn an_unknown_check_is_refused() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("no check no-such-check"));
+}
+
+/// yard and the app name one Rust version: two versions fail the check, naming
+/// both, and so does a file that names none (t-1384).
+#[test]
+fn two_rust_versions_fail_the_toolchain_check() {
+    let tree = Tree::new("toolchain");
+    let pin = |channel: &str| format!("[toolchain]\nchannel = \"{channel}\"\n");
+    tree.write("rust-toolchain.toml", &pin("1.99.1"));
+    let app = tree.0.join("app");
+    std::fs::create_dir_all(&app).unwrap();
+    let app_pin = app.join("rust-toolchain.toml");
+    std::fs::write(&app_pin, pin("1.99.1")).unwrap();
+    let (passed, text) = script(&tree.0, &["toolchain"]);
+    assert!(passed, "{text}");
+    std::fs::write(&app_pin, pin("1.100.0")).unwrap();
+    let (passed, text) = script(&tree.0, &["toolchain"]);
+    assert!(!passed, "{text}");
+    assert!(
+        text.contains("yard/rust-toolchain.toml:1: channel is [1.99.1]")
+            && text.contains("is [1.100.0]"),
+        "{text}"
+    );
+    tree.write("rust-toolchain.toml", "[toolchain]\n");
+    std::fs::write(&app_pin, "[toolchain]\n").unwrap();
+    let (passed, text) = script(&tree.0, &["toolchain"]);
+    assert!(!passed, "{text}");
 }
 
 /// With every fixture gone the fixtures check fails, naming the directory:
