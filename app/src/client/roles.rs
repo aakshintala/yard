@@ -1,5 +1,5 @@
 //! `GET /api/roles/{name}`: a role's status sheet, which Settings' Roles opens (console-api.md,
-//! "A role's sheet"); and the threads it has with the owner, `GET /api/topics?role=<name>`.
+//! "A role's sheet"); and the threads it has with the owner, `GET /api/topics?state=any&role=<name>`.
 
 use serde::Deserialize;
 
@@ -26,10 +26,20 @@ pub fn get(fetch: &dyn Fetch, origin: &str, name: &str) -> Result<Role, ReadErro
     super::read(fetch, &format!("{origin}/api/roles/{}", escape(name)))
 }
 
-/// `GET <origin>/api/topics?role=<name>`: the role's open threads with the owner, newest last
-/// post first.
-pub fn threads(fetch: &dyn Fetch, origin: &str, name: &str) -> Result<Page, ReadError> {
-    super::read(fetch, &format!("{origin}/api/topics?role={}", escape(name)))
+/// `GET <origin>/api/topics?state=any&role=<name>`: every thread the role has with the owner,
+/// newest last post first, 20 to a page, with their `total`; `before` is the page before's
+/// `next_before`.
+pub fn threads(
+    fetch: &dyn Fetch,
+    origin: &str,
+    name: &str,
+    before: Option<i64>,
+) -> Result<Page, ReadError> {
+    let mut url = format!("{origin}/api/topics?state=any&role={}", escape(name));
+    if let Some(before) = before {
+        url += &format!("&before={before}");
+    }
+    super::read(fetch, &url)
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -41,6 +51,20 @@ pub struct Role {
     pub since: Option<i64>,
     #[serde(default)]
     pub waiting: Vec<String>,
+    /// `working`, `idle` or `stuck`; none for a role yard does not run as jobs.
+    #[serde(default)]
+    pub state: Option<String>,
+    /// Why it is stuck: `failed`, `timeout` or `waited`.
+    #[serde(default)]
+    pub cause: Option<String>,
+    /// When an idle role's newest job ended.
+    #[serde(default)]
+    pub idle_since: Option<i64>,
+    #[serde(default)]
+    pub running: Vec<Running>,
+    /// Its queued jobs, counted apart from the running ones.
+    #[serde(default)]
+    pub queued: u32,
     /// Today's posts the role sent.
     #[serde(default)]
     pub posts: Vec<Post>,
@@ -52,6 +76,12 @@ pub struct Role {
     pub commitments: Vec<Commitment>,
     #[serde(default)]
     pub repo_decisions: Vec<RepoDecision>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Running {
+    pub subject: String,
+    pub started_at: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -137,8 +167,11 @@ mod tests {
     #[test]
     fn a_role_threads_with_the_owner_are_newest_first() {
         let fake = Fake::console();
-        let page = threads(&fake, ORIGIN, "flywheel").unwrap();
-        assert_eq!(fake.asked(), [format!("{ORIGIN}/api/topics?role=flywheel")]);
+        let page = threads(&fake, ORIGIN, "flywheel", None).unwrap();
+        assert_eq!(
+            fake.asked(),
+            [format!("{ORIGIN}/api/topics?state=any&role=flywheel")]
+        );
         let ids: Vec<u64> = page.topics.iter().map(|t| t.id).collect();
         assert_eq!(ids, [215, 100, 102]);
         assert!(get(&fake, ORIGIN, "nobody").is_err());

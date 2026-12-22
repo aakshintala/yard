@@ -1,0 +1,38 @@
+back "" 16 6 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Flywheel" 116 11 258 21 bg=#e0e0e0 ink=#202020
+- "Working for 1 h" 116 34 258 12 bg=#e0e0e0 ink=#606060 label="Working for 1 hour"
+- "Now" 0 56 390 32 bg=#e0e0e0 ink=#808080
+- "t-38 Split the panes" 16 94 358 20 bg=#e0e0e0 ink=#202020
+- "1 queued" 0 120 390 20 bg=#e0e0e0 ink=#606060
+- "Waiting on" 0 140 390 32 bg=#e0e0e0 ink=#808080
+- "CI on t-41" 16 178 358 20 bg=#e0e0e0 ink=#202020
+- "t-38's lane agent to clear the conflict" 16 210 358 20 bg=#e0e0e0 ink=#202020
+- "t-58's plan" 16 242 358 20 bg=#e0e0e0 ink=#202020
+- "Today" 22 290 32 12 bg=#e0e0e0 ink=#202020
+- "4" 60 290 7 12 bg=#e0e0e0 ink=#606060
+- "Threads" 91 290 43 12 bg=#e0e0e0 ink=#202020
+- "3" 140 290 7 12 bg=#e0e0e0 ink=#606060
+- "To do" 170 290 29 12 bg=#e0e0e0 ink=#202020
+- "5" 206 290 7 12 bg=#e0e0e0 ink=#606060
+- "Lessons" 236 290 43 12 bg=#e0e0e0 ink=#202020
+- "3" 286 290 7 12 bg=#e0e0e0 ink=#606060
+- "ticket:t-38:merged: start t-56" 16 324 358 20 bg=#e0e0e0 ink=#202020
+- "ticket:t-58:parked: ask surveyor whether the plan covers the git watcher" 16 360 267 20 bg=#e0e0e0 ink=#202020
+- "fired 1 hour ago" 293 364 81 12 bg=#e0e0e0 ink=#606060
+- "ticket:*:parked:questions: read the questions and rule" 16 396 267 40 bg=#e0e0e0 ink=#202020
+- "fired 1 hour ago" 293 396 81 40 bg=#e0e0e0 ink=#606060
+- "1 fire, 0 tokens" 16 438 358 12 bg=#e0e0e0 ink=#606060
+- "A worker never writes to the store directly; it goes through yardd." 16 466 313 20 bg=#e0e0e0 ink=#202020
+- "lapsed" 339 470 35 12 bg=#e0e0e0 ink=#606060
+- "The store crate does not depend on the conductor." 16 502 358 20 bg=#e0e0e0 ink=#202020
+- "Message Flywheel" 28 748 116 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

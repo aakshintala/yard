@@ -1,0 +1,446 @@
+use std::sync::Arc;
+
+use rune::{Runtime, TouchPhase};
+
+use super::*;
+use crate::fixtures::Fake;
+use crate::ui::when;
+use crate::ui_tests::{
+    KEPT, MAC, PHONE, compare, element, has, home_settled, kept, on_screen, read, runtime, tap, texts, until,
+};
+
+/// The fixtures' clock: 2 h after flywheel began what it says it is doing.
+const LATER: fn() -> i64 = || 1_796_219_760_000 + 7_230_000;
+
+/// `role`'s sheet on the device `size` stands for, read, at [`LATER`].
+fn sheet_on(fake: &Arc<Fake>, role: &'static str, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = runtime(fake, kept(KEPT), size);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt.update(move |st, _| {
+        st.device.now = LATER;
+        open(st, role);
+    });
+    until(&mut rt, settled);
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+fn sheet(fake: &Arc<Fake>, role: &'static str) -> Runtime<State> {
+    sheet_on(fake, role, PHONE)
+}
+
+fn press(rt: &mut Runtime<State>, key: &str) {
+    tap(rt, key);
+    rt.frame(1.0 / 60.0);
+}
+
+/// Scrolls the sheet down until all of `key` shows.
+fn scroll_to(rt: &mut Runtime<State>, key: &str) {
+    for _ in 0..80 {
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        if element(rt, key).is_some_and(|e| e.visible[3] >= e.rect[3]) {
+            return;
+        }
+        let [x, y, w, h] = element(rt, "sheet-list").expect("the list").rect;
+        rt.wheel(x + w / 2.0, y + h / 2.0, -100.0);
+    }
+    panic!("{key} never came into view");
+}
+
+/// Draws a finger `dx` points across the element keyed `key`, from its centre.
+fn swipe(rt: &mut Runtime<State>, key: &str, dx: f32) {
+    let [x, y, w, h] = element(rt, key).expect(key).visible;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
+    for n in 1..=6 {
+        let at = x + dx * n as f32 / 6.0;
+        rt.touch(1, TouchPhase::Moved, at, y, 0.05 * n as f64);
+        rt.frame(0.05);
+    }
+    rt.touch(1, TouchPhase::Ended, x + dx, y, 0.35);
+    rt.frame(0.0);
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+}
+
+/// Each of `words` is shown, in this order.
+fn in_order(rt: &Runtime<State>, words: &[&str]) {
+    let shown = texts(rt);
+    let at: Vec<usize> = words
+        .iter()
+        .map(|w| {
+            shown
+                .iter()
+                .position(|t| t == w)
+                .unwrap_or_else(|| panic!("{w} in {shown:?}"))
+        })
+        .collect();
+    assert!(at.windows(2).all(|w| w[0] < w[1]), "in order: {shown:?}");
+}
+
+/// The keys on screen that start with `prefix`, in the order drawn.
+fn keys(rt: &Runtime<State>, prefix: &str) -> Vec<String> {
+    on_screen(rt)
+        .into_iter()
+        .filter_map(|e| e.key.filter(|k| k.starts_with(prefix)))
+        .collect()
+}
+
+/// `fixture`'s role sheet with `change` made to it, served in its place.
+fn serve(fake: &Fake, role: &str, change: impl Fn(&mut serde_json::Value)) {
+    let path = format!("/api/roles/{role}");
+    let body = crate::fixtures::roles::serve(&path).expect("a fixture");
+    let mut body: serde_json::Value = serde_json::from_str(body).unwrap();
+    change(&mut body);
+    fake.serve(&path, body.to_string());
+}
+
+#[test]
+fn a_working_roles_sheet_has_a_head_now_waiting_on_and_four_tabs_opening_on_today() {
+    let fake = Arc::new(Fake::console());
+    let rt = sheet(&fake, "flywheel");
+    // Running since 1796220800000, at LATER: 1 h 43 min.
+    in_order(
+        &rt,
+        &[
+            "Flywheel",
+            "Working for 1 h",
+            "Now",
+            "t-38 Split the panes",
+            "1 queued",
+            "Waiting on",
+            "CI on t-41",
+            "t-58's plan",
+            "Today",
+            "D-56-1: hold t-56 until t-38 lands: both touch the dispatcher.",
+            "Message Flywheel",
+        ],
+    );
+    assert!(rt
+        .accessibility_json()
+        .to_string()
+        .contains("Working for 1 hour"));
+    let shown = texts(&rt);
+    assert!(
+        !shown.contains(&"holding t-56 until t-38 lands".to_owned()),
+        "the role's own line shows only with no job running"
+    );
+    assert!(!shown.iter().any(|t| t.starts_with("Next free slots")));
+    // Each tab's count: 2 decisions and 2 alerts, 3 threads, 3 commitments and 2 repo
+    // decisions, 3 lessons.
+    let counts = ["Today", "4", "Threads", "3", "To do", "5", "Lessons", "3"];
+    assert!(shown.windows(8).any(|w| w == counts), "{shown:?}");
+    assert_eq!(keys(&rt, "sheet-post-").len(), 4);
+    assert!(keys(&rt, "sheet-thread-").is_empty());
+    assert!(fake.written().is_empty(), "the sheet sends nothing");
+}
+
+#[test]
+fn the_head_says_each_state_and_nothing_for_none() {
+    let at = 1_796_219_760_000_i64;
+    for (state, cause, idle_since, words) in [
+        (Some("idle"), None, Some(at), "Idle since 13:56"),
+        (Some("idle"), None, None, "Idle"),
+        (Some("stuck"), Some("failed"), None, "Stuck: its last job failed"),
+        (Some("stuck"), Some("timeout"), None, "Stuck: its last job ran out of time"),
+        (Some("stuck"), Some("waited"), None, "Stuck: a job has waited over 10 minutes"),
+        (Some("stuck"), Some("later"), None, "Stuck"),
+    ] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, "switchyard", |r| {
+            r["state"] = state.into();
+            r["cause"] = cause.into();
+            r["idle_since"] = idle_since.into();
+        });
+        let rt = sheet(&fake, "switchyard");
+        in_order(&rt, &["Switchyard", words, "Now"]);
+    }
+    let fake = Arc::new(Fake::console());
+    serve(&fake, "switchyard", |r| r["state"] = serde_json::Value::Null);
+    let rt = sheet(&fake, "switchyard");
+    assert!(!has(&rt, "sheet-state"));
+}
+
+#[test]
+fn with_no_job_running_now_shows_the_roles_line_or_that_nothing_is() {
+    let fake = Arc::new(Fake::console());
+    let rt = sheet(&fake, "switchyard");
+    in_order(
+        &rt,
+        &[
+            "Now",
+            "waiting on your answer to Q-2 before installing the boot service",
+            "1 queued",
+        ],
+    );
+
+    let fake = Arc::new(Fake::console());
+    serve(&fake, "switchyard", |r| {
+        r["doing"] = serde_json::Value::Null;
+        r["waiting"] = serde_json::json!([]);
+    });
+    let rt = sheet(&fake, "switchyard");
+    in_order(&rt, &["Now", "Nothing running", "1 queued", "Today"]);
+    assert!(!texts(&rt).contains(&"Waiting on".to_owned()));
+}
+
+#[test]
+fn running_jobs_show_one_line_each_oldest_first() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, "flywheel", |r| {
+        r["running"] = serde_json::json!([
+            {"subject": "newer", "started_at": 1_796_220_900_000_i64},
+            {"subject": "older", "started_at": 1_796_219_700_000_i64},
+        ]);
+    });
+    let rt = sheet(&fake, "flywheel");
+    // The state counts from the earliest start.
+    in_order(&rt, &["Working for 2 h", "older", "newer"]);
+}
+
+#[test]
+fn a_closed_row_is_a_first_line_and_a_mark_and_a_press_opens_the_rest() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, "flywheel", |r| {
+        r["posts"][0]["lines"] = serde_json::json!(["first", "second"]);
+        r["posts"][0]["id"] = 20.into();
+        r["posts"][0]["at"] = 1_796_219_880_000_i64.into();
+        r["posts"][0]["kind"] = "decision".into();
+        r["posts"][0]["decision"] = serde_json::json!({"id": "D-56-1", "ratified_by": "surveyor"});
+    });
+    let mut rt = sheet(&fake, "flywheel");
+    let shown = texts(&rt);
+    assert!(shown.contains(&"first".to_owned()));
+    assert!(shown.contains(&"13:58 · Decision".to_owned()), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("second") || t.contains("ratified")));
+    press(&mut rt, "sheet-post-20");
+    in_order(&rt, &["first\nsecond", "13:58 · Decision", "D-56-1 · ratified by Surveyor"]);
+    press(&mut rt, "sheet-post-20");
+    assert!(texts(&rt).contains(&"first".to_owned()));
+}
+
+#[test]
+fn to_do_holds_commitments_and_repo_decisions_marked_when_fired_or_lapsed() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = sheet(&fake, "flywheel");
+    press(&mut rt, "sheet-tab-todo");
+    in_order(
+        &rt,
+        &[
+            "ticket:t-38:merged: start t-56",
+            "ticket:t-58:parked: ask surveyor whether the plan covers the git watcher",
+            "fired 1 hour ago",
+            "ticket:*:parked:questions: read the questions and rule",
+            "A worker never writes to the store directly; it goes through yardd.",
+            "lapsed",
+        ],
+    );
+    assert!(!texts(&rt).iter().any(|t| t.contains("tokens")));
+    press(&mut rt, "sheet-commitment-C-5");
+    in_order(&rt, &["1 fire, 0 tokens"]);
+    press(&mut rt, "sheet-decision-P-1");
+    in_order(&rt, &["example/yard · docs/design/worker.md"]);
+}
+
+#[test]
+fn lessons_are_newest_first_under_the_weeks_count_marked_by_kind() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = sheet(&fake, "flywheel");
+    press(&mut rt, "sheet-tab-lessons");
+    in_order(&rt, &["4 changed this week", "fact", "quirk", "command"]);
+    assert_eq!(
+        keys(&rt, "sheet-lesson-"),
+        ["sheet-lesson-L-4", "sheet-lesson-L-2", "sheet-lesson-L-1"]
+    );
+    press(&mut rt, "sheet-lesson-L-2");
+    in_order(&rt, &["tool:gh"]);
+}
+
+#[test]
+fn each_empty_tab_says_so_in_words() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, "switchyard", |r| {
+        for list in ["posts", "commitments", "repo_decisions", "lessons"] {
+            r[list] = serde_json::json!([]);
+        }
+    });
+    fake.serve(
+        "/api/topics?state=any&role=switchyard",
+        r#"{"topics": [], "total": 0}"#,
+    );
+    let mut rt = sheet(&fake, "switchyard");
+    for (tab, words) in [
+        ("sheet-tab-today", "No decisions or alerts today"),
+        ("sheet-tab-threads", "No threads with you"),
+        ("sheet-tab-todo", "Nothing to do"),
+        ("sheet-tab-lessons", "No lessons yet"),
+    ] {
+        press(&mut rt, tab);
+        assert!(texts(&rt).contains(&words.to_owned()), "{words}");
+    }
+}
+
+/// A page of `ids` as `state=any&role=` answers, of 25 threads in all.
+fn page(ids: std::ops::Range<i64>, next_before: Option<i64>) -> String {
+    let rows: Vec<_> = ids
+        .rev()
+        .map(|id| {
+            serde_json::json!({"id": id, "kind": "note", "title": format!("thread {id}"),
+                "state": "closed", "at": id, "last_at": id, "last_id": id, "from": "owner",
+                "last_from": "owner", "replies": 0})
+        })
+        .collect();
+    serde_json::json!({"topics": rows, "next_before": next_before, "total": 25}).to_string()
+}
+
+#[test]
+fn threads_count_the_total_and_show_older_adds_the_next_page() {
+    let fake = Arc::new(Fake::console());
+    let path = "/api/topics?state=any&role=flywheel";
+    fake.serve(path, page(6..26, Some(6)));
+    fake.serve(&format!("{path}&before=6"), page(1..6, None));
+    let mut rt = sheet(&fake, "flywheel");
+    in_order(&rt, &["Threads", "25"]);
+    press(&mut rt, "sheet-tab-threads");
+    let read_rows = |st: &State| match st.top() {
+        Screen::Sheet(Sheet {
+            read: Read::Ready(_, Some(p)),
+            ..
+        }) => p.topics.len(),
+        _ => 0,
+    };
+    assert_eq!(read(&mut rt, read_rows), 20);
+    scroll_to(&mut rt, "sheet-older");
+    press(&mut rt, "sheet-older");
+    until(&mut rt, move |st| read_rows(st) == 25);
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "sheet-older"), "no more to show");
+    in_order(&rt, &["thread 25", "thread 6", "thread 5", "thread 1"]);
+}
+
+#[test]
+fn older_threads_that_could_not_be_read_say_so_and_can_be_asked_again() {
+    let fake = Arc::new(Fake::console());
+    let path = "/api/topics?state=any&role=flywheel";
+    fake.serve(path, page(6..26, Some(6)));
+    fake.serve(&format!("{path}&before=6"), "{");
+    let mut rt = sheet(&fake, "flywheel");
+    press(&mut rt, "sheet-tab-threads");
+    rt.update(|st, _| older(st, "flywheel"));
+    until(&mut rt, |st| {
+        matches!(st.top(), Screen::Sheet(s) if s.older == Older::Failed)
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&"Could not read older threads".to_owned()));
+    assert!(has(&rt, "sheet-older"));
+}
+
+#[test]
+fn threads_that_could_not_be_read_say_so_and_the_rest_shows() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/topics?state=any&role=flywheel", "{");
+    let mut rt = sheet(&fake, "flywheel");
+    in_order(&rt, &["t-38 Split the panes", "Threads", "To do"]);
+    press(&mut rt, "sheet-tab-threads");
+    in_order(&rt, &["Could not read it"]);
+}
+
+#[test]
+fn a_thread_opens_and_message_opens_the_direct_conversation() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = sheet(&fake, "flywheel");
+    press(&mut rt, "sheet-tab-threads");
+    assert_eq!(
+        keys(&rt, "sheet-thread-"),
+        ["sheet-thread-215", "sheet-thread-100", "sheet-thread-102"]
+    );
+    in_order(&rt, &[&when(1_796_219_700_000)]);
+    press(&mut rt, "sheet-thread-215");
+    assert!(read(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if t.id == 215)
+    ));
+
+    let mut rt = sheet(&fake, "flywheel");
+    press(&mut rt, "sheet-message");
+    assert!(read(&mut rt, |st| matches!(
+        st.top(),
+        Screen::Channel(c) if c.place == Place::Role("flywheel".into())
+    )));
+}
+
+#[test]
+fn the_tabs_stay_on_one_line_with_three_digit_counts_at_the_largest_text_size() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, "flywheel", |r| {
+        let lesson = r["lessons"][0].clone();
+        r["lessons"] = (0..120)
+            .map(|i| {
+                let mut l = lesson.clone();
+                l["id"] = format!("L-{i}").into();
+                l
+            })
+            .collect::<Vec<_>>()
+            .into();
+    });
+    fake.serve(
+        "/api/topics?state=any&role=flywheel",
+        r#"{"topics": [], "total": 345}"#,
+    );
+    let mut rt = sheet(&fake, "flywheel");
+    for scale in crate::access_tests::SIZES {
+        rt.set_system_text_scale(scale);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let tops: Vec<i64> = ["today", "threads", "todo", "lessons"]
+            .iter()
+            .map(|t| element(&rt, &format!("sheet-tab-{t}")).expect(t).rect[1] as i64)
+            .collect();
+        assert!(tops.windows(2).all(|w| w[0] == w[1]), "{scale}: {tops:?}");
+        // Each name is one line: no taller than a line of its size.
+        for name in ["Today", "Threads", "To do", "Lessons"] {
+            let tall = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.text.as_deref() == Some(name))
+                .expect(name)
+                .rect[3];
+            assert!(tall < 24.0 * scale, "{name} at {scale}: {tall}");
+        }
+    }
+    // At the largest size the last tab is off the side; swiping the tabs brings it in, and a
+    // press on it opens its rows.
+    scroll_to(&mut rt, "sheet-tabs");
+    let whole = |rt: &Runtime<State>| {
+        element(rt, "sheet-tab-lessons").is_some_and(|e| e.visible[2] >= e.rect[2])
+    };
+    assert!(!whole(&rt), "the tabs do not fit");
+    for _ in 0..10 {
+        if whole(&rt) {
+            break;
+        }
+        swipe(&mut rt, "sheet-tabs", -250.0);
+    }
+    assert!(whole(&rt), "a swipe brings the last tab in");
+    press(&mut rt, "sheet-tab-lessons");
+    assert!(!keys(&rt, "sheet-lesson-").is_empty());
+}
+
+#[test]
+fn the_sheet_is_drawn_on_the_phone_and_the_mac() {
+    let fake = Arc::new(Fake::console());
+    for (size, name) in [(PHONE, "sheet-phone"), (MAC, "sheet-mac")] {
+        let mut rt = sheet_on(&fake, "flywheel", size);
+        compare(&mut rt, name);
+        press(&mut rt, "sheet-tab-threads");
+        compare(&mut rt, &format!("{name}-threads"));
+        press(&mut rt, "sheet-tab-todo");
+        press(&mut rt, "sheet-commitment-C-5");
+        compare(&mut rt, &format!("{name}-todo"));
+        press(&mut rt, "sheet-tab-lessons");
+        compare(&mut rt, &format!("{name}-lessons"));
+    }
+}
