@@ -38,6 +38,7 @@ pub struct FakeGitHub {
     /// read, in call order.
     order: RefCell<Vec<&'static str>>,
     prs: RefCell<Vec<PrSnapshot>>,
+    pr_created: RefCell<Vec<Option<Timestamp>>>,
     statuses: RefCell<Vec<(CommitSha, ReviewStatus)>>,
     comments: RefCell<Vec<(IssueNumber, String)>>,
     closed: RefCell<Vec<(IssueNumber, IssueClose)>>,
@@ -172,6 +173,7 @@ impl FakeGitHub {
             squashes: RefCell::new(Vec::new()),
             order: RefCell::new(Vec::new()),
             prs: RefCell::new(Vec::new()),
+            pr_created: RefCell::new(Vec::new()),
             statuses: RefCell::new(Vec::new()),
             comments: RefCell::new(Vec::new()),
             closed: RefCell::new(Vec::new()),
@@ -518,6 +520,13 @@ impl FakeGitHub {
         self.extra_runs
             .borrow_mut()
             .push((commit.clone(), run, finished));
+    }
+
+    /// Set the PR's creation time for branch lookup tests.
+    pub fn set_pr_created(&self, pr: PrNumber, at: Timestamp) {
+        if let Some(created) = self.pr_created.borrow_mut().get_mut(pr.0 as usize - 1) {
+            *created = Some(at);
+        }
     }
 
     /// Replace what GitHub shows for `pr`.
@@ -945,6 +954,7 @@ impl GitHub for FakeGitHub {
         if open.is_none() {
             opened.push(request.clone());
             prs.push(FakeGitHub::snapshot(&request.head, self.opens_with.get()));
+            self.pr_created.borrow_mut().push(None);
         } else {
             self.bodies.borrow_mut().push((pr, request.body.clone()));
             self.titles.borrow_mut().push((pr, request.title.clone()));
@@ -952,14 +962,25 @@ impl GitHub for FakeGitHub {
         Ok(pr)
     }
 
-    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+    fn find_pr(
+        &self,
+        repo: &str,
+        branch: &str,
+        created_since: Option<Timestamp>,
+    ) -> Result<Option<PrNumber>, PortError> {
         let opened = self.opened.borrow();
         let prs = self.prs.borrow();
-        // `opened` and `prs` run in step: entry n is pull request n + 1.
+        let created = self.pr_created.borrow();
         let theirs: Vec<usize> = opened
             .iter()
             .enumerate()
-            .filter(|(_, earlier)| earlier.repo == repo && earlier.branch == branch)
+            .filter(|(index, earlier)| {
+                earlier.repo == repo
+                    && earlier.branch == branch
+                    && created_since.is_none_or(|since| {
+                        created[*index].is_none_or(|at| at.0 >= since.0.div_euclid(1_000) * 1_000)
+                    })
+            })
             .map(|(index, _)| index)
             .collect();
         let open = theirs
