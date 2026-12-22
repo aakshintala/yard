@@ -78,7 +78,13 @@ impl Store {
 
     fn batch_alert_current(&self, post: i64) -> Result<bool, StoreError> {
         let p = self.post(post)?;
+        // An alert that counts other work outlives its first ticket.
+        let shared = match self.alert_of_post(p.topic.unwrap_or(post))? {
+            Some(alert) => self.alert_work_count(alert.id)? > 1,
+            None => false,
+        };
         if let Some(ticket) = p.ticket
+            && !shared
             && self.ticket(ticket)?.state == TicketState::Closed
         {
             let key = match self.alert_of_post(post)? {

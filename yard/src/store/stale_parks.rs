@@ -8,6 +8,10 @@
 //! notice, or a post in a park thread of old. A park opens no thread
 //! (t-697), so measuring actions, not posts, is what keeps the rule.
 //!
+//! While a failed-twice alert about the taker is open, its parks raise no
+//! alert: a park that would have gone stale is counted on that alert, and
+//! each clock restarts when the alert ends (t-1369).
+//!
 //! While a question or post to the owner on the park's ticket is open, the
 //! owner holds the next move: no alert, and an alert already open is
 //! resolved. When it is answered or withdrawn the clock restarts from that
@@ -121,6 +125,12 @@ impl Store {
             // transaction that takes the write lock first, reading only that
             // park, so a taker's post, unpark or move cannot land between the
             // reads and the alert.
+            // Read first: a park counted already takes no write lock.
+            if let Some(alert) = self.failing_alert(&park.taker)?
+                && self.alert_counts(alert.id, &park.ticket.to_string())?
+            {
+                continue;
+            }
             let alert =
                 self.joined(|| self.alert_if_stale(park.topic, stale_hours, absent_minutes))?;
             written.extend(alert);
@@ -187,6 +197,10 @@ impl Store {
             return Ok(None);
         };
         match self.stale(&park, stale_hours, absent_minutes)? {
+            Some(_) if self.failing_alert(&park.taker)?.is_some() => {
+                self.count_quiet_park(&park)?;
+                Ok(None)
+            }
             Some(status) => self.stale_park_alert(
                 &park,
                 status.there,
@@ -196,6 +210,19 @@ impl Store {
             ),
             None => Ok(None),
         }
+    }
+
+    /// Count `park` on the open failed-twice alert about its taker, once.
+    fn count_quiet_park(&self, park: &Park) -> Result<(), StoreError> {
+        let Some(alert) = self.failing_alert(&park.taker)? else {
+            return Ok(());
+        };
+        let work = park.ticket.to_string();
+        if self.alert_counts(alert.id, &work)? {
+            return Ok(());
+        }
+        let line = format!("Also waiting: the park on {work}, not alerted on its own.");
+        self.add_failed_work(&alert, &work, &line)
     }
 
     /// Whether `park` is stale: not the owner's, its ticket open, no
@@ -226,7 +253,11 @@ impl Store {
             true => i64::from(stale_hours) * 3_600_000,
             false => i64::from(absent_minutes) * 60_000,
         };
-        let quiet_ms = now - self.clock_start(park, &wait, declared_wait.as_ref())?;
+        let started = self.clock_start(park, &wait, declared_wait.as_ref())?;
+        let started = self
+            .failing_ended(&park.taker)?
+            .map_or(started, |ended| ended.max(started));
+        let quiet_ms = now - started;
         Ok((quiet_ms >= limit_ms).then_some(StaleParkStatus {
             there,
             quiet_ms,
@@ -456,6 +487,8 @@ mod tests {
 
     use serde_json::json;
 
+    use crate::store::alerts::{AlertKind, Raise};
+    use crate::store::cards::Card;
     use crate::store::testing::{store, ticket};
     use crate::store::{NewPost, OWNER, PostKind, Store};
     use crate::types::TicketId;
@@ -479,6 +512,47 @@ mod tests {
             .into_iter()
             .map(|post| post.body)
             .collect()
+    }
+
+    #[test]
+    fn a_failing_takers_parks_are_counted_and_their_clocks_restart_after_it() {
+        let (store, clock) = store();
+        store.waiter_opened("flywheel", None).unwrap();
+        store.waiter_opened("switchyard", None).unwrap();
+        let alert = store
+            .raise_alert(Raise {
+                kind: AlertKind::ActivationFailed,
+                key: "activation-failed flywheel post:1".to_string(),
+                card: Card {
+                    first: "Flywheel failed twice".to_string(),
+                    means: "One post waits.".to_string(),
+                    act: vec!["Look at it.".to_string()],
+                    controls: Vec::new(),
+                    evidence: Vec::new(),
+                    detail: None,
+                    key: None,
+                },
+                ticket: None,
+                subject: None,
+                away: None,
+            })
+            .unwrap()
+            .unwrap();
+        let id = store.alert_of_post(alert.id).unwrap().unwrap().id;
+        store.count_first_work(id, "thread 1").unwrap();
+        parked(&store);
+        parked(&store);
+        clock.advance(HOUR * 5);
+        assert!(alerts(&store).is_empty());
+        assert!(alerts(&store).is_empty());
+        assert_eq!(store.alert_work_count(id).unwrap(), 3);
+        assert_eq!(store.topic(alert.id).unwrap().replies.len(), 2);
+        store.end_failing("flywheel").unwrap();
+        assert!(alerts(&store).is_empty(), "the clocks restarted");
+        clock.advance(HOUR * 3 + MINUTE * 59);
+        assert!(alerts(&store).is_empty());
+        clock.advance(MINUTE);
+        assert_eq!(alerts(&store).len(), 2);
     }
 
     #[test]

@@ -18,10 +18,13 @@ impl Store {
     /// after `yardd` started whose role is not there once the window has
     /// passed, and one whose cause is open and whose role has not written
     /// on it for `minutes`, counted from the alert or the role's last post
-    /// on it, whichever is later. More than three go as one card. Returns
-    /// the cards written.
+    /// on it, whichever is later. More than three go as one card. A
+    /// failed-twice alert open for 60 minutes is reminded first
+    /// (`failing`). Returns the cards written.
     pub fn alert_owner_quiet(&self, minutes: u32) -> Result<Vec<Post>, StoreError> {
         self.joined(|| {
+            // First, so that an alert reminded here is not also due below.
+            let mut cards = self.remind_failing()?;
             let mut due = self.due_after_start()?;
             let ids: Vec<i64> = self
                 .conn
@@ -40,12 +43,13 @@ impl Store {
                 }
             }
             if due.len() <= BATCH_AFTER {
-                return due
-                    .iter()
-                    .map(|(id, opening)| self.owner_card_of(*id, opening, None))
-                    .collect();
+                for (id, opening) in &due {
+                    cards.push(self.owner_card_of(*id, opening, None)?);
+                }
+            } else {
+                cards.extend(self.owner_batches(&due)?);
             }
-            self.owner_batches(&due)
+            Ok(cards)
         })
     }
 

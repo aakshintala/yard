@@ -449,7 +449,7 @@ fn a_wake_on_alert_activation_that_ends_failed_twice_posts_nothing() {
 }
 
 #[test]
-fn a_start_on_the_topic_ends_the_failed_alert_written_for_its_root_post() {
+fn a_good_run_on_the_topic_ends_the_failed_alert_written_for_its_root_post() {
     let h = harness("[alerts]\nactivation_failed = \"switchyard\"\n");
     h.store.waiter_opened("switchyard", None).unwrap();
     let root = h.post("owner", ROLE, PostKind::Post, None);
@@ -469,6 +469,15 @@ fn a_start_on_the_topic_ends_the_failed_alert_written_for_its_root_post() {
     h.jobs.hold(true);
     let [third] = h.tick().try_into().unwrap();
     assert_eq!(h.row(third).subject, format!("topic:{root}"));
+    assert!(closing(&h, failed.id).is_none(), "a start proves nothing");
+    h.post(ROLE, "", PostKind::Post, Some(root));
+    h.jobs.hold(false);
+    h.tick();
+    let ended = h.row(third).end_reason;
+    assert!(
+        matches!(ended, Some(EndReason::Settled | EndReason::Waiting)),
+        "{ended:?}"
+    );
     assert!(closing(&h, failed.id).is_some());
 }
 

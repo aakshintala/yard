@@ -1,0 +1,293 @@
+//! One alert for a role that keeps failing (console-api.md, Alerts a role
+//! acts on). While a failed-twice alert about a role is open it gathers the
+//! role's further failures and its stale parks: one piece of work per
+//! ticket or thread. It ends when an activation of the role ends well, and
+//! reminds its holder once after 60 minutes.
+
+use rusqlite::{OptionalExtension, params};
+
+use super::{AlertKind, ROW, RoleAlert, row_alert};
+use crate::store::activations::failed_prefix;
+use crate::store::cards::{BODY_MAX_BYTES, Card, cap};
+use crate::store::posts::Post;
+use crate::store::{Store, StoreError, Subject, SubjectKind};
+use crate::types::TicketId;
+
+/// What the reminder on the owner's card starts with: `yardd`'s one `event`
+/// that sends a push (`push::notice_for`).
+pub const STILL_FAILING: &str = "Still failing after 60 minutes: ";
+
+const REMIND_AFTER_MS: i64 = 60 * 60_000;
+
+fn pieces(count: i64) -> String {
+    match count {
+        1 => "1 piece of work".to_string(),
+        n => format!("{n} pieces of work"),
+    }
+}
+
+/// `text` in parts of at most `max` bytes (4 or more), cut between lines
+/// where one fits.
+fn parts(text: &str, max: usize) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while rest.len() > max {
+        let fits = rest.floor_char_boundary(max + 1);
+        let (cut, skip) = match rest[..fits].rfind('\n') {
+            Some(at) if at > 0 => (at, 1),
+            _ => (rest.floor_char_boundary(max), 0),
+        };
+        parts.push(rest[..cut].to_string());
+        rest = &rest[cut + skip..];
+    }
+    parts.push(rest.to_string());
+    parts
+}
+
+impl Store {
+    /// What one piece of work is, for counting: the ticket, else the
+    /// thread, else the subject.
+    pub(in crate::store) fn alert_work_of(
+        &self,
+        subject: Subject,
+        ticket: Option<TicketId>,
+    ) -> Result<String, StoreError> {
+        if let Some(ticket) = ticket {
+            return Ok(ticket.to_string());
+        }
+        Ok(match (subject.kind, subject.id) {
+            (SubjectKind::Topic, Some(id)) => format!("thread {id}"),
+            (SubjectKind::Post, Some(id)) => {
+                format!("thread {}", self.post(id)?.topic.unwrap_or(id))
+            }
+            _ => subject.to_string(),
+        })
+    }
+
+    /// The open failed-twice alert about `role`, the oldest.
+    pub(in crate::store) fn failing_alert(
+        &self,
+        role: &str,
+    ) -> Result<Option<RoleAlert>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                &format!(
+                    "SELECT {ROW} FROM role_alerts
+                     WHERE kind = ?1 AND ended_at IS NULL AND substr(key, 1, length(?2)) = ?2
+                     ORDER BY id LIMIT 1"
+                ),
+                params![AlertKind::ActivationFailed.word(), failed_prefix(role)],
+                row_alert,
+            )
+            .optional()?)
+    }
+
+    /// Whether alert `id` counts `work` already.
+    pub(in crate::store) fn alert_counts(&self, id: i64, work: &str) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM alert_work WHERE alert = ?1 AND work = ?2)",
+            params![id, work],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// How many pieces of work alert `id` counts.
+    pub(in crate::store) fn alert_work_count(&self, id: i64) -> Result<i64, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(DISTINCT work) FROM alert_work WHERE alert = ?1",
+            [id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The work alert `id` was raised for: its card says it already.
+    pub(in crate::store) fn count_first_work(&self, id: i64, work: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO alert_work (alert, work, at) VALUES (?1, ?2, ?3)",
+            params![id, work, self.now().0],
+        )?;
+        Ok(())
+    }
+
+    /// Add `work` to the open `alert`: `line` goes in its threads and its
+    /// cards say the new count. No card and no push.
+    pub(in crate::store) fn add_failed_work(
+        &self,
+        alert: &RoleAlert,
+        work: &str,
+        line: &str,
+    ) -> Result<(), StoreError> {
+        self.joined(|| {
+            let line = self.redacted(line);
+            self.conn.execute(
+                "INSERT INTO alert_work (alert, work, line, at) VALUES (?1, ?2, ?3, ?4)",
+                params![alert.id, work, line, self.now().0],
+            )?;
+            self.say_count(alert)?;
+            for root in self.alert_threads(alert)? {
+                self.say_line(&root, &line)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The roots of the threads of `alert`: the role's, the owner's card
+    /// and the copies.
+    fn alert_threads(&self, alert: &RoleAlert) -> Result<Vec<Post>, StoreError> {
+        let mut ids: Vec<i64> = alert.post.into_iter().chain(alert.owner).collect();
+        ids.extend(self.alert_copies(&alert.key)?);
+        ids.dedup();
+        ids.into_iter().map(|id| self.post(id)).collect()
+    }
+
+    fn say_line(&self, root: &Post, line: &str) -> Result<(), StoreError> {
+        for part in parts(line, BODY_MAX_BYTES) {
+            self.topic_event(root, None, part)?;
+        }
+        Ok(())
+    }
+
+    /// The lines of alert `id` in the owner's new card `card`.
+    pub(super) fn replay_work(&self, id: i64, card: &Post) -> Result<(), StoreError> {
+        let lines: Vec<String> = self
+            .conn
+            .prepare(
+                "SELECT line FROM alert_work WHERE alert = ?1 AND line IS NOT NULL ORDER BY id",
+            )?
+            .query_map([id], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        for line in lines {
+            self.say_line(card, &line)?;
+        }
+        Ok(())
+    }
+
+    /// Say in the cards of `alert`, once it counts more than one piece of
+    /// work, how many it counts.
+    fn say_count(&self, alert: &RoleAlert) -> Result<(), StoreError> {
+        let count = self.alert_work_count(alert.id)?;
+        if count < 2 {
+            return Ok(());
+        }
+        let card: String = self.conn.query_row(
+            "SELECT card FROM role_alerts WHERE id = ?1",
+            [alert.id],
+            |row| row.get(0),
+        )?;
+        let mut card: Card = serde_json::from_str(&card)?;
+        let old = card.means.clone();
+        let base = old.split("; ").next().unwrap_or_default();
+        let new = format!(
+            "{}; {} are affected.",
+            base.trim_end_matches('.'),
+            pieces(count)
+        );
+        if old.is_empty() || old == new {
+            return Ok(());
+        }
+        card.means = new.clone();
+        self.conn.execute(
+            "UPDATE role_alerts SET card = ?2 WHERE id = ?1",
+            params![alert.id, serde_json::to_string(&card)?],
+        )?;
+        for root in self.alert_threads(alert)? {
+            self.conn.execute(
+                "UPDATE posts SET body = replace(body, ?2, ?3), detail = replace(detail, ?2, ?3)
+                 WHERE id = ?1",
+                params![root.id, old, new],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// An activation of `role` ended well: each open failed-twice alert
+    /// about it ends, and one it closed no longer blocks it.
+    pub(in crate::store) fn end_failing(&self, role: &str) -> Result<(), StoreError> {
+        let prefix = failed_prefix(role);
+        let keys: Vec<String> = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT key FROM role_alerts
+                 WHERE kind = ?1 AND ended_at IS NULL AND substr(key, 1, length(?2)) = ?2",
+            )?
+            .query_map(params![AlertKind::ActivationFailed.word(), prefix], |row| {
+                row.get(0)
+            })?
+            .collect::<Result<_, _>>()?;
+        for key in keys {
+            self.end_alerts(&key, &format!("{} ran well again", cap(role)))?;
+        }
+        self.conn.execute(
+            "UPDATE role_alerts SET closed_by = NULL
+             WHERE closed_by IS NOT NULL AND substr(key, 1, length(?1)) = ?1",
+            [prefix],
+        )?;
+        Ok(())
+    }
+
+    /// When the latest ended failed-twice alert about `role` ended: the
+    /// role's parks restart their clocks there (parks.md section 4).
+    pub(in crate::store) fn failing_ended(&self, role: &str) -> Result<Option<i64>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT MAX(ended_at) FROM role_alerts
+             WHERE kind = ?1 AND substr(key, 1, length(?2)) = ?2",
+            params![AlertKind::ActivationFailed.word(), failed_prefix(role)],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Remind the holder of each failed-twice alert open for 60 minutes,
+    /// once. The owner's card is made now when a role holds it, and is the
+    /// reminder; else the owner's card gets one line that sends a push.
+    /// Returns the cards made. Run inside one transaction.
+    pub(super) fn remind_failing(&self) -> Result<Vec<Post>, StoreError> {
+        let due: Vec<RoleAlert> = self
+            .conn
+            .prepare(&format!(
+                "SELECT {ROW} FROM role_alerts
+                 WHERE kind = ?1 AND ended_at IS NULL AND reminded_at IS NULL AND at <= ?2
+                 ORDER BY id"
+            ))?
+            .query_map(
+                params![
+                    AlertKind::ActivationFailed.word(),
+                    self.now().0 - REMIND_AFTER_MS
+                ],
+                row_alert,
+            )?
+            .collect::<Result<_, _>>()?;
+        let mut cards = Vec::new();
+        for alert in due {
+            let text = format!(
+                "{STILL_FAILING}{}",
+                pieces(self.alert_work_count(alert.id)?.max(1))
+            );
+            match alert.owner {
+                Some(owner) => {
+                    let root = self.post(owner)?;
+                    self.topic_event(&root, None, text)?;
+                }
+                None => cards.push(self.owner_card_of(alert.id, &format!("{text}."), None)?),
+            }
+            self.conn.execute(
+                "UPDATE role_alerts SET reminded_at = ?2 WHERE id = ?1",
+                params![alert.id, self.now().0],
+            )?;
+        }
+        Ok(cards)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parts;
+
+    #[test]
+    fn a_long_line_is_split_and_none_of_it_is_lost() {
+        let text = format!("first\n{}\nlast", "é".repeat(20));
+        let split = parts(&text, 16);
+        assert!(split.iter().all(|part| part.len() <= 16), "{split:?}");
+        assert_eq!(split.concat().replace('\n', ""), text.replace('\n', ""));
+    }
+}

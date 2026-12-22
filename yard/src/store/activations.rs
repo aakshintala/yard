@@ -32,8 +32,8 @@ fn token_cap_key(role: &str, day: &str) -> String {
     format!("{TOKEN_CAP}{role} {day}")
 }
 
-/// The key of the failed-activation alert of `role` on `subject`: the
-/// next activation that starts on it ends the alert.
+/// The key of the failed-activation alert of `role` on `subject`, the
+/// subject it was raised for.
 ///
 /// A subject that is no park, post or topic (a commitment, a `wake_on`
 /// match) is keyed by its ticket when it has one (D-1075-1, 3).
@@ -1325,19 +1325,21 @@ impl Store {
         Ok(row)
     }
 
-    /// The job of running activation `id` launched: a start on the subject
-    /// a failed-activation alert is about ends it, and an alert its role
-    /// closed no longer blocks the role. Not before the launch: a start
-    /// that fails before it is no restart (D-341-4).
+    /// The job of running activation `id` launched: a failed-activation
+    /// alert its role closed on this work no longer blocks the role. A
+    /// start ends no alert, since it proves nothing (D-1369-1). Not before
+    /// the launch: a start that fails before it is no restart (D-341-4).
     pub fn activation_restarted(&self, id: i64) -> Result<(), StoreError> {
         self.joined(|| {
             let row = self.activation(id)?;
-            let back = format!("{} started again on this", super::cards::cap(&row.role));
-            let key = failed_key(&row.role, row.subject()?, row.ticket);
-            self.end_alerts(&key, &back)?;
+            let subject = row.subject()?;
+            let key = failed_key(&row.role, subject, row.ticket);
+            let work = self.alert_work_of(subject, row.ticket)?;
             self.conn.execute(
-                "UPDATE role_alerts SET closed_by = NULL WHERE key = ?1",
-                [key],
+                "UPDATE role_alerts SET closed_by = NULL
+                 WHERE key = ?1 OR (substr(key, 1, length(?2)) = ?2
+                   AND id IN (SELECT alert FROM alert_work WHERE work = ?3))",
+                params![key, failed_prefix(&row.role), work],
             )?;
             Ok(())
         })
@@ -1697,6 +1699,11 @@ impl Store {
         );
         self.session_ended(row.session_id, now, run, row.resumed)?;
         let subject = row.subject()?;
+        // A role that runs well again ends its failed-twice alerts
+        // (console-api.md, Alerts a role acts on).
+        if matches!(reason, EndReason::Settled | EndReason::Waiting) {
+            self.end_failing(&row.role)?;
+        }
         // A compacted session lost its state: the subject starts again
         // fresh, and the role is told what the activation wrote (section 10).
         let writes = match reason {
@@ -1785,58 +1792,7 @@ impl Store {
                 // A failure alert's own activation alerts no one, however
                 // it ends twice, and restarts no more (D-1075-1, 4).
                 true if self.subject_is_alert(subject)? => {}
-                true => {
-                    let reason = text(&reason)?;
-                    let looker = self
-                        .routing
-                        .yardd_replies_to
-                        .clone()
-                        .unwrap_or_else(|| self.routing.unknown_filer.clone());
-                    let mut card = super::cards::failed_twice_card(
-                        &row.role,
-                        self.subject_words(subject, row.ticket)?,
-                        &reason,
-                        &looker,
-                    );
-                    card.detail = Some(format!(
-                        "activation A-{id} of {} on {subject} ended {reason} twice in a row",
-                        row.role
-                    ));
-                    // The last stop of a compacted chain: one alert carries
-                    // both the failure and the writes (D-207-1).
-                    let mut more = Vec::new();
-                    if let Some(writes) = &writes {
-                        card.evidence
-                            .push(super::alerts::writes_list::writes_evidence(id, writes));
-                        let held = card.detail.as_ref().map_or(0, |detail| detail.len() + 2);
-                        let room =
-                            super::cards::POST_MAX_BYTES.saturating_sub(card.held_len() + held);
-                        if let (Some(detail), Some(list)) = (
-                            &mut card.detail,
-                            super::alerts::writes_list::writes_detail(id, writes, room),
-                        ) {
-                            detail.push_str(&format!("\n\n{}", list.detail));
-                            more = list.more;
-                        }
-                    }
-                    let key = failed_key(&row.role, subject, row.ticket);
-                    let post = self.raise_alert(super::alerts::Raise {
-                        kind: super::alerts::AlertKind::ActivationFailed,
-                        key: key.clone(),
-                        card,
-                        ticket: row.ticket,
-                        subject: Some(row.role.clone()),
-                        away: None,
-                    })?;
-                    // A list too long for the detail goes on in the alert's
-                    // topic, and in each copy's (D-527-1).
-                    if let Some(post) = post {
-                        self.continue_card(&post, &more)?;
-                        for copy in self.alert_copies(&key)? {
-                            self.continue_card(&self.post(copy)?, &more)?;
-                        }
-                    }
-                }
+                true => self.failed_twice(&row, subject, reason, writes.as_deref())?,
                 false => {
                     if let Some(writes) = &writes {
                         let (card, more) = super::alerts::writes_list::compacted_card(
@@ -1883,6 +1839,86 @@ impl Store {
         let row = self.activation(id)?;
         tx.commit()?;
         Ok(row)
+    }
+
+    /// `row` ended badly twice: raise its role's failed-twice alert, or add
+    /// its work to the one open (console-api.md, Alerts a role acts on).
+    fn failed_twice(
+        &self,
+        row: &Activation,
+        subject: Subject,
+        reason: EndReason,
+        writes: Option<&[String]>,
+    ) -> Result<(), StoreError> {
+        let id = row.id;
+        let reason = text(&reason)?;
+        let doing = self.subject_words(subject, row.ticket)?;
+        let work = self.alert_work_of(subject, row.ticket)?;
+        if let Some(alert) = self.failing_alert(&row.role)? {
+            let doing: String = doing
+                .iter()
+                .map(|part| match part {
+                    super::cards::Part::Words(text) | super::cards::Part::Fill(text) => {
+                        text.as_str()
+                    }
+                })
+                .collect();
+            let mut line = format!(
+                "Also failed twice on {doing}, not restarted: it ended {} both times.",
+                super::cards::ended_words(&reason)
+            );
+            if let Some(writes) = writes {
+                line.push_str(&format!("\nA-{id} wrote:\n{}", writes.join("\n")));
+            }
+            return self.add_failed_work(&alert, &work, &line);
+        }
+        let looker = self
+            .routing
+            .yardd_replies_to
+            .clone()
+            .unwrap_or_else(|| self.routing.unknown_filer.clone());
+        let mut card = super::cards::failed_twice_card(&row.role, doing, &reason, &looker);
+        card.detail = Some(format!(
+            "activation A-{id} of {} on {subject} ended {reason} twice in a row",
+            row.role
+        ));
+        // The last stop of a compacted chain: one alert carries both the
+        // failure and the writes (D-207-1).
+        let mut more = Vec::new();
+        if let Some(writes) = writes {
+            card.evidence
+                .push(super::alerts::writes_list::writes_evidence(id, writes));
+            let held = card.detail.as_ref().map_or(0, |detail| detail.len() + 2);
+            let room = super::cards::POST_MAX_BYTES.saturating_sub(card.held_len() + held);
+            if let (Some(detail), Some(list)) = (
+                &mut card.detail,
+                super::alerts::writes_list::writes_detail(id, writes, room),
+            ) {
+                detail.push_str(&format!("\n\n{}", list.detail));
+                more = list.more;
+            }
+        }
+        let key = failed_key(&row.role, subject, row.ticket);
+        let post = self.raise_alert(super::alerts::Raise {
+            kind: super::alerts::AlertKind::ActivationFailed,
+            key: key.clone(),
+            card,
+            ticket: row.ticket,
+            subject: Some(row.role.clone()),
+            away: None,
+        })?;
+        // A list too long for the detail goes on in the alert's topic, and
+        // in each copy's (D-527-1).
+        if let Some(post) = post {
+            if let Some(alert) = self.open_alert(&key)? {
+                self.count_first_work(alert.id, &work)?;
+            }
+            self.continue_card(&post, &more)?;
+            for copy in self.alert_copies(&key)? {
+                self.continue_card(&self.post(copy)?, &more)?;
+            }
+        }
+        Ok(())
     }
 
     /// Whether the work of `row` is over (D-1075-1): its ticket is closed,
