@@ -751,6 +751,18 @@ pub trait GitHub {
         Err(reads_no_issues())
     }
 
+    /// Every comment on the repo's issues and pull requests, each once with
+    /// the number it is on, one issue's oldest first. `None` when GitHub says
+    /// the list is more than `instead_of` pages, so that asking for that many
+    /// issues' comments one by one is fewer requests.
+    fn repo_comments(
+        &self,
+        _repo: &str,
+        _instead_of: usize,
+    ) -> Result<Option<Vec<(IssueNumber, IssueComment)>>, PortError> {
+        Err(reads_no_issues())
+    }
+
     /// Whether the issue is open or closed.
     fn issue_state(&self, _repo: &str, _issue: IssueNumber) -> Result<IssueState, PortError> {
         Err(reads_no_issues())
@@ -1213,6 +1225,14 @@ impl GitHub for ForTicket<'_> {
         issue: IssueNumber,
     ) -> Result<Vec<IssueComment>, PortError> {
         self.scoped(|github| github.issue_comments(repo, issue))
+    }
+
+    fn repo_comments(
+        &self,
+        repo: &str,
+        instead_of: usize,
+    ) -> Result<Option<Vec<(IssueNumber, IssueComment)>>, PortError> {
+        self.scoped(|github| github.repo_comments(repo, instead_of))
     }
 
     fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {

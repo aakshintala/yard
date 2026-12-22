@@ -605,6 +605,39 @@ fn current_priority(ticket: &crate::store::Ticket) -> String {
     line
 }
 
+/// The comments of each of `issues`, oldest first: read from the repo-wide
+/// list, or issue by issue when that is fewer requests.
+fn comments_of<'a>(
+    github: &dyn GitHub,
+    repo: &str,
+    issues: impl Iterator<Item = &'a Issue>,
+) -> Result<BTreeMap<IssueNumber, Vec<IssueComment>>, PortError> {
+    let mut of: BTreeMap<IssueNumber, Vec<IssueComment>> =
+        issues.map(|issue| (issue.number, Vec::new())).collect();
+    // One issue, or none, is never more requests than the list.
+    let listed = match of.len() {
+        0 | 1 => None,
+        count => github.repo_comments(repo, count)?,
+    };
+    match listed {
+        Some(listed) => {
+            for (issue, comment) in listed {
+                // Not a pull request's, a skipped issue's or one the fence
+                // leaves out.
+                if let Some(comments) = of.get_mut(&issue) {
+                    comments.push(comment);
+                }
+            }
+        }
+        None => {
+            for (issue, comments) in &mut of {
+                *comments = github.issue_comments(repo, *issue)?;
+            }
+        }
+    }
+    Ok(of)
+}
+
 /// Read the repo's open issues and decide every ticket. Writes nothing.
 pub fn plan(
     store: &Store,
@@ -636,6 +669,12 @@ pub fn plan(
         .filter(|issue| fenced(issue) && !skipped(issue))
         .collect();
     let taken: BTreeSet<IssueNumber> = issues.iter().map(|issue| issue.number).collect();
+    let closed: Vec<Issue> = github
+        .closed_issues(repo)?
+        .into_iter()
+        .filter(|issue| fenced(issue) && !skipped(issue))
+        .collect();
+    let mut comments_of = comments_of(github, repo, issues.iter().chain(&closed))?;
     let mut warnings = Vec::new();
     for issue in park_files.keys() {
         if !taken.contains(issue) {
@@ -650,7 +689,7 @@ pub fn plan(
     // An open issue outside the set: asked once each.
     let mut open_elsewhere: BTreeMap<IssueNumber, bool> = BTreeMap::new();
     for issue in &issues {
-        let comments = github.issue_comments(repo, issue.number)?;
+        let comments = comments_of.remove(&issue.number).unwrap_or_default();
         archive.push(archive_rows(repo, issue, false, &comments));
         if let Some(existing) = store.ticket_for_issue(repo, issue.number)? {
             planned.push(Planned {
@@ -911,12 +950,8 @@ pub fn plan(
             ticket: Some(ticket),
         });
     }
-    for issue in github
-        .closed_issues(repo)?
-        .iter()
-        .filter(|issue| fenced(issue) && !skipped(issue))
-    {
-        let comments = github.issue_comments(repo, issue.number)?;
+    for issue in &closed {
+        let comments = comments_of.remove(&issue.number).unwrap_or_default();
         archive.push(archive_rows(repo, issue, true, &comments));
     }
     archive.retain(|rows| !rows.is_empty());
@@ -2477,6 +2512,13 @@ then = { park = "owner" }
             issue: IssueNumber,
         ) -> Result<Vec<IssueComment>, PortError> {
             self.0.issue_comments(repo, issue)
+        }
+        fn repo_comments(
+            &self,
+            repo: &str,
+            instead_of: usize,
+        ) -> Result<Option<Vec<(IssueNumber, IssueComment)>>, PortError> {
+            self.0.repo_comments(repo, instead_of)
         }
         fn issue_state(&self, repo: &str, issue: IssueNumber) -> Result<IssueState, PortError> {
             self.0.issue_state(repo, issue)
