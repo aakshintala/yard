@@ -33,6 +33,8 @@ pub use decision_life::{
     KeepItem, Life, LifeEvent, LifeState, OLD_RECORDS_HEADLINE, ONCE_DAYS, SessionRecord, Terms,
 };
 mod decisions;
+mod deploys;
+pub use deploys::{Deploy, DeployStep, HostCaps};
 mod descriptions;
 mod edit_jobs;
 pub use edit_jobs::{EditJob, EditResult, GateResult};

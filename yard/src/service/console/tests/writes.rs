@@ -1257,6 +1257,27 @@ fn stop_lane_tells_the_owner_when_the_report_to_flywheel_was_not_posted() {
     assert_eq!(world.lanes.stopped(), [running]);
 }
 
+/// A stop revokes the lane's token, so it waits for the deploy, as `yard
+/// lane stop` does (worker.md, section 9a).
+#[test]
+fn stop_lane_is_refused_while_a_deploy_is_not_confirmed() {
+    let (world, phone) = enrolled_with("w-action-deploy", false);
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let deploy = world.store.begin_deploy("abc123", &[]).unwrap().unwrap();
+    world
+        .store
+        .deploy_step(deploy.id, crate::store::DeployStep::Workers)
+        .unwrap();
+    let body = json!({"ticket": id.to_string(), "why": "wrong approach"}).to_string();
+
+    let (code, value) = press(&world, &phone, "/api/actions/stop-lane", &body);
+
+    assert_eq!(code, "409", "{value}");
+    assert!(value.to_string().contains(&deploy.name()), "{value}");
+    assert!(world.lanes.stopped().is_empty());
+    assert!(world.store.parks().unwrap().is_empty());
+}
+
 #[test]
 fn stop_lane_parks_a_running_ticket_stopped_and_stops_its_jobs() {
     let (world, phone) = enrolled_with("w-action-stop", false);

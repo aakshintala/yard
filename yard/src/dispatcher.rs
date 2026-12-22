@@ -21,6 +21,10 @@
 //! open blocker, held or not. [`admit`] holds
 //! these checks, and `yard run` through `yardd` goes through it too.
 //!
+//! While a deploy of yard is not confirmed (`docs/design/worker.md`, section
+//! 9a) a tick only reads the updater's result file: nothing below starts and
+//! nothing is written to GitHub.
+//!
 //! A pass that ends in an error is not a park: the ticket runs again after
 //! the wait, and after `limits.pass_errors` errors in a row it parks with
 //! `pass_failed`.
@@ -232,6 +236,8 @@ pub struct Dispatcher {
     /// The check-worktree removals that failed, each `(host, ticket)`, left
     /// out of the sweeps until one finds no other to remove.
     check_sweep_failed: BTreeSet<(String, TicketId)>,
+    /// The updater's result file, read while a deploy is not confirmed.
+    update_result: PathBuf,
     /// When this run of yardd made its dispatcher (ms): an edit job's
     /// finish claimed before it is no thread's now (`finish_edits`).
     started_at: i64,
@@ -295,6 +301,7 @@ impl Dispatcher {
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
             check_sweep_failed: BTreeSet::new(),
+            update_result: PathBuf::from(crate::service::deploy::RESULT_FILE),
             started_at,
         };
         dispatcher.delete_old_outputs(Timestamp(started_at));
@@ -495,6 +502,15 @@ impl Dispatcher {
     pub fn tick(&mut self) -> Result<Vec<TicketId>, DispatchError> {
         self.passes.retain(|pass| !pass.is_finished());
         self.take_config()?;
+        // Until a deploy's build is kept, yardd only answers: work done now
+        // would be forgotten by a store restored from before it.
+        let workers = &self.shared.workers;
+        if crate::service::deploy::check(&self.store, workers, &self.update_result)?.is_some() {
+            if let Err(error) = self.store.yardd_ticked() {
+                eprintln!("yardd: recording the tick: {error}");
+            }
+            return Ok(Vec::new());
+        }
         // The job slots given in the last tick no longer explain a refusal.
         for host in self
             .config

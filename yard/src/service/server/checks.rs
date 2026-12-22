@@ -1,10 +1,10 @@
 //! Checks on a request's command before it runs: reserved names, paths, and the names a command claims;
-//! and whether one that ran wakes the dispatcher.
+//! whether one waits for a deploy to be confirmed; and whether one that ran wakes the dispatcher.
 
 use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
-    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, ParkCommand,
-    SessionCommand, TicketCommand, ToolsCommand, TopicCommand, WorkCommand,
+    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, ParkCommand, RoleCommand,
+    SessionCommand, TicketCommand, TokenCommand, ToolsCommand, TopicCommand, WorkCommand,
 };
 
 use super::*;
@@ -464,5 +464,47 @@ pub(super) fn wakes_dispatcher(command: &Command) -> bool {
                     | TicketCommand::Block(_)
                     | TicketCommand::Unblock(_)
             }
+    )
+}
+
+/// Whether `command` does more than write the store, so it is refused while a
+/// deploy is not confirmed (docs/design/worker.md, section 9a): its caller
+/// gets a job or a token, or it writes to GitHub, changes which tokens live,
+/// or asks a worker to change something. A store restored from before the
+/// deploy would not know of any of it.
+pub(super) fn needs_confirmed(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Token {
+            command: TokenCommand::Issue { .. }
+                | TokenCommand::Rotate
+                | TokenCommand::Revoke { .. }
+        } | Command::GhToken(_)
+            | Command::Run(_)
+            | Command::Adopt(_)
+            | Command::Export(ExportArgs {
+                command: Some(_),
+                ..
+            })
+            | Command::Ticket {
+                command: TicketCommand::Return(_)
+            }
+            | Command::Job {
+                command: JobCommand::Run { .. } | JobCommand::Retool { .. }
+            }
+            | Command::Role {
+                command: RoleCommand::Remove { .. }
+            }
+            | Command::Lane {
+                command: LaneCommand::Stop { .. }
+            }
+    )
+}
+
+/// What a command refused for `deploy` answers.
+pub(in crate::service) fn deploying_text(deploy: &str) -> String {
+    format!(
+        "{deploy} is not finished, so nothing was done: try again once `yard deploy status` \
+         shows it finished"
     )
 }

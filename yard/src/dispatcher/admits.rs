@@ -58,6 +58,9 @@ pub fn admission(
     // wait with them. The admission lock keeps two admissions from both
     // taking the last lane.
     let _admitting = shared.admission();
+    if let Some(deploy) = store.unconfirmed_deploy()? {
+        return Ok(Err(Refusal::Deploying(deploy)));
+    }
     if let Some(refused) = refused(&shared.lock(), config, shared, None, None, id) {
         return Ok(Err(refused));
     }
