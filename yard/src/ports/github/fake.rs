@@ -1942,6 +1942,45 @@ mod tests {
     }
 
     #[test]
+    fn find_pr_keeps_a_pr_from_the_tickets_fractional_second() {
+        let github = FakeGitHub::new();
+        let (pr, _) = approved(&github, CheckState::Passed);
+        github.set_pr_created(pr, Timestamp(1_000));
+        assert_eq!(
+            github
+                .find_pr("example/widgets", "yard/t-1", Some(Timestamp(1_500)))
+                .unwrap(),
+            Some(pr)
+        );
+    }
+
+    #[test]
+    fn find_pr_filters_old_open_prs_before_selecting_open_else_latest() {
+        let github = FakeGitHub::new();
+        let (old, head) = approved(&github, CheckState::Passed);
+        let mut closed = FakeGitHub::snapshot(&head, CheckState::Passed);
+        closed.state = PrState::Closed;
+        github.set_pr(old, closed.clone()).unwrap();
+        github.set_pr_created(old, Timestamp(0));
+        let (new, _) = approved(&github, CheckState::Passed);
+        github.set_pr_created(new, Timestamp(2_000));
+        github.set_pr(new, closed).unwrap();
+        github
+            .set_pr(old, FakeGitHub::snapshot(&head, CheckState::Passed))
+            .unwrap();
+        assert_eq!(
+            github.find_pr("example/widgets", "yard/t-1", None).unwrap(),
+            Some(old)
+        );
+        assert_eq!(
+            github
+                .find_pr("example/widgets", "yard/t-1", Some(Timestamp(1_500)))
+                .unwrap(),
+            Some(new)
+        );
+    }
+
+    #[test]
     fn a_red_check_nobody_requires_does_not_stop_a_merge() {
         let github = FakeGitHub::new();
         let (pr, head) = approved(&github, CheckState::Failed);
