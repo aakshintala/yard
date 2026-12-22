@@ -12,10 +12,28 @@ CREATE TABLE alert_work (
 CREATE INDEX alert_work_by_alert ON alert_work (alert, work);
 ALTER TABLE role_alerts ADD COLUMN reminded_at INTEGER;
 
--- An alert already open counts the work it was raised for, and is not
--- reminded: it was raised before there was a reminder.
+-- An alert already open counts the work it was raised for, named as
+-- `alert_work_of` names it: the ticket, else the thread, else the subject,
+-- which follows 'activation-failed <role> ' in the key. A role with several
+-- open keeps the oldest: `gather_failing` moves the others' work to it.
+WITH open_alerts AS (
+    SELECT id, ticket, at,
+        substr(key, 19 + instr(substr(key, 19), ' ')) AS subject
+    FROM role_alerts
+    WHERE kind = 'activation_failed' AND ended_at IS NULL
+), subjects AS (
+    SELECT id, ticket, at, subject,
+        CASE WHEN subject LIKE 'topic:%' OR subject LIKE 'post:%'
+            THEN CAST(substr(subject, instr(subject, ':') + 1) AS INTEGER)
+        END AS post
+    FROM open_alerts
+)
 INSERT INTO alert_work (alert, work, at)
-SELECT id, COALESCE('t-' || ticket, key), at FROM role_alerts
-WHERE kind = 'activation_failed' AND ended_at IS NULL;
-UPDATE role_alerts SET reminded_at = at
-WHERE kind = 'activation_failed' AND ended_at IS NULL;
+SELECT id,
+    COALESCE(
+        't-' || ticket,
+        'thread ' || COALESCE((SELECT topic FROM posts WHERE posts.id = post), post),
+        subject
+    ),
+    at
+FROM subjects ORDER BY id;

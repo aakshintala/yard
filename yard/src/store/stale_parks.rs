@@ -30,8 +30,9 @@ pub fn stale_park_key(topic: i64) -> String {
 }
 
 /// The key of the alert for the park at `topic` whose clock restarted at
-/// `ended` when a wait on the owner ended: a fresh key, so the once-per-key
-/// rule allows one alert for the restarted clock (D-1229-1).
+/// `ended`, when a wait on the owner or the taker's failed-twice alert
+/// ended: a fresh key, so the once-per-key rule allows one alert for the
+/// restarted clock (D-1229-1, t-1369).
 fn stale_park_round_key(topic: i64, ended: Option<i64>) -> String {
     match ended {
         None => stale_park_key(topic),
@@ -179,10 +180,19 @@ impl Store {
             )));
         }
         let declared_wait = self.declared_park_wait(park)?;
-        Ok(
-            (self.clock_start(park, &wait, declared_wait.as_ref())? >= alerted)
-                .then(|| format!("{} acted on the park.", cap(&park.taker))),
-        )
+        if self.clock_start(park, &wait, declared_wait.as_ref())? >= alerted {
+            return Ok(Some(format!("{} acted on the park.", cap(&park.taker))));
+        }
+        // The clock restarted: the park alerts again after its full limit.
+        Ok(self
+            .failing_ended(&park.taker)?
+            .is_some_and(|ended| ended >= alerted)
+            .then(|| {
+                format!(
+                    "The alert that {} kept failing ended, so the park's clock restarted.",
+                    cap(&park.taker)
+                )
+            }))
     }
 
     /// The alert for the park whose topic is `topic`, if it is still open
@@ -254,14 +264,13 @@ impl Store {
             false => i64::from(absent_minutes) * 60_000,
         };
         let started = self.clock_start(park, &wait, declared_wait.as_ref())?;
-        let started = self
-            .failing_ended(&park.taker)?
-            .map_or(started, |ended| ended.max(started));
+        let failing_ended = self.failing_ended(&park.taker)?;
+        let started = failing_ended.map_or(started, |ended| ended.max(started));
         let quiet_ms = now - started;
         Ok((quiet_ms >= limit_ms).then_some(StaleParkStatus {
             there,
             quiet_ms,
-            ended: wait.ended,
+            ended: wait.ended.max(failing_ended),
             declared_wait,
         }))
     }
@@ -514,12 +523,11 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn a_failing_takers_parks_are_counted_and_their_clocks_restart_after_it() {
-        let (store, clock) = store();
-        store.waiter_opened("flywheel", None).unwrap();
+    /// An open failed-twice alert about flywheel, held by switchyard and
+    /// raised for `work`. Gives its post and its id.
+    fn failing(store: &Store, work: &str) -> (i64, i64) {
         store.waiter_opened("switchyard", None).unwrap();
-        let alert = store
+        let post = store
             .raise_alert(Raise {
                 kind: AlertKind::ActivationFailed,
                 key: "activation-failed flywheel post:1".to_string(),
@@ -537,22 +545,74 @@ mod tests {
                 away: None,
             })
             .unwrap()
-            .unwrap();
-        let id = store.alert_of_post(alert.id).unwrap().unwrap().id;
-        store.count_first_work(id, "thread 1").unwrap();
+            .unwrap()
+            .id;
+        let id = store.alert_of_post(post).unwrap().unwrap().id;
+        store.count_first_work(id, work).unwrap();
+        (post, id)
+    }
+
+    #[test]
+    fn a_failing_takers_parks_are_counted_and_their_clocks_restart_after_it() {
+        let (store, clock) = store();
+        store.waiter_opened("flywheel", None).unwrap();
+        let (alert, id) = failing(&store, "thread 1");
         parked(&store);
         parked(&store);
         clock.advance(HOUR * 5);
         assert!(alerts(&store).is_empty());
         assert!(alerts(&store).is_empty());
         assert_eq!(store.alert_work_count(id).unwrap(), 3);
-        assert_eq!(store.topic(alert.id).unwrap().replies.len(), 2);
+        assert_eq!(store.topic(alert).unwrap().replies.len(), 2);
         store.end_failing("flywheel").unwrap();
         assert!(alerts(&store).is_empty(), "the clocks restarted");
         clock.advance(HOUR * 3 + MINUTE * 59);
         assert!(alerts(&store).is_empty());
         clock.advance(MINUTE);
         assert_eq!(alerts(&store).len(), 2);
+    }
+
+    #[test]
+    fn a_ticket_that_failed_twice_is_not_counted_again_when_its_park_goes_stale() {
+        let (store, clock) = store();
+        store.waiter_opened("flywheel", None).unwrap();
+        let (ticket, _) = parked(&store);
+        let (alert, id) = failing(&store, &ticket.to_string());
+        clock.advance(HOUR * 5);
+        assert!(alerts(&store).is_empty());
+        assert_eq!(store.alert_work_count(id).unwrap(), 1);
+        assert!(store.topic(alert).unwrap().replies.is_empty());
+        // Another ticket's park, stale at the same time, does join.
+        parked(&store);
+        clock.advance(HOUR * 5);
+        assert!(alerts(&store).is_empty());
+        assert_eq!(store.alert_work_count(id).unwrap(), 2);
+        assert_eq!(store.topic(alert).unwrap().replies.len(), 1);
+    }
+
+    #[test]
+    fn a_park_alerted_before_its_taker_failed_alerts_again_a_full_limit_after() {
+        let (store, clock) = store();
+        store.waiter_opened("flywheel", None).unwrap();
+        let (_, topic) = parked(&store);
+        clock.advance(HOUR * 4);
+        assert_eq!(alerts(&store).len(), 1);
+        clock.advance(HOUR);
+        failing(&store, "thread 1");
+        clock.advance(HOUR);
+        assert!(alerts(&store).is_empty());
+        store.end_failing("flywheel").unwrap();
+        assert!(alerts(&store).is_empty());
+        assert!(
+            clearing_line(&store, topic).contains("the park's clock restarted"),
+            "the first alert is resolved"
+        );
+        clock.advance(HOUR * 3 + MINUTE * 59);
+        assert!(alerts(&store).is_empty());
+        clock.advance(MINUTE);
+        assert_eq!(alerts(&store).len(), 1);
+        clock.advance(HOUR * 9);
+        assert!(alerts(&store).is_empty(), "once for the restarted clock");
     }
 
     #[test]

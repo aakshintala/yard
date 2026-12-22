@@ -227,14 +227,64 @@ impl Store {
     }
 
     /// When the latest ended failed-twice alert about `role` ended: the
-    /// role's parks restart their clocks there (parks.md section 4).
+    /// role's parks restart their clocks there (parks.md section 4). One
+    /// that counts no work ended before alerts gathered any, or gave its
+    /// work to an older one (`gather_failing`), and restarts nothing.
     pub(in crate::store) fn failing_ended(&self, role: &str) -> Result<Option<i64>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT MAX(ended_at) FROM role_alerts
-             WHERE kind = ?1 AND substr(key, 1, length(?2)) = ?2",
+             WHERE kind = ?1 AND substr(key, 1, length(?2)) = ?2
+               AND id IN (SELECT alert FROM alert_work)",
             params![AlertKind::ActivationFailed.word(), failed_prefix(role)],
             |row| row.get(0),
         )?)
+    }
+
+    /// Leave each role one open failed-twice alert, the oldest: a later one,
+    /// raised before alerts gathered work, gives it its work and ends. No
+    /// card and no push. Run inside one transaction.
+    pub(super) fn gather_failing(&self) -> Result<(), StoreError> {
+        for key in self.open_alert_keys(AlertKind::ActivationFailed)? {
+            let Some(later) = self.open_alert(&key)? else {
+                continue;
+            };
+            let Some(role) = key.split(' ').nth(1) else {
+                continue;
+            };
+            let Some(oldest) = self.failing_alert(role)?.filter(|a| a.id != later.id) else {
+                continue;
+            };
+            let was = match later.post.or(later.owner) {
+                Some(post) => format!("; its own alert was P-{post}"),
+                None => String::new(),
+            };
+            let works: Vec<String> = self
+                .conn
+                .prepare(
+                    "SELECT work FROM alert_work WHERE alert = ?1 GROUP BY work ORDER BY MIN(id)",
+                )?
+                .query_map([later.id], |row| row.get(0))?
+                .collect::<Result<_, _>>()?;
+            for work in works {
+                if self.alert_counts(oldest.id, &work)? {
+                    continue;
+                }
+                let doing = match work.strip_prefix("thread ") {
+                    Some(root) => format!("the thread P-{root}"),
+                    None => work.clone(),
+                };
+                let line = format!("Also failed twice on {doing}, not restarted{was}.");
+                self.add_failed_work(&oldest, &work, &line)?;
+            }
+            self.conn
+                .execute("DELETE FROM alert_work WHERE alert = ?1", [later.id])?;
+            let text = match oldest.post.or(oldest.owner) {
+                Some(post) => format!("Counted on the role's open alert P-{post}."),
+                None => "Counted on the role's open alert.".to_string(),
+            };
+            self.end_alerts(&key, &text)?;
+        }
+        Ok(())
     }
 
     /// Remind the holder of each failed-twice alert open for 60 minutes,
@@ -281,7 +331,127 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use super::parts;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::{STILL_FAILING, parts};
+    use crate::ports::clock::fake::FakeClock;
+    use crate::store::alerts::{AlertKind, Raise};
+    use crate::store::cards::Card;
+    use crate::store::{NewPost, PostKind, Store, Subject, SubjectKind};
+    use crate::types::{TicketId, Timestamp};
+
+    /// A thread's root and a reply in it.
+    fn thread(store: &Store) -> (i64, i64) {
+        let new = |reply_to: Option<i64>| {
+            let post = NewPost {
+                sender: "owner".into(),
+                addressee: reply_to.is_none().then(|| "surveyor".into()),
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to,
+                body: "Look at this".into(),
+            };
+            store.new_post(&post).unwrap().id
+        };
+        let root = new(None);
+        (root, new(Some(root)))
+    }
+
+    /// The owner's failed-twice alert about flywheel on `subject`.
+    fn failed(store: &Store, subject: &str, ticket: Option<TicketId>) -> i64 {
+        store
+            .raise_alert(Raise {
+                kind: AlertKind::ActivationFailed,
+                key: format!("activation-failed flywheel {subject}"),
+                card: Card {
+                    first: format!("Flywheel failed twice on {subject}"),
+                    means: "It waits.".into(),
+                    act: vec!["Look at it.".into()],
+                    controls: Vec::new(),
+                    evidence: Vec::new(),
+                    detail: None,
+                    key: None,
+                },
+                ticket,
+                subject: None,
+                away: None,
+            })
+            .unwrap()
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn alerts_open_at_the_upgrade_become_one_that_is_reminded_and_counts_each_thread_once() {
+        let path = crate::testing::temp_path("failed-alert-work-upgrade.db");
+        let _ = std::fs::remove_file(&path);
+        let clock = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
+        let (first, later, root, ticket) = {
+            let store = Store::open(&path, clock.clone()).unwrap();
+            let (root, reply) = thread(&store);
+            let ticket = crate::store::testing::ticket(&store, "one", &[]).id;
+            // A key may name a reply; the work is its thread.
+            let first = failed(&store, &format!("topic:{reply}"), None);
+            let later = [
+                failed(&store, "park:7", Some(ticket)),
+                failed(&store, &format!("topic:{root}"), None),
+                failed(&store, "improve", None),
+            ];
+            store
+                .conn
+                .execute_batch(
+                    "DROP TABLE alert_work;
+                     ALTER TABLE role_alerts DROP COLUMN reminded_at;
+                     DELETE FROM migrations WHERE name = '202612220708_failed_alert_work';",
+                )
+                .unwrap();
+            (first, later, root, ticket)
+        };
+        clock.advance(Duration::from_secs(30 * 60));
+        let backups = crate::testing::temp_path("failed-alert-work-upgrade-backups");
+        let store = Store::open_backed_up(&path, clock.clone(), &backups).unwrap();
+        let lines = || -> Vec<String> {
+            let replies = store.topic(first).unwrap().replies;
+            replies.into_iter().map(|post| post.body).collect()
+        };
+        assert!(store.alert_owner_quiet(600).unwrap().is_empty());
+        let alert = store.failing_alert("flywheel").unwrap().unwrap();
+        assert_eq!(alert.post.or(alert.owner), Some(first));
+        assert_eq!(
+            store.open_alert_keys(AlertKind::ActivationFailed).unwrap(),
+            std::slice::from_ref(&alert.key)
+        );
+        for post in later {
+            assert!(!store.topic(post).unwrap().open, "P-{post}");
+        }
+        let joined = [
+            format!(
+                "Also failed twice on {ticket}, not restarted; its own alert was P-{}.",
+                later[0]
+            ),
+            format!(
+                "Also failed twice on improve, not restarted; its own alert was P-{}.",
+                later[2]
+            ),
+        ];
+        assert_eq!(lines(), joined, "no reminder before 60 minutes");
+        assert_eq!(store.failing_ended("flywheel").unwrap(), None);
+        // A later failure on the same thread is the same work.
+        let subject = Subject::of(SubjectKind::Topic, Some(root));
+        let work = store.alert_work_of(subject, None).unwrap();
+        store.add_failed_work(&alert, &work, "Again.").unwrap();
+        assert_eq!(store.alert_work_count(alert.id).unwrap(), 3);
+        clock.advance(Duration::from_secs(30 * 60));
+        for _ in 0..2 {
+            assert!(store.alert_owner_quiet(600).unwrap().is_empty());
+            let reminders: Vec<String> = lines()
+                .into_iter()
+                .filter(|line| line.starts_with(STILL_FAILING))
+                .collect();
+            assert_eq!(reminders, [format!("{STILL_FAILING}3 pieces of work")]);
+        }
+    }
 
     #[test]
     fn a_long_line_is_split_and_none_of_it_is_lost() {

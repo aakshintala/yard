@@ -24,6 +24,7 @@ impl Store {
     pub fn alert_owner_quiet(&self, minutes: u32) -> Result<Vec<Post>, StoreError> {
         self.joined(|| {
             // First, so that an alert reminded here is not also due below.
+            self.gather_failing()?;
             let mut cards = self.remind_failing()?;
             let mut due = self.due_after_start()?;
             let ids: Vec<i64> = self

@@ -179,6 +179,87 @@ fn a_failure_after_the_role_ran_well_raises_a_new_alert() {
     assert_eq!(h.alert_keys().len(), 1);
 }
 
+#[test]
+fn a_compacted_chain_joins_the_open_alert_with_all_its_writes_and_the_next_run_is_told() {
+    let mut h = harness("");
+    fail(&h, 2);
+    h.post("surveyor", ROLE, PostKind::Post, None);
+    fail_twice(&h);
+    let [alert] = written(&h, "owner").try_into().unwrap();
+    // A second thread, whose activation and its restart are both compacted.
+    for _ in 0..2 {
+        h.jobs.script_text(
+            JobKind::Activation,
+            JobState::Succeeded,
+            JobOutput::None,
+            "asked the surveyor in many threads",
+        );
+    }
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
+    let [first] = h.tick().try_into().unwrap();
+    h.jobs.use_usage(Usage {
+        compactions: Some(1),
+        ..Usage::default()
+    });
+    let started = h.tick();
+    let second = started
+        .into_iter()
+        .find(|id| h.row(*id).retry_of == Some(first))
+        .unwrap();
+    h.writing(Some(second));
+    // More than a card would list.
+    let posts: Vec<i64> = (0..200)
+        .map(|_| h.post(ROLE, "surveyor", PostKind::Post, None))
+        .collect();
+    let miss = h
+        .store
+        .add_miss(posts[0], "context", ROLE, "asked again")
+        .unwrap()
+        .id;
+    h.writing(None);
+    h.tick();
+    h.jobs.use_usage(Usage::default());
+    assert_eq!(h.row(second).end_reason, Some(EndReason::Compacted));
+    assert_eq!(written(&h, "owner").len(), 1);
+    let replies = h.store.topic(alert.id).unwrap().replies;
+    let text: Vec<&str> = replies.iter().map(|post| post.body.as_str()).collect();
+    let text = text.join("\n");
+    let mut lines = text.lines();
+    let line = lines.next().unwrap();
+    assert!(line.starts_with("Also failed twice on "), "{line}");
+    assert!(line.contains("the thread hello"), "{line}");
+    assert_eq!(lines.next(), Some(format!("A-{second} wrote:").as_str()));
+    let listed: Vec<&str> = lines.collect();
+    let mut wrote: Vec<String> = posts.iter().map(|id| format!("post P-{id}")).collect();
+    wrote.push(format!("miss marked M-{miss}"));
+    assert_eq!(listed, wrote);
+    // The next activation on that thread is told as before the alert was
+    // shared: which run was compacted, and what it last said it did.
+    h.post("surveyor", "", PostKind::Post, Some(root));
+    let started = h.tick();
+    let next = started
+        .into_iter()
+        .find(|id| h.row(*id).subject == h.row(second).subject)
+        .unwrap();
+    assert_ne!(h.row(next).retry_of, Some(second));
+    let told = h.jobs.started().last().unwrap().brief.clone();
+    assert!(told.contains(&format!("- A-{second} (")), "{told}");
+    let text = format!("A-{second}'s final text:\nasked the surveyor in many threads");
+    assert!(told.contains(&text), "{told}");
+    // The role's next activation on other work is told of the writes
+    // themselves, newest first to its budget.
+    let other = h.post("surveyor", ROLE, PostKind::Post, None);
+    h.tick();
+    h.tick();
+    let ask = format!("Settle topic P-{other}:");
+    let started = h.jobs.started();
+    let told = started.iter().find(|job| job.brief.contains(&ask)).unwrap();
+    let told = &told.brief;
+    let wrote = told.split("## What your other sessions wrote").nth(1);
+    let wrote = wrote.unwrap().split("\n## ").next().unwrap();
+    assert!(wrote.contains(&format!("P-{}", posts[199])), "{told}");
+}
+
 impl Harness {
     /// The open "failed twice" alert keys.
     fn alert_keys(&self) -> Vec<String> {
