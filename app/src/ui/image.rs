@@ -6,8 +6,9 @@
 //! zooms it and a drag pans it once zoomed; at the fitted size a vertical drag on the iPhone
 //! carries it with the finger and closes it past [`CLOSE_TRAVEL`] or on a flick; a single tap
 //! does nothing and the scroll wheel does not zoom. Esc closes it, and on the Mac so does a
-//! press on the backdrop. Any other kind is a row: a sign for its kind, its name and its size,
-//! which opens the console's viewer in the system's browser.
+//! press on the backdrop. Any other kind is a row: a sign for its kind, its name and its size.
+//! A press on it opens a short Markdown, text, CSV or JSON file on a screen of its own
+//! (`text_file.rs`), and any other file in the console's viewer in the system's browser.
 //!
 //! Pictures are read and decoded by Rune's `ImageCache`, through the app's own fetcher (signed
 //! in, as every read is): it runs each read once, off the UI thread, and wakes the window when
@@ -660,6 +661,7 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
             .key(key);
     }
     let url = files::viewer(origin, f.id);
+    let (file, origin) = (f.clone(), origin.to_owned());
     row()
         .key(key)
         .max_w(420.0)
@@ -673,7 +675,13 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
         .border(1.0, k.c.border_muted)
         .role("link")
         .label(format!("{}, {}", f.name, attach::size(f.size)))
-        .on_press(move |_: &mut State, tx: &mut Tx| crate::platform::open_url(tx, &url))
+        .on_press(move |st: &mut State, tx: &mut Tx| {
+            if file.reads_in_app() {
+                super::text_file::open(st, origin.clone(), &file);
+            } else {
+                crate::platform::open_url(tx, &url);
+            }
+        })
         .child(
             text(f.kind.to_uppercase())
                 .font(k.ty.text_xsmall)

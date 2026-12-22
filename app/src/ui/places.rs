@@ -294,7 +294,7 @@ pub(super) fn route(st: &mut State, id: u64, open: impl FnOnce(&mut State)) {
     }
 }
 
-/// Before an image opens over the screen on top: on a wide window, keeps where a thread the owner
+/// Before an image or a text file opens over the screen on top: on a wide window, keeps where a thread the owner
 /// had scrolled up, or a shelf, was scrolled, for [`uncover`].
 pub(super) fn cover(st: &mut State) {
     let y = match st.top() {
@@ -311,10 +311,14 @@ pub(super) fn cover(st: &mut State) {
     });
 }
 
-/// Once the image has closed, however it did, scrolls the pane it was opened over to where it
+/// Once the image or text file has closed, however it did, scrolls the pane it was opened over to where it
 /// was. Returns whether anything changed.
 fn uncover(st: &mut State, tx: &mut Tx) -> bool {
-    if matches!(st.top(), Screen::Image(_)) {
+    // A link in a text file opens over it: what is under stays covered until the file closes.
+    if st
+        .open()
+        .any(|s| matches!(s, Screen::Image(_) | Screen::TextFile(_)))
+    {
         return false;
     }
     let Some(under) = st.places.under.take() else {

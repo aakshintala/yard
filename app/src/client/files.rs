@@ -1,5 +1,6 @@
 //! Files on a post (console-api.md, Amendment 2026-12-06 (12)): what a read lists of each,
-//! `POST /api/files` to upload one, `GET /api/files/{id}` for an image's bytes, and the viewer's
+//! `POST /api/files` to upload one, `GET /api/files/{id}` for an image's bytes,
+//! `GET /api/files/{id}/text` for the text of a file the app draws itself, and the viewer's
 //! address for any other kind.
 //!
 //! An upload goes through `Fetch::upload`.
@@ -11,6 +12,10 @@ use super::{Fetch, NoAnswer, ReadError};
 
 /// At most this many files go on a post.
 pub const MOST: usize = 10;
+
+/// A text file over this many bytes opens in the browser, not in the app: 1 MB, as
+/// `attach::size` counts it.
+pub const TEXT_MOST: u64 = 1_000_000;
 
 /// A file on a post, as `posts[].files[]` lists it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -38,6 +43,11 @@ impl File {
             _ => None,
         }
     }
+
+    /// Whether the app opens it on a screen of its own (app.md, Files on a post in the app).
+    pub fn reads_in_app(&self) -> bool {
+        matches!(self.kind.as_str(), "markdown" | "text" | "csv" | "json") && self.size <= TEXT_MOST
+    }
 }
 
 /// The viewer's address for file `id`: a page from `yardd` the system's browser opens.
@@ -54,6 +64,17 @@ pub fn get(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Vec<u8>, ReadErro
         return Err(ReadError::NotYard);
     }
     Ok(answer.body)
+}
+
+#[derive(Deserialize)]
+struct Text {
+    text: String,
+}
+
+/// `GET <origin>/api/files/<id>/text`: what a Markdown, plain text, CSV or JSON file says. It may
+/// be a megabyte, so it takes the slow limit.
+pub fn text(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<String, ReadError> {
+    super::read_slow::<Text>(fetch, &format!("{origin}/api/files/{id}/text")).map(|t| t.text)
 }
 
 /// `name` as `X-Yard-File-Name` carries it: UTF-8, percent-encoded.
