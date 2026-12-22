@@ -68,6 +68,39 @@ pub(crate) struct Decider<'a> {
     pub flake: FlakePolicy,
 }
 
+/// Whether the public status and its recorded run and forgiveness inputs
+/// are unchanged. Failure details alone do not trigger another status post.
+fn same_post(last: &Posted, decided: &Posted) -> bool {
+    last.state == decided.state
+        && last.description == decided.description
+        && last.forgiven == decided.forgiven
+        && last.runs == decided.runs
+}
+
+#[cfg(test)]
+mod posting_tests {
+    use super::*;
+
+    #[test]
+    fn failure_details_alone_do_not_repost_the_same_verdict() {
+        let last = Posted {
+            state: "failure".into(),
+            description: "same failure".into(),
+            runs: vec![(1, 1)],
+            ..Posted::default()
+        };
+        let mut decided = last.clone();
+        decided.new.push("another failure".into());
+        decided
+            .failures
+            .other
+            .push("yard/check ended failure".into());
+        assert!(same_post(&last, &decided));
+        decided.description = "changed failure".into();
+        assert!(!same_post(&last, &decided));
+    }
+}
+
 /// A verdict to post once the claim is held: `None` when the last one on the
 /// head says the same.
 pub(super) type ToPost = Option<Posted>;
@@ -105,16 +138,7 @@ impl Conductor<'_> {
         let (decided, running) = decider.decide(fixes, &gate, &snapshot.head, last.as_ref())?;
         lay_over(&mut snapshot, &decided, running);
         let to_post = match &last {
-            Some(last)
-                if last.state == decided.state
-                    && last.description == decided.description
-                    && last.forgiven == decided.forgiven
-                    && last.new == decided.new
-                    && last.failures == decided.failures
-                    && last.runs == decided.runs =>
-            {
-                None
-            }
+            Some(last) if same_post(last, &decided) => None,
             _ => Some(decided),
         };
         Ok((Some(PrRead::Ready(snapshot)), to_post))
