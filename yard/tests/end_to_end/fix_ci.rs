@@ -837,6 +837,8 @@ fn a_failure_on_a_head_older_than_the_merged_flake_fix_does_not_reopen_it() {
 fn a_failure_on_a_head_containing_the_flake_fix_reopens_it() {
     let world = World::new();
     let ticket = failed_again_after_merge(&world, "widgets::count");
+    // The failed head is a later descendant, not the fix commit itself.
+    world.git.add_commit("m1", "fix-commit");
     let flake = NewTicket {
         github_issue: None,
         repo: REPO.to_string(),
@@ -853,7 +855,7 @@ fn a_failure_on_a_head_containing_the_flake_fix_reopens_it() {
         .append_event(
             flake,
             "merge.done",
-            &serde_json::json!({"pr": 42, "commit": "m1"}),
+            &serde_json::json!({"pr": 42, "commit": "fix-commit"}),
         )
         .unwrap();
     world.store.close_ticket(flake).unwrap();
