@@ -103,3 +103,16 @@ fn a_claim_yardd_does_not_answer_ends_at_the_cap_or_with_the_caller() {
     assert_eq!(claim(false, true, never), (Claimed::OutOfTime, 1));
     assert_eq!(claim(true, false, never), (Claimed::Refused, 1));
 }
+
+/// An error yardd answers ends the claim at that ask, also when the asks
+/// before it had no answer.
+#[test]
+fn a_claim_yardd_refuses_ends_at_once() {
+    let refused = || Err(CliError::Service("unauthorized".into()));
+    assert_eq!(claim(false, false, |_| refused()), (Claimed::Refused, 1));
+    let back = |ask| match ask {
+        1..=2 => Err(down()),
+        _ => refused(),
+    };
+    assert_eq!(claim(false, false, back), (Claimed::Refused, 3));
+}

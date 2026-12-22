@@ -772,12 +772,11 @@ enum Claimed {
 /// host's CPU pressure.
 const CPU_HELD_PAUSE: Duration = Duration::from_secs(2);
 
-/// The guard's claim: up to three tries, one second apart, as [`retried`]
-/// does, except that an answer saying the host is past its CPU ceiling
+/// The guard's claim: an answer saying the host is past its CPU ceiling
 /// ([`CPU_HELD`]), and no answer at all ([`CliError::Unreachable`]), are
 /// asked again every `pause` until yardd takes the claim, `gone` says the
 /// caller left, or `out_of_time`, given the reason, says the caller's cap has
-/// passed.
+/// passed. Any other error, such as a refused token, ends it at once.
 fn claim_waiting(
     pause: Duration,
     gone: &dyn Fn() -> bool,
@@ -785,7 +784,6 @@ fn claim_waiting(
     remaining: &dyn Fn() -> Option<Duration>,
     mut attempt: impl FnMut() -> Result<(), CliError>,
 ) -> Claimed {
-    let mut failed = 0;
     loop {
         match attempt() {
             // A claim that goes through after the cap is given back, not run.
@@ -810,12 +808,8 @@ fn claim_waiting(
                 std::thread::sleep(remaining().map_or(pause, |left| pause.min(left)));
             }
             Err(error) => {
-                failed += 1;
-                if failed == 3 {
-                    eprintln!("yard slot-guard: {error}");
-                    return Claimed::Refused;
-                }
-                std::thread::sleep(Duration::from_secs(1));
+                eprintln!("yard slot-guard: {error}");
+                return Claimed::Refused;
             }
         }
     }
@@ -1436,8 +1430,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     /// A claim the host's CPU pressure holds is asked again until it goes
-    /// through, or the caller leaves; any other refusal ends after three
-    /// tries (repos.md section 5).
+    /// through, or the caller leaves; any other refusal ends it at once
+    /// (repos.md section 3).
     #[test]
     fn a_claim_held_for_cpu_pressure_is_asked_again_until_it_is_taken() {
         let held = || {
@@ -1472,7 +1466,7 @@ mod tests {
             Err(CliError::Service("given back".to_string()))
         });
         assert_eq!(claimed, Claimed::Refused);
-        assert_eq!(asks, 3);
+        assert_eq!(asks, 1);
     }
 
     /// D-646-1: a claim still held for CPU pressure past the caller's cap
