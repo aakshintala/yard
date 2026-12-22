@@ -23,7 +23,6 @@ back "" 16 6 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "quirk" 348 400 26 12 bg=#e0e0e0 ink=#606060
 - "`yard wait --for flywheel` sleeps until a post arrives; do not loop on `yard read`" 16 432 296 20 bg=#e0e0e0 ink=#202020
 - "command" 322 436 52 12 bg=#e0e0e0 ink=#606060
-- "Message Flywheel" 28 748 116 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

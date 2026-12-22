@@ -24,7 +24,6 @@ back "" 16 6 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "10:31 · Alert" 314 400 60 12 bg=#e0e0e0 ink=#606060
 - "Box lane cap 3 → 4 while builds stay under 2 slots." 16 432 263 20 bg=#e0e0e0 ink=#202020
 - "08:00 · Decision" 289 436 85 12 bg=#e0e0e0 ink=#606060
-- "Message Flywheel" 28 748 116 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

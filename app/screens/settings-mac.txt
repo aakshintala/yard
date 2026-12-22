@@ -73,16 +73,15 @@ settings-picture "" 300 441 792 40 bg=#e0e0e0 ink=#202020 label="Your picture"
 - "16 settings" 992 567 56 12 bg=#e0e0e0 ink=#606060
 - "Files" 316 603 603 20 bg=#e0e0e0 ink=#202020
 - "240 MB of 4.7 GB used" 927 607 121 12 bg=#e0e0e0 ink=#606060
-- "Roles" 316 643 732 20 bg=#e0e0e0 ink=#202020
-- "The record" 300 673 792 32 bg=#e0e0e0 ink=#202020
-- "Answers recorded for you" 316 715 717 20 cut by the foot ink=#1a1c1fff
-- "4" 1041 719 7 12 cut by the foot ink=#606369ff
-- "Backups" 316 755 637 20 empty
-- "Last 2 Dec 14:00" 961 759 87 12 empty
-- "Stopping things" 300 785 792 32 empty
-- "Restart a role" 316 827 732 20 empty
-- "Stop a lane" 316 867 732 20 empty
-- "Restart the workers" 316 907 732 20 empty
+- "The record" 300 633 792 32 bg=#e0e0e0 ink=#808080
+- "Answers recorded for you" 316 675 717 20 bg=#e0e0e0 ink=#202020
+- "4" 1041 679 7 12 bg=#e0e0e0 ink=#202020
+- "Backups" 316 715 637 20 cut by the foot ink=#1a1c1fff
+- "Last 2 Dec 14:00" 961 719 87 12 cut by the foot ink=#606369ff
+- "Stopping things" 300 745 792 32 empty
+- "Restart a role" 316 787 732 20 empty
+- "Stop a lane" 316 827 732 20 empty
+- "Restart the workers" 316 867 732 20 empty
 settings-foot "" 300 672 792 40 bg=#e0e0e0 ink=#202020
 settings-version "" 316 680 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
 - "Yard 7.8.9" 328 682 61 20 bg=#e0e0e0 ink=#202020

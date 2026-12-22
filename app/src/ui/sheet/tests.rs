@@ -1,20 +1,21 @@
 use std::sync::Arc;
 
-use rune::{Runtime, TouchPhase};
+use rune::{Key, Runtime, TouchPhase};
 
 use super::*;
 use crate::fixtures::Fake;
-use crate::ui::when;
+use crate::ui::{channel, thread, when};
 use crate::ui_tests::{
-    KEPT, MAC, PHONE, compare, element, has, home_settled, kept, on_screen, read, runtime, tap, texts, until,
+    KEPT, MAC, PHONE, compare, element, has, home_settled, kept, on_screen, press as send_key, read,
+    runtime, tap, texts, until,
 };
 
 /// The fixtures' clock: 2 h after flywheel began what it says it is doing.
 const LATER: fn() -> i64 = || 1_796_219_760_000 + 7_230_000;
 
-/// `role`'s sheet on the device `size` stands for, read, at [`LATER`].
-fn sheet_on(fake: &Arc<Fake>, role: &'static str, size: (f32, f32)) -> Runtime<State> {
-    let mut rt = runtime(fake, kept(KEPT), size);
+/// `role`'s sheet on the phone, read, at [`LATER`].
+fn sheet(fake: &Arc<Fake>, role: &'static str) -> Runtime<State> {
+    let mut rt = runtime(fake, kept(KEPT), PHONE);
     rt.update(|st, _| home::refresh(st));
     until(&mut rt, home_settled);
     rt.update(move |st, _| {
@@ -26,8 +27,70 @@ fn sheet_on(fake: &Arc<Fake>, role: &'static str, size: (f32, f32)) -> Runtime<S
     rt
 }
 
-fn sheet(fake: &Arc<Fake>, role: &'static str) -> Runtime<State> {
-    sheet_on(fake, role, PHONE)
+/// Flywheel's Direct page, read, as the owner opens it from Home, at [`LATER`].
+fn direct_page(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = runtime(fake, kept(KEPT), size);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt.update(|st, _| st.device.now = LATER);
+    tap(&mut rt, "role-flywheel");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| {
+        st.open().any(|s| {
+            matches!(s, Screen::Channel(c) if c.place == Place::Role("flywheel".into())
+                && matches!(c.read, channel::Read::Ready))
+        })
+    });
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+/// Presses the name atop the Direct page and waits for the sheet's read.
+fn open_from_name(rt: &mut Runtime<State>) {
+    press(rt, "channel-about");
+    until(rt, settled);
+    rt.frame(1.0 / 60.0);
+}
+
+/// Whether the sheet is on top, and the name atop the Direct page shows pressed.
+fn shown_and_pressed(rt: &mut Runtime<State>) -> (bool, bool) {
+    // A frame for the poll that marks the name.
+    rt.frame(1.0 / 60.0);
+    read(rt, |st| {
+        let pressed = st
+            .open()
+            .any(|s| matches!(s, Screen::Channel(c) if c.about_open));
+        (matches!(st.top(), Screen::Sheet(_)), pressed)
+    })
+}
+
+/// A console whose Direct page with flywheel holds a message and its reply.
+fn talked() -> Arc<Fake> {
+    let fake = Arc::new(Fake::console());
+    let page = include_str!("../../../../yard/console/fixtures/direct/coordinator.json");
+    fake.serve("/api/direct/flywheel", page.replace("coordinator", "flywheel"));
+    fake
+}
+
+/// The conversation's texts and where they are.
+fn conversation(rt: &Runtime<State>) -> Vec<(String, [f32; 4])> {
+    let [x, y, w, h] = element(rt, "channel-list").expect("the conversation").rect;
+    on_screen(rt)
+        .into_iter()
+        .filter_map(|e| Some((e.text?, e.rect)))
+        .filter(|(t, r)| !t.is_empty() && r[0] >= x && r[0] < x + w && r[1] >= y && r[1] < y + h)
+        .collect()
+}
+
+fn back(rt: &mut Runtime<State>) {
+    rt.update(|st, _| crate::ui::back(st));
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn thread_read(id: u64) -> impl Fn(&State) -> bool {
+    move |st| matches!(st.top(), Screen::Thread(t) if t.id == id && matches!(t.read, thread::Read::Ready(_)))
 }
 
 fn press(rt: &mut Runtime<State>, key: &str) {
@@ -115,7 +178,6 @@ fn a_working_roles_sheet_has_a_head_now_waiting_on_and_four_tabs_opening_on_toda
             "t-58's plan",
             "Today",
             "D-56-1: hold t-56 until t-38 lands: both touch the dispatcher.",
-            "Message Flywheel",
         ],
     );
     assert!(rt
@@ -348,9 +410,10 @@ fn threads_that_could_not_be_read_say_so_and_the_rest_shows() {
 }
 
 #[test]
-fn a_thread_opens_and_message_opens_the_direct_conversation() {
+fn a_thread_opens_and_the_sheet_has_no_message_button() {
     let fake = Arc::new(Fake::console());
     let mut rt = sheet(&fake, "flywheel");
+    assert!(!has(&rt, "sheet-message"));
     press(&mut rt, "sheet-tab-threads");
     assert_eq!(
         keys(&rt, "sheet-thread-"),
@@ -362,13 +425,110 @@ fn a_thread_opens_and_message_opens_the_direct_conversation() {
         &mut rt,
         |st| matches!(st.top(), Screen::Thread(t) if t.id == 215)
     ));
+}
 
-    let mut rt = sheet(&fake, "flywheel");
-    press(&mut rt, "sheet-message");
+#[test]
+fn under_900_points_the_name_opens_the_sheet_as_a_screen_and_back_returns() {
+    let fake = talked();
+    let mut rt = direct_page(&fake, PHONE);
+    let before = conversation(&rt);
+    assert!(!before.is_empty());
+    open_from_name(&mut rt);
+    assert!(has(&rt, "back") && !has(&rt, "sheet-close"));
+    assert!(!has(&rt, "channel-list"), "the sheet is its own screen");
+    press(&mut rt, "back");
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(shown_and_pressed(&mut rt), (false, false));
+    assert_eq!(conversation(&rt), before);
+}
+
+#[test]
+fn on_a_wide_window_the_sheet_opens_beside_the_page_until_the_name_close_or_escape() {
+    let fake = talked();
+    let mut rt = direct_page(&fake, MAC);
+    let before = conversation(&rt);
+    assert!(!before.is_empty());
+    for shut in ["channel-about", "sheet-close", "escape"] {
+        open_from_name(&mut rt);
+        assert_eq!(shown_and_pressed(&mut rt), (true, true), "{shut}");
+        assert!(has(&rt, "sheet-close") && !has(&rt, "back"));
+        assert!(!conversation(&rt).is_empty(), "the conversation stays");
+        assert!(has(&rt, "compose-text"), "and can be written in");
+        match shut {
+            "escape" => send_key(&mut rt, Key::Escape),
+            key => press(&mut rt, key),
+        }
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(shown_and_pressed(&mut rt), (false, false), "{shut}");
+        assert_eq!(conversation(&rt), before, "{shut}");
+    }
+}
+
+#[test]
+fn a_thread_of_the_direct_page_goes_over_the_sheet_and_closing_it_brings_the_sheet_back() {
+    let fake = Arc::new(Fake::console());
+    // The console's thread 215, as a Direct thread of flywheel's.
+    let thread = include_str!("../../../../yard/console/fixtures/topics/215.json");
+    fake.serve(
+        "/api/topics/215",
+        thread.replace("\"direct_role\": null", "\"direct_role\": \"flywheel\""),
+    );
+    for size in [PHONE, MAC] {
+        let mut rt = direct_page(&fake, size);
+        open_from_name(&mut rt);
+        press(&mut rt, "sheet-tab-threads");
+        press(&mut rt, "sheet-thread-215");
+        until(&mut rt, thread_read(215));
+        for _ in 0..40 {
+            rt.frame(1.0 / 60.0);
+        }
+        back(&mut rt);
+        assert!(read(&mut rt, |st| matches!(
+            st.top(),
+            Screen::Sheet(s) if s.tab == Tab::Threads
+        )));
+    }
+}
+
+/// D-1426-1: a thread homed in a channel opens there, and the Direct page keeps its sheet.
+#[test]
+fn back_from_a_channels_thread_returns_to_the_direct_page_with_the_sheet_on_its_tab() {
+    let fake = Arc::new(Fake::console());
+    fake.serve(
+        "/api/topics?state=any&role=flywheel",
+        page(50..51, None),
+    );
+    let mut rt = direct_page(&fake, MAC);
+    open_from_name(&mut rt);
+    press(&mut rt, "sheet-tab-threads");
+    press(&mut rt, "sheet-thread-50");
+    until(&mut rt, thread_read(50));
+    until(&mut rt, |st| {
+        st.open().any(|s| {
+            matches!(s, Screen::Channel(c) if matches!(c.place, Place::Channel(..)))
+        })
+    });
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(read(&mut rt, |st| !st
+        .open()
+        .any(|s| matches!(s, Screen::Sheet(_)))));
+
+    // The thread closes first, then the channel gives way to the Direct page.
+    back(&mut rt);
+    back(&mut rt);
+    until(&mut rt, settled);
+    assert_eq!(shown_and_pressed(&mut rt), (true, true));
     assert!(read(&mut rt, |st| matches!(
         st.top(),
-        Screen::Channel(c) if c.place == Place::Role("flywheel".into())
+        Screen::Sheet(s) if s.role == "flywheel" && s.tab == Tab::Threads
     )));
+    assert!(has(&rt, "sheet-thread-50"));
 }
 
 #[test]
@@ -433,7 +593,8 @@ fn the_tabs_stay_on_one_line_with_three_digit_counts_at_the_largest_text_size() 
 fn the_sheet_is_drawn_on_the_phone_and_the_mac() {
     let fake = Arc::new(Fake::console());
     for (size, name) in [(PHONE, "sheet-phone"), (MAC, "sheet-mac")] {
-        let mut rt = sheet_on(&fake, "flywheel", size);
+        let mut rt = direct_page(&fake, size);
+        open_from_name(&mut rt);
         compare(&mut rt, name);
         press(&mut rt, "sheet-tab-threads");
         compare(&mut rt, &format!("{name}-threads"));

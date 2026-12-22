@@ -79,11 +79,12 @@ pub(super) fn thread(screen: &Screen) -> bool {
 }
 
 /// Whether `screen` opens in the rail on a wide window: a thread, a report beside Reports'
-/// list (app.md, "Reports"), or a channel's shelf (app.md, "The shelf").
+/// list (app.md, "Reports"), a channel's shelf (app.md, "The shelf") or a role's sheet
+/// (console-api.md, "A role's sheet").
 pub(super) fn rail(screen: &Screen) -> bool {
     matches!(
         screen,
-        Screen::Thread(_) | Screen::Report(_) | Screen::Shelf(_)
+        Screen::Thread(_) | Screen::Report(_) | Screen::Shelf(_) | Screen::Sheet(_)
     )
 }
 
@@ -126,11 +127,16 @@ pub fn open_place(st: &mut State, screen: Screen) {
 }
 
 /// Opens a thread, a report or a shelf: in place of one already open, else over what is drawn.
-/// A thread opened from a shelf goes over it, so closing the thread brings the shelf back.
+/// A thread opened from a shelf or over a role's sheet goes over it, so closing the thread
+/// brings the shelf or sheet back.
 pub fn open_thread(st: &mut State, screen: Screen) {
     home::cancel_inbox(st);
-    let over_shelf = matches!(st.top(), Screen::Shelf(_)) && !matches!(screen, Screen::Shelf(_));
-    if rail(st.top()) && !over_shelf {
+    let over = match st.top() {
+        Screen::Shelf(_) => !matches!(screen, Screen::Shelf(_)),
+        Screen::Sheet(_) => thread(&screen),
+        _ => false,
+    };
+    if rail(st.top()) && !over {
         let id = st.next;
         st.next += 1;
         st.screens.push((id, screen));

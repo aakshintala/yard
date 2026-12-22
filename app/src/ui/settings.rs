@@ -366,8 +366,7 @@ fn running(read: Option<&Read>, k: &Kit) -> El {
             )
             .on_press(open_section(Kind::Limits)),
         )
-        .child(line("settings-files".into(), "Files", files, false, k).on_press(open_section(Kind::Files)))
-        .child(line("settings-roles".into(), "Roles", None, false, k).on_press(open_section(Kind::Roles)));
+        .child(line("settings-files".into(), "Files", files, false, k).on_press(open_section(Kind::Files)));
     out
 }
 
@@ -652,7 +651,6 @@ pub(super) mod tests {
             ("settings-models", "section"),
             ("settings-limits", "section"),
             ("settings-files", "section"),
-            ("settings-roles", "section"),
             ("settings-answers", "section"),
             ("settings-backups", "section"),
             ("settings-restart-role", "act"),
@@ -1010,23 +1008,6 @@ pub(super) mod tests {
         assert!(!has(&rt, "confirm-send-D-131-1") && !has(&rt, "confirm-error"));
         assert!(!has(&rt, "confirm-D-131-1-no"), "a retracted answer has no button");
         assert!(texts(&rt).contains(&"Not what I said".to_owned()), "{:?}", texts(&rt));
-    }
-
-    #[test]
-    fn a_role_opens_its_sheet_and_a_role_with_no_direct_row_is_listed() {
-        let fake = Arc::new(Fake::console());
-        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
-        nav["roles"]["scout"] = json!({"mark": {"glyph": "key", "colour": "green"}, "picture": null});
-        fake.serve("/api/nav", nav.to_string());
-        let mut rt = settings(&fake);
-        reach(&mut rt, "settings-roles");
-        click(&mut rt, "settings-roles");
-        assert!(has(&rt, "settings-role-scout"), "a role with a mark and no Direct row");
-        compare(&mut rt, "section-roles-phone");
-        click(&mut rt, "settings-role-surveyor");
-        // The role's sheet (console-api.md, "A role's sheet"), not the Direct conversation page.
-        until(&mut rt, |st| matches!(st.top(), Screen::Sheet(s) if s.role == "surveyor"));
-        assert!(has(&rt, "sheet") && !has(&rt, "channel"));
     }
 
     #[test]

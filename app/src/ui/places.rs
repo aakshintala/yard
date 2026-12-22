@@ -7,7 +7,7 @@
 //! was. Search and Settings open over the place and keep the thread. A thread opened by a route
 //! (a link, search, Next thread that needs you) moves to its home with the thread beside it. On
 //! iPhone, one screen at a time, a move closes the thread and nothing is opened again: Back
-//! walks the stack.
+//! walks the stack. A role's page keeps its open sheet the same way, under the thread.
 
 use std::collections::HashMap;
 
@@ -70,6 +70,8 @@ pub(super) struct Places {
     here: Option<Spot>,
     /// The thread each place had open when it was left, by [`Spot::key`]; for the session.
     kept: HashMap<String, Screen>,
+    /// The sheet each role's page had open when it was left, by the role; for the session.
+    sheets: HashMap<String, Screen>,
     /// The places left on a wide window, the last one left last: Back returns to it.
     left: Vec<Spot>,
     /// Back is opening the place it returns to: the place left is not added to `left`.
@@ -133,6 +135,7 @@ pub(super) fn stash(st: &mut State) {
     if pending {
         st.places.homing = None;
     }
+    keep_sheet(st);
     drop(st.nav.pop_to_root());
     st.nav.settle();
     // With no thread open, what the place kept stays: a page over it (a ticket's) held it.
@@ -143,6 +146,49 @@ pub(super) fn stash(st: &mut State) {
         drop(st.places.kept.insert(here.key(), screen));
     }
     st.prune();
+}
+
+/// On a wide window, takes an open role's sheet for its page, before the stack is cleared. A
+/// stub that the clearing drops stands in its place on the stack.
+fn keep_sheet(st: &mut State) {
+    if !wide(st) {
+        return;
+    }
+    let open = st.nav.entries().to_vec();
+    let kept = st.screens.iter_mut().find_map(|(id, screen)| match screen {
+        Screen::Sheet(s) if open.contains(id) => {
+            let role = s.role.clone();
+            let gone = Screen::Stub(super::stub::Stub::new(""));
+            Some((role, std::mem::replace(screen, gone)))
+        }
+        _ => None,
+    });
+    if let Some((role, screen)) = kept {
+        drop(st.places.sheets.insert(role, screen));
+    }
+}
+
+/// Opens a kept sheet of `role` again, under the thread on top if one is.
+fn restore_sheet(st: &mut State, role: &str) {
+    let Some(screen) = st.places.sheets.remove(role) else {
+        return;
+    };
+    if st.open().any(|s| matches!(s, Screen::Sheet(_))) {
+        return;
+    }
+    let thread = open_thread(st).filter(|id| id == st.nav.top());
+    if thread.is_some() {
+        let _ = st.nav.pop();
+    }
+    let id = st.next;
+    st.next += 1;
+    st.screens.push((id, screen));
+    drop(st.nav.push_at(id, st.clock));
+    if let Some(thread) = thread {
+        drop(st.nav.push_at(thread, st.clock));
+    }
+    st.nav.settle();
+    super::sheet::revive(st, role);
 }
 
 /// The screen `id`, taken out of the screens once the stack no longer holds it.
@@ -156,9 +202,11 @@ fn take(st: &mut State, id: u64) -> Option<Screen> {
 /// to. Choosing the place already there, or a screen that opens over it, is no move.
 pub(super) fn leave(st: &mut State, screen: &Screen) -> bool {
     let Some(to) = Spot::of(screen) else {
+        keep_sheet(st);
         return false;
     };
     let here = st.places.here.clone();
+    keep_sheet(st);
     if here.as_ref().is_some_and(|h| h.key() == to.key()) {
         return false;
     }
@@ -194,7 +242,16 @@ pub(super) fn arrive(st: &mut State, to: Option<Spot>) {
         return;
     };
     let key = to.key();
+    let role = match &to {
+        Spot::Channel(Place::Role(role)) => Some(role.clone()),
+        _ => None,
+    };
     st.places.here = Some(to);
+    if let Some(role) = role
+        && wide(st)
+    {
+        restore_sheet(st, &role);
+    }
     if open_thread(st).is_some() {
         // A thread carried here, or kept on choosing the place again, is now its thread.
         drop(st.places.kept.remove(&key));
@@ -244,7 +301,9 @@ pub(super) fn hold(st: &mut State) {
 
 /// After Back: the place on top opens the thread it kept, if it has one.
 pub(super) fn returned(st: &mut State) {
-    let to = Spot::of(st.top());
+    // A role's sheet on top is beside its page: the page is the place.
+    let top = st.open().filter(|s| !matches!(s, Screen::Sheet(_))).last();
+    let to = top.and_then(Spot::of);
     if to.is_some() {
         arrive(st, to);
     }

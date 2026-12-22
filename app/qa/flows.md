@@ -44,6 +44,8 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
 4. `swipe entry-<id> 100` (shot).
    - Expected: a swipe right replies, commits past 64 points, and opens the message's thread with its reply box (app.md:63, app.md:312); no visible Reply control on iPhone (app.md:63). The thread is rooted at that message, not another (app.md:312, t-1017).
 5. `type reply-box Got it\n`, `back` (shot). Drawing: `direct-sent-phone.txt`.
+6. `tap channel-about` (shot), then `back`.
+   - Expected: the pill with the role's name opens its sheet as a screen of its own, and `back` returns to the conversation where it was left (console-api.md, A role's sheet). Drawing: `sheet-phone.txt`.
 
 ## 5. Question cards
 
@@ -63,7 +65,7 @@ A step written `tap "Text size"` taps the element whose `label` is that text: re
    - "Hidden channels" (api.md:1808);
    - "Your picture" (`picture-set-phone.txt`);
    - "Models", "Limits and timeouts": values edited with their own control, never a free text field (api.md:1816-1818; `section-models-phone.txt`, `section-limits-phone.txt`, `setting-phone.txt`);
-   - "Files", "Roles" (`section-files-phone.txt`, `section-roles-phone.txt`);
+   - "Files" (`section-files-phone.txt`);
    - "Answers recorded for you": the confirm card (app.md:332; `section-answers-phone.txt`);
    - "Backups" (`section-backups-phone.txt`);
    - "Restart a role", "Stop a lane", "Restart the workers": each a sheet, the last two red (api.md:1811; `stop-lane-phone.txt`). Close each sheet with `back`, which dismisses an open sheet, without confirming.

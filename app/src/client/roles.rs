@@ -1,4 +1,4 @@
-//! `GET /api/roles/{name}`: a role's status sheet, which Settings' Roles opens (console-api.md,
+//! `GET /api/roles/{name}`: a role's status sheet, which a role's Direct page opens (console-api.md,
 //! "A role's sheet"); and the threads it has with the owner, `GET /api/topics?state=any&role=<name>`.
 
 use serde::Deserialize;
