@@ -633,12 +633,12 @@ fn the_rendered_preamble_says_how_to_give_gh_a_token() {
     let brief = brief_with(&store, &Role::default(), &format!("post:{}", note.id));
     let preamble = part(&brief, "How an activation works");
     for said in [
-        "Set `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`",
+        "`GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`",
         "1-hour token",
-        "for repos naming your role",
+        "for repos naming the role",
         "(chief: all; identities.md §5)",
         "Never print or write it to a post, log or file.",
-        "Plain git needs none.",
+        "No git token.",
     ] {
         assert!(preamble.contains(said), "{said}\n{preamble}");
     }
