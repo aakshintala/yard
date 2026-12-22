@@ -186,10 +186,32 @@ impl GitHub for LiveGitHub {
         Ok(())
     }
 
-    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
+    fn find_pr(
+        &self,
+        repo: &str,
+        branch: &str,
+        created_since: Option<Timestamp>,
+    ) -> Result<Option<PrNumber>, PortError> {
         let pulls = self.pulls(repo, branch, "all")?;
-        let open = pulls.iter().find(|pull| pull.state == "open");
-        Ok(open.or(pulls.first()).map(|pull| PrNumber(pull.number)))
+        let mut eligible = Vec::new();
+        for pull in pulls {
+            if let Some(since) = created_since {
+                let stamp = pull
+                    .created_at
+                    .as_deref()
+                    .and_then(crate::store::parse_stamp)
+                    .ok_or_else(|| PortError::Failed {
+                        port: "GitHub",
+                        message: format!("PR #{} has no readable creation time", pull.number),
+                    })?;
+                if stamp.0 < since.0.div_euclid(1_000) * 1_000 {
+                    continue;
+                }
+            }
+            eligible.push(pull);
+        }
+        let open = eligible.iter().find(|pull| pull.state == "open");
+        Ok(open.or(eligible.first()).map(|pull| PrNumber(pull.number)))
     }
 
     /// Three calls: the PR, then the check runs and the commit statuses on
