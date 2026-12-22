@@ -74,7 +74,7 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let mut due = Vec::new();
         for (id, role, away) in alerts {
-            if !self.reachable(&role, away.as_deref())? {
+            if !self.reachable(&role, away.as_deref())? && !self.backup_alert_over(id)? {
                 due.push((
                     id,
                     format!("{} would have had this and is not running.", cap(&role)),
@@ -178,7 +178,10 @@ impl Store {
     /// The owner's card `card` of an alert that just ended, when no other
     /// alert it stands for is open: a card for several alerts closes with
     /// the last of them.
-    pub(super) fn owner_card_done(&self, card: Option<i64>) -> Result<Option<i64>, StoreError> {
+    pub(in crate::store) fn owner_card_done(
+        &self,
+        card: Option<i64>,
+    ) -> Result<Option<i64>, StoreError> {
         let Some(card) = card else {
             return Ok(None);
         };
