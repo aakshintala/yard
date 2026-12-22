@@ -40,6 +40,8 @@
     {
       "id": 10,
       "at": 1796209800000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "note",
       "text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
@@ -70,6 +72,8 @@
     {
       "id": 11,
       "at": 1796209920000,
+      "revision": 1,
+      "edited": false,
       "sender": "yardd",
       "kind": "event",
       "text": "Surveyor put this in Identities and added design.",
@@ -95,6 +99,8 @@
     {
       "id": 12,
       "at": 1796210040000,
+      "revision": 1,
+      "edited": false,
       "sender": "design",
       "kind": "reply",
       "text": "The prompt proves your device made one approval. The roles' sessions run as the same user that owns yard's records, so a session that set out to forge an answer would not go through the console at all.\n\nSign-in by passkey stays. <img src=\"https://example.invalid/x.png\"> <script>alert(1)</script> is how a page would try to load more, and this one does not. Nor do ![a diagram](https://example.invalid/d.png), [run it](javascript:alert(1)) or [open it](data:text/html,hi).",
@@ -151,6 +157,8 @@
     {
       "id": 13,
       "at": 1796210460000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "reply",
       "text": "Yes, drop the per-answer touch.",
@@ -203,6 +211,8 @@
     {
       "id": 14,
       "at": 1796211600000,
+      "revision": 1,
+      "edited": false,
       "sender": "design",
       "kind": "reply",
       "text": "Written up as a design change. I've asked switchyard, flywheel and coordinator one question each.\n\n| Role | Asked | Why it matters to the change |\n|---|---|---|\n| switchyard | Can an agent drive a browser that is signed in to the console? | It runs the machines the agents use, and knows which of them keep a signed-in browser open through a working day |\n| flywheel | Should Resume ask again after a paused reason? | It runs the pause and resume buttons every day |\n| coordinator | Can the merge wait for your answer? | It holds the merge |\n\n- Changed\n  - identities.md, section 4\n  - the console's answer path\n- Unchanged: sign-in by passkey\n\n```\nyard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"\n```\n\nThe change: https://example.com/pull/118",
@@ -232,6 +242,8 @@
     {
       "id": 15,
       "at": 1796212320000,
+      "revision": 1,
+      "edited": false,
       "sender": "flywheel",
       "kind": "reply",
       "text": "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red.",
@@ -257,6 +269,8 @@
     {
       "id": 16,
       "at": 1796212680000,
+      "revision": 1,
+      "edited": false,
       "sender": "switchyard",
       "kind": "reply",
       "text": "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See https://example.com/notes and #12.",
@@ -282,6 +296,8 @@
     {
       "id": 17,
       "at": 1796212920000,
+      "revision": 1,
+      "edited": false,
       "sender": "yardd",
       "kind": "event",
       "text": "Coordinator reviewed the change and is holding the merge for your answer.",
@@ -307,6 +323,8 @@
     {
       "id": 18,
       "at": 1796213160000,
+      "revision": 1,
+      "edited": false,
       "sender": "design",
       "kind": "question",
       "text": "Keep the touch off, given the browser gap?",

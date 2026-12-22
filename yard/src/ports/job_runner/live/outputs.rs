@@ -311,5 +311,35 @@ fn finish_with_hook(
     result
 }
 
+/// Read a kept local output without following replaced directories or entries.
+pub fn read_local(dir: &Path, name: &str) -> io::Result<Vec<u8>> {
+    if !safe_output_name(name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid output name",
+        ));
+    }
+    let root = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(dir)?;
+    let out = named(&root, "out", libc::O_RDONLY | libc::O_DIRECTORY)?;
+    let mut file = named(&out, name, libc::O_RDONLY)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+pub(crate) fn finish_for_test(dir: &Path, limits: &OutputLimits) -> io::Result<()> {
+    finish(dir, limits, Some(root_identity(dir)?))
+}
+
 #[cfg(test)]
 mod tests;

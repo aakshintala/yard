@@ -1019,6 +1019,8 @@ fn post_json(
         "sender": post.sender,
         "kind": post.kind.word(),
         "text": text_of(post),
+        "revision": post.revision,
+        "edited": post.edited,
         "repo": post.decision.as_ref().and_then(|reach| reach.repo.clone()),
         "headline": post.headline(),
         "tags": post.tags,

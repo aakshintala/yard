@@ -267,11 +267,11 @@ pub use pictures::{
 };
 pub use posts::{
     BETWEEN_PAGE, BetweenPage, DmMarks, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE,
-    NewPost, OWNER, Post, PostActivation, PostFilter, PostKind, QuestionBody, QuestionDiff,
-    QuestionOption, Silent, TEMPLATE_HEADLINE_CHARS, TEMPLATE_LINE_CHARS, TEMPLATE_LINES,
-    TEMPLATE_TEXT_BYTES, Topic, Unstarted, check_headline, check_title, first_line, fit_headline,
-    fit_template, fit_text, headed, outside_comments_headline, post_activations, red_main_title,
-    replaced_text_headline, resolves,
+    NewPost, OWNER, POST_EDITED, Post, PostActivation, PostEdit, PostFilter, PostKind, PostVersion,
+    QuestionBody, QuestionDiff, QuestionOption, Silent, TEMPLATE_HEADLINE_CHARS,
+    TEMPLATE_LINE_CHARS, TEMPLATE_LINES, TEMPLATE_TEXT_BYTES, Topic, Unstarted, check_headline,
+    check_title, first_line, fit_headline, fit_template, fit_text, headed,
+    outside_comments_headline, post_activations, red_main_title, replaced_text_headline, resolves,
 };
 pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};
 pub use question_card::{ANSWER_MAX_BYTES, CardAnswer, QuestionCard};
@@ -809,6 +809,8 @@ pub(crate) mod testing {
                 card: None,
                 card_text: None,
                 card_answer: None,
+                revision: 1,
+                edited: false,
             })
             .unwrap()
     }

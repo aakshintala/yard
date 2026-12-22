@@ -395,7 +395,12 @@ impl Facts {
                     close_parked = false;
                 }
                 Event::IssueReopened { .. } => {}
+                Event::BuildMainRefreshed { commit } => {
+                    facts.build_refresh_pending = true;
+                    facts.head = Some(commit.clone());
+                }
                 Event::Built { commit, .. } => {
+                    facts.build_refresh_pending = false;
                     facts.answering = None;
                     facts.rerun_unchanged = false;
                     facts.recheck = false;

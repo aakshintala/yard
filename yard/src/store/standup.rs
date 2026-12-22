@@ -962,6 +962,8 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            revision: 1,
+            edited: false,
         })?;
         Ok(())
     }
@@ -1125,6 +1127,8 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            revision: 1,
+            edited: false,
         })?;
         let roles: Vec<String> = self.routing.activating.keys().cloned().collect();
         for role in &roles {
@@ -1738,6 +1742,8 @@ impl Store {
                 card: None,
                 card_text: None,
                 card_answer: None,
+                revision: 1,
+                edited: false,
             })?;
         }
         tx.commit()?;

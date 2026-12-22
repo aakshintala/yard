@@ -161,7 +161,80 @@ fn the_host_check_runs_during_the_ci_wait_and_the_merge_takes_its_receipt() {
     assert_eq!(mac.checks().len(), 1, "run again at the merge");
 }
 
-/// What the check applies to is the pushed head's diff, not the worktree's:
+/// A queued host check cannot hide red CI, even when another ticket blocks
+/// the eventual merge.
+#[test]
+fn red_ci_reaches_repair_with_an_unplaced_host_check_and_open_blocker() {
+    let world = World::new();
+    let mac = Mac::new();
+    mac.queued.set(true);
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let blocker = world.ticket(TicketKind::Task, &[]);
+    let conductor = checked_on(&world, &mac, "test-host");
+    let _ = conductor.run(ticket).unwrap();
+    world.store.block(ticket, blocker).unwrap();
+    let pushed = world.git.pushed().last().unwrap().clone();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot_at(&pushed, CheckState::Failed, 1),
+        )
+        .unwrap();
+    let _ = conductor.run(ticket).unwrap();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot_at(&pushed, CheckState::Failed, 2),
+        )
+        .unwrap();
+    let _ = conductor.run(ticket).unwrap();
+    let record = world.record(ticket);
+    assert!(record.contains(&"wait_ci.failed".to_string()), "{record:?}");
+    assert!(record.contains(&"fix.done".to_string()), "{record:?}");
+    assert!(!record.contains(&"merge.done".to_string()), "{record:?}");
+}
+
+/// A blocker added after the PR was opened holds its merge until removed.
+#[test]
+fn a_blocker_added_after_the_pr_holds_only_its_merge() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let blocker = world.ticket(TicketKind::Task, &[]);
+    let conductor = checked_on(&world, &mac, "test-host");
+    let _ = conductor.run(ticket).unwrap();
+    world.store.block(ticket, blocker).unwrap();
+    let pushed = world.git.pushed().last().unwrap().clone();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+        )
+        .unwrap();
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(
+        matches!(
+            outcome,
+            Outcome::Wait {
+                step: Step::Merge,
+                on: Wait::Blockers(_)
+            }
+        ),
+        "{outcome:?}"
+    );
+    assert!(world.record(ticket).contains(&"wait_ci.done".to_string()));
+    assert!(!world.record(ticket).contains(&"merge.done".to_string()));
+    world.store.unblock(ticket, blocker).unwrap();
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+}
+
+/// What the check applies to is the pushed head's own diff, not the worktree's:
 /// a worktree that has moved off the push, with no app change at its head,
 /// still gets the check for a push that changed `app/` (F-4594).
 #[test]

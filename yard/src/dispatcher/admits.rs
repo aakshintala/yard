@@ -15,7 +15,8 @@ use super::*;
 /// has not registered since yardd started (a close there waits; a ticket
 /// `yard host forget` took from its host is local, and never waits on one),
 /// while a park or a spend stop has no release after it, or while it has an open
-/// blocker and no close request, held or not. A ticket its host does not
+/// blocker on a ticket without a pushed head, unless a
+/// close is requested. A ticket its host does not
 /// hold needs a free lane on that host and no sweep sharing its repo (a
 /// red main holds no start; its marked fix may take a lane over the cap,
 /// under the worker's `capacity`); a held ticket that was unparked and has not run since needs a
@@ -141,11 +142,11 @@ pub fn admission(
     if store.is_held(id)? && !closing {
         return Ok(Err(Refusal::Held(id)));
     }
-    // A blocked ticket waits behind its blocker whether this host holds it
-    // or not; only a close runs past its blockers (#268).
+    // A blocker keeps a ticket without a pushed head out. Once it has one,
+    // its passes continue and only the merge waits.
     if !closing {
         let blockers = store.open_blockers(id)?;
-        if !blockers.is_empty() {
+        if !blockers.is_empty() && !store.blocker_allows_pass(id)? {
             return Ok(Err(Refusal::Blocked { id, by: blockers }));
         }
     }

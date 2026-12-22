@@ -252,6 +252,8 @@ pub struct Facts {
     pub ready_retried: bool,
     /// The pushed commit and GitHub's message of the last refusal.
     pub refused: Option<(CommitSha, String)>,
+    /// A build's preflight refreshed main; this head is not a build result.
+    pub build_refresh_pending: bool,
     /// A merge of main that conflicted and was sent to a fix job, not yet
     /// repaired or parked: the next pass waits on or judges that job.
     pub merge_repair: Option<MergeRepair>,

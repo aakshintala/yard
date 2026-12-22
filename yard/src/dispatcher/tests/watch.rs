@@ -471,6 +471,7 @@ fn watch_after(watched: &mut Watched, minutes: u64) {
 fn a_merge_held_ticket_is_not_a_stall() {
     let waits = [
         Wait::MergeHeld("held by admin: ship order".into()),
+        Wait::Blockers("waiting for t-1".into()),
         Wait::Overlap("t-1 is ahead".into()),
         Wait::SecondReview("surveyor has not approved".into()),
     ];

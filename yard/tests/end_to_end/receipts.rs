@@ -1,6 +1,117 @@
 use super::*;
 
 #[test]
+fn build_starts_on_main_that_moved_after_claim() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .git
+        .set_merge_main_after(1, MergeMain::Merged(sha("blocker-merge")));
+
+    world.run(ticket);
+    let baseline = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "build.baseline")
+        .expect("build started and recorded its baseline");
+    assert_eq!(
+        baseline.payload["head"], "blocker-merge",
+        "the build must start after merging the newly advanced main"
+    );
+}
+
+#[test]
+fn a_claimed_ticket_starts_its_build_on_the_merged_blocker() {
+    let world = World::new();
+    let blocker = world.ticket(TicketKind::Task, &[]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.store.claim(ticket, "lane-a", LEASE).unwrap();
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    world.git.merge_main(&worktree).unwrap();
+    let claimed = Event::Claimed {
+        holder: "lane-a".to_string(),
+        worktree: worktree.clone(),
+    };
+    let (name, payload) = claimed.to_record().unwrap();
+    world.store.append_event(ticket, &name, &payload).unwrap();
+    world.store.block(ticket, blocker).unwrap();
+    world.store.close_ticket(blocker).unwrap();
+    world
+        .git
+        .set_merge_main(MergeMain::Merged(sha("blocker-merge")));
+
+    world.run(ticket);
+    let events = world.store.events(ticket).unwrap();
+    let baseline = events
+        .iter()
+        .find(|event| event.name == "build.baseline")
+        .unwrap();
+    let start = sha(baseline.payload["head"].as_str().unwrap());
+    assert!(
+        world
+            .git
+            .is_ancestor(&worktree, &sha("blocker-merge"), &start)
+            .unwrap()
+    );
+}
+
+#[test]
+fn build_refresh_conflict_is_repaired_before_the_build() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.git.set_merge_main_after(
+        1,
+        MergeMain::Conflict {
+            main: sha("blocker-merge"),
+            paths: vec!["src/widget.rs".to_string()],
+        },
+    );
+
+    world.run(ticket);
+    let events = world.store.events(ticket).unwrap();
+    let repair = events
+        .iter()
+        .position(|event| event.name == "merge.repaired")
+        .unwrap();
+    let baseline = events
+        .iter()
+        .position(|event| event.name == "build.baseline")
+        .unwrap();
+    assert!(repair < baseline);
+    let start = sha(events[baseline].payload["head"].as_str().unwrap());
+    let parents = world.git.parents(&world.worktree(ticket), &start).unwrap();
+    assert!(parents.contains(&sha("blocker-merge")), "{parents:?}");
+    assert_eq!(
+        world
+            .job_kinds()
+            .iter()
+            .filter(|kind| **kind == JobKind::Build)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn build_with_current_main_does_not_create_a_refresh_merge() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.run(ticket);
+    let events = world.store.events(ticket).unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.name == "build.main_refreshed")
+    );
+    let baseline = events
+        .iter()
+        .find(|event| event.name == "build.baseline")
+        .unwrap();
+    assert_eq!(baseline.payload["head"], "c0");
+}
+
+#[test]
 fn a_check_recovered_after_a_restart_writes_no_receipt_for_the_command_now_configured() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -178,10 +289,10 @@ fn a_check_failed_on_the_branch_alone_or_by_a_compile_error_sends_the_build_back
     }
 }
 
-/// Main moves on once the claim, which merges main itself, is done: from
-/// then on merging main gives `merge`.
+/// Main moves after both the claim and the build's preflight, so later
+/// checks and merges still exercise a branch that went stale after building.
 pub(super) fn main_moves_after_the_claim(world: &World, merge: MergeMain) {
-    world.git.set_merge_main_after(1, merge);
+    world.git.set_merge_main_after(2, merge);
 }
 
 /// A branch behind main fails a test main has fixed: main is merged in and

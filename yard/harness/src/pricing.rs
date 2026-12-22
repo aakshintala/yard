@@ -1,9 +1,15 @@
 //! Cost for a run whose harness reported none, from its token counts and a
 //! price per model.
 //!
-//! `cost` is copied from aakshintala/delegate `src/pricing.rs`
-//! (`compute_cost`), and the prices are the Claude rows of its
-//! `config/models.json`, at commit d49f502d038d0eb01c0abac6388e2f7387591f8e.
+//! Prices are standard short-context API rates, per million tokens, from:
+//! - https://developers.openai.com/api/docs/models/gpt-6-luna
+//! - https://developers.openai.com/api/docs/models/gpt-6.1-terra
+//! - https://developers.openai.com/api/docs/models/gpt-6.1-sol
+//! - https://opencode.ai/inference/go/v1/models
+//! - https://platform.claude.com/docs/en/about-claude/pricing
+//!
+//! Cache writes use the short retention rate. Usage totals lack the per-call
+//! context, time and retention needed for variable rates, so these are estimates.
 
 use crate::Usage;
 
@@ -16,7 +22,90 @@ pub struct Price {
     pub cache_write: f64,
 }
 
-const PRICES: [(&str, Price); 3] = [
+const PRICES: &[(&str, Price)] = &[
+    (
+        "gpt-6-luna",
+        Price {
+            input: 0.1,
+            output: 0.5,
+            cache_read: 0.01,
+            cache_write: 0.125,
+        },
+    ),
+    (
+        "gpt-6.1-terra",
+        Price {
+            input: 1.0,
+            output: 5.0,
+            cache_read: 0.05,
+            cache_write: 1.25,
+        },
+    ),
+    (
+        "gpt-6.1-sol",
+        Price {
+            input: 2.0,
+            output: 10.0,
+            cache_read: 0.1,
+            cache_write: 2.5,
+        },
+    ),
+    (
+        "opencode-go/gpt-6-luna",
+        Price {
+            input: 0.1,
+            output: 0.5,
+            cache_read: 0.01,
+            cache_write: 0.125,
+        },
+    ),
+    // OpenCode publishes no cache-write price for these two. Nonzero writes
+    // are rejected in `cost`, rather than silently priced at zero.
+    (
+        "opencode-go/deepseek-v4.1-flash",
+        Price {
+            input: 0.15,
+            output: 0.6,
+            cache_read: 0.003,
+            cache_write: 0.0,
+        },
+    ),
+    (
+        "opencode-go/glm-5.3-flash",
+        Price {
+            input: 0.15,
+            output: 0.5,
+            cache_read: 0.03,
+            cache_write: 0.0,
+        },
+    ),
+    (
+        "claude-opus-5-6",
+        Price {
+            input: 4.0,
+            output: 20.0,
+            cache_read: 0.2,
+            cache_write: 5.0,
+        },
+    ),
+    (
+        "claude-sonnet-5-6",
+        Price {
+            input: 2.0,
+            output: 10.0,
+            cache_read: 0.1,
+            cache_write: 2.5,
+        },
+    ),
+    (
+        "claude-haiku-5-5",
+        Price {
+            input: 0.1,
+            output: 0.5,
+            cache_read: 0.01,
+            cache_write: 0.125,
+        },
+    ),
     (
         "claude-opus-5-5",
         Price {
@@ -48,12 +137,18 @@ const PRICES: [(&str, Price); 3] = [
 
 /// The price of a model by its exact name. None for a model with no price.
 pub fn price(model: &str) -> Option<Price> {
+    let model = model.split(':').next().unwrap_or(model);
+    let model = model.strip_prefix("fiber/").unwrap_or(model);
+    let model = model.strip_prefix("codex/").unwrap_or(model);
     PRICES.iter().find(|(m, _)| *m == model).map(|(_, p)| *p)
 }
 
 /// The estimated cost of `usage` on `model`; None when the model has no price.
 pub fn cost(model: &str, usage: &Usage) -> Option<f64> {
     let p = price(model)?;
+    if usage.cache_write != 0 && p.cache_write == 0.0 {
+        return None;
+    }
     Some(
         (usage.input as f64 * p.input
             + usage.output as f64 * p.output
@@ -80,6 +175,57 @@ mod tests {
         assert_eq!(cost(m, &million(|u| &mut u.output)), Some(10.0));
         assert_eq!(cost(m, &million(|u| &mut u.cache_read)), Some(0.2));
         assert_eq!(cost(m, &million(|u| &mut u.cache_write)), Some(2.5));
+    }
+
+    #[test]
+    fn lost_fiber_model_with_tokens_has_estimated_cost() {
+        let usage = million(|u| &mut u.input);
+        assert!(
+            cost("gpt-6.1-terra", &usage).is_some(),
+            "priced usage must have a cost"
+        );
+    }
+
+    #[test]
+    fn required_models_and_effort_suffixes_have_prices() {
+        for model in [
+            "fiber/codex/gpt-6-luna",
+            "fiber/codex/gpt-6.1-terra",
+            "fiber/codex/gpt-6.1-sol",
+            "fiber/opencode-go/gpt-6-luna",
+            "fiber/opencode-go/deepseek-v4.1-flash",
+            "fiber/opencode-go/glm-5.3-flash",
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-haiku-5-5",
+        ] {
+            assert!(price(model).is_some(), "missing price for {model}");
+        }
+        for (suffixed, base) in [
+            ("fiber/codex/gpt-6-luna:xhigh", "fiber/codex/gpt-6-luna"),
+            ("claude-opus-5-6:medium", "claude-opus-5-6"),
+        ] {
+            let expected = price(base).expect("base model must have a price");
+            assert_eq!(price(suffixed), Some(expected), "{suffixed}");
+        }
+    }
+
+    #[test]
+    fn provider_and_effort_are_respected() {
+        assert_eq!(
+            price("fiber/codex/gpt-6.1-terra:xhigh"),
+            price("gpt-6.1-terra")
+        );
+        assert_eq!(price("claude-opus-5-6:medium"), price("claude-opus-5-6"));
+        assert!(price("fiber/opencode-go/glm-5.3-flash").is_some());
+        assert_eq!(
+            cost(
+                "fiber/opencode-go/glm-5.3-flash",
+                &million(|u| &mut u.cache_write)
+            ),
+            None
+        );
+        assert_eq!(price("fiber/unknown/gpt-6.1-terra"), None);
     }
 
     #[test]

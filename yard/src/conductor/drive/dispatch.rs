@@ -31,12 +31,6 @@ impl Conductor<'_> {
             pr,
             authors: &authors,
         };
-        let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
-            self.step_job(at, kind, worktree, brief, findings, on)
-        };
-        let job = |kind, worktree: &Worktree, brief, findings| {
-            job_on(kind, worktree, brief, findings, None)
-        };
         // Only the jobs that write to the branch are told of the work on it:
         // build, diagnose and fix, the repairs of a failed check and of a
         // conflicting merge of main included, which run as a build or fix job.
@@ -116,70 +110,7 @@ impl Conductor<'_> {
                     worktree,
                 }
             }
-            Step::Questions => {
-                let worktree = need(&facts.worktree, "a worktree")?;
-                let (job, result) = job(JobKind::Questions, worktree, brief, Vec::new())?;
-                let JobOutput::Questions {
-                    questions,
-                    description,
-                    warning,
-                    estimate,
-                    split,
-                } = result.output
-                else {
-                    return Err(unusable(step, JobKind::Questions, result));
-                };
-                let note = missing_parts_note(ticket, description, self.settings().title_max());
-                let asked = Event::QuestionsAsked {
-                    job,
-                    questions,
-                    description,
-                    warning,
-                    node: self.job_node(ticket, facts, step, Brief::Questions),
-                };
-                // A split files its slices and closes the ticket, all in
-                // one write: the close request moves the position to the
-                // close (pipeline.md, "Splitting a big ticket").
-                if !split.is_empty() {
-                    let rows = vec![asked.to_record().map_err(StoreError::Json)?];
-                    self.store.file_split(
-                        self.held(ticket.id),
-                        &rows,
-                        &split,
-                        estimate.unwrap_or_default(),
-                        |slices| {
-                            let named: Vec<String> =
-                                slices.iter().map(ToString::to_string).collect();
-                            let close = Event::CloseRequested {
-                                reason: format!("split into {}", named.join(", ")),
-                                by: crate::store::YARDD.to_string(),
-                            };
-                            close.to_record().into_iter().collect()
-                        },
-                    )?;
-                    return Ok(());
-                }
-                // Questions park the ticket. `questions.done` and the park go
-                // in together, so an answer cannot land between them and be
-                // parked over. A missing part of the body parks nothing: the
-                // filer's note goes in with them.
-                let mut events = self.events(ticket.id)?;
-                events.push(asked.clone());
-                let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
-                let parked = match self.placed_park(ticket, &events) {
-                    Some(mut report) => {
-                        rows.push(self.parked_row(&mut report)?);
-                        Some(report)
-                    }
-                    None => None,
-                };
-                self.store
-                    .append_held_noting(self.held(ticket.id), &rows, note.as_deref())?;
-                return match parked {
-                    Some(report) => Err(Halt::Parked(report)),
-                    None => Ok(()),
-                };
-            }
+            Step::Questions => return self.questions_step(at, brief),
             Step::Diagnose => return self.diagnose_step(at, brief),
             Step::Plan => return self.plan_step(at, brief),
             Step::PlanVerify => return self.plan_verify_step(at, brief),
@@ -352,55 +283,7 @@ impl Conductor<'_> {
                 self.post_earlier_notes(ticket, pr)?;
                 Event::PrOpened { pr }
             }
-            // The position is "run wait-CI" only once the PR read shows every
-            // check green on the pushed commit, so all that is left is to say so.
-            Step::WaitCi => {
-                // A merge of main that a pass made and died before recording
-                // is not in the commit CI ran on: it is recorded first, and
-                // the check, push and CI wait run on it.
-                let worktree = need(&facts.worktree, "a worktree")?;
-                if self.unrecorded_head(ticket.id, worktree, need(&facts.head, "a commit")?)? {
-                    return Ok(());
-                }
-                let commit = need(&facts.pushed, "a pushed commit")?.clone();
-                // A pass that died after GitHub accepted a rerun and before
-                // `wait_ci.rerun` left green checks and no rerun in the
-                // record. `GitHub::past_reruns` only reads: any run already past
-                // its first attempt is the rerun of a pass that died, so it
-                // is recorded now and the pass after it takes the
-                // passed-on-rerun path. A failed run nobody reran is not one.
-                if facts.rerun.as_ref() != Some(&commit) {
-                    let github = self.github.for_ticket(ticket.id);
-                    let Reruns { runs, tests } = github.past_reruns(&ticket.repo, &commit)?;
-                    if !runs.is_empty() {
-                        let event = Event::RerunRequested {
-                            commit,
-                            tests,
-                            checks: Vec::new(),
-                            runs,
-                        };
-                        self.append(ticket.id, &event)?;
-                        return Ok(());
-                    }
-                }
-                // The repo's `flake = fail`: CI green only after its rerun
-                // is a failed CI, which parks as a failure after a rerun
-                // does. Its tests are still sighted, once per commit.
-                if facts.rerun.as_ref() == Some(&commit)
-                    && self.settings().flake() == FlakePolicy::Fail
-                {
-                    return self.rerun_pass_parks(ticket, facts, commit);
-                }
-                if facts.rerun.as_ref() == Some(&commit) && !facts.rerun_tests.is_empty() {
-                    let passed = Event::CiPassed {
-                        commit: commit.clone(),
-                    };
-                    let tests = &facts.rerun_tests;
-                    self.flakes_seen(ticket, &commit, tests, Seen::Ci, Some(passed))?;
-                    return Ok(());
-                }
-                Event::CiPassed { commit }
-            }
+            Step::WaitCi => return self.wait_ci_step(ticket, facts),
             // CI builds the merge with main. When main moved, a rerun cannot
             // help: merge main and let the check, push and CI wait run on the
             // merged head, with its own check repair. Only a branch that has
@@ -534,6 +417,9 @@ impl Conductor<'_> {
                 // is refused until the call ends (however long it takes), so
                 // no hold that was set is passed by the merge.
                 self.begin_merge(ticket, facts)?;
+                // Stopping a host check may take time; a blocker added while
+                // it stopped must be seen before sending the merge.
+                self.check_merge_hold(ticket.id)?;
                 // The keeper marks the lock lost when it cannot keep it, and
                 // the call, which can sleep and retry, does not send then,
                 // nor with no more than a request's timeout left on the lease:
@@ -614,7 +500,7 @@ impl Conductor<'_> {
     /// The park `events` place the ticket at, if any. Its own frame, so the
     /// folded `Facts` is not on [`Self::step`]'s stack.
     #[inline(never)]
-    fn placed_park(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
+    pub(super) fn placed_park(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
         match place(self.shape(ticket), &Facts::fold(events), None).position {
             Position::Park(report) => Some(report),
             _ => None,

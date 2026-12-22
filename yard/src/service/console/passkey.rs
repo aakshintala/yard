@@ -337,6 +337,7 @@ impl Console {
         let id = match Target::of(path) {
             Some(
                 Target::Reply(_)
+                | Target::Edit(_)
                 | Target::Note(_)
                 | Target::Retract(_)
                 | Target::End(_)
