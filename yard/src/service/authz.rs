@@ -735,7 +735,8 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
-        Command::Post(_)
+        Command::Edit(_)
+        | Command::Post(_)
         | Command::Resolve(_)
         | Command::React(_)
         | Command::Card(crate::cli::CardArgs {
@@ -1138,6 +1139,7 @@ pub fn always_applied(command: &Command) -> bool {
         command,
         Command::Token { .. }
             | Command::Owner { .. }
+            | Command::Edit(_)
             | Command::Push { .. }
             | Command::Job { .. }
             | Command::Tools { .. }

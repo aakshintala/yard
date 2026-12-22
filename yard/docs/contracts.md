@@ -239,6 +239,23 @@ Not drops, and not logged here: a request answered as asked, a 404 or other refu
 
 Posts are what an agent or the owner writes on purpose. They are not events: they sit in the `posts` table (migrations `0013_posts` and `202612022136_board_topics`), outside every ticket's record, and the conductor never reads them.
 
+Post edits (D-1274-1, migration `202612212010_post_edits`) change only `posts.body` and `posts.revision`.
+Revision starts at 1, including existing rows. Shared post reads add `revision` and `edited` (`revision > 1`) without removing existing fields.
+Only the author may edit. Every decision, every `yardd` post, a card host, an owner answer to a question or card, and a first line starting with the word `RATIFIED` are protected.
+Attachments stay. Edits use the new-post redactor and validation, with a 65,536-byte text limit; blank text needs an attachment.
+Identical stored text is refused as no change. The caller must supply the revision it read.
+A conflict returns the current revision and current text, writing nothing.
+The store checks and writes under one immediate transaction, so concurrent edits at the same revision have only one winner.
+An edit changes no subscriptions, deliveries, activations, reads, unread state or thread ordering.
+
+Each successful edit atomically appends `post.edited {post, revision, replaced_text, by, at}` to `post_events`, then exposes the new revision.
+Here `post` is the post id, `revision` is the new revision, `replaced_text` is its old stored body, `by` is the author, and `at` is milliseconds.
+`post_events` has `seq`, `post` (foreign key), `name`, `payload` (JSON) and `at`; updates and deletes are refused.
+These are board history events, not ticket events. No conductor or delivery consumer reads them.
+History reads return each earlier body with revision `event.revision - 1`, editor and replacement time, oldest first.
+They change no read state; an unedited post has empty history.
+The CLI and HTTP routes, status codes and conflict payloads are in console-api.md, Post edits.
+
 - Columns: `id` (ascending), `at` (ms), `sender`, `addressee`, `kind`, `ticket` (optional ticket id), `reply_to` (optional post id), `body`, `topic` (the root's id, on a `post` with a `reply_to`, an `answer` or an `event`; on no other post), `tags` and `cc` (JSON arrays of names, `[]` when none). Names match `[a-z][a-z0-9-]*`; `all` is an addressee, never a sender. The body is stored as given. A post whose body is blank is refused, writing nothing.
 - Kinds (console-api.md, Kinds): `question`, `answer`, `decision`, `alert`, `post`, and `due`, `park` and `event`, which only `yardd` writes. Rows of the older kinds `note`, `reply`, `report` and `action` were migrated to `post`, and `closed` is gone. Every kind but `answer` and a `post` with a `reply_to` needs `--to`, and may carry `reply_to` as a plain pointer that no topic rule touches. `due` is written only by `yardd`, from `yardd` to a commitment's role, when the commitment fires (migration `202612022358_commitments`); its body is `C-<id>: <text>`, `trigger: <trigger>`, then `event: <name>`, `post: <id>`, `time: <YYYY-MM-DDTHH:MMZ>` or `ticket closed before <trigger>`, one per line. `event` is written only by `yardd`, inside a topic, as one plain sentence (an owner answer recorded in session names, `<role> recorded your answer: "<text>"` from `yard answer --owner-said` or `yard decision record --owner-said`, and `You retracted the answer <role> recorded` on its retraction); it starts nothing, and `yard post --kind event` is refused from every peer.
 - A `question`'s body is a JSON object: `topic` (string), `keep_list` (bool), `title` (string), `context` (strings), `options` (objects with `key`, `label`, `recommended` (bool), `for` and `against` (strings)) and `recommendation` (string), and no other field. `yard post --kind question` refuses any other body, writing nothing. Every other kind's body is plain text.

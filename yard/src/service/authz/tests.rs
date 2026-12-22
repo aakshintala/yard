@@ -1613,3 +1613,12 @@ fn an_entry_is_written_by_its_scopes_role_or_the_owner_and_read_by_anyone() {
         }
     }
 }
+
+#[test]
+fn post_edits_are_author_writes_under_every_enforcement_mode() {
+    let args = [
+        "edit", "1", "--at", "1", "--by", "surveyor", "--text", "changed",
+    ];
+    row(&args, &Fixed::default(), "yyyyy----");
+    assert!(always_applied(&command(&args)));
+}

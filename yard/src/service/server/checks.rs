@@ -19,6 +19,7 @@ pub(super) fn refuse_reserved(command: &Command) -> Result<(), CliError> {
     let board = matches!(
         command,
         Command::Post(crate::cli::PostArgs { .. })
+            | Command::Edit(_)
             | Command::Resolve(_)
             | Command::Card(crate::cli::CardArgs {
                 command: crate::cli::CardCommand::Withdraw { .. },
@@ -121,6 +122,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         } => Some("out"),
         Command::File { .. } => None,
         Command::Answer(crate::cli::AnswerArgs { text_file, .. })
+        | Command::Edit(crate::cli::PostEditArgs { text_file, .. })
         | Command::Post(crate::cli::PostArgs { text_file, .. }) => text_file
             .as_ref()
             .filter(|path| path.as_os_str() != "-")
@@ -319,7 +321,8 @@ pub(super) fn uploads_a_file(command: &Command) -> bool {
 /// decides who may give one.
 pub(super) fn claimed_name(command: &Command) -> Option<&str> {
     match command {
-        Command::Ack(AckArgs { by, .. })
+        Command::Edit(crate::cli::PostEditArgs { by, .. })
+        | Command::Ack(AckArgs { by, .. })
         | Command::Approve(ApproveArgs { by, .. })
         | Command::Unpark(crate::cli::UnparkArgs { by, .. })
         | Command::Adopt(AdoptArgs { by, .. })

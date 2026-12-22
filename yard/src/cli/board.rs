@@ -306,11 +306,16 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
         by,
         since,
         id,
+        history,
         topic,
     }) = command
     else {
         return Err(not_this_command(command));
     };
+    if *history {
+        let id = id.ok_or_else(|| CliError::Usage("--history needs --id".into()))?;
+        return super::post_edits::history(store, id);
+    }
     match (id, topic, for_name) {
         (None, None, name) if let Some(slug) = work => {
             let mut topics = store.open_topics_in(slug)?;
@@ -854,6 +859,10 @@ pub(super) fn post_text(post: &Post) -> String {
     let text = match post.detail.as_deref().filter(|detail| !detail.is_empty()) {
         Some(detail) => format!("{}\n\n{detail}", post.body),
         None => post.body.clone(),
+    };
+    let text = match post.edited {
+        true => format!("{text}\n\nEdited (revision {})", post.revision),
+        false => text,
     };
     match &post.card_text {
         Some(card) => format!("{text}\n\nCard:\n{card}"),

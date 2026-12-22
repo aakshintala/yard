@@ -571,7 +571,7 @@ impl Server {
                 // its `--file` uploads are made as (t-837, D-837-1).
                 .filter(|claimed| {
                     !(name == "admin"
-                        && matches!(command, Command::Post(_))
+                        && matches!(command, Command::Post(_) | Command::Edit(_))
                         && *claimed != crate::store::OWNER)
                 })
                 // A role whose session shares yardd's uid reaches the socket
@@ -1100,6 +1100,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
 
 #[cfg(test)]
 mod output_tests;
+#[cfg(test)]
+mod post_edit_tests;
 #[cfg(test)]
 mod reserve_tests;
 #[cfg(test)]

@@ -826,6 +826,10 @@ impl Console {
                     self.picture(request, name)
                 } else if let Some(id) = path.strip_prefix(VIEWER) {
                     self.viewer(request, id)
+                } else if let Some(id) = post_edits::history_id(path) {
+                    self.read("/api/posts/{id}/history", |store| {
+                        post_edits::history(store, id)
+                    })
                 } else if let Some(id) = path.strip_prefix("/api/topics/") {
                     let config = self.config.get();
                     let roles = config.role_names();
@@ -1548,6 +1552,7 @@ fn routed(path: &str) -> bool {
         return true;
     }
     writes::Target::of(path).is_some()
+        || post_edits::history_id(path).is_some()
         || sessions::Route::of(path).is_some()
         || path == PICTURE
         || push::routed(path)
@@ -1904,6 +1909,7 @@ mod files;
 mod fuel;
 mod passkey;
 mod phases;
+mod post_edits;
 mod push;
 mod refs;
 mod roles;
