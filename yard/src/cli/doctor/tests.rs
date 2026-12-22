@@ -1400,3 +1400,28 @@ fn a_substitution_is_unread_and_its_parentheses_match() {
     assert_eq!(programs("diff <(a) <(b) && cargo"), ["diff", "cargo"]);
     assert_eq!(programs("(( i++ )) && cargo"), ["cargo"]);
 }
+
+#[test]
+fn a_case_inside_a_substitution_is_skipped_through_its_esac() {
+    // The pattern's `)` does not end the substitution, so the body is unread.
+    assert_eq!(
+        programs("echo $(case x in a) yard-no-such-program;; esac) && echo after"),
+        ["echo", "echo"]
+    );
+}
+
+#[test]
+fn a_comment_inside_a_substitution_hides_its_parenthesis() {
+    // The `)` in the comment does not close the substitution.
+    assert_eq!(
+        programs("out=$(printf ok # ) ; yard-doctor-fake\n); printf \"%s\\n\" \"$out\""),
+        ["printf"]
+    );
+}
+
+#[test]
+fn a_comment_at_top_level_hides_the_rest_of_its_line() {
+    assert_eq!(programs("cargo test # ; yard-x"), ["cargo"]);
+    // A `#` inside a word is not a comment.
+    assert_eq!(programs("echo a#b ; cargo"), ["echo", "cargo"]);
+}

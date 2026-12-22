@@ -521,15 +521,15 @@ impl Word {
     }
 }
 
-/// One piece of a shell line: a word, or an unquoted, unescaped `;`, `&`,
-/// `|`, `(` or `)`, each of which ends a simple command.
+/// One piece of a shell line: a word; an unquoted, unescaped `;`, `&` or `|`
+/// (`Break`); or a `(` (`Open`) or `)` (`Close`). Each of the last three
+/// ends a simple command.
 enum Token {
     Word(Word),
     Break,
+    Open,
+    Close,
 }
-
-/// The characters of a shell line, read one at a time with one ahead.
-type Source<'a> = std::iter::Peekable<std::str::Chars<'a>>;
 
 /// The keywords that may precede a command; the command's program follows.
 const LEADING: [&str; 10] = [
@@ -540,149 +540,179 @@ const LEADING: [&str; 10] = [
 /// removed. A command ends at an unquoted, unescaped `&`, `|`, `;`, `(` or
 /// `)`, so the commands of a subshell are read. Nothing the shell reads late
 /// is named: a `case` is skipped through its `esac`, and a substitution is
-/// skipped through the `)` that matches its opening, leaving its word
-/// unknown. A quoted or escaped character stays in its word.
+/// read by the same rules through the `)` that closes it, leaving its word
+/// unknown. An unquoted `#` at a word's start is a comment to the end of the
+/// line. A quoted or escaped character stays in its word.
 fn programs(line: &str) -> Vec<String> {
+    commands(&mut Lexer::new(line), None)
+}
+
+/// The programs of the commands the lexer reads. With `depth` set, it reads a
+/// substitution's commands and stops at the `)` that closes it: `depth` is
+/// how many `(`s inside it are still open.
+fn commands(lexer: &mut Lexer<'_>, mut depth: Option<usize>) -> Vec<String> {
     let mut programs = Vec::new();
     let mut words: Vec<Word> = Vec::new();
-    let mut tokens = tokens(line).into_iter();
-    while let Some(token) = tokens.next() {
+    while let Some(token) = lexer.next() {
         match token {
-            Token::Break => {
-                programs.extend(program(&words));
-                words.clear();
-            }
             Token::Word(word) if word.plain() == Some("case") && words.iter().all(leading) => {
-                skip_case(&mut tokens);
+                skip_case(lexer);
                 words.clear();
             }
             Token::Word(word) => words.push(word),
+            Token::Close if depth == Some(0) => break,
+            end => {
+                programs.extend(program(&words));
+                words.clear();
+                match end {
+                    Token::Open => depth = depth.map(|open| open + 1),
+                    Token::Close => depth = depth.map(|open| open - 1),
+                    _ => {}
+                }
+            }
         }
     }
     programs.extend(program(&words));
     programs
 }
 
-/// Splits a shell line into its words and command ends.
-fn tokens(line: &str) -> Vec<Token> {
-    let mut tokens = Vec::new();
-    let mut chars = line.chars().peekable();
-    let mut word: Option<Word> = None;
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                let word = word.get_or_insert_default();
-                word.quoted = true;
-                word.text.extend(chars.next());
-            }
-            '\'' => {
-                let word = word.get_or_insert_default();
-                word.quoted = true;
-                word.text.extend(chars.by_ref().take_while(|&c| c != '\''));
-            }
-            '"' => double_quoted(&mut chars, word.get_or_insert_default()),
-            '`' => {
-                skip_backtick(&mut chars);
-                word.get_or_insert_default().unknown = true;
-            }
-            '$' | '<' | '>' if chars.peek() == Some(&'(') => {
-                chars.next();
-                skip_substitution(&mut chars);
-                word.get_or_insert_default().unknown = true;
-            }
-            // `((` opens arithmetic, or a subshell that starts with one: the
-            // shell decides late, so the command is not named.
-            '(' if chars.peek() == Some(&'(') => {
-                skip_substitution(&mut chars);
-                word.get_or_insert_default().unknown = true;
-            }
-            c if c.is_whitespace() => tokens.extend(word.take().map(Token::Word)),
-            ';' | '&' | '|' | '(' | ')' => {
-                tokens.extend(word.take().map(Token::Word));
-                tokens.push(Token::Break);
-            }
-            c => word.get_or_insert_default().text.push(c),
-        }
-    }
-    tokens.extend(word.map(Token::Word));
-    tokens
+/// Reads a shell line one token at a time. A substitution is read by
+/// `commands` as it is reached, so its `case` patterns and comments end
+/// nothing but what the shell ends.
+struct Lexer<'a> {
+    chars: std::iter::Peekable<std::str::Chars<'a>>,
+    /// Tokens read ahead of the one returned next.
+    pending: std::collections::VecDeque<Token>,
 }
 
-/// Reads a double-quoted string's text into `word`, its opening `"` read.
-fn double_quoted(chars: &mut Source<'_>, word: &mut Word) {
-    word.quoted = true;
-    while let Some(c) = chars.next() {
-        match c {
-            '"' => return,
-            '\\' => word.text.extend(chars.next()),
-            '`' => {
-                skip_backtick(chars);
-                word.unknown = true;
+impl<'a> Lexer<'a> {
+    fn new(line: &'a str) -> Self {
+        Self {
+            chars: line.chars().peekable(),
+            pending: std::collections::VecDeque::new(),
+        }
+    }
+
+    /// Queues the word being read, then `token`, and returns the first queued.
+    fn emit(&mut self, word: Option<Word>, token: Option<Token>) -> Option<Token> {
+        self.pending.extend(word.map(Token::Word));
+        self.pending.extend(token);
+        self.pending.pop_front()
+    }
+
+    /// Reads the commands of a substitution whose `(` is read, with `depth`
+    /// more `(`s open inside it, through its closing `)`.
+    fn substitution(&mut self, depth: usize) {
+        commands(self, Some(depth));
+    }
+
+    /// Reads a double-quoted string's text into `word`, its opening `"` read.
+    fn double_quoted(&mut self, word: &mut Word) {
+        word.quoted = true;
+        while let Some(c) = self.chars.next() {
+            match c {
+                '"' => return,
+                '\\' => word.text.extend(self.chars.next()),
+                '`' => {
+                    self.backtick();
+                    word.unknown = true;
+                }
+                '$' if self.chars.peek() == Some(&'(') => {
+                    self.chars.next();
+                    self.substitution(0);
+                    word.unknown = true;
+                }
+                c => word.text.push(c),
             }
-            '$' if chars.peek() == Some(&'(') => {
-                chars.next();
-                skip_substitution(chars);
-                word.unknown = true;
+        }
+    }
+
+    /// Skips a backtick substitution's text, its opening backtick read.
+    fn backtick(&mut self) {
+        while let Some(c) = self.chars.next() {
+            match c {
+                '\\' => {
+                    self.chars.next();
+                }
+                '`' => return,
+                _ => {}
             }
-            c => word.text.push(c),
         }
     }
 }
 
-/// Skips a substitution's text, its opening `(` read, through the `)` that
-/// closes it. Parentheses inside it count, nested ones included, and quotes
-/// hide theirs.
-fn skip_substitution(chars: &mut Source<'_>) {
-    let mut depth = 1;
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                chars.next();
-            }
-            '\'' => {
-                for c in chars.by_ref() {
-                    if c == '\'' {
-                        break;
+impl Iterator for Lexer<'_> {
+    type Item = Token;
+
+    fn next(&mut self) -> Option<Token> {
+        if let Some(token) = self.pending.pop_front() {
+            return Some(token);
+        }
+        let mut word: Option<Word> = None;
+        while let Some(c) = self.chars.next() {
+            match c {
+                '\\' => {
+                    let word = word.get_or_insert_default();
+                    word.quoted = true;
+                    word.text.extend(self.chars.next());
+                }
+                '\'' => {
+                    let word = word.get_or_insert_default();
+                    word.quoted = true;
+                    word.text
+                        .extend(self.chars.by_ref().take_while(|&c| c != '\''));
+                }
+                '"' => self.double_quoted(word.get_or_insert_default()),
+                '`' => {
+                    self.backtick();
+                    word.get_or_insert_default().unknown = true;
+                }
+                '$' | '<' | '>' if self.chars.peek() == Some(&'(') => {
+                    self.chars.next();
+                    self.substitution(0);
+                    word.get_or_insert_default().unknown = true;
+                }
+                // `((` opens arithmetic, or a subshell that starts with one:
+                // the shell decides late, so the command is not named. Its
+                // second `(` is the one open inside it.
+                '(' if self.chars.peek() == Some(&'(') => {
+                    self.chars.next();
+                    self.substitution(1);
+                    word.get_or_insert_default().unknown = true;
+                }
+                '#' if word.is_none() => {
+                    for c in self.chars.by_ref() {
+                        if c == '\n' {
+                            break;
+                        }
                     }
                 }
-            }
-            '"' => double_quoted(chars, &mut Word::default()),
-            '`' => skip_backtick(chars),
-            '(' => depth += 1,
-            ')' => {
-                depth -= 1;
-                if depth == 0 {
-                    return;
+                c if c.is_whitespace() => {
+                    if word.is_some() {
+                        return self.emit(word.take(), None);
+                    }
                 }
+                ';' | '&' | '|' => return self.emit(word.take(), Some(Token::Break)),
+                '(' => return self.emit(word.take(), Some(Token::Open)),
+                ')' => return self.emit(word.take(), Some(Token::Close)),
+                c => word.get_or_insert_default().text.push(c),
             }
-            _ => {}
         }
-    }
-}
-
-/// Skips a backtick substitution's text, its opening backtick read.
-fn skip_backtick(chars: &mut Source<'_>) {
-    while let Some(c) = chars.next() {
-        match c {
-            '\\' => {
-                chars.next();
-            }
-            '`' => return,
-            _ => {}
-        }
+        self.emit(word, None)
     }
 }
 
 /// Skips the tokens of a `case` command through its `esac`, the `case` read.
 /// A `case` nested in it adds one that its own `esac` closes. A `case` or
 /// `esac` counts only where a command may start: after a command end, a
-/// keyword or `in`, so an `esac` argument does not close it.
-fn skip_case(tokens: &mut impl Iterator<Item = Token>) {
+/// keyword or `in`, so an `esac` argument does not close it. A pattern's `)`
+/// is read here, so it does not close a substitution around the `case`.
+fn skip_case(lexer: &mut Lexer<'_>) {
     let mut depth = 1;
     let mut starts = false;
-    for token in tokens {
+    for token in lexer.by_ref() {
         starts = match token {
-            Token::Break => true,
+            Token::Break | Token::Open | Token::Close => true,
             Token::Word(word) => {
                 match word.plain() {
                     Some("case") if starts => depth += 1,
