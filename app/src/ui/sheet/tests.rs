@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use rune::Runtime;
+use rune::{Runtime, TouchPhase};
 
 use super::*;
 use crate::fixtures::Fake;
 use crate::ui::when;
 use crate::ui_tests::{
-    KEPT, MAC, PHONE, compare, has, home_settled, kept, on_screen, read, runtime, tap, texts, until,
+    KEPT, MAC, PHONE, compare, element, has, home_settled, kept, on_screen, read, runtime, tap, texts, until,
 };
 
 /// The fixtures' clock: 2 h after flywheel began what it says it is doing.
@@ -32,6 +32,36 @@ fn sheet(fake: &Arc<Fake>, role: &'static str) -> Runtime<State> {
 
 fn press(rt: &mut Runtime<State>, key: &str) {
     tap(rt, key);
+    rt.frame(1.0 / 60.0);
+}
+
+/// Scrolls the sheet down until all of `key` shows.
+fn scroll_to(rt: &mut Runtime<State>, key: &str) {
+    for _ in 0..80 {
+        rt.settle_all();
+        rt.frame(1.0 / 60.0);
+        if element(rt, key).is_some_and(|e| e.visible[3] >= e.rect[3]) {
+            return;
+        }
+        let [x, y, w, h] = element(rt, "sheet-list").expect("the list").rect;
+        rt.wheel(x + w / 2.0, y + h / 2.0, -100.0);
+    }
+    panic!("{key} never came into view");
+}
+
+/// Draws a finger `dx` points across the element keyed `key`, from its centre.
+fn swipe(rt: &mut Runtime<State>, key: &str, dx: f32) {
+    let [x, y, w, h] = element(rt, key).expect(key).visible;
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, TouchPhase::Started, x, y, 0.0);
+    for n in 1..=6 {
+        let at = x + dx * n as f32 / 6.0;
+        rt.touch(1, TouchPhase::Moved, at, y, 0.05 * n as f64);
+        rt.frame(0.05);
+    }
+    rt.touch(1, TouchPhase::Ended, x + dx, y, 0.35);
+    rt.frame(0.0);
+    rt.settle_all();
     rt.frame(1.0 / 60.0);
 }
 
@@ -282,8 +312,8 @@ fn threads_count_the_total_and_show_older_adds_the_next_page() {
         _ => 0,
     };
     assert_eq!(read(&mut rt, read_rows), 20);
-    assert!(has(&rt, "sheet-older"));
-    rt.update(|st, _| older(st, "flywheel"));
+    scroll_to(&mut rt, "sheet-older");
+    press(&mut rt, "sheet-older");
     until(&mut rt, move |st| read_rows(st) == 25);
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "sheet-older"), "no more to show");
@@ -367,7 +397,7 @@ fn the_tabs_stay_on_one_line_with_three_digit_counts_at_the_largest_text_size() 
         }
         let tops: Vec<i64> = ["today", "threads", "todo", "lessons"]
             .iter()
-            .map(|t| crate::ui_tests::element(&rt, &format!("sheet-tab-{t}")).expect(t).rect[1] as i64)
+            .map(|t| element(&rt, &format!("sheet-tab-{t}")).expect(t).rect[1] as i64)
             .collect();
         assert!(tops.windows(2).all(|w| w[0] == w[1]), "{scale}: {tops:?}");
         // Each name is one line: no taller than a line of its size.
@@ -381,11 +411,22 @@ fn the_tabs_stay_on_one_line_with_three_digit_counts_at_the_largest_text_size() 
             assert!(tall < 24.0 * scale, "{name} at {scale}: {tall}");
         }
     }
-    let width = rt.viewport().0;
-    let last = crate::ui_tests::element(&rt, "sheet-tab-lessons")
-        .expect("the last tab")
-        .rect;
-    assert!(last[0] + last[2] > width, "the tabs scroll sideways");
+    // At the largest size the last tab is off the side; swiping the tabs brings it in, and a
+    // press on it opens its rows.
+    scroll_to(&mut rt, "sheet-tabs");
+    let whole = |rt: &Runtime<State>| {
+        element(rt, "sheet-tab-lessons").is_some_and(|e| e.visible[2] >= e.rect[2])
+    };
+    assert!(!whole(&rt), "the tabs do not fit");
+    for _ in 0..10 {
+        if whole(&rt) {
+            break;
+        }
+        swipe(&mut rt, "sheet-tabs", -250.0);
+    }
+    assert!(whole(&rt), "a swipe brings the last tab in");
+    press(&mut rt, "sheet-tab-lessons");
+    assert!(!keys(&rt, "sheet-lesson-").is_empty());
 }
 
 #[test]

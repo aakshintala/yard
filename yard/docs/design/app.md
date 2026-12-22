@@ -608,7 +608,7 @@ The dark theme's text/surface pairs must meet the highest WCAG contrast step rea
 | Search | Built (Search in the app) |
 | Files on a post, Pictures and marks | Built (Files on a post in the app, t-787) |
 | Notifications and its sheet | The sheet is a stub until t-306 |
-| System, Settings, a role's sheet | Built. The sheet (t-1425): its parts are console-api.md, A role's sheet; it keeps the chosen tab and the opened rows while it is on the stack; at a larger text size a row's mark goes under its words; its drawings are `app/screens/sheet-*.txt` |
+| System, Settings, a role's sheet | Built. The sheet (t-1425): its parts are console-api.md, A role's sheet; it keeps the chosen tab and the opened rows while it is on the stack; at a larger text size a closed row's first line wraps, as every cut label does, and its mark goes under it; its drawings are `app/screens/sheet-*.txt` |
 | Tickets and the ticket page | Built (t-713, t-487; Tickets in the app) |
 | Reports | Built (t-796; Reports in the app) |
 | Sessions | Built (Sessions in search, the session run page) |
