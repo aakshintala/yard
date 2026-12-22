@@ -425,6 +425,41 @@ impl Store {
         )?)
     }
 
+    /// Remember the revisions actually rendered in a prompt, not command reads.
+    /// A fresh harness conversation discards the previous one's deliveries.
+    pub fn record_post_deliveries(
+        &self,
+        session: i64,
+        posts: &[(i64, i64)],
+        fresh: bool,
+    ) -> Result<(), StoreError> {
+        self.joined(|| {
+            if fresh {
+                self.conn
+                    .execute("DELETE FROM session_posts WHERE session = ?1", [session])?;
+            }
+            for &(post, revision) in posts {
+                self.conn.execute(
+                    "INSERT INTO session_posts (session, post, revision) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(session, post) DO UPDATE SET revision = MAX(revision, excluded.revision)",
+                    params![session, post, revision],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Latest text of each delivered post edited since that delivery.
+    /// Multiple edits coalesce; merely reading this list acknowledges nothing.
+    pub fn edited_session_posts(&self, session: i64) -> Result<Vec<super::Post>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT p.id FROM posts p JOIN session_posts s ON s.post = p.id
+             WHERE s.session = ?1 AND p.revision > s.revision ORDER BY p.id",
+        )?;
+        let ids = statement.query_map([session], |row| row.get::<_, i64>(0))?;
+        ids.map(|id| self.post(id?)).collect()
+    }
+
     /// Record a prompt the session was given: the sequence number it read
     /// the store at, the newest event it read, the stable part it carried or the session already had,
     /// and the harness conversation it went to.
