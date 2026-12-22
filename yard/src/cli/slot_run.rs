@@ -581,6 +581,10 @@ fn slot_call(
     argv.extend(extra.iter().map(std::ffi::OsString::from));
     let cli = <super::Cli as clap::Parser>::try_parse_from(&argv)
         .map_err(|error| CliError::Usage(error.to_string()))?;
+    // Unit tests must never send a slot request to the lane's inherited URL.
+    #[cfg(test)]
+    let result = super::run_in(&cli, &|_| None).map(|_| ());
+    #[cfg(not(test))]
     let result = super::run(&cli).map(|_| ());
     // Only a local socket has a directory the client can check. A URL can
     // name a remote yardd, so its local paths say nothing about the server.
@@ -919,6 +923,9 @@ fn free_or_hand_off(try_free: impl FnOnce() -> bool, hand_off: impl FnOnce()) {
     }
 }
 
+/// Tests set this to a file where a guard records each detached freer pid.
+const FREER_PID_ENV: &str = "YARD_TEST_FREER_PID";
+
 /// Start the detached freer of `key`.
 fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
     let Ok(exe) = std::env::current_exe() else {
@@ -939,8 +946,67 @@ fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
             _ => Ok(()),
         });
     }
-    if let Err(error) = freer.spawn() {
-        eprintln!("yard slot-guard: starting the freer of {key}: {error}");
+    match freer.spawn() {
+        Ok(child) => {
+            if let Some(path) = std::env::var_os(FREER_PID_ENV) {
+                use std::io::Write;
+                let result = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut file| writeln!(file, "{}", child.id()));
+                if let Err(error) = result {
+                    eprintln!("yard slot-guard: recording the freer pid: {error}");
+                }
+            }
+        }
+        Err(error) => eprintln!("yard slot-guard: starting the freer of {key}: {error}"),
+    }
+}
+
+/// Run the freer's request worker and enforce its deadline even if it blocks.
+fn run_freer(
+    key: String,
+    config: &std::ffi::OsStr,
+    peak: Option<u32>,
+    age: Duration,
+    record: impl Fn(&str, &str),
+) -> i32 {
+    let peak = peak_args(peak);
+    let (tx, rx) = mpsc::sync_channel(1);
+    let last = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+    let last_ask = last.clone();
+    let (asked_key, asked_config) = (key.clone(), config.to_os_string());
+    std::thread::spawn(move || {
+        let start = Instant::now();
+        let freed = freer_retry(
+            age,
+            FREER_PAUSE,
+            || start.elapsed(),
+            std::thread::sleep,
+            || {
+                let result = slot_call(&asked_config, "free", &asked_key, &peak);
+                if let Err(error) = &result
+                    && let Ok(mut last) = last_ask.lock()
+                {
+                    *last = Some(error.to_string());
+                }
+                result
+            },
+        );
+        let _ = tx.send(freed);
+    });
+    match wait_for_freer(&rx, age, &last) {
+        Ok(()) => {
+            if let Some(error) = last.lock().ok().and_then(|last| last.clone()) {
+                record(&key, &format!("freed after earlier error: {error}"));
+            }
+            0
+        }
+        Err(error) => {
+            record(&key, &error);
+            1
+        }
     }
 }
 
@@ -951,45 +1017,7 @@ fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
 /// `yard slot-guard --free <key> <config>` is the freer it hands off to.
 pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
     if let Some((key, config, peak)) = freer_of(args) {
-        let peak = peak_args(peak);
-        let (tx, rx) = mpsc::sync_channel(1);
-        let last = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
-        let last_ask = last.clone();
-        let (asked_key, asked_config) = (key.clone(), config.to_os_string());
-        std::thread::spawn(move || {
-            let start = Instant::now();
-            let freed = freer_retry(
-                FREER_AGE,
-                FREER_PAUSE,
-                || start.elapsed(),
-                std::thread::sleep,
-                || {
-                    let result = slot_call(&asked_config, "free", &asked_key, &peak);
-                    if let Err(error) = &result
-                        && let Ok(mut last) = last_ask.lock()
-                    {
-                        *last = Some(error.to_string());
-                    }
-                    result
-                },
-            );
-            let _ = tx.send(freed);
-        });
-        // A single worker may be stuck in a request, but the process itself
-        // exits on time; stuck request threads cannot accumulate.
-        let freed = wait_for_freer(&rx, FREER_AGE, &last);
-        return match freed {
-            Ok(()) => {
-                if let Some(error) = last.lock().ok().and_then(|last| last.clone()) {
-                    record_freer_error(&key, &format!("freed after earlier error: {error}"));
-                }
-                0
-            }
-            Err(error) => {
-                record_freer_error(&key, &error);
-                1
-            }
-        };
+        return run_freer(key, config, peak, FREER_AGE, record_freer_error);
     }
     let [key, timeout, config, taken, command @ ..] = args else {
         eprintln!("yard slot-guard: started without its arguments");
@@ -1837,34 +1865,107 @@ mod tests {
 
     #[test]
     fn a_freer_gives_up_even_if_yardd_never_answers() {
-        let (_still_open, rx) = mpsc::sync_channel(1);
-        let last = std::sync::Mutex::new(Some("last refusal".to_string()));
-        let error = wait_for_freer(&rx, Duration::from_millis(20), &last).unwrap_err();
-        assert!(error.contains("age limit"), "{error}");
-        assert!(error.contains("last refusal"), "{error}");
+        let root = crate::testing::TempDir::new("freer", "silent-yardd");
+        let socket = root.join("yardd.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let config = root.join("yard.toml");
+        let text = crate::config::testing::text("yard.db")
+            .replace("socket = \"yardd.sock\"", &format!("socket = {:?}", socket));
+        std::fs::write(&config, text).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let started = Instant::now();
+        let thread = std::thread::spawn(move || {
+            run_freer(
+                "test.slot.1".into(),
+                config.as_os_str(),
+                None,
+                Duration::from_secs(2),
+                |key, error| {
+                    tx.send((key.to_string(), error.to_string())).unwrap();
+                },
+            )
+        });
+        listener.set_nonblocking(true).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let stream = loop {
+            match listener.accept() {
+                Ok((stream, _)) => break stream,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(
+                        Instant::now() < deadline,
+                        "freer never reached the socket: {:?}",
+                        rx.try_recv()
+                    );
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => panic!("accept: {error}"),
+            }
+        };
+        let (key, error) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("freer exceeded its bound");
+        assert_eq!(key, "test.slot.1");
+        assert!(
+            error.contains("age limit") && error.contains("did not answer"),
+            "{error}"
+        );
+        assert_eq!(thread.join().unwrap(), 1);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(stream);
     }
 
     #[test]
     fn a_freer_stops_when_yardd_says_the_key_is_unknown_or_freed() {
-        for message in [
-            "key is not a slot run's key",
-            "key was given back before its guard claimed it",
-        ] {
-            let mut calls = 0;
-            let error = freer_retry(
-                Duration::from_secs(30),
-                Duration::ZERO,
-                || Duration::ZERO,
-                |_| {},
-                || {
-                    calls += 1;
-                    Err(CliError::Service(message.into()))
-                },
-            )
-            .unwrap_err();
-            assert_eq!(calls, 1);
-            assert_eq!(error, message);
-        }
+        let root = crate::testing::TempDir::new("freer", "real-free");
+        let config =
+            crate::config::Config::parse(&crate::config::testing::text("yard.db"), root.path())
+                .unwrap();
+        let (store, _) = crate::store::testing::store();
+        let shared = crate::service::Shared::new(1);
+        let holder = crate::service::slot::Holder::Helper("job".into());
+        let mut calls = 0;
+        let error = freer_retry(
+            Duration::from_secs(30),
+            Duration::ZERO,
+            || Duration::ZERO,
+            |_| {},
+            || {
+                calls += 1;
+                crate::service::slot::free(
+                    &config,
+                    &store,
+                    &shared,
+                    holder.clone(),
+                    "bad-key",
+                    None,
+                )
+                .map(|_| ())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(calls, 1);
+        assert_eq!(error, "bad-key is not a slot run's key");
+        calls = 0;
+        let result = freer_retry(
+            Duration::from_secs(30),
+            Duration::ZERO,
+            || Duration::ZERO,
+            |_| {},
+            || {
+                calls += 1;
+                crate::service::slot::free(
+                    &config,
+                    &store,
+                    &shared,
+                    holder.clone(),
+                    "job.slot.1",
+                    None,
+                )
+                .map(|_| ())
+            },
+        );
+        assert!(result.is_ok());
+        assert_eq!(calls, 1);
     }
 
     #[test]
