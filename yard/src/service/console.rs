@@ -1477,9 +1477,13 @@ impl Console {
         timing::mark("models");
         let roles_running = topics::roles_running(&store)?;
         timing::mark("roles running");
-        let draining = store
-            .deploy()?
-            .is_some_and(|deploy| deploy.step == crate::store::DeployStep::Drain);
+        let draining = match store.deploy()? {
+            Some(deploy) if deploy.step == crate::store::DeployStep::Drain => {
+                json!({"jobs": store.jobs_a_drain_waits_for()?})
+            }
+            _ => Value::Null,
+        };
+        timing::mark("draining");
         let backup_at = newest_backup(&config.service.backup_dir).map(|at| at.0);
         let db_bytes = store.db_bytes()?;
         timing::mark("backup and size");

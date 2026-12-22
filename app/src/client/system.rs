@@ -47,9 +47,10 @@ pub struct System {
     pub up_since: Option<i64>,
     #[serde(default)]
     pub deployed: Option<Deployed>,
-    /// A deploy of yard is at its drain step: nothing new starts, and it waits for running jobs.
+    /// Set while a deploy of yard is at its drain step: nothing new starts, and it waits for
+    /// running jobs.
     #[serde(default)]
-    pub draining: bool,
+    pub draining: Option<Draining>,
     #[serde(default)]
     pub db_bytes: Option<u64>,
     #[serde(default)]
@@ -138,6 +139,12 @@ pub struct Quota {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Deployed {
     pub at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Draining {
+    /// The started jobs the deploy waits for, checks and a review worker's jobs included.
+    pub jobs: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

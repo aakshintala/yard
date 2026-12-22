@@ -72,7 +72,7 @@ system-list "" 300 89 892 703 bg=#e0e0e0 ink=#202020
 - "3 posts to it since 2 Dec 09:50 started nothing." 368 414 780 12 bg=#e0e0e0 ink=#606060
 - "A topic waits for Surveyor to triage it" 368 442 780 20 bg=#e0e0e0 ink=#202020
 - "Since 2 Dec 10:06." 368 464 780 12 bg=#e0e0e0 ink=#606060
-- "Deploying: waiting for 4 jobs to finish" 368 492 780 20 bg=#e0e0e0 ink=#202020
+- "Deploying: waiting for 6 jobs to finish" 368 492 780 20 bg=#e0e0e0 ink=#202020
 - "Machines" 332 536 65 21 bg=#e0e0e0 ink=#202020
 - "2 connected" 405 541 755 12 bg=#e0e0e0 ink=#606060
 - "box" 344 577 384 20 bg=#e0e0e0 ink=#202020

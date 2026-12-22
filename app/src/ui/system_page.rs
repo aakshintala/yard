@@ -391,9 +391,10 @@ fn at_reset(q: &Quota, now: i64) -> f64 {
 /// Why no new work starts, when something says so: a deploy draining, else every connected
 /// machine's lane limit, or job limit, at 0.
 fn stopped(sys: &client::System) -> Option<Row> {
-    let (says, line) = if sys.draining {
-        // A drain waits on every job that runs, wherever it runs.
-        let says = match sys.hosts.iter().map(|h| h.jobs_busy).sum::<u32>() {
+    let (says, line) = if let Some(drain) = &sys.draining {
+        // The hosts' job slots are not the count: a check holds none, and a review worker's jobs
+        // are on no host here.
+        let says = match drain.jobs {
             0 => "Deploying".to_owned(),
             n => format!("Deploying: waiting for {} to finish", counted(n, "job")),
         };
@@ -1619,27 +1620,26 @@ mod tests {
 
     #[test]
     fn a_draining_deploy_counts_the_jobs_it_waits_for_in_place_of_the_limits() {
-        let draining = |first: u32, second: u32| {
+        // The hosts' own job slots, 4 of them busy, say nothing of the count.
+        let draining = |jobs: u32| {
             why_stopped(move |sys| {
-                sys.draining = true;
+                sys.draining = Some(client::Draining { jobs });
                 no_lanes(sys, 2);
-                sys.hosts[0].jobs_busy = first;
-                sys.hosts[1].jobs_busy = second;
             })
         };
         assert_eq!(
-            draining(2, 1),
+            draining(3),
             row("Deploying: waiting for 3 jobs to finish", "")
         );
         assert_eq!(
-            draining(0, 1),
+            draining(1),
             row("Deploying: waiting for 1 job to finish", "")
         );
-        assert_eq!(draining(0, 0), row("Deploying", ""));
+        assert_eq!(draining(0), row("Deploying", ""));
         // The row shows whatever the limits are.
         assert_eq!(
-            why_stopped(|sys| sys.draining = true),
-            row("Deploying: waiting for 4 jobs to finish", "")
+            why_stopped(|sys| sys.draining = Some(client::Draining { jobs: 6 })),
+            row("Deploying: waiting for 6 jobs to finish", "")
         );
     }
 }

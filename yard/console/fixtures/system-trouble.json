@@ -285,7 +285,7 @@
   "deployed": {
     "at": 1796100000000
   },
-  "draining": false,
+  "draining": null,
   "db_bytes": 412000000,
   "silent": [
     {

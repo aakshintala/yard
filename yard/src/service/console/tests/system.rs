@@ -693,29 +693,38 @@ fn ticket_file_and_edit_take_work_and_refuse_an_unknown_slug() {
     assert_eq!(world.store.ticket(other).unwrap().title, "Plain");
 }
 
-/// The System fixtures hold the states the page draws: quiet, paused, every
-/// trouble with a host not connected and a silent role, a host with tickets
-/// waiting for a lane, and a subscription that runs out before its reset; each has the
-/// served read's fields, and none `merged_today` or `quota_warn_pct`.
 #[test]
 fn api_system_is_draining_only_at_a_deploys_drain_step() {
     use crate::store::DeployStep;
     let world = world("system-draining", Duration::from_secs(5));
     let draining = || json_of(&world, "/api/system")["draining"].clone();
-    assert_eq!(draining(), json!(false), "with no deploy");
+    let ticket = ticket(&world, "Work", &[]);
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    // A check holds a build slot and no job slot, and a review may run on a
+    // review worker that `hosts` leaves out: the drain waits for both.
+    for kind in [JobKind::Check, JobKind::Review] {
+        let job = world.store.new_job(run, ticket, kind).unwrap();
+        world.store.set_job_handle(job.id, &job.key).unwrap();
+    }
+    world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    assert_eq!(draining(), Value::Null, "with no deploy");
     let deploy = world.store.begin_deploy("abc123", &[]).unwrap().unwrap();
     for (step, expected) in [
-        (DeployStep::Fetch, false),
-        (DeployStep::Drain, true),
-        (DeployStep::Yardd, false),
-        (DeployStep::Workers, false),
-        (DeployStep::Caps, false),
+        (DeployStep::Fetch, Value::Null),
+        (DeployStep::Drain, json!({"jobs": 2})),
+        (DeployStep::Yardd, Value::Null),
+        (DeployStep::Workers, Value::Null),
+        (DeployStep::Caps, Value::Null),
     ] {
         assert!(world.store.deploy_step(deploy.id, step).unwrap());
-        assert_eq!(draining(), json!(expected), "{step:?}");
+        assert_eq!(draining(), expected, "{step:?}");
     }
 }
 
+/// The System fixtures hold the states the page draws: quiet, paused, every
+/// trouble with a host not connected and a silent role, a host with tickets
+/// waiting for a lane, and a subscription that runs out before its reset; each has the
+/// served read's fields, and none `merged_today` or `quota_warn_pct`.
 #[test]
 fn the_system_fixtures_hold_each_state() {
     let world = world("system-fixtures", Duration::from_secs(5));
