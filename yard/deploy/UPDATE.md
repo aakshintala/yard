@@ -93,8 +93,8 @@ fetch-only entry point.
 ## Release producer and tests
 
 The `yard` workflow publishes `yard-release-linux` and `yard-release-macos` only
-on pushes to main, with 30-day retention. Linux uses static x86-64 musl so it has
-no dependency on the host's glibc version. macOS targets arm64. Both build the
+on pushes to main, with 30-day retention. Linux builds x86-64 glibc on Ubuntu 22.04
+and CI fails it if a binary needs a glibc symbol version above 2.35. macOS targets arm64. Both build the
 locked dependencies and package the same commit's binaries and briefs.
 Release job failures make the push run non-green. Nothing is published on PRs.
 The release workflow is owned by t-1351; this helper slice changes no workflow.
