@@ -623,16 +623,23 @@ fn permanent_free_error(error: &CliError) -> bool {
         }
         CliError::Usage(message) => {
             message.starts_with("slot freer: directory missing:")
+                || message
+                    == "name the config with --config or YARD_CONFIG, or the network API with YARD_URL"
                 || message.starts_with("token file ")
                     && (message.contains("No such file") || message.contains("Not a directory"))
         }
         CliError::Service(message) => {
             let text = message.to_ascii_lowercase();
-            text.contains("already freed")
+            text == "unauthorized"
+                || text.contains("may not take a build slot")
+                || text.contains("only its own slot")
+                || text.contains("only") && text.contains("own job's builds")
+                || text.contains("already freed")
                 || (text.contains("slot") || text.contains("key"))
                     && (text.contains("unknown")
                         || text.contains("not found")
-                        || text.contains("not a slot run's key"))
+                        || text.contains("not a slot run's key")
+                        || text.contains("was given back before its guard claimed it"))
         }
         _ => false,
     }
@@ -762,9 +769,11 @@ const FREER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 fn record_freer_error(key: &str, error: &str) {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
-    eprintln!("yard slot-guard: freer {key}: {error}");
     let Some(home) = std::env::var_os("HOME") else {
-        eprintln!("yard slot-guard: cannot record {key}: HOME is unset: {error}");
+        let _ = writeln!(
+            std::io::stderr(),
+            "yard slot-guard: cannot record {key}: HOME is unset: {error}"
+        );
         return;
     };
     let dir = PathBuf::from(home).join(".yard");
@@ -781,7 +790,12 @@ fn record_freer_error(key: &str, error: &str) {
         )
     });
     if let Err(problem) = result {
-        eprintln!("yard slot-guard: cannot record {key}: {problem}; last error: {error}");
+        let _ = writeln!(
+            std::io::stderr(),
+            "yard slot-guard: cannot record {key}: {problem}; last error: {error}"
+        );
+    } else {
+        let _ = writeln!(std::io::stderr(), "yard slot-guard: freer {key}: {error}");
     }
 }
 
@@ -916,7 +930,7 @@ fn start_freer(key: &str, config: &std::ffi::OsStr, peak_mem_mb: Option<u32>) {
         .args(freer_args(key, config, peak_mem_mb))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::inherit());
+        .stderr(Stdio::null());
     // SAFETY: setsid takes no arguments and only changes the new child's
     // session; it is async-signal-safe.
     unsafe {
@@ -1729,13 +1743,57 @@ mod tests {
 
     #[test]
     fn a_freer_stops_when_its_config_is_missing() {
-        let config = std::path::Path::new(file!()).join("missing.toml");
-        let mut calls = 0;
-        retried(3, Duration::ZERO, || {
-            calls += 1;
-            slot_call(config.as_os_str(), "free", "missing-key", &[])
-        });
-        assert_eq!(calls, 1, "a missing config cannot be retried successfully");
+        for config in [
+            std::path::Path::new(file!()).join("missing.toml"),
+            std::env::temp_dir().join(format!("yard-freer-missing-{}.toml", std::process::id())),
+        ] {
+            let mut calls = 0;
+            let error = freer_retry(
+                Duration::from_secs(30),
+                Duration::ZERO,
+                || Duration::ZERO,
+                |_| {},
+                || {
+                    calls += 1;
+                    slot_call(config.as_os_str(), "free", "missing-key", &[])
+                },
+            )
+            .unwrap_err();
+            assert_eq!(calls, 1, "{config:?} was retried");
+            assert!(
+                error.contains("No such file") || error.contains("Not a directory"),
+                "{error}"
+            );
+        }
+        assert!(permanent_free_error(&CliError::Usage(
+            "name the config with --config or YARD_CONFIG, or the network API with YARD_URL".into()
+        )));
+    }
+
+    #[test]
+    fn a_freer_stops_on_real_permanent_slot_refusals() {
+        for message in [
+            "key is not a slot run's key",
+            "key is not lane:build's: a lane frees only its own slot",
+            "key is not helper:build's: a helper job frees only its own slot",
+            "reviewer:build may not take a build slot for another job: a reviewer's or a helper job's token runs its own job's builds only",
+            "unauthorized",
+        ] {
+            let mut calls = 0;
+            let error = freer_retry(
+                Duration::from_secs(30),
+                Duration::ZERO,
+                || Duration::ZERO,
+                |_| {},
+                || {
+                    calls += 1;
+                    Err(CliError::Service(message.into()))
+                },
+            )
+            .unwrap_err();
+            assert_eq!(calls, 1, "{message}");
+            assert_eq!(error, message);
+        }
     }
 
     #[test]
@@ -1787,7 +1845,10 @@ mod tests {
 
     #[test]
     fn a_freer_stops_when_yardd_says_the_key_is_unknown_or_freed() {
-        for message in ["unknown slot key", "already freed"] {
+        for message in [
+            "key is not a slot run's key",
+            "key was given back before its guard claimed it",
+        ] {
             let mut calls = 0;
             let error = freer_retry(
                 Duration::from_secs(30),
