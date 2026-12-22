@@ -1394,19 +1394,51 @@ impl GitHub for ForTicket<'_> {
 /// The tests a CI job log names as failed: with the repo's
 /// `failed_test_pattern` when it has one, else the libtest line. GitHub puts
 /// a timestamp before each line; a pattern is matched against the line
-/// without it.
+/// without it. Colour codes (SGR, `ESC [ … m`) are removed from each line
+/// first, as a runner under `CARGO_TERM_COLOR=always` puts them inside names.
 pub fn log_failed_tests(pattern: Option<&FailedTestPattern>, log: &str) -> Vec<String> {
     let Some(pattern) = pattern else {
-        return failed_tests(log);
+        let plain: Vec<String> = log.lines().map(without_colour).collect();
+        return failed_tests(&plain.join("\n"));
     };
-    let plain: Vec<&str> = log
+    let plain: Vec<String> = log
         .lines()
-        .map(|line| match line.split_once(' ') {
-            Some((stamp, rest)) if is_log_timestamp(stamp) => rest,
-            _ => line,
+        .map(|line| {
+            let line = without_colour(line);
+            match line.split_once(' ') {
+                Some((stamp, rest)) if is_log_timestamp(stamp) => rest.to_string(),
+                _ => line,
+            }
         })
         .collect();
     pattern.failed_tests(&plain.join("\n"))
+}
+
+/// `line` without its SGR colour sequences (`ESC [`, then digits, `;`
+/// and the `:` of subparameters such as `38:2::255:0:0`, then `m`). Any other
+/// `ESC [` is kept as it is.
+fn without_colour(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find("\x1b[") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        match after.find('m') {
+            Some(end)
+                if after[..end]
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || b == b';' || b == b':') =>
+            {
+                rest = &after[end + 1..];
+            }
+            _ => {
+                out.push_str("\x1b[");
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Whether `word` is the timestamp GitHub puts before each line of a job log
@@ -1585,6 +1617,36 @@ mod tests {
                    \x20       FAIL [   0.004s] widgets store::b\n\
                    test store::c ... FAILED\n";
         assert_eq!(pattern.failed_tests(log), ["store::b"]);
+    }
+
+    #[test]
+    fn a_coloured_nextest_line_in_a_ci_log_names_the_plain_test() {
+        let pattern = FailedTestPattern::new(r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$").unwrap();
+        // nextest under `CARGO_TERM_COLOR=always`.
+        let log = "2026-12-01T10:00:00.1Z \x1b[31;1m        FAIL\x1b[0m [   0.004s] \
+                   \x1b[35;1mwidgets\x1b[0m \x1b[36mstore\x1b[0m\x1b[36m::\x1b[0m\x1b[34;1mb\x1b[0m\n";
+        assert_eq!(log_failed_tests(Some(&pattern), log), ["store::b"]);
+    }
+
+    #[test]
+    fn a_colon_separated_colour_in_a_ci_log_names_the_plain_test() {
+        let pattern = FailedTestPattern::new(r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$").unwrap();
+        let log = "2026-12-01T10:00:00.1Z \x1b[1;38:2::255:0:0m        FAIL\x1b[0m [   0.004s] \
+                   widgets \x1b[38:5:6mstore\x1b[0m::\x1b[38:2::255:0:0mb\x1b[0m\n";
+        assert_eq!(log_failed_tests(Some(&pattern), log), ["store::b"]);
+    }
+
+    #[test]
+    fn a_coloured_libtest_line_in_a_ci_log_names_the_plain_test() {
+        let log = "2026-12-01T10:00:00.1Z test \x1b[36mstore::b\x1b[0m ... \x1b[31mFAILED\x1b[0m\n";
+        assert_eq!(log_failed_tests(None, log), ["store::b"]);
+    }
+
+    #[test]
+    fn colour_codes_are_removed_but_other_escapes_are_kept() {
+        assert_eq!(without_colour("\x1b[31;1mred\x1b[0m plain"), "red plain");
+        assert_eq!(without_colour("no codes here"), "no codes here");
+        assert_eq!(without_colour("\x1b[2Kkept\x1b[x"), "\x1b[2Kkept\x1b[x");
     }
 
     #[test]
