@@ -31,6 +31,9 @@ The rule for the conductor and for every new failure it learns to see:
 |---|---|
 | Clears with no change to the ticket, its branch or a decision: a GitHub outage, a rate limit, a host whose worker is not connected, CI still running, a red main | A wait. It holds no build slot, is retried on the dispatcher's tick, and does not count toward `pass_failed` |
 | Needs someone to change the ticket, its branch, a document or a decision | A park |
+| A job ends `blocked: environment` after `yard slot run` timed out with yardd's recorded cause `full`, still belonging to that job | A bounded build-slot wait. The job ends and frees its lane; the same step runs again when its recorded host has a free build slot, resuming the lane's session in the same worktree when possible, otherwise starting fresh from the saved work. It spends no `job.retried`, failure limit or unfinished-job retry. The ticket shows the host and `build_slot` / `full` |
+
+Build-slot waits (t-1345) are bounded separately from outages: the third consecutive full-slot ending parks `environment`, and a single wait with no free slot on its host for two hours parks at once. Both parks name the host's current slot holders, their tickets and command ages (an unclaimed hold has no command age yet). The count is per ticket across steps and heads. Only a job command claiming a build slot or an unpark clears it; seeing a free slot does not. A timeout whose last cause is anything else, including `disk`, and an environment failure with no matching timeout record still park immediately. A later timeout replaces the job and cause without resetting the count.
 
 A job that did not finish is retried once before the ticket parks. Three cases share one retry per job kind and commit:
 
@@ -61,7 +64,7 @@ A red main that lasts is work, not waiting. The `main:<repo>` alert is the repo'
 
 Amended: owner 2026-12-19, one role per repo (the alerts' default roles).
 
-Rejected: a park after a wait has lasted too long. It turns one outage into one park per waiting ticket, each needing an unpark, which is the failure this section removes.
+Rejected: a park after an outage wait has lasted too long. Parking an outage turns it into one park per waiting ticket, each needing an unpark, which is the failure this section removes. The bounded build-slot recovery above is the explicit exception, not an outage rule.
 
 ## 2. Every park has one taker
 
@@ -255,7 +258,7 @@ Moved after a lane wait. A placed ticket that parks gives up its lane (contracts
 
 | Rule | Detail |
 |---|---|
-| Which tickets | A placed ticket with no host mark and no job running or pending, that is not parked, held or blocked, and whose open `ticket_waits` row (worker.md section 6b) is `lane_cap` or `job_cap` with cause `placed`, on its placed host, open for at least `service.lane_wait_move_secs` (settings.md; default 1800, and 0 turns the move off). A host mark is a role's choice of host, so a marked ticket is never moved this way |
+| Which tickets | A placed ticket with no host mark and no job running or pending, that is not parked, held or blocked, and whose open `ticket_waits` row (worker.md section 6b) is `lane_cap` or `job_cap` with cause `placed`, on its placed host, open for at least `service.lane_wait_move_secs` (settings.md; default 1800, and 0 turns the move off). A host mark is a role's choice of host, so a marked ticket is never moved this way. A ticket with an active build-slot wait (`slot_waits.since_ms` set, section 1) is not moved either, even if lane admission has replaced its displayed wait with `lane_cap` or `job_cap`: its recovery stays on the timed-out job's host and in the same worktree |
 | Where it goes | Another connected host that lists the ticket's repo (`capacity.repos`), takes the ticket by the claim rules of identities.md section 3 (so an `only_marked` host, which takes only tickets marked for it, is never a target), has a lane free once its own placed tickets that can run this tick have theirs, has a job slot free under its job cap (worker.md section 6a) after the moves this tick made to it, and is not refusing on memory, disk, CPU or tools (worker.md section 6b, `memory`, `disk`, `cpu`, `no_tools`). Of those, the one with the most free lanes, ties in config order, as worker.md section 6 places a ready ticket. With none, the ticket keeps waiting and the next tick looks again |
 | Saved work | Only a move that would go ahead without `--from-branch` by the Unsaved work row above: a `wip.saved` follows the last job's end, or no job of the ticket has ended. `yardd` never gives work up. A ticket it cannot move for this keeps waiting where it is, and its wait row's `detail` says `not moved: no save after the last job` |
 | What is written | `placement.moved` as for a mark, with `by: "yardd"` and `why: "lane_wait"`, in one transaction with the release of every claim on the ticket. No mark is set, so a later wait may move the ticket again |

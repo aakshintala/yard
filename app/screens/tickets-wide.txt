@@ -5,7 +5,7 @@ home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 216 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 254 79 18 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
+home-list "" 0 109 300 647 bg=#e0e0e0 ink=#202020
 needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 4"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "4" 277 121 7 12 bg=#e0e0e0 ink=#806000
@@ -39,8 +39,7 @@ home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
 home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
-side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
-- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+side-settings "" 5 756 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 980 772 bg=#e0e0e0 ink=#202020
 tickets "" 300 36 972 756 bg=#e0e0e0 ink=#202020
 tickets-title "Tickets" 316 52 59 21 bg=#e0e0e0 ink=#202020

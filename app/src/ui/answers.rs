@@ -363,6 +363,7 @@ fn asked(c: &Cards, a: &Recorded, act: Act, k: &Kit) -> El {
     if act == Act::End {
         out = out.child(
             TextInput::new(&c.why)
+                .selection_color(crate::ui::theme::selection(k))
                 .label("Why (optional)")
                 .width(None)
                 .read_only(c.sending)
@@ -441,6 +442,7 @@ pub(super) fn card(c: &Cards, a: &Recorded, k: &Kit) -> El {
             let _ = tx.open_url(url);
         })
         .build(k);
+    let said = crate::ui::theme::select_tree(said, k);
     out = out.child(rune::el().w_full().min_w(0.0).child(said));
     let covers = [
         a.covers

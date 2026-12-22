@@ -259,7 +259,7 @@ fn field_edit(st: &mut State, pick: fn(&mut NewChannel) -> &mut TextEdit) -> Opt
 pub fn view(s: &NewChannel, k: &Kit, back: bool, _device: &Device) -> El {
     let field = |edit: &TextEdit, label: &str, key: &str, pick: fn(&mut NewChannel) -> &mut TextEdit| {
         col().w_full().px(16.0).pt(8.0).child(
-            TextInput::new(edit)
+            TextInput::new(edit).selection_color(crate::ui::theme::selection(k))
                 .label(label)
                 .width(None)
                 .read_only(s.busy)

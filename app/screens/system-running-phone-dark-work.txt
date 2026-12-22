@@ -1,8 +1,8 @@
-system "" 0 0 390 778 bg=#202020 ink=#e0e0e0
-back "" 16 2 44 44 bg=#202020 ink=#e0e0e0 label="Back"
-- "System" 68 14 50 21 bg=#202020 ink=#e0e0e0
-- "running" 126 14 47 20 bg=#202020 ink=#a0a0a0
-system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
+system "" 0 0 390 778 bg=#000000 ink=#e0e0e0
+back "" 16 2 44 44 bg=#000000 ink=#e0e0e0 label="Back"
+- "System" 68 14 50 21 bg=#000000 ink=#e0e0e0
+- "running" 126 14 47 20 bg=#000000 ink=#e0e0e0
+system-list "" 0 48 390 730 bg=#000000 ink=#e0e0e0
 - "Yard is running, with 6 things to watch." 38 -275 336 21 empty
 - "✓" 18 -237 10 12 empty
 - "yardd up 6 h 20 min" 35 -237 104 12 empty
@@ -22,61 +22,61 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Switchyard has it; t-41, t-49 wait on it." 52 -24 310 12 empty
 - "Failed: test (run 7 on ubuntu-latest)." 52 4 310 20 cut by the top
 - "Flywheel has it; t-39 wait on it." 52 26 310 12 cut by the top
-- "Design has no daily budget" 52 54 310 20 bg=#202020 ink=#e0e0e0
-- "3 posts to it since 2 Dec 09:50 started nothing." 52 76 310 12 bg=#202020 ink=#a0a0a0
-- "A topic waits for Surveyor to triage it" 52 104 310 20 bg=#202020 ink=#e0e0e0
-- "Since 2 Dec 10:06." 52 126 310 12 bg=#202020 ink=#a0a0a0
-- "Machines" 16 162 65 21 bg=#202020 ink=#e0e0e0
-- "2 connected" 89 167 285 12 bg=#202020 ink=#a0a0a0
-- "box" 28 203 334 20 bg=#202020 ink=#e0e0e0
-- "Lanes" 28 229 64 12 bg=#202020 ink=#808080
-- "+2 waiting" 282 229 54 12 bg=#202020 ink=#e0a020
-- "Builds" 28 247 64 12 bg=#202020 ink=#808080
-- "Jobs" 28 265 64 12 bg=#202020 ink=#808080
-- "Disk" 28 283 64 12 bg=#202020 ink=#808080
-- "not known" 100 283 174 12 bg=#202020 ink=#808080
-- "Memory" 28 301 64 12 bg=#202020 ink=#808080
-- "not known" 100 301 174 12 bg=#202020 ink=#808080
-- "Worker" 28 319 64 12 bg=#202020 ink=#808080
-- "0.1.0, 4 threads" 100 319 174 12 bg=#202020 ink=#a0a0a0
-- "mac" 28 367 334 20 bg=#202020 ink=#e0e0e0
-- "Lanes" 28 393 64 12 bg=#202020 ink=#808080
-- "Builds" 28 411 64 12 bg=#202020 ink=#808080
-- "Jobs" 28 429 64 12 bg=#202020 ink=#808080
-- "Disk" 28 447 64 14 bg=#202020 ink=#808080
-- "!" 105 448 3 12 bg=#e08080 ink=#202020
-- "12 GB free" 119 448 54 12 bg=#202020 ink=#e0e0e0
-- "Memory" 28 467 64 14 bg=#202020 ink=#808080
-- "✓" 102 468 10 12 bg=#60c080 ink=#202020
-- "6 GB free" 119 468 49 12 bg=#202020 ink=#e0e0e0
-- "Worker" 28 487 64 28 bg=#202020 ink=#808080
-- "0.1.0, 2 threads" 100 487 174 12 bg=#202020 ink=#a0a0a0
-- "token expires in 3 days" 119 502 120 12 bg=#202020 ink=#e0e0e0
-- "Work" 16 543 35 21 bg=#202020 ink=#e0e0e0
-- "4 running, 2 parked, 3 waiting" 59 548 315 12 bg=#202020 ink=#a0a0a0
+- "Design has no daily budget" 52 54 310 20 bg=#000000 ink=#e0e0e0
+- "3 posts to it since 2 Dec 09:50 started nothing." 52 76 310 12 bg=#000000 ink=#e0e0e0
+- "A topic waits for Surveyor to triage it" 52 104 310 20 bg=#000000 ink=#e0e0e0
+- "Since 2 Dec 10:06." 52 126 310 12 bg=#000000 ink=#e0e0e0
+- "Machines" 16 162 65 21 bg=#000000 ink=#e0e0e0
+- "2 connected" 89 167 285 12 bg=#000000 ink=#e0e0e0
+- "box" 28 203 334 20 bg=#000000 ink=#e0e0e0
+- "Lanes" 28 229 64 12 bg=#000000 ink=#c0c0c0
+- "+2 waiting" 282 229 54 12 bg=#000000 ink=#e0a060
+- "Builds" 28 247 64 12 bg=#000000 ink=#c0c0c0
+- "Jobs" 28 265 64 12 bg=#000000 ink=#c0c0c0
+- "Disk" 28 283 64 12 bg=#000000 ink=#c0c0c0
+- "not known" 100 283 174 12 bg=#000000 ink=#c0c0c0
+- "Memory" 28 301 64 12 bg=#000000 ink=#c0c0c0
+- "not known" 100 301 174 12 bg=#000000 ink=#c0c0c0
+- "Worker" 28 319 64 12 bg=#000000 ink=#c0c0c0
+- "0.1.0, 4 threads" 100 319 174 12 bg=#000000 ink=#e0e0e0
+- "mac" 28 367 334 20 bg=#000000 ink=#e0e0e0
+- "Lanes" 28 393 64 12 bg=#000000 ink=#c0c0c0
+- "Builds" 28 411 64 12 bg=#000000 ink=#c0c0c0
+- "Jobs" 28 429 64 12 bg=#000000 ink=#c0c0c0
+- "Disk" 28 447 64 14 bg=#000000 ink=#c0c0c0
+- "!" 105 448 3 12 bg=#e0a0a0 ink=#000000
+- "12 GB free" 119 448 54 12 bg=#000000 ink=#e0e0e0
+- "Memory" 28 467 64 14 bg=#000000 ink=#c0c0c0
+- "✓" 102 468 10 12 bg=#40e080 ink=#000000
+- "6 GB free" 119 468 49 12 bg=#000000 ink=#e0e0e0
+- "Worker" 28 487 64 28 bg=#000000 ink=#c0c0c0
+- "0.1.0, 2 threads" 100 487 174 12 bg=#000000 ink=#e0e0e0
+- "token expires in 3 days" 119 502 120 12 bg=#000000 ink=#e0e0e0
+- "Work" 16 543 35 21 bg=#000000 ink=#e0e0e0
+- "4 running, 2 parked, 3 waiting" 59 548 315 12 bg=#000000 ink=#e0e0e0
 - "Running 4" 28 574 63 20 bg=#202020 ink=#e0e0e0
-- "Parked 2" 117 574 55 20 bg=#202020 ink=#e0e0e0
-- "Waiting 3" 198 574 58 20 bg=#202020 ink=#e0e0e0
-- "t-41" 16 612 44 12 bg=#202020 ink=#a0a0a0
-- "Console 45: System: what is running" 70 608 304 20 bg=#202020 ink=#e0e0e0
-- "building" 70 630 41 12 bg=#202020 ink=#a0a0a0
-- "box" 121 630 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 150 630 29 12 bg=#202020 ink=#a0a0a0
-- "t-49" 16 656 44 12 bg=#202020 ink=#a0a0a0
-- "Console 46: System: the page" 70 652 304 20 bg=#202020 ink=#e0e0e0
-- "in review" 70 674 46 12 bg=#202020 ink=#a0a0a0
-- "box" 126 674 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 156 674 29 12 bg=#202020 ink=#a0a0a0
-- "t-39" 16 700 44 12 bg=#202020 ink=#a0a0a0
-- "Retry the flaky upload test" 70 696 304 20 bg=#202020 ink=#e0e0e0
-- "waiting on CI" 70 718 68 12 bg=#202020 ink=#a0a0a0
-- "box" 148 718 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 177 718 29 12 bg=#202020 ink=#a0a0a0
-- "t-44" 16 744 44 12 bg=#202020 ink=#a0a0a0
-- "Lane cap per host" 70 740 304 20 bg=#202020 ink=#e0e0e0
-- "fixing 2 review findings" 70 762 121 12 bg=#202020 ink=#a0a0a0
-- "mac" 201 762 22 12 bg=#202020 ink=#a0a0a0
-- "0 min" 233 762 29 12 bg=#202020 ink=#a0a0a0
+- "Parked 2" 117 574 55 20 bg=#000000 ink=#e0e0e0
+- "Waiting 3" 198 574 58 20 bg=#000000 ink=#e0e0e0
+- "t-41" 16 612 44 12 bg=#000000 ink=#e0e0e0
+- "Console 45: System: what is running" 70 608 304 20 bg=#000000 ink=#e0e0e0
+- "building" 70 630 41 12 bg=#000000 ink=#e0e0e0
+- "box" 121 630 19 12 bg=#000000 ink=#e0e0e0
+- "0 min" 150 630 29 12 bg=#000000 ink=#e0e0e0
+- "t-49" 16 656 44 12 bg=#000000 ink=#e0e0e0
+- "Console 46: System: the page" 70 652 304 20 bg=#000000 ink=#e0e0e0
+- "in review" 70 674 46 12 bg=#000000 ink=#e0e0e0
+- "box" 126 674 19 12 bg=#000000 ink=#e0e0e0
+- "0 min" 156 674 29 12 bg=#000000 ink=#e0e0e0
+- "t-39" 16 700 44 12 bg=#000000 ink=#e0e0e0
+- "Retry the flaky upload test" 70 696 304 20 bg=#000000 ink=#e0e0e0
+- "waiting on CI" 70 718 68 12 bg=#000000 ink=#e0e0e0
+- "box" 148 718 19 12 bg=#000000 ink=#e0e0e0
+- "0 min" 177 718 29 12 bg=#000000 ink=#e0e0e0
+- "t-44" 16 744 44 12 bg=#000000 ink=#e0e0e0
+- "Lane cap per host" 70 740 304 20 bg=#000000 ink=#e0e0e0
+- "fixing 2 review findings" 70 762 121 12 bg=#000000 ink=#e0e0e0
+- "mac" 201 762 22 12 bg=#000000 ink=#e0e0e0
+- "0 min" 233 762 29 12 bg=#000000 ink=#e0e0e0
 - "Fuel" 16 794 28 21 under the bar
 - "0 of 4 run out before their reset" 52 799 322 12 under the bar
 - "Claude" 16 824 90 20 under the bar
@@ -157,13 +157,13 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Opened 1" 16 1867 49 12 empty
 - "Time open 15 min" 75 1867 91 12 empty
 - "Most tickets 2" 176 1867 73 12 empty
-home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
-bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
-- "Home" 45 813 31 12 bg=#204040 ink=#40a0e0
-bar-inbox "" 106 786 90 44 bg=#202020 ink=#a0a0a0 label="Inbox, 4 need you"
-- "4" 166 787 7 12 bg=#402020 ink=#e0a020
-- "Inbox" 136 813 29 12 bg=#202020 ink=#a0a0a0
-bar-tickets "" 195 786 90 44 bg=#202020 ink=#a0a0a0 label="Tickets"
-- "Tickets" 221 813 38 12 bg=#202020 ink=#a0a0a0
-bar-search "" 285 786 90 44 bg=#202020 ink=#a0a0a0 label="Search"
-- "Search" 311 813 37 12 bg=#202020 ink=#a0a0a0
+home-bar "" 0 778 390 66 bg=#000000 ink=#e0e0e0
+bar-home "" 16 786 90 44 bg=#002020 ink=#80c0e0 label="Home"
+- "Home" 45 813 31 12 bg=#002020 ink=#80c0e0
+bar-inbox "" 106 786 90 44 bg=#000000 ink=#e0e0e0 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#202020 ink=#e0a060
+- "Inbox" 136 813 29 12 bg=#000000 ink=#e0e0e0
+bar-tickets "" 195 786 90 44 bg=#000000 ink=#e0e0e0 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#000000 ink=#e0e0e0
+bar-search "" 285 786 90 44 bg=#000000 ink=#e0e0e0 label="Search"
+- "Search" 311 813 37 12 bg=#000000 ink=#e0e0e0

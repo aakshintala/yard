@@ -5,33 +5,45 @@ fetches a build CI made, installs it, and puts the old one back when the new one
 does not work or nobody confirms it. It never replaces itself, its config, a unit
 or a plist.
 
-Nothing starts it yet: root runs it by hand, once per request. The path unit,
-the launchd job and the run at boot are t-1358's, and `yard deploy` is not built.
+A request file starts it, and so does boot: a systemd path unit and a boot unit
+on Linux, one launchd job on macOS. Nothing in yard writes a request yet: `yard
+deploy` is not built.
 
 ## Root's one-time setup
 
 The helper needs Python 3.9 or newer at `/usr/bin/python3`, with its standard
 library and working system TLS roots. That interpreter and its libraries must
-be root-controlled; on macOS install the command-line tools first. Install this
-file as root, not into a service user's writable tools directory:
+be root-controlled; on macOS install the command-line tools first.
+
+Set the host up first (INSTALL.md): its users, binaries and services. Then, from
+the `yard/` directory of a checkout root trusts, one command installs the helper:
 
 ```sh
-sudo install -d -m 0755 /usr/local/sbin
-sudo install -o root -m 0755 deploy/yard-update.py /usr/local/sbin/yard-update
-sudo install -d -o root -m 0755 /var/lib/yard-update
-sudo install -d -o root -m 0700 /var/lib/yard-update/builds
-# Use yard on yardd's host, yard-worker on a lane host. Never yard-lane.
-sudo install -d -o yard -m 0700 /var/lib/yard-update/request
+sudo sh deploy/install-update-helper.sh yardd owner/name   # yardd's host
+sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host, Linux or macOS
 ```
 
-On macOS use `sudo mkdir -p` and `sudo chown`/`sudo chmod` for directories
-(the system's `install -d` differs from GNU install). `/var` and `/etc` are OS
-symlinks there: the helper opens `/private/var` and `/private/etc` directly,
-then refuses links in every remaining path component.
+It installs only the helper: `/usr/local/sbin/yard-update`, the folders in
+`/var/lib/yard-update`, the config, and the units or the plist. It checks the
+owner and mode of every path the helper checks, and refuses a link in any of
+them. `request/` is `yard`'s on yardd's host and `yard-worker`'s on a lane host,
+never `yard-lane`'s. It ends by saying whether the helper would accept this host,
+and exits 1 if not. It restarts no service: each asks the gate (below) from its
+next start.
 
-Write `/etc/yard-update.json` as root, mode 0600. INSTALL.md, "The update
-helper's config", has one for each kind of host. An unknown or missing key
-refuses the config, and the message names it.
+It can be run again. It replaces the program and the units, but never an existing
+config: it says that it kept it and prints how it differs from the one it would
+write.
+
+On macOS `/var` and `/etc` are the system's own links: the helper opens
+`/private/var` and `/private/etc`, then refuses links in every remaining path
+component.
+
+The config is `/etc/yard-update.json`, root's, mode 0600. INSTALL.md, "The
+update helper", shows the one the script writes for each kind of host. An unknown
+or missing key refuses the config, and the message names it. After an edit,
+`sudo /usr/local/sbin/yard-update --check` says whether the helper accepts it; run
+the script again when the edit names another service, which needs the gate below.
 
 | Key | Holds |
 |---|---|
@@ -49,7 +61,8 @@ briefs folder and every folder above them must be root's and not writable by
 group or others; some systems make `/usr/local` group-writable, and the helper
 then refuses and names the key.
 
-The helper and its config are installed by hand and are not in release artifacts.
+The helper, its config and its units are not in release artifacts, and the helper
+never replaces them: run the script again from a newer checkout to update them.
 All root-controlled parent directories must be root-owned and not writable by
 group or others. The request directory must be owned by the configured account
 and have mode 0700. The helper opens request files without following links,
@@ -65,10 +78,14 @@ The configured account writes `request/request.json` by rename, mode 0600:
 {"id":"deploy-42-1","action":"fetch","commit":"0123456789abcdef0123456789abcdef01234567","token":"github_pat_example"}
 ```
 
-An operator then runs `sudo /usr/local/sbin/yard-update`. No request can supply a
+That starts the helper. launchd can miss a change while the helper is ending, so
+on a Mac a requester whose id does not show up in `result.json` writes the request
+again. The log is `journalctl -u yard-update` on Linux and
+`/var/log/yard-update.log` on macOS. Root can also run
+`sudo /usr/local/sbin/yard-update` by hand. No request can supply a
 path, command, URL or download origin. Unknown, missing, duplicate and
 action-inapplicable JSON fields are refused. Repeating the id in the last result
-does not repeat work. A directory lock serializes invocations.
+does not repeat work. A lock on the file `lock` serializes invocations.
 
 The helper independently reads main's last 50 commits, all push runs at the
 requested full hash, the commit's checks, the identity of the `yard` workflow,
@@ -154,17 +171,35 @@ unfinished work, before any new request. It undoes it, unless it was already
 kept, or unless a new yardd had answered and a `keep` (within the 15 minutes) or
 an `undo` now waits. Any other request it finds then is dropped.
 
-At boot, before the services start, run `yard-update --boot`. It does the same
-with files only: it starts and stops nothing, reads no request, and refuses while
-a service runs. On a Mac, where nothing orders it before the services, run it
-without `--boot`.
+At boot, on Linux, `yard-update-boot.service` runs `yard-update --boot` before the
+services start. It does the same with files only: it starts and stops nothing,
+reads no request, and refuses while a service runs. On a Mac launchd orders no
+jobs, so the job runs the helper without `--boot`, which stops and starts the
+services itself.
 
-An undo that fails is tried three times. If the helper then exits with `the undo
+An undo that fails is tried three times. After the third the helper stops all the
+configured services, also those that did start. If the helper then exits with `the undo
 did not finish`, mend what stops it (a full disk, a unit that will not start, a `yard --direct`
 command that has the store open) and run it again. `reason` names it when it can.
 
-For whoever writes the unit (t-1358): one run lasts over 15 minutes on yardd's
-host, so it can have no start time limit.
+### The gate
+
+yardd, the worker and the runner run `yard-update --gate` each time they start
+(`ExecStartPre=` in a drop-in on Linux, the plist's shell line on macOS):
+
+| `state.json` | The service |
+|---|---|
+| None: nothing was ever installed | starts |
+| No install in progress | starts, also when the helper's run failed, for example on a refused config |
+| An install in progress, and the helper doing it runs and is starting the services | starts |
+| An install in progress otherwise, also when its helper was killed | stays down |
+| There, but cannot be read | stays down |
+
+A service that stays down logs what failed and the command that retries it,
+`sudo /usr/local/sbin/yard-update`. That run finishes the undo and starts the
+services; one that finds nothing to undo and no request starts, on Linux, the
+configured services that are down. The gate decides at a start only: it stops no
+service that already runs, so after a helper was killed, run it again soon.
 
 ## Release producer and tests
 
@@ -174,7 +209,7 @@ and CI fails it if a binary needs a glibc symbol version above 2.35. macOS targe
 locked dependencies and package the same commit's binaries and briefs.
 Release job failures make the push run non-green. Nothing is published on PRs.
 
-Run both helper test files from `yard/`, through a build slot:
+Run all the helper's test files from `yard/`, through a build slot:
 
 ```sh
 yard slot run -- python3 -B -m unittest discover -s deploy -p 'test_*.py' -v

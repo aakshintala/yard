@@ -71,6 +71,71 @@ fn reads(store: &mut Store) -> Vec<(&'static str, (usize, usize), Value)> {
 }
 
 #[test]
+fn between_cost_ignores_closed_history() {
+    fn work(closed: usize) -> Vec<(usize, usize)> {
+        let mut store = store(closed);
+        store
+            .open_work(&crate::store::NewWork {
+                slug: "empty".into(),
+                name: "Empty".into(),
+                scope: "Threads".into(),
+                keeper: None,
+                by: OWNER.into(),
+            })
+            .unwrap();
+        for _ in 0..closed {
+            let root = post(&store, "flywheel", "switchyard", None);
+            store.resolve_topic(root, YARDD, None).unwrap();
+            let notice = said(&store, PostKind::Alert, YARDD, "flywheel", None);
+            store.resolve_topic(notice, YARDD, None).unwrap();
+        }
+        for _ in 0..110 {
+            post(&store, "flywheel", "switchyard", None);
+        }
+        let first = super::list(
+            &store,
+            &ROLES,
+            &super::Query::parse("between=roles").unwrap(),
+        )
+        .unwrap();
+        let before = first["next_before"].as_i64().unwrap();
+        let counted = count_work(&mut store);
+        let mut costs = Vec::new();
+        let mut previous = (0, 0);
+        for query in [
+            "between=roles".to_string(),
+            "between=roles&work=empty".to_string(),
+            "between=roles&role=flywheel".to_string(),
+            "between=roles&role=absent".to_string(),
+            "between=roles&ticket=t-999999".to_string(),
+            "between=roles&general=1".to_string(),
+            "between=roles&needs=1".to_string(),
+            format!("between=roles&before={before}"),
+        ] {
+            super::list(&store, &ROLES, &super::Query::parse(&query).unwrap()).unwrap();
+            let now = counted.taken();
+            costs.push((now.0 - previous.0, now.1 - previous.1));
+            previous = now;
+        }
+        let config = crate::config::Config::parse(
+            &crate::config::testing::text("yard.db"),
+            std::path::Path::new("."),
+        )
+        .unwrap();
+        let cli = crate::cli::Cli::try_parse_from(["yard", "topic", "list", "--between", "roles"])
+            .unwrap();
+        crate::cli::execute_store(&cli.command, &store, &config, &mut std::io::empty()).unwrap();
+        let now = counted.taken();
+        costs.push((now.0 - previous.0, now.1 - previous.1));
+        costs
+    }
+    for (small, big) in work(40).into_iter().zip(work(400)) {
+        assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+        assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
+    }
+}
+
+#[test]
 fn list_cost_ignores_closed_history() {
     fn work(closed: usize, query: &str) -> (usize, usize) {
         let mut store = store(closed);

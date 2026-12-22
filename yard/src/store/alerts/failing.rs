@@ -403,7 +403,7 @@ mod tests {
                 .execute_batch(
                     "DROP TABLE alert_work;
                      ALTER TABLE role_alerts DROP COLUMN reminded_at;
-                     DELETE FROM migrations WHERE name = '202612220708_failed_alert_work';",
+                     DELETE FROM migrations WHERE name = '202612221204_failed_alert_work';",
                 )
                 .unwrap();
             (first, later, root, ticket)
