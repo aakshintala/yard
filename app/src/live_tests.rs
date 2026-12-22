@@ -578,7 +578,9 @@ fn a_yardd_that_exits_before_answering_fails_with_its_stderr_in_the_panic() {
     std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
     let failed = std::panic::catch_unwind(|| Live::start_with("stub", &stub));
     let _ = std::fs::remove_file(&stub);
-    let payload = failed.err().expect("a yardd that exits must fail the start");
+    let payload = failed
+        .err()
+        .expect("a yardd that exits must fail the start");
     let message = payload
         .downcast_ref::<String>()
         .map(String::as_str)
