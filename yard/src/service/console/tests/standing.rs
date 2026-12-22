@@ -546,6 +546,16 @@ fn a_split_with_three_subscribers_stays_direct_until_channelled() {
             )
         })
         .unwrap();
+    // `in:<role>` finds the split only while it has no channel.
+    let searched = |place: &str| {
+        let answer = json_of(&world, &format!("/api/search?q=subject&in={place}"));
+        let results = answer["results"].as_array().unwrap();
+        results
+            .iter()
+            .map(|result| result["id"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(searched("role:flywheel"), [message]);
     let read = json_of(&world, &format!("/api/topics/{message}"));
     assert_eq!(read["place"], "flywheel", "{read}");
     assert_eq!(read["direct_role"], "flywheel", "{read}");
@@ -579,6 +589,8 @@ fn a_split_with_three_subscribers_stays_direct_until_channelled() {
         .unwrap();
     let read = json_of(&world, &format!("/api/topics/{message}"));
     assert_eq!(read["place"], "#work", "{read}");
+    assert!(searched("role:flywheel").is_empty());
+    assert_eq!(searched("work"), [message]);
     assert!(listed(&json_of(&world, "/api/direct/flywheel"), message).is_none());
     assert!(listed(&json_of(&world, "/api/topics?general=1&state=any"), message).is_none());
 }

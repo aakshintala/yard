@@ -16,7 +16,9 @@ mod backup_events;
 mod baseline;
 mod blocks;
 mod board_search;
-pub use board_search::{TicketHit, TopicHit, board_words};
+pub use board_search::{
+    BoardHit, BoardKey, BoardPlace, BoardQuery, TicketHit, TopicHit, board_words,
+};
 pub(crate) use posts::{BetweenFilter, TopicPage};
 mod brief_facts;
 mod builds;
@@ -122,6 +124,7 @@ mod reloads;
 mod review_trust;
 mod reviews;
 mod roles;
+mod round_alerts;
 mod rounds;
 mod runs;
 mod search;
@@ -755,6 +758,16 @@ pub(crate) mod testing {
             )
             .unwrap();
         work
+    }
+
+    /// Merges the search index into one segment. How many segments the last
+    /// writes left varies with their number, and SQLite's own lookups in
+    /// each are counted by [`count_work`]: call it first to compare searches.
+    pub(crate) fn merge_search_index(store: &Store) {
+        store
+            .conn
+            .execute_batch("INSERT INTO board_text (board_text) VALUES ('optimize')")
+            .unwrap();
     }
 
     /// Makes every later read of the stored settings fail.

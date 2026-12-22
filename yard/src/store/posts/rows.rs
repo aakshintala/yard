@@ -304,6 +304,7 @@ impl Store {
                 }
             }
         }
+        self.note_names(id)?;
         // Posting in a thread subscribes its writer, and a tag the name it
         // tags (console-api.md, The board, Subscriptions). An `event` and
         // `yardd`'s own replies subscribe no one: resolving a thread is not

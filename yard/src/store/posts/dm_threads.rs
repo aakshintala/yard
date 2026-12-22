@@ -68,15 +68,22 @@ impl Store {
         if !self.is_standing_topic(standing)? {
             return Ok(None);
         }
-        let replies = self.topic_replies(standing)?;
-        let tops = thread_tops(standing, &replies);
-        let top = tops.get(&id).copied().unwrap_or(id);
+        // Only this thread's posts are read: up `reply_to` to its top-level
+        // message, then down from there, as [`thread_tops`] places them.
+        let top: i64 = self.conn.query_row(
+            "WITH RECURSIVE up(id) AS (
+                 VALUES (?1)
+                 UNION ALL
+                 SELECT q.id FROM up CROSS JOIN posts c ON c.id = up.id
+                 CROSS JOIN posts q ON q.id = c.reply_to
+                 WHERE q.topic = c.topic AND q.kind <> 'closed' AND c.kind <> 'closed')
+             SELECT min(id) FROM up",
+            [id],
+            |row| row.get(0),
+        )?;
         let mut root = self.post(top)?;
         root.reply_to = None;
-        let replies = replies
-            .into_iter()
-            .filter(|post| tops.get(&post.id) == Some(&top))
-            .collect();
+        let replies = self.thread_replies(standing, top)?;
         Ok(Some(Topic::new(
             root,
             replies,
@@ -179,6 +186,9 @@ impl Store {
         }
         self.conn
             .execute("INSERT INTO topic_roots (root) VALUES (?1)", [top])?;
+        for post in thread.replies.iter().chain([&thread.root]) {
+            self.note_names(post.id)?;
+        }
         for (name, since) in self.subscriptions(standing)? {
             self.conn.execute(
                 "INSERT INTO subscriptions (topic, name, since) VALUES (?1, ?2, ?3)",
