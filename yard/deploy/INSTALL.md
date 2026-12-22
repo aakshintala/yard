@@ -867,6 +867,17 @@ then = { park = "owner" }
 
 ## Upgrade
 
+As the chief or admin, on yardd's host:
+
+```sh
+yard deploy start     # the newest green commit; or name one by its full hash
+yard deploy status    # the step, what it waits on, each host's build
+```
+
+yardd then upgrades every host, or puts every host back, and posts the result to the chief. `yard deploy stop` ends it before any host has changed. `docs/design/worker.md`, section 9a, has the steps. It needs the update helper on every host ("The update helper", below). When `start` refuses because a unit, a plist, the helper or its installer changed, install the new ones on each host first: the units as below or in section 11, the helper by running its script again from the new commit. A helper from before `yard deploy start` needs that script run again on yardd's host too: it makes the fetched builds readable for `yardd`, which checks `yard.toml` with the new build. Then add `--units-by-hand`.
+
+Use the hand steps in the rest of this section only when the command cannot run: yardd is down, a host has no update helper, the running build is from before the command, yardd serves more than one repo, or there is a review worker, which deploys do not cover yet.
+
 An install from before lanes left `yardd`'s user (no `yard-clients` group) does not take the steps below, which stop at one `yardd` restart: it takes "Moving an install off `yardd`'s user" at the end of this section, which stops every lane, orders the group, the users and the units before any start, and revokes every old credential before work resumes. Anything else:
 
 Build the commit `yard deploy pick` prints (section 1; a refusal exits 1 and names the last green commit, and a line `this is a rollback from <sha>` says the pick is older than the running build), then:

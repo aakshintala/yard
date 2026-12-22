@@ -36,7 +36,7 @@ pub use decision_life::{
 };
 mod decisions;
 mod deploys;
-pub use deploys::{Deploy, DeployStep, HostCaps};
+pub use deploys::{Deploy, DeployStep, Ending as DeployEnding, HostCaps, Stop as DeployStop};
 mod descriptions;
 mod edit_jobs;
 pub use edit_jobs::{EditJob, EditResult, GateResult};

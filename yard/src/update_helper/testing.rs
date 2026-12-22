@@ -19,6 +19,9 @@ pub(crate) struct Host {
     pub installed: String,
     pub previous: Option<String>,
     pub fetched: BTreeSet<String>,
+    /// Whether it is yardd's own host: an install then waits for a `keep` or
+    /// an `undo`.
+    pub yardds: bool,
     /// The reason every `fetch` is refused with, if any.
     pub no_fetch: Option<String>,
     /// The reason every `install` is refused with, if any.
@@ -59,13 +62,22 @@ impl Host {
             "previous" if self.installed != commit && self.previous.as_ref() != Some(&commit) => {
                 return ("refused", NOT_THE_PREVIOUS.to_string());
             }
+            "keep" if self.yardds => return ("installed", String::new()),
+            "undo" if self.yardds => {
+                let old = self.previous.clone().unwrap();
+                self.previous = Some(std::mem::replace(&mut self.installed, old));
+                return ("restored", "yardd asked for it".to_string());
+            }
             "install" | "previous" => {}
             other => panic!("the fake helper does no {other}"),
         }
         if self.installed != commit {
             self.previous = Some(std::mem::replace(&mut self.installed, commit));
         }
-        ("installed", String::new())
+        match self.yardds {
+            true => ("answering", String::new()),
+            false => ("installed", String::new()),
+        }
     }
 }
 
@@ -143,17 +155,20 @@ fn take(helper: &Helper, host: &Mutex<Host>, restarted: &dyn Fn(&str)) {
         let (outcome, reason) = host.done(&request);
         (outcome, reason, before, host.installed.clone())
     };
+    // The new yardd ran unconfirmed for a minute.
+    let from = (outcome == "restored").then_some(1_800_000_000_i64);
     let answer = |outcome: &str, reason: &str, running: &str| {
         let text = json!({
             "id": request["id"], "action": request["action"], "commit": request["commit"],
             "outcome": outcome, "reason": reason, "running": running,
-            "from": null, "to": null,
+            "from": from, "to": from.map(|from| from + 60),
         });
         let staged = helper.dir.join(".result");
         fs::write(&staged, text.to_string()).unwrap();
         fs::rename(&staged, helper.result_file()).unwrap();
     };
-    if outcome == "installed" {
+    let keeps = request["action"] == "keep";
+    if matches!(outcome, "installed" | "answering" | "restored") && !keeps {
         answer("working", "", &before);
         restarted(&running);
     }

@@ -226,6 +226,17 @@ impl Lanes for LiveLanes {
         Ok(live.git.commit_on_base(repo, commit)?)
     }
 
+    fn paths_between(
+        &self,
+        repo: &str,
+        from: &str,
+        to: &str,
+        paths: &[&str],
+    ) -> Result<Vec<String>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(live.git.paths_between(repo, from, to, paths)?)
+    }
+
     fn branch_head(
         &self,
         repo: &str,

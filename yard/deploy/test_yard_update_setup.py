@@ -136,7 +136,7 @@ class InstallerTests(unittest.TestCase):
                     self.assertEqual(owners[path], "0:0")
                 # Everything it made was given an owner, and only the request
                 # folder can be written by anyone but its owner's.
-                for path, mode in ((self.state, 0o755), (self.state / "builds", 0o700),
+                for path, mode in ((self.state, 0o755), (self.state / "builds", 0o755),
                                    (self.state / "request", 0o700), (self.program, 0o755),
                                    (self.config, 0o600)):
                     self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode, path)

@@ -1,0 +1,405 @@
+//! `yard deploy start`, `status` and `stop` through the server: what each
+//! refuses, and what it does (worker.md, section 9a). The whole run of a
+//! deploy is tested in `worker::tests::deploys`.
+
+use super::*;
+use crate::conductor::ConductorError;
+use crate::config::Config;
+use crate::ports::PortError;
+use crate::ports::clock::fake::FakeClock;
+use crate::ports::git::fake::FakeGit;
+use crate::ports::github::{CommitCi, fake::FakeGitHub};
+use crate::ports::job_runner::JobKind;
+use crate::ports::job_runner::remote::Connection;
+use crate::service::MovePorts;
+use crate::store::{Caps, DeployStep, NewToken};
+use crate::types::{CommitSha, Timestamp};
+use crate::update_helper::Helper;
+use std::net::{TcpListener, TcpStream};
+use std::sync::Mutex;
+
+/// Main's newest commit, whose CI has not finished.
+const HEAD: &str = "3333333333333333333333333333333333333333";
+const GREEN: &str = "2222222222222222222222222222222222222222";
+/// The build yardd runs.
+const RUNNING: &str = "1111111111111111111111111111111111111111";
+const OLDER: &str = "0000000000000000000000000000000000000000";
+const CAPS: Caps = Caps {
+    lanes: 2,
+    builds: 1,
+};
+
+/// GitHub with a main of four commits, and a git that finds `differ` changed.
+#[derive(Default)]
+struct Repo {
+    differ: Mutex<Vec<String>>,
+    /// The two commits last compared, and the paths.
+    compared: Mutex<Vec<String>>,
+}
+
+impl Lanes for Repo {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<crate::conductor::Report, ConductorError> {
+        unreachable!("no pass")
+    }
+    fn main_ci(&self, _: &str) -> Result<crate::ports::github::BaseCi, ConductorError> {
+        unreachable!("no main")
+    }
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption")
+    }
+    fn sync_issues(&self, _: &str, _: bool) -> Result<(), ConductorError> {
+        unreachable!("no issues")
+    }
+    fn activation_jobs(&self) -> Result<Box<dyn crate::ports::job_runner::JobRunner>, PortError> {
+        unreachable!("no jobs")
+    }
+    fn move_ports(&self, _: &str) -> Result<MovePorts, ConductorError> {
+        let github = FakeGitHub::new();
+        let ended = CommitCi::Ended("failure".to_string());
+        github.set_history(vec![
+            (CommitSha(HEAD.into()), CommitCi::Running("queued".into())),
+            (CommitSha(GREEN.into()), CommitCi::Green),
+            (CommitSha(RUNNING.into()), CommitCi::Green),
+            (CommitSha(OLDER.into()), ended),
+        ]);
+        Ok((Box::new(FakeGit::new()), Box::new(github)))
+    }
+    fn paths_between(
+        &self,
+        repo: &str,
+        from: &str,
+        to: &str,
+        paths: &[&str],
+    ) -> Result<Vec<String>, ConductorError> {
+        let mut compared = vec![repo.to_string(), from.to_string(), to.to_string()];
+        compared.extend(paths.iter().map(|path| path.to_string()));
+        *self.compared.lock().unwrap() = compared;
+        Ok(self.differ.lock().unwrap().clone())
+    }
+}
+
+struct World {
+    server: Server,
+    repo: Arc<Repo>,
+    store: Store,
+    clock: Arc<FakeClock>,
+    /// The far ends of the workers' links.
+    links: Vec<TcpStream>,
+    dir: crate::testing::TempDir,
+}
+
+/// A server of build [`RUNNING`] with no deploy, its own host and one worker
+/// host, `lane-b`, which is connected.
+fn world(name: &str) -> World {
+    let mut world = unconnected(name);
+    world.connect("lane-b");
+    world
+}
+
+fn unconnected(name: &str) -> World {
+    serving(name, "")
+}
+
+/// [`unconnected`], with `more` at the end of the config.
+fn serving(name: &str, more: &str) -> World {
+    let dir = crate::testing::TempDir::new("deploy-start", name);
+    let text = crate::config::testing::text("yard.db").replacen(
+        "\n[service]\n",
+        "\n[service]\nworker_listen = \"127.0.0.1:0\"\n",
+        1,
+    ) + "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n"
+        + more;
+    let config = Config::parse(&text, dir.path()).unwrap();
+    let clock = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    for host in config.hosts.keys() {
+        store.set_caps(host, CAPS).unwrap();
+        store.set_job_cap(host, 3).unwrap();
+    }
+    let repo = Arc::new(Repo::default());
+    let shared = Shared::new(1);
+    let helper = Helper {
+        dir: dir.path().to_path_buf(),
+        ..Helper::default()
+    };
+    shared.helpers.set(helper, &RUNNING[..12], "ghs_x");
+    let server = Server {
+        config: config.into(),
+        clock: clock.clone(),
+        lanes: repo.clone(),
+        shared: Arc::new(shared),
+        request_timeout: Duration::from_secs(1),
+        response_timeout: Duration::from_secs(1),
+    };
+    World {
+        server,
+        repo,
+        store,
+        clock,
+        links: Vec::new(),
+        dir,
+    }
+}
+
+impl World {
+    fn connect(&mut self, host: &str) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        self.links.push(listener.accept().unwrap().0);
+        let connection = Arc::new(Connection::new(host, near));
+        assert!(self.server.shared.workers.insert(connection));
+    }
+
+    fn deploy_as(&self, actor: actor::Actor, args: &[&str]) -> Result<Output, Failure> {
+        let words = ["yard", "--config", "c", "deploy"];
+        let command = crate::cli::Cli::try_parse_from(words.iter().chain(args))
+            .unwrap()
+            .command;
+        let request = Request {
+            command,
+            stdin: String::new(),
+            token: None,
+        };
+        let caller = Caller {
+            actor,
+            token: Presented::None,
+        };
+        let answer = self
+            .server
+            .respond_as(&request, Ok(caller), None, &mut || false);
+        match answer {
+            Response::Ok(output) => Ok(output),
+            Response::Error(error) => Err(error),
+        }
+    }
+
+    fn deploy(&self, args: &[&str]) -> Result<Output, Failure> {
+        self.deploy_as(actor::Actor::Admin, args)
+    }
+
+    /// `args` is refused in words that hold each of `said`, and no deploy is
+    /// recorded.
+    fn refuses(&self, args: &[&str], said: &[&str]) {
+        let error = self.deploy(args).unwrap_err();
+        for said in said {
+            assert!(error.contains(said), "{args:?}: {said}: {error}");
+        }
+        assert!(self.store.newest_deploy().unwrap().is_none(), "{args:?}");
+    }
+
+    fn posts(&self) -> Vec<String> {
+        let posts = self.store.posts_after(0).unwrap();
+        posts.into_iter().map(|post| post.body).collect()
+    }
+}
+
+#[test]
+fn start_records_a_deploy_of_the_newest_green_commit() {
+    let world = world("starts");
+    let started = world.deploy(&["start"]).unwrap();
+    assert_eq!(started.value["sha"], GREEN);
+    assert_eq!(started.value["rollback_from"], serde_json::Value::Null);
+    let deploy = world.store.deploy().unwrap().unwrap();
+    assert_eq!(started.value["deploy"], deploy.name());
+    assert_eq!(deploy.commit, GREEN);
+    assert_eq!(deploy.step, DeployStep::Fetch);
+    assert!(deploy.without.is_empty());
+    let compared = world.repo.compared.lock().unwrap().clone();
+    let by_hand = [
+        "example/widgets",
+        &RUNNING[..12],
+        GREEN,
+        "yard/deploy/systemd",
+        "yard/deploy/launchd",
+        "yard/deploy/yard-update.py",
+        "yard/deploy/install-update-helper.sh",
+    ];
+    assert_eq!(compared, by_hand);
+
+    // A second one is refused while it runs.
+    let error = world.deploy(&["start"]).unwrap_err();
+    for said in [deploy.name().as_str(), "already runs", GREEN] {
+        assert!(error.contains(said), "{said}: {error}");
+    }
+    assert_eq!(world.store.deploy().unwrap().unwrap().id, deploy.id);
+}
+
+#[test]
+fn start_refuses_changed_units_unless_the_hand_step_is_done() {
+    let world = world("units");
+    let unit = "yard/deploy/systemd/yardd.service";
+    *world.repo.differ.lock().unwrap() = vec![unit.to_string()];
+    world.refuses(&["start"], &[unit, "INSTALL.md", "--units-by-hand"]);
+    world.deploy(&["start", GREEN, "--units-by-hand"]).unwrap();
+    assert_eq!(world.store.deploy().unwrap().unwrap().commit, GREEN);
+}
+
+#[test]
+fn start_refuses_while_the_store_holds_a_review_worker_token_or_record() {
+    let said = [
+        "do not cover the review worker yet",
+        "deploy/INSTALL.md, Upgrade",
+    ];
+    let token = world("review-token");
+    let issued = NewToken {
+        identity: crate::store::REVIEW_WORKER.into(),
+        hash: "hash".into(),
+        scope: serde_json::json!({}),
+        bind_uid: None,
+        ticket: None,
+        claim_gen: None,
+        expires_at: None,
+    };
+    token.store.issue_token(&issued, "admin").unwrap();
+    token.refuses(&["start"], &said);
+    token.refuses(&["start", "--units-by-hand"], &said);
+
+    // A record it wrote counts with no token left.
+    let record = world("review-record");
+    let ticket = crate::store::testing::ticket(&record.store, "one", &[]).id;
+    let payload = serde_json::json!({"by": crate::store::REVIEW_WORKER}).to_string();
+    let conn = rusqlite::Connection::open(record.dir.path().join("yard.db")).unwrap();
+    conn.execute(
+        "INSERT INTO events (ticket_id, name, payload, at) VALUES (?1, 'review.done', ?2, 1)",
+        rusqlite::params![ticket.0, payload],
+    )
+    .unwrap();
+    record.refuses(&["start"], &said);
+}
+
+#[test]
+fn start_refuses_a_host_it_cannot_leave_out_or_reach() {
+    let up = world("hosts");
+    let own = up.server.config.get().service.host.clone();
+    up.refuses(&["start", "--without", "elsewhere"], &["not in yardd's"]);
+    up.refuses(&["start", "--without", &own], &["yardd's own host"]);
+
+    let down = unconnected("hosts-down");
+    let said = ["lane-b is not connected", "--without lane-b"];
+    down.refuses(&["start"], &said);
+    let started = down.deploy(&["start", "--without", "lane-b"]).unwrap();
+    assert_eq!(started.value["without"], serde_json::json!(["lane-b"]));
+    assert_eq!(down.store.deploy().unwrap().unwrap().without, ["lane-b"]);
+}
+
+#[test]
+fn start_refuses_when_yardd_serves_several_repos() {
+    let mut world = serving(
+        "repos",
+        "\n[repos.\"example/gears\"]\nbase_branch = \"main\"\nrole = \"flywheel\"\ncheck = \"true\"\n",
+    );
+    world.connect("lane-b");
+    world.refuses(&["start"], &["more than one repo", "INSTALL.md"]);
+}
+
+#[test]
+fn start_refuses_a_commit_that_is_short_not_green_or_running() {
+    let world = world("commits");
+    world.refuses(&["start", &GREEN[..12]], &["40 hex characters"]);
+    let not_green = ["not finished", "the last green commit is", GREEN];
+    world.refuses(&["start", HEAD], &not_green);
+    world.refuses(&["start", OLDER], &["ended failure", GREEN]);
+    world.refuses(&["start", RUNNING], &["yardd already runs", RUNNING]);
+}
+
+#[test]
+fn stop_ends_a_deploy_before_any_host_changes_build_and_tells_the_chief() {
+    let world = world("stops");
+    let config = world.server.config.get();
+    let deploy = {
+        world.deploy(&["start"]).unwrap();
+        world.store.deploy().unwrap().unwrap()
+    };
+    let hosts: Vec<(String, Caps)> = config
+        .hosts
+        .keys()
+        .map(|host| (host.clone(), CAPS))
+        .collect();
+    assert!(world.store.begin_drain(deploy.id, &hosts).unwrap());
+    let none = Caps {
+        lanes: 0,
+        builds: 0,
+    };
+    assert_ne!(world.store.caps("lane-b").unwrap(), Some(CAPS));
+    assert_eq!(
+        world.store.caps("lane-b").unwrap().unwrap().builds,
+        none.builds
+    );
+
+    let stopped = world.deploy(&["stop"]).unwrap();
+    assert_eq!(stopped.value["deploy"], deploy.name());
+    let (_, outcome) = world.store.newest_deploy().unwrap().unwrap();
+    assert_eq!(outcome.as_deref(), Some("stopped"));
+    for host in config.hosts.keys() {
+        assert_eq!(world.store.caps(host).unwrap(), Some(CAPS), "{host}");
+        assert_eq!(world.store.job_cap(host).unwrap(), Some(3), "{host}");
+    }
+    let own = world.server.shared.slots(&config.service.host);
+    assert_eq!(own.cap(), CAPS.builds);
+    assert!(!own.job_cap_is_zero());
+    let posts = world.posts();
+    assert_eq!(posts.len(), 1, "{posts:?}");
+    let said = format!("{} was stopped by admin", deploy.name());
+    assert!(posts[0].contains(&said), "{}", posts[0]);
+}
+
+#[test]
+fn stop_refuses_with_no_deploy_once_builds_change_and_once_it_is_kept() {
+    let world = world("stop-refused");
+    let refuses = |said: &str| {
+        let error = world.deploy(&["stop"]).unwrap_err();
+        assert!(error.contains(said), "{said}: {error}");
+    };
+    refuses("no deploy runs");
+    world.deploy(&["start"]).unwrap();
+    let id = world.store.deploy().unwrap().unwrap().id;
+    for step in [DeployStep::Yardd, DeployStep::Workers] {
+        world.store.deploy_step(id, step).unwrap();
+        refuses("is changing the hosts' build");
+    }
+    world.store.confirm_deploy(id).unwrap();
+    refuses("which is kept");
+    assert!(world.store.deploy().unwrap().is_some());
+    assert!(world.posts().is_empty());
+}
+
+#[test]
+fn status_says_the_step_what_it_waits_on_and_each_hosts_build() {
+    let world = world("status");
+    let own = world.server.config.get().service.host.clone();
+    let status = || world.deploy(&["status"]).unwrap();
+    let none = status();
+    assert!(none.text.starts_with("no deploy yet"), "{}", none.text);
+    assert_eq!(none.value["hosts"]["lane-b"], RUNNING[..12]);
+
+    world.deploy(&["start"]).unwrap();
+    let deploy = world.store.deploy().unwrap().unwrap();
+    let fetch = status();
+    assert_eq!(fetch.value["step"], "fetch");
+    let waits = fetch.value["waits_on"].to_string();
+    assert!(waits.contains(&own) && waits.contains("lane-b"), "{waits}");
+
+    // The drain names each job that runs, and how long it still has.
+    let ticket = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let run = world.store.start_run(ticket, "lane-b").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world.store.set_job_handle(job.id, "1").unwrap();
+    let hosts = [(own.clone(), CAPS), ("lane-b".to_string(), CAPS)];
+    assert!(world.store.begin_drain(deploy.id, &hosts).unwrap());
+    world.clock.advance(Duration::from_secs(5 * 60));
+    let drain = status();
+    assert_eq!(drain.value["step"], "drain");
+    let waits = drain.value["waits_on"].to_string();
+    assert!(waits.contains(&format!("{ticket} on lane-b")), "{waits}");
+    assert!(waits.contains("40 minutes left"), "{waits}");
+
+    let ended = world.deploy(&["stop"]).map(|_| status()).unwrap();
+    assert_eq!(ended.value["outcome"], "stopped");
+    assert_eq!(ended.value["waits_on"], serde_json::json!([]));
+}

@@ -7,29 +7,30 @@ use crate::store::{DeployStep, PostFilter, PostKind};
 use crate::update_helper::testing::{FakeHelper, Host};
 use crate::update_helper::{Action, Answer, Helper, OrderKind, UpdateOrder};
 
-const OLD: &str = "1111111111111111111111111111111111111111";
-const NEW: &str = "2222222222222222222222222222222222222222";
+pub(super) const OLD: &str = "1111111111111111111111111111111111111111";
+pub(super) const NEW: &str = "2222222222222222222222222222222222222222";
 const THIRD: &str = "3333333333333333333333333333333333333333";
-const HOSTS: [&str; 2] = ["lane-host", "second-host"];
+pub(super) const HOSTS: [&str; 2] = ["lane-host", "second-host"];
+pub(super) const OWN_HOST: &str = "yardd-host";
 
 /// yardd's listener with two lane hosts and a chief, and yardd's own host.
-struct Yardd {
-    shared: Arc<Shared>,
-    store: Store,
+pub(super) struct Yardd {
+    pub(super) shared: Arc<Shared>,
+    pub(super) store: Store,
     addr: String,
-    own: FakeHelper,
-    text: String,
-    dir: TempDir,
+    pub(super) own: FakeHelper,
+    pub(super) text: String,
+    pub(super) dir: TempDir,
 }
 
 /// One lane host: its worker, serving, and its helper.
-struct Lane {
-    worker: Arc<Worker>,
-    fake: FakeHelper,
+pub(super) struct Lane {
+    pub(super) worker: Arc<Worker>,
+    pub(super) fake: FakeHelper,
     _dir: TempDir,
 }
 
-fn quick(dir: &Path) -> Helper {
+pub(super) fn quick(dir: &Path) -> Helper {
     Helper {
         dir: dir.join("yard-update"),
         every: Duration::from_millis(5),
@@ -39,20 +40,37 @@ fn quick(dir: &Path) -> Helper {
 
 /// A yardd of `build`, whose own host has `own`'s builds.
 fn yardd(name: &str, build: &str, own: Host) -> Yardd {
+    yardd_restarting(name, build, own, |_, _| {})
+}
+
+/// [`yardd`], where `restarted` is called with each build its own host's
+/// helper puts in place.
+pub(super) fn yardd_restarting(
+    name: &str,
+    build: &str,
+    own: Host,
+    restarted: impl Fn(&Shared, &str) + Send + 'static,
+) -> Yardd {
     let dir = temp_dir(name);
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = tcp.local_addr().unwrap().to_string();
+    // yardd's own host runs no worker here.
     let second = format!(
-        "[hosts.{}]\nlanes = 2\nbuilds = 1\nworker_token = {:?}\n\n[github]\n",
+        "[hosts.{OWN_HOST}]\nlanes = 1\nbuilds = 1\n\n\
+         [hosts.{}]\nlanes = 2\nbuilds = 1\nworker_token = {:?}\n\n[github]\n",
         HOSTS[1],
         dir.join("yardd.token")
     );
-    let text = yard_text(&dir, &addr).replacen("[github]\n", &second, 1)
+    let own_host = format!("\nhost = {OWN_HOST:?}\n");
+    let text = yard_text(&dir, &addr)
+        .replacen("[github]\n", &second, 1)
+        .replacen("\nhost = \"lane-host\"\n", &own_host, 1)
         + "\n[roles]\nstandup_chair = \"chief\"\n\n\
            [roles.chief]\nactivations = false\nchief = true\n";
     let config = Config::parse(&text, &dir).unwrap();
-    let own = FakeHelper::start(&quick(&dir).dir, own, |_| {});
     let shared = Arc::new(Shared::new(1));
+    let on = shared.clone();
+    let own = FakeHelper::start(&quick(&dir).dir, own, move |commit| restarted(&on, commit));
     let short = &build[..12];
     shared.helpers.set(own.helper.clone(), short, "ghs_x");
     let listener = Listener {
@@ -78,6 +96,23 @@ impl Yardd {
     /// The lane host `name` with `builds`, whose worker runs. Its worker is
     /// of yardd's build once the helper has put `build` in place.
     fn lane(&self, name: &str, builds: Host, build: &'static str) -> Lane {
+        self.lane_as(name, builds, move |worker, commit| {
+            *worker.version.lock().unwrap() = match commit == build {
+                true => protocol::VERSION.to_string(),
+                false => format!("0.0.0+{commit}"),
+            };
+        })
+    }
+
+    /// The lane host `name` with `builds`, whose worker runs. `is` is called
+    /// with the build installed, now and each time the helper puts another
+    /// in place, and sets the worker's version.
+    pub(super) fn lane_as(
+        &self,
+        name: &str,
+        builds: Host,
+        is: impl Fn(&Arc<Worker>, &str) + Send + 'static,
+    ) -> Lane {
         let dir = temp_dir(name);
         let mut config = worker_config(&dir, &self.addr, RIGHT);
         config.host = name.to_string();
@@ -87,12 +122,6 @@ impl Yardd {
         worker.backoff_min = Duration::from_millis(10);
         worker.backoff_max = Duration::from_millis(50);
         let worker = Arc::new(worker);
-        let is = move |worker: &Worker, commit: &str| {
-            *worker.version.lock().unwrap() = match commit == build {
-                true => protocol::VERSION.to_string(),
-                false => format!("0.0.0+{commit}"),
-            };
-        };
         is(&worker, &builds.installed);
         let restarted = worker.clone();
         let fake = FakeHelper::start(&at, builds, move |commit| is(&restarted, commit));
@@ -105,7 +134,7 @@ impl Yardd {
         }
     }
 
-    fn connected(&self, host: &str) -> bool {
+    pub(super) fn connected(&self, host: &str) -> bool {
         self.shared.workers.get(host).is_some()
     }
 
@@ -118,10 +147,10 @@ impl Yardd {
 
     /// Ask yardd's own helper, and wait for its answer.
     fn ask_own(&self, deploy: i64, action: &Action) -> Answer {
-        let id = self
-            .shared
+        let id = self.store.deploy_request(deploy).unwrap();
+        self.shared
             .helpers
-            .ask_own(&self.store, deploy, action)
+            .request_own(id.as_deref().unwrap(), action)
             .unwrap();
         let mut last = None;
         wait_until("yardd's own helper to answer", || {
@@ -148,7 +177,7 @@ impl Yardd {
     }
 
     /// What the chief was told.
-    fn told(&self) -> Vec<String> {
+    pub(super) fn told(&self) -> Vec<String> {
         let filter = PostFilter {
             addressee: "chief",
             after: 0,
@@ -193,12 +222,12 @@ impl Yardd {
 }
 
 impl Lane {
-    fn installed(&self) -> String {
+    pub(super) fn installed(&self) -> String {
         self.fake.host.lock().unwrap().installed.clone()
     }
 }
 
-fn request(action: &str, id: &str) -> (String, String) {
+pub(super) fn request(action: &str, id: &str) -> (String, String) {
     (action.to_string(), id.to_string())
 }
 

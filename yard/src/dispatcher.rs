@@ -302,7 +302,7 @@ impl Dispatcher {
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
             check_sweep_failed: BTreeSet::new(),
-            update: crate::service::deploy::Watch::new(update_result()),
+            update: crate::service::deploy::Watch::new(crate::service::deploy::result_file()),
             started_at,
         };
         dispatcher.delete_old_outputs(Timestamp(started_at));
@@ -646,14 +646,6 @@ impl Dispatcher {
         backup?;
         Ok(launched?)
     }
-}
-
-/// Where the updater writes its result; the restart suite names a file of its
-/// own in `YARD_TEST_UPDATE_RESULT`, since the real one is the host's. Never
-/// set outside tests/restarts.rs.
-fn update_result() -> PathBuf {
-    std::env::var_os("YARD_TEST_UPDATE_RESULT")
-        .map_or_else(|| crate::service::deploy::RESULT_FILE.into(), PathBuf::from)
 }
 
 /// The restart suite's hold (t-934): when `YARD_TEST_HOLD_FIRST_TICK` names a

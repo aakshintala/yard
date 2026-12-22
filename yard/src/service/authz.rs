@@ -7,9 +7,9 @@
 
 use super::actor::{Actor, OWNER_IDENTITY, role_of};
 use crate::cli::{
-    ActivationCommand, BuildCommand, Command, CommitmentCommand, FileCommand, JobCommand,
-    JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RoleCommand, ShelfCommand,
-    TicketCommand, TokenCommand, UnparkArgs, WorkCommand, variant_args::*,
+    ActivationCommand, BuildCommand, Command, CommitmentCommand, DeployCommand, FileCommand,
+    JobCommand, JournalCommand, LessonCommand, MilestoneCommand, PostArgs, RoleCommand,
+    ShelfCommand, TicketCommand, TokenCommand, UnparkArgs, WorkCommand, variant_args::*,
 };
 use crate::conductor::{Event, ParkReason};
 use crate::config::Config;
@@ -551,12 +551,22 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("deploy tools"),
         },
-        // Read-only: names the commit of main to deploy yardd from
-        // (worker.md, section 9a).
-        Command::Deploy { .. } => match who {
+        // Read-only: the commit of main to deploy yardd from, and how a
+        // deploy goes (worker.md, section 9a).
+        Command::Deploy {
+            command: DeployCommand::Pick { .. } | DeployCommand::Status,
+        } => match who {
             Admin => Ok(()),
             _ if role => Ok(()),
-            _ => refuse("pick a deploy commit"),
+            _ => refuse("read a deploy"),
+        },
+        // Deploying yard is the chief's.
+        Command::Deploy {
+            command: DeployCommand::Start { .. } | DeployCommand::Stop,
+        } => match who {
+            Admin => Ok(()),
+            Who::Role(name) if config.role(name).chief => Ok(()),
+            _ => refuse("start or stop a deploy: only the chief's role and admin may"),
         },
         // A host failed, not a change: switchyard takes the park, and any
         // role may give the host up once its lease has ended, or resume a
