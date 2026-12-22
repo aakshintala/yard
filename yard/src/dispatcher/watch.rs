@@ -99,11 +99,21 @@ pub(super) fn reconcile_ticket_prs(
         let Some(pr) = events[at].payload.get("pr").and_then(|p| p.as_i64()) else {
             continue;
         };
-        let was_closed = tail
+        let observation = tail
             .iter()
             .rev()
-            .find(|e| matches!(e.name.as_str(), "pr.observed_closed" | "pr.observed_open"))
-            .is_some_and(|e| e.name == "pr.observed_closed");
+            .find(|e| matches!(e.name.as_str(), "pr.observed_closed" | "pr.observed_open"));
+        let park = tail
+            .iter()
+            .rev()
+            .find(|e| matches!(e.name.as_str(), "parked" | "unparked"));
+        let parked_closed = park.is_some_and(|park| {
+            park.name == "parked"
+                && park.payload.get("reason").and_then(|r| r.as_str()) == Some("pr_closed")
+                && observation.is_none_or(|observed| observed.seq < park.seq)
+        });
+        let was_closed =
+            parked_closed || observation.is_some_and(|event| event.name == "pr.observed_closed");
         let Some(state) = read(&ticket.repo, crate::types::PrNumber(pr)) else {
             continue;
         };

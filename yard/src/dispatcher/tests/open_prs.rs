@@ -131,6 +131,30 @@ fn a_pr_closed_on_github_without_a_ticket_event_is_not_counted() {
     assert_eq!(rig.store.open_ticket_prs(REPO).unwrap(), 1);
 }
 
+#[test]
+fn a_reopened_pr_parked_before_the_first_observation_counts() {
+    use crate::ports::github::PrState;
+    let rig = rig("open-prs-old-park-reopened", |_| {});
+    let id = rig.with_pr("a", 1);
+    rig.store
+        .append_event(
+            id,
+            "parked",
+            &json!({"step": "wait_ci", "reason": "pr_closed", "seen": "closed", "logs": []}),
+        )
+        .unwrap();
+    assert_eq!(rig.store.open_ticket_prs(REPO).unwrap(), 0);
+    super::super::watch::reconcile_ticket_prs(&rig.store, |_, _| Some(PrState::Open)).unwrap();
+    assert!(
+        rig.store
+            .events(id)
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "pr.observed_open")
+    );
+    assert_eq!(rig.store.open_ticket_prs(REPO).unwrap(), 1);
+}
+
 /// With 3 lanes and 3 open ticket PRs an unstarted ticket waits with
 /// `open_prs`, its detail the count and the limit. One merge lets it in.
 #[test]
