@@ -8,6 +8,7 @@
 // The reads. A new read adds one line here.
 pub mod auth;
 pub mod direct;
+pub mod edits;
 pub mod files;
 pub mod inbox;
 pub mod nav;

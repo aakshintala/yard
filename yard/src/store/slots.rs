@@ -359,6 +359,21 @@ impl Store {
         Ok(())
     }
 
+    /// Forget the lane and build caps a role set on `host`, so the config's
+    /// hold.
+    pub(super) fn clear_caps(&self, host: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM slots WHERE host = ?1", [host])?;
+        Ok(())
+    }
+
+    /// Forget the job cap a role set on `host`, so the config's holds.
+    pub(super) fn clear_job_cap(&self, host: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM job_caps WHERE host = ?1", [host])?;
+        Ok(())
+    }
+
     /// The job cap a role set on `host`, or `None` when none was.
     pub fn job_cap(&self, host: &str) -> Result<Option<u32>, StoreError> {
         Ok(self

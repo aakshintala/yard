@@ -1278,6 +1278,16 @@ impl Config {
         }
     }
 
+    /// The chief of staff, the one role with `chief = true` (roles.md
+    /// section 1), by name.
+    pub fn chief(&self) -> Option<&str> {
+        self.roles
+            .iter()
+            .flatten()
+            .find(|(_, role)| role.chief)
+            .map(|(name, _)| name.as_str())
+    }
+
     /// The harness that serves `model`, by name.
     pub fn harness_for(&self, model: &str) -> Option<(&str, &Harness)> {
         self.harness

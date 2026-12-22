@@ -1,0 +1,100 @@
+home "" 0 28 300 692 bg=#c0c0c0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#c0c0c0 ink=#202020
+home-health "" 54 44 14 14 bg=#006020 ink=#c0c0c0 label="Yard running"
+- "✓" 57 45 10 12 bg=#006020 ink=#c0c0c0
+side-search "" 16 69 268 32 bg=#a0a0a0 ink=#404040 label="Search"
+- "Search" 28 75 216 20 bg=#a0a0a0 ink=#404040
+- "⌘K" 254 79 18 12 bg=#a0a0a0 ink=#606060
+home-list "" 0 109 300 567 bg=#c0c0c0 ink=#202020
+needs-you "" 0 109 300 36 bg=#c0c0c0 ink=#202020 label="Inbox, 4"
+- "Inbox" 16 117 251 20 bg=#c0c0c0 ink=#202020
+- "4" 277 121 7 12 bg=#c0c0c0 ink=#604000
+- "Channels" 0 145 300 32 bg=#c0c0c0 ink=#606060
+- "#" 16 185 22 20 bg=#c0c0c0 ink=#606060
+- "General" 48 185 221 20 bg=#c0c0c0 ink=#202020
+- "1" 279 189 5 12 bg=#c0c0c0 ink=#202020
+- "◇" 16 221 22 20 bg=#c0c0c0 ink=#606060
+- "Identities" 48 221 221 20 bg=#c0c0c0 ink=#202020
+- "1" 279 225 5 12 bg=#c0c0c0 ink=#202020
+- "◇" 16 257 22 20 bg=#c0c0c0 ink=#606060
+- "Eval" 48 257 221 20 bg=#c0c0c0 ink=#202020
+- "1" 279 261 5 12 bg=#c0c0c0 ink=#202020
+- "◇" 16 293 22 20 bg=#c0c0c0 ink=#606060
+- "Fiber cutover" 48 293 236 20 bg=#c0c0c0 ink=#202020
+- "◇" 16 329 22 20 bg=#c0c0c0 ink=#606060
+- "Release notes" 48 329 236 20 bg=#c0c0c0 ink=#202020
+- "≈" 16 365 22 20 bg=#c0c0c0 ink=#606060
+- "Flaky tests" 48 365 236 20 bg=#c0c0c0 ink=#202020
+- "Direct" 0 393 300 32 bg=#c0c0c0 ink=#606060
+- "Coordinator" 48 434 236 20 bg=#c0c0c0 ink=#202020
+- "Surveyor" 48 472 236 20 bg=#c0c0c0 ink=#202020
+- "Flywheel" 48 510 236 20 bg=#c0c0c0 ink=#202020
+- "Switchyard" 48 548 236 20 bg=#c0c0c0 ink=#202020
+- "Design" 48 586 236 20 bg=#c0c0c0 ink=#202020
+- "Yard" 0 615 300 32 bg=#c0c0c0 ink=#606060
+home-tickets "" 0 647 300 36 bg=#c0c0c0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#c0c0c0 ink=#202020
+- "11" 275 659 9 12 bg=#c0c0c0 ink=#404040
+home-system "" 0 683 300 36 bg=#c0c0c0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#c0c0c0 ink=#202020
+home-reports "" 0 719 300 36 bg=#c0c0c0 ink=#c0c0c0 label="Reports"
+- "Reports" 16 727 268 20 empty
+side-settings "" 5 676 44 44 bg=#c0c0c0 ink=#202020 label="Settings"
+main "" 300 28 328 692 bg=#c0c0c0 ink=#202020
+channel "" 301 36 318 676 bg=#c0c0c0 ink=#202020
+- "General" 317 52 63 21 bg=#c0c0c0 ink=#202020
+channel-counts "2 threads, 1 needs you" 388 56 117 12 bg=#c0c0c0 ink=#606060
+channel-shelf "" 559 40 44 44 bg=#c0c0c0 ink=#202020 label="Shelf"
+channel-list "" 301 89 318 426 bg=#c0c0c0 ink=#202020
+- "2 Dec" 445 259 30 12 bg=#c0c0c0 ink=#606060
+- "Reply" 324 332 29 12 bg=#e0e0e0 ink=#a0a0a0
+- "Y" 327 291 8 12 bg=#a0a0a0 ink=#202020
+- "Reply" 324 448 29 12 bg=#c0c0c0 ink=#e0e0e0
+mark-owner "" 317 410 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 327 418 8 12 bg=#a0a0a0 ink=#202020
+- "Nothing has merged since noon. What's stuck?" 355 434 248 45 bg=#e0e0e0 ink=#202020
+- "1 reply" 367 485 34 12 bg=#c0c0c0 ink=#202020
+- "Last reply 12:48" 429 485 83 12 bg=#c0c0c0 ink=#606060
+new-replies "" 336 101 135 24 bg=#c0c0c0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 348 103 111 20 bg=#c0c0c0 ink=#202020
+- "Mark all read" 491 103 81 20 bg=#c0c0c0 ink=#202020
+compose "" 313 519 294 182 bg=#c0c0c0 ink=#202020
+compose-text "" 315 609 290 34 bg=#c0c0c0 ink=#606060
+compose-send "" 549 642 44 44 bg=#808080 ink=#c0c0c0 label="Send"
+rail "" 628 28 472 692 bg=#c0c0c0 ink=#202020
+thread "" 628 36 464 676 bg=#c0c0c0 ink=#202020
+thread-bar "" 628 36 464 52 bg=#c0c0c0 ink=#202020
+back "" 644 40 44 44 bg=#c0c0c0 ink=#202020 label="Back"
+thread-heading "Thread" 696 52 58 21 bg=#c0c0c0 ink=#202020
+thread-place "Design" 762 52 43 20 bg=#c0c0c0 ink=#404040 label="Design"
+- "Expand" 977 52 46 20 bg=#c0c0c0 ink=#202020
+thread-more "" 1043 50 33 24 bg=#c0c0c0 ink=#202020 label="Thread actions"
+- "⋯" 1055 52 9 20 bg=#c0c0c0 ink=#202020
+thread-posts "" 628 89 464 447 bg=#c0c0c0 ink=#202020
+thread-top "" 644 295 432 16 bg=#c0c0c0 ink=#202020
+- "Wed 2 Dec 2026" 816 323 88 12 bg=#c0c0c0 ink=#404040
+mark-owner "" 644 351 28 28 bg=#e0e0e0 ink=#e0e0e0
+- "The first wording\u{a0}\u{e000}" 682 373 394 22 bg=#c0c0c0 ink=#202020
+tick-10 "" 799 381 8 8 bg=#c0c0c0 ink=#404040 label="Sent"
+- "A role's answer" 682 429 394 22 bg=#c0c0c0 ink=#202020
+- "Reply" 667 483 29 12 bg=#c0c0c0 ink=#202020
+mark-owner "" 644 464 28 28 bg=#a0a0a0 ink=#202020
+- "Y" 654 472 8 12 bg=#a0a0a0 ink=#202020
+- "You" 682 464 24 20 bg=#c0c0c0 ink=#202020
+- "11:12" 712 468 23 12 bg=#c0c0c0 ink=#606060
+- "The second wording\u{a0}\u{e000}" 682 486 394 22 bg=#c0c0c0 ink=#202020
+edited-12 "" 682 512 32 12 bg=#c0c0c0 ink=#404040 label="Edited, show history"
+- "edited" 682 512 32 12 bg=#c0c0c0 ink=#404040
+reply "" 646 595 428 51 bg=#c0c0c0 ink=#606060
+send "" 1018 646 44 44 bg=#808080 ink=#c0c0c0 label="Send"
+- "History" 356 286 370 16 bg=#e0e0e0 ink=#202020
+history-list "" 340 320 420 131 bg=#e0e0e0 ink=#202020
+version-0 "" 356 320 388 30 bg=#e0e0e0 ink=#202020
+- "Current · 2 Dec 11:20" 356 320 388 12 bg=#e0e0e0 ink=#606060
+- "The second wording" 356 334 388 16 bg=#e0e0e0 ink=#202020
+version-1 "" 356 362 388 30 bg=#e0e0e0 ink=#202020
+- "2 Dec 11:15" 356 362 388 12 bg=#e0e0e0 ink=#606060
+- "The second wordng" 356 376 388 16 bg=#e0e0e0 ink=#202020
+version-2 "" 356 404 388 30 bg=#e0e0e0 ink=#202020
+- "2 Dec 11:12" 356 404 388 12 bg=#e0e0e0 ink=#606060
+- "The frist wording" 356 418 388 16 bg=#e0e0e0 ink=#202020
