@@ -394,6 +394,19 @@ A role's page is one conversation (console-api.md, Direct). How the app draws it
 - A message of the conversation carries a post's actions as a thread's post does (Thread and post controls): on iPhone the swipe right and the long press's reaction pill and menu, on the Mac the hover bar and the right-click menu, and reaction chips under it (t-1007). Reply on a message opens its thread, as above (D-998-1); Quote on selected text puts the quote into the box, which sends no `reply_to`, and focuses it, opening the box on iPhone.
 - On iPhone a message's text is not selectable in the conversation, so selecting never competes with the swipe or the long press (D-1007-1): a long press anywhere on a message, text included, lifts it with the reaction pill and the menu, and a swipe right anywhere on it replies. The menu has Copy text, which copies the message's Markdown, and Select text, which shows the text selectable in a dialog with the system's selection handles, a Done button above it and the Quote control under it once some text is selected (console-api.md, Quoting a part of a post). Quote writes the box as above and returns to the conversation; Done and a tap outside return to it with nothing written. There is no double tap to select: it would fight with the tap that opens a link. On the Mac the text stays directly selectable and a right click opens the menu. Threads and channels are unchanged.
 
+## A role's state under Direct
+
+Each role's row under Direct, on Home on the iPhone and in the left column on the Mac, carries `direct[].state` as a dot on the lower right corner of its picture, or of its mark when it has no picture (t-1376). The rules are console-api.md's ("A role's state").
+
+| State | Dot | Read to a screen reader |
+|---|---|---|
+| `working` | Filled green | "Coordinator, working" |
+| `idle` | A hollow ring in the muted text colour | "Coordinator, idle" |
+| `stuck` | Filled red | "Coordinator, stuck" |
+| null | None | "Coordinator" |
+
+The dot is 8pt, ringed 1.5pt in the row's background so it reads on any picture. It does not move, and the row has no spinner or dot at its right edge; the unread weight and the needs-you count stay. A live session's dot on the mark (`direct[].reading`) has the same corner, so it shows only on a row with no state.
+
 ## Inbox rows
 
 An Unread row in Inbox (`GET /api/inbox`) shows the thread's place, its root cut at two lines and one quiet line of its newest post, "<Name>: <its first line>"; a press opens the thread. A row for a post in a role's standing topic with the owner, or in a thread inside it, is the Direct conversation's, not a thread's (t-1169):

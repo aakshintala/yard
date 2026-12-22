@@ -57,7 +57,8 @@ fn send_pass_and_nav_do_not_decode_the_boards_history() {
     assert_eq!(sends.len(), 1);
     assert!(sends[0].text.contains("Use scoped reads."));
 
-    let (nav, reads) = measured_post_reads(|| topics::nav(&store, &["flywheel"], false).unwrap());
+    let (nav, reads) =
+        measured_post_reads(|| topics::nav(&store, &["flywheel"], &["flywheel"], false).unwrap());
     assert_eq!(reads, 0, "navigation decoded post bodies or cards");
     assert_eq!(nav["direct"][0]["unread"], 3000);
     assert_eq!(nav["direct"][0]["last_at"], 1001);

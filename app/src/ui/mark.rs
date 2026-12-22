@@ -13,7 +13,7 @@ use rune_kit::Kit;
 use serde::Deserialize;
 
 use super::State;
-use crate::client::nav::{Mark, Nav};
+use crate::client::nav::{Mark, Nav, RoleState};
 use crate::pictures;
 
 /// The file `yardd` embeds and the page draws from; the app draws from the same file.
@@ -180,6 +180,26 @@ pub fn view(
     out
 }
 
+/// The dot of `role`'s state for the lower right of its mark or picture, keyed
+/// `<state>-<role>`, ringed in the row's background so it reads on any picture: green while
+/// `working`, red when `stuck`, a hollow ring when `idle`. The row's label says it in words.
+pub fn state_dot(role: &str, state: RoleState, k: &Kit) -> El {
+    let inner = el().w(8.0).h(8.0).radius(4.0);
+    let inner = match state {
+        RoleState::Working => inner.fill(k.c.success.icon),
+        RoleState::Stuck => inner.fill(k.c.danger.fg),
+        RoleState::Idle => inner.fill(k.c.bg_base).border(1.5, k.c.text_muted),
+    };
+    el().key(format!("{}-{role}", state.word()))
+        .pin(None, None, Some(-3.0), Some(-3.0))
+        .w(11.0)
+        .h(11.0)
+        .radius(5.5)
+        .fill(k.c.bg_base)
+        .center()
+        .child(inner)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,6 +220,10 @@ mod tests {
         let mut nav: serde_json::Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
         nav["roles"]["design"]["picture"] = sha(design).into();
         nav["owner"]["picture"] = sha(owner).into();
+        // A job of design runs, so its picture carries the dot.
+        let rows = nav["direct"].as_array_mut().expect("direct rows");
+        let row = rows.iter_mut().find(|r| r["role"] == "design");
+        row.expect("design's row")["state"] = "working".into();
         fake.serve("/api/nav", nav.to_string());
         Arc::new(fake)
     }
@@ -231,6 +255,7 @@ mod tests {
         fake.picture("owner", &sha(&owner), &owner);
         let mut rt = home(&fake, crate::ui_tests::kept(KEPT), PHONE, 2);
         assert!(has(&rt, "picture-design") && !has(&rt, "mark-design"));
+        assert!(has(&rt, "working-design"), "the dot is on the picture too");
         assert!(
             has(&rt, "mark-surveyor"),
             "a role with no picture keeps its mark"

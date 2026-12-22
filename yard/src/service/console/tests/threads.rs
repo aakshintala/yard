@@ -1145,7 +1145,7 @@ fn nav_carries_each_roles_mark_and_needs_you_names_who_asked() {
         .find(|row| row["role"] == "flywheel")
         .unwrap();
     assert_eq!(&direct["mark"], flywheel);
-    assert_eq!(direct["activity"], Value::Null);
+    assert_eq!(direct["state"], Value::Null);
     world
         .store
         .set_mark(
@@ -1223,25 +1223,6 @@ fn nav_carries_each_roles_mark_and_needs_you_names_who_asked() {
         .collect();
     assert!(by.contains(&(asked, "surveyor".to_string())), "{by:?}");
     assert!(by.iter().any(|(_, who)| who == "yardd"), "{by:?}");
-
-    // A role that picked up the owner's post in a Direct thread has it.
-    let flywheel_row = |world: &World| {
-        json_of(world, "/api/nav")["direct"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|row| row["role"] == "flywheel")
-            .unwrap()["activity"]
-            .clone()
-    };
-    assert_eq!(flywheel_row(&world), Value::Null);
-    let ask = world
-        .store
-        .new_post(&post("owner", "flywheel", PostKind::Post, None, "Look."))
-        .unwrap()
-        .id;
-    world.store.pick_up("flywheel", &[ask]).unwrap();
-    assert_eq!(flywheel_row(&world), json!("has_it"));
 }
 
 /// A tag puts nothing in Needs you, through a close and a reopen too; a

@@ -168,10 +168,24 @@ The left column. Fixture: `fixtures/nav.json`.
 | `direct[].unread` | integer | The owner's Direct threads with the role that hold unread posts | topics, reads |
 | `direct[].last_at` | ms or null | The newest post in any Direct thread with the role; `null` when the owner has no Direct thread with it. Those rows are listed last | topics |
 | `direct[].mark` | object | The role's mark, `glyph` and `colour` | role_marks, else derived |
-| `direct[].activity` | `working`, `has_it` or null | The role's own state among its Direct threads with the owner, the set `unread` counts: `working` before `has_it`, then the newest `since`; `null` when it is in neither | activations, post_pickups |
+| `direct[].state` | `working`, `idle`, `stuck` or null | What the role's jobs say of it: "A role's state" below | activations, config |
 | `roles` | object | Each configured role's name to `{"mark": {"glyph", "colour"}, "picture"}`, for the marks drawn beside a sender; `picture` is the content hash of the role's picture, or `null` | role_marks, else derived; pictures |
 | `owner.picture` | string or null | The content hash of the owner's picture; `null` without one | pictures |
 | `system.state` | `running`, `paused`, `trouble` | The dot beside System: `trouble` while `yardd` has an alert whose cause is open or any open `conditions[]` entry, else `paused` while paused, else `running` | memory, `yardd`'s open alerts, conditions |
+
+#### A role's state
+
+`direct[].state` counts every job of the role, whatever started it, not only those on its Direct threads. The first rule that holds gives it:
+
+| When | State |
+|---|---|
+| yard does not run the role as jobs: it has no `[roles.<name>]` table, or `activations = false` | null |
+| A job of the role is running, even if another failed since | `working` |
+| The role's newest ended job, by when it ended, ended `failed` or `timeout` | `stuck` |
+| A job has been queued for it for more than 10 minutes | `stuck` |
+| Otherwise | `idle` |
+
+Each is a keyed lookup in `activations` for the role (the newest ended one by `activations_role_ended`, the oldest queued one by `activations_role_queued`), so the read's cost does not grow with the jobs that have ended or are queued.
 
 ### GET /api/topics
 
@@ -1411,7 +1425,7 @@ There is no home page. The console and the app open to the place the owner last 
 | The left column | Sits flat on the window's base, with no card. In order: "Yard" and the health dot; a search capsule reading "Search" with "⌘K"; Inbox with its count; "Channels" and a row per channel; "Direct" and a row per role; "Yard" and its rows, Tickets with the open count drawn as plain quiet figures, System, Reports; and at the foot the Settings gear. Tickets, System and Reports are yard's own places, as an app's screens: another app on the same primitives brings its own |
 | The health dot | Beside "Yard": good while yard runs, the paused mark while paused, bad while `yardd` is not answering. Paused and down also show the word. It opens System. The System row shows the same dot and word while yard is paused or down, and nothing while it runs |
 | A channel's row | Bold while a thread the owner is subscribed to holds an unread post. Its count is the threads in it that need the owner |
-| A role's row under Direct | Follows the channel rule: its count is `direct[].needs_you`, and it is bold while `direct[].unread` is above zero |
+| A role's row under Direct | Follows the channel rule: its count is `direct[].needs_you`, and it is bold while `direct[].unread` is above zero. Its mark or picture carries the dot of `direct[].state` (app.md, "A role's state under Direct") |
 | A new channel | "+" beside the "Channels" heading, named "New channel", drawn while the heading or a channel row is hovered or the button has focus, and always in the focus order. It opens a sheet for the name and the scope, which sends `POST /api/works`. Direct has no "+" |
 | A card | Each content pane is a card on the base: a hairline border, corners of 14px, and a header row 52px tall holding the pane's title at 17px, one quiet line after it, and its controls at the right. A line is drawn under the header only while the content is scrolled. Nothing floats over content |
 | Two cards | A channel beside its thread, and Tickets beside one ticket. The second card is 560px wide at first and at least 460px |
@@ -1442,7 +1456,7 @@ The widths, the rail's hidden state and the thread-by-itself state are the devic
 | The bar | Home, Inbox with its count, Tickets and Search: what is used from every screen. Each is an icon over its label and at least 44px tall. The current tab has a tinted pill behind it. Home carries the health dot while yard is paused or down. The bar shows on every screen under 900px: home, a channel, a role's page, a thread, search, System and Settings. From 900px it is never drawn over a full-size image or a text file open on its own screen (app.md, Files on a post in the app), which takes the height the bar would keep clear. Its bottom edge sits max(10px, the bottom safe-area inset − 10px) above the screen's foot, so it is close to the home indicator but clear of the screen's rounded corners. On a screen with no inset, such as one held sideways or a narrow browser window, that is 10px |
 | The top inset | The top controls sit the top safe-area inset below the screen's top edge, applied once |
 | Home | "Yard", large and left-aligned, with the health dot and its word after it. There is no bar above it and no search row. Once "Yard" has scrolled under the top, a floating pill on the left shows Yard's mark and "Yard"; it does nothing when tapped. Then Channels, Direct, and a "Yard" list of Tickets with the open count, System with the dot and its word, and Reports |
-| Home's rows | Each row is one line. "Direct" has a row per role holding its mark and name. A row holds no description and no activity line |
+| Home's rows | Each row is one line. "Direct" has a row per role holding its mark or picture, with the dot of its state, and its name. A row holds no description and no activity line |
 | Home's channels | "+" beside the heading, always drawn, opens the new-channel sheet. Channels that need the owner or hold an unread post come first, then the rest by latest activity. Six are shown, then "More channels", which opens the rest and reads "Fewer channels" |
 | A new thread | On home, a round 52px button, "+", named "New thread", floating above the bar at the right. In a channel and on a role's page the box starts one. No other screen offers it |
 | Settings | A gear at the top right of home, named "Settings" |
