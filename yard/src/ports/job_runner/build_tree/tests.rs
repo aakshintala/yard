@@ -84,6 +84,27 @@ pub(crate) fn env() -> Vec<(String, String)> {
     ]
 }
 
+/// [`env`] with a `cargo` first on its `PATH` that runs the shell `script`,
+/// then, when that did not exit, the real cargo.
+fn shimmed(root: &Path, script: &str) -> Vec<(String, String)> {
+    use std::os::unix::fs::PermissionsExt;
+    let bin = root.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let real = crate::testing::find_tool("cargo").unwrap();
+    let shim = bin.join("cargo");
+    fs::write(
+        &shim,
+        format!("#!/bin/sh\n{script}exec '{}' \"$@\"\n", real.display()),
+    )
+    .unwrap();
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let path = crate::testing::path_with(&["cargo"]);
+    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)));
+    let mut env = env();
+    env.push(("PATH".to_string(), path.unwrap().into_string().unwrap()));
+    env
+}
+
 /// `cargo run` in `dir` into `target`, as a slot's build runs it; what the
 /// binary printed.
 fn run(dir: &Path, target: &Path) -> String {
@@ -180,16 +201,16 @@ fn only_a_new_tree_or_an_unrecorded_build_cleans_and_dependencies_stay_built() {
 
 /// t-1381: rustup picks cargo's toolchain from the directory it is run in,
 /// not from `--manifest-path`. A workspace under the worktree with its own pin
-/// (the app) is cleaned by a cargo run inside it: the one the directory yard
-/// was started in picks may be too old to read its dependencies, as the
-/// `cargo` standing in for rustup here is anywhere but beside `pin`. An
+/// (the app) is read and cleaned by cargo runs inside it: the one the
+/// directory yard was started in picks may be too old to read its
+/// dependencies, as the `cargo` standing in for rustup here is anywhere but
+/// beside `pin`. An
 /// inherited `RUSTUP_TOOLCHAIN` (`cargo test` sets one) would override the
-/// pin, so the clean must run without it.
+/// pin, so both runs must go without it.
 #[test]
 fn a_clean_runs_cargo_from_the_workspace_it_cleans() {
-    use std::os::unix::fs::PermissionsExt;
     let root = scratch("own-dir");
-    let (top, target, bin) = (root.join("top"), root.join("target"), root.join("bin"));
+    let (top, target) = (root.join("top"), root.join("target"));
     let app = top.join("app");
     tree(&app, "app", None);
     fs::remove_dir_all(app.join(".git")).unwrap();
@@ -201,28 +222,15 @@ fn a_clean_runs_cargo_from_the_workspace_it_cleans() {
     assert!(init.success());
     fs::write(app.join("pin"), "").unwrap();
     assert_eq!(run(&app, &target), "app");
-    fs::create_dir_all(&bin).unwrap();
-    let real = crate::testing::find_tool("cargo").unwrap();
-    let shim = bin.join("cargo");
-    fs::write(
-        &shim,
-        format!(
-            "#!/bin/sh\n\
-             if [ \"$1\" = clean ] && {{ [ ! -f pin ] || [ -n \"$RUSTUP_TOOLCHAIN\" ]; }}; then\n\
-             echo 'error: no matching package named `rune` found' >&2\n\
-             echo 'help: if this error is too confusing you may wish to retry without `--offline`' >&2\n\
-             exit 101\n\
-             fi\n\
-             exec '{}' \"$@\"\n",
-            real.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    let path = crate::testing::path_with(&["cargo"]);
-    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)));
-    let mut env = env();
-    env.push(("PATH".to_string(), path.unwrap().into_string().unwrap()));
+    let env = shimmed(
+        &root,
+        "case \"$1\" in clean|metadata)\n\
+         if [ ! -f pin ] || [ -n \"$RUSTUP_TOOLCHAIN\" ]; then\n\
+         echo 'error: no matching package named `rune` found' >&2\n\
+         echo 'help: if this error is too confusing you may wish to retry without `--offline`' >&2\n\
+         exit 101\n\
+         fi;; esac\n",
+    );
     let prepared = prepare(&top, &top, &target, &env).unwrap();
     assert_eq!(prepared, Prepared::Cleaned(vec!["same@0.1.0".to_string()]));
 }
@@ -259,38 +267,82 @@ fn a_failed_clean_gives_cargos_error_line() {
 /// leave another version's artifacts behind.
 #[test]
 fn a_clean_also_runs_under_the_inherited_toolchain() {
-    use std::os::unix::fs::PermissionsExt;
     let Some(inherited) = crate::testing::opt_in("RUSTUP_TOOLCHAIN") else {
         eprintln!("skipped: no RUSTUP_TOOLCHAIN is set, so none is inherited");
         return;
     };
     let root = scratch("inherited");
-    let (src, target, bin) = (root.join("src"), root.join("target"), root.join("bin"));
+    let (src, target) = (root.join("src"), root.join("target"));
     tree(&src, "A", None);
     fs::create_dir_all(target.join("debug")).unwrap();
-    fs::create_dir_all(&bin).unwrap();
-    let real = crate::testing::find_tool("cargo").unwrap();
-    let (shim, ran) = (bin.join("cargo"), root.join("cleans"));
-    fs::write(
-        &shim,
-        format!(
-            "#!/bin/sh\n\
-             [ \"$1\" = clean ] && echo \"${{RUSTUP_TOOLCHAIN:-none}}\" >> '{}'\n\
-             exec '{}' \"$@\"\n",
-            ran.display(),
-            real.display()
+    let ran = root.join("cleans");
+    let env = shimmed(
+        &root,
+        &format!(
+            "[ \"$1\" = clean ] && echo \"${{RUSTUP_TOOLCHAIN:-none}}\" >> '{}'\n",
+            ran.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    let path = crate::testing::path_with(&["cargo"]);
-    let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)));
-    let mut env = env();
-    env.push(("PATH".to_string(), path.unwrap().into_string().unwrap()));
+    );
     let prepared = prepare(&src, &src, &target, &env).unwrap();
     assert!(matches!(prepared, Prepared::Cleaned(_)), "{prepared:?}");
     let ran = fs::read_to_string(ran).unwrap();
     assert_eq!(ran, format!("{inherited}\nnone\n"));
+}
+
+/// The inherited toolchain built the last tree and cannot clean for this one
+/// (its cargo cannot read the new tree's dependencies, say), and the pinned
+/// cargo's clean exits 0 and leaves that build behind, as cargo 1.100's does
+/// with 1.98's: a build under the inherited toolchain still links its own
+/// source.
+#[test]
+fn a_clean_the_inherited_toolchain_fails_leaves_nothing_it_built() {
+    if crate::testing::opt_in("RUSTUP_TOOLCHAIN").is_none() {
+        eprintln!("skipped: no RUSTUP_TOOLCHAIN is set, so none is inherited");
+        return;
+    }
+    let root = scratch("inherited-fails");
+    let (one, two) = (root.join("one"), root.join("two"));
+    let (lib, target) = (root.join("dep"), root.join("target"));
+    dep(&lib);
+    tree(&one, "one", Some(&lib));
+    tree(&two, "two", Some(&lib));
+    age(&two.join("src/main.rs"));
+    assert_eq!(build(&one, &target).1, "one");
+    let env = shimmed(
+        &root,
+        "[ \"$1\" = clean ] && { [ -z \"$RUSTUP_TOOLCHAIN\" ]; exit; }\n",
+    );
+    let prepared = prepare(&two, &two, &target, &env).unwrap();
+    assert_eq!(prepared, Prepared::Cleaned(vec!["same@0.1.0".to_string()]));
+    assert_eq!(run(&two, &target), "two", "linked the other tree's crate");
+}
+
+/// Both of cargo's layouts, with and without a target triple: the members'
+/// records go; those of a package whose name only starts like one stay.
+#[test]
+fn the_members_records_are_removed_in_either_cargo_layout() {
+    let root = scratch("units");
+    let hash = "0123456789abcdef";
+    let mut gone = Vec::new();
+    let mut kept = Vec::new();
+    for profile in ["debug", "some-triple/release"] {
+        let profile = root.join(profile);
+        gone.push(profile.join(format!(".fingerprint/same-{hash}")));
+        gone.push(profile.join(format!("build/same/{hash}")));
+        kept.push(profile.join(format!(".fingerprint/same-other-{hash}")));
+        kept.push(profile.join(format!("build/same-other/{hash}")));
+        kept.push(profile.join(format!("build/dep/{hash}")));
+    }
+    for dir in gone.iter().chain(&kept) {
+        fs::create_dir_all(dir).unwrap();
+    }
+    remove_units(&root, &["same@0.1.0".to_string()]).unwrap();
+    for dir in gone {
+        assert!(!dir.exists(), "{} was kept", dir.display());
+    }
+    for dir in kept {
+        assert!(dir.exists(), "{} was removed", dir.display());
+    }
 }
 
 /// A directory that is not a git worktree has no tree: nothing is cleaned or

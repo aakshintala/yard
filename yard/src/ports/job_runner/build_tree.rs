@@ -17,7 +17,8 @@
 //! Each cargo run here is made in its manifest's directory, so rustup picks
 //! the toolchain the workspace's build uses (t-1381). A clean is run a second
 //! time under the `RUSTUP_TOOLCHAIN` this process inherited, which the build
-//! may run under.
+//! may run under; when that one fails, the members' build records are removed
+//! here ([`remove_units`]).
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -297,12 +298,17 @@ fn clean_one(
     };
     // The build may run under the toolchain this process was given, and one
     // cargo version's clean can leave another's artifacts behind while
-    // exiting 0, so that toolchain cleans too. Its failure is not the
-    // clean's: a cargo that cannot read the workspace cannot have built it.
+    // exiting 0, so that toolchain cleans too. When it cannot (yard's own may
+    // be too old to read the app), it may still have built an earlier tree
+    // here, so what it would have cleaned is removed without it.
     if !env.iter().any(|(name, _)| name == "RUSTUP_TOOLCHAIN")
         && let Some(inherited) = std::env::var_os("RUSTUP_TOOLCHAIN")
     {
-        let _ = clean().env("RUSTUP_TOOLCHAIN", inherited).output();
+        let output = clean().env("RUSTUP_TOOLCHAIN", inherited).output();
+        if !output.is_ok_and(|output| output.status.success()) {
+            remove_units(target, members)
+                .map_err(|error| format!("removing the crates' build records: {error}"))?;
+        }
     }
     let output = clean()
         .output()
@@ -316,6 +322,63 @@ fn clean_one(
         ));
     }
     Ok(())
+}
+
+/// Remove cargo's record of every build of `members` (`name@version`) in the
+/// target directory `target`, whichever cargo version made it: without its
+/// fingerprint a crate is built again. A profile directory (`<target>/debug`
+/// or `<target>/<triple>/debug`) holds them as `.fingerprint/<name>-<hash>`
+/// up to cargo 1.99 and as `build/<name>` in 1.100. A directory that cannot
+/// be read or removed is an error.
+fn remove_units(target: &Path, members: &[String]) -> io::Result<()> {
+    let names: Vec<&str> = members
+        .iter()
+        .map(|member| member.split('@').next().unwrap_or(member))
+        .collect();
+    let is_members = |entry: &str| {
+        names.iter().any(|name| match entry.strip_prefix(name) {
+            Some("") => true,
+            Some(rest) => rest.strip_prefix('-').is_some_and(|hash| {
+                hash.len() == 16 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }),
+            None => false,
+        })
+    };
+    let mut profiles = Vec::new();
+    for dir in dirs_in(target)? {
+        profiles.extend(dirs_in(&dir)?);
+        profiles.push(dir);
+    }
+    for profile in profiles {
+        for units in [".fingerprint", "build"] {
+            for unit in dirs_in(&profile.join(units))? {
+                if unit
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(is_members)
+                {
+                    fs::remove_dir_all(&unit)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The directories in `dir`, symlinks left out; none when `dir` is not there.
+fn dirs_in(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() {
+            found.push(entry.path());
+        }
+    }
+    Ok(found)
 }
 
 /// cargo run in `dir`, the directory of the manifest it is about, with `env`
