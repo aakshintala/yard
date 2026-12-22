@@ -80,8 +80,8 @@ fn release_workflow_guard_tests_pass() {
 /// The macOS release uses the supported arm64 runner image.
 #[test]
 fn release_macos_uses_macos_latest() {
-    let workflow = std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml"))
-        .unwrap();
+    let workflow =
+        std::fs::read_to_string(Path::new(CRATE).join("../.github/workflows/yard.yml")).unwrap();
     assert!(workflow.contains(
         "  release-macos:\n    if: github.event_name == 'push' && github.ref == 'refs/heads/main'\n    runs-on: macos-latest\n"
     ));
