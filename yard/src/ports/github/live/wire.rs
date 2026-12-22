@@ -24,6 +24,36 @@ pub(super) struct ListedLogin {
     pub(super) login: String,
 }
 
+/// A comment as a listing gives it.
+#[derive(Deserialize)]
+pub(super) struct ListedComment {
+    #[serde(default)]
+    pub(super) id: u64,
+    body: Option<String>,
+    user: Option<ListedLogin>,
+    pub(super) html_url: String,
+    /// The issue or pull request it is on; its last part is the number.
+    #[serde(default)]
+    pub(super) issue_url: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    pub(super) updated_at: String,
+}
+
+impl ListedComment {
+    pub(super) fn comment(self) -> IssueComment {
+        IssueComment {
+            author: self.user.map(|user| user.login).unwrap_or_default(),
+            body: self.body.unwrap_or_default(),
+            url: self.html_url,
+            // A time that does not read is read as the newest there is: the
+            // comment is taken as posted after anything it is compared with.
+            created_at: crate::store::parse_stamp(&self.created_at).unwrap_or(Timestamp(i64::MAX)),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct ListedName {
     pub(super) name: String,
@@ -157,6 +187,10 @@ pub(super) struct Head {
 
 /// GitHub's page size limit; a shorter page is the last one.
 pub(super) const PAGE: usize = 100;
+
+/// The last page GitHub gives of the repo-wide list of issue comments; it
+/// answers 422 for the next.
+pub(super) const LAST_COMMENTS_PAGE: usize = 300;
 
 #[derive(Deserialize)]
 pub(super) struct CheckRuns {

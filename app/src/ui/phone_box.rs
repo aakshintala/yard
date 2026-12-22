@@ -324,7 +324,8 @@ pub fn channel(
 ) -> El {
     let to = Target::NewThread;
     // The new-thread box keeps its empty text, which names where the thread starts.
-    let field = compose::area(&c.draft, c.sending, &c.draft.placeholder(&c.files), hooks);
+    let field = compose::area(&c.draft, c.sending, &c.draft.placeholder(&c.files), hooks)
+        .selection_color(crate::ui::theme::selection(k));
     let field = area(field, to, device).build(k).key("compose-text");
     let full = !c.draft.edit.text.trim().is_empty() || !c.files.is_empty();
     let parts = Parts {

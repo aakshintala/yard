@@ -1090,13 +1090,14 @@ fn select_view(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
                 .w_full()
                 .min_w(0.0)
                 .on_selection_change(selected(at))
-                .child(
+                .child(crate::ui::theme::select_tree(
                     Markdown::new(&s.words)
                         .html_as_text(true)
                         .wrap_anywhere(true)
                         .selectable(true)
                         .build(k),
-                ),
+                    k,
+                )),
         );
     // Quote sits in the dialog, under the text: the dialog is modal, so the floating Quote
     // would not take a press.
@@ -1149,6 +1150,7 @@ fn picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
         .gap(8.0)
         .child(
             TextField::new("Search emoji", &st.acts.search)
+                .selection_color(crate::ui::theme::selection(k))
                 .placeholder("Search")
                 .hide_label()
                 .on_edit(|st: &mut State| &mut st.acts.search)

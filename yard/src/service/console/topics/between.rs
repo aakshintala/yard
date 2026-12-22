@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 
 use super::{Query, Thread, thread_summary};
-use crate::store::{Store, StoreError};
+use crate::store::{BetweenFilter, Store, StoreError};
 
 /// The page below `before`, a post id, as `{topics, next_before}`.
 ///
@@ -31,7 +31,18 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
                 .is_none_or(|ticket| ticket.is_some() && thread.topic.root.ticket == ticket)
     };
     let mut threads = Vec::new();
-    let page = store.between_roles_where(roles, query.before, |root| {
+    if query.ticket == Some(None) {
+        return Ok(json!({ "topics": [], "next_before": null }));
+    }
+    let filter = BetweenFilter {
+        before: query.before,
+        work: query.work.as_deref(),
+        role: query.role.as_deref(),
+        ticket: query.ticket.flatten().map(|ticket| ticket.0),
+        general: query.general,
+        needs: query.needs,
+    };
+    let page = store.between_roles_filtered(roles, &filter, |root| {
         let thread = Thread::read(store, store.topic(root)?)?;
         let kept = keep(&thread);
         if kept {

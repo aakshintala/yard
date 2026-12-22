@@ -544,6 +544,7 @@ pub fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
         return;
     };
     let text = TextInput::new(&form.text)
+        .selection_color(crate::ui::theme::selection(k))
         .label("Text")
         .placeholder("Text")
         .width(None)
@@ -552,6 +553,7 @@ pub fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
         .build(k)
         .key("link-text");
     let url = TextInput::new(&form.url)
+        .selection_color(crate::ui::theme::selection(k))
         .label("Link")
         .placeholder("https://")
         .width(None)

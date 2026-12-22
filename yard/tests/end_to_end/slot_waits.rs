@@ -1,0 +1,434 @@
+//! Full build-slot timeouts wait without consuming job retries. Other
+//! environment failures retain their immediate park.
+
+use super::*;
+use yard::ports::job_runner::{Blocked, BlockedKind};
+
+fn blocked(world: &World, ticket: TicketId, cause: Option<&str>) -> Report {
+    blocked_after(world, ticket, cause, &|_| {})
+}
+
+fn blocked_after(
+    world: &World,
+    ticket: TicketId,
+    cause: Option<&str>,
+    before_timeout: &dyn Fn(&str),
+) -> Report {
+    blocked_kind(world, ticket, JobKind::Build, cause, before_timeout)
+}
+
+fn blocked_kind(
+    world: &World,
+    ticket: TicketId,
+    job_kind: JobKind,
+    cause: Option<&str>,
+    before_timeout: &dyn Fn(&str),
+) -> Report {
+    world
+        .store
+        .set_caps(
+            "test-host",
+            yard::store::Caps {
+                lanes: 4,
+                builds: 1,
+            },
+        )
+        .unwrap();
+    world.jobs.script(
+        job_kind,
+        JobState::Failed,
+        JobOutput::Blocked(Blocked {
+            kind: BlockedKind::Environment,
+            text: "the same environment failure prose in every case".into(),
+            command: None,
+            cwd: None,
+            refused: None,
+            reading: None,
+        }),
+    );
+    let started = |kind| {
+        if kind == job_kind
+            && let Some(cause) = cause
+        {
+            let job = world.store.jobs(ticket).unwrap().pop().unwrap();
+            before_timeout(&job.key);
+            world
+                .store
+                .record_slot_wait(ticket, &job.key, cause)
+                .unwrap();
+        }
+        Ok(())
+    };
+    let jobs = Hooked {
+        inner: &world.jobs,
+        started: &started,
+        wait: &|| Ok(()),
+    };
+    Conductor {
+        jobs: &jobs,
+        ..world.conductor("lane-a")
+    }
+    .run(ticket)
+    .unwrap()
+}
+
+#[test]
+fn full_slots_wait_and_finish_the_job_without_a_retry() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    assert!(matches!(blocked(&world, ticket, Some("full")).outcome,
+        Outcome::Wait { step: Step::Build, on: Wait::BuildSlot(host) } if host == "test-host"));
+    let wait = world.store.slot_wait(ticket).unwrap().unwrap();
+    assert_eq!(wait.count, 1);
+    assert_eq!(wait.since_ms, Some(world.clock.now().0));
+    assert!(world.store.unfinished_jobs(ticket).unwrap().is_empty());
+    assert!(!yard::dispatcher::takes_lane(&world.store, ticket).unwrap());
+    let events = world.record(ticket);
+    assert!(
+        world
+            .store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .any(|row| row.name == "wip.saved")
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|name| name == "job.retried" || name == "pass_failed" || name == "parked")
+    );
+}
+
+#[test]
+fn full_slots_wait_then_resume_the_same_session_and_worktree() {
+    let world = World::new();
+    world.jobs.resumable();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let holder = occupy(&world);
+    assert!(matches!(
+        blocked(&world, ticket, Some("full")).outcome,
+        Outcome::Wait {
+            on: Wait::BuildSlot(_),
+            ..
+        }
+    ));
+    let first = world.store.jobs(ticket).unwrap().pop().unwrap();
+    let before = world.job_kinds().len();
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::BuildSlot(_),
+            ..
+        }
+    ));
+    assert_eq!(world.job_kinds().len(), before);
+    world.store.drop_slot_hold("holder.slot.1").unwrap();
+    assert_eq!(world.run(ticket), done());
+    let resumed = world.jobs.resumed();
+    assert!(
+        resumed
+            .iter()
+            .any(|(from, _)| Some(&from.0) == first.handle.as_ref()),
+        "{resumed:?}"
+    );
+    let specs = world.jobs.started();
+    let builds: Vec<_> = specs
+        .iter()
+        .filter(|spec| spec.kind == JobKind::Build)
+        .collect();
+    assert_eq!(builds.len(), 2);
+    assert_eq!(builds[0].worktree, builds[1].worktree);
+    let wait = world.store.slot_wait(ticket).unwrap().unwrap();
+    assert_eq!((wait.count, wait.since_ms), (1, None));
+    assert!(
+        !world
+            .record(ticket)
+            .iter()
+            .any(|name| name == "job.retried" || name == "pass_failed")
+    );
+    assert_ne!(holder, ticket);
+}
+
+#[test]
+fn a_missing_session_starts_fresh_from_the_saved_work() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    assert!(matches!(
+        blocked(&world, ticket, Some("full")).outcome,
+        Outcome::Wait { .. }
+    ));
+    assert_eq!(world.run(ticket), done());
+    assert!(world.jobs.resumed().is_empty());
+    assert_eq!(
+        world
+            .job_kinds()
+            .iter()
+            .filter(|kind| **kind == JobKind::Build)
+            .count(),
+        2
+    );
+    assert!(
+        world
+            .store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .any(|row| row.name == "wip.saved")
+    );
+}
+
+#[test]
+fn a_third_full_wait_parks_even_across_heads() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for count in 1..=2 {
+        world.git.set_head(sha(&format!("head-{count}")));
+        assert!(matches!(
+            blocked(&world, ticket, Some("full")).outcome,
+            Outcome::Wait { .. }
+        ));
+        assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, count);
+    }
+    let holder = Cell::new(None);
+    let Outcome::Park(park) = blocked_after(&world, ticket, Some("full"), &|_| {
+        holder.set(Some(occupy(&world)));
+    })
+    .outcome
+    else {
+        panic!("third wait must park");
+    };
+    assert!(park.seen.contains(&holder.get().unwrap().to_string()));
+    assert!(park.seen.contains("holder.slot.1"));
+    assert!(park.seen.contains("age 0 s"));
+    assert_eq!(park.reason, ParkReason::Environment);
+    assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, 3);
+    assert!(
+        !world
+            .record(ticket)
+            .iter()
+            .any(|name| name == "job.retried")
+    );
+}
+
+#[test]
+fn two_hours_with_full_slots_parks_without_starting_another_job() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let holder = occupy(&world);
+    blocked(&world, ticket, Some("full"));
+    let before = world.job_kinds().len();
+    world.clock.advance(Duration::from_secs(2 * 60 * 60 - 1));
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::BuildSlot(_),
+            ..
+        }
+    ));
+    world.clock.advance(Duration::from_secs(1));
+    let Outcome::Park(park) = world.run(ticket).outcome else {
+        panic!("two hours must park");
+    };
+    assert_eq!(park.reason, ParkReason::Environment);
+    assert!(park.seen.contains("two hours"));
+    assert!(park.seen.contains(&holder.to_string()));
+    assert!(park.seen.contains("holder.slot.1"));
+    assert!(park.seen.contains("age 7200 s"));
+    assert_eq!(world.job_kinds().len(), before);
+}
+
+#[test]
+fn changing_steps_does_not_reset_the_consecutive_count() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    blocked(&world, ticket, Some("full"));
+    blocked(&world, ticket, Some("full"));
+    let Outcome::Park(park) =
+        blocked_kind(&world, ticket, JobKind::Review, Some("full"), &|_| {}).outcome
+    else {
+        panic!("a third wait on another step must park");
+    };
+    assert_eq!(park.reason, ParkReason::Environment);
+    assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, 3);
+    assert!(world.record(ticket).iter().any(|name| name == "build.done"));
+}
+
+#[test]
+fn a_slot_that_is_free_at_the_time_bound_resumes_instead_of_parking() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    occupy(&world);
+    blocked(&world, ticket, Some("full"));
+    world.clock.advance(Duration::from_secs(2 * 60 * 60));
+    world.store.drop_slot_hold("holder.slot.1").unwrap();
+    assert_eq!(world.run(ticket), done());
+}
+
+#[test]
+fn claiming_a_slot_resets_the_count_before_another_timeout() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    blocked(&world, ticket, Some("full"));
+    blocked(&world, ticket, Some("full"));
+    let report = blocked_after(&world, ticket, Some("full"), &|job| {
+        let key = format!("{job}.slot.1");
+        world
+            .store
+            .keep_slot_hold(&yard::store::SlotHold {
+                key: key.clone(),
+                host: "test-host".into(),
+                ticket: Some(ticket.0),
+                repo: REPO.into(),
+                slot: 1,
+                builds: None,
+                mem_mb: 0,
+                disk_gb: 0,
+                until_ms: None,
+                claim_by_ms: Some(world.clock.now().0 + 10_000),
+                guard_pid: None,
+                started_ms: None,
+            })
+            .unwrap();
+        assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, 2);
+        world.store.claim_slot_hold(&key, None).unwrap();
+        assert!(world.store.slot_wait(ticket).unwrap().is_none());
+        world.store.drop_slot_hold(&key).unwrap();
+    });
+    assert!(matches!(
+        report.outcome,
+        Outcome::Wait {
+            on: Wait::BuildSlot(_),
+            ..
+        }
+    ));
+    assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, 1);
+}
+
+#[test]
+fn an_unpark_resets_the_consecutive_count() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    blocked(&world, ticket, Some("full"));
+    blocked(&world, ticket, Some("full"));
+    assert!(matches!(
+        blocked(&world, ticket, Some("full")).outcome,
+        Outcome::Park(_)
+    ));
+    unpark(&world, ticket);
+    assert!(world.store.slot_wait(ticket).unwrap().is_none());
+    assert!(matches!(
+        blocked(&world, ticket, Some("full")).outcome,
+        Outcome::Wait { .. }
+    ));
+    assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, 1);
+}
+
+#[test]
+fn recovery_uses_the_workers_effective_cap_not_the_requested_cap() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    occupy(&world);
+    blocked(&world, ticket, Some("full"));
+    world
+        .store
+        .set_caps(
+            "test-host",
+            yard::store::Caps {
+                lanes: 4,
+                builds: 4,
+            },
+        )
+        .unwrap();
+    world.store.note_build_cap("test-host", 1).unwrap();
+    assert!(matches!(
+        world.run(ticket).outcome,
+        Outcome::Wait {
+            on: Wait::BuildSlot(_),
+            ..
+        }
+    ));
+    world.store.note_build_cap("test-host", 2).unwrap();
+    assert_eq!(world.run(ticket), done());
+}
+
+#[test]
+fn a_review_waits_for_its_execution_pool_not_the_lanes_host() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let host = yard::store::REVIEW_WORKER;
+    occupy_on(&world, host);
+    world.store.note_build_cap(host, 1).unwrap();
+    let first = blocked_kind(&world, ticket, JobKind::Review, Some("full"), &|job| {
+        world.store.order_review(job, &sha("c1")).unwrap();
+    });
+    assert!(
+        matches!(first.outcome, Outcome::Wait { on: Wait::BuildSlot(ref pool), .. } if pool == host)
+    );
+    let before = world.job_kinds().len();
+    assert!(
+        matches!(world.run(ticket).outcome, Outcome::Wait { on: Wait::BuildSlot(ref pool), .. } if pool == host)
+    );
+    assert_eq!(world.job_kinds().len(), before);
+    world.store.drop_slot_hold("holder.slot.1").unwrap();
+    assert_eq!(world.run(ticket), done());
+}
+
+fn occupy(world: &World) -> TicketId {
+    occupy_on(world, "test-host")
+}
+
+fn occupy_on(world: &World, host: &str) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .keep_slot_hold(&yard::store::SlotHold {
+            key: "holder.slot.1".into(),
+            host: host.into(),
+            ticket: Some(ticket.0),
+            repo: REPO.into(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: None,
+            claim_by_ms: None,
+            guard_pid: None,
+            started_ms: None,
+        })
+        .unwrap();
+    ticket
+}
+
+#[test]
+fn disk_and_plain_environment_failures_park_immediately() {
+    for cause in [Some("disk"), None] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let Outcome::Park(park) = blocked(&world, ticket, cause).outcome else {
+            panic!("expected environment park");
+        };
+        assert_eq!(park.reason, ParkReason::Environment);
+        assert!(
+            world
+                .store
+                .slot_wait(ticket)
+                .unwrap()
+                .is_none_or(|wait| wait.count == 0 && wait.since_ms.is_none())
+        );
+    }
+}
+
+#[test]
+fn a_timeout_from_another_job_does_not_classify_an_environment_failure() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .store
+        .record_slot_wait(ticket, "an-old-job", "full")
+        .unwrap();
+    let Outcome::Park(park) = blocked(&world, ticket, None).outcome else {
+        panic!("expected environment park");
+    };
+    assert_eq!(park.reason, ParkReason::Environment);
+    assert_eq!(world.store.slot_wait(ticket).unwrap().unwrap().count, 0);
+}

@@ -1610,16 +1610,18 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
         .children(warning(device, k))
         .child(list(home, body, 3.0 * (k.ty.ui.line_height + 16.0), k))
         .child(
-            col()
+            row()
                 .w_full()
-                .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+                .px(16.0 - (super::icons::TARGET - super::icons::GEAR_SIZE) / 2.0)
                 .child(
-                    press_row(
-                        "side-settings".into(),
-                        "Settings".into(),
-                        super::settings::open,
+                    super::icons::glyph_sized(
+                        &super::icons::GEAR,
+                        "Settings",
+                        super::icons::GEAR_SIZE,
                     )
-                    .child(text("Settings").font(k.ty.ui).color(k.c.text_base)),
+                    .on_press(super::settings::open)
+                    .build(k)
+                    .key("side-settings"),
                 ),
         );
     col()
@@ -1672,6 +1674,32 @@ mod tests {
     }
 
     #[test]
+    fn pull_while_loading_blocked_before_first_frame_reproduces_spinner_race() {
+        let fake = Arc::new(Fake::console());
+        fake.fail_reads("/api/nav", Some(500));
+        fake.hold_reads("/api/nav");
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| {
+            assert!(matches!(find(st).unwrap().read, Read::Loading));
+            assert!(pull_read(st));
+        });
+        let start = std::time::Instant::now();
+        while fake.blocked() == 0 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+            if fake.blocked() > 0 {
+                break;
+            }
+        }
+        let spinner = has(&rt, "pull-spinner");
+        fake.release_reads();
+        assert!(spinner, "the spinner is missing when the read blocks before the first frame");
+    }
+
+    #[test]
     fn pull_while_loading_starts_a_read_and_failure_ends_busy() {
         let fake = Arc::new(Fake::console());
         fake.fail_reads("/api/nav", Some(500));
@@ -1683,10 +1711,10 @@ mod tests {
             assert!(pull_read(st));
         });
         for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
             if fake.blocked() > 0 {
                 break;
             }
-            rt.frame(1.0 / 60.0);
         }
         assert!(
             fake.blocked() > 0,

@@ -15,8 +15,8 @@ use std::sync::Arc;
 use rune::credentials::Credentials;
 use rune::prefs::Prefs;
 use rune::{
-    App, AppHandle, AppSpec, Cx, El, Key, KeyEvent, LocalTime, TextEdit, Tx, WindowPlacement, col,
-    el, row, text,
+    App, AppHandle, AppSpec, ColorScheme, Cx, El, Key, KeyEvent, LocalTime, TextEdit, Tx,
+    WindowPlacement, col, el, row, text,
 };
 use rune_kit::shell::{DEFAULT_TRANSITION_SECS, NavigationPage};
 use rune_kit::{Button, Checkbox, Dialog, Kit, NavigationStack, NavigationStackState, StageZoom};
@@ -92,6 +92,7 @@ pub mod bar;
 pub mod card;
 pub mod cards;
 pub mod compose;
+mod dialog_surface;
 mod emoji;
 pub mod enrol;
 mod hide;
@@ -119,6 +120,7 @@ mod rounds;
 pub mod signin;
 pub mod split;
 mod system_page;
+pub mod theme;
 
 use layout::{CARD_GAP, narrow_target};
 pub use layout::{open_about, view};
@@ -174,6 +176,9 @@ pub struct Device {
     /// The app's own text size, in percent of the device's (`text_size`): the device's first step
     /// in `State::device`, which Actual size goes back to, and the step drawn once drawn.
     pub text_size: u32,
+    /// The kept theme, "System", "Light" or "Dark" (`theme`), for Settings' row. Set from the
+    /// state when drawn.
+    pub theme: ColorScheme,
     /// The Mac box's formatting row is shown (`mac_box`). Set from the state when drawn.
     pub formatting: bool,
     /// Home's New thread menu is open (`new_thread`). Set from the state when drawn.
@@ -201,6 +206,7 @@ impl Device {
             unsaved: false,
             boxed: phone_box::Focus::default(),
             text_size: text_size::first(cfg!(target_os = "ios")),
+            theme: ColorScheme::System,
             formatting: true,
             new_thread: false,
             card: None,
@@ -345,6 +351,8 @@ pub struct State {
     acts: post_actions::Acts,
     /// The app's own text size, in percent of the device's, kept on the device (`text_size`).
     pub(crate) text_size: u32,
+    /// Light or dark as chosen in Settings, kept on the device (`theme`).
+    pub(crate) theme: ColorScheme,
     /// A sign-in keeps its token in the Keychain; not in a `--data-dir` copy, which writes no
     /// credential.
     pub(crate) keep_session: bool,
@@ -426,6 +434,7 @@ impl State {
             cards: [card::Card::new("main-rule"), card::Card::new("side-rule")],
             places: places::Places::default(),
             text_size: text_size::kept(&prefs, device.text_size),
+            theme: theme::kept(&prefs),
             prefs,
             handle,
             device,
@@ -909,6 +918,14 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
             app = app.window_placement(placed);
         }
     }
+    // The iPhone's status bar, and the Mac's window, open in the kept theme (app.md, Theme). On
+    // iPhone the window is given no scheme: Rune then holds it for the app's whole life, and
+    // "System" chosen later would not follow the device.
+    let chosen = theme::kept(&prefs);
+    app = app.system_chrome(theme::chrome(chosen));
+    if cfg!(target_os = "macos") {
+        app = app.color_scheme(chosen);
+    }
     let handle = app.handle();
     let ready = handle.clone();
     let clock = handle.clone();
@@ -931,6 +948,7 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
         });
         keep_clock_fresh(clock.clone());
         if cfg!(target_os = "macos") {
+            count.set_color_scheme(chosen);
             mac::keep_count_fresh(count.clone());
         }
     })

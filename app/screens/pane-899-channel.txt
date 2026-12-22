@@ -4,47 +4,49 @@ back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 channel-counts "4 threads, 1 needs you" 68 57 751 12 bg=#e0e0e0 ink=#808080
 - "More" 839 42 32 20 bg=#e0e0e0 ink=#202020
 channel-list "" 0 77 899 504 bg=#e0e0e0 ink=#202020
-- "2 Dec" 434 -8 30 12 cut by the top
-- "Reply" 43 43 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 36 17 28 28 bg=#e0e0e0 ink=#e0e0e0
-- "Y" 46 25 8 12 bg=#e0e0e0 ink=#e0e0e0
-- "You" 74 17 24 20 bg=#e0e0e0 ink=#e0e0e0
-- "needs you" 111 21 55 12 bg=#e0e0e0 ink=#e0e0e0
-- "11:10" 180 21 24 12 bg=#e0e0e0 ink=#e0e0e0
-- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 74 41 790 20 bg=#e0e0e0 ink=#202020
-- "8 replies" 86 67 45 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:06" 203 67 83 12 bg=#e0e0e0 ink=#808080
-- "Reply" 43 123 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 36 97 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 46 105 8 12 bg=#e0e0e0 ink=#202020
-- "You" 74 97 24 20 bg=#e0e0e0 ink=#202020
-- "11:50" 105 101 26 12 bg=#e0e0e0 ink=#808080
-- "If I answer in two places, which counts?" 74 121 790 20 bg=#e0e0e0 ink=#202020
-- "2 replies" 74 147 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 12:01" 146 147 80 12 bg=#e0e0e0 ink=#808080
-- "+1" 615 79 14 20 bg=#e0e0e0 ink=#202020
-- "👍" 655 79 9 20 bg=#e0e0e0 ink=#202020
-- "👀" 689 79 9 20 bg=#e0e0e0 ink=#202020
-- "☺+" 724 79 17 20 bg=#e0e0e0 ink=#202020
-- "↩" 767 79 15 20 bg=#e0e0e0 ink=#202020
-- "↪" 808 79 15 20 bg=#e0e0e0 ink=#202020
-- "⋮" 849 79 9 20 bg=#e0e0e0 ink=#202020
-- "29 Nov" 431 181 38 12 bg=#e0e0e0 ink=#808080
-- "Reply" 43 231 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 36 205 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 46 213 8 12 bg=#e0e0e0 ink=#202020
-- "You" 74 205 24 20 bg=#e0e0e0 ink=#202020
-- "18:20" 105 209 28 12 bg=#e0e0e0 ink=#808080
-- "The sign-in page reads like a legal notice." 74 229 790 20 bg=#e0e0e0 ink=#202020
-- "2 replies" 74 255 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 18:40" 146 255 82 12 bg=#e0e0e0 ink=#808080
-- "2 Dec" 434 289 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 43 433 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 36 313 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 46 321 8 12 bg=#e0e0e0 ink=#202020
-- "You" 74 313 24 20 bg=#e0e0e0 ink=#202020
-- "12:40" 105 317 28 12 bg=#e0e0e0 ink=#808080
-- "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 74 337 790 200 bg=#e0e0e0 ink=#202020
+- "2 Dec" 434 5 30 12 bg=#e0e0e0 ink=#e0e0e0
+- "Reply" 43 56 29 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 36 29 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 46 37 8 12 bg=#e0e0e0 ink=#e0e0e0
+- "You" 74 29 24 20 bg=#e0e0e0 ink=#202020
+- "needs you" 111 33 55 12 bg=#e0e0e0 ink=#202020
+- "11:10" 180 33 24 12 bg=#e0e0e0 ink=#e0e0e0
+- "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 74 53 790 22 bg=#e0e0e0 ink=#202020
+- "8 replies" 86 81 45 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:06" 203 81 83 12 bg=#e0e0e0 ink=#808080
+- "Reply" 43 138 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 36 111 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 46 119 8 12 bg=#e0e0e0 ink=#202020
+- "You" 74 111 24 20 bg=#e0e0e0 ink=#202020
+- "11:50" 105 115 26 12 bg=#e0e0e0 ink=#808080
+- "If I answer in two places, which counts?" 74 135 790 22 bg=#e0e0e0 ink=#202020
+- "2 replies" 74 163 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 12:01" 146 163 80 12 bg=#e0e0e0 ink=#808080
+- "+1" 615 93 14 20 bg=#e0e0e0 ink=#202020
+- "👍" 655 93 9 20 bg=#e0e0e0 ink=#202020
+- "👀" 689 93 9 20 bg=#e0e0e0 ink=#202020
+- "☺+" 724 93 17 20 bg=#e0e0e0 ink=#202020
+- "↩" 767 93 15 20 bg=#e0e0e0 ink=#202020
+- "↪" 808 93 15 20 bg=#e0e0e0 ink=#202020
+- "⋮" 849 93 9 20 bg=#e0e0e0 ink=#202020
+- "29 Nov" 431 197 38 12 bg=#e0e0e0 ink=#808080
+- "Reply" 43 249 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 36 221 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 46 229 8 12 bg=#e0e0e0 ink=#202020
+- "You" 74 221 24 20 bg=#e0e0e0 ink=#202020
+- "18:20" 105 225 28 12 bg=#e0e0e0 ink=#808080
+- "The sign-in page reads like a legal notice." 74 245 790 22 bg=#e0e0e0 ink=#202020
+- "2 replies" 74 274 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 18:40" 146 274 82 12 bg=#e0e0e0 ink=#808080
+- "2 Dec" 434 308 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 43 442 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 36 332 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 46 340 8 12 bg=#e0e0e0 ink=#202020
+- "You" 74 332 24 20 bg=#e0e0e0 ink=#202020
+- "12:40" 105 336 28 12 bg=#e0e0e0 ink=#808080
+- "The page on localhost still talks about passkeys that can't work there." 74 356 790 22 bg=#e0e0e0 ink=#202020
+- "On localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is." 74 390 790 67 bg=#e0e0e0 ink=#202020
+- "Also check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.…" 74 469 790 67 bg=#e0e0e0 ink=#202020
 - "Show more" 86 543 70 20 bg=#e0e0e0 ink=#202020
 new-replies "" 326 89 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
 - "↑ 1 unread thread" 338 91 111 20 bg=#e0e0e0 ink=#202020

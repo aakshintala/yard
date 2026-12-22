@@ -130,8 +130,22 @@ fn toggle_whole(id: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
     }
 }
 
-/// [`entry`] with the root drawn as `root` when given: a Direct message with a thread keeps its
-/// Markdown and links (direct.rs), where a channel's root is plain text.
+/// The server cuts on a character boundary. Back up a partial final word for display only;
+/// keep a single long word and leave a cut at a Markdown marker to the renderer.
+fn cut_for_drawing(src: &str) -> String {
+    let end = if src.chars().last().is_some_and(char::is_alphanumeric) {
+        let prefix = src.char_indices().rev().find(|(_, c)| c.is_whitespace())
+            .map_or("", |(i, _)| &src[..i]);
+        prefix.split_whitespace().rev().find(|word| word.chars().any(char::is_alphanumeric))
+            .map_or(src.len(), |word| prefix.rfind(word).unwrap() + word.len())
+    } else {
+        src.len()
+    };
+    format!("{}…", src[..end].trim_end())
+}
+
+/// [`entry`] with the root drawn as `root` when given. Otherwise both the supplied excerpt and
+/// the loaded root use the thread's Markdown renderer; only the drawn excerpt is shortened.
 pub(super) fn entry_with(
     r: &Row,
     whole: Option<&Option<Post>>,
@@ -180,7 +194,11 @@ pub(super) fn entry_with(
             let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
             super::direct::markdown(p, at, nav, k)
         }
-        None => text(r.root_text.clone()).font(k.ty.ui).color(k.c.text_base).wrap(),
+        None => {
+            let at = At { thread: r.id, post: r.id, entry: true, root: false, direct: false };
+            let excerpt = if r.root_more { cut_for_drawing(&r.root_text) } else { r.root_text.clone() };
+            super::direct::markdown_text(&excerpt, None, at, nav, k)
+        },
     });
     let root_is_foot = alone && !r.root_more && !r.root_edited && files.is_none();
     let mut body = col()
@@ -291,6 +309,73 @@ mod tests {
     }
 
     #[test]
+    fn cut_and_fitting_entries_draw_markdown_and_open_links() {
+        use rune::rune_a11y::Action;
+        for cut in [false, true] {
+            let fake = Arc::new(Fake::console());
+            let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+                .unwrap()["topics"][0].clone();
+            row["id"] = 500.into();
+            row["root_text"] = "## Heading\n\n- **bold** [ticket](yard-ticket:t-844)\n\n".into();
+            row["root_more"] = cut.into();
+            fake.serve(EVAL, crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"));
+            let mut rt = opened(&fake, PHONE, "channel-eval");
+            let words = texts(&rt);
+            assert!(words.iter().any(|w| w.contains("Heading")), "{words:?}");
+            assert!(words.iter().any(|w| w.contains("bold")), "{words:?}");
+            assert!(!words.iter().any(|w| w.contains("**") || w.contains("##") || w.contains("](") || w.starts_with("- ")), "{words:?}");
+            let start = std::time::Instant::now();
+            while rt.accessibility_action_by_role("link", "ticket", Action::Click, None) != Ok(true) {
+                assert!(start.elapsed().as_secs() < 10, "no link: {words:?}");
+                rt.frame(1.0 / 60.0);
+            }
+            until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-844"));
+        }
+    }
+
+    #[test]
+    fn cut_markers_words_and_multibyte_neighbours_render_without_panicking() {
+        for excerpt in ["A **", "A partial", "café él"] {
+            let fake = Arc::new(Fake::console());
+            let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+                .unwrap()["topics"][0].clone();
+            row["id"] = 500.into();
+            row["root_text"] = excerpt.into();
+            row["root_more"] = true.into();
+            fake.serve(EVAL, crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"));
+            let rt = opened(&fake, PHONE, "channel-eval");
+            assert!(!texts(&rt).is_empty());
+        }
+    }
+
+    #[test]
+    fn excerpts_end_safely_at_words_and_markers() {
+        assert_eq!(super::cut_for_drawing("## Title\n\n- one\n- it"), "## Title\n\n- one…");
+        assert_eq!(super::cut_for_drawing("## Hea"), "## Hea…");
+        assert_eq!(super::cut_for_drawing("one - tw"), "one…");
+        assert_eq!(super::cut_for_drawing("café - él"), "café…");
+        assert_eq!(super::cut_for_drawing("hello wor"), "hello…");
+        assert_eq!(super::cut_for_drawing("longword"), "longword…");
+        assert_eq!(super::cut_for_drawing("café él"), "café…");
+        assert_eq!(super::cut_for_drawing("hello **"), "hello **…");
+        assert_eq!(super::cut_for_drawing(""), "…");
+    }
+
+    #[test]
+    fn an_unopened_channel_root_draws_markdown_not_its_markers() {
+        let fake = Arc::new(Fake::console());
+        let mut row: Value = serde_json::from_str::<Value>(crate::fixtures::topics::THREADS)
+            .unwrap()["topics"][0].clone();
+        row["id"] = 500.into();
+        row["root_text"] = "A **bold** entry".into();
+        row["root_more"] = false.into();
+        fake.serve(EVAL, crate::fixtures::topics::page(&json!({ "topics": [row] }).to_string(), "work=eval"));
+        let rt = opened(&fake, PHONE, "channel-eval");
+        let words = texts(&rt);
+        assert!(!words.iter().any(|w| w.contains("**")), "Markdown markers drawn as typed: {words:?}");
+    }
+
+    #[test]
     fn the_whole_root_is_drawn_as_markdown_with_its_links_beyond_the_cut() {
         let mut rt = cut_root_whole("The start and **the** rest, see [the docs](https://example.com/docs)");
         rt.click("more-500");
@@ -309,7 +394,7 @@ mod tests {
     fn show_more_on_a_cut_root_draws_it_whole_and_show_less_cuts_it_again() {
         let mut rt = cut_root();
         let words = texts(&rt);
-        assert!(words.contains(&"The start".to_owned()));
+        assert!(words.contains(&"The…".to_owned()));
         assert!(words.contains(&"Show more".to_owned()));
 
         rt.click("more-500");
@@ -337,7 +422,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         rt.frame(1.0 / 60.0);
         let words = texts(&rt);
-        assert!(words.contains(&"The start".to_owned()));
+        assert!(words.contains(&"The…".to_owned()));
         assert!(words.contains(&"Show more".to_owned()));
         assert!(channel(&mut rt, |c| c.whole.is_empty()));
         let focused = rt

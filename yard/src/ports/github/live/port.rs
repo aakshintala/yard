@@ -831,38 +831,22 @@ impl GitHub for LiveGitHub {
         repo: &str,
         issue: IssueNumber,
     ) -> Result<Vec<IssueComment>, PortError> {
-        #[derive(Deserialize)]
-        struct Login {
-            login: String,
-        }
-        #[derive(Deserialize)]
-        struct Listed {
-            body: Option<String>,
-            user: Option<Login>,
-            html_url: String,
-            #[serde(default)]
-            created_at: String,
-        }
-        let listed: Vec<Listed> = self.every_page(
+        let listed: Vec<ListedComment> = self.every_page(
             repo,
             "/repos/{owner}/{repo}/issues/{issue_number}/comments",
             &format!("/repos/{repo}/issues/{issue}/comments"),
             &format!("read the comments on #{issue}"),
-            |page: Vec<Listed>| page,
+            |page: Vec<ListedComment>| page,
         )?;
-        Ok(listed
-            .into_iter()
-            .map(|comment| IssueComment {
-                author: comment.user.map(|user| user.login).unwrap_or_default(),
-                body: comment.body.unwrap_or_default(),
-                url: comment.html_url,
-                // A time that does not read is read as the newest there is:
-                // the comment is taken as posted after anything it is
-                // compared with.
-                created_at: crate::store::parse_stamp(&comment.created_at)
-                    .unwrap_or(Timestamp(i64::MAX)),
-            })
-            .collect())
+        Ok(listed.into_iter().map(ListedComment::comment).collect())
+    }
+
+    fn repo_comments(
+        &self,
+        repo: &str,
+        instead_of: usize,
+    ) -> Result<Option<Vec<(IssueNumber, IssueComment)>>, PortError> {
+        self.comments_by_update(repo, instead_of)
     }
 
     /// A 410 (deleted) reads as closed. A 404 is an error, not a close: GitHub

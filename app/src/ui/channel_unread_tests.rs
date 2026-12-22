@@ -187,7 +187,7 @@ fn a_cut_thread_with_no_reply_is_read_once_show_more_is_on_screen_for_a_second()
 
 #[test]
 fn an_entry_taller_than_the_view_is_read_once_its_foot_has_shown_for_a_second() {
-    let tall: String = (1..=80).map(|i| format!("Line {i}\n")).collect();
+    let tall: String = (1..=80).map(|i| format!("Line {i}\n\n")).collect();
     let (fake, mut rt) = eval_with(move |t| {
         let id = t["id"].as_i64().unwrap();
         t["unread"] = (id == 11).into();

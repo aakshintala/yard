@@ -293,6 +293,96 @@ impl LiveGitHub {
             .collect())
     }
 
+    /// [`GitHub::repo_comments`]: the repo-wide list in order of update.
+    ///
+    /// GitHub refuses page 301 of it, and a comment edited or deleted while
+    /// the list is read shifts every later one to an earlier place, past a
+    /// page already counted. So each request asks `since` the last time
+    /// seen, not for the next page number. Page numbers are used only where
+    /// a full page does not reach a later second, and those pages are read
+    /// again until a pass finds nothing new. A second that fills every page
+    /// GitHub gives cannot be read past, so the answer is then `None`, and
+    /// the caller asks issue by issue.
+    pub(super) fn comments_by_update(
+        &self,
+        repo: &str,
+        instead_of: usize,
+    ) -> Result<Option<Vec<(IssueNumber, IssueComment)>>, PortError> {
+        let what = "read the repo's issue comments";
+        // By URL, so a comment read twice is kept once, as last read.
+        let mut found: HashMap<String, (u64, IssueNumber, IssueComment)> = HashMap::new();
+        let mut since: Option<String> = None;
+        let (mut page, mut added) = (1, false);
+        loop {
+            let size = PAGE.to_string();
+            let number = page.to_string();
+            let mut pairs = vec![("sort", "updated"), ("direction", "asc")];
+            if let Some(since) = &since {
+                pairs.push(("since", since));
+            }
+            pairs.extend([("per_page", size.as_str()), ("page", number.as_str())]);
+            let answer = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/issues/comments",
+                    &format!("/repos/{repo}/issues/comments?{}", query(&pairs)),
+                    None,
+                )?
+                .expect_ok(what)?;
+            if found.is_empty() && answer.last_page.is_some_and(|last| last > instead_of) {
+                return Ok(None);
+            }
+            let read: Vec<ListedComment> = answer.json(what)?;
+            let full = read.len() == PAGE;
+            let later = read
+                .last()
+                .filter(|_| full)
+                .and_then(|last| stamp_before(&last.updated_at, 1))
+                // Stamps of one form sort as their times do.
+                .filter(|later| since.as_ref().is_none_or(|since| later > since));
+            for comment in read {
+                let issue = comment
+                    .issue_url
+                    .rsplit('/')
+                    .next()
+                    .and_then(|number| number.parse().ok())
+                    .ok_or_else(|| PortError::Failed {
+                        port: "github",
+                        message: format!("{what}: {} names no issue", comment.html_url),
+                    })?;
+                let url = comment.html_url.clone();
+                let entry = (comment.id, IssueNumber(issue), comment.comment());
+                added |= found.insert(url, entry).is_none();
+            }
+            if full && later.is_none() {
+                if page == LAST_COMMENTS_PAGE {
+                    return Ok(None);
+                }
+                page += 1;
+                continue;
+            }
+            if page > 1 && added {
+                (page, added) = (1, false);
+                continue;
+            }
+            if later.is_none() {
+                break;
+            }
+            (since, page, added) = (later, 1, false);
+        }
+        let mut found: Vec<_> = found.into_values().collect();
+        // By id, as one issue's own list is.
+        found.sort_by(|a, b| (a.0, &a.2.url).cmp(&(b.0, &b.2.url)));
+        Ok(Some(
+            found
+                .into_iter()
+                .map(|(_, issue, comment)| (issue, comment))
+                .collect(),
+        ))
+    }
+
     /// The number of the repo's milestone titled `title`, open or closed;
     /// made when there is none.
     pub(super) fn milestone_number(&self, repo: &str, title: &str) -> Result<i64, PortError> {
