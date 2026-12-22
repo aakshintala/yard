@@ -8,7 +8,7 @@ thread-more "" 341 12 33 24 bg=#c0c0c0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#c0c0c0 ink=#202020
 thread-top "" 16 433 358 16 bg=#e0e0e0 ink=#202020
 mark-owner "" 16 489 28 28 bg=#e0e0e0 ink=#202020
-- "The first wording\u{a0}\u{e000}" 54 511 320 22 bg=#e0e0e0 ink=#202020
+- "The first wording\u{a0}\u{e000}" 54 511 320 22 bg=#a0a0a0 ink=#202020
 tick-10 "" 171 519 8 8 bg=#a0a0a0 ink=#404040 label="Sent"
 - "Reply" 39 556 29 12 bg=#c0c0c0 ink=#202020
 - "Design" 54 545 43 20 bg=#c0c0c0 ink=#202020
