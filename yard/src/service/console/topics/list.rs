@@ -107,7 +107,7 @@ fn list_snapshot(store: &Store, roles: &[&str], query: &Query) -> Result<Value, 
         listed.sort_by_key(|thread| Reverse(cursor(thread)));
         let more = listed.len() > limit;
         listed.truncate(limit);
-        let next = listed.last().filter(|_| more).map(&cursor);
+        let next = listed.last().filter(|_| more).map(cursor);
         if query.started {
             listed.reverse();
         }
