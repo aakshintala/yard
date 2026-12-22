@@ -310,6 +310,13 @@ pub(crate) fn below(rect: [f32; 4], top: f32) -> Option<[f32; 4]> {
 /// with where it sits and the colours rendered there, in tree order.
 pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     const KEYS: &[&str] = &[
+        "text-file",
+        "file-bar",
+        "file-name",
+        "file-browser",
+        "file-body",
+        "file-text",
+        "file-retry",
         "field",
         "address",
         "connect",

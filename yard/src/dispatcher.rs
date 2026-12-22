@@ -236,8 +236,8 @@ pub struct Dispatcher {
     /// The check-worktree removals that failed, each `(host, ticket)`, left
     /// out of the sweeps until one finds no other to remove.
     check_sweep_failed: BTreeSet<(String, TicketId)>,
-    /// The updater's result file, read while a deploy is not confirmed.
-    update_result: PathBuf,
+    /// The updater's answer on a deploy that is not confirmed.
+    update: crate::service::deploy::Watch,
     /// When this run of yardd made its dispatcher (ms): an edit job's
     /// finish claimed before it is no thread's now (`finish_edits`).
     started_at: i64,
@@ -301,7 +301,7 @@ impl Dispatcher {
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
             check_sweep_failed: BTreeSet::new(),
-            update_result: update_result(),
+            update: crate::service::deploy::Watch::new(update_result()),
             started_at,
         };
         dispatcher.delete_old_outputs(Timestamp(started_at));
@@ -504,8 +504,13 @@ impl Dispatcher {
         self.take_config()?;
         // Until a deploy's build is kept, yardd only answers: work done now
         // would be forgotten by a store restored from before it.
-        let workers = &self.shared.workers;
-        if crate::service::deploy::check(&self.store, workers, &self.update_result)?.is_some() {
+        let monotonic = self.clock.monotonic();
+        let chief = self.config.chief();
+        if self
+            .update
+            .check(&self.store, &self.shared.workers, chief, monotonic)?
+            .is_some()
+        {
             if let Err(error) = self.store.yardd_ticked() {
                 eprintln!("yardd: recording the tick: {error}");
             }

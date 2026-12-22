@@ -81,6 +81,7 @@ screens! {
     System: system,
     Thread: thread,
     Ticket: ticket,
+    TextFile: text_file,
     TextSize: text_size,
     TicketSheet: ticket_sheet,
     Tickets: tickets,

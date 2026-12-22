@@ -329,6 +329,8 @@ pub(super) enum Dest {
     Url(String),
     Ticket(String),
     Image(crate::client::files::File, fn(&mut State, String, &crate::client::files::File)),
+    /// A file the app draws itself.
+    Text(crate::client::files::File),
     Link(String),
 }
 
@@ -336,13 +338,14 @@ impl PartialEq for Dest {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Url(a), Self::Url(b)) | (Self::Ticket(a), Self::Ticket(b)) | (Self::Link(a), Self::Link(b)) => a == b,
-            (Self::Image(a, _), Self::Image(b, _)) => a == b,
+            (Self::Image(a, _), Self::Image(b, _)) | (Self::Text(a), Self::Text(b)) => a == b,
             _ => false,
         }
     }
 }
 
-/// Where `item` opens: a file in the console's viewer, a link at its address, a ticket as itself.
+/// Where `item` opens: an image or a short text file on the app's own screens, another file in
+/// the console's viewer, a link at its address, a ticket as itself.
 pub(super) fn dest(origin: &str, item: &Item) -> Option<Dest> {
     match item.kind.as_str() {
         "file" => {
@@ -350,6 +353,9 @@ pub(super) fn dest(origin: &str, item: &Item) -> Option<Dest> {
                 if file.removed || file.missing { return None; }
                 if file.image().is_some() {
                     return Some(Dest::Image(file, super::image::open));
+                }
+                if file.reads_in_app() {
+                    return Some(Dest::Text(file));
                 }
             }
             Some(Dest::Url(files::viewer(origin, item.reference.parse().ok()?)))
@@ -359,13 +365,14 @@ pub(super) fn dest(origin: &str, item: &Item) -> Option<Dest> {
     }
 }
 
-/// A row pressed: a file or link opens outside, a ticket as the side card from 900 points and as
-/// its page under.
+/// A row pressed: an image or a short text file on a screen of its own, another file or a link
+/// outside, a ticket as the side card from 900 points and as its page under.
 pub(super) fn open(st: &mut State, origin: &str, item: &Item, tx: &mut Tx) {
     match dest(origin, item) {
         Some(Dest::Url(url)) => crate::platform::open_url(tx, &url),
         Some(Dest::Link(url)) => super::links::press(st, &url, tx),
         Some(Dest::Image(file, open)) => open(st, origin.to_owned(), &file),
+        Some(Dest::Text(file)) => super::text_file::open(st, origin.to_owned(), &file),
         Some(Dest::Ticket(id)) if st.width.get() >= super::WIDE => ticket::open_card(st, id),
         Some(Dest::Ticket(id)) => ticket::open(st, id),
         None => {}
