@@ -306,6 +306,8 @@ class Helper:
                 pass
             try:
                 value = read_file(request_dir, "request.json", self.settings["request_uid"])
+            except FileNotFoundError:
+                return
             finally:
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink("request.json", dir_fd=request_dir)

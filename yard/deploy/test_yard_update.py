@@ -134,6 +134,18 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE((build / "yard").stat().st_mode), 0o755)
         self.assertEqual(stat.S_IMODE((self.root / "result.json").stat().st_mode), 0o644)
 
+    def test_missing_request_preserves_result_and_replay(self):
+        original = self.run_helper()
+        result_path = self.root / "result.json"
+        original_bytes = result_path.read_bytes()
+        calls = list(self.github.calls)
+        helper = update.Helper(self.fd, self.settings, uid=os.getuid())
+        helper.run(lambda repo, token: self.github)
+        self.assertEqual(result_path.read_bytes(), original_bytes)
+        self.assertEqual(self.github.calls, calls)
+        self.assertEqual(self.run_helper(), original)
+        self.assertEqual(self.github.calls, calls)
+
     def test_non_main_commit(self):
         self.github.commits = [{"sha": OLD}]
         self.refused()
