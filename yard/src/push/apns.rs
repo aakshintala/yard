@@ -165,11 +165,21 @@ impl ApnsKey {
     /// sheet's line and names neither the path nor what the file holds.
     pub fn open_in(path: &Path, credentials: Option<&Path>) -> Result<ApnsKey, String> {
         use std::os::unix::fs::MetadataExt as _;
+        ApnsKey::open_owned(path, credentials, |meta| meta.uid())
+    }
+
+    /// [`ApnsKey::open_in`], with `owner` giving the file's owner: a test that
+    /// does not run as root cannot make a root-owned file.
+    pub(super) fn open_owned(
+        path: &Path,
+        credentials: Option<&Path>,
+        owner: impl Fn(&std::fs::Metadata) -> u32,
+    ) -> Result<ApnsKey, String> {
         use std::os::unix::fs::PermissionsExt as _;
         let refused = |why: &str| format!("Push to the app is off: [console] apns_key_file {why}");
         let meta = std::fs::metadata(path).map_err(|_| refused("cannot be read"))?;
         let in_credentials = credentials.is_some_and(|dir| path.parent() == Some(dir));
-        if !mode_allows(meta.permissions().mode(), meta.uid(), in_credentials) {
+        if !mode_allows(meta.permissions().mode(), owner(&meta), in_credentials) {
             return Err(refused(
                 "can be read by its group or others: make it readable by yardd alone (chmod 600)",
             ));
@@ -263,6 +273,18 @@ pub fn off(config: &Config) -> Option<(String, bool)> {
     let line = Settings::load(config).err()?;
     let refused = line.contains("[console] apns_key_file");
     Some((line, refused))
+}
+
+/// Why push to the app is off, for `yardd`'s status and so `yard doctor`
+/// (D-1422-1): as [`off`], but the key file is tried whatever the other
+/// settings are, and its refusal comes first. [`off`] names the unset
+/// settings without trying the key.
+pub fn off_or_key_refused(config: &Config) -> Option<(String, bool)> {
+    let file = config.console.as_ref()?.apns_key_file.as_ref();
+    match file.and_then(|file| ApnsKey::open(file).err()) {
+        Some(line) => Some((line, true)),
+        None => off(config),
+    }
 }
 
 /// The token in use, kept until [`TOKEN_RENEW`] has passed or the key, its

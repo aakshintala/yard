@@ -337,6 +337,9 @@ pub fn status(
     let lanes = host_lanes(&store, config, shared, &config.service.host)?;
     let lane_cap = dispatcher::caps(&store, config, shared, &config.service.host)?.lanes;
     let state = shared.lock().clone();
+    // Worked out at each ask from the config and key file as they now stand,
+    // as each send does, so a chmod or a reload shows at once.
+    let push_off = crate::push::apns::off_or_key_refused(config);
     let slots = shared.slots(&config.service.host);
     // The lanes held with no model job running: on CI, between steps, or
     // waiting for a job slot (worker.md section 6a).
@@ -646,8 +649,8 @@ pub fn status(
         "unplaced": unplaced,
         "keys": state.keys,
         "push": {
-            "off": state.push_off.as_ref().map(|(line, _)| line),
-            "key_refused": state.push_off.as_ref().is_some_and(|(_, refused)| *refused),
+            "off": push_off.as_ref().map(|(line, _)| line),
+            "key_refused": push_off.as_ref().is_some_and(|(_, refused)| *refused),
         },
         "jobs_without_cost": costless,
         "jobs_at_zero": at_zero,

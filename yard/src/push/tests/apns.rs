@@ -537,6 +537,44 @@ fn a_credential_is_read_by_its_mode_only_in_the_credentials_directory() {
     assert!(apns::mode_allows(0o100600, 1000, false), "0600 elsewhere");
 }
 
+/// A valid key as systemd hands it over loads through the whole of opening it:
+/// root-owned, 0440, directly in the credentials directory. The owner is
+/// given, since a test cannot make a root-owned file. The same key elsewhere,
+/// one others can read or its group can write, and one another user owns are
+/// each refused for their mode (t-1422).
+#[test]
+fn a_valid_0440_credential_loads_and_others_are_refused() {
+    use std::os::unix::fs::MetadataExt as _;
+    let dir = crate::testing::TempDir::new("apns", "credential");
+    let credentials = dir.join("credentials");
+    let below = credentials.join("below");
+    std::fs::create_dir_all(&below).unwrap();
+    let (pem, _) = p8();
+    let open = |at: &Path, mode: u32, owner: u32| {
+        let path = key_file(at, &pem, mode);
+        let got = apns::ApnsKey::open_owned(&path, Some(&credentials), |_| owner);
+        std::fs::remove_file(&path).unwrap();
+        got.map(|_| ())
+    };
+    assert_eq!(open(&credentials, 0o440, 0), Ok(()));
+    for (why, at, mode, owner) in [
+        ("elsewhere", &*dir, 0o440, 0),
+        ("in a directory below", &below, 0o440, 0),
+        ("others can read it", &credentials, 0o444, 0),
+        ("group can write it", &credentials, 0o460, 0),
+        ("another user owns it", &credentials, 0o440, 1000),
+    ] {
+        let line = open(at, mode, owner).unwrap_err();
+        assert!(line.contains("group or others"), "{why}: {line}");
+    }
+
+    // `open_in` goes by the file's real owner: this test's own user.
+    let path = key_file(&credentials, &pem, 0o440);
+    let root = std::fs::metadata(&path).unwrap().uid() == 0;
+    let got = apns::ApnsKey::open_in(&path, Some(&credentials));
+    assert_eq!(got.is_ok(), root, "{got:?}");
+}
+
 /// A key file in a directory other than the credentials directory, with group
 /// access, is refused by `open_in`: the exception does not reach it.
 #[test]
