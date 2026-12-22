@@ -140,6 +140,7 @@ class Host:
         self.log.append(("start", name))
         if name in self.up:
             return
+        update.gate(str(self.root), uid=os.getuid())
         commit = self.build()
         if (name, commit) in self.refuses:
             raise update.subprocess.CalledProcessError(1, "systemctl")
@@ -223,6 +224,8 @@ class Case(unittest.TestCase):
         self.patch(update, "absolute_directory",
                    lambda path, uid=0: update.directory(path, None, os.getuid()))
         self.patch(os, "fsync", lambda fd: None)
+        self.boot = 1
+        self.patch(update, "boot_id", lambda: f"boot {self.boot}")
         self.count = itertools.count()
 
     def patch(self, *arguments):
@@ -234,6 +237,16 @@ class Case(unittest.TestCase):
         root = Path(self.temp.name) / str(next(self.count))
         root.mkdir()
         return Host(root, names or ([YARDD, RUNNER, WORKER] if yardd else [RUNNER, WORKER]), yardd)
+
+    def reboot(self, host):
+        self.boot += 1
+        host.up.clear()
+        host.log.clear()
+
+    def stays_down(self, host, message):
+        for name in host.names:
+            with self.assertRaisesRegex(update.Refused, message):
+                host.start(name)
 
     def whole(self, host, commit, outcome):
         """`commit` is all there is: files, store, state, processes, result."""
@@ -591,6 +604,10 @@ class LaneHostTests(Case):
             host.run()
         self.assertEqual(host.state()["operation"]["step"], "restarting")
         self.assertIn(RUNNER, host.up)
+        # What runs is left running; nothing more starts, now or after a reboot.
+        with self.assertRaisesRegex(update.Refused, r"the undo failed: a service did not start.*"
+                                    r"run: sudo /usr/local/sbin/yard-update$"):
+            host.start(WORKER)
         result = host.result()
         self.assertEqual((result["outcome"], result["reason"], result["running"]),
                          ("working", "the undo failed (a service did not start); "
@@ -658,7 +675,7 @@ class RefusalTests(Case):
 
     def test_a_second_helper_does_nothing(self):
         host = self.host()
-        fd = os.open(host.root, os.O_RDONLY | os.O_DIRECTORY)
+        fd = os.open(host.root / "lock", os.O_RDWR | os.O_CREAT, 0o600)
         self.addCleanup(os.close, fd)
         fcntl.flock(fd, fcntl.LOCK_EX)
         host.request(action="install", commit=NEW)
@@ -721,7 +738,10 @@ class InterruptionTests(Case):
                     self.assertEqual({name: up[1] for name, up in host.up.items()},
                                      {name: OLD for name in host.names})
             if boot:
-                host.up.clear()
+                self.reboot(host)
+                operation = host.state().get("operation")
+                if operation and operation["step"] != "keeping":
+                    self.stays_down(host, "neither finished nor undone")
                 host.log.clear()
                 host.run(boot=True)
                 self.assertEqual(host.log, [])
@@ -821,6 +841,175 @@ class InterruptionTests(Case):
         host.run(boot=True)
         self.assertTrue((host.root / "request/request.json").exists())
         self.assertEqual((host.installed(), host.log), (OLD, []))
+
+
+class GateTests(Case):
+    """Which services may start (D-1358-1). Host.start asks the gate for every
+    service that is not up, so each test above also shows that an ordinary
+    install, and a by-hand run that finishes an undo, is not blocked by it."""
+
+    def failed_undo(self):
+        """A yardd's host rebooted halfway through an install, whose undo at
+        boot fails: the saved build has lost a file."""
+        host = self.host()
+        host.mute.add(NEW)
+        host.request(action="install", commit=NEW, id="deploy-1")
+
+        def die():
+            if (host.state().get("operation") or {}).get("step") == "answering" or YARDD in host.up:
+                raise Killed
+        host.clock.on_sleep = die
+        with self.assertRaises(Killed):
+            host.run()
+        host.clock.on_sleep = lambda: None
+        self.reboot(host)
+        slot = host.root / f"saved-{host.state()['operation']['slot']}"
+        slot.rename(host.root / "away")
+        with self.assertRaisesRegex(update.Refused, "run the helper again"):
+            host.run(boot=True)
+        self.assertEqual((host.up, host.log), ({}, []))
+        return host, slot
+
+    def test_an_undo_that_does_not_finish_keeps_the_services_down(self):
+        host, slot = self.failed_undo()
+        self.stays_down(host, r"the undo failed: .*run: sudo /usr/local/sbin/yard-update$")
+        # The one command that retries it. It starts them itself.
+        (host.root / "away").rename(slot)
+        host.run()
+        self.whole(host, OLD, "restored")
+
+    def test_a_request_does_not_start_a_failed_undo_again_and_again(self):
+        host, _ = self.failed_undo()
+        host.request(action="keep")
+        with self.assertRaises(update.Refused):
+            host.run()
+        self.assertEqual(os.listdir(host.root / "request"), [])
+        self.stays_down(host, "the undo failed")
+
+    def test_no_state_starts_the_services(self):
+        host = self.host()
+        (host.root / "state.json").unlink()
+        update.gate(str(host.root), uid=os.getuid())
+        update.gate(str(host.root / "missing"), uid=os.getuid())
+
+    def test_a_state_that_cannot_be_read_keeps_the_services_down(self):
+        def linked(path):
+            path.rename(path.with_name("elsewhere"))
+            path.symlink_to("elsewhere")
+        for spoil in (lambda path: path.write_text("{"), lambda path: path.write_text("[]"),
+                      lambda path: path.write_text('{"operation": 1}'), linked,
+                      lambda path: path.chmod(0o666)):
+            host = self.host()
+            host.up.clear()
+            spoil(host.root / "state.json")
+            self.stays_down(host, r"state.json cannot be read .*run: sudo /usr/local/sbin/yard-update$")
+            # A request is answered, not left to start the helper for ever.
+            host.request(action="install", commit=NEW)
+            with self.assertRaisesRegex(update.Refused, "state.json cannot be read"):
+                host.run()
+            self.assertEqual(host.result()["outcome"], "refused")
+            self.assertIn("state.json cannot be read", host.result()["reason"])
+            self.assertEqual(os.listdir(host.root / "request"), [])
+            # Mended, the command the gate names starts all of them.
+            (host.root / "state.json").unlink()
+            (host.root / "state.json").write_text(json.dumps(
+                {"installed": OLD, "operation": None}))
+            host.run()
+            self.assertEqual(list(host.up), host.names)
+
+    def test_an_install_that_is_decided_starts_the_services(self):
+        host = self.host()
+        (host.root / "state.json").write_text(json.dumps(
+            {"installed": NEW, "operation": {"step": "keeping", "services": None}}))
+        update.gate(str(host.root), uid=os.getuid())
+
+    def test_a_reboot_closes_what_the_helper_had_opened(self):
+        host = self.host()
+        host.up.clear()
+        (host.root / "state.json").write_text(json.dumps(
+            {"installed": OLD, "operation": {"step": "answering", "services": "boot 1"}}))
+        update.gate(str(host.root), uid=os.getuid())
+        self.reboot(host)
+        self.stays_down(host, "it stopped at step answering")
+
+    def test_a_refused_config_answers_the_request_and_stops_no_service(self):
+        host = self.host()
+        host.up.clear()
+        host.request(action="install", commit=NEW, id="deploy-1")
+        with update.opened(os.open(host.root, os.O_RDONLY)) as root, \
+             mock.patch.object(update.os, "geteuid", return_value=0), \
+             mock.patch.object(update, "refuse_waiting",
+                               lambda fd, reason, real=update.refuse_waiting:
+                               real(fd, reason, os.getuid())), \
+             mock.patch.object(update, "absolute_directory", lambda path: os.dup(root)), \
+             mock.patch.object(update, "config",
+                               side_effect=update.Refused("helper config key 'repo' is wrong")):
+            with self.assertRaisesRegex(update.Refused, "'repo'"):
+                update.main(["--boot"])
+            self.assertEqual(os.listdir(host.root / "request"), ["request.json"])
+            with self.assertRaisesRegex(update.Refused, "'repo'"):
+                update.main([])
+        result = host.result()
+        self.assertEqual((result["id"], result["outcome"], result["reason"]),
+                         ("deploy-1", "refused", "helper config key 'repo' is wrong"))
+        self.assertEqual(os.listdir(host.root / "request"), [])
+        for name in host.names:
+            host.start(name)
+
+
+    def test_a_run_with_nothing_to_do_starts_only_what_is_down(self):
+        host = self.host()
+        host.stop(WORKER)
+        host.log.clear()
+        host.run()
+        self.assertEqual(host.log, [("start", WORKER)])
+        # launchd tries again by itself, and any change of the request folder
+        # starts the helper there: it leaves a daemon somebody unloaded alone.
+        host.settings["platform"] = "macos"
+        host.stop(WORKER)
+        host.log.clear()
+        host.run()
+        self.assertEqual(host.log, [])
+
+
+class CheckTests(Case):
+    """`--check`, which install-update-helper.sh ends with."""
+
+    def check(self, host, **changes):
+        account = mock.Mock(pw_uid=os.getuid())
+        settings = dict(host.settings, **changes)
+        with update.opened(os.open(host.root, os.O_RDONLY)) as root, \
+             mock.patch.object(update.pwd, "getpwnam", return_value=account) as named, \
+             mock.patch.object(update, "config", return_value=settings):
+            wrong = update.check(root, root, os.getuid())
+        named.assert_called_once_with("yard" if host.yardd else "yard-worker")
+        return wrong
+
+    def test_a_whole_host_is_accepted(self):
+        for yardd in (True, False):
+            self.assertEqual(self.check(self.host(yardd=yardd)), [])
+
+    def test_every_problem_is_named(self):
+        host = self.host()
+        (host.root / "request").chmod(0o770)
+        (host.root / "bin/yardd").chmod(0o777)
+        (host.root / "share/build.md").unlink()
+        (host.root / "share/build.md").symlink_to("/dev/null")
+        (host.root / "data/yard.db").unlink()
+        (host.root / "state.json").write_text("{")
+        wrong = self.check(host, request_uid=os.getuid())
+        for what in ("state.json", "request", str(host.root / "bin/yardd"),
+                     str(host.root / "share/build.md"), "the store"):
+            with self.subTest(what=what):
+                self.assertEqual(len([line for line in wrong if line.startswith(what + ":")]), 1)
+        self.assertEqual(len(wrong), 5)
+
+    def test_only_the_hosts_own_account_may_ask(self):
+        # Root gave request/ to another account than the one the config names.
+        host = self.host(yardd=False)
+        wrong = self.check(host, request_uid=os.getuid() + 1)
+        self.assertTrue(any("is not the uid of yard-worker" in line for line in wrong))
+        self.assertTrue(any(line.startswith("request:") for line in wrong))
 
 
 class ServicesTests(unittest.TestCase):

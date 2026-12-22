@@ -10,6 +10,10 @@ state.json: each step is written there before it is done, so a later run can
 undo whatever a stopped one left. Nothing is ever resumed forwards, except the
 last step of an operation that had already ended. Whatever runs with an
 operation unfinished ends that one first.
+
+A request file starts it, and so does boot. `--gate` is what yardd, the worker
+and the runner run before they start: it refuses while an operation is
+unfinished. `--check` says whether the helper would accept this host.
 """
 
 import contextlib
@@ -20,6 +24,7 @@ import json
 import os
 from pathlib import PurePosixPath
 import platform
+import pwd
 import re
 import shutil
 import socket
@@ -46,6 +51,7 @@ BINARIES = ("yard", "yardd")
 BRIEF = r"[a-z0-9_-]+\.md"
 # In the binaries and briefs folders, and beside the store: never a name yard reads.
 PARTIAL = ".yard-update-"
+RETRY = "sudo /usr/local/sbin/yard-update"
 CLEAN_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/"}
 
 
@@ -489,6 +495,64 @@ def why(error, otherwise):
     return str(error) if isinstance(error, Refused) else otherwise
 
 
+def boot_id():
+    """This boot's own id, another after each start of the host."""
+    if sys.platform == "darwin":
+        value = subprocess.run(["sysctl", "-n", "kern.bootsessionuuid"], check=True,
+                               capture_output=True, stdin=subprocess.DEVNULL, timeout=30,
+                               cwd="/", env=CLEAN_ENV).stdout.decode().strip()
+    else:
+        with open("/proc/sys/kernel/random/boot_id") as source:
+            value = source.read().strip()
+    require(bool(value), "this boot has no id")
+    return value
+
+
+def read_state(root, uid):
+    try:
+        state = read_file(root, "state.json", uid)
+    except FileNotFoundError:
+        state = {}
+    require(isinstance(state, dict) and
+            isinstance(state.get("operation"), (dict, type(None))),
+            "state.json is not an object, or its operation is not")
+    # `slot` is the saved-<n> folder that holds the previous build. An
+    # operation saves the running build in the other one, so until it ends
+    # both the running and the previous build are whole.
+    return {key: state.get(key) for key in ("installed", "previous", "slot", "operation")}
+
+
+def gate(path, uid=0):
+    """Whether a service may start (D-1358-1); refuses when it may not.
+
+    It reads state.json only, so a refused config stops no service, and takes no
+    lock, so the helper can start services through it: the helper writes this
+    boot's id in the operation while it lets them start. On a Mac this runs as
+    the service's own user."""
+    try:
+        with opened(absolute_directory(path)) as root:
+            operation = read_state(root, uid)["operation"]
+    except FileNotFoundError:
+        return  # No helper directory: nothing was ever installed.
+    except FAILURES as error:
+        raise Refused(f"{path}/state.json cannot be read "
+                      f"({why(error, 'a link, or not readable')}), so an install may be "
+                      f"unfinished and this service stays down. Mend it, then run: {RETRY}"
+                      ) from None
+    # `keeping` is an install that is decided: the build is whole and only its
+    # leftovers are still to be removed.
+    if not operation or operation.get("step") == "keeping":
+        return
+    left = "it is unfinished"
+    with contextlib.suppress(*FAILURES):
+        if operation["services"] == boot_id():
+            return
+    with contextlib.suppress(*FAILURES):
+        left = operation.get("failed") or f"it stopped at step {operation['step']}"
+    raise Refused(f"an install is neither finished nor undone ({left}), so this service "
+                  f"stays down. To undo it and start the services, run: {RETRY}")
+
+
 class Helper:
     def __init__(self, root, settings, uid=0, services=None, clock=time, ask=ask_build):
         owned(os.fstat(root), uid, directory=True)
@@ -516,18 +580,11 @@ class Helper:
     # The journal.
 
     def load(self):
-        try:
-            state = read_file(self.root, "state.json", self.uid)
-        except FileNotFoundError:
-            state = {}
-        require(isinstance(state, dict), "state.json is not an object")
-        # `slot` is the saved-<n> folder that holds the previous build. An
-        # operation saves the running build in the other one, so until it ends
-        # both the running and the previous build are whole.
-        return {key: state.get(key) for key in ("installed", "previous", "slot", "operation")}
+        return read_state(self.root, self.uid)
 
     def save(self):
-        self.atomic("state.json", self.state, 0o600)
+        # Readable by all: on a Mac the gate runs as each service's own user.
+        self.atomic("state.json", self.state, 0o644)
 
     def step(self, name, **fields):
         self.state["operation"].update(fields, step=name)
@@ -567,19 +624,58 @@ class Helper:
 
         `boot` is a run ordered before the services: it repairs files and starts
         and stops nothing, since the service manager is about to."""
-        # flock the directory, not a user-replaceable lock file.
-        fcntl.flock(self.root, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        # Saved builds and the store copy are named relative to the root.
-        os.fchdir(self.root)
-        self.boot = boot
-        self.state = self.load()
+        with self.locked():
+            # Saved builds and the store copy are named relative to the root.
+            os.fchdir(self.root)
+            self.boot = boot
+            try:
+                self.state = self.load()
+            except FAILURES as error:
+                reason = f"state.json cannot be read ({why(error, 'a link, or not readable')})"
+                self.refuse(reason)
+                raise Refused(reason) from None
+            self.work(github_factory)
+
+    @contextlib.contextmanager
+    def locked(self):
+        """One helper at a time. The lock file is in root's directory and only
+        root can open it. A lock on the directory itself could be taken, and the
+        helper stopped for good, by any user who can read it."""
+        with opened(os.open("lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600,
+                            dir_fd=self.root)) as lock:
+            owned(os.fstat(lock), self.uid)
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+
+    def refuse(self, reason):
+        """Answer a waiting request with why no request can be done, under the
+        lock. Left there it would start the helper again and again."""
+        if self.boot:
+            return
+        state = self.state or {}
+        operation = state.get("operation")
+        with contextlib.suppress(*FAILURES), opened(self.requests()) as request_dir:
+            waits = "request.json" in os.listdir(request_dir)
+            value = None
+            with contextlib.suppress(*FAILURES):
+                value = self.take(request_dir)
+                waits = value is not None
+            if waits:
+                self.result(value, "refused", reason,
+                            None if operation else state.get("installed"), operation)
+
+    def work(self, github_factory):
         if self.state["operation"]:
             self.recover()
             return
-        if boot:
+        if self.boot:
             return
         value = None
         with opened(self.requests()) as request_dir:
+            if self.settings["platform"] == "linux" and \
+                    "request.json" not in os.listdir(request_dir):
+                self.start_down()
+                return
             try:
                 value = self.take(request_dir)
                 if value is None:
@@ -836,6 +932,13 @@ class Helper:
         if failed:
             raise Refused("a service did not start") from None
 
+    def start_down(self):
+        """A run by hand with nothing to do: start what the gate kept down, after
+        state.json was mended. systemd tries yardd and the runner again, but not
+        the worker, whose start failed with the runner's. launchd tries all."""
+        self.start_services([name for name in self.settings["services"]
+                             if self.services.pid(name) is None])
+
     def start_yardd(self, commit, migrate_left):
         """Start the services in order, and wait for yardd's answer before those
         after it: their starts could hide how long it migrated."""
@@ -918,7 +1021,9 @@ class Helper:
         self.state["operation"] = {
             "request": value, "step": "saving", "old": old,
             "slot": 1 if self.state["slot"] == 0 else 0,
-            "replaced": False, "from": None, "to": None}
+            "replaced": False, "from": None, "to": None,
+            # The old build is whole until `stopping`.
+            "services": boot_id()}
         try:
             self.save()
             self.result(value, "working", "", old)
@@ -946,7 +1051,7 @@ class Helper:
         operation = self.state["operation"]
         value = operation["request"]
         try:
-            self.step("stopping")
+            self.step("stopping", services=None)
             self.stop_services()
             if self.yardd_host:
                 self.step("copying")
@@ -955,13 +1060,14 @@ class Helper:
             with opened(self.source(value)) as source:
                 self.put(source, staged=True)
             if self.yardd_host:
-                self.step("starting", **{"from": int(self.clock.time())})
+                self.step("starting", services=boot_id(),
+                          **{"from": int(self.clock.time())})
                 self.drop_marker()
                 self.start_yardd(value["commit"], migrate_left)
                 self.step("answering", answered=int(self.clock.time()))
                 self.result(value, "answering", "", value["commit"], operation)
             else:
-                self.step("starting")
+                self.step("starting", services=boot_id())
                 self.start_services()
                 self.wait_stable()
         except FAILURES as error:
@@ -1030,7 +1136,7 @@ class Helper:
         # services is left to do, and not even that before `stopping`.
         touched = operation["step"] != "saving"
         self.step("undoing" if operation["replaced"] else "restarting",
-                  final=value, reason=reason, touched=touched)
+                  final=value, reason=reason, touched=touched, services=None)
         self.retry()
 
     def retry(self):
@@ -1045,6 +1151,13 @@ class Helper:
                 return
             except FAILURES as error:
                 if left == 0:
+                    # The services stay down until a later run finishes this, and
+                    # a waiting request must not start one run after another.
+                    with contextlib.suppress(*FAILURES):
+                        self.step(operation["step"], services=None,
+                                  failed=f"the undo failed: {why(error, 'a step failed')}")
+                    if not self.boot:
+                        self.drop_request()
                     back = operation["step"] == "restarting"
                     self.result(operation["final"], "working",
                                 f"the undo failed ({why(error, 'a step failed')}); "
@@ -1066,9 +1179,12 @@ class Helper:
             self.put(source, staged=False)
         # The new build's yardd or worker may have asked for something the old
         # one, or its restored store, knows nothing of.
+        self.drop_request()
+        self.step("restarting")
+
+    def drop_request(self):
         with contextlib.suppress(OSError, Refused), opened(self.requests()) as request_dir:
             remove(request_dir, "request.json")
-        self.step("restarting")
 
     def finish_undo(self):
         operation = self.state["operation"]
@@ -1076,6 +1192,7 @@ class Helper:
         # `working` only answers, and reads again; it does not go on with the
         # deploy that its restored store still says is running.
         if operation["touched"] and not self.boot:
+            self.step("restarting", services=boot_id())
             self.result(operation["final"], "working",
                         "the old build is back; its services are starting",
                         operation["old"], operation)
@@ -1113,16 +1230,111 @@ class Helper:
         self.undo(operation["request"], f"the helper stopped at step {operation['step']}")
 
 
+def refuse_waiting(root, reason, uid=0):
+    """Answer a waiting request with why root's config is refused. The config
+    cannot say whose requests are, but root gave `request/` its owner."""
+    owner = os.stat("request", dir_fd=root, follow_symlinks=False).st_uid
+    require(owner != 0, "request directory is root's")
+    helper = Helper(root, {"request_uid": owner, "platform": None}, uid)
+    with helper.locked():
+        with contextlib.suppress(*FAILURES):
+            helper.state = helper.load()
+        helper.refuse(reason)
+
+
+def config_reason(error):
+    return why(error, "helper config is missing, a link, or not readable")
+
+
+def check(etc, root, uid=0):
+    """Everything on this host the helper would refuse, not only the first."""
+    wrong = []
+
+    def look(what, test):
+        try:
+            test()
+        except FAILURES as error:
+            wrong.append(f"{what}: {why(error, 'missing, a link, or not readable')}")
+
+    def plain(parent, name):
+        open_file(parent, name, uid).close()
+
+    look("state.json", lambda: read_state(root, uid))
+    look("builds", lambda: os.close(directory("builds", root, uid)))
+    try:
+        settings = config(etc)
+    except FAILURES as error:
+        return wrong + [config_reason(error)]
+    helper = Helper(root, settings, uid)
+
+    def requests():
+        with opened(helper.requests()) as fd:
+            require(stat.S_IMODE(os.fstat(fd).st_mode) == 0o700, "must be mode 0700")
+
+    def account():
+        name = "yard" if helper.yardd_host else "yard-worker"
+        require(pwd.getpwnam(name).pw_uid == settings["request_uid"],
+                f"is not the uid of {name}, who alone may ask on this kind of host")
+
+    def binaries():
+        with opened(helper.folder("binaries")) as fd:
+            for name in helper.binaries_in(fd):
+                look(f"{settings['binaries']}/{name}", lambda: plain(fd, name))
+
+    def briefs():
+        with opened(helper.folder("briefs")) as fd:
+            for name in helper.briefs_in(fd):
+                look(f"{settings['briefs']}/{name}", lambda: plain(fd, name))
+
+    def store():
+        parent, name = helper.store()
+        with opened(parent):
+            open_file(parent, name, settings["request_uid"]).close()
+
+    def yardd_socket():
+        fd = open_socket(settings["socket"], settings["request_uid"])
+        if fd is not None:
+            os.close(fd)
+
+    look("helper config key 'request_uid'", account)
+    look("request", requests)
+    look("the installed binaries", binaries)
+    look("the installed briefs", briefs)
+    if helper.yardd_host:
+        look("the store", store)
+        look("yardd's socket", yardd_socket)
+    return wrong
+
+
 def main(arguments):
-    require(arguments in ([], ["--boot"]), "usage: yard-update [--boot]")
-    require(os.geteuid() == 0, "yard-update must run as root")
-    os.umask(0o022)
+    require(arguments in ([], ["--boot"], ["--gate"], ["--check"]),
+            "usage: yard-update [--boot | --gate | --check]")
     # macOS's /etc and /var are OS symlinks. Use their canonical OS locations;
     # do not generally resolve symlinks in a privileged helper.
-    with opened(absolute_directory("/private/etc" if sys.platform == "darwin" else "/etc")) as etc:
-        settings = config(etc)
-    with opened(absolute_directory("/private/var/lib/yard-update" if sys.platform == "darwin"
-                                   else "/var/lib/yard-update")) as root:
+    private = "/private" if sys.platform == "darwin" else ""
+    place = private + "/var/lib/yard-update"
+    if arguments == ["--gate"]:
+        gate(place)
+        return
+    require(os.geteuid() == 0, "yard-update must run as root")
+    os.umask(0o022)
+    with opened(absolute_directory(private + "/etc")) as etc, \
+         opened(absolute_directory(place)) as root:
+        if arguments == ["--check"]:
+            wrong = check(etc, root)
+            for line in wrong:
+                print(f"yard-update: {line}", file=sys.stderr)
+            require(not wrong, "this host is not accepted")
+            print("yard-update: this host is accepted")
+            return
+        try:
+            settings = config(etc)
+        except FAILURES as error:
+            reason = config_reason(error)
+            if not arguments:
+                with contextlib.suppress(*FAILURES):
+                    refuse_waiting(root, reason)
+            raise Refused(reason) from None
         Helper(root, settings).run(boot=bool(arguments))
 
 
@@ -1132,6 +1344,9 @@ if __name__ == "__main__":
     except Refused as error:
         # Every reason is this file's own text, or names a key of root's config.
         print(f"yard-update: {error}", file=sys.stderr)
+        sys.exit(1)
+    except BlockingIOError:
+        print("yard-update: another run of the helper is not finished", file=sys.stderr)
         sys.exit(1)
     except (OSError, subprocess.SubprocessError):
         print("yard-update: unsafe configuration or helper directory", file=sys.stderr)
