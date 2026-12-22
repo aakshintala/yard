@@ -192,15 +192,13 @@ fn every_post_command_in_the_briefs_passes_the_parser_and_the_headline_rules() {
     assert!(checked >= 3);
     let activation = std::fs::read_to_string(dir.join("activation.md")).unwrap();
     let lines = post_lines(&activation);
-    assert_eq!(lines.len(), 4, "{lines:#?}");
-    // The headline example, a team decision, a ratification, and a
-    // question to the owner; none passes `--headline`, which is gone.
-    assert!(lines[0].contains("--kind post --reply-to 41 --text-file"));
-    assert!(lines[1].contains("--to flywheel --kind decision --major"));
-    assert!(lines[2].contains("--kind post --reply-to 88 --text \"RATIFIED P-88\""));
+    // The one example left is a ratification; none passes `--headline`,
+    // which is gone. The headline and question examples went with the
+    // length rule (t-1414), whose shape Commands and "What you post" give.
+    assert_eq!(lines.len(), 1, "{lines:#?}");
+    assert!(lines[0].contains("--kind post --reply-to 88 --text \"RATIFIED P-88\""));
     assert!(lines.iter().all(|line| !line.contains("--headline")));
     assert!(!activation.contains("yard close"));
-    assert!(lines[3].contains("--to owner --kind question"));
     // Every kind an example uses has a row in "What you post".
     for line in lines {
         let kind = words(line)

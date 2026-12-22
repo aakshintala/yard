@@ -10,7 +10,10 @@ use serde_json::{Value, json};
 
 use super::{Thread, cut};
 use crate::service::console::files::percent_decode;
-use crate::store::{OWNER, Store, StoreError, TicketHit, TopicHit, board_words};
+use crate::store::{
+    BoardHit, BoardKey, BoardPlace, BoardQuery, OWNER, Store, StoreError, TicketHit, TopicHit,
+    board_words,
+};
 
 /// Results to a page.
 const PAGE: usize = 20;
@@ -39,10 +42,9 @@ struct Search {
     before: Option<Key>,
 }
 
-/// A result's place in the order: title matches first, then latest
-/// activity, newest first; a thread before a ticket, then the larger id
-/// first. Results sort by it ascending.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// A result's place in the order as the cursor writes it
+/// ([`BoardQuery`] has the order).
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Key {
     untitled: bool,
     last_at: Reverse<i64>,
@@ -51,6 +53,28 @@ struct Key {
 }
 
 impl Key {
+    fn of(hit: &BoardHit) -> Key {
+        let (in_title, last_at, ticket, id) = match hit {
+            BoardHit::Topic(hit) => (hit.in_title, hit.last_at, false, hit.root),
+            BoardHit::Ticket(hit) => (hit.in_title, hit.last_at, true, hit.id),
+        };
+        Key {
+            untitled: !in_title,
+            last_at: Reverse(last_at),
+            ticket,
+            id: Reverse(id),
+        }
+    }
+
+    fn after(self) -> BoardKey {
+        BoardKey {
+            in_title: !self.untitled,
+            last_at: self.last_at.0,
+            ticket: self.ticket,
+            id: self.id.0,
+        }
+    }
+
     fn cursor(&self) -> String {
         format!(
             "{}:{}:{}:{}",
@@ -202,67 +226,36 @@ pub fn answer(
         Ok(search) => search,
         Err(name) => return Ok(Err(name)),
     };
-    let mut found: Vec<(Key, Found)> = Vec::new();
-    if search.topics {
-        for hit in store.search_topics(&search.words, search.from.as_deref())? {
-            let thread = Thread::read(store, super::dm::thread_of(store, hit.root)?)?;
-            if search
-                .place
-                .as_ref()
-                .is_some_and(|place| !placed(&thread, roles, place))
-            {
-                continue;
-            }
-            let key = Key {
-                untitled: !hit.in_title,
-                last_at: Reverse(hit.last_at),
-                ticket: false,
-                id: Reverse(hit.root),
-            };
-            found.push((key, Found::Topic(Box::new(thread), hit)));
-        }
-    }
-    if search.tickets {
-        for hit in store.search_tickets(&search.words)? {
-            let key = Key {
-                untitled: !hit.in_title,
-                last_at: Reverse(hit.last_at),
-                ticket: true,
-                id: Reverse(hit.id),
-            };
-            found.push((key, Found::Ticket(hit)));
-        }
-    }
-    found.sort_by_key(|(key, _)| *key);
-    if let Some(before) = search.before {
-        found.retain(|(key, _)| *key > before);
-    }
-    let next_before = (found.len() > PAGE).then(|| found[PAGE - 1].0.cursor());
-    found.truncate(PAGE);
-    let results = found
+    let mut hits = store.search_page(&BoardQuery {
+        words: &search.words,
+        topics: search.topics,
+        tickets: search.tickets,
+        place: search.place.as_ref().map(|place| match place {
+            In::Work(slug) => BoardPlace::Work(slug),
+            In::General => BoardPlace::General(roles),
+            In::Role(role) => BoardPlace::Role(role),
+        }),
+        from: search.from.as_deref(),
+        before: search.before.map(Key::after),
+        // One more than the page says whether another follows.
+        limit: PAGE as i64 + 1,
+    })?;
+    let next_before = (hits.len() > PAGE).then(|| Key::of(&hits[PAGE - 1]).cursor());
+    // Only the page's threads are loaded.
+    hits.truncate(PAGE);
+    let results = hits
         .into_iter()
-        .map(|(_, found)| match found {
-            Found::Topic(thread, hit) => topic_json(store, roles, &thread, &hit, &search.words),
-            Found::Ticket(hit) => Ok(ticket_json(&hit)),
+        .map(|hit| match hit {
+            BoardHit::Topic(hit) => {
+                let thread = Thread::read(store, super::dm::thread_of(store, hit.root)?)?;
+                topic_json(store, roles, &thread, &hit, &search.words)
+            }
+            BoardHit::Ticket(hit) => Ok(ticket_json(&hit)),
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Ok(
         json!({ "results": results, "next_before": next_before }),
     ))
-}
-
-enum Found {
-    Topic(Box<Thread>, TopicHit),
-    Ticket(TicketHit),
-}
-
-/// The thread is where `place` says.
-fn placed(thread: &Thread, roles: &[&str], place: &In) -> bool {
-    match place {
-        In::Work(slug) => thread.work.as_ref().is_some_and(|work| &work.slug == slug),
-        In::General => thread.work.is_none() && thread.direct_role(roles).is_none(),
-        In::Role(role) => thread.direct_with(role),
-    }
 }
 
 fn topic_json(

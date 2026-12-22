@@ -605,6 +605,27 @@ fn the_preamble_is_under_its_budget_and_says_what_an_activation_posts() {
     }
 }
 
+/// t-1414: a reply to the owner is short, and runs longer only on the
+/// owner's ask or when a decision's choices are argued; the same rule is
+/// in roles.md, section 3.
+#[test]
+fn the_preamble_limits_a_reply_to_the_owner_to_three_sentences() {
+    let reply = PREAMBLE
+        .lines()
+        .find(|line| line.starts_with("A reply asking the owner anything"))
+        .expect("the owner reply paragraph");
+    for said in [
+        "To the owner, a reply answers its first line and stops once answered",
+        "3 sentences or 400 characters for a question or remark",
+        "It runs longer only when the owner asks for detail, options or discussion",
+        "a decision needs its choices argued",
+        "It leaves out how it was found, what was ruled out and other open work",
+        "one closing line may name that work, and the owner asks",
+    ] {
+        assert!(reply.contains(said), "{said}\n{reply}");
+    }
+}
+
 /// t-364: the rendered preamble says a reply in a shared thread
 /// carries `--seen`, in one sentence.
 #[test]

@@ -225,6 +225,7 @@ fn spec(dir: &Path) -> Spec {
         tool_idle: Duration::from_secs(30),
         deadline: None,
         grace: Duration::from_secs(2),
+        owner_messages: Vec::new(),
         keep_days: None,
         compact_tokens: None,
         startup: None,

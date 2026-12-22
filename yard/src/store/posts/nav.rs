@@ -137,15 +137,4 @@ impl Store {
             .query_map([subscribed_only], |row| row.get(0))?
             .collect::<Result<_, _>>()?)
     }
-
-    /// Open tickets whose review rounds the console folds. Only ids are
-    /// retained: closed tickets and their bodies never enter Needs you.
-    pub(crate) fn round_alert_tickets(&self) -> Result<Vec<TicketId>, StoreError> {
-        let mut statement = self
-            .conn
-            .prepare("SELECT id FROM tickets WHERE state <> 'closed' ORDER BY id")?;
-        Ok(statement
-            .query_map([], |row| Ok(TicketId(row.get(0)?)))?
-            .collect::<Result<_, _>>()?)
-    }
 }

@@ -633,12 +633,11 @@ fn detail(
 /// 22, "Channels are not tied to tickets"), oldest first: each one's root,
 /// title and place, which is `#<slug>` for a channel, the role's name for a
 /// Direct thread, else `General` (the topic endpoints' rule, `Thread::place`).
-fn threads(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
+pub(super) fn threads(store: &Store, ticket: TicketId) -> Result<Vec<Value>, StoreError> {
     let mut threads = Vec::new();
     for root in store.topics_naming(ticket)? {
-        let topic = store.topic(root)?;
-        let place = super::topics::place_of(store, root)?;
-        threads.push(json!({ "topic": root, "title": topic.title(), "place": place }));
+        let (title, place) = super::topics::title_and_place(store, root)?;
+        threads.push(json!({ "topic": root, "title": title, "place": place }));
     }
     Ok(threads)
 }

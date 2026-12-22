@@ -109,6 +109,7 @@ impl Store {
                 "UPDATE posts SET body = ?2, revision = ?3 WHERE id = ?1",
                 params![id, body, edit.revision],
             )?;
+            self.note_names(id)?;
             self.conn.execute(
                 "INSERT INTO post_events (post, name, payload, at) VALUES (?1, ?2, ?3, ?4)",
                 params![id, POST_EDITED, serde_json::to_string(&edit)?, edit.at.0],

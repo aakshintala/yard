@@ -271,6 +271,7 @@ impl Dispatcher {
         // A new run of yardd: rows the last left open end where it was last
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
+        store.refresh_round_alerts()?;
         let started_at = clock.now().0;
         let mut dispatcher = Dispatcher {
             live,

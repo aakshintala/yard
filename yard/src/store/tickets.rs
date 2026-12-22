@@ -492,6 +492,7 @@ impl Store {
             false => format!("label {label} added"),
         };
         self.note_ticket_action(id, &action)?;
+        self.note_round_alert(id)?;
         let ticket = self.ticket(id)?;
         if let Some(tx) = tx {
             tx.commit()?;
