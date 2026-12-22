@@ -1044,7 +1044,8 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
     }
     let (sending, checking) = (c.sending, c.checking());
     let field = mac_box::area(
-        compose::area(&c.draft, sending, &c.draft.placeholder(&c.files), hooks),
+        compose::area(&c.draft, sending, &c.draft.placeholder(&c.files), hooks)
+            .selection_color(crate::ui::theme::selection(k)),
         Target::NewThread,
         1,
         device,
@@ -1100,7 +1101,7 @@ const CHAT: f32 = 860.0;
 
 #[cfg(test)]
 #[path = "channel_files_tests.rs"]
-mod files_tests;
+pub(crate) mod files_tests;
 
 #[cfg(test)]
 #[path = "channel_unread_tests.rs"]
@@ -1135,10 +1136,10 @@ pub(crate) mod tests {
         let before = fake.asked().len();
         crate::ui_tests::pull_down(&mut rt);
         for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
             if fake.blocked() > 0 {
                 break;
             }
-            rt.frame(1.0 / 60.0);
         }
         assert!(fake.blocked() > 0, "the gesture held its read within a few frames");
         assert!(fake.asked().len() > before, "the gesture starts a channel read before its timer");

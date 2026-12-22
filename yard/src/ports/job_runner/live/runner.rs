@@ -880,49 +880,54 @@ impl LiveJobRunner {
     }
 
     /// What a failed check leaves for the rest of the failed-check path
-    /// after its rerun: the tests that failed again, and those that passed
-    /// on the rerun (flaky). A check with no rerun keeps every test its log
-    /// names. A test is flaky only when its rerun names it as passing
+    /// after its rerun: the tests that failed again, those that passed
+    /// on the rerun (flaky), and the log that says the first failed. A check
+    /// with no rerun keeps every test its log names. A test is flaky only when its rerun names it as passing
     /// ([`LiveJobRunner::passed_in`]); a count of passes never stands in for
     /// names, and a name the rerun does not report stays failed, whatever
     /// the rerun's exit, whole check or not. Only when the first run named
     /// no test does a rerun that exited 0 name none (the conductor records
     /// that as the check's own flake). A
     /// rerun that ended some way other than passing or failing (lost, timed
-    /// out, stopped) leaves them all failed. A test the rerun names failed
-    /// that the first run did not goes on beside the first run's unresolved
-    /// ones. When every test is flaky yet the rerun failed, what the rerun
-    /// itself names failed goes on.
-    pub(crate) fn after_rerun(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
+    /// out, stopped) leaves them all failed. A test only the rerun names
+    /// failed is not added to the first run's unresolved ones: the log is
+    /// then the first run's, which does not say it failed (t-1386). When no
+    /// first-run test is left yet the rerun failed, what the rerun itself
+    /// names failed goes on, and the log is the rerun's.
+    pub(super) fn after_rerun(&self, key: &str) -> Result<AfterRerun, PortError> {
         let first = self.check_failed(key)?;
         let rerun = rerun_key(key);
+        let own_log = |failed, flaky| AfterRerun {
+            failed,
+            flaky,
+            log: self.dir(key).join("stdout"),
+        };
         let Some(again) = read(&self.dir(&rerun).join("exit"))? else {
-            return Ok((first, Vec::new()));
+            return Ok(own_log(first, Vec::new()));
         };
         let passed = again.trim() == "0";
         // The first run named no test, so there is no name to check: a clean
         // whole-check rerun is the check's own flake.
         if passed && first.is_empty() {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(own_log(Vec::new(), Vec::new()));
         }
         if !passed && CheckEnd::of(&again) != CheckEnd::Failed {
-            return Ok((first, Vec::new()));
+            return Ok(own_log(first, Vec::new()));
         }
         let (flaky, still) = self.passed_in(&rerun, passed, first)?;
-        if passed {
-            return Ok((still, flaky));
+        if passed || !still.is_empty() {
+            return Ok(own_log(still, flaky));
         }
-        let named = self.check_failed(&rerun)?;
-        if still.is_empty() {
-            return Ok((named, flaky));
+        let failed = self.check_failed(&rerun)?;
+        // Neither run named a test: the check's own log stands.
+        if failed.is_empty() && flaky.is_empty() {
+            return Ok(own_log(failed, flaky));
         }
-        // A test the rerun names that the first run did not is a failure
-        // too: it goes on beside the first run's unresolved ones.
-        let fresh: Vec<String> = named
-            .into_iter()
-            .filter(|test| !still.contains(test))
-            .collect();
-        Ok((still.into_iter().chain(fresh).collect(), flaky))
+        Ok(AfterRerun {
+            failed,
+            flaky,
+            log: self.dir(&rerun).join("stdout"),
+        })
     }
 
     /// Split `tests`, the failed tests of a check, by what its rerun under

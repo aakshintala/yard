@@ -17,7 +17,7 @@ mod baseline;
 mod blocks;
 mod board_search;
 pub use board_search::{TicketHit, TopicHit, board_words};
-pub(crate) use posts::TopicPage;
+pub(crate) use posts::{BetweenFilter, TopicPage};
 mod brief_facts;
 mod builds;
 pub mod cards;
@@ -299,7 +299,7 @@ pub use service::{
     BrakeSpend, JobCostMedians, MainChange, MergedSpend, RepoSpends, Spend, UnfinishedJob,
 };
 pub use severity::{Marks, Severity};
-pub use slots::{Caps, SlotHold};
+pub use slots::{Caps, SlotHold, SlotWait};
 pub use stale_quarantine::{StaleQuarantine, entry_ticket};
 pub use summaries::{Pressed, SummaryEnd, SummaryJob, SummaryLimits, SummaryView, cut};
 pub use tickets::{

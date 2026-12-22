@@ -20,9 +20,14 @@ pub(in crate::ui) fn home(t: &Thread) -> Option<Place> {
 /// is drawn again; at the foot it opens at the foot, as it sticks there. Forgets the place it
 /// was laid out at, so [`restore`] waits for the next layout.
 pub(in crate::ui) fn rewind(t: &Thread) -> Option<f32> {
-    let (at, _) = t.scroll.get();
+    let y = offset(t);
     t.scroll.set((ScrollPos::default(), 0));
-    t.away.then_some(at.offset[1])
+    y
+}
+
+/// Where the posts are scrolled when the owner has left the foot; `None` at the foot.
+pub(in crate::ui) fn offset(t: &Thread) -> Option<f32> {
+    t.away.then_some(t.scroll.get().0.offset[1])
 }
 
 /// Scrolls the posts to `y` once they are laid out with the read; returns whether it did.

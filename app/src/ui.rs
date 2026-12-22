@@ -92,6 +92,7 @@ pub mod bar;
 pub mod card;
 pub mod cards;
 pub mod compose;
+mod dialog_surface;
 mod emoji;
 pub mod enrol;
 mod hide;
@@ -119,6 +120,7 @@ mod rounds;
 pub mod signin;
 pub mod split;
 mod system_page;
+pub mod theme;
 
 use layout::{CARD_GAP, narrow_target};
 pub use layout::{open_about, view};

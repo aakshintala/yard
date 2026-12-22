@@ -1220,7 +1220,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
     if let Some(mark) = ticked {
         markdown = tick::hook(markdown, t, p, k, mark);
     }
-    let markdown = markdown.build(k);
+    let markdown = crate::ui::theme::select_tree(markdown.build(k), k);
     let mut out = col()
         .w_full()
         .min_w(0.0)
@@ -1467,7 +1467,7 @@ fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
 fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     let id = t.id;
     let to = Target::Reply(id);
-    let field = TextArea::new(&t.draft)
+    let field = TextArea::new(&t.draft).selection_color(crate::ui::theme::selection(k))
         .auto_grow(2, 64)
         .width(None)
         .placeholder(bar::placeholder(t, device.phone))

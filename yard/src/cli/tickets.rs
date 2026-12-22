@@ -640,6 +640,7 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
         }
         Wait::Held(wait, _) => format!("yardd held the call, for {}s", wait.as_secs()),
         Wait::HostDown(host) => format!("the worker for {host} is not connected"),
+        Wait::BuildSlot(host) => format!("a free build slot on {host}"),
         Wait::NoTools(host) => {
             format!("no tools version is installed on {host} yet: run `yard tools deploy <sha>`")
         }

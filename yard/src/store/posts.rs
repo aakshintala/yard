@@ -968,6 +968,7 @@ impl Store {
     }
 }
 
+pub(crate) use between::BetweenFilter;
 pub use between::{BETWEEN_PAGE, BetweenPage};
 
 mod edits;

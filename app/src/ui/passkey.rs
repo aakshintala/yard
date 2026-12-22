@@ -64,7 +64,7 @@ fn landed(screen: &mut Screen, answer: Result<String, WriteError>) {
 }
 
 pub fn view(p: &Passkey, k: &Kit, back: bool, _device: &Device) -> El {
-    let label = TextInput::new(&p.label)
+    let label = TextInput::new(&p.label).selection_color(crate::ui::theme::selection(k))
         .label("Name")
         .width(None)
         .read_only(p.busy)

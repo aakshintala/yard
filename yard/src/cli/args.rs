@@ -457,6 +457,13 @@ pub enum SlotCommand {
         #[serde(default)]
         wait_ms: Option<u64>,
     },
+    /// Record why this job exhausted its slot-run wait. yardd only.
+    #[command(hide = true)]
+    Waited {
+        #[arg(long, env = "YARD_JOB")]
+        job: String,
+        cause: String,
+    },
     /// Claim the slot `slot run` took, as its guard; refused once it was
     /// given back. yardd only.
     #[command(hide = true)]
