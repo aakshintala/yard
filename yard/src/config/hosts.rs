@@ -235,6 +235,11 @@ pub struct Jobs {
     /// session-age rule").
     #[serde(default = "default_resume_max_tokens")]
     pub resume_max_tokens: u64,
+    /// The same limit for a role's session (roles.md section 10): past the
+    /// harness's cache TTL, a session over it starts fresh with a handoff.
+    /// A role's session is smaller than a lane's to rewrite, so it is lower.
+    #[serde(default = "default_role_resume_max_tokens")]
+    pub role_resume_max_tokens: u64,
     /// Environment names the check inherits besides `PATH`, `HOME`, `USER`,
     /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
     #[serde(default)]
@@ -309,6 +314,10 @@ pub struct Harness {
 
 fn default_resume_max_tokens() -> u64 {
     crate::session_age::DEFAULT_RESUME_MAX_TOKENS
+}
+
+fn default_role_resume_max_tokens() -> u64 {
+    crate::session_age::DEFAULT_ROLE_RESUME_MAX_TOKENS
 }
 
 fn yes() -> bool {

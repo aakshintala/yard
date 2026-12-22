@@ -297,6 +297,7 @@ pub(crate) fn brief_of(
     name: &str,
     charter_path: &Path,
     subject: Subject,
+    carried: Option<i64>,
 ) -> Result<crate::brief::Brief, String> {
     let role = config.role(name);
     let read = |path: &Path| {
@@ -323,8 +324,8 @@ pub(crate) fn brief_of(
         _ => {
             let preamble = crate::briefs::activation_preamble(&config.jobs.briefs)?;
             let triage = crate::brief::triage_for(store, config, name, subject)?;
-            crate::brief::build(
-                store, name, &role, subject, &preamble, &authority, &charter, &triage,
+            crate::brief::build_carrying(
+                store, name, &role, subject, &preamble, &authority, &charter, &triage, carried,
             )
             .map_err(|error| error.to_string())
         }
@@ -339,8 +340,9 @@ fn activation_brief(
     row: &Activation,
     charter_path: &Path,
     subject: Subject,
+    carried: Option<i64>,
 ) -> Result<crate::brief::Brief, String> {
-    let mut brief = brief_of(store, config, &row.role, charter_path, subject)?;
+    let mut brief = brief_of(store, config, &row.role, charter_path, subject, carried)?;
     if let Some(standup) = row.standup
         && subject.kind == SubjectKind::Topic
     {
@@ -374,7 +376,7 @@ pub fn restore(store: &Store, config: &Config, id: i64) -> Result<(String, i64, 
     let subject = Subject::parse(&row.subject).map_err(|error| error.to_string())?;
     // Taken before the brief reads the store, as at a start.
     let shown_seq = store.write_seq().map_err(|error| error.to_string())?;
-    let brief = activation_brief(store, config, &row, charter_path, subject)?;
+    let brief = activation_brief(store, config, &row, charter_path, subject, None)?;
     let text = crate::brief::restore(store, &role, &brief, subject)
         .map_err(|error| error.to_string())?
         + &store
@@ -508,19 +510,22 @@ fn session_age(
             harness: next.map(|(harness, _)| harness),
             now: store.now(),
             ttl,
-            max_tokens: config.jobs.resume_max_tokens,
+            max_tokens: config.jobs.role_resume_max_tokens,
         },
     ))
 }
 
 /// The handoff a role session started fresh for its size is sent: `before`'s
-/// final text whole, and the unsettled findings of its ticket's PR.
-fn activation_handoff(store: &Store, before: &Activation) -> Result<String, String> {
+/// final text whole, and the unsettled findings of its ticket's PR. Also the
+/// id of the activation whose final text the handoff carries whole, which the
+/// brief then leaves out (`None` when the handoff carries no final text).
+fn activation_handoff(store: &Store, before: &Activation) -> Result<(String, Option<i64>), String> {
     let final_text = before
         .log
         .as_deref()
         .and_then(|log| std::fs::read_to_string(log).ok())
         .unwrap_or_default();
+    let carried = (!final_text.trim().is_empty()).then_some(before.id);
     let findings = match before.ticket {
         Some(ticket) => store
             .open_findings(ticket)
@@ -531,10 +536,8 @@ fn activation_handoff(store: &Store, before: &Activation) -> Result<String, Stri
         None => Vec::new(),
     };
     let label = format!("A-{}", before.id);
-    Ok(crate::session_age::handoff(
-        Some((&label, &final_text)),
-        &findings,
-    ))
+    let handoff = crate::session_age::handoff(Some((&label, &final_text)), &findings);
+    Ok((handoff, carried))
 }
 
 /// Build `row`'s brief, record it with the row running, and start its job.
@@ -563,16 +566,6 @@ fn start(
     // Before the brief reads the decisions: one recorded while it is built is
     // stamped after `seen_at`, so the activation is refused until it reads it.
     store.mark_seen(row.id).map_err(|error| error.to_string())?;
-    let brief = activation_brief(store, config, row, charter_path, subject)?;
-    if subject.kind == SubjectKind::Alerts
-        && store
-            .skip_empty_alert_activation(row.id)
-            .map_err(|error| error.to_string())?
-    {
-        return Ok(false);
-    }
-    // The fixed part between its two lines, as after every compaction.
-    let text = brief.framed();
     let name = model.recorded();
     let key = row.job_key();
     // The session this one belongs to and the activation of it this one
@@ -731,16 +724,25 @@ fn start(
     };
     // A session the rule starts fresh for its size is sent its own final
     // text whole and the PR's unsettled findings, not the cut final text
-    // alone of the returning-subject block.
-    let text = match (&before, age) {
-        (Some(before), Some(Verdict::Handoff)) => {
-            let handoff = activation_handoff(store, before)?;
-            match handoff.is_empty() {
-                true => text,
-                false => format!("{}\n\n{handoff}", text.trim_end()),
-            }
-        }
-        _ => text,
+    // alone of the returning-subject block: the brief leaves that copy out
+    // (`carried`), so the text is not sent twice.
+    let (handoff, carried) = match (&before, age) {
+        (Some(before), Some(Verdict::Handoff)) => activation_handoff(store, before)?,
+        _ => (String::new(), None),
+    };
+    // The fixed part between its two lines, as after every compaction.
+    let brief = activation_brief(store, config, row, charter_path, subject, carried)?;
+    if subject.kind == SubjectKind::Alerts
+        && store
+            .skip_empty_alert_activation(row.id)
+            .map_err(|error| error.to_string())?
+    {
+        return Ok(false);
+    }
+    let text = brief.framed();
+    let text = match handoff.is_empty() {
+        true => text,
+        false => format!("{}\n\n{handoff}", text.trim_end()),
     };
     let token = crate::service::actor::generate(Kind::Role)
         .map_err(|_| "no random bytes for a token".to_string())?;

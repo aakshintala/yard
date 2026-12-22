@@ -302,6 +302,7 @@ fn every_activation_brief_entry_point_names_the_worked_cards() {
             "coordinator",
             &charter,
             parsed,
+            None,
         )
         .unwrap();
         assert!(built.text().contains(&named), "{subject}: {}", built.text());
