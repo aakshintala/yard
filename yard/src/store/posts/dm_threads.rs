@@ -173,6 +173,9 @@ impl Store {
         let tx = self.join()?;
         let top = thread.root.id;
         let standing = self.post(id)?.topic.unwrap_or(top);
+        let role = self.standing_role(standing)?.ok_or_else(|| {
+            StoreError::Board(format!("topic {standing} is not a Direct conversation"))
+        })?;
         self.conn
             .execute("UPDATE posts SET topic = NULL WHERE id = ?1", params![top])?;
         for post in &thread.replies {
@@ -192,6 +195,10 @@ impl Store {
                 params![top, name, since.0],
             )?;
         }
+        self.conn.execute(
+            "INSERT INTO direct_splits (root, role) VALUES (?1, ?2)",
+            params![top, role],
+        )?;
         let root = self.post(top)?;
         let who = match by {
             YARDD => "yardd".to_string(),

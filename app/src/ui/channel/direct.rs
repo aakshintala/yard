@@ -330,8 +330,13 @@ pub(in crate::ui) fn add_quote(st: &mut State, quote: &str, tx: &mut Tx) {
 
 /// A post's text as the thread draws it: Markdown, with each reference a link to its thing.
 pub(super) fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
-    let shown = links::link(&p.text, &links::Known::of(nav, None, p.repo.as_deref()));
-    el().key(format!("body-{}", p.id))
+    markdown_text(&p.text, p.repo.as_deref(), at, nav, k)
+}
+
+/// Draw the text of a post, including a channel's locally shortened root.
+pub(super) fn markdown_text(body: &str, repo: Option<&str>, at: At, nav: Option<&Nav>, k: &Kit) -> El {
+    let shown = links::link(body, &links::Known::of(nav, None, repo));
+    el().key(format!("body-{}", at.post))
         .w_full()
         .min_w(0.0)
         .on_selection_change(post_actions::selected(at))

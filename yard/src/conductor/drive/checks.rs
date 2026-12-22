@@ -3,11 +3,29 @@
 use super::*;
 use crate::config::QUARANTINE_DIR;
 use crate::ports::git::{DirFile, Worktree};
+use crate::ports::job_runner::live::is_rerun_log;
 use crate::store::Quarantine;
 
 /// The directory and name of the quarantine list before it became a
 /// directory.
 const OLD_QUARANTINE_LIST: (&str, &str) = ("yard/scripts", "quarantine.txt");
+
+/// Add `result`'s flaky tests to its failed ones, for a repo whose `flake`
+/// is `fail`. Not when its log is the rerun's, which says they passed: a
+/// failed check names only tests its log says failed (t-1386).
+pub(super) fn fail_flaky(result: &mut JobResult) {
+    if is_rerun_log(&result.log) {
+        return;
+    }
+    let JobOutput::Check { failed, flaky, .. } = &mut result.output else {
+        return;
+    };
+    for test in flaky.iter() {
+        if !failed.contains(test) {
+            failed.push(test.clone());
+        }
+    }
+}
 
 impl Conductor<'_> {
     /// Tests whose merged fix is not in this head's history.
@@ -687,14 +705,8 @@ impl Conductor<'_> {
         // The repo's `flake = fail`: a test that passed its rerun is a failed
         // test beside those that failed it too, whether or not another test
         // failed its rerun.
-        if self.settings().flake() == FlakePolicy::Fail
-            && let JobOutput::Check { failed, flaky, .. } = &mut result.output
-        {
-            for test in flaky.iter() {
-                if !failed.contains(test) {
-                    failed.push(test.clone());
-                }
-            }
+        if self.settings().flake() == FlakePolicy::Fail {
+            fail_flaky(&mut result);
         }
         let short = &commit.0[..commit.0.len().min(7)];
         // The check ran with a lane token its runner lost in yard's own

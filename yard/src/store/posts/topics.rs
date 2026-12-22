@@ -714,7 +714,8 @@ impl Store {
                 let last: Option<i64> = self.conn.query_row(
                     "SELECT MAX(l.last_at) FROM topic_last l
                      WHERE l.direct_role = ?1 AND NOT EXISTS
-                       (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)",
+                       (SELECT 1 FROM standing_topics s WHERE s.topic = l.root)
+                       AND NOT EXISTS (SELECT 1 FROM direct_splits s WHERE s.root = l.root)",
                     [&name],
                     |row| row.get(0),
                 )?;

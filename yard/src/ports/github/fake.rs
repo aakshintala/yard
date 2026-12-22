@@ -1684,6 +1684,25 @@ impl GitHub for FakeGitHub {
         Ok(closed)
     }
 
+    /// As if the list were 100 a page.
+    fn repo_comments(
+        &self,
+        _repo: &str,
+        instead_of: usize,
+    ) -> Result<Option<Vec<(IssueNumber, IssueComment)>>, PortError> {
+        let mut all = self.issue_comments.borrow().clone();
+        all.extend(self.comments.borrow().iter().map(|(issue, body)| {
+            let comment = IssueComment {
+                author: String::new(),
+                body: body.clone(),
+                url: String::new(),
+                created_at: Timestamp(0),
+            };
+            (*issue, comment)
+        }));
+        Ok((all.len().div_ceil(100) <= instead_of).then_some(all))
+    }
+
     fn issue_comments(
         &self,
         _repo: &str,

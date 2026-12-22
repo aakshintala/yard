@@ -1257,6 +1257,27 @@ fn stop_lane_tells_the_owner_when_the_report_to_flywheel_was_not_posted() {
     assert_eq!(world.lanes.stopped(), [running]);
 }
 
+/// A stop revokes the lane's token, so it waits for the deploy, as `yard
+/// lane stop` does (worker.md, section 9a).
+#[test]
+fn stop_lane_is_refused_while_a_deploy_is_not_confirmed() {
+    let (world, phone) = enrolled_with("w-action-deploy", false);
+    let id = crate::store::testing::ticket(&world.store, "one", &[]).id;
+    let deploy = world.store.begin_deploy("abc123", &[]).unwrap().unwrap();
+    world
+        .store
+        .deploy_step(deploy.id, crate::store::DeployStep::Workers)
+        .unwrap();
+    let body = json!({"ticket": id.to_string(), "why": "wrong approach"}).to_string();
+
+    let (code, value) = press(&world, &phone, "/api/actions/stop-lane", &body);
+
+    assert_eq!(code, "409", "{value}");
+    assert!(value.to_string().contains(&deploy.name()), "{value}");
+    assert!(world.lanes.stopped().is_empty());
+    assert!(world.store.parks().unwrap().is_empty());
+}
+
 #[test]
 fn stop_lane_parks_a_running_ticket_stopped_and_stops_its_jobs() {
     let (world, phone) = enrolled_with("w-action-stop", false);
@@ -1501,6 +1522,49 @@ fn restart_workers_sends_nothing_when_the_commit_fails() {
     let nothing = far.read_line(&mut line).unwrap_err();
     assert_eq!(nothing.kind(), std::io::ErrorKind::WouldBlock, "{line}");
     assert!(actions(&world).is_empty());
+}
+
+/// A restart orders the workers, so it waits for the deploy, as `yard restart
+/// workers` does (worker.md, section 9a).
+#[test]
+fn restart_workers_is_refused_while_a_deploy_is_not_confirmed() {
+    use crate::ports::job_runner::remote::Connection;
+    use std::io::BufRead;
+    let more = "\n[hosts.lane-b]\nlanes = 1\nbuilds = 1\nworker_token = \"token\"\n";
+    let (world, phone) = enrolled_in(world_at(
+        "w-action-restart-deploy",
+        Duration::from_secs(5),
+        None,
+        Some(false),
+        more,
+    ));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let near = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let mut far = std::io::BufReader::new(listener.accept().unwrap().0);
+    let connection = Arc::new(Connection::new("lane-b", near));
+    assert!(world.shared.workers.insert(connection));
+    let deploy = world.store.begin_deploy("abc123", &[]).unwrap().unwrap();
+    world
+        .store
+        .deploy_step(deploy.id, crate::store::DeployStep::Workers)
+        .unwrap();
+
+    let (code, value) = press(&world, &phone, "/api/actions/restart-workers", "{}");
+
+    assert_eq!(code, "409", "{value}");
+    assert!(value.to_string().contains(&deploy.name()), "{value}");
+    far.get_ref().set_nonblocking(true).unwrap();
+    let mut line = String::new();
+    let nothing = far.read_line(&mut line).unwrap_err();
+    assert_eq!(nothing.kind(), std::io::ErrorKind::WouldBlock, "{line}");
+    assert!(actions(&world).is_empty());
+
+    world.store.confirm_deploy(deploy.id).unwrap();
+    let (code, value) = press(&world, &phone, "/api/actions/restart-workers", "{}");
+    assert_eq!(code, "200", "{value}");
+    far.get_ref().set_nonblocking(false).unwrap();
+    far.read_line(&mut line).unwrap();
+    assert_eq!(line, "{\"type\":\"restart\"}\n");
 }
 
 #[test]

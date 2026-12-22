@@ -6,6 +6,7 @@ mod bad_events;
 mod builds;
 mod check_sweep;
 mod cpu;
+mod deploy;
 mod error_counts;
 mod fix_first;
 mod hand_ci;

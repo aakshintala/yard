@@ -8,6 +8,7 @@
   "continues": null,
   "direct_in": null,
   "direct_role": null,
+  "direct_split": false,
   "from": "switchyard",
   "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "id": 2,
