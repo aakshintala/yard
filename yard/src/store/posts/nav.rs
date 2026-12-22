@@ -61,6 +61,8 @@ impl Store {
                AND (EXISTS (
                  SELECT 1 FROM posts p WHERE (p.id = r.id OR p.topic = r.id)
                  AND p.kind NOT IN ('event', 'closed') AND p.sender <> 'owner'
+                 AND NOT (p.id = r.id
+                   AND EXISTS (SELECT 1 FROM standing_topics WHERE topic = r.id))
                  AND p.id > COALESCE(({closed}), 0)
                  AND p.id > COALESCE((SELECT post FROM reads WHERE topic = (
                    CASE WHEN EXISTS (SELECT 1 FROM standing_topics WHERE topic = r.id)
