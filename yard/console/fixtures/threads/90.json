@@ -157,5 +157,6 @@
     }
   ],
   "direct_in": null,
-  "direct_role": "coordinator"
+  "direct_role": "coordinator",
+  "direct_split": false
 }
