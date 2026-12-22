@@ -55,8 +55,8 @@ icons! {
     CLOSE = "close", r#"<path d="M18 6 6 18M6 6l12 12"/>"#;
     /// Retry: a circular arrow.
     RETRY = "retry", r#"<path d="M21 12a9 9 0 1 1-2.6-6.4"/><path d="M21 3v6h-6"/>"#;
-    /// The channel's shelf: a shelf with two things standing on it.
-    SHELF = "shelf", r#"<path d="M3 20h18"/><rect x="5" y="9" width="5" height="11" rx="1"/><path d="m13.5 20 2.6-12.6a1 1 0 0 1 1.2-.8l1.9.4a1 1 0 0 1 .8 1.2L17.5 20"/><path d="M3 4h18"/>"#;
+    /// The channel's shelf: a pile of cards.
+    SHELF = "shelf", r#"<rect x="4" y="10" width="16" height="11" rx="2"/><path d="M6 6.5h12M8 3h8"/>"#;
     /// A file on a shelf: a page with its corner folded.
     FILE = "file", r#"<path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5"/>"#;
     /// A link on a shelf: two links of a chain.
