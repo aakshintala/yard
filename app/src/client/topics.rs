@@ -120,6 +120,9 @@ pub struct Row {
     pub root_text: String,
     #[serde(default)]
     pub root_more: bool,
+    /// The root has been edited (console-api.md, `topics[].root_edited`).
+    #[serde(default)]
+    pub root_edited: bool,
     /// The root's files, in the shape of a post's (console-api.md, `topics[].root_files`).
     #[serde(default)]
     pub root_files: Vec<super::files::File>,
