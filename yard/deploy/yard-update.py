@@ -1,9 +1,15 @@
 #!/usr/bin/python3 -I
-"""Root's fetch-only yard-update helper (worker.md §9a).
+"""Root's yard-update helper: fetch, install and undo a yard build (worker.md §9a).
 
-No install or service operation belongs in this slice. The installed helper and
-config are provisioned by hand, never copied from a downloaded build. All network
-origins and disk destinations come from root's config or constants, not requests.
+The installed helper and config are provisioned by hand, never copied from a
+downloaded build. All network origins, disk destinations and service names come
+from root's config or constants, not requests.
+
+One process does one request. An install or a `previous` is journaled in
+state.json: each step is written there before it is done, so a later run can
+undo whatever a stopped one left. Nothing is ever resumed forwards, except the
+last step of an operation that had already ended. Whatever runs with an
+operation unfinished ends that one first.
 """
 
 import contextlib
@@ -16,6 +22,7 @@ from pathlib import PurePosixPath
 import platform
 import re
 import shutil
+import socket
 import stat
 import subprocess
 import sys
@@ -28,6 +35,17 @@ import zipfile
 
 LIMIT = 512 * 1024 * 1024
 WORKFLOW = ".github/workflows/yard.yml"
+DAY = 24 * 60 * 60
+ANSWER_SECONDS = 2 * 60
+CONFIRM_SECONDS = 15 * 60
+UP_SECONDS = 30
+STABLE_SECONDS = 60
+YARDD = "yardd.service"
+BINARIES = ("yard", "yardd")
+BRIEF = r"[a-z0-9_-]+\.md"
+# In the binaries and briefs folders, and beside the store: never a name yard reads.
+PARTIAL = ".yard-update-"
+CLEAN_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": "/"}
 
 
 class Refused(Exception):
@@ -55,7 +73,7 @@ def decode(data):
 
 
 def owned(info, uid, directory=False):
-    require(info.st_uid == uid, "wrong owner")
+    require(info.st_uid in (uid if isinstance(uid, tuple) else (uid,)), "wrong owner")
     require((stat.S_ISDIR if directory else stat.S_ISREG)(info.st_mode),
             "not a plain directory" if directory else "not a plain file")
     require(info.st_mode & 0o022 == 0, "group or other writable")
@@ -72,14 +90,16 @@ def directory(name, parent=None, uid=0):
         raise
 
 
-def absolute_directory(path):
-    """Check every component, not just the final directory. No symlinks."""
+def absolute_directory(path, uid=0):
+    """Check every component, not just the final directory. No symlinks.
+
+    `uid` is a tuple for the store's folder alone, which belongs to yard."""
     require(path.startswith("/"), "directory must be absolute")
     fd = directory("/")
     try:
         for part in PurePosixPath(path).parts[1:]:
             require(part not in (".", ".."), "invalid directory")
-            child = directory(part, fd)
+            child = directory(part, fd, uid)
             os.close(fd)
             fd = child
         return fd
@@ -88,13 +108,60 @@ def absolute_directory(path):
         raise
 
 
-def read_file(parent, name, uid, limit=65536):
+@contextlib.contextmanager
+def opened(fd):
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def open_file(parent, name, uid):
     fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
                  dir_fd=parent)
-    with os.fdopen(fd, "rb") as source:
-        info = os.fstat(source.fileno())
+    try:
+        info = os.fstat(fd)
         owned(info, uid)
         require(info.st_nlink == 1, "hard-linked file")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def remove(parent, name):
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(name, dir_fd=parent)
+
+
+def copy_file(source, name, target, target_name, uid, mode=None, owner=None, tick=None):
+    """Copy one plain file to a new, synced one, and return the source's stat.
+
+    `tick` runs between chunks, for a caller with a time limit."""
+    with open_file(source, name, uid) as data:
+        info = os.fstat(data.fileno())
+        remove(target, target_name)
+        fd = os.open(target_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                     0o600, dir_fd=target)
+        with os.fdopen(fd, "wb") as output:
+            while True:
+                if tick:
+                    tick()
+                chunk = data.read(1024 * 1024)
+                if not chunk:
+                    break
+                output.write(chunk)
+            output.flush()
+            if owner:
+                os.fchown(output.fileno(), *owner)
+            os.fchmod(output.fileno(), info.st_mode & 0o777 if mode is None else mode)
+            os.fsync(output.fileno())
+    return info
+
+
+def read_file(parent, name, uid, limit=65536):
+    with open_file(parent, name, uid) as source:
+        info = os.fstat(source.fileno())
         require(info.st_size <= limit, "file too large")
         data = source.read(limit + 1)
         require(len(data) <= limit, "file too large")
@@ -102,17 +169,47 @@ def read_file(parent, name, uid, limit=65536):
 
 
 def config(parent):
+    """Root's config. Every refusal names the key, never its value."""
     value = read_file(parent, "yard-update.json", 0)
-    require(isinstance(value, dict) and set(value) == {"repo", "request_uid", "platform"},
-            "invalid helper config fields")
+    require(isinstance(value, dict), "helper config must be an object")
+    needed = ("repo", "request_uid", "platform", "binaries", "briefs", "services")
+    for key in value:
+        require(key in needed + ("migrate_minutes", "store", "socket"),
+                f"unknown helper config key {ascii(key)}")
+    for key in needed:
+        require(key in value, f"missing helper config key '{key}'")
+    for key, other in (("store", "socket"), ("socket", "store")):
+        require(key in value or other not in value,
+                f"missing helper config key '{key}': '{other}' needs it")
     require(isinstance(value["repo"], str) and
             re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", value["repo"]),
-            "invalid repository")
+            "helper config key 'repo' must be owner/name")
     require(type(value["request_uid"]) is int and value["request_uid"] > 0,
-            "invalid request owner")
+            "helper config key 'request_uid' must be a uid other than root's")
     actual = {("Linux", "x86_64"): "linux", ("Darwin", "arm64"): "macos"}.get(
         (platform.system(), platform.machine()))
-    require(actual is not None and value["platform"] == actual, "wrong platform")
+    require(actual is not None and value["platform"] == actual,
+            "helper config key 'platform' is not this host's")
+    require(actual == "linux" or "store" not in value,
+            "helper config keys 'store' and 'socket' are refused on macOS: yardd's host is Linux")
+    for key in ("binaries", "briefs", "store", "socket"):
+        if key in value:
+            path = value[key]
+            require(isinstance(path, str) and re.fullmatch(r"(/[^/\0]+)+", path) and
+                    not {".", ".."} & set(path.split("/")),
+                    f"helper config key '{key}' must be an absolute path without . or ..")
+    names = value["services"]
+    pattern = (r"[A-Za-z0-9_][A-Za-z0-9_.@-]*" +
+               (r"\.service" if actual == "linux" else ""))
+    require(isinstance(names, list) and names and
+            all(isinstance(name, str) and re.fullmatch(pattern, name) for name in names) and
+            len(set(names)) == len(names),
+            "helper config key 'services' must list each service's name once")
+    require("store" not in value or YARDD in names,
+            f"helper config key 'services' must name {YARDD} on yardd's host")
+    minutes = value.setdefault("migrate_minutes", 15)
+    require(type(minutes) is int and minutes > 0,
+            "helper config key 'migrate_minutes' must be a whole number of minutes")
     return value
 
 
@@ -120,7 +217,7 @@ def request(value):
     require(isinstance(value, dict), "request must be an object")
     action = value.get("action")
     fields = {"fetch": {"commit", "token"}, "install": {"commit"},
-              "previous": set(), "keep": set(), "undo": set()}
+              "previous": {"commit"}, "keep": set(), "undo": set()}
     require(isinstance(action, str) and action in fields, "unknown action")
     require(set(value) == {"id", "action"} | fields[action], "wrong request fields")
     require(isinstance(value["id"], str) and
@@ -248,7 +345,7 @@ def unpack(data, destination, commit):
                     "archive contains a link or special file")
             allowed = name in ("yard", "yardd") or (
                 len(parts) == 2 and parts[0] == "briefs" and
-                re.fullmatch(r"[a-z0-9_-]+\.md", parts[1]))
+                re.fullmatch(BRIEF, parts[1]))
             if entry.is_dir():
                 require(name == "briefs/", "unexpected archive directory")
                 continue
@@ -263,24 +360,125 @@ def unpack(data, destination, commit):
     require({"yard", "yardd"} <= seen and
             any(name.startswith("briefs/") and name.endswith(".md") for name in seen),
             "incomplete release")
-    version = subprocess.run([os.path.join(destination, "yard"), "--version"],
-                             check=True, capture_output=True, timeout=300,
-                             cwd=destination, env={"PATH": "/usr/bin:/bin", "HOME": "/"})
-    require(re.fullmatch(rb"yard [0-9]+\.[0-9]+\.[0-9]+\+" + commit[:12].encode() + rb"\n",
-                         version.stdout), "wrong binary version")
+    require(stamp(os.path.join(destination, "yard")) == commit[:12], "wrong binary version")
+
+
+def stamp(path):
+    """The commit, 12 digits, that a `yard` binary says it was built from."""
+    version = subprocess.run([path, "--version"], check=True, capture_output=True,
+                             stdin=subprocess.DEVNULL, timeout=300, cwd="/", env=CLEAN_ENV)
+    match = re.fullmatch(rb"yard [0-9]+\.[0-9]+\.[0-9]+\+([0-9a-f]{12})\n", version.stdout)
+    return match.group(1).decode() if match else None
+
+
+def recent(build, commit, uid, now):
+    """Whether this helper fetched the build in the last 24 hours."""
+    metadata = read_file(build, "verified.json", uid)
+    require(metadata["commit"] == commit, "staged build is another commit's")
+    return 0 <= now - metadata["fetched_at"] <= DAY
+
+
+def ask_build(path):
+    """The build the yardd on this socket runs, or None when it does not answer."""
+    end = time.monotonic() + 2
+    data = b""
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(2)
+            peer.connect(path)
+            peer.sendall(b'{"build":true}\n')
+            while b"\n" not in data and len(data) < 4096 and time.monotonic() < end:
+                chunk = peer.recv(4096)
+                if not chunk:
+                    break
+                data += chunk
+        return json.loads(data)["build"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+class Services:
+    """The host's service manager: systemd on Linux, launchd on macOS."""
+
+    def __init__(self, target):
+        self.macos = target == "macos"
+
+    def call(self, *command, check=True):
+        return subprocess.run(command, check=check, capture_output=True, timeout=180,
+                              stdin=subprocess.DEVNULL, cwd="/", env=CLEAN_ENV)
+
+    def pid(self, name):
+        """The running service's process, or None: stopped, failed or restarting."""
+        if self.macos:
+            shown = self.call("launchctl", "print", "system/" + name, check=False)
+            match = re.search(rb"^\s*pid = ([0-9]+)$", shown.stdout, re.MULTILINE)
+            return int(match.group(1)) if match and shown.returncode == 0 else None
+        shown = self.call("systemctl", "show", "-p", "ActiveState", "-p", "MainPID", "--", name)
+        fields = dict(line.split(b"=", 1) for line in shown.stdout.splitlines() if b"=" in line)
+        pid = int(fields.get(b"MainPID", 0))
+        return pid if fields.get(b"ActiveState") == b"active" and pid else None
+
+    def loaded(self, name):
+        return self.call("launchctl", "print", "system/" + name, check=False).returncode == 0
+
+    def stop(self, name):
+        if not self.macos:
+            self.call("systemctl", "stop", "--", name)
+            return
+        # KeepAlive would restart a killed daemon, so it is unloaded. bootout can
+        # return before the process has gone.
+        if self.loaded(name):
+            self.call("launchctl", "bootout", "system/" + name, check=False)
+        for _ in range(60):
+            if not self.loaded(name):
+                return
+            time.sleep(1)
+        raise Refused("a service did not stop")
+
+    def start(self, name):
+        if not self.macos:
+            # A unit that hit its start limit refuses a start until this.
+            self.call("systemctl", "reset-failed", "--", name, check=False)
+            self.call("systemctl", "start", "--", name)
+            return
+        for _ in range(5):
+            if self.loaded(name):
+                return
+            # Refused for a moment after a bootout.
+            self.call("launchctl", "bootstrap", "system",
+                      f"/Library/LaunchDaemons/{name}.plist", check=False)
+            if self.loaded(name):
+                return
+            time.sleep(1)
+        raise Refused("a service did not start")
+
+
+# What a step can fail with. Never BaseException: a killed helper undoes nothing
+# itself, and the next run does.
+FAILURES = (Refused, OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile,
+            subprocess.SubprocessError)
+
+
+def why(error, otherwise):
+    # Neither exception text, response bodies nor tokens reach a log.
+    return str(error) if isinstance(error, Refused) else otherwise
 
 
 class Helper:
-    def __init__(self, root, settings, uid=0):
+    def __init__(self, root, settings, uid=0, services=None, clock=time, ask=ask_build):
         owned(os.fstat(root), uid, directory=True)
         self.root, self.settings, self.uid = root, settings, uid
+        self.services = services or Services(settings["platform"])
+        self.clock, self.ask = clock, ask
+        self.yardd_host = "store" in settings
+        self.boot = False
+        self.state = None
 
     def atomic(self, name, value, mode):
         temporary = name + ".partial"
         # Under the exclusively locked, root-owned directory. O_EXCL refuses
         # any leftover link; a previous partial is never followed.
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(temporary, dir_fd=self.root)
+        remove(self.root, temporary)
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                      mode, dir_fd=self.root)
         with os.fdopen(fd, "w") as output:
@@ -290,103 +488,599 @@ class Helper:
         os.rename(temporary, name, src_dir_fd=self.root, dst_dir_fd=self.root)
         os.fsync(self.root)
 
-    def run(self, github_factory=GitHub):
+    # The journal.
+
+    def load(self):
+        try:
+            state = read_file(self.root, "state.json", self.uid)
+        except FileNotFoundError:
+            state = {}
+        require(isinstance(state, dict), "state.json is not an object")
+        # `slot` is the saved-<n> folder that holds the previous build. An
+        # operation saves the running build in the other one, so until it ends
+        # both the running and the previous build are whole.
+        return {key: state.get(key) for key in ("installed", "previous", "slot", "operation")}
+
+    def save(self):
+        self.atomic("state.json", self.state, 0o600)
+
+    def step(self, name, **fields):
+        self.state["operation"].update(fields, step=name)
+        self.save()
+
+    def result(self, value, outcome, reason, running, operation=None):
+        # Only a validated request reaches here, or None for one that was not.
+        value, operation = value or {}, operation or {}
+        self.atomic("result.json", {"id": value.get("id"), "action": value.get("action"),
+                    "commit": value.get("commit"), "outcome": outcome, "reason": reason,
+                    "running": running, "from": operation.get("from"),
+                    "to": operation.get("to")}, 0o644)
+
+    def take(self, request_dir):
+        """The waiting request, checked and deleted, or None when there is none
+        or it is the one the last result answers."""
+        require(stat.S_IMODE(os.fstat(request_dir).st_mode) == 0o700,
+                "request directory must be mode 0700")
+        try:
+            value = read_file(request_dir, "request.json", self.settings["request_uid"])
+        except FileNotFoundError:
+            return None
+        finally:
+            remove(request_dir, "request.json")
+        value = request(value)
+        try:
+            last = read_file(self.root, "result.json", self.uid)
+        except FileNotFoundError:
+            last = {}
+        return None if last.get("id") == value["id"] else value
+
+    def requests(self):
+        return directory("request", self.root, self.settings["request_uid"])
+
+    def run(self, github_factory=GitHub, boot=False):
+        """Do the waiting request, or end an operation a stopped helper left.
+
+        `boot` is a run ordered before the services: it repairs files and starts
+        and stops nothing, since the service manager is about to."""
         # flock the directory, not a user-replaceable lock file.
         fcntl.flock(self.root, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        request_dir = directory("request", self.root, self.settings["request_uid"])
+        # Saved builds and the store copy are named relative to the root.
+        os.fchdir(self.root)
+        self.boot = boot
+        self.state = self.load()
+        if self.state["operation"]:
+            self.recover()
+            return
+        if boot:
+            return
         value = None
-        running = None
-        try:
-            require(stat.S_IMODE(os.fstat(request_dir).st_mode) == 0o700,
-                    "request directory must be mode 0700")
+        with opened(self.requests()) as request_dir:
             try:
-                state = read_file(self.root, "state.json", self.uid)
-                running = state.get("installed")
-            except FileNotFoundError:
-                pass
-            try:
-                value = read_file(request_dir, "request.json", self.settings["request_uid"])
-            except FileNotFoundError:
+                value = self.take(request_dir)
+                if value is None:
+                    return
+                require(value["action"] not in ("keep", "undo"), "nothing to keep or undo")
+                if value["action"] == "fetch":
+                    self.fetch(value, github_factory)
+                    self.result(value, "fetched", "", self.state["installed"])
+                    return
+                started = self.begin(value)
+            except FAILURES as error:
+                self.result(value, "refused",
+                            why(error, "request failed validation or staging"),
+                            self.state["installed"])
                 return
-            finally:
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink("request.json", dir_fd=request_dir)
-            value = request(value)
-            try:
-                last = read_file(self.root, "result.json", self.uid)
-            except FileNotFoundError:
-                last = {}
-            if last.get("id") == value["id"]:
-                return
-            require(value["action"] == "fetch", "action not supported by fetch-only helper")
-            github = github_factory(self.settings["repo"], value["token"])
-            data, metadata = verified_download(github, value["commit"], self.settings["platform"])
-            builds = directory("builds", self.root, self.uid)
+        if started:
+            self.change()
+
+    def fetch(self, value, github_factory):
+        commit = value["commit"]
+        github = github_factory(self.settings["repo"], value["token"])
+        data, metadata = verified_download(github, commit, self.settings["platform"])
+        with opened(directory("builds", self.root, self.uid)) as builds:
             try:
                 # An absolute path is needed for exec; fchdir also avoids resolving
                 # the root prefix again. The helper is single-threaded/one-shot.
                 os.fchdir(builds)
                 with tempfile.TemporaryDirectory(prefix=".fetch-", dir=".") as staging:
-                    unpack(data, os.path.abspath(staging), value["commit"])
+                    unpack(data, os.path.abspath(staging), commit)
                     with open(os.path.join(staging, "verified.json"), "x") as output:
                         json.dump(metadata, output)
-                    # Never traverse, replace or trust an existing build, including
-                    # a symlink. A duplicate fetch is safe to refuse.
-                    require(not os.path.lexists(value["commit"]), "build already staged")
+                    # Never traverse or trust an existing build, including a
+                    # symlink. Only one of our own that is too old to install is
+                    # replaced, or that commit could never be installed again.
+                    stale = ".stale-" + commit
+                    shutil.rmtree(stale, ignore_errors=True)
+                    if os.path.lexists(commit):
+                        with opened(directory(commit, builds, self.uid)) as build:
+                            require(not recent(build, commit, self.uid, time.time()),
+                                    "build already staged")
+                        os.rename(commit, stale)
                     for base, _, files in os.walk(staging):
                         for name in files:
                             with open(os.path.join(base, name), "rb") as source:
                                 os.fsync(source.fileno())
-                        fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
-                        os.fsync(fd)
-                        os.close(fd)
-                    os.rename(staging, value["commit"])
+                        with opened(os.open(base, os.O_RDONLY | os.O_DIRECTORY)) as fd:
+                            os.fsync(fd)
+                    os.rename(staging, commit)
                     os.fsync(builds)
+                    shutil.rmtree(stale, ignore_errors=True)
             finally:
                 os.fchdir(self.root)
-                os.close(builds)
-            self.result(value, "fetched", "", running)
-        except Refused as error:
-            self.result(value, "refused", str(error), running)
-        except (OSError, KeyError, TypeError, ValueError,
-                zipfile.BadZipFile, subprocess.SubprocessError):
-            # Neither exception text, response bodies nor tokens reach a log.
-            self.result(value, "refused", "fetch request failed validation or staging", running)
-        finally:
-            os.close(request_dir)
 
-    def result(self, value, outcome, reason, running):
-        # Only validated identifiers may be echoed, never arbitrary request data.
+    # A build's files: yard, yardd and briefs/*.md. A source is builds/<commit>
+    # or saved-<n>.
+
+    def folder(self, key):
         try:
-            safe = request(value)
-        except Refused:
-            safe = {}
-        self.atomic("result.json", {"id": safe.get("id"), "action": safe.get("action"),
-                    "commit": safe.get("commit"), "outcome": outcome, "reason": reason,
-                    "running": running, "from": None, "to": None}, 0o644)
+            return absolute_directory(self.settings[key])
+        except (OSError, Refused):
+            raise Refused(f"the folder of helper config key '{key}' is missing, "
+                          "a link, or writable by others than root") from None
+
+    def saved(self, slot):
+        return directory(f"saved-{slot}", self.root, self.uid)
+
+    def binaries_in(self, source):
+        """yard, and yardd unless this is the saved build of a lane host that
+        was set up by hand without one."""
+        names = [name for name in BINARIES if name in os.listdir(source)]
+        require("yard" in names and ("yardd" in names or not self.yardd_host),
+                "a stored build is not whole")
+        return names
+
+    @staticmethod
+    def briefs_in(parent):
+        return sorted(name for name in os.listdir(parent) if re.fullmatch(BRIEF, name))
+
+    def save_running(self, slot):
+        """Copy the installed files, whatever put them there, to saved-<slot>."""
+        name = f"saved-{slot}"
+        with contextlib.suppress(FileNotFoundError):
+            shutil.rmtree(name)
+        os.mkdir(name, 0o755)
+        os.mkdir(name + "/briefs", 0o755)
+        with opened(self.saved(slot)) as target, \
+             opened(directory("briefs", target, self.uid)) as target_briefs:
+            with opened(self.folder("binaries")) as binaries:
+                copy_file(binaries, "yard", target, "yard", self.uid, 0o755)
+                # A lane host set up by hand has no yardd.
+                with contextlib.suppress(FileNotFoundError):
+                    copy_file(binaries, "yardd", target, "yardd", self.uid, 0o755)
+            with opened(self.folder("briefs")) as briefs:
+                for brief in self.briefs_in(briefs):
+                    copy_file(briefs, brief, target_briefs, brief, self.uid, 0o644)
+            os.fsync(target_briefs)
+            os.fsync(target)
+        os.fsync(self.root)
+
+    def stage(self, source, commit):
+        """Put the new binaries beside the old and run yard once: macOS can hold
+        a new file's first run for minutes, and the old build still runs now."""
+        with opened(self.folder("binaries")) as binaries:
+            for name in self.binaries_in(source):
+                copy_file(source, name, binaries, PARTIAL + name, self.uid, 0o755)
+        require(stamp(f"{self.settings['binaries']}/{PARTIAL}yard") == commit[:12],
+                "wrong binary version")
+
+    def put(self, source, staged):
+        """Make the installed files the source's, each one by rename."""
+        with opened(self.folder("binaries")) as binaries:
+            names = self.binaries_in(source)
+            for name in names:
+                if not staged:
+                    copy_file(source, name, binaries, PARTIAL + name, self.uid, 0o755)
+                os.rename(PARTIAL + name, name, src_dir_fd=binaries, dst_dir_fd=binaries)
+            if "yardd" not in names:
+                remove(binaries, "yardd")
+            os.fsync(binaries)
+        with opened(self.folder("briefs")) as briefs, \
+             opened(directory("briefs", source, self.uid)) as wanted:
+            names = self.briefs_in(wanted)
+            for name in names:
+                copy_file(wanted, name, briefs, PARTIAL + "brief", self.uid, 0o644)
+                os.rename(PARTIAL + "brief", name, src_dir_fd=briefs, dst_dir_fd=briefs)
+            for name in set(self.briefs_in(briefs)) - set(names):
+                remove(briefs, name)
+            os.fsync(briefs)
+
+    def clean(self):
+        with opened(self.folder("binaries")) as binaries:
+            for name in BINARIES:
+                remove(binaries, PARTIAL + name)
+        with opened(self.folder("briefs")) as briefs:
+            remove(briefs, PARTIAL + "brief")
+
+    # The store. Its folder is yard's, so every name in it is opened from a
+    # checked folder and never through a link.
+
+    def store(self):
+        path = PurePosixPath(self.settings["store"])
+        return (absolute_directory(str(path.parent), (0, self.settings["request_uid"])),
+                path.name)
+
+    def lock_store(self, parent, name, seconds):
+        """The exclusive lock yardd holds while it runs, so that no `--direct`
+        command has the store open. None when nothing ever made its file."""
+        try:
+            lock = open_file(parent, name + ".lock", self.settings["request_uid"])
+        except FileNotFoundError:
+            return None
+        end = self.clock.monotonic() + seconds
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return lock
+            except BlockingIOError:
+                if self.clock.monotonic() >= end:
+                    lock.close()
+                    raise Refused("the store is in use") from None
+                self.clock.sleep(1)
+
+    def drop_store_copy(self):
+        with contextlib.suppress(FileNotFoundError):
+            shutil.rmtree("store-copy")
+
+    def copy_store(self):
+        """Copy the stopped yardd's store and return the seconds left for the
+        new one's migration, which shares this limit."""
+        limit = self.settings["migrate_minutes"] * 60
+        began = self.clock.monotonic()
+
+        def left():
+            seconds = limit - (self.clock.monotonic() - began)
+            require(seconds > 0, "copying the store passed migrate_minutes")
+            return seconds
+
+        self.drop_store_copy()
+        os.mkdir("store-copy", 0o700)
+        parent, name = self.store()
+        with opened(parent), opened(directory("store-copy", self.root, self.uid)) as target:
+            lock = self.lock_store(parent, name, limit)
+            try:
+                uid = self.settings["request_uid"]
+                info = copy_file(parent, name, target, "db", uid, 0o600, tick=left)
+                with contextlib.suppress(FileNotFoundError):
+                    copy_file(parent, name + "-wal", target, "db-wal", uid, 0o600, tick=left)
+                os.fsync(target)
+            finally:
+                if lock:
+                    lock.close()
+        os.fsync(self.root)
+        self.state["operation"]["store"] = {"gid": info.st_gid,
+                                            "mode": stat.S_IMODE(info.st_mode)}
+        return left()
+
+    def restore_store(self, kept):
+        parent, name = self.store()
+        with opened(parent), opened(directory("store-copy", self.root, self.uid)) as source:
+            lock = None
+            # A command that will not let go only has the replaced file open.
+            with contextlib.suppress(Refused):
+                lock = self.lock_store(parent, name, 10)
+            try:
+                owner = (self.settings["request_uid"], kept["gid"])
+                # The new store's log must not be read into the old store, so it
+                # goes first. A stop in between is undone again from the copy.
+                copy_file(source, "db", parent, PARTIAL + "db", self.uid, kept["mode"], owner)
+                for suffix in ("-wal", "-shm"):
+                    remove(parent, name + suffix)
+                os.rename(PARTIAL + "db", name, src_dir_fd=parent, dst_dir_fd=parent)
+                with contextlib.suppress(FileNotFoundError):
+                    copy_file(source, "db-wal", parent, PARTIAL + "wal", self.uid,
+                              kept["mode"], owner)
+                    os.rename(PARTIAL + "wal", name + "-wal",
+                              src_dir_fd=parent, dst_dir_fd=parent)
+                os.fsync(parent)
+            finally:
+                if lock:
+                    lock.close()
+
+    def drop_marker(self):
+        parent, _ = self.store()
+        with opened(parent):
+            remove(parent, "migrating")
+
+    def migrating(self):
+        """yardd's marker is there and yardd runs: one that stopped or failed
+        may leave the marker behind. Its content is never read."""
+        parent, _ = self.store()
+        with opened(parent):
+            try:
+                os.stat("migrating", dir_fd=parent, follow_symlinks=False)
+            except FileNotFoundError:
+                return False
+        return self.services.pid(YARDD) is not None
+
+    # Services and their health.
+
+    def stop_services(self):
+        if not self.boot:
+            for name in reversed(self.settings["services"]):
+                self.services.stop(name)
+
+    def start_services(self):
+        if self.boot:
+            return
+        failed = None
+        # One that fails must not keep the others down.
+        for name in self.settings["services"]:
+            try:
+                self.services.start(name)
+            except FAILURES as error:
+                failed = error
+        if failed:
+            raise Refused("a service did not start") from None
+
+    def wait_answer(self, commit, migrate_left):
+        waited = 0
+        last = self.clock.monotonic()
+        while self.ask(self.settings["socket"]) != commit[:12]:
+            self.clock.sleep(1)
+            now = self.clock.monotonic()
+            if self.migrating():
+                migrate_left -= now - last
+                require(migrate_left > 0, "migrating the store passed migrate_minutes")
+            else:
+                waited += now - last
+                require(waited < ANSWER_SECONDS, "yardd did not answer in two minutes")
+            last = now
+
+    def wait_stable(self):
+        began = self.clock.monotonic()
+        pids = None
+        while True:
+            now = self.clock.monotonic()
+            seen = [self.services.pid(name) for name in self.settings["services"]]
+            if pids is None and None not in seen:
+                pids, since = seen, now
+            elif pids is None:
+                require(now - began < UP_SECONDS, "a service did not start")
+            else:
+                require(seen == pids, "a service did not stay up for 60 seconds")
+                if now - since >= STABLE_SECONDS:
+                    return
+            self.clock.sleep(1)
+
+    # An operation: install or previous, then its end.
+
+    def begin(self, value):
+        """Everything that can refuse with the old build still running. True once
+        an operation is ready to stop the services."""
+        commit = value["commit"]
+        try:
+            running = stamp(f"{self.settings['binaries']}/yard")
+        except (OSError, subprocess.CalledProcessError):
+            running = None
+        # state.json does not know of a build installed by hand since.
+        old = self.state["installed"]
+        if old is None or running != old[:12]:
+            old = self.state["installed"] = commit if running == commit[:12] else None
+        builds = value["action"] == "install"
+        if builds:
+            with opened(self.source(value)) as source:
+                require(recent(source, commit, self.uid, self.clock.time()),
+                        "build not fetched in the last 24 hours")
+        if old == commit:
+            self.save()
+            self.result(value, "installed", "", commit)
+            return False
+        require(builds or self.state["previous"] == commit,
+                "that is not the build before this one")
+        self.state["operation"] = {
+            "request": value, "step": "saving", "old": old,
+            "slot": 1 if self.state["slot"] == 0 else 0,
+            "replaced": False, "from": None, "to": None}
+        try:
+            self.save()
+            self.result(value, "working", "", old)
+            self.save_running(self.state["operation"]["slot"])
+            with opened(self.source(value)) as source:
+                self.stage(source, commit)
+        except FAILURES:
+            with contextlib.suppress(*FAILURES):
+                self.clean()
+            self.state["operation"] = None
+            self.save()
+            raise
+        return True
+
+    def source(self, value):
+        if value["action"] == "previous":
+            return self.saved(self.state["slot"])
+        with opened(directory("builds", self.root, self.uid)) as builds:
+            try:
+                return directory(value["commit"], builds, self.uid)
+            except FileNotFoundError:
+                raise Refused("build not fetched in the last 24 hours") from None
+
+    def change(self):
+        operation = self.state["operation"]
+        value = operation["request"]
+        try:
+            self.step("stopping")
+            self.stop_services()
+            if self.yardd_host:
+                self.step("copying")
+                migrate_left = self.copy_store()
+            self.step("installing", replaced=True)
+            with opened(self.source(value)) as source:
+                self.put(source, staged=True)
+            if self.yardd_host:
+                self.step("starting", **{"from": int(self.clock.time())})
+                self.drop_marker()
+            else:
+                self.step("starting")
+            self.start_services()
+            if self.yardd_host:
+                self.wait_answer(value["commit"], migrate_left)
+                self.step("answering", answered=int(self.clock.time()))
+                self.result(value, "answering", "", value["commit"], operation)
+            else:
+                self.wait_stable()
+        except FAILURES as error:
+            self.undo(value, why(error, f"failed at step {operation['step']}"))
+            return
+        if self.yardd_host:
+            self.wait_confirmed()
+        else:
+            self.keep(value)
+
+    def wait_confirmed(self):
+        """Hold the unconfirmed build until keep, undo or 15 minutes. A path unit
+        starts no second helper while this one runs, so requests are read here."""
+        operation = self.state["operation"]
+        end = self.clock.monotonic() + CONFIRM_SECONDS
+        while self.clock.monotonic() < end:
+            value = None
+            try:
+                with opened(self.requests()) as request_dir:
+                    value = self.take(request_dir)
+                require(value is None or value["action"] in ("keep", "undo"),
+                        "an unconfirmed build waits for keep or undo")
+            except Refused as error:
+                self.result(value, "refused", str(error), operation["request"]["commit"],
+                            operation)
+                value = None
+            except OSError:
+                value = None
+            if value:
+                self.end(value)
+                return
+            self.clock.sleep(1)
+        self.undo(operation["request"], "neither keep nor undo came in 15 minutes")
+
+    def end(self, value):
+        if value["action"] == "keep":
+            self.keep(value)
+        else:
+            self.undo(value, "undo was asked for")
+
+    def keep(self, value):
+        """The new build stays. One write of state.json decides it."""
+        operation = self.state["operation"]
+        self.state.update(installed=operation["request"]["commit"],
+                          previous=operation["old"], slot=operation["slot"])
+        self.step("keeping", final=value,
+                  to=int(self.clock.time()) if operation["from"] is not None else None)
+        self.finish_keep()
+
+    def finish_keep(self):
+        operation = self.state["operation"]
+        self.result(operation["final"], "installed", "", self.state["installed"], operation)
+        self.close_operation()
+
+    def close_operation(self):
+        self.drop_store_copy()
+        self.clean()
+        self.state["operation"] = None
+        self.save()
+
+    def undo(self, value, reason):
+        """The old build goes back, and the store with it if the new yardd may
+        have run on it. `value` is the request the result answers."""
+        operation = self.state["operation"]
+        # Before `installing` the old files are all in place: only starting the
+        # services is left to do, and not even that before `stopping`.
+        touched = operation["step"] != "saving"
+        self.step("undoing" if operation["replaced"] else "restarting",
+                  final=value, reason=reason, touched=touched)
+        self.retry()
+
+    def retry(self):
+        """Finish an undo. A host left down is the worst end, so try again; if
+        that fails too the journal stays, for the next run to go on from."""
+        operation = self.state["operation"]
+        for left in (2, 1, 0):
+            try:
+                if operation["step"] == "undoing":
+                    self.put_back()
+                self.finish_undo()
+                return
+            except FAILURES:
+                if left == 0:
+                    if operation["step"] == "undoing":
+                        self.result(operation["final"], "working",
+                                    "the undo failed; run the helper again",
+                                    operation["request"]["commit"], operation)
+                    raise Refused("the undo did not finish; run the helper again") from None
+                self.clock.sleep(5)
+
+    def put_back(self):
+        operation = self.state["operation"]
+        self.stop_services()
+        if operation["from"] is not None:
+            if operation["to"] is None:
+                self.step("undoing", to=int(self.clock.time()))
+            self.restore_store(operation["store"])
+            self.drop_marker()
+        with opened(self.saved(operation["slot"])) as source:
+            self.put(source, staged=False)
+        # The new build's yardd or worker may have asked for something the old
+        # one, or its restored store, knows nothing of.
+        with contextlib.suppress(OSError, Refused), opened(self.requests()) as request_dir:
+            remove(request_dir, "request.json")
+        self.step("restarting")
+
+    def finish_undo(self):
+        operation = self.state["operation"]
+        # Before the start: the old yardd reads it, and without it would go on
+        # with the deploy that its restored store still says is running.
+        self.result(operation["final"], "restored", operation["reason"],
+                    operation["old"], operation)
+        if operation["touched"]:
+            self.start_services()
+        self.state["installed"] = operation["old"]
+        self.close_operation()
+
+    def recover(self):
+        """End the operation a stopped helper left. Only one that yardd answered
+        can still be kept; every other is undone."""
+        operation = self.state["operation"]
+        if self.boot:
+            require(all(self.services.pid(name) is None for name in self.settings["services"]),
+                    "--boot is for before the services start; run without it")
+        if operation["step"] == "keeping":
+            self.finish_keep()
+            return
+        if operation["step"] in ("undoing", "restarting"):
+            self.retry()
+            return
+        value = None
+        if not self.boot:
+            # Any other request is dropped, so that its refusal does not hide
+            # this operation's result.
+            with contextlib.suppress(*FAILURES), opened(self.requests()) as request_dir:
+                value = self.take(request_dir)
+        if value and operation["step"] == "answering":
+            age = self.clock.time() - operation["answered"]
+            if value["action"] == "undo" or (value["action"] == "keep" and
+                                             0 <= age < CONFIRM_SECONDS):
+                self.end(value)
+                return
+        self.undo(operation["request"], f"the helper stopped at step {operation['step']}")
 
 
-def main():
+def main(arguments):
+    require(arguments in ([], ["--boot"]), "usage: yard-update [--boot]")
     require(os.geteuid() == 0, "yard-update must run as root")
     os.umask(0o022)
     # macOS's /etc and /var are OS symlinks. Use their canonical OS locations;
     # do not generally resolve symlinks in a privileged helper.
-    etc = absolute_directory("/private/etc" if sys.platform == "darwin" else "/etc")
-    try:
+    with opened(absolute_directory("/private/etc" if sys.platform == "darwin" else "/etc")) as etc:
         settings = config(etc)
-    finally:
-        os.close(etc)
-    root = absolute_directory("/private/var/lib/yard-update" if sys.platform == "darwin"
-                              else "/var/lib/yard-update")
-    try:
-        Helper(root, settings).run()
-    finally:
-        os.close(root)
+    with opened(absolute_directory("/private/var/lib/yard-update" if sys.platform == "darwin"
+                                   else "/var/lib/yard-update")) as root:
+        Helper(root, settings).run(boot=bool(arguments))
 
 
 if __name__ == "__main__":
     try:
-        main()
-    except (Refused, OSError):
+        main(sys.argv[1:])
+    except Refused as error:
+        # Every reason is this file's own text, or names a key of root's config.
+        print(f"yard-update: {error}", file=sys.stderr)
+        sys.exit(1)
+    except (OSError, subprocess.SubprocessError):
         print("yard-update: unsafe configuration or helper directory", file=sys.stderr)
         sys.exit(1)

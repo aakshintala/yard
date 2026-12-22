@@ -1,0 +1,784 @@
+"""Hermetic install, previous, keep, undo and recovery tests of the helper.
+
+The host is a temp folder with fake services, a fake clock and a fake yardd.
+Nothing real is stopped, started, slept for or asked.
+"""
+
+import fcntl
+import importlib.util
+import itertools
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import stat
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+SPEC = importlib.util.spec_from_file_location("yard_update", Path(__file__).with_name("yard-update.py"))
+update = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(update)
+NEW = "a" * 40
+OLD = "b" * 40
+OLDER = "c" * 40
+YARDD = update.YARDD
+WORKER = "yard-worker.service"
+RUNNER = "yard-runner.service"
+OLD_STORE = {"yard.db": "old store", "yard.db-wal": "old log"}
+
+
+class Killed(BaseException):
+    """The helper's process dies here. Not an Exception: it cannot clean up."""
+
+
+class Clock:
+    def __init__(self):
+        self.now = 1_000_000.0
+        self.on_sleep = lambda: None
+
+    def time(self):
+        return self.now
+
+    monotonic = time
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.on_sleep()
+
+
+def files(commit):
+    """A whole build. Each has a brief the others lack."""
+    return {"yard": f"#!/bin/sh\nprintf 'yard 0.1.0+{commit[:12]}\\n'\n",
+            "yardd": f"yardd {commit}", "briefs/build.md": f"build {commit}",
+            f"briefs/only-{commit[0]}.md": commit}
+
+
+def write(folder, build):
+    for name, text in build.items():
+        path = folder / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        path.chmod(0o755 if name in update.BINARIES else 0o644)
+
+
+class Host:
+    """What outlives a killed helper: the disk, the services and the time."""
+
+    def __init__(self, root, names, yardd):
+        self.root, self.names, self.clock = root, names, Clock()
+        self.up = {}
+        self.pids = itertools.count(100)
+        self.log = []
+        self.mute = set()       # builds whose yardd never answers
+        self.broken = set()     # (service, build) that does not stay up
+        self.refuses = set()    # (service, build) whose start fails
+        self.marker = None      # called when a new yardd starts
+        self.wrong = []
+        (root / "request").mkdir(mode=0o700)
+        (root / "builds").mkdir()
+        (root / "bin").mkdir()
+        (root / "share").mkdir()
+        self.install(OLD)
+        self.stage(NEW)
+        (root / "state.json").write_text(json.dumps({"installed": OLD}))
+        self.settings = {"repo": "owner/repo", "platform": "linux", "request_uid": os.getuid(),
+                         "binaries": str(root / "bin"), "briefs": str(root / "share"),
+                         "services": names, "migrate_minutes": 15}
+        self.yardd = yardd
+        if yardd:
+            (root / "data").mkdir()
+            self.settings.update(store=str(root / "data/yard.db"), socket="/unused")
+            for name, text in OLD_STORE.items():
+                (root / "data" / name).write_text(text)
+            (root / "data/yard.db").chmod(0o640)
+            (root / "data/yard.db.lock").touch()
+        for name in names:
+            self.start(name)
+        self.log.clear()
+
+    def install(self, commit):
+        for name, text in files(commit).items():
+            write(self.root, {("share/" + name[7:]) if "/" in name else "bin/" + name: text})
+        for name in update.BINARIES:
+            (self.root / "bin" / name).chmod(0o755)
+
+    def stage(self, commit, age=60):
+        build = self.root / "builds" / commit
+        write(build, files(commit))
+        (build / "verified.json").write_text(
+            json.dumps({"commit": commit, "fetched_at": int(self.clock.now - age)}))
+
+    def installed(self):
+        """The one whole build on disk, or what is there instead."""
+        found = {path.name: path.read_text() for path in (self.root / "bin").iterdir()}
+        found.update({"briefs/" + path.name: path.read_text()
+                      for path in (self.root / "share").iterdir()})
+        for commit in (OLD, NEW, OLDER):
+            if found == files(commit):
+                return commit
+        return found
+
+    def store(self):
+        return {path.name: path.read_text() for path in (self.root / "data").iterdir()
+                if path.name != "yard.db.lock"}
+
+    # Services, as the helper sees them.
+
+    def build(self):
+        text = (self.root / "bin/yard").read_text()
+        return next(commit for commit in (OLD, NEW, OLDER) if commit[:12] in text)
+
+    def stop(self, name):
+        self.log.append(("stop", name))
+        self.up.pop(name, None)
+
+    def start(self, name):
+        self.log.append(("start", name))
+        if name in self.up:
+            return
+        commit = self.build()
+        if (name, commit) in self.refuses:
+            raise update.subprocess.CalledProcessError(1, "systemctl")
+        self.up[name] = (next(self.pids), commit)
+        if name == YARDD and self.yardd:
+            if commit != NEW:
+                if self.store() != OLD_STORE:
+                    self.wrong.append(f"an old yardd started on {self.store()}")
+                state = json.loads((self.root / "state.json").read_text())
+                if state.get("operation", {}) and state["operation"]["replaced"] and \
+                        self.result()["outcome"] != "restored":
+                    self.wrong.append("an old yardd started before the result said restored")
+                return
+            if (self.root / "data/migrating").exists():
+                self.wrong.append("yardd started beside a leftover marker")
+            for file in OLD_STORE:
+                (self.root / "data" / file).write_text("migrated")
+            (self.root / "data/yard.db-shm").write_text("migrated")
+            if self.marker:
+                self.marker()
+
+    def pid(self, name):
+        if name not in self.up:
+            return None
+        pid, commit = self.up[name]
+        # A crash loop: another process at each look.
+        return next(self.pids) if (name, commit) in self.broken else pid
+
+    def ask(self, path):
+        if YARDD not in self.up or self.up[YARDD][1] in self.mute:
+            return None
+        return self.up[YARDD][1][:12]
+
+    # The helper.
+
+    def request(self, **value):
+        value.setdefault("id", value["action"] + "-1")
+        (self.root / "request/request.json").write_text(json.dumps(value))
+
+    def result(self):
+        try:
+            return json.loads((self.root / "result.json").read_text())
+        except FileNotFoundError:
+            return {"outcome": None}
+
+    def state(self):
+        return json.loads((self.root / "state.json").read_text())
+
+    def run(self, boot=False):
+        fd = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            update.Helper(fd, self.settings, uid=os.getuid(), services=self,
+                          clock=self.clock, ask=self.ask).run(boot=boot)
+        finally:
+            os.close(fd)
+        return self.result()
+
+    def when_answering(self, after=0, **value):
+        """Send `value` once, `after` seconds after yardd answered."""
+        sent = []
+
+        def look():
+            operation = self.state().get("operation") or {}
+            if not sent and operation.get("step") == "answering" and \
+                    self.clock.now - operation["answered"] >= after:
+                sent.append(value)
+                self.request(**value)
+        self.clock.on_sleep = look
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        old_mask = os.umask(0o022)
+        self.addCleanup(os.umask, old_mask)
+        cwd = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, cwd)
+        self.addCleanup(os.fchdir, cwd)
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        # The temp folder's parents are not root's, so only the last is checked.
+        self.patch(update, "absolute_directory",
+                   lambda path, uid=0: update.directory(path, None, os.getuid()))
+        self.patch(os, "fsync", lambda fd: None)
+        self.count = itertools.count()
+
+    def patch(self, *arguments):
+        patcher = mock.patch.object(*arguments)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def host(self, yardd=True, names=None):
+        root = Path(self.temp.name) / str(next(self.count))
+        root.mkdir()
+        return Host(root, names or ([YARDD, RUNNER, WORKER] if yardd else [RUNNER, WORKER]), yardd)
+
+    def whole(self, host, commit, outcome):
+        """`commit` is all there is: files, store, state, processes, result."""
+        self.assertEqual(host.installed(), commit)
+        state = host.state()
+        self.assertEqual((state["installed"], state["operation"]), (commit, None))
+        self.assertEqual({name: up[1] for name, up in host.up.items()},
+                         {name: commit for name in host.names})
+        if host.yardd:
+            self.assertEqual(host.store(), OLD_STORE if commit != NEW else
+                             dict.fromkeys([*OLD_STORE, "yard.db-shm"], "migrated"))
+        self.assertFalse((host.root / "store-copy").exists())
+        result = host.result()
+        self.assertEqual((result["outcome"], result["running"]), (outcome, commit))
+        self.assertEqual(host.wrong, [])
+        return result
+
+
+class YarddHostTests(Case):
+    def test_an_install_answers_and_keep_ends_it(self):
+        host = self.host()
+        host.request(action="install", commit=NEW, id="deploy-1")
+        seen = []
+        host.when_answering(action="keep", after=60)
+        look = host.clock.on_sleep
+        host.clock.on_sleep = lambda: (seen.append(host.result()), look())
+        result = self.whole_after(host, NEW, "installed")
+        answering = next(value for value in seen if value["outcome"] == "answering")
+        self.assertEqual((answering["id"], answering["commit"], answering["running"]),
+                         ("deploy-1", NEW, NEW))
+        self.assertIsNotNone(answering["from"])
+        self.assertIsNone(answering["to"])
+        self.assertEqual((result["id"], result["action"]), ("keep-1", "keep"))
+        self.assertGreaterEqual(result["to"] - result["from"], 60)
+        self.assertEqual(host.state()["previous"], OLD)
+        # Stopped last to first, started first to last.
+        self.assertEqual(host.log, [("stop", WORKER), ("stop", RUNNER), ("stop", YARDD),
+                                    ("start", YARDD), ("start", RUNNER), ("start", WORKER)])
+
+    def whole_after(self, host, commit, outcome):
+        host.run()
+        return self.whole(host, commit, outcome)
+
+    def test_a_yardd_that_never_answers_gives_the_old_build_and_store_back(self):
+        host = self.host()
+        host.mute.add(NEW)
+        host.request(action="install", commit=NEW, id="deploy-1")
+        began = host.clock.now
+        result = self.whole_after(host, OLD, "restored")
+        self.assertEqual((result["id"], result["commit"], result["reason"]),
+                         ("deploy-1", NEW, "yardd did not answer in two minutes"))
+        self.assertIsNotNone(result["from"])
+        self.assertIsNotNone(result["to"])
+        self.assertAlmostEqual(host.clock.now - began, 120, delta=5)
+        self.assertEqual(stat.S_IMODE((host.root / "data/yard.db").stat().st_mode), 0o640)
+        self.assertEqual(stat.S_IMODE((host.root / "result.json").stat().st_mode), 0o644)
+
+    def test_a_yardd_that_does_not_start_gives_the_old_build_and_store_back(self):
+        host = self.host()
+        host.refuses.add((YARDD, NEW))
+        host.request(action="install", commit=NEW)
+        self.assertEqual(self.whole_after(host, OLD, "restored")["reason"],
+                         "a service did not start")
+
+    def test_neither_keep_nor_undo_in_15_minutes_undoes_it(self):
+        host = self.host()
+        host.request(action="install", commit=NEW, id="deploy-1")
+        began = host.clock.now
+        result = self.whole_after(host, OLD, "restored")
+        self.assertEqual((result["id"], result["reason"]),
+                         ("deploy-1", "neither keep nor undo came in 15 minutes"))
+        self.assertAlmostEqual(host.clock.now - began, 900, delta=5)
+
+    def test_undo_restores_and_answers_the_undo(self):
+        host = self.host()
+        host.request(action="install", commit=NEW)
+        host.when_answering(action="undo")
+        result = self.whole_after(host, OLD, "restored")
+        self.assertEqual((result["id"], result["action"]), ("undo-1", "undo"))
+
+    def test_another_request_while_unconfirmed_is_refused_and_ends_nothing(self):
+        host = self.host()
+        host.request(action="install", commit=NEW)
+        host.when_answering(action="install", commit=NEW, id="other")
+        seen = []
+        look = host.clock.on_sleep
+        host.clock.on_sleep = lambda: (seen.append(host.result()), look())
+        self.whole_after(host, OLD, "restored")
+        self.assertIn(("other", "refused", NEW),
+                      [(value.get("id"), value["outcome"], value.get("running")) for value in seen])
+
+    def test_previous_is_an_install_that_can_be_undone(self):
+        for end, commit, outcome in (("keep", OLD, "installed"), ("undo", NEW, "restored")):
+            with self.subTest(end=end):
+                host = self.host()
+                host.request(action="install", commit=NEW)
+                host.when_answering(action="keep")
+                host.run()
+                # The store the new yardd left is what an undo must bring back,
+                # and what the older yardd is started on.
+                taken = host.store()
+                host.yardd = False
+                shutil.rmtree(host.root / "builds" / NEW)
+                host.request(action="previous", commit=OLD, id="back")
+                host.when_answering(action=end, id="end")
+                result = host.run()
+                self.assertEqual((host.installed(), result["outcome"], result["id"]),
+                                 (commit, outcome, "end"))
+                taken.pop("yard.db-shm")
+                if end == "undo":
+                    self.assertEqual(host.store(), taken)
+                self.assertEqual(host.state()["installed"], commit)
+                self.assertEqual(host.state()["previous"], NEW if end == "keep" else OLD)
+
+    def test_the_marker_pauses_the_two_minutes(self):
+        host = self.host()
+        marker = host.root / "data/migrating"
+        host.mute.add(NEW)
+
+        def migrate():
+            marker.touch()
+            done = host.clock.now + 600
+
+            def look():
+                if host.clock.now >= done and marker.exists():
+                    marker.unlink()
+                    host.mute.clear()
+                    host.when_answering(action="keep")
+            host.clock.on_sleep = look
+        host.marker = migrate
+        host.request(action="install", commit=NEW)
+        self.whole_after(host, NEW, "installed")
+
+    def test_a_migration_past_migrate_minutes_is_restored(self):
+        host = self.host()
+        host.mute.add(NEW)
+        host.settings["migrate_minutes"] = 5
+        host.marker = lambda: (host.root / "data/migrating").symlink_to("/nowhere")
+        host.request(action="install", commit=NEW)
+        began = host.clock.now
+        result = self.whole_after(host, OLD, "restored")
+        self.assertEqual(result["reason"], "migrating the store passed migrate_minutes")
+        self.assertAlmostEqual(host.clock.now - began, 300, delta=5)
+
+    def test_a_marker_left_by_a_stopped_yardd_pauses_nothing(self):
+        host = self.host()
+        host.mute.add(NEW)
+
+        def die():
+            (host.root / "data/migrating").touch()
+            host.up.pop(YARDD)
+        host.marker = die
+        (host.root / "data/migrating").touch()  # an earlier leftover goes too
+        host.request(action="install", commit=NEW)
+        self.assertEqual(self.whole_after(host, OLD, "restored")["reason"],
+                         "yardd did not answer in two minutes")
+
+    def test_the_store_copy_shares_the_migration_limit(self):
+        host = self.host()
+        host.settings["migrate_minutes"] = 1
+        with open(host.root / "data/yard.db.lock") as held:
+            fcntl.flock(held, fcntl.LOCK_SH)
+            host.request(action="install", commit=NEW)
+            result = self.whole_after(host, OLD, "restored")
+        self.assertEqual(result["reason"], "the store is in use")
+        self.assertIsNone(result["from"])
+
+        host = self.host()
+        real = update.copy_file
+
+        def slow(source, name, *arguments, **options):
+            if name == "yard.db":
+                host.clock.now += 61
+            return real(source, name, *arguments, **options)
+        host.settings["migrate_minutes"] = 1
+        host.request(action="install", commit=NEW)
+        with mock.patch.object(update, "copy_file", slow):
+            result = self.whole_after(host, OLD, "restored")
+        self.assertEqual(result["reason"], "copying the store passed migrate_minutes")
+
+    def test_a_linked_store_is_not_followed(self):
+        host = self.host()
+        secret = host.root / "secret"
+        secret.write_text("secret")
+        (host.root / "data/yard.db-wal").unlink()
+        (host.root / "data/yard.db-wal").symlink_to(secret)
+        host.wrong = mock.MagicMock()  # the store is not the usual one
+        host.request(action="install", commit=NEW)
+        self.assertEqual(host.run()["outcome"], "restored")
+        self.assertEqual((host.installed(), secret.read_text()), (OLD, "secret"))
+
+
+class LaneHostTests(Case):
+    def test_an_install_ends_after_60_seconds_up(self):
+        host = self.host(yardd=False)
+        host.request(action="install", commit=NEW, id="deploy-1")
+        began = host.clock.now
+        host.run()
+        result = self.whole(host, NEW, "installed")
+        self.assertEqual((result["id"], result["from"], result["to"]), ("deploy-1", None, None))
+        self.assertGreaterEqual(host.clock.now - began, 60)
+
+    def test_a_worker_that_fails_gives_the_old_build_back(self):
+        for failure, reason in (("broken", "a service did not stay up for 60 seconds"),
+                                ("refuses", "a service did not start")):
+            with self.subTest(failure=failure):
+                host = self.host(yardd=False)
+                getattr(host, failure).add((WORKER, NEW))
+                host.request(action="install", commit=NEW)
+                host.run()
+                self.assertEqual(self.whole(host, OLD, "restored")["reason"], reason)
+
+    def test_a_worker_that_dies_within_60_seconds_gives_the_old_build_back(self):
+        host = self.host(yardd=False)
+        dies = host.clock.now + 50
+        host.clock.on_sleep = lambda: (host.up.pop(WORKER, None)
+                                       if dies <= host.clock.now < dies + 1 else None)
+        host.request(action="install", commit=NEW)
+        host.run()
+        self.whole(host, OLD, "restored")
+
+    def test_previous_swaps_back_and_forth_without_the_staged_build(self):
+        host = self.host(yardd=False)
+        host.request(action="install", commit=NEW)
+        host.run()
+        shutil.rmtree(host.root / "builds" / NEW)
+        for number, commit in enumerate((OLD, NEW, OLD)):
+            host.request(action="previous", commit=commit, id=f"previous-{number}")
+            host.run()
+            self.whole(host, commit, "installed")
+
+    def test_a_host_set_up_without_yardd_gets_back_what_it_had(self):
+        host = self.host(yardd=False)
+        (host.root / "bin/yardd").unlink()
+        before = host.installed()
+        host.broken.add((WORKER, NEW))
+        host.request(action="install", commit=NEW)
+        self.assertEqual(host.run()["outcome"], "restored")
+        self.assertEqual(host.installed(), before)
+
+    def test_a_service_that_will_not_stop_leaves_the_old_build_running(self):
+        host = self.host(yardd=False)
+        real = host.stop
+
+        def stop(name):
+            if name == RUNNER:
+                raise update.Refused("a service did not stop")
+            real(name)
+        host.stop = stop
+        host.request(action="install", commit=NEW)
+        host.run()
+        self.assertEqual(self.whole(host, OLD, "restored")["reason"], "a service did not stop")
+
+    def test_an_undo_that_fails_stays_in_the_journal_for_the_next_run(self):
+        host = self.host(yardd=False)
+        host.broken.add((WORKER, NEW))
+        host.refuses.add((WORKER, OLD))
+        host.request(action="install", commit=NEW)
+        with self.assertRaisesRegex(update.Refused, "run the helper again"):
+            host.run()
+        self.assertEqual(host.state()["operation"]["step"], "restarting")
+        self.assertIn(RUNNER, host.up)
+        host.refuses.clear()
+        host.run()
+        self.whole(host, OLD, "restored")
+
+
+class RefusalTests(Case):
+    def refused(self, host, **value):
+        host.request(**value)
+        up = dict(host.up)
+        result = host.run()
+        self.assertEqual((result["outcome"], result["running"]), ("refused", OLD))
+        self.assertEqual((host.installed(), host.up, host.log), (OLD, up, []))
+        self.assertIsNone(host.state().get("operation"))
+        return result["reason"]
+
+    def test_keep_and_undo_with_nothing_unconfirmed(self):
+        for action in ("keep", "undo"):
+            self.assertEqual(self.refused(self.host(), action=action), "nothing to keep or undo")
+
+    def test_an_install_needs_a_build_fetched_in_24_hours(self):
+        host = self.host()
+        self.assertEqual(self.refused(host, action="install", commit=OLDER, id="1"),
+                         "build not fetched in the last 24 hours")
+        host.stage(NEW, age=update.DAY + 1)
+        self.assertEqual(self.refused(host, action="install", commit=NEW, id="2"),
+                         "build not fetched in the last 24 hours")
+
+    def test_a_linked_or_wrong_build_is_refused(self):
+        host = self.host()
+        write(host.root / "builds" / NEW, {"yard": files(OLDER)["yard"]})
+        self.assertEqual(self.refused(host, action="install", commit=NEW, id="1"),
+                         "wrong binary version")
+        shutil.rmtree(host.root / "builds" / NEW)
+        host.stage(OLDER)
+        (host.root / "builds" / NEW).symlink_to(OLDER)
+        self.refused(host, action="install", commit=NEW, id="2")
+
+    def test_previous_refuses_another_build(self):
+        host = self.host()
+        self.assertEqual(self.refused(host, action="previous", commit=OLDER),
+                         "that is not the build before this one")
+
+    def test_the_running_build_is_already_installed(self):
+        for action in ("previous", "install"):
+            with self.subTest(action=action):
+                host = self.host()
+                host.stage(OLD)
+                host.request(action=action, commit=OLD)
+                result = host.run()
+                self.assertEqual((result["outcome"], host.log), ("installed", []))
+                self.assertEqual(self.refused(host, action="undo"), "nothing to keep or undo")
+
+    def test_a_request_is_not_run_twice(self):
+        host = self.host(yardd=False)
+        host.request(action="install", commit=NEW, id="deploy-1")
+        host.run()
+        host.log.clear()
+        before = host.result()
+        host.request(action="previous", commit=OLD, id="deploy-1")
+        self.assertEqual((host.run(), host.log), (before, []))
+
+    def test_a_second_helper_does_nothing(self):
+        host = self.host()
+        fd = os.open(host.root, os.O_RDONLY | os.O_DIRECTORY)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        host.request(action="install", commit=NEW)
+        with self.assertRaises(BlockingIOError):
+            host.run()
+        self.assertEqual((host.installed(), host.log), (OLD, []))
+
+
+class InterruptionTests(Case):
+    """The helper is killed before and after every change it makes, then run
+    again: by hand, or at boot with every service down."""
+
+    def killed_at(self, host, point):
+        """Run once, killed at change number `point`. False when it ended first."""
+        left = [point]
+
+        def around(real):
+            def call(*arguments, **options):
+                for before in (True, False):
+                    if not before:
+                        value = real(*arguments, **options)
+                    left[0] -= 1
+                    if left[0] == 0:
+                        raise Killed
+                return value
+            return call
+
+        def around_open(real):
+            def call(path, flags, *arguments, **options):
+                # Only opens that make a file; dying after one leaves it empty.
+                fd = real(path, flags, *arguments, **options)
+                if flags & os.O_CREAT:
+                    left[0] -= 1
+                    if left[0] == 0:
+                        os.close(fd)
+                        raise Killed
+                return fd
+            return call
+        with mock.patch.object(host, "start", around(host.start)), \
+             mock.patch.object(host, "stop", around(host.stop)), \
+             mock.patch.object(os, "open", around_open(os.open)), \
+             mock.patch.object(os, "rename", around(os.rename)), \
+             mock.patch.object(os, "unlink", around(os.unlink)), \
+             mock.patch.object(os, "mkdir", around(os.mkdir)):
+            try:
+                host.run()
+            except Killed:
+                return True
+        return False
+
+    def every_kill(self, yardd, prepare, boot):
+        ends = set()
+        for point in itertools.count(1):
+            host = self.host(yardd=yardd)
+            prepare(host)
+            killed = self.killed_at(host, point)
+            host.clock.on_sleep = lambda: None
+            if boot:
+                host.up.clear()
+                host.log.clear()
+                host.run(boot=True)
+                self.assertEqual(host.log, [])
+                self.assertIsNone(host.state().get("operation"))
+                for name in host.names:
+                    host.start(name)
+            # A request the killed helper had not taken runs now, and is undone
+            # on yardd's host since nobody keeps it.
+            for _ in range(2):
+                host.run()
+            outcome = host.result()["outcome"]
+            with self.subTest(point=point):
+                if outcome is None:
+                    # Killed as it took the request, before anything changed.
+                    self.assertEqual((host.installed(), host.state()), (OLD, {"installed": OLD}))
+                else:
+                    self.whole(host, NEW if outcome == "installed" else OLD, outcome)
+                    self.assertIn(outcome, ("installed", "restored"))
+                self.assertEqual(sorted(path.name for path in (host.root / "bin").iterdir()),
+                                 ["yard", "yardd"])
+            ends.add(outcome)
+            shutil.rmtree(host.root)
+            if not killed:
+                self.assertGreater(point, 40)
+                return ends
+
+    def test_an_install_that_is_kept(self):
+        def prepare(host):
+            host.request(action="install", commit=NEW)
+            host.when_answering(action="keep")
+        for boot in (False, True):
+            self.assertLessEqual({"installed", "restored"}, self.every_kill(True, prepare, boot))
+
+    def test_an_install_whose_yardd_never_answers(self):
+        def prepare(host):
+            host.mute.add(NEW)
+            host.request(action="install", commit=NEW)
+        for boot in (False, True):
+            self.assertNotIn("installed", self.every_kill(True, prepare, boot))
+
+    def test_an_install_on_a_lane_host(self):
+        def prepare(host):
+            host.request(action="install", commit=NEW)
+        for boot in (False, True):
+            self.assertLessEqual({"installed", "restored"}, self.every_kill(False, prepare, boot))
+
+    def test_an_install_on_a_lane_host_whose_worker_fails(self):
+        def prepare(host):
+            host.broken.add((WORKER, NEW))
+            host.request(action="install", commit=NEW)
+        for boot in (False, True):
+            self.assertNotIn("installed", self.every_kill(False, prepare, boot))
+
+    def answered(self):
+        """A host whose helper died while it waited for keep or undo."""
+        host = self.host()
+        host.request(action="install", commit=NEW, id="deploy-1")
+
+        def die():
+            if host.result()["outcome"] == "answering":
+                raise Killed
+        host.clock.on_sleep = die
+        with self.assertRaises(Killed):
+            host.run()
+        host.clock.on_sleep = lambda: None
+        return host
+
+    def test_a_keep_or_undo_sent_after_the_helper_died_is_honoured(self):
+        for action, commit, outcome in (("keep", NEW, "installed"), ("undo", OLD, "restored")):
+            with self.subTest(action=action):
+                host = self.answered()
+                host.request(action=action)
+                host.run()
+                self.assertEqual(self.whole(host, commit, outcome)["action"], action)
+
+    def test_a_late_keep_and_no_request_are_undone(self):
+        for late in (True, False):
+            with self.subTest(late=late):
+                host = self.answered()
+                if late:
+                    host.clock.now += update.CONFIRM_SECONDS
+                    host.request(action="keep")
+                host.run()
+                result = self.whole(host, OLD, "restored")
+                self.assertEqual((result["id"], result["reason"]),
+                                 ("deploy-1", "the helper stopped at step answering"))
+
+    def test_boot_refuses_while_a_service_runs(self):
+        host = self.answered()
+        with self.assertRaisesRegex(update.Refused, "before the services start"):
+            host.run(boot=True)
+        self.assertEqual(host.installed(), NEW)
+
+    def test_boot_with_nothing_unfinished_leaves_a_request_alone(self):
+        host = self.host()
+        host.request(action="install", commit=NEW)
+        host.run(boot=True)
+        self.assertTrue((host.root / "request/request.json").exists())
+        self.assertEqual((host.installed(), host.log), (OLD, []))
+
+
+class ServicesTests(unittest.TestCase):
+    def shown(self, target, output, code=0):
+        services = update.Services(target)
+        done = update.subprocess.CompletedProcess([], code, output, b"")
+        with mock.patch.object(update.subprocess, "run", return_value=done) as run:
+            return services.pid("name"), run.call_args.args[0]
+
+    def test_systemd_pid_is_of_an_active_unit_only(self):
+        pid, command = self.shown("linux", b"MainPID=42\nActiveState=active\n")
+        self.assertEqual(pid, 42)
+        self.assertEqual(command, ("systemctl", "show", "-p", "ActiveState", "-p", "MainPID",
+                                   "--", "name"))
+        self.assertIsNone(self.shown("linux", b"MainPID=0\nActiveState=failed\n")[0])
+        self.assertIsNone(self.shown("linux", b"MainPID=42\nActiveState=activating\n")[0])
+
+    def test_launchd_pid(self):
+        pid, command = self.shown("macos", b"system/name = {\n\tstate = running\n\tpid = 42\n}\n")
+        self.assertEqual((pid, command), (42, ("launchctl", "print", "system/name")))
+        self.assertIsNone(self.shown("macos", b"system/name = {\n\tstate = waiting\n}\n")[0])
+        self.assertIsNone(self.shown("macos", b"", code=113)[0])
+
+    def test_launchd_stop_waits_and_start_retries(self):
+        services = update.Services("macos")
+        with mock.patch.object(update.time, "sleep"), \
+             mock.patch.object(services, "call") as call:
+            with mock.patch.object(services, "loaded", side_effect=[True, True, False]):
+                services.stop("name")
+            call.assert_called_once_with("launchctl", "bootout", "system/name", check=False)
+            with mock.patch.object(services, "loaded", side_effect=[False, False, False, True]):
+                services.start("name")
+            self.assertEqual(call.call_args.args[-1], "/Library/LaunchDaemons/name.plist")
+            with mock.patch.object(services, "loaded", return_value=False), \
+                 self.assertRaises(update.Refused):
+                services.start("name")
+
+
+class AskTests(unittest.TestCase):
+    def test_the_line_yardd_answers(self):
+        """The same bytes as `BUILD_QUERY` in src/service/server.rs."""
+        with tempfile.TemporaryDirectory() as temp:
+            path = temp + "/s"
+            self.assertIsNone(update.ask_build(path))
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(path)
+                server.listen()
+                got = []
+
+                def serve():
+                    for answer in (b'{"build":"aaaaaaaaaaaa"}\n', b'{"exit":2}\n', b""):
+                        peer, _ = server.accept()
+                        with peer:
+                            got.append(peer.recv(100))
+                            peer.sendall(answer)
+                thread = threading.Thread(target=serve)
+                thread.start()
+                self.assertEqual([update.ask_build(path) for _ in range(3)],
+                                 ["aaaaaaaaaaaa", None, None])
+                thread.join()
+                self.assertEqual(got, [b'{"build":true}\n'] * 3)
+
+
+if __name__ == "__main__":
+    unittest.main()

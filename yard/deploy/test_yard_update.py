@@ -246,14 +246,19 @@ class FetchTests(unittest.TestCase):
                 self.refused()
         self.assertEqual(self.github.calls, [])
 
-    def test_other_actions_validate_but_are_not_implemented(self):
-        for action in ("install", "previous", "keep", "undo"):
-            with self.subTest(action=action):
-                self.value = {"id": "deploy-1", "action": action}
-                if action == "install":
-                    self.value["commit"] = COMMIT
-                self.refused()
-        self.assertEqual(self.github.calls, [])
+    def test_a_build_too_old_to_install_is_fetched_again(self):
+        self.run_helper()
+        build = self.root / "builds" / COMMIT
+        for age, outcome in ((60, "refused"), (update.DAY + 60, "fetched")):
+            with self.subTest(age=age):
+                metadata = json.loads((build / "verified.json").read_text())
+                metadata["fetched_at"] = int(update.time.time()) - age
+                (build / "verified.json").write_text(json.dumps(metadata))
+                (self.root / "result.json").unlink()
+                self.assertEqual(self.run_helper()["outcome"], outcome)
+        fetched = json.loads((build / "verified.json").read_text())["fetched_at"]
+        self.assertLess(update.time.time() - fetched, 60)
+        self.assertEqual([path.name for path in (self.root / "builds").iterdir()], [COMMIT])
 
     def test_symlink_request_is_not_read_or_followed(self):
         target = self.root / "secret"
@@ -379,30 +384,78 @@ class ConfigAndNetworkTests(unittest.TestCase):
                 update.directory("directory-link", fd, os.getuid())
 
     def test_action_specific_fields_and_identifiers(self):
-        for action in ("previous", "keep", "undo"):
+        for action in ("keep", "undo"):
+            value = {"id": "deploy-1", "action": action}
+            self.assertEqual(update.request(value), value)
             for field in ("commit", "token"):
                 with self.subTest(action=action, field=field):
                     with self.assertRaises(update.Refused):
                         update.request({"id": "deploy-1", "action": action, field: COMMIT})
-        with self.assertRaises(update.Refused):
-            update.request({"id": "deploy-1", "action": "install", "commit": COMMIT, "token": "secret"})
+        for action in ("install", "previous"):
+            value = {"id": "deploy-1", "action": action, "commit": COMMIT}
+            self.assertEqual(update.request(value), value)
+            for wrong in (dict(value, token="secret"), {"id": "deploy-1", "action": action}):
+                with self.subTest(wrong=wrong), self.assertRaises(update.Refused):
+                    update.request(wrong)
         for identifier in ("../escape", "", 123, "a" * 129):
             with self.subTest(identifier=identifier), self.assertRaises(update.Refused):
-                update.request({"id": identifier, "action": "previous"})
+                update.request({"id": identifier, "action": "keep"})
 
-    def test_config_has_only_root_controlled_repo_owner_and_platform(self):
-        good = {"repo": "owner/repo", "request_uid": 123, "platform": "linux"}
+    LANE = {"repo": "owner/repo", "request_uid": 123, "platform": "linux",
+            "binaries": "/usr/local/bin", "briefs": "/usr/local/share/yard/briefs",
+            "services": ["yard-runner.service", "yard-worker.service"]}
+    YARDD = dict(LANE, services=["yardd.service"], store="/var/lib/yard/yard.db",
+                 socket="/run/yard/yardd.sock")
+    MAC = dict(LANE, platform="macos", services=["dev.yard.runner", "dev.yard.worker"])
+
+    def config(self, value):
+        host = ("Darwin", "arm64") if value["platform"] == "macos" else ("Linux", "x86_64")
+        with mock.patch.object(update.platform, "system", return_value=host[0]), \
+             mock.patch.object(update.platform, "machine", return_value=host[1]), \
+             mock.patch.object(update, "read_file", return_value=copy.deepcopy(value)) as read:
+            result = update.config(0)
+            read.assert_called_once_with(0, "yard-update.json", 0)
+            return result
+
+    def test_config_of_each_kind_of_host(self):
+        for good in (self.LANE, self.YARDD, self.MAC):
+            with self.subTest(good=good):
+                self.assertEqual(self.config(good), dict(good, migrate_minutes=15))
+        self.assertEqual(self.config(dict(self.YARDD, migrate_minutes=40))["migrate_minutes"], 40)
+
+    def test_config_refusals_name_the_key(self):
+        for key in self.LANE:
+            if key != "platform":
+                with self.subTest(missing=key):
+                    value = {k: v for k, v in self.LANE.items() if k != key}
+                    with self.assertRaisesRegex(update.Refused, f"missing .*'{key}'"):
+                        self.config(value)
+        for good, changes, message in (
+                (self.LANE, {"url": "https://example.invalid"}, "unknown .*'url'"),
+                (self.LANE, {"store": "/var/lib/yard/yard.db"}, "missing .*'socket'"),
+                (self.LANE, {"socket": "/run/yard/yardd.sock"}, "missing .*'store'"),
+                (self.MAC, {"store": "/a/b", "socket": "/a/c"}, "'store' and 'socket'.*macOS"),
+                (self.LANE, {"repo": "../owner/repo"}, "'repo'"),
+                (self.LANE, {"request_uid": 0}, "'request_uid'"),
+                (self.LANE, {"request_uid": True}, "'request_uid'"),
+                (self.LANE, {"binaries": "usr/local/bin"}, "'binaries'"),
+                (self.LANE, {"briefs": "/usr/local/../briefs"}, "'briefs'"),
+                (self.YARDD, {"store": "yard.db"}, "'store'"),
+                (self.YARDD, {"socket": 7}, "'socket'"),
+                (self.LANE, {"services": []}, "'services'"),
+                (self.LANE, {"services": "yard-worker.service"}, "'services'"),
+                (self.LANE, {"services": ["--force.service"]}, "'services'"),
+                (self.LANE, {"services": ["a.service", "a.service"]}, "'services'"),
+                (self.YARDD, {"services": ["yard-worker.service"]}, "'services'.*yardd.service"),
+                (self.LANE, {"migrate_minutes": 0}, "'migrate_minutes'")):
+            with self.subTest(changes=changes):
+                with self.assertRaisesRegex(update.Refused, message):
+                    self.config(dict(good, **changes))
         with mock.patch.object(update.platform, "system", return_value="Linux"), \
-             mock.patch.object(update.platform, "machine", return_value="x86_64"):
-            for value in (dict(good, repo="../owner/repo"), dict(good, request_uid=0),
-                          dict(good, request_uid=True), dict(good, platform="macos"),
-                          dict(good, url="https://example.invalid")):
-                with self.subTest(value=value), mock.patch.object(update, "read_file", return_value=value):
-                    with self.assertRaises(update.Refused):
-                        update.config(0)
-            with mock.patch.object(update, "read_file", return_value=good) as read:
-                self.assertEqual(update.config(0), good)
-                read.assert_called_once_with(0, "yard-update.json", 0)
+             mock.patch.object(update.platform, "machine", return_value="x86_64"), \
+             mock.patch.object(update, "read_file", return_value=dict(self.MAC)), \
+             self.assertRaisesRegex(update.Refused, "'platform'"):
+            update.config(0)
 
     def test_pagination_collects_every_run(self):
         github = update.GitHub("owner/repo", "secret")
