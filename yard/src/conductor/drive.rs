@@ -103,6 +103,7 @@ mod pick;
 mod plan_steps;
 mod pr;
 mod quarantine;
+mod questions;
 mod red_main_brief;
 mod repair;
 mod run_job;

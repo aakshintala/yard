@@ -368,12 +368,43 @@ fn status_shows_the_jobs_without_cost_per_step_and_runner() {
     let run = world.store.start_run(ticket, "lane-host").unwrap();
     let running = world.store.new_job(run, ticket, JobKind::Diagnose).unwrap();
     world.store.set_job_handle(running.id, "job").unwrap();
-    // A job that ended with no handle and no harness recorded no cost
-    // either (D-456-1: every job with no cost is listed).
+    // A bare not-started log also produces the explicit not-started reason.
     let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
     world
         .store
         .finish_job(job.id, JobState::Failed, "not started", None)
+        .unwrap();
+    // An explicit not-started log is excluded, while an unknown start remains.
+    let never = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world
+        .store
+        .finish_job(
+            never.id,
+            JobState::Failed,
+            "not started: no usable model",
+            None,
+        )
+        .unwrap();
+    // A runner refusal records the reason even when its log has no prefix.
+    let refused = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    world
+        .store
+        .finish_job_using(
+            refused.id,
+            JobState::Failed,
+            "this host refuses harness fiber: it is not started",
+            None,
+            &Usage {
+                failure: Some("not started".to_string()),
+                ..Usage::default()
+            },
+        )
+        .unwrap();
+    // A stopped job with no handle or harness may still have run.
+    let unknown = world.store.new_job(run, ticket, JobKind::Fix).unwrap();
+    world
+        .store
+        .finish_job(unknown.id, JobState::Failed, "stopped", None)
         .unwrap();
     // A job stopped before its handle was stored still ran on its harness:
     // it is counted, under that runner.
@@ -423,11 +454,11 @@ fn status_shows_the_jobs_without_cost_per_step_and_runner() {
         status.value["jobs_without_cost"],
         json!({
             "build": {
-                "unknown": {"count": 3, "before_source": 0},
+                "unknown": {"count": 2, "before_source": 0},
                 "fiber": {"count": 2, "before_source": 1},
             },
             "diagnose": {"unknown": {"count": 1, "before_source": 0}},
-            "fix": {"claude": {"count": 1, "before_source": 0}},
+            "fix": {"claude": {"count": 1, "before_source": 0}, "unknown": {"count": 1, "before_source": 0}},
         })
     );
     // The two builds have a costed build to take a median from; both

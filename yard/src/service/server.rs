@@ -1,6 +1,9 @@
 //! The CLI's socket. One request per connection: a JSON line holding the
 //! parsed command and its stdin, answered by one JSON line.
 //!
+//! The one line that is not a command is [`BUILD_QUERY`], which asks a
+//! `yardd` that is up which build it is.
+//!
 //! A request is at most [`MAX_REQUEST`] bytes and must arrive within
 //! [`REQUEST_TIMEOUT`]. At most [`MAX_CONNECTIONS`] connections are open at
 //! once, a `wait` or `run` in progress among them; one over the cap gets an
@@ -95,6 +98,13 @@ pub enum Response {
     Error(String),
 }
 
+/// Asks which build runs, answered `{"build": "<12 hex>"}` (null for a build
+/// outside a git checkout). The deploy helper sends it as root, with no token,
+/// to learn whether the `yardd` it just started works
+/// (`docs/design/worker.md`, section 9a). A helper is never updated with
+/// `yardd`, so neither line may change.
+const BUILD_QUERY: &str = r#"{"build":true}"#;
+
 pub struct Server {
     pub config: crate::config::Live,
     pub clock: Arc<dyn Clock>,
@@ -155,6 +165,11 @@ impl Server {
             Response::Error(reason)
         };
         let response = match read {
+            Ok(line) if line.trim_end() == BUILD_QUERY => {
+                let build = super::deploy_pick::running_build();
+                self.send(&stream, &peer, &json!({ "build": build }));
+                return;
+            }
             Ok(line) => match (
                 serde_json::from_str::<Request>(&line),
                 actor::peer_uid(&stream),
@@ -178,12 +193,17 @@ impl Server {
             }
             Err(error) => unread(format!("reading the request: {error}")),
         };
-        let mut answer = serde_json::to_vec(&response).unwrap_or_default();
+        self.send(&stream, &peer, &response);
+    }
+
+    /// Write one JSON line, or log why `peer` did not get it.
+    fn send(&self, stream: &UnixStream, peer: &str, answer: &impl Serialize) {
+        let mut answer = serde_json::to_vec(answer).unwrap_or_default();
         answer.push(b'\n');
-        if let Err(error) = write_by(&stream, &answer, Instant::now() + self.response_timeout) {
+        if let Err(error) = write_by(stream, &answer, Instant::now() + self.response_timeout) {
             // An OS failure cannot be made on demand: it logs through the limiter `drops::tests` tests.
             let reason = format!("its answer could not be written: {error}");
-            self.shared.drops.note(&peer, &reason);
+            self.shared.drops.note(peer, &reason);
         }
     }
 
@@ -571,7 +591,7 @@ impl Server {
                 // its `--file` uploads are made as (t-837, D-837-1).
                 .filter(|claimed| {
                     !(name == "admin"
-                        && matches!(command, Command::Post(_))
+                        && matches!(command, Command::Post(_) | Command::Edit(_))
                         && *claimed != crate::store::OWNER)
                 })
                 // A role whose session shares yardd's uid reaches the socket
@@ -1100,6 +1120,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
 
 #[cfg(test)]
 mod output_tests;
+#[cfg(test)]
+mod post_edit_tests;
 #[cfg(test)]
 mod reserve_tests;
 #[cfg(test)]

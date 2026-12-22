@@ -569,6 +569,9 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
             .on(host.clone())
             .cause("host_check")
             .detail(format!("{check}: {detail}")),
+        Wait::Blockers(why) => Waiting::new(Reason::Merge)
+            .cause("blocker")
+            .detail(why.clone()),
         Wait::Overlap(why) => Waiting::new(Reason::Merge)
             .cause(OVERLAP)
             .detail(why.clone()),

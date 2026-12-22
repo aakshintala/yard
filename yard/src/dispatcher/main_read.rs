@@ -278,7 +278,9 @@ impl Dispatcher {
                     || (main && ticket.fixes_main && !self.store.marked_earlier(&ticket)?)
                     || (main
                         && !closing.contains(&id)
-                        && (self.store.is_held(id)? || !self.store.open_blockers(id)?.is_empty()));
+                        && (self.store.is_held(id)?
+                            || (!self.store.open_blockers(id)?.is_empty()
+                                && !self.store.blocker_allows_pass(id)?)));
                 if idle {
                     // A ticket let go of a harness wait needs a lane again,
                     // as one whose gap ended does (`end_harness_waits`).

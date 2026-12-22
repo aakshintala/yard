@@ -1239,6 +1239,10 @@ impl Git for LiveGit {
     }
 
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        // The branch may have been rerooted into a clone whose tracking ref
+        // predates its head. Fetch under the clone lock before reading it.
+        let _clone = self.lock_clone_of(worktree)?;
+        self.git(&worktree.path, &["fetch", "--quiet", REMOTE, &self.main])?;
         let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
         // `-z`: each path is written as stored, with no quoting for non-ASCII,
         // tabs or newlines, and NUL-terminated. `--no-renames`: a rename shows

@@ -339,6 +339,12 @@ fn every_wait_maps_to_its_reason() {
             Some("second_review"),
         ),
         (
+            Wait::Blockers("waiting for t-3".into()),
+            false,
+            Reason::Merge,
+            Some("blocker"),
+        ),
+        (
             Wait::Overlap("waits for t-3 (src/a.rs)".into()),
             false,
             Reason::Merge,

@@ -76,7 +76,7 @@ impl LiveGit {
 
     /// The git credential helper for GitHub in a lane's worktree. On a host
     /// that reaches `yardd` by URL it takes no config: `YARD_URL` names it.
-    pub(super) fn credential_helper(&self) -> String {
+    pub(crate) fn credential_helper(&self) -> String {
         let quote = |path: &Path| format!("'{}'", path.to_string_lossy().replace('\'', "'\\''"));
         let yard = self.yard.as_deref().map_or("yard".to_string(), quote);
         match (&self.url, &self.credential_config) {
@@ -107,12 +107,16 @@ impl LiveGit {
     /// removes the name. When the file cannot be written this is an error: nothing
     /// starts, rather than git running with a file yard did not write.
     pub fn env(&self) -> Result<Vec<(&'static str, Option<OsString>)>, PortError> {
-        let file = self.clones.join(GLOBAL_CONFIG);
-        write_global_config(&file, &self.credential_helper(), &self.identity)
+        self.env_at(&self.clones.join(GLOBAL_CONFIG))
+    }
+
+    /// Write the same isolated configuration at a job-specific path.
+    pub fn env_at(&self, file: &Path) -> Result<Vec<(&'static str, Option<OsString>)>, PortError> {
+        write_global_config(file, &self.credential_helper(), &self.identity)
             .map_err(|error| failed(format!("{}: {error}", file.display())))?;
         let mut env = vec![
             ("GIT_CONFIG_NOSYSTEM", Some(OsString::from("1"))),
-            ("GIT_CONFIG_GLOBAL", Some(file.into_os_string())),
+            ("GIT_CONFIG_GLOBAL", Some(file.as_os_str().to_os_string())),
             (
                 "GIT_ALLOW_PROTOCOL",
                 Some(OsString::from(ALLOWED_PROTOCOLS)),

@@ -669,8 +669,9 @@ pub trait Git {
     /// shows whole. Empty when nothing changed (review-rounds.md, 2e).
     fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError>;
 
-    /// The paths the ticket's branch changes against main: the files its pull
-    /// request's diff holds, whichever commits made them.
+    /// The paths the ticket's branch changes against current main: the files
+    /// its pull request's diff holds, whichever commits made them. Fetch main
+    /// first; a failed fetch is an error, not a diff against a stale ref.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
     /// Whether current main carries the branch's change already: after a

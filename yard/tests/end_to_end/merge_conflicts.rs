@@ -1330,6 +1330,54 @@ fn a_direct_run_at_review_under_a_deep_path_does_not_raise_the_tier() {
 }
 
 #[test]
+fn a_reroot_raises_only_for_the_branchs_deep_paths() {
+    for (paths, raises) in [(vec![], false), (vec!["deep/branch"], true)] {
+        let world = World::new();
+        let ticket = parked_at_check(&world);
+        let recorded = world.git.worktree(REPO, ticket).unwrap();
+        world.git.locate_next(Located::Rerooted {
+            worktree: recorded,
+            commit: sha("c1"),
+        });
+        world.git.set_changed_paths(&paths);
+        assert_eq!(run_with_deep_paths(&world, ticket, &["deep"]), done());
+        let record = world.record(ticket);
+        assert!(
+            record.contains(&"worktree.rerooted".to_string()),
+            "{record:?}"
+        );
+        assert_eq!(
+            record.contains(&"tier.raised".to_string()),
+            raises,
+            "{record:?}"
+        );
+    }
+}
+
+#[test]
+fn a_failed_changed_paths_read_stops_the_step_without_a_raise() {
+    let world = World::new();
+    let ticket = parked_at_check(&world);
+    let recorded = world.git.worktree(REPO, ticket).unwrap();
+    world.git.locate_next(Located::Rerooted {
+        worktree: recorded,
+        commit: sha("c1"),
+    });
+    world.git.set_changed_paths(&["deep/branch"]);
+    world.git.fail_next_changed_paths();
+    let before = world.jobs.started().len();
+    let error = try_run_with_deep_paths(&world, ticket, &["deep"]).unwrap_err();
+    assert!(error.to_string().contains("main fetch failed"), "{error}");
+    assert_eq!(world.jobs.started().len(), before);
+    let record = world.record(ticket);
+    assert!(
+        record.contains(&"worktree.rerooted".to_string()),
+        "{record:?}"
+    );
+    assert!(!record.contains(&"tier.raised".to_string()), "{record:?}");
+}
+
+#[test]
 fn a_diff_under_a_deep_path_raises_the_tier_once_and_its_reviews_run_deep() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);

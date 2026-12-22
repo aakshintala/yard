@@ -84,10 +84,11 @@ The page's places are Chat (Inbox, channels, Direct), Tickets, System and Report
 
 The thread reads have their own fixtures (`nav.json`, `threads.json`, `threads/*.json`, `direct/*.json`), which the page reads in fixtures mode for `nav`, `topics?…`, `topics/{id}` and `direct/{role}`.
 
-A read costs what it returns, not what the store holds (P-9450, t-1189). Every console read is bounded by the open items or the one page it answers with; the store's closed history adds no statements and no more than 20% to its SQL work. `yard/src/service/console/topics/cost_tests.rs` seeds ten times the closed threads and holds nav, needs-you and inbox to that, and tests the open ticket list against ten times the closed tickets. `yard/src/service/console/tests/cost.rs` checks the system response against ten times the closed tickets; `a_closed_page_costs_the_same_with_ten_times_the_closed_tickets` in `store/tickets.rs` holds the Done page to it, an empty last page included. What makes it so:
+A read costs what it returns, not what the store holds (P-9450, t-1189, t-1322). Every console read is bounded by the open items or the one page it answers with; the store's closed history adds no statements and no more than 20% to its SQL work. `yard/src/service/console/topics/cost_tests.rs` seeds ten times the closed threads and one long open thread, and holds nav, needs-you, inbox, thread lists (open, closed and any), Direct and channel mark-all-read to that, and tests the open ticket list against ten times the closed tickets. `yard/src/service/console/tests/cost.rs` checks the system response against ten times the closed tickets; `a_closed_page_costs_the_same_with_ten_times_the_closed_tickets` in `store/tickets.rs` holds the Done page to it, an empty last page included. What makes it so:
 
 - `live_roots` (migration `202612210501_topic_badges`) holds a superset of the roots `live_topics` can list: open, standing, reacted to or subscribed, kept by triggers on `topic_roots`, `posts`, `subscriptions`, `reactions` and standing topics. A read starts from it and still applies the exact test to each row; a root the test drops is pruned.
 - `topic_last` holds each channel and Direct topic's newest post time, with the owner's subscription and Direct role, so nav's badges are one `MAX` per place (`work_last`, `direct_last`, `general_last`), not a row per topic. `console_general_last` (migration `202612211300`) maintains the eligible General roots and their newest times, excluding ended yardd notices before nav reads the newest one.
+- Thread lists and Direct split whole-channel facts from page rows in one read snapshot. Unread counters come from `live_topics`; open and Needs-you rows use that same set with the exact list filters. Closed/any rows seek `topic_page_keys` by subscriber, place and owner subscription, merging ordered streams for General and for both subscription states; ticket-filtered rows seek the root ticket index. The keys, `topic_last.closed_id`, `last_id` and `read_id` are backfilled and kept by post, subscription and read-mark triggers (`202612212011_topic_pages`); channel metadata counts open roots through the partial `(work, root)` index where `closed_id IS NULL`, rather than scanning the channel's closed history. Direct rows seek `(direct_role, root)` and batch their ordinary topic payloads; activity reads running activations once and combines live Direct threads with the closed roots those jobs name. Mark-all-read visits the live set plus subscribed roots with `last_id > read_id`, deduplicated, so closed-but-behind marks still move and a repeat returns zero. Full-scan reference reads remain test-only, with mixed-store equivalence checks for both pages, unread counters, activity and read marks.
 - `events_close` and `closed_unstamped` (`202612210500`, `202612210502`) give the Done page its order and its tail of closed tickets with no closing event.
 - Alerts are read from the posts since the alert window began, by `posts_kind`.
 
@@ -227,6 +228,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `question.options[].against` | string[] | Arguments against | question body |
 | `question.recommendation` | string | The recommendation and why | question body |
 | `posts[].id`, `posts[].at`, `posts[].sender` | integer, ms, string | Post id, when, who wrote it | posts |
+| `posts[].revision`, `posts[].edited` | integer, bool | Revision starts at 1; `edited` is true after an edit. Text and other existing fields keep their shapes | posts.revision |
 | `posts[].kind` | `question`, `answer`, `decision`, `alert`, `post`, `event` | Kind | posts.kind |
 | `posts[].text` | string | The post. For a question's root, its title; for a standing topic's root, `""` (its note is hidden) | posts.body |
 | `posts[].repo` | string or null | The `<owner>/<name>` a repo decision names; `null` on every other post. The app reads a bare `PR #<n>` in a thread with no ticket against it (app.md, Links in a post) | posts.repo |
@@ -697,6 +699,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/topics/{id}/reply` | `{"text": "...", "reply_to": <post id> or null, "tags": [], "seen": <post id>, "to": <role> or null}` | `reply_to` names the post the reply quotes, a post in the same thread, else 400. `to` is sent only inside a Direct conversation, as the thread's `direct_role`; `yardd` stores any post in a standing topic as addressed to its role whatever `to` says, so an old client's reply with no `to` is narrowed too (t-1147), and a `to` on a reply in any other thread is refused. `seen` is the newest post of the thread the owner had read, as `yard post --seen` (contracts.md, Board). While the thread holds a later post that is not an `event` and not the owner's own, 409 `{"error": "stale", "newer": [...], "seen": <newest id>}`, `newer` the posts after `seen` in the JSON shape of `yard read --topic`, and nothing is written. A `seen` that names no post or one in another thread is 400. The console does not send `seen` yet |
 | `POST /api/topics/{id}/place` | `{"work": "<slug>"}` or `{"general": true}` | `yard topic place` by `owner` |
 | `POST /api/topics/{id}/title` | `{"title": "..."}` | `yard topic rename` by `owner`. 400 `title` when empty, over 120 bytes or more than one line |
+| `POST /api/posts/{id}/edit` | `{"at": <revision>, "text": "..."}` | Replaces only the owner's eligible post text. Session write; Post edits defines protection, conflicts and history |
 | `POST /api/topics/{id}/summary` | `{}` | Summarise (The board, Summarise) |
 | `POST /api/topics/{id}/subscribe`, `POST /api/topics/{id}/unsubscribe` | `{}` | `yard topic subscribe` and `yard topic unsubscribe` by `owner` (The board, Subscriptions). Unsubscribing a thread the owner is not subscribed to changes nothing |
 | `POST /api/topics/{id}/seen` | `{"post": <post id>}` | Records the owner's last look at the thread in `reads`. The value only moves forward: a lower id is accepted and changes nothing. 400 for a post not in the thread, 404 for no such thread. A session write |
@@ -818,7 +821,46 @@ The board's threads are a chat between peers. Anyone posts in any thread, a subs
 | Kept on every post | `--seen` and the stale check on every post into an existing thread, and an activation's check against what its session has read |
 | Secrets | `yardd` replaces every secret it holds (each token loaded or issued, the App keys' text) with `[redacted]` in a post's body as it is written, with the redaction function of descriptions.md section 4 |
 | Detail | `posts.detail` (text, null when none), written only by `yardd`: what goes under "Show the detail" on a card (What `yardd` posts), kept apart from the body. `body` and `detail` together keep the post size limit. Posts written before the column have none and are drawn as before |
-| Editing | No post is edited or deleted, by anyone |
+| Editing | Only the author may edit an eligible post's text, at the revision they read. Protected posts cannot be edited. No post is deleted. See Post edits below |
+
+### Post edits
+
+`yard post edit <post> --at <revision> [--by <author>] --text <text>` replaces a post's text.
+The older spelling `yard edit` remains available.
+`--text-file <path>` (or `-` for stdin) may replace `--text`.
+Only the author may edit, even when identity enforcement is off.
+An edit keeps attachments and every other post field.
+It wakes nobody, marks nothing unread and does not move the thread in the list.
+
+These posts are protected, even from their authors:
+
+- every `decision`, whether ratified or not
+- a post whose first line starts with the word `RATIFIED`
+- an owner `answer` to a question or card
+- a post that holds a card
+- every post from `yardd`
+
+An unedited post has revision 1 and `edited: false`.
+Each edit raises its revision by one and sets `edited: true`.
+Current reads keep their existing fields and add `revision` and `edited`.
+Edits apply the new-post redaction and validation rules, including the 65,536-byte text limit.
+An attachment-only post may keep empty text. Otherwise blank text is refused.
+Text identical to the stored text after redaction is refused as `no_change`, without changing the revision.
+
+`POST /api/posts/{id}/edit` takes `{"at": <revision>, "text": "..."}`.
+It is an owner-session write, with no passkey challenge even when signed writes are on.
+Success returns `{"ok": true, "post": <id>, "text": "...", "revision": <new revision>, "edited": true}`.
+A stale revision returns 409 with `{"ok": false, "error": "revision", "post": <id>, "revision": <current revision>, "text": "<current text>"}`.
+The CLI returns the same conflict fields in JSON and exits with code 3.
+A nonauthor or protected post returns 403, a missing post 404, oversized text 413, and other invalid edits 400.
+Every refusal leaves the post and history unchanged.
+
+`GET /api/posts/{id}/history` uses the normal reader authorization.
+It returns earlier texts, oldest first, as `[{"revision": <old revision>, "text": "...", "by": "<editor>", "at": <milliseconds>}]`.
+The editor and time identify the edit that replaced that text.
+An unedited post returns `[]`; a missing post returns 404.
+`yard read --id <post> --history` reads the same history without changing read or pickup state.
+The store records each edit atomically as `post.edited` (contracts.md, Board).
 
 ### Kinds
 

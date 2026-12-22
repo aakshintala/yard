@@ -32,6 +32,8 @@ impl Store {
                 ticket,
                 reply_to: None,
                 body: line.to_string(),
+                revision: 1,
+                edited: false,
                 topic: None,
                 tags: Vec::new(),
                 decision: None,
@@ -67,6 +69,8 @@ impl Store {
                 ticket: new.ticket,
                 reply_to: new.reply_to,
                 body: new.body.clone(),
+                revision: 1,
+                edited: false,
                 topic,
                 tags: Vec::new(),
                 decision: None,
@@ -168,7 +172,7 @@ impl Store {
     /// each text field is redacted as decoded, since a JSON escape can hide
     /// a secret in the serialized text, and a redacted path can eat its
     /// closing quote.
-    fn redacted_body(&self, kind: PostKind, body: &str) -> String {
+    pub(super) fn redacted_body(&self, kind: PostKind, body: &str) -> String {
         if self.redactor.is_none() {
             return body.to_string();
         }
@@ -422,7 +426,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
                     p.tags, p.cc, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
-                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major
+                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major, p.revision
              FROM posts p
              WHERE (CASE WHEN ?1 = 'all' THEN p.addressee = 'all'
                     WHEN p.sender = ?1 THEN 0
@@ -581,7 +585,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
                     p.tags, p.cc, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
-                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major
+                    p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major, p.revision
              FROM posts p
              WHERE ((?1 IS NOT NULL AND (p.ticket = ?1
                     OR p.topic IN (SELECT id FROM posts WHERE ticket = ?1)))

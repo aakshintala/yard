@@ -80,6 +80,8 @@
     {
       "id": 1,
       "at": 1796213400000,
+      "revision": 1,
+      "edited": false,
       "sender": "coordinator",
       "kind": "question",
       "text": "Create the 22 eval repos now?",
