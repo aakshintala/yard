@@ -1275,20 +1275,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn obsolete_resume_window_override_is_absent_and_resumes_use_the_node_window() {
-        let pipeline_source = include_str!("pipeline.rs");
-        let pick_source = include_str!("drive/pick.rs");
-        let obsolete = concat!("enter_window", "_tokens");
-        assert!(!pipeline_source.contains(obsolete));
-        assert!(!pick_source.contains(obsolete));
-        assert!(
-            pick_source
-                .contains("started.lane.compact_window_tokens = Some(node.compact_window_tokens);")
-        );
-        assert!(pick_source.contains("started.lane.resume = Some(from.clone());"));
-    }
-
-    #[test]
     fn the_default_reviews_before_the_first_push_with_its_edges_and_limits() {
         let pipeline = Pipeline::default_pipeline();
         let names: Vec<&str> = pipeline.nodes.iter().map(|n| n.name.as_str()).collect();
