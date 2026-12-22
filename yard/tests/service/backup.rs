@@ -284,6 +284,16 @@ fn a_backup_whose_name_is_taken_after_a_step_back_is_still_written() {
     );
 }
 
+/// The alerts `yardd` has written to the owner.
+fn owner_alerts(world: &World) -> Vec<String> {
+    let posts = world.store.posts_since(Timestamp(0)).unwrap();
+    posts
+        .into_iter()
+        .filter(|post| post.kind == yard::store::PostKind::Alert && post.addressee == "owner")
+        .map(|post| post.body)
+        .collect()
+}
+
 const HOUR: Duration = Duration::from_secs(3_600);
 
 /// `yard backup now` inside a destination's 24 hours pushes all the same,
@@ -376,6 +386,7 @@ fn backup_now_names_the_destination_that_failed_and_exits_non_zero() {
     assert_eq!(listed(&good.join("daily")), ["yard-1000000.db.gz"]);
     let read = world.store.backup_pushes(&to).unwrap();
     assert_eq!(read.iter().map(|p| p.ok).collect::<Vec<_>>(), [false, true]);
+    assert!(owner_alerts(&world).is_empty(), "the caller was told");
     for dir in [good, bad] {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -422,6 +433,7 @@ fn backup_now_fails_and_records_each_destination_when_the_files_do_not_sync() {
     let read = world.store.backup_pushes(&to).unwrap();
     let read: Vec<_> = read.iter().map(|p| (&p.destination, p.ok)).collect();
     assert_eq!(read, [(&to[0], false), (&to[1], false)]);
+    assert!(owner_alerts(&world).is_empty(), "the caller was told");
     for dir in away {
         assert!(listed(&dir).is_empty());
         let _ = std::fs::remove_dir_all(dir);
@@ -447,6 +459,7 @@ fn backup_now_exits_non_zero_when_a_push_cannot_be_recorded() {
     let line = answer.text.lines().nth(1).unwrap();
     assert!(line.starts_with(&failed), "{line}");
     assert!(line.contains("the disk is full"), "{line}");
+    assert!(owner_alerts(&world).is_empty(), "the caller was told");
     assert_eq!(listed(&away.join("daily")), ["yard-1000000.db.gz"]);
     let _ = std::fs::remove_dir_all(&away);
 }
@@ -466,9 +479,11 @@ fn backup_now_with_no_destination_makes_the_local_backup() {
     );
 }
 
+/// The caller is told and the owner is not alerted; the same failure of the
+/// hourly backup alerts the owner.
 #[test]
 fn backup_now_exits_non_zero_when_the_backup_fails() {
-    let world = World::new("backup-now-fails");
+    let mut world = World::new("backup-now-fails");
     // A file where the backup's directory goes.
     std::fs::write(&world.config().service.backup_dir, "").unwrap();
     let error = tokens::refusal(tokens::ask_as(
@@ -478,6 +493,13 @@ fn backup_now_exits_non_zero_when_the_backup_fails() {
         None,
     ));
     assert!(error.contains("the backup failed"), "{error}");
+    assert!(owner_alerts(&world).is_empty(), "the caller was told");
+
+    let _ = world.dispatcher.tick();
+    let _ = world.dispatcher.finish_backup();
+    let alerts = owner_alerts(&world);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("the store's backup on"), "{alerts:?}");
 }
 
 /// While a backup or push runs, `yard backup now` starts no second one; while
