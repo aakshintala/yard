@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The update helper on a Mac lane host (docs/design/worker.md section 9a), run
+  as root when the request folder changes and at boot. launchd orders no jobs, so
+  the runner's and the worker's plists ask the helper's gate themselves.
+  It runs without the boot option, since those two may be loaded already.
+  deploy/install-update-helper.sh installs it to /Library/LaunchDaemons, owner
+  root, mode 0644.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>dev.yard.update</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/sbin/yard-update</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>WatchPaths</key>
+  <array>
+    <string>/private/var/lib/yard-update/request</string>
+  </array>
+  <key>StandardOutPath</key>
+  <string>/var/log/yard-update.log</string>
+  <key>StandardErrorPath</key>
+  <string>/var/log/yard-update.log</string>
+</dict>
+</plist>

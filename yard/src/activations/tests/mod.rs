@@ -19,6 +19,7 @@ mod handoff;
 mod helpers;
 mod limits;
 mod pass;
+mod post_edits;
 mod resume;
 mod role_alerts;
 mod sessions;

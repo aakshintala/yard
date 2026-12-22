@@ -6,7 +6,7 @@
 //! section 3, "Tickets no lane works"); `ticket show` prints `run: closed by
 //! hand, no lane`.
 //!
-//! Edit it for: A new subcommand.
+//! Edit it for: A new subcommand or a change to the command's global options.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -108,7 +108,7 @@ pub const EXIT_UNREACHABLE: u8 = 3;
 #[derive(Debug, Parser)]
 #[command(
     name = "yard",
-    version,
+    version = env!("YARD_VERSION"),
     about = "Tickets and the conductor that runs them"
 )]
 pub struct Cli {

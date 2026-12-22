@@ -497,7 +497,7 @@ fn a_park_activation_after_an_earlier_one_carries_the_new_posts_in_its_topic() {
     assert!(brief.contains(&format!("Thread P-{topic}")), "{brief}");
     let line = brief
         .lines()
-        .position(|line| line.contains("from owner") && line.ends_with("(new)"))
+        .position(|line| line.contains("from owner") && line.ends_with("(new) [revision 1]"))
         .unwrap_or_else(|| panic!("{brief}"));
     assert!(brief.lines().nth(line + 1).unwrap().contains("narrow fix"));
     assert_eq!(h.row(second).subject, h.row(first).subject);
