@@ -383,6 +383,64 @@ fn title_matches_come_first_and_45_results_page_by_before() {
     assert_eq!(seen[first_untitled..], untitled[..]);
 }
 
+/// A clock set back gives later posts and events earlier times. The latest
+/// activity is still the latest time, not the time of the last one written.
+#[test]
+fn a_clock_set_back_does_not_lower_a_result() {
+    let world = world("search-clock-back", Duration::from_secs(5));
+    let start = world.clock.now().0;
+    let at = |minutes: i64| {
+        world
+            .clock
+            .step(crate::types::Timestamp(start + minutes * 60_000));
+    };
+    let noted = |id, n: i64| {
+        let noted = serde_json::json!({ "n": n });
+        world
+            .store
+            .append_event(id, "history.noted", &noted)
+            .unwrap();
+    };
+    let to = Some("surveyor");
+    let replied = post(&world, "owner", to, None, "Zebra replied to");
+    let worked = ticket(&world, "example/yard", "Zebra worked on", "", None);
+    let quiet = post(&world, "owner", to, None, "Zebra quiet");
+    let unworked = ticket(&world, "example/yard", "Zebra unworked", "", None);
+    at(50);
+    post(&world, "surveyor", None, Some(quiet), "Then this.");
+    at(40);
+    noted(unworked, 1);
+    at(60);
+    let root_latest = post(&world, "owner", to, None, "Zebra before the step");
+    at(90);
+    post(&world, "surveyor", None, Some(replied), "The latest.");
+    at(80);
+    noted(worked, 1);
+    // The clock is set back, and both go on.
+    at(10);
+    post(&world, "surveyor", None, Some(replied), "Written last.");
+    noted(worked, 2);
+    // A root is its thread's latest when every reply has an earlier time.
+    at(-10);
+    post(
+        &world,
+        "surveyor",
+        None,
+        Some(root_latest),
+        "Before the root.",
+    );
+
+    let page = search(&world, "q=zebra");
+    let order = [
+        replied.to_string(),
+        worked.to_string(),
+        root_latest.to_string(),
+        quiet.to_string(),
+        unworked.to_string(),
+    ];
+    assert_eq!(ids(&page), order);
+}
+
 #[test]
 fn an_unsubscribed_thread_and_a_hidden_channels_thread_are_found() {
     let world = world("search-hidden", Duration::from_secs(5));

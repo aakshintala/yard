@@ -64,10 +64,13 @@ pub enum BoardHit {
 /// `hit` is each post holding a word. A post of a standing topic is in the
 /// message thread its `reply_to` reaches, as the Direct read has it: `up`
 /// walks there from each hit, and `down` walks a thread's replies for its
-/// latest time, so no other post of the standing topic is read. Any other
-/// thread's latest post is `topic_last.last_id`, and a ticket's latest
-/// event the last of `events_ticket`, so neither's history is read to rank
-/// it. The `down` walk is the exception D-1324-2 records (console-api.md).
+/// latest time, so no other post of the standing topic is read; D-1324-2
+/// records that walk as an exception (console-api.md). The latest time of
+/// any other thread is its root's or one seek in `posts_topic_at`, and a
+/// ticket's one seek in `events_ticket_at`, so neither's history is read to
+/// rank it. It is the greatest time, not that of the last one written, which
+/// a clock set back makes earlier. `id > 0` and `seq > 0` are always true:
+/// the two indexes ask for them, so that no other read picks them up.
 const PAGE_SQL: &str = "
 WITH RECURSIVE
 w(i, text_q, title_q) AS (
@@ -113,9 +116,13 @@ down(top, topic, id) AS (
     WHERE +c.topic = d.topic AND c.kind <> 'closed'),
 dated(thread, in_title, last_at) AS (
     SELECT m.thread, m.in_title,
-           (SELECT at FROM posts WHERE id = tl.last_id AND kind NOT IN ('event', 'closed'))
+           (SELECT max(at) FROM (
+                SELECT r.at AS at WHERE r.kind NOT IN ('event', 'closed')
+                UNION ALL
+                SELECT (SELECT max(p.at) FROM posts p INDEXED BY posts_topic_at
+                        WHERE p.topic = r.id AND p.kind NOT IN ('event', 'closed')
+                          AND p.id > 0)))
     FROM matched m CROSS JOIN posts r ON r.id = m.thread
-    CROSS JOIN topic_last tl ON tl.root = r.id
     WHERE r.topic IS NULL AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
     UNION ALL
     SELECT d.top, m.in_title, max(p.at)
@@ -140,7 +147,8 @@ found(ticket, id, in_title, last_at) AS (
     UNION ALL
     SELECT 1, t.id,
            board_text.rowid IN (SELECT rowid FROM board_text WHERE board_text MATCH :title),
-           coalesce((SELECT at FROM events WHERE ticket_id = t.id ORDER BY seq DESC LIMIT 1),
+           coalesce((SELECT max(e.at) FROM events e INDEXED BY events_ticket_at
+                     WHERE e.ticket_id = t.id AND e.seq > 0),
                     t.created_at)
     FROM board_text JOIN tickets t ON t.id = board_text.rowid / 2
     WHERE :tickets AND board_text MATCH :all AND board_text.rowid % 2 = 1),
