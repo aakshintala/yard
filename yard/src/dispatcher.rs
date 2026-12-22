@@ -205,6 +205,8 @@ pub struct Dispatcher {
     last_output_delete: Option<Duration>,
     /// When the watch last read, on the same clock (`watch`).
     last_watch: Option<Duration>,
+    /// Last periodic refresh of externally closed and reopened PRs.
+    last_pr_refresh: Option<Duration>,
     /// When each connected host's free-lane count last rose from 0, as the
     /// end of a tick or the watch saw it; no entry while the host is full or
     /// out of `[hosts]` (t-1235).
@@ -282,6 +284,7 @@ impl Dispatcher {
             last_span_delete: None,
             last_output_delete: None,
             last_watch: None,
+            last_pr_refresh: None,
             lanes_free_since: HashMap::new(),
             idle_pending: BTreeSet::new(),
             idle_ready: BTreeSet::new(),
@@ -545,6 +548,7 @@ impl Dispatcher {
         self.group_failures();
         self.read_hosts();
         self.read_serving();
+        self.refresh_ticket_prs();
         self.watch();
         // Idle alerts wait for the claim attempt below.
         // A harness wait on a host whose worker is not connected cannot be

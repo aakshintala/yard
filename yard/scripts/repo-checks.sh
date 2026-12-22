@@ -14,6 +14,7 @@
 #   leak-scan    `leak_scan`, below, on harness/tests/streams
 #   deploy       the systemd units, the Mac's launchd plists and
 #                deploy/INSTALL.md say what yardd and the workers need
+#   release      the release jobs and their push-to-main conditions remain in CI
 #   briefs       the briefs carry the phrases their jobs depend on
 #   fixtures     each GitHub fixture is replayed by a test in replay.rs
 #   hermetic     scripts/hermetic.sh, the hermetic-test lint (its header owns
@@ -184,7 +185,7 @@ if [ ! -d yard/scripts ]; then
   exit 2
 fi
 
-all="merge-check leak-scan deploy briefs fixtures hermetic features"
+all="merge-check leak-scan deploy release briefs fixtures hermetic features"
 checks="${*:-$all}"
 for name in $checks; do
   case " $all " in
@@ -779,6 +780,7 @@ for name in $checks; do
     merge-check) check_merge_check || status=$? ;;
     leak-scan) check_leak_scan || status=$? ;;
     deploy) check_deploy || status=$? ;;
+    release) python3 yard/scripts/check-release-workflow.py .github/workflows/yard.yml || status=$? ;;
     briefs) check_briefs || status=$? ;;
     fixtures) check_fixtures || status=$? ;;
     hermetic) check_hermetic || status=$? ;;

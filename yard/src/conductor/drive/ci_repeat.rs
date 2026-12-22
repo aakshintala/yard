@@ -51,7 +51,21 @@ impl Conductor<'_> {
                 .failed_logs(&ticket.repo, commit)?,
             false => Vec::new(),
         };
-        Ok(failure_ids(&failed, &logs, pattern.as_ref()))
+        let verdict = if self.settings().ci_verdict().is_some()
+            && failed
+                .iter()
+                .any(|check| check.name == "yard/ci" && check.run.is_none())
+        {
+            self.last_verdict(ticket.id, commit)?
+        } else {
+            None
+        };
+        Ok(failure_ids(
+            &failed,
+            &logs,
+            pattern.as_ref(),
+            verdict.as_ref(),
+        ))
     }
 }
 
@@ -65,9 +79,55 @@ fn failure_ids(
     failed: &[&Check],
     logs: &[FailedLog],
     pattern: Option<&FailedTestPattern>,
+    verdict: Option<&Posted>,
 ) -> Vec<String> {
     let mut failures: Vec<String> = Vec::new();
     for check in failed {
+        if check.name == "yard/ci"
+            && check.run.is_none()
+            && let Some(verdict) = verdict
+        {
+            for entry in &verdict.new {
+                let test = verdict
+                    .failures
+                    .tests
+                    .iter()
+                    .chain(&verdict.failures.flaky)
+                    .find(|test| {
+                        entry
+                            .strip_suffix(crate::conductor::verdict::FIXES_MAIN_TARGET)
+                            .unwrap_or(entry)
+                            == test.to_string()
+                    });
+                let id = if let Some(test) = test {
+                    test.test.clone()
+                } else if crate::conductor::verdict::is_stale_quarantine(entry) {
+                    entry.clone()
+                } else {
+                    let job = [
+                        " ended ",
+                        " uploaded no ",
+                        ": binary ",
+                        ": ",
+                        " failed with ",
+                    ]
+                    .iter()
+                    .find_map(|separator| entry.split_once(separator).map(|(job, _)| job))
+                    .unwrap_or(entry);
+                    if job.contains('/') {
+                        format!("job:{job}")
+                    } else {
+                        continue;
+                    }
+                };
+                if !failures.contains(&id) {
+                    failures.push(id);
+                }
+            }
+            if !failures.is_empty() {
+                continue;
+            }
+        }
         let mut named = false;
         let mut workflow = "";
         for FailedLog {
@@ -124,6 +184,65 @@ mod tests {
     use crate::ports::github::RunAttempt;
 
     #[test]
+    fn laid_over_verdict_failure_repeats_the_named_test() {
+        // A stale PR read left the real check pending, so lay_over added this
+        // run-less failure even though the verdict named worker::test.
+        let mut check = failed_check("yard/ci", 1);
+        check.run = None;
+        let test = crate::conductor::verdict::TestId {
+            workflow: "yard".into(),
+            job: "check".into(),
+            binary: "yard".into(),
+            test: "worker::test".into(),
+        };
+        let verdict = Posted {
+            new: vec![test.to_string()],
+            failures: crate::conductor::verdict::Failures {
+                tests: vec![test],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let failures = failure_ids(&[&check], &[], None, Some(&verdict));
+        let facts = Facts {
+            ci_merged_failure: Some((CommitSha("old".into()), vec!["worker::test".into()])),
+            ..Facts::default()
+        };
+        assert!(
+            repeated(&facts, &failures).is_some(),
+            "the verdict's named failure should repeat, got {failures:?}"
+        );
+    }
+
+    #[test]
+    fn laid_over_verdict_records_tests_jobs_and_empty_fallback() {
+        let mut check = failed_check("yard/ci", 1);
+        check.run = None;
+        let test = crate::conductor::verdict::TestId {
+            workflow: "yard".into(),
+            job: "check".into(),
+            binary: "yard".into(),
+            test: "worker::test".into(),
+        };
+        let verdict = Posted {
+            new: vec![test.to_string(), "yard/lint ended failure".into()],
+            failures: crate::conductor::verdict::Failures {
+                tests: vec![test],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            failure_ids(&[&check], &[], None, Some(&verdict)),
+            ["worker::test", "job:yard/lint"]
+        );
+        assert_eq!(
+            failure_ids(&[&check], &[], None, Some(&Posted::default())),
+            ["job:yard/ci"]
+        );
+    }
+
+    #[test]
     fn a_failure_is_not_merged_twice_after_a_reroot_loses_the_first_merge() {
         let before = CommitSha("old".into());
         let facts = Facts {
@@ -162,17 +281,19 @@ mod tests {
     #[test]
     fn a_failure_naming_no_test_is_the_workflow_s_job_and_two_workflows_stay_two() {
         let build = failed_check("build", 1);
-        let first = failure_ids(&[&build], &[log(1, "A", "build", "error")], None);
+        let first = failure_ids(&[&build], &[log(1, "A", "build", "error")], None, None);
         assert_eq!(first, ["job:A/build"]);
         let again = failure_ids(
             &[&failed_check("build", 5)],
             &[log(5, "A", "build", "")],
+            None,
             None,
         );
         assert_eq!(again, first, "the same workflow's job repeats");
         let other = failure_ids(
             &[&failed_check("build", 6)],
             &[log(6, "B", "build", "")],
+            None,
             None,
         );
         assert_eq!(other, ["job:B/build"]);
@@ -190,7 +311,7 @@ mod tests {
             log(2, "B", "test", "no test line"),
         ];
         assert_eq!(
-            failure_ids(&[&a, &b], &logs, None),
+            failure_ids(&[&a, &b], &logs, None, None),
             ["a::one", "job:B/test"]
         );
     }
@@ -203,7 +324,7 @@ mod tests {
         let line = "quarantine-skips: error: scripts/quarantine/app/ui::x names no test \
                     in the app workspace; rename it to the test's new full name or delete it";
         assert_eq!(
-            failure_ids(&[&app], &[log(3, "app", "app", line)], None),
+            failure_ids(&[&app], &[log(3, "app", "app", line)], None, None),
             ["stale quarantine entry scripts/quarantine/app/ui::x"]
         );
     }
