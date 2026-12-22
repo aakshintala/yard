@@ -518,6 +518,15 @@ pub enum ToolsCommand {
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum BackupCommand {
+    /// Make a backup at once and push it to every `[service] backup_push`
+    /// destination, due or not; wait, and print each push's result. Exit 1
+    /// when the backup or a push fails, or one is already running.
+    Now,
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DeployCommand {
     /// Deploy yardd and every worker from the commit `pick` prints: fetch on
     /// every host, drain, yardd, workers, caps restored. yardd runs it and

@@ -18,17 +18,21 @@ use super::stub::Stub;
 use super::{Device, Screen, State, field, mark, needs, open_about};
 use crate::client::inbox::Unread;
 use crate::client::nav::{self, Nav};
-use crate::client::needs_you::{NeedsYou, Owed};
+use crate::client::needs_you::NeedsYou;
 use crate::client::topics::Channel;
 use crate::profile;
 
 mod reads;
+pub use reads::{EVERY, refresh};
 pub(super) use reads::{
     foreground, inbox_pulled, pull_inbox_read, pull_read, pulled, tick, tick_nav, title_moved,
 };
-pub use reads::{EVERY, refresh};
+mod rows;
 #[cfg(test)]
 use reads::{OUT_LIMIT, TRIES, backoff, begin_pull};
+use rows::count;
+pub use rows::owed_row;
+pub(super) use rows::{heading, list_row, owed_entry, owed_parts, press_row};
 
 pub struct Home {
     pub origin: String,
@@ -419,51 +423,6 @@ fn header(home: &Home, phone: bool, k: &Kit) -> El {
     col().w_full().px(16.0).pt(pt).pb(8.0).child(top)
 }
 
-/// A row that opens what it names.
-pub(super) fn press_row(key: String, label: String, open: impl Fn(&mut State) + 'static) -> El {
-    list_row(key, label).on_press(open)
-}
-
-/// The shared full-width list row, with its action attached by the caller.
-pub(super) fn list_row(key: String, label: String) -> El {
-    row()
-        .key(key)
-        .w_full()
-        .px(16.0)
-        .py(8.0)
-        .gap(10.0)
-        .center_y()
-        .role("button")
-        .label(label)
-}
-
-fn count(n: u32, k: &Kit) -> El {
-    text(n.to_string())
-        .font(k.ty.small_medium)
-        .color(k.c.text_base)
-}
-
-pub(super) fn heading(words: &str, k: &Kit) -> El {
-    text(words.to_owned())
-        .font(k.ty.small_medium)
-        .color(k.c.text_faint)
-        .px(16.0)
-        .pt(16.0)
-        .pb(4.0)
-}
-
-/// One owed thread: the asker's mark, the title, "<Role> in <channel>" and the time. Opens the
-/// thread.
-pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
-    owed(t, nav, None, false, k)
-}
-
-/// [`owed_row`] as Inbox draws it: the title in full, wrapped and never cut.
-/// `line` goes under the title.
-pub(super) fn owed_entry(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> El {
-    owed(t, nav, line, true, k)
-}
-
 /// What a press on a row of a role's Direct conversation opens: the thread inside it that holds
 /// the post, else the conversation, scrolled to the post `last` when it is a top-level message
 /// (app.md, Inbox rows; t-1169).
@@ -487,142 +446,6 @@ pub(super) fn open_direct(
             }
         }),
     }
-}
-
-fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
-    if t.park() {
-        return park_row(t, k);
-    }
-    let id = t.id;
-    let title = t.title.clone();
-    let open: Box<dyn Fn(&mut State)> = match t.direct() {
-        Some(role) => open_direct(role.to_owned(), t.direct_thread.clone(), t.last_id),
-        None => Box::new(move |st: &mut State| {
-            let Some(origin) = find(st).map(|h| h.origin.clone()) else {
-                return;
-            };
-            super::places::route(st, id, |st| {
-                super::thread::open(st, origin, id, title.clone())
-            })
-        }),
-    };
-    let shown = match t.direct() {
-        Some(role) => t
-            .direct_thread
-            .as_ref()
-            .map_or_else(|| name(role), |d| d.title.clone()),
-        None => t.title.clone(),
-    };
-    let named = t.title.clone();
-    let right = t.title.clone();
-    press_row(format!("owed-{id}"), shown, open)
-        // A long press or a right click opens the thread's ⋯; rows in lists have no swipe
-        // (console-api.md, app.md).
-        .on_long_press(
-            move |st: &mut State, e: rune::PointerEvent, _tx: &mut rune::Tx| {
-                super::thread::menu::open_at(st, id, named.clone(), [e.window_x, e.window_y])
-            },
-        )
-        .on_secondary_press(
-            move |st: &mut State, p: rune::PointerPress, _tx: &mut rune::Tx| {
-                super::thread::menu::open_at(st, id, right.clone(), [p.x, p.y])
-            },
-        )
-        .center_y()
-        .children(owed_parts(t, nav, false, full, line, k))
-}
-
-/// An owed row's parts: the mark, the title over "<Role> in <channel>" and `line` under them,
-/// and the time. A `dim` row draws its title in the secondary colour.
-pub(super) fn owed_parts(
-    t: &Owed,
-    nav: &Nav,
-    dim: bool,
-    full: bool,
-    line: Option<El>,
-    k: &Kit,
-) -> [El; 3] {
-    let title = if dim { k.c.text_muted } else { k.c.text_base };
-    let shown = match t.direct() {
-        Some(role) => t
-            .direct_thread
-            .as_ref()
-            .map_or_else(|| name(role), |d| d.title.clone()),
-        None => t.title.clone(),
-    };
-    let title_text = text(shown).font(k.ty.ui).color(title);
-    let title_text = if full {
-        title_text.wrap()
-    } else {
-        title_text.fit(k)
-    };
-    [
-        mark::view(
-            nav.mark(&t.asked_by),
-            nav.picture(&t.asked_by),
-            &t.asked_by,
-            24.0,
-            false,
-            k,
-        ),
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(title_text)
-            .child(
-                text(match t.direct() {
-                    Some(_) => format!("{} in Direct", name(&t.asked_by)),
-                    None => format!(
-                        "{} in {}",
-                        name(&t.asked_by),
-                        channel(nav, t.work.as_deref())
-                    ),
-                })
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .fit(k),
-            )
-            .children(line),
-        text(super::when(t.last_at))
-            .font(k.ty.small)
-            .color(k.c.text_faint),
-    ]
-}
-
-/// A park the owner takes: no asker, no thread. The title, why it stopped and
-/// when; it opens the ticket's page.
-fn park_row(t: &Owed, k: &Kit) -> El {
-    let ticket = t.ticket.clone().unwrap_or_default();
-    let key = format!("owed-park-{ticket}");
-    let open_ticket = ticket.clone();
-    let open = move |st: &mut State| super::ticket::open(st, open_ticket.clone());
-    let reason = t.reason.clone().unwrap_or_default();
-    press_row(key, t.title.clone(), open)
-        .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(t.title.clone())
-                        .font(k.ty.ui)
-                        .color(k.c.text_base)
-                        .fit(k),
-                )
-                .child(
-                    text(format!("{ticket} parked: {reason}"))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .fit(k),
-                ),
-        )
-        .child(
-            text(super::when(t.since.unwrap_or(0)))
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
 }
 
 /// Drops an Inbox tap still waiting on Home's read: the owner chose another tab, and the read
