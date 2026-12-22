@@ -1480,6 +1480,13 @@ impl Console {
         timing::mark("models");
         let roles_running = topics::roles_running(&store)?;
         timing::mark("roles running");
+        let draining = match store.deploy()? {
+            Some(deploy) if deploy.step == crate::store::DeployStep::Drain => {
+                json!({"jobs": store.jobs_a_drain_waits_for()?})
+            }
+            _ => Value::Null,
+        };
+        timing::mark("draining");
         let backup_at = newest_backup(&config.service.backup_dir).map(|at| at.0);
         let db_bytes = store.db_bytes()?;
         timing::mark("backup and size");
@@ -1514,6 +1521,7 @@ impl Console {
             "version": crate::worker::protocol::VERSION,
             "up_since": up_since,
             "deployed": run.map_or(Value::Null, |run| json!({"at": run.deployed_at.0})),
+            "draining": draining,
             "db_bytes": db_bytes,
             "silent": silent,
             "start_command": config.start_command(),

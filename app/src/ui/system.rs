@@ -353,7 +353,9 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::fixtures::system::SYSTEM;
     use serde_json::{Value, json};
-    use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_settled, kept, runtime, texts, until};
+    use crate::ui_tests::{
+        KEPT, PHONE, WIDE, compare, has, home_settled, kept, runtime, texts, until,
+    };
 
     fn settled(st: &State) -> bool {
         match st.top() {
@@ -422,6 +424,116 @@ mod tests {
 
     fn nested(a: &Frame, b: &Frame) -> bool {
         a.path.starts_with(&format!("{}/", b.path)) || b.path.starts_with(&format!("{}/", a.path))
+    }
+
+    /// Whether each dot under the element keyed `row` is filled, in the order drawn, read from the
+    /// render: a filled dot's middle is not the colour of the card beside it, and a ring's is.
+    fn filled(rt: &mut rune::Runtime<State>, row: &str) -> Vec<bool> {
+        let all = rt.elements();
+        let one = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+        let screen = one("kit-root").rect;
+        let dots = frames_under(&all, one(row));
+        let (w, h, rgba) = rt.capture_subtree_pixels("kit-root").unwrap().to_rgba().unwrap();
+        let scale = w as f32 / screen[2];
+        let pixel = |x: f32, y: f32| {
+            let (x, y) = ((x * scale) as u32, (y * scale) as u32);
+            assert!(x < w && y < h, "a dot of {row} is off the screen");
+            let at = ((y * w + x) * 4) as usize;
+            [rgba[at], rgba[at + 1], rgba[at + 2]]
+        };
+        dots.iter()
+            .filter(|f| (f.rect[2] - 8.0).abs() < 0.5 && (f.rect[3] - 8.0).abs() < 0.5)
+            .map(|f| {
+                let [x, y, ..] = f.rect;
+                // The dots are 3 points apart, so 1.5 before one is the card.
+                pixel(x + 4.0, y + 4.0) != pixel(x - 1.5, y + 4.0)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn everything_in_use_above_the_limit_is_a_filled_dot() {
+        let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
+        let limits = [
+            // Each resource in use above its limit, on one host.
+            (0, "lanes", 7, 0),
+            (0, "builds", 3, 1),
+            (0, "jobs", 4, 0),
+            // And below it on the other, so that a ring is told from a filled dot.
+            (1, "lanes", 1, 3),
+            (1, "builds", 2, 3),
+            (1, "jobs", 0, 2),
+        ];
+        for (host, what, used, limit) in limits {
+            system["hosts"][host][what] = json!(limit);
+            system["hosts"][host][format!("{what}_busy")] = json!(used);
+        }
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/system", system.to_string());
+        let mut rt = home(&fake, WIDE);
+        rt.update(|st, _| open(st));
+        until(&mut rt, settled);
+        rt.frame(1.0 / 60.0);
+        rt.update(|_, tx| tx.scroll_into_view_in("system-list", "system-machines"));
+        // Let what fades in finish.
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        for (host, what, used, limit) in limits {
+            let row = format!("machine-{}-row-{what}", ["box", "mac"][host]);
+            let mut expected = vec![true; used];
+            expected.resize(used.max(limit), false);
+            assert_eq!(filled(&mut rt, &row), expected, "{row}: {used} in use, limit {limit}");
+        }
+    }
+
+    #[test]
+    fn a_limit_of_0_reads_off_only_with_nothing_in_use() {
+        let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
+        let host = &mut system["hosts"][0];
+        (host["lanes"], host["lanes_busy"]) = (json!(0), json!(1));
+        (host["builds"], host["builds_busy"]) = (json!(0), json!(0));
+        host["waiting"]["lanes"] = json!(0);
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/system", system.to_string());
+        let mut rt = home(&fake, WIDE);
+        rt.update(|st, _| open(st));
+        until(&mut rt, settled);
+        rt.frame(1.0 / 60.0);
+        let all = rt.elements();
+        let one = |key: &str| all.iter().find(|e| e.key.as_deref() == Some(key)).unwrap();
+        let off = |row: &str| frames_under(&all, one(row)).iter().any(|f| f.name == "Off");
+        assert!(off("machine-box-row-builds") && !off("machine-box-row-lanes"));
+        let name = |key: &str| one(key).label.as_deref();
+        assert_eq!(name("machine-box-lanes"), Some("1 lane in use, limit 0"));
+        assert_eq!(name("machine-box-builds"), Some("0 builds in use, limit 0"));
+    }
+
+    #[test]
+    fn a_draining_deploy_is_drawn() {
+        let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
+        // Two checks beside the 4 jobs in the hosts' job slots.
+        system["draining"] = json!({"jobs": 6});
+        for host in system["hosts"].as_array_mut().unwrap() {
+            for limit in ["lanes", "builds", "jobs"] {
+                host[limit] = json!(0);
+            }
+        }
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/system", system.to_string());
+        for (size, part, name) in [
+            (PHONE, "system-attention", "system-draining-phone-light-attention"),
+            (PHONE, "system-machines", "system-draining-phone-light-machines"),
+            (WIDE, "system-machines", "system-draining-mac-light-machines"),
+        ] {
+            let mut rt = home(&fake, size);
+            rt.update(|st, _| open(st));
+            until(&mut rt, super::super::system_tests::settled);
+            rt.frame(1.0 / 60.0);
+            rt.update(move |_, tx| tx.scroll_into_view_in("system-list", part));
+            rt.frame(1.0 / 60.0);
+            compare(&mut rt, name);
+        }
     }
 
     #[test]
