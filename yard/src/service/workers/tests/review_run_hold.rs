@@ -55,6 +55,7 @@ fn the_review_worker_s_kept_slot_run_hold_is_restored_when_it_registers() {
         clones: PathBuf::from("clones"),
         worktrees: PathBuf::from("review"),
         guards: Some(vec![key.clone()]),
+        update: None,
         jobs: Vec::new(),
         pinned: false,
         tools: None,

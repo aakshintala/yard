@@ -3,7 +3,8 @@
 //!
 //! - [`Settings::load`]: the four `[console] apns_*` settings and the key
 //!   file. While a setting is unset, or the key file is readable by its
-//!   group or others, nothing goes to the app and [`Settings::load`] gives
+//!   group or others (save a root-owned credential, see [`mode_allows`]),
+//!   nothing goes to the app and [`Settings::load`] gives
 //!   the one line the Notifications sheet and System show. The line names
 //!   settings, never the key's path or contents.
 //! - [`Tokens`]: the signed token each request carries, renewed
@@ -124,6 +125,20 @@ pub fn check_token(token: &str) -> Result<(), String> {
     }
 }
 
+/// Whether a key file with `mode`, owned by uid `owner`, may be read (t-1422).
+/// Every file needs no group or other bits. A file directly in the
+/// credentials directory that root owns is the exception: systemd gives a
+/// `User=` service its `LoadCredential=` file that way, and the ACL that lets
+/// the service read it shows in the group bits (0440). Such a file is taken
+/// while others have no access and group cannot write.
+pub fn mode_allows(mode: u32, owner: u32, in_credentials: bool) -> bool {
+    let mode = mode & 0o777;
+    if in_credentials && owner == 0 {
+        return mode & 0o007 == 0 && mode & 0o020 == 0;
+    }
+    mode & 0o077 == 0
+}
+
 /// The key that signs every token. Its `Debug` shows nothing of it.
 pub struct ApnsKey {
     pair: EcdsaKeyPair,
@@ -136,14 +151,35 @@ impl std::fmt::Debug for ApnsKey {
 }
 
 impl ApnsKey {
-    /// The key in the file at `path`, an Apple `.p8` file. A file its group
-    /// or others can read is not loaded. The error is the sheet's line and
-    /// names neither the path nor what the file holds.
+    /// The key in the file at `path`, an Apple `.p8` file, with
+    /// `$CREDENTIALS_DIRECTORY` as the directory systemd loads credentials
+    /// into. See [`open_in`].
     pub fn open(path: &Path) -> Result<ApnsKey, String> {
-        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::var_os("CREDENTIALS_DIRECTORY").map(std::path::PathBuf::from);
+        ApnsKey::open_in(path, dir.as_deref())
+    }
+
+    /// [`ApnsKey::open`] with `credentials` as `$CREDENTIALS_DIRECTORY`. A file
+    /// its group or others can read is not loaded, unless [`mode_allows`]
+    /// accepts it for being a root-owned credential. The error is the
+    /// sheet's line and names neither the path nor what the file holds.
+    pub fn open_in(path: &Path, credentials: Option<&Path>) -> Result<ApnsKey, String> {
+        use std::os::unix::fs::MetadataExt as _;
+        ApnsKey::open_owned(path, credentials, |meta| meta.uid())
+    }
+
+    /// [`ApnsKey::open_in`], with `owner` giving the file's owner: a test that
+    /// does not run as root cannot make a root-owned file.
+    pub(super) fn open_owned(
+        path: &Path,
+        credentials: Option<&Path>,
+        owner: impl Fn(&std::fs::Metadata) -> u32,
+    ) -> Result<ApnsKey, String> {
+        use std::os::unix::fs::PermissionsExt as _;
         let refused = |why: &str| format!("Push to the app is off: [console] apns_key_file {why}");
         let meta = std::fs::metadata(path).map_err(|_| refused("cannot be read"))?;
-        if meta.permissions().mode() & 0o077 != 0 {
+        let in_credentials = credentials.is_some_and(|dir| path.parent() == Some(dir));
+        if !mode_allows(meta.permissions().mode(), owner(&meta), in_credentials) {
             return Err(refused(
                 "can be read by its group or others: make it readable by yardd alone (chmod 600)",
             ));
@@ -237,6 +273,18 @@ pub fn off(config: &Config) -> Option<(String, bool)> {
     let line = Settings::load(config).err()?;
     let refused = line.contains("[console] apns_key_file");
     Some((line, refused))
+}
+
+/// Why push to the app is off, for `yardd`'s status and so `yard doctor`
+/// (D-1422-1): as [`off`], but the key file is tried whatever the other
+/// settings are, and its refusal comes first. [`off`] names the unset
+/// settings without trying the key.
+pub fn off_or_key_refused(config: &Config) -> Option<(String, bool)> {
+    let file = config.console.as_ref()?.apns_key_file.as_ref();
+    match file.and_then(|file| ApnsKey::open(file).err()) {
+        Some(line) => Some((line, true)),
+        None => off(config),
+    }
 }
 
 /// The token in use, kept until [`TOKEN_RENEW`] has passed or the key, its

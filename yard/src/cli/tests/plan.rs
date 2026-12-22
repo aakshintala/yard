@@ -172,6 +172,38 @@ fn plan_verify_runs_on_another_family_than_the_plan() {
     );
 }
 
+/// The planner's own model is on the verify list, the lane's session is the
+/// planner's, and the plan verify node leaves `session` at its default: the
+/// plan is still checked on the other family, in a session of its own,
+/// wherever the planner's model sits.
+#[test]
+fn plan_verify_does_not_run_in_the_planner_s_session() {
+    let planner = entry("model-plan", "family-a");
+    let other = entry("model-verify-b", "family-b");
+    for (name, list) in [
+        ("plan-session-first", vec![planner.clone(), other.clone()]),
+        ("plan-session-last", vec![other, planner]),
+    ] {
+        let world = planned(name, list);
+        drive(&world);
+        let picks = picked(&world);
+        assert_eq!(
+            picks[..2],
+            [
+                (JobKind::Plan, "model-plan".to_string()),
+                (JobKind::PlanVerify, "model-verify-b".to_string())
+            ],
+            "{name}: {picks:?}"
+        );
+        // The lane did hold the planner's session; the check was not in it.
+        assert!(world.store.lane_session(TicketId(1)).unwrap().is_some());
+        let specs = world.jobs.started();
+        assert_eq!(specs[1].kind, JobKind::PlanVerify);
+        assert_eq!(specs[1].lane.session_model, None, "{name}");
+        assert_eq!(specs[1].lane.resume, None, "{name}");
+    }
+}
+
 /// A plan verify that leaves a file in the worktree has it discarded, not
 /// saved as WIP for the build to carry (t-1198).
 #[test]

@@ -74,6 +74,10 @@ pub struct WorkerConfig {
     /// a lease end in milliseconds.
     #[serde(skip, default = "lease_check")]
     pub lease_check: Duration,
+    /// This host's update helper. Not a key of the file: always the default
+    /// but in tests, whose fake helper has a folder of its own.
+    #[serde(skip)]
+    pub helper: crate::update_helper::Helper,
     /// Optional: where this host keeps its tools' versions, one dir each,
     /// written by the worker (`docs/design/worker.md`, section 9). Absent,
     /// or with no `[tools]` in yard.toml, each job starts unpinned.

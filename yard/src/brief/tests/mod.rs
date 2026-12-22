@@ -1470,7 +1470,9 @@ fn a_journal_line_reaches_the_roles_next_brief_on_another_session_and_no_other_r
     assert!(
         journal.contains(&format!(
             "- J-{} A-{} ticket:{}, 1 minute ago: rejected the retry",
-            line.id, line.activation, t1.0
+            line.id,
+            line.activation.unwrap(),
+            t1.0
         )),
         "{journal}"
     );
@@ -1581,7 +1583,7 @@ fn an_old_line_on_this_session_shows_in_the_second_list_when_the_first_is_full()
         rest.starts_with(&format!(
             "- {} A-{} ticket:{}, 3 days ago: holding: surveyor owes",
             old.name(),
-            old.activation,
+            old.activation.unwrap(),
             t1.0
         )),
         "{rest}"

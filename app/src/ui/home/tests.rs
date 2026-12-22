@@ -1,0 +1,873 @@
+use std::sync::Arc;
+
+use rune::Runtime;
+use rune::prefs::Prefs;
+
+use super::*;
+use crate::fixtures::Fake;
+use crate::ui_tests::{KEPT, MAC, PHONE, has, home_settled, kept, read, runtime, until};
+
+#[test]
+fn pull_while_down_shows_busy_and_does_not_start_a_second_read() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = running(&fake);
+    fake.fail_reads("/api/nav", Some(500));
+    rt.update(|st, _| refresh(st));
+    until(&mut rt, |st| health(st) == Some(Health::Down));
+    fake.fail_reads("/api/nav", None);
+    fake.hold_reads("/api/nav");
+    let held = fake.blocked();
+    rt.update(|st, _| refresh(st));
+    until_held(&mut rt, &fake, held);
+    let held = fake.blocked();
+    rt.update(|st, _| {
+        find(st).unwrap().pull.set(-64.0);
+        assert!(pulled(st));
+        assert!(pull_read(st));
+        assert!(!pull_read(st));
+    });
+    until_held(&mut rt, &fake, held);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "pull-spinner"));
+    fake.release_reads();
+    until(&mut rt, |st| health(st).is_none() && !reading(st));
+    assert!(!read(&mut rt, |st| st
+        .screens
+        .iter()
+        .any(|(_, s)| matches!(s, Screen::Home(h) if h.busy))));
+}
+
+#[test]
+fn pull_while_loading_blocked_before_first_frame_reproduces_spinner_race() {
+    let fake = Arc::new(Fake::console());
+    fake.fail_reads("/api/nav", Some(500));
+    fake.hold_reads("/api/nav");
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| {
+        assert!(matches!(find(st).unwrap().read, Read::Loading));
+        assert!(pull_read(st));
+    });
+    let start = std::time::Instant::now();
+    while fake.blocked() == 0 {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+        if fake.blocked() > 0 {
+            break;
+        }
+    }
+    let spinner = has(&rt, "pull-spinner");
+    fake.release_reads();
+    assert!(spinner, "the spinner is missing when the read blocks before the first frame");
+}
+
+#[test]
+fn pull_while_loading_starts_a_read_and_failure_ends_busy() {
+    let fake = Arc::new(Fake::console());
+    fake.fail_reads("/api/nav", Some(500));
+    fake.hold_reads("/api/nav");
+    let before = fake.asked().len();
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| {
+        assert!(matches!(find(st).unwrap().read, Read::Loading));
+        assert!(pull_read(st));
+    });
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+        if fake.blocked() > 0 {
+            break;
+        }
+    }
+    assert!(
+        fake.blocked() > 0,
+        "the pulled read is held before its timer"
+    );
+    assert!(
+        fake.asked().len() > before,
+        "the pull starts a read immediately"
+    );
+    assert!(has(&rt, "pull-spinner"));
+    fake.release_reads();
+    until(&mut rt, |st| fails(st) > 0);
+    assert!(!has(&rt, "pull-spinner"));
+    assert!(!read(&mut rt, |st| st
+        .screens
+        .iter()
+        .any(|(_, s)| matches!(s, Screen::Home(h) if h.busy))));
+}
+
+/// Home read with `prefs`, once its lists land and, from 900 points, a place is open.
+fn opened(prefs: Prefs, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = runtime(&Arc::new(Fake::console()), prefs, size);
+    rt.update(|st, _| refresh(st));
+    until(&mut rt, home_settled);
+    if size.0 >= super::super::WIDE {
+        until(&mut rt, |st| st.depth() > 1);
+    }
+    rt
+}
+
+fn place(rt: &mut Runtime<State>) -> String {
+    read(rt, |st| match st.top() {
+        Screen::Channel(c) => c.place.title(),
+        Screen::System(_) => "System".into(),
+        Screen::Stub(_) => "stub".into(),
+        Screen::Tickets(_) => "tickets".into(),
+        Screen::Reports(_) => "reports".into(),
+        Screen::Home(_) => "Home".into(),
+        _ => "other".into(),
+    })
+}
+
+fn kept_place(rt: &mut Runtime<State>) -> Option<String> {
+    read(rt, |st| st.prefs.get::<String>(PLACE))
+}
+
+#[test]
+fn the_phone_lists_six_channels_unread_first_then_more_channels_and_fewer_channels() {
+    let mut rt = opened(kept(KEPT), PHONE);
+    rt.update(|st, _| {
+        let Some(Home {
+            read: Read::Ready(l),
+            ..
+        }) = find(st)
+        else {
+            panic!("read")
+        };
+        for (i, unread) in [0, 0, 3].into_iter().enumerate() {
+            l.nav.works.push(crate::client::nav::Work {
+                slug: format!("w{i}"),
+                name: format!("W{i}"),
+                kind: "work".into(),
+                open: 0,
+                needs_you: 0,
+                unread,
+                last_at: Some(i as i64),
+                hidden: false,
+            });
+        }
+    });
+    rt.frame(1.0 / 60.0);
+    let rows = |rt: &Runtime<State>| {
+        rt.elements()
+            .into_iter()
+            .filter(|e| !e.exiting)
+            .filter_map(|e| e.key)
+            .filter(|k| k.starts_with("channel-"))
+            .collect::<Vec<_>>()
+    };
+    let first = rows(&rt);
+    assert_eq!(first.len(), 6, "{first:?}");
+    assert!(
+        has(&rt, "channel-w2") && !has(&rt, "channel-w0"),
+        "the unread one is in the six: {first:?}"
+    );
+    assert!(crate::ui_tests::texts(&rt).contains(&"More channels".to_string()));
+    rt.click("channels-more");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rows(&rt).len(), 9);
+    assert!(crate::ui_tests::texts(&rt).contains(&"Fewer channels".to_string()));
+    rt.click("channels-more");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(rows(&rt), first, "Fewer channels cuts to the same six");
+}
+
+#[test]
+fn the_phone_orders_channels_needs_you_or_unread_first_then_by_latest_post() {
+    let mut rt = opened(kept(KEPT), PHONE);
+    rt.update(|st, _| {
+        let Some(Home {
+            read: Read::Ready(l),
+            ..
+        }) = find(st)
+        else {
+            panic!("read")
+        };
+        l.nav.general.unread = 0;
+        l.nav.general.needs_you = 0;
+        l.nav.general.last_at = Some(0);
+        l.nav.works.clear();
+        // (slug, needs_you, unread, last_at)
+        for (slug, needs_you, unread, last) in [
+            ("a", 0, 0, 1),
+            ("b", 2, 0, 5),
+            ("c", 0, 4, 3),
+            ("d", 0, 0, 9),
+            ("e", 0, 0, 8),
+            ("f", 0, 0, 7),
+            ("g", 0, 0, 6),
+        ] {
+            l.nav.works.push(crate::client::nav::Work {
+                slug: slug.into(),
+                name: slug.to_uppercase(),
+                kind: "work".into(),
+                open: 0,
+                needs_you,
+                unread,
+                last_at: Some(last),
+                hidden: false,
+            });
+        }
+    });
+    rt.frame(1.0 / 60.0);
+    let rows: Vec<String> = rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting)
+        .filter_map(|e| e.key)
+        .filter(|k| k.starts_with("channel-"))
+        .collect();
+    // b is promoted by needs-you alone, c by unread; then the rest by latest post.
+    assert_eq!(
+        rows,
+        [
+            "channel-b",
+            "channel-c",
+            "channel-d",
+            "channel-e",
+            "channel-f",
+            "channel-g"
+        ]
+    );
+}
+
+#[test]
+fn the_mac_opens_general_on_first_run_and_the_phone_opens_home() {
+    let mut rt = opened(kept(KEPT), MAC);
+    assert_eq!(place(&mut rt), "General");
+    assert!(has(&rt, "main") && !has(&rt, "needs-list"), "not Needs you");
+    let mut rt = opened(kept(KEPT), PHONE);
+    assert_eq!(place(&mut rt), "Home");
+}
+
+#[test]
+fn the_mac_opens_the_place_last_open_or_general_when_it_is_gone() {
+    for (kept_as, shown) in [
+        ("role:surveyor", "Surveyor"),
+        ("work:eval", "Eval"),
+        ("system", "System"),
+        ("work:no-such-work", "General"),
+        ("role:no-such-role", "General"),
+    ] {
+        let mut prefs = kept(KEPT);
+        prefs.set(PLACE, kept_as).unwrap();
+        let mut rt = opened(prefs, MAC);
+        assert_eq!(place(&mut rt), shown, "{kept_as}");
+    }
+}
+
+#[test]
+fn a_place_opened_is_kept_and_so_are_the_stubs_tickets_and_reports() {
+    let mut rt = opened(kept(KEPT), MAC);
+    assert_eq!(kept_place(&mut rt).as_deref(), Some("general"));
+    crate::ui_tests::tap(&mut rt, "channel-eval");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(kept_place(&mut rt).as_deref(), Some("work:eval"));
+    rt.update(|_, tx| tx.scroll_into_view_in("home-list", "home-system"));
+    rt.frame(1.0 / 60.0);
+    crate::ui_tests::tap(&mut rt, "home-system");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(kept_place(&mut rt).as_deref(), Some("system"));
+    for (key, name) in [("home-reports", "Reports"), ("home-tickets", "Tickets")] {
+        rt.update(move |_, tx| tx.scroll_into_view_in("home-list", key));
+        rt.frame(1.0 / 60.0);
+        crate::ui_tests::tap(&mut rt, key);
+        rt.frame(1.0 / 60.0);
+        assert_eq!(place(&mut rt), name.to_lowercase());
+        assert_eq!(
+            kept_place(&mut rt).as_deref(),
+            Some(name.to_lowercase().as_str())
+        );
+    }
+}
+
+#[test]
+fn the_mac_opens_tickets_or_reports_when_that_was_the_last_place() {
+    for kept_as in ["tickets", "reports"] {
+        let mut prefs = kept(KEPT);
+        prefs.set(PLACE, kept_as).unwrap();
+        let mut rt = opened(prefs, MAC);
+        assert_eq!(place(&mut rt), kept_as);
+    }
+}
+
+#[test]
+fn a_failed_needs_you_read_keeps_inbox_as_the_place_to_open() {
+    use crate::ui_tests::{Console, unedited};
+    let console = Console::new(unedited);
+    console.fail(&["/api/needs-you"]);
+    let mut prefs = kept(KEPT);
+    prefs.set(PLACE, "inbox").unwrap();
+    let mut rt = crate::ui_tests::headless(
+        super::super::app(
+            Arc::clone(&console) as _,
+            prefs,
+            crate::ui_tests::device(MAC, crate::profile::Profile::None),
+        ),
+        MAC,
+    );
+    rt.frame(0.0);
+    rt.update(|st, _| refresh(st));
+    until(&mut rt, home_settled);
+    until(&mut rt, |st| st.depth() > 1);
+    assert_eq!(place(&mut rt), "General");
+    assert_eq!(kept_place(&mut rt).as_deref(), Some("inbox"));
+}
+
+#[test]
+fn settings_opened_before_the_lists_land_leaves_the_kept_place_for_back() {
+    let mut prefs = kept(KEPT);
+    prefs.set(PLACE, "system").unwrap();
+    let fake = Arc::new(Fake::console());
+    // The nav waits until Settings is open: a read that landed before the tap would open
+    // the kept place first, and Settings would replace it (t-1172).
+    fake.hold_reads("/api/nav");
+    let mut rt = runtime(&fake, prefs, MAC);
+    rt.update(|st, _| refresh(st));
+    crate::ui_tests::tap(&mut rt, "side-settings");
+    assert!(
+        read(&mut rt, |st| matches!(st.top(), Screen::Settings(_))),
+        "Settings is open before the lists land"
+    );
+    fake.release_reads();
+    until(&mut rt, home_settled);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(place(&mut rt), "other", "Settings is still open");
+    rt.update(|st, _| super::super::back(st));
+    until(&mut rt, |st| st.depth() > 1);
+    assert_eq!(place(&mut rt), "System");
+}
+
+#[test]
+fn the_nav_draws_while_needs_you_and_the_inbox_are_still_held_back() {
+    let fake = Arc::new(Fake::console());
+    // The two optional reads hang: the nav alone must land and settle Home (t-1189, F-5460).
+    fake.hold_reads("/api/needs-you");
+    fake.hold_reads_also("/api/inbox");
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| refresh(st));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Ready(_))),
+    );
+    assert!(
+        read(&mut rt, |st| matches!(
+            st.top(),
+            Screen::Home(h) if matches!(h.read, Read::Ready(_))
+        )),
+        "the nav's lists are drawn without the other two reads"
+    );
+    assert!(has(&rt, "home-health"));
+    assert!(read(&mut rt, |st| !home_settled(st)));
+    fake.release_reads();
+    until(&mut rt, home_settled);
+}
+
+#[test]
+fn pull_remains_busy_until_held_parts_land() {
+    for inbox in [false, true] {
+        for path in ["/api/needs-you", "/api/inbox"] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = runtime(&fake, kept(KEPT), PHONE);
+            rt.update(|st, _| refresh(st));
+            until(&mut rt, home_settled);
+            fake.hold_reads(path);
+            rt.update(|st, _| assert!(begin_pull(st, inbox)));
+            until(&mut rt, |st| matches!(st.top(), Screen::Home(h)
+                if h.reading.is_none() && (h.needs_pending || h.unread_pending)));
+            assert!(read(&mut rt, |st| matches!(st.top(), Screen::Home(h)
+                if if inbox { h.inbox_busy } else { h.busy })));
+            rt.update(|st, _| assert!(!begin_pull(st, inbox)));
+            fake.release_reads();
+            until(&mut rt, home_settled);
+            assert!(read(&mut rt, |st| matches!(st.top(), Screen::Home(h)
+                if !h.busy && !h.inbox_busy)));
+        }
+    }
+}
+
+#[test]
+fn pending_parts_are_not_superseded_by_the_scheduled_tick() {
+    for path in ["/api/needs-you", "/api/inbox"] {
+        let fake = Arc::new(Fake::console());
+        fake.hold_reads(path);
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, |st| {
+            matches!(st.top(), Screen::Home(h)
+            if matches!(h.read, Read::Ready(_)) && h.reading.is_none()
+                && (h.needs_pending || h.unread_pending))
+        });
+        until_held(&mut rt, &fake, 0);
+        let attempt = read(&mut rt, |st| st.attempt);
+        rt.frame(EVERY + 0.5);
+        let after = read(&mut rt, |st| st.attempt);
+        fake.release_reads();
+        assert_eq!(after, attempt, "{path} must finish before the next pass");
+        until(&mut rt, home_settled);
+    }
+}
+
+#[test]
+fn mac_home_shows_loading_while_needs_you_is_pending() {
+    let fake = Arc::new(Fake::console());
+    fake.hold_reads("/api/needs-you");
+    let mut rt = runtime(&fake, kept(KEPT), MAC);
+    rt.update(|st, _| {
+        find(st).unwrap().opened = true;
+        refresh(st);
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Ready(_))),
+    );
+    rt.frame(1.0 / 60.0);
+    let words = crate::ui_tests::texts(&rt);
+    assert!(words.iter().any(|s| s == "Loading"), "{words:?}");
+    assert!(
+        !words.iter().any(|s| s == "Could not read Needs you"),
+        "{words:?}"
+    );
+    fake.release_reads();
+}
+
+#[test]
+fn inbox_waits_for_unread_without_showing_a_failure() {
+    let fake = Arc::new(Fake::console());
+    fake.hold_reads("/api/inbox");
+    let mut rt = runtime(&fake, kept(KEPT), MAC);
+    rt.update(|st, _| {
+        find(st).unwrap().opened = true;
+        refresh(st);
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Home(h) if matches!(&h.read, Read::Ready(l) if l.needs.is_some()) && h.unread_pending),
+    );
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "unread-loading"));
+    assert!(!has(&rt, "unread-unknown"));
+    fake.release_reads();
+    until(&mut rt, home_settled);
+}
+
+#[test]
+fn kept_inbox_waits_for_successful_needs_read() {
+    let fake = Arc::new(Fake::console());
+    fake.hold_reads("/api/needs-you");
+    let mut prefs = kept(KEPT);
+    prefs.set(PLACE, "inbox").unwrap();
+    let mut rt = runtime(&fake, prefs, MAC);
+    rt.update(|st, _| refresh(st));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Ready(_)) && h.needs_pending),
+    );
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(read(&mut rt, |st| st.depth() == 1));
+    fake.release_reads();
+    until(&mut rt, |st| st.depth() > 1);
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Needs(_))));
+    assert_eq!(kept_place(&mut rt).as_deref(), Some("inbox"));
+}
+
+#[test]
+fn no_health_dot_is_drawn_before_a_read_has_answered() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.frame(0.0);
+    assert!(!has(&rt, "home-health"), "yard is not known to run yet");
+    rt.update(|st, _| refresh(st));
+    until(&mut rt, home_settled);
+    assert!(has(&rt, "home-health"));
+}
+
+#[test]
+fn the_phone_title_scrolls_away_and_a_yard_pill_takes_its_place() {
+    let mut rt = opened(kept(KEPT), (PHONE.0, 480.0));
+    assert!(!has(&rt, "home-pill"));
+    let [_, title_y, _, _] = crate::ui_tests::rect(&rt, "home-title");
+    let list = crate::ui_tests::rect(&rt, "home-list");
+    rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, -4000.0);
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    let [_, moved_y, _, moved_h] = crate::ui_tests::rect(&rt, "home-title");
+    assert!(
+        moved_y + moved_h < list[1],
+        "title {title_y} then {moved_y}: still in view"
+    );
+    assert!(
+        has(&rt, "home-pill"),
+        "the pill shows once the title is under the top"
+    );
+    rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, 4000.0);
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!has(&rt, "home-pill"));
+}
+
+#[test]
+fn the_system_row_draws_the_paused_mark_the_header_draws() {
+    let fake = Arc::new(Fake::console());
+    let mut nav: serde_json::Value =
+        serde_json::from_str(crate::fixtures::nav::serve("/api/nav").unwrap()).unwrap();
+    nav["system"]["state"] = "paused".into();
+    fake.serve("/api/nav", nav.to_string());
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| refresh(st));
+    until(&mut rt, home_settled);
+    let bars = crate::ui_tests::texts(&rt)
+        .iter()
+        .filter(|t| *t == "‖")
+        .count();
+    assert_eq!(bars, 2, "the header's mark and the System row's");
+}
+
+#[test]
+fn the_phone_list_ends_clear_of_the_bar_and_the_new_thread_button() {
+    let mut rt = opened(kept(KEPT), PHONE);
+    let list = crate::ui_tests::rect(&rt, "home-list");
+    rt.wheel(list[0] + list[2] / 2.0, list[1] + list[3] / 2.0, -4000.0);
+    for _ in 0..40 {
+        rt.frame(1.0 / 60.0);
+    }
+    let [_, bar_y, _, _] = crate::ui_tests::rect(&rt, "home-bar");
+    let [_, new_y, _, _] = crate::ui_tests::rect(&rt, "home-new");
+    let [_, reports_y, _, reports_h] = crate::ui_tests::rect(&rt, "home-reports");
+    let end = reports_y + reports_h;
+    assert!(
+        end <= new_y && end <= bar_y,
+        "last row ends at {end}, + at {new_y}, bar at {bar_y}"
+    );
+}
+
+/// How many times the fake was asked for the nav.
+fn navs(fake: &Fake) -> usize {
+    fake.asked()
+        .iter()
+        .filter(|u| u.ends_with("/api/nav"))
+        .count()
+}
+
+/// Frames of 1/60 s until the fake has been asked for the nav more than `before` times: the
+/// read has started and, if held, is held. Fails after 10 s.
+#[track_caller]
+fn until_asked(rt: &mut Runtime<State>, fake: &Fake, before: usize) {
+    let start = std::time::Instant::now();
+    while navs(fake) <= before {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "no nav read in 10 s"
+        );
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// Frames of 1/60 s until more than `before` reads are held in the fake, past being recorded:
+/// a read is asked before it is held, so being asked is not enough. Fails after 10 s.
+#[track_caller]
+fn until_held(rt: &mut Runtime<State>, fake: &Fake, before: usize) {
+    let start = std::time::Instant::now();
+    while fake.blocked() <= before {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "no read held in 10 s"
+        );
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+/// t-1258: Down stays while one read has not landed. Home starts no other read while the last
+/// one is out, and gives that read no deadline, so a read whose answer never lands (a task
+/// that died, an answer the UI thread never took) keeps Down on screen until a relaunch.
+#[test]
+fn a_read_that_never_lands_is_given_up_and_read_again() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| refresh(st));
+    until(&mut rt, home_settled);
+    fake.fail_reads("/api/nav", Some(500));
+    rt.update(|st, _| refresh(st));
+    until(&mut rt, |st| health(st) == Some(Health::Down));
+    // yardd is back, but the next read's answer is held: it never lands.
+    fake.fail_reads("/api/nav", None);
+    fake.hold_reads("/api/nav");
+    let held = fake.blocked();
+    rt.update(|st, _| refresh(st));
+    until_held(&mut rt, &fake, held);
+    let out = navs(&fake);
+    // Past one retry interval and still within the limit, the read is waited on.
+    rt.frame(EVERY + 0.01);
+    assert_eq!(navs(&fake), out, "the read out was not waited on");
+    // Past the limit it is given up and read again, though the answer never came.
+    rt.frame(OUT_LIMIT);
+    until_held(&mut rt, &fake, held + 1);
+    assert!(navs(&fake) > out);
+    fake.release_reads();
+}
+
+/// Home on the phone, its lists landed and running.
+fn running(fake: &Arc<Fake>) -> Runtime<State> {
+    let mut rt = runtime(fake, kept(KEPT), PHONE);
+    rt.update(|st, _| refresh(st));
+    until(&mut rt, home_settled);
+    assert_eq!(read(&mut rt, health), None);
+    rt
+}
+
+/// Home's failed reads in a row.
+fn fails(st: &State) -> u32 {
+    st.screens
+        .iter()
+        .find_map(|(_, s)| match s {
+            Screen::Home(h) => Some(h.fails),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Frames of 1/60 s until `done`, failing if Home shows Down on the way.
+fn until_never_down(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+    until(rt, |st| {
+        assert_ne!(
+            health(st),
+            Some(Health::Down),
+            "one failed read showed Down"
+        );
+        done(st)
+    });
+}
+
+/// t-1258, a single failed read: it is retried within a second, and Down does not show.
+#[test]
+fn one_failed_read_is_retried_at_once_without_down() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = running(&fake);
+    fake.fail_reads("/api/nav", Some(500));
+    rt.update(|st, _| refresh(st));
+    until_never_down(&mut rt, |st| fails(st) == 1);
+    fake.fail_reads("/api/nav", None);
+    let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
+    assert!(wait <= 1.0, "the retry waits {wait} s");
+    until_never_down(&mut rt, |st| fails(st) == 0 && !reading(st));
+    assert_eq!(read(&mut rt, health), None);
+}
+
+/// t-1258, failed reads and timeouts: Down shows only after the retries fail, the retries back
+/// off to a cap of 30 s or less, and the first read that lands clears Down.
+#[test]
+fn reads_that_keep_failing_show_down_then_clear_within_one_retry() {
+    for status in [500, 0] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = running(&fake);
+        fake.fail_reads("/api/nav", Some(status));
+        rt.update(|st, _| refresh(st));
+        until_never_down(&mut rt, |st| fails(st) == TRIES - 1);
+        until(&mut rt, |st| health(st) == Some(Health::Down));
+        assert_eq!(
+            read(&mut rt, fails),
+            TRIES,
+            "status {status}: Down before the retries ran out"
+        );
+        // The retries back off, and never wait longer than 30 s.
+        let waits: Vec<f64> = (1..=10).map(backoff).collect();
+        assert!(waits.windows(2).all(|w| w[0] <= w[1]), "{waits:?}");
+        assert!(waits.iter().all(|w| *w <= 30.0), "{waits:?}");
+        // yardd answers again: the next retry, at most one interval away, clears Down.
+        fake.fail_reads("/api/nav", None);
+        let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
+        assert!(
+            wait <= backoff(TRIES),
+            "status {status}: the retry waits {wait} s"
+        );
+        rt.frame(wait + 0.01);
+        until(&mut rt, |st| health(st).is_none());
+    }
+}
+
+/// t-1258, a yardd restart that drops the read that is out: its answer never lands, so after
+/// [`OUT_LIMIT`] it is given up and read again, and that read clears Down.
+#[test]
+fn a_read_dropped_by_a_restart_is_given_up_and_the_next_clears_down() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = running(&fake);
+    fake.fail_reads("/api/nav", Some(0));
+    rt.update(|st, _| refresh(st));
+    until(&mut rt, |st| health(st) == Some(Health::Down));
+    // The restart: the next read is taken and never answered.
+    fake.fail_reads("/api/nav", None);
+    fake.hold_reads("/api/nav");
+    let held = fake.blocked();
+    rt.update(|st, _| refresh(st));
+    until_held(&mut rt, &fake, held);
+    // yardd is back, and the lost read stays lost: no later read is held.
+    fake.hold_reads("/nowhere");
+    let out = navs(&fake);
+    rt.frame(EVERY + 0.01);
+    assert_eq!(
+        read(&mut rt, health),
+        Some(Health::Down),
+        "within its limit, it is waited on"
+    );
+    assert_eq!(navs(&fake), out);
+    rt.frame(OUT_LIMIT);
+    until(&mut rt, |st| health(st).is_none());
+    assert!(navs(&fake) > out, "no read after the lost one");
+    fake.release_reads();
+}
+
+/// t-1258, a read that stalls through its deadline and then times out, three times: each is a
+/// failed read, Down shows on the third and not before, and the first read that lands
+/// afterwards clears it.
+#[test]
+fn reads_that_time_out_show_down_after_the_retries_and_recover() {
+    let stall = std::time::Duration::from_millis(150);
+    let fake = Arc::new(Fake::console());
+    let mut rt = running(&fake);
+    // Every nav read waits out the stall, then has no answer, as one the client gives up on.
+    fake.time_out_reads("/api/nav", Some(stall));
+    let start = std::time::Instant::now();
+    rt.update(|st, _| refresh(st));
+    assert!(read(&mut rt, reading));
+    for tried in 1..TRIES {
+        until_never_down(&mut rt, |st| fails(st) == tried);
+    }
+    until(&mut rt, |st| health(st) == Some(Health::Down));
+    assert_eq!(
+        read(&mut rt, fails),
+        TRIES,
+        "Down before the retries ran out"
+    );
+    assert!(
+        start.elapsed() >= stall * TRIES,
+        "the reads did not wait out their stall"
+    );
+    // yardd answers again: the next retry clears Down within its interval.
+    fake.time_out_reads("/api/nav", None);
+    let wait = read(&mut rt, |st| st.due.unwrap() - st.clock);
+    assert!(wait <= backoff(TRIES), "the retry waits {wait} s");
+    until(&mut rt, |st| health(st).is_none());
+    assert_eq!(read(&mut rt, fails), 0);
+}
+
+/// Whether Home still shows Loading.
+fn loading(st: &State) -> bool {
+    st.screens
+        .iter()
+        .any(|(_, s)| matches!(s, Screen::Home(h) if matches!(h.read, Read::Loading)))
+}
+
+/// t-1258, a launch with the console unreachable: the first failed read is retried, not shown
+/// as Down; Down shows after the retries fail, and the first read that lands clears it.
+#[test]
+fn a_first_read_that_fails_is_retried_before_down_shows() {
+    let fake = Arc::new(Fake::console());
+    fake.fail_reads("/api/nav", Some(500));
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| refresh(st));
+    until_never_down(&mut rt, |st| fails(st) == 1);
+    assert!(read(&mut rt, loading), "the first failure shows an error");
+    until_never_down(&mut rt, |st| fails(st) == TRIES - 1);
+    until(&mut rt, |st| health(st) == Some(Health::Down));
+    assert_eq!(read(&mut rt, fails), TRIES);
+    fake.fail_reads("/api/nav", None);
+    until(&mut rt, |st| health(st).is_none() && home_settled(st));
+    assert_eq!(read(&mut rt, fails), 0);
+}
+
+/// t-1258, back to the foreground after a network change: a Home that is down reads at once,
+/// giving up the read that is out, with no frame time passing.
+#[test]
+fn coming_back_to_the_foreground_reads_at_once_and_clears_down() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = running(&fake);
+    fake.fail_reads("/api/nav", Some(0));
+    rt.update(|st, _| refresh(st));
+    until(&mut rt, |st| health(st) == Some(Health::Down));
+    // The next read hangs on a connection from before the network change.
+    fake.fail_reads("/api/nav", None);
+    fake.hold_reads("/api/nav");
+    let held = fake.blocked();
+    rt.update(|st, _| refresh(st));
+    until_held(&mut rt, &fake, held);
+    fake.hold_reads("/nowhere");
+    let due = read(&mut rt, |st| st.due.unwrap());
+    rt.update(|st, tx| super::super::shown(st, true, tx));
+    until(&mut rt, |st| health(st).is_none());
+    // Landed on frames of 1/60 s, well before the schedule or the lost read's limit.
+    assert!(
+        read(&mut rt, |st| st.clock) < due,
+        "the read waited for the schedule"
+    );
+    fake.release_reads();
+}
+
+/// t-1258, back to the foreground with Home running and no read out: it still reads at once,
+/// not at the next tick.
+#[test]
+fn coming_back_to_the_foreground_reads_at_once_when_running() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = running(&fake);
+    assert!(!read(&mut rt, reading));
+    let due = read(&mut rt, |st| st.due.unwrap());
+    let before = navs(&fake);
+    rt.update(|st, tx| super::super::shown(st, true, tx));
+    assert!(
+        read(&mut rt, reading),
+        "no read started with the hook, before any frame"
+    );
+    until_asked(&mut rt, &fake, before);
+    until(&mut rt, |st| !reading(st));
+    // On frames of 1/60 s: the schedule, `due`, was ten seconds away.
+    assert!(
+        read(&mut rt, |st| st.clock) < due,
+        "the read waited for the schedule"
+    );
+}
+
+/// t-1258, the window closed: no frame runs, so the clock stands still, and a nav read that
+/// never lands is given up by the closed ticks, [`EVERY`] apart, and read again.
+#[test]
+fn a_closed_windows_lost_nav_read_is_given_up_without_a_frame() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = running(&fake);
+    fake.hold_reads("/api/nav");
+    let held = fake.blocked();
+    assert!(read_started(&mut rt));
+    until_held(&mut rt, &fake, held);
+    let out = navs(&fake);
+    let ticks = (OUT_LIMIT / EVERY).ceil() as u32;
+    for tick in 1..ticks {
+        assert!(
+            !read_started(&mut rt),
+            "tick {tick} gave up a read at {} s",
+            f64::from(tick) * EVERY
+        );
+    }
+    assert_eq!(navs(&fake), out);
+    assert!(
+        read_started(&mut rt),
+        "tick {ticks}: the lost read was still waited on"
+    );
+    until_held(&mut rt, &fake, held + 1);
+    fake.release_reads();
+}
+
+/// One closed-window tick of the nav read, with no frame: whether it started a read.
+fn read_started(rt: &mut Runtime<State>) -> bool {
+    let started = std::sync::atomic::AtomicBool::new(false);
+    let started = Arc::new(started);
+    let flag = Arc::clone(&started);
+    rt.update(move |st, _| flag.store(tick_nav(st), std::sync::atomic::Ordering::Relaxed));
+    started.load(std::sync::atomic::Ordering::Relaxed)
+}

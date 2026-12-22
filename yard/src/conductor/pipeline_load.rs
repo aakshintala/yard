@@ -6,7 +6,7 @@
 //! Edit it for: `[pipeline.<name>]` and `[forms.<name>]` from config, with
 //! every load refusal of pipeline.md section 1; `[repos.<name>] pipeline`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;
 
@@ -99,12 +99,13 @@ pub struct Loaded {
 }
 
 impl Loaded {
-    /// Each pipeline's `plan_verify` whose list, at some tier, holds an
-    /// entry of a family the `plan` node's list can pick, anywhere but
-    /// last: the last entry is the fallback, the only one that may run on
-    /// the planner's family (models.md section 3, D-1198-1). A node's list
-    /// is the `[models]` step its `models` names, else the build list for
-    /// a plan and the verify list for a plan verify.
+    /// Each pipeline's `plan_verify` whose list, at some tier, holds no
+    /// entry of another family than one the `plan` node's list can pick: a
+    /// plan of that family could be checked by its own family alone
+    /// (models.md section 1, D-1431-1). The pick passes the planner's
+    /// family over (section 3), so such an entry may sit anywhere. A node's
+    /// list is the `[models]` step its `models` names, else the build list
+    /// for a plan and the verify list for a plan verify.
     pub fn plan_family_refusals(&self, models: &crate::config::Models) -> Vec<String> {
         use crate::ports::job_runner::JobKind;
         use crate::types::Tier;
@@ -128,21 +129,19 @@ impl Loaded {
             else {
                 continue;
             };
-            let families: Vec<&str> = Tier::ALL
+            let families: BTreeSet<&str> = Tier::ALL
                 .iter()
                 .flat_map(|tier| planners.get(*tier))
                 .map(|entry| entry.family.as_str())
                 .collect();
             for tier in Tier::ALL {
                 let entries = verifiers.get(tier);
-                let before_last = &entries[..entries.len().saturating_sub(1)];
-                for entry in before_last {
-                    if families.contains(&entry.family.as_str()) {
+                for family in &families {
+                    if entries.iter().all(|entry| entry.family == *family) {
                         faults.push(format!(
-                            "[pipeline.{name}.{}] at tier {tier}: {} is of family {}, which \
-                             the {} node's list can pick; only the list's last entry, its \
-                             fallback, may run on the planner's family",
-                            verify.name, entry.model, entry.family, plan.name
+                            "[pipeline.{name}.{}] at tier {tier}: the list has no entry of a \
+                             family other than {family}, which the {} node's list can pick",
+                            verify.name, plan.name
                         ));
                     }
                 }

@@ -123,6 +123,8 @@ mod receipts;
 mod reloads;
 mod review_trust;
 mod reviews;
+mod role_sheet;
+pub use role_sheet::{RoleJobs, SheetJob, StuckCause};
 mod roles;
 mod round_alerts;
 mod rounds;
@@ -398,6 +400,9 @@ pub struct Store {
     /// store opened by the CLI itself, whose caller is not known. Pick-ups
     /// by the caller are recorded for it (console-api.md, ticket 23).
     caller: Option<String>,
+    /// The role with `chief = true`, set from the config: the one caller
+    /// that writes a journal line outside an activation.
+    chief: Option<String>,
     /// The job key the caller's token was minted for, when it names one:
     /// what a lane's reads of the session log are held to (harness.md
     /// section 3).
@@ -487,6 +492,7 @@ impl Store {
         };
         let store = store
             .try_with_routing(routing)?
+            .with_chief(config.chief())
             .with_environment_hints(config)
             .with_forms(config)
             .with_redactor(crate::ports::github::redact::Known::from_config(config))
@@ -570,6 +576,7 @@ impl Store {
             last_settings: Default::default(),
             activation: None,
             caller: None,
+            chief: None,
             caller_job: None,
             quota: Default::default(),
             once_days: i64::from(decision_life::ONCE_DAYS),
@@ -990,6 +997,20 @@ pub(crate) mod testing {
             )
             .unwrap();
         id
+    }
+
+    /// A running activation of `role` on `ticket`, started at `at`.
+    pub(crate) fn running_on_ticket(store: &Store, role: &str, ticket: i64, at: i64) {
+        let id = ended_activation(store, role, (at, at), [None; 5], "h");
+        store
+            .conn
+            .execute(
+                "UPDATE activations SET state = 'running', end_reason = NULL, ended_at = NULL,
+                     ticket = ?2
+                 WHERE id = ?1",
+                rusqlite::params![id, ticket],
+            )
+            .unwrap();
     }
 
     /// Mark activation `id` as resuming `resumes`'s harness session, as a

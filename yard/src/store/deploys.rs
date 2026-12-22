@@ -1,7 +1,7 @@
 //! The record of a deploy of yard itself (docs/design/worker.md, section 9a):
 //! its step, the request yardd last asked its host's updater for, the caps
 //! from before the drain, whether the new build is confirmed, and whether the
-//! chief was told of it. Every place that must not act while it is not confirmed
+//! chief was told of it and of each host left out. Every place that must not act while it is not confirmed
 //! asks [`Store::unconfirmed_deploy`].
 
 use std::collections::BTreeMap;
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use super::{Caps, Store, StoreError};
+use super::{Caps, NewPost, PostKind, Store, StoreError, YARDD};
 use crate::types::Timestamp;
 
 /// A step of a deploy, recorded before it starts.
@@ -142,11 +142,62 @@ impl Store {
 
     /// The deploy that runs now, if one does.
     pub fn deploy(&self) -> Result<Option<Deploy>, StoreError> {
+        let last = self.last_deploy("ended_at IS NULL")?;
+        Ok(last.map(|(deploy, _)| deploy))
+    }
+
+    /// The newest deploy, when it ended with `outcome`; `None` while one
+    /// runs.
+    pub fn deploy_ended(&self, outcome: &str) -> Result<Option<Deploy>, StoreError> {
+        let last = self.last_deploy("TRUE")?;
+        Ok(last
+            .filter(|(_, ended)| ended.as_deref() == Some(outcome))
+            .map(|(deploy, _)| deploy))
+    }
+
+    /// Tell `to` in `body` that `host` is left out for its build, since the
+    /// order `request` ended there with `outcome`. `false`, and nothing
+    /// posted, when they were told of that before: the record commits with
+    /// the post, so once holds over restarts. The body names the host, which
+    /// the post redactor's host mask would hide.
+    pub fn alert_host_left_out(
+        &self,
+        to: &str,
+        (request, host, outcome): (&str, &str, &str),
+        body: String,
+    ) -> Result<bool, StoreError> {
+        self.joined(|| {
+            let new = self.conn.execute(
+                "INSERT INTO deploy_hosts_told (request, host, outcome, told_at)
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT DO NOTHING",
+                params![request, host, outcome, self.now().0],
+            )? == 1;
+            if !new {
+                return Ok(false);
+            }
+            self.keep_hosts.set(true);
+            let _reset = super::conditions::ResetFlag(&self.keep_hosts);
+            self.new_post(&NewPost {
+                sender: YARDD.to_string(),
+                addressee: Some(to.to_string()),
+                kind: PostKind::Alert,
+                ticket: None,
+                reply_to: None,
+                body,
+            })?;
+            Ok(true)
+        })
+    }
+
+    /// The newest deploy that is `wanted`, with the outcome it ended with.
+    fn last_deploy(&self, wanted: &str) -> Result<Option<(Deploy, Option<String>)>, StoreError> {
         Ok(self
             .conn
             .query_row(
-                "SELECT id, commit_sha, step, request, caps, started_at, confirmed_at
-                 FROM deploys WHERE ended_at IS NULL",
+                &format!(
+                    "SELECT id, commit_sha, step, request, caps, started_at, confirmed_at, outcome
+                     FROM deploys WHERE {wanted} ORDER BY id DESC LIMIT 1"
+                ),
                 [],
                 |row| {
                     let text = |index, why: String| {
@@ -158,7 +209,7 @@ impl Store {
                     };
                     let step: String = row.get(2)?;
                     let caps: String = row.get(4)?;
-                    Ok(Deploy {
+                    let deploy = Deploy {
                         id: row.get(0)?,
                         commit: row.get(1)?,
                         step: DeployStep::parse(&step)
@@ -168,7 +219,8 @@ impl Store {
                             .map_err(|error| text(4, error.to_string()))?,
                         started_at: Timestamp(row.get(5)?),
                         confirmed_at: row.get::<_, Option<i64>>(6)?.map(Timestamp),
-                    })
+                    };
+                    Ok((deploy, row.get(7)?))
                 },
             )
             .optional()?)
@@ -364,10 +416,14 @@ mod tests {
         let next = store.begin_deploy("def456", &[]).unwrap().unwrap();
         store.deploy_step(next.id, DeployStep::Yardd).unwrap();
         assert_eq!(store.unconfirmed_deploy().unwrap(), Some(next.name()));
+        assert_eq!(store.deploy_ended("done").unwrap(), None, "one runs");
         assert!(!store.tell_deploy(deploy.id).unwrap());
         assert!(store.tell_deploy(next.id).unwrap());
         assert!(!store.tell_deploy(next.id).unwrap(), "once a deploy");
         store.end_deploy(next.id, "rolled back").unwrap();
+        let ended = store.deploy_ended("rolled back").unwrap().unwrap();
+        assert_eq!(ended.id, next.id);
+        assert_eq!(store.deploy_ended("done").unwrap(), None);
         assert_eq!(store.unconfirmed_deploy().unwrap(), None);
     }
 }

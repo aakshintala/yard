@@ -162,6 +162,16 @@ mod tests {
     }
 
     #[test]
+    fn a_new_standing_topic_holding_only_its_root_is_read() {
+        let (store, _) = crate::store::testing::store();
+        store.open_standing_topic("flywheel").unwrap();
+        assert_eq!(
+            ids(&inbox(&store, &ROLES).unwrap(), "unread"),
+            Vec::<i64>::new()
+        );
+    }
+
+    #[test]
     fn a_thread_read_leaves_unread() {
         let (store, _) = crate::store::testing::store();
         let root = post(&store, OWNER, "flywheel", PostKind::Post, None);

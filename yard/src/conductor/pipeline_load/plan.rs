@@ -1,5 +1,5 @@
 //! The load rules of the `plan` and `plan_verify` nodes (pipeline.md
-//! section 1, models.md section 3, D-1198-1).
+//! section 1, models.md sections 1 and 3, D-1198-1, D-1431-1).
 
 use super::*;
 use crate::config::Models;
@@ -125,31 +125,52 @@ fn plan_verify_s_findings_lead_back_to_the_plan_node() {
     has(&refused(&unbounded), "has no node with a limit");
 }
 
-/// A verify entry of the planner's family is refused anywhere but last:
-/// the last entry is the fallback.
+/// A verify list is refused only when it holds no entry of another family
+/// than one the planner's list can pick; where the planner's family sits in
+/// it does not matter (D-1431-1).
 #[test]
-fn plan_verify_takes_the_planner_s_family_only_as_its_last_entry() {
+fn plan_verify_needs_another_family_for_each_the_planner_can_pick() {
     let loaded = load(PLANNED).unwrap();
     let entry = |family: &str| format!("{{ model = \"v-{family}\", family = \"{family}\" }}");
-    let other = models(&format!("[{}]", entry("b")));
-    assert_eq!(loaded.plan_family_refusals(&other), Vec::<String>::new());
-    let fallback = models(&format!("[{}, {}]", entry("b"), entry("a")));
-    assert_eq!(loaded.plan_family_refusals(&fallback), Vec::<String>::new());
-    let first = models(&format!("[{}, {}]", entry("a"), entry("b")));
-    let faults = loaded.plan_family_refusals(&first);
-    has(&faults, "[pipeline.p.plan_verify] at tier");
-    has(&faults, "v-a is of family a");
-    let alone = models(&format!("[{}]", entry("a")));
-    assert_eq!(loaded.plan_family_refusals(&alone), Vec::<String>::new());
-    // A node's `models` names the list it walks: a plan on the review
-    // list (family b) refuses a verify list that starts on family b.
+    let list = |families: &[&str]| {
+        let entries: Vec<String> = families.iter().map(|family| entry(family)).collect();
+        format!("[{}]", entries.join(", "))
+    };
+    // The build list, which the plan walks, is family a alone.
+    for fine in [&["b"][..], &["b", "a"], &["a", "b"]] {
+        let faults = loaded.plan_family_refusals(&models(&list(fine)));
+        assert_eq!(faults, Vec::<String>::new(), "{fine:?}");
+    }
+    let alone = loaded.plan_family_refusals(&models(&list(&["a"])));
+    has(&alone, "[pipeline.p.plan_verify] at tier small");
+    has(
+        &alone,
+        "no entry of a family other than a, which the plan node",
+    );
+    // One tier is enough to refuse, and the message names it.
+    let deep = format!(
+        "{{ small = {0}, normal = {0}, deep = {1} }}",
+        list(&["b"]),
+        list(&["a"])
+    );
+    let faults = loaded.plan_family_refusals(&models(&deep));
+    assert_eq!(faults.len(), 1, "{faults:#?}");
+    has(&faults, "at tier deep");
+    // A node's `models` names the list it walks. A plan on a list of
+    // families a and b takes a verify list that starts on family b, and
+    // refuses one of family b alone.
     let on_review = PLANNED.replace(
         "brief = \"plan\"\n",
         "brief = \"plan\"\nmodels = \"review\"\n",
     );
     let loaded = load(&on_review).unwrap();
-    let then_c = models(&format!("[{}, {}]", entry("b"), entry("c")));
-    has(&loaded.plan_family_refusals(&then_c), "v-b is of family b");
+    let mut two = models(&list(&["b", "c", "d"]));
+    two.review = models(&list(&["a", "b"])).verify;
+    assert_eq!(loaded.plan_family_refusals(&two), Vec::<String>::new());
+    two.verify = models(&list(&["b"])).verify;
+    let faults = loaded.plan_family_refusals(&two);
+    has(&faults, "no entry of a family other than b");
+    assert!(!faults.iter().any(|fault| fault.contains("other than a")));
 }
 
 /// `PLANNED` with a `plan_review` park between `plan_verify` and `build`,

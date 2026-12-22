@@ -106,6 +106,11 @@ pub(crate) fn worker_config(dir: &Path, yardd: &str, token: &str) -> WorkerConfi
         runner: runner_socket_for(dir),
         lease: None,
         lease_check: crate::ports::job_runner::supervise::LEASE_CHECK,
+        // Never the test machine's own.
+        helper: crate::update_helper::Helper {
+            dir: dir.join("yard-update"),
+            ..Default::default()
+        },
         tools: None,
         skills: Default::default(),
         refuse_harness: Vec::new(),
@@ -1051,6 +1056,7 @@ fn register_raw_with(dir: &Path, addr: &str, token: &str) -> FakeYardd {
         clones: config.clones,
         worktrees: config.worktrees,
         guards: Some(Vec::new()),
+        update: None,
         jobs: Vec::new(),
         pinned: false,
         tools: None,
@@ -1255,6 +1261,7 @@ mod serving;
 mod start_notes;
 mod test_hand_off;
 mod tool_versions;
+mod update_helper;
 
 /// The pid of a process that has ended, for a `lock` whose supervisor died.
 fn dead_pid() -> u32 {

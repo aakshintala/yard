@@ -31,6 +31,7 @@ use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, TokenLive, W
 
 use crate::store::{REVIEW_WORKER, ReceiptAnswer, ReviewAnswer, Store, StoreError, TicketState};
 use crate::types::TicketId;
+use crate::update_helper::UpdateOrder;
 use crate::worker::protocol::{
     BUILD, GitCall, JobDirState, JobEntry, Message, UNKNOWN_BUILD, VERSION,
 };
@@ -200,6 +201,8 @@ enum Proof {
 struct Refusal {
     detail: String,
     proven: bool,
+    /// For a worker of another build: what brings its host to yardd's.
+    update: Option<UpdateOrder>,
 }
 
 impl Refusal {
@@ -207,6 +210,7 @@ impl Refusal {
         Refusal {
             detail,
             proven: false,
+            update: None,
         }
     }
 
@@ -214,6 +218,7 @@ impl Refusal {
         Refusal {
             detail,
             proven: true,
+            update: None,
         }
     }
 }
@@ -357,19 +362,25 @@ impl Listener {
                         true => refusal.detail,
                         false => REFUSED.to_string(),
                     };
+                    let update = refusal.update;
                     let connection = Connection::new("", writer);
-                    let _ = connection.send(&Message::Refused { reason });
+                    let _ = connection.send(&Message::Refused { reason, update });
                     connection.close();
                     return;
                 }
             },
             Ok(None) => return dropped(&peer, "closed before sending a register"),
             Err(Unread::Quiet(detail)) => return dropped(&peer, &detail),
-            Err(Unread::Refused { detail, reason }) => {
+            Err(Unread::Refused {
+                detail,
+                reason,
+                update,
+            }) => {
                 dropped(&peer, &detail);
                 let connection = Connection::new("", writer);
                 let _ = connection.send(&Message::Refused {
                     reason: reason.unwrap_or_else(|| REFUSED.to_string()),
+                    update: update.map(|order| *order),
                 });
                 connection.close();
                 return;
@@ -390,7 +401,10 @@ impl Listener {
         connection.set_version(&sent.version);
         let refuse = |reason: String| {
             dropped(&peer, &reason);
-            let _ = connection.send(&Message::Refused { reason });
+            let _ = connection.send(&Message::Refused {
+                reason,
+                update: None,
+            });
             connection.close();
         };
         // A revoke reaches the connection from here, not only once it is in
@@ -1081,8 +1095,11 @@ impl Listener {
                     too_long(reader, &format!("its head is refused: {}", refusal.detail));
                 // A refusal after the token is proven names its reason, as
                 // it does for a short register.
-                if let (true, Unread::Refused { reason, .. }) = (refusal.proven, &mut unread) {
+                if let (true, Unread::Refused { reason, update, .. }) =
+                    (refusal.proven, &mut unread)
+                {
                     *reason = Some(refusal.detail);
+                    *update = refusal.update.map(Box::new);
                 }
                 return Err(unread);
             }
@@ -1109,6 +1126,7 @@ impl Listener {
             Unread::Refused {
                 reason: Some(detail.clone()),
                 detail,
+                update: None,
             }
         })
     }
@@ -1120,6 +1138,7 @@ impl Listener {
             version,
             build,
             scope,
+            update,
             ..
         } = message
         else {
@@ -1129,16 +1148,24 @@ impl Listener {
         };
         // Once the token is proven, a worker that cannot read yardd's
         // messages is told why, and the host shows it (t-719).
-        let speaks = |host: &str| {
-            let refused = skew(version, build);
-            if let Some(reason) = &refused {
-                let sent = sent_of(version.clone(), build, Some(reason.clone()));
-                self.shared.workers.note_sent(host, sent);
-            }
-            refused.map_or(Ok(()), |reason| Err(Refusal::proven(reason)))
+        let speaks = |host: &str, named: &dyn Fn() -> (Option<UpdateOrder>, Option<String>)| {
+            let Some(reason) = skew(version, build) else {
+                return Ok(());
+            };
+            let (update, says) = named();
+            let reason = match says {
+                Some(says) => format!("{reason}; {says}"),
+                None => reason,
+            };
+            let sent = sent_of(version.clone(), build, Some(reason.clone()));
+            self.shared.workers.note_sent(host, sent);
+            Err(Refusal {
+                update,
+                ..Refusal::proven(reason)
+            })
         };
         if scope.review {
-            return self.check_review(token, || speaks(REVIEW_WORKER));
+            return self.check_review(token, || speaks(REVIEW_WORKER, &|| (None, None)));
         }
         let config = self.config.get();
         let Some(configured) = config.hosts.get(host) else {
@@ -1182,7 +1209,10 @@ impl Listener {
                 Proof::File
             }
         };
-        speaks(host)?;
+        speaks(host, &|| {
+            let (helpers, tokens) = (&self.shared.helpers, &self.shared.tokens);
+            helpers.refusing(&config, &store, tokens, host, update.as_ref())
+        })?;
         Ok((host.clone(), proof))
     }
 
@@ -1364,6 +1394,7 @@ enum Unread {
     Refused {
         detail: String,
         reason: Option<String>,
+        update: Option<Box<UpdateOrder>>,
     },
 }
 
@@ -1372,6 +1403,7 @@ impl Unread {
         Unread::Refused {
             detail,
             reason: None,
+            update: None,
         }
     }
 }
@@ -1652,6 +1684,7 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
+            update: None,
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -1678,6 +1711,7 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards,
+            update: None,
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -1702,6 +1736,7 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
+            update: None,
             jobs: (0..2000)
                 .map(|n| JobEntry {
                     key: format!("job-directory-key-{n:08}"),
@@ -1732,6 +1767,7 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
+            update: None,
             jobs: (0..jobs)
                 .map(|n| JobEntry {
                     key: format!("job-directory-key-{n:08}"),
@@ -1933,6 +1969,7 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
+            update: None,
             jobs: keys
                 .iter()
                 .map(|key| JobEntry {
@@ -1967,6 +2004,7 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
             guards: Some(Vec::new()),
+            update: None,
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -2053,6 +2091,7 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
+            update: None,
             jobs,
             pinned: false,
             tools: None,
@@ -2749,6 +2788,7 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
             guards: Some(Vec::new()),
+            update: None,
             // The third is not listed: the worker has no such job.
             jobs: vec![
                 entry(&keys[0], JobDirState::Running),
@@ -2806,6 +2846,7 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
             guards: Some(Vec::new()),
+            update: None,
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -2939,6 +2980,7 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
+            update: None,
             jobs: Vec::new(),
             pinned: false,
             tools: None,
@@ -3035,6 +3077,7 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
             guards: Some(Vec::new()),
+            update: None,
             jobs: Vec::new(),
             pinned: false,
             tools: None,
