@@ -568,7 +568,12 @@ pub trait GitHub {
     /// The PR whose head is `branch`: the open one when there is one, else the
     /// latest one, closed or merged. `None` when the branch never had a PR.
     /// Finds a PR the record has no number for, so a close can still reach it.
-    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError>;
+    fn find_pr(
+        &self,
+        repo: &str,
+        branch: &str,
+        created_since: Option<Timestamp>,
+    ) -> Result<Option<PrNumber>, PortError>;
 
     /// The PR as GitHub returns it, unjudged. Callers use [`GitHub::read_pr`].
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError>;
@@ -1072,8 +1077,13 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.open_pr(request))
     }
 
-    fn find_pr(&self, repo: &str, branch: &str) -> Result<Option<PrNumber>, PortError> {
-        self.scoped(|github| github.find_pr(repo, branch))
+    fn find_pr(
+        &self,
+        repo: &str,
+        branch: &str,
+        created_since: Option<Timestamp>,
+    ) -> Result<Option<PrNumber>, PortError> {
+        self.scoped(|github| github.find_pr(repo, branch, created_since))
     }
 
     fn fetch_pr(&self, repo: &str, pr: PrNumber) -> Result<PrSnapshot, PortError> {

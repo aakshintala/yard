@@ -416,3 +416,34 @@ fn the_jobs_rebuild_for_callers_keeps_every_column_an_earlier_migration_added() 
     let (_, _, host) = store.job_placed(job.id).unwrap().unwrap();
     assert_eq!(host, "other");
 }
+
+/// t-1357: while `yardd`'s start runs a pending migration, `migrating` stands
+/// beside the store, and it is gone when the open returns, failed or not. With
+/// nothing pending none is written.
+#[test]
+fn the_migration_marker_stands_only_while_a_migration_runs() {
+    let dir = crate::testing::TempDir::new("store", "migration-marker");
+    let path = store_from_before(&dir);
+    let marker = dir.join("migrating");
+
+    let failed: Result<(), _> = migrate::marking(&path, || {
+        assert!(marker.exists());
+        Err(StoreError::NotWal("test".to_string()))
+    });
+    assert!(matches!(failed, Err(StoreError::NotWal(_))), "{failed:?}");
+    assert!(!marker.exists());
+
+    let text = crate::config::testing::text(&path.display().to_string());
+    let config = crate::config::Config::parse(&text, &dir).unwrap();
+    drop(Store::open_marking_migration(&config, Arc::new(SystemClock)).unwrap());
+    assert!(!marker.exists());
+
+    // Migrated: nothing is pending, and an earlier start's leftover goes.
+    migrate::marking(&path, || {
+        assert!(!marker.exists());
+        std::fs::write(&marker, "").unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert!(!marker.exists());
+}

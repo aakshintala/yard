@@ -181,8 +181,86 @@ fn find_pr_returns_a_merged_pr_when_the_branch_has_no_open_one() {
         )],
     );
     assert_eq!(
-        r.h.github.find_pr(REPO, "yard/t-1").unwrap(),
+        r.h.github.find_pr(REPO, "yard/t-1", None).unwrap(),
         Some(PrNumber(78))
+    );
+    r.done();
+}
+
+#[test]
+fn find_pr_drops_a_pr_created_before_the_ticket() {
+    let r = replay(
+        "find-old",
+        &[(
+            "GET /repos/example/widgets/pulls?state=all&head=example%3Ayard%2Ft-1",
+            "pulls_all_merged.json",
+        )],
+    );
+    let since = crate::store::parse_stamp("2026-12-02T23:21:00Z").unwrap();
+    assert_eq!(
+        r.h.github.find_pr(REPO, "yard/t-1", Some(since)).unwrap(),
+        None
+    );
+    r.done();
+}
+
+#[test]
+fn find_pr_keeps_a_pr_created_in_the_tickets_own_second() {
+    let r = replay(
+        "find-same-second",
+        &[(
+            "GET /repos/example/widgets/pulls?state=all&head=example%3Ayard%2Ft-1",
+            "pulls_all_merged.json",
+        )],
+    );
+    let since = crate::store::parse_stamp("2026-12-02T23:20:00Z").unwrap();
+    let since = Timestamp(since.0 + 500);
+    assert_eq!(
+        r.h.github.find_pr(REPO, "yard/t-1", Some(since)).unwrap(),
+        Some(PrNumber(78))
+    );
+    r.done();
+}
+
+#[test]
+fn find_pr_rejects_missing_or_unreadable_creation_times_with_a_cutoff() {
+    for fixture in [
+        "pulls_missing_created_at.json",
+        "pulls_invalid_created_at.json",
+    ] {
+        let r = replay(
+            fixture,
+            &[(
+                "GET /repos/example/widgets/pulls?state=all&head=example%3Ayard%2Ft-1",
+                fixture,
+            )],
+        );
+        let error =
+            r.h.github
+                .find_pr(REPO, "yard/t-1", Some(Timestamp(1_500)))
+                .unwrap_err();
+        assert!(
+            matches!(&error, PortError::Failed { port: "GitHub", message }
+                if message == "PR #78 has no readable creation time"),
+            "{error:?}"
+        );
+        r.done();
+    }
+}
+
+#[test]
+fn find_pr_filters_old_open_prs_before_selecting_open_else_latest() {
+    let r = replay(
+        "find-old-open",
+        &[(
+            "GET /repos/example/widgets/pulls?state=all&head=example%3Ayard%2Ft-1",
+            "pulls_new_closed_old_open.json",
+        )],
+    );
+    let since = crate::store::parse_stamp("2026-12-02T23:20:00Z").unwrap();
+    assert_eq!(
+        r.h.github.find_pr(REPO, "yard/t-1", Some(since)).unwrap(),
+        Some(PrNumber(79))
     );
     r.done();
 }
