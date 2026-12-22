@@ -127,8 +127,8 @@ jobs:
           read_by_build='^yard/docs/design/settings\.md$'
           docs_only=false
           if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ] \
-            && ! printf '%s\n' "$files" | grep -qvE "$docs" \
-            && ! printf '%s\n' "$files" | grep -qE "$read_by_build"; then
+            && ! grep -qvE "$docs" <<< "$files" \
+            && ! grep -qE "$read_by_build" <<< "$files"; then
             docs_only=true
           fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
@@ -325,8 +325,8 @@ jobs:
           read_by_build='^yard/docs/design/settings\.md$'
           docs_only=false
           if [ "$EVENT" = pull_request ] && files=$(git diff --name-only HEAD^1 HEAD) && [ -n "$files" ] \
-            && ! printf '%s\n' "$files" | grep -qvE "$docs" \
-            && ! printf '%s\n' "$files" | grep -qE "$read_by_build"; then
+            && ! grep -qvE "$docs" <<< "$files" \
+            && ! grep -qE "$read_by_build" <<< "$files"; then
             docs_only=true
           fi
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
