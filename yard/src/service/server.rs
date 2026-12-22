@@ -313,7 +313,7 @@ impl Server {
                     .drops
                     .note(&peer, &format!("refused {word}: {refusal}"));
             };
-            refuse_reserved(&request.command).inspect_err(&refused)?;
+            refuse_reserved(&request.command).inspect_err(refused)?;
             if let Err(refusal) = self.admit(&request.command, &request.stdin, &caller) {
                 refused(&refusal);
                 // `gh-token` writes a row for every request, admission's

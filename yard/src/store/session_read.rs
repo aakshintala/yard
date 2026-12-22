@@ -123,10 +123,8 @@ fn refused(why: String) -> StoreError {
 fn for_a_job(mut event: SessionEvent) -> SessionEvent {
     if event.kind == "tool" {
         let mut meta = serde_json::Map::new();
-        for key in ["name"] {
-            if let Some(value) = event.meta.get(key) {
-                meta.insert(key.to_string(), value.clone());
-            }
+        if let Some(name) = event.meta.get("name") {
+            meta.insert("name".to_string(), name.clone());
         }
         event.meta = Value::Object(meta);
     }

@@ -298,8 +298,8 @@ fn clean_one(
     };
     // The build may run under the toolchain this process was given, and one
     // cargo version's clean can leave another's artifacts behind while
-    // exiting 0, so that toolchain cleans too. When it cannot (yard's own may
-    // be too old to read the app), it may still have built an earlier tree
+    // exiting 0, so that toolchain cleans too. When it cannot (it may be too
+    // old to read the tree's dependencies), it may still have built an earlier tree
     // here, so what it would have cleaned is removed without it.
     if !env.iter().any(|(name, _)| name == "RUSTUP_TOOLCHAIN")
         && let Some(inherited) = std::env::var_os("RUSTUP_TOOLCHAIN")

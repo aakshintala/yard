@@ -136,6 +136,10 @@ fn app(dir: &Path, url: &str, old: &str, main_rs: &str) -> PathBuf {
         &std::fs::read_to_string(app_dir().join("rust-toolchain.toml")).unwrap(),
     );
     write(
+        &dir.join("yard/rust-toolchain.toml"),
+        &std::fs::read_to_string(app_dir().join("../yard/rust-toolchain.toml")).unwrap(),
+    );
+    write(
         &app.join("screens/home.txt"),
         "home 0 0 390 844\nbutton 10 10 80 32\n",
     );
@@ -251,6 +255,12 @@ fn a_bump_moves_the_pin_checks_each_platform_and_reports() {
     let toolchain = std::fs::read_to_string(app.join("rust-toolchain.toml")).unwrap();
     assert!(toolchain.contains("channel = \"1.100.0\""), "{toolchain}");
     assert!(toolchain.contains("# The version Rune's own"));
+    let yard = std::fs::read_to_string(dir.join("yard/rust-toolchain.toml")).unwrap();
+    assert!(yard.contains("channel = \"1.100.0\""), "{yard}");
+    assert!(
+        yard.contains("# Follows app/rust-toolchain.toml's"),
+        "{yard}"
+    );
 
     // Each platform is built, clippy and the tests run, the tests rewriting moved screens.
     assert!(run.log.contains("build --all-targets\n"), "{}", run.log);

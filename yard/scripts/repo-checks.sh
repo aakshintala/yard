@@ -185,7 +185,7 @@ if [ ! -d yard/scripts ]; then
   exit 2
 fi
 
-all="merge-check leak-scan deploy release briefs fixtures hermetic features"
+all="merge-check leak-scan deploy release briefs fixtures hermetic features toolchain"
 checks="${*:-$all}"
 for name in $checks; do
   case " $all " in
@@ -772,6 +772,18 @@ check_features() {
   return "$features_status"
 }
 
+# yard pins the Rust version the app pins (docs/design/app.md, The toolkit).
+check_toolchain() {
+  channel_of() {
+    sed -n 's/^[[:space:]]*channel[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$1"
+  }
+  yard_channel=$(channel_of yard/rust-toolchain.toml)
+  app_channel=$(channel_of app/rust-toolchain.toml)
+  [ -n "$app_channel" ] && [ "$yard_channel" = "$app_channel" ] && return 0
+  echo "yard/rust-toolchain.toml:1: channel is [$yard_channel], app/rust-toolchain.toml's is [$app_channel]; pin both to one version"
+  return 1
+}
+
 failed=""
 for name in $checks; do
   start=$(now_ms)
@@ -785,6 +797,7 @@ for name in $checks; do
     fixtures) check_fixtures || status=$? ;;
     hermetic) check_hermetic || status=$? ;;
     features) check_features || status=$? ;;
+    toolchain) check_toolchain || status=$? ;;
   esac
   ms=$(($(now_ms) - start))
   result=ok
