@@ -59,8 +59,10 @@ fn edit_job_git_round_trips_without_a_ticket() {
 use super::*;
 use crate::ports::PortError;
 use crate::ports::git::Worktree;
+use crate::ports::job_runner::LaneToken;
 use crate::ports::job_runner::live::CheckOrder;
 use crate::types::{CommitSha, TicketId};
+use crate::update_helper::{Answer, OrderKind, UpdateOrder};
 
 /// The version names the commit built, or the sources when there is no git
 /// checkout: 12 hex digits either way, so two builds of different code are
@@ -123,6 +125,16 @@ fn register_round_trips() {
         clones: PathBuf::from("/c"),
         worktrees: PathBuf::from("/w"),
         guards: Some(Vec::new()),
+        update: Some(Answer {
+            id: Some("deploy-3-2".to_string()),
+            action: Some("previous".to_string()),
+            commit: Some("c".repeat(40)),
+            outcome: "refused".to_string(),
+            reason: Some("bad config".to_string()),
+            running: Some("d".repeat(40)),
+            from: None,
+            to: Some(7),
+        }),
         jobs,
         pinned: true,
         tools: Some(ToolsAt {
@@ -223,7 +235,33 @@ fn registered_round_trips() {
 #[test]
 fn refused_round_trips() {
     let reason = "wrong token".to_string();
-    round_trip(Message::Refused { reason }, "refused");
+    let order = |action, token: Option<&str>| UpdateOrder {
+        id: "deploy-4-2".to_string(),
+        action,
+        commit: "2".repeat(40),
+        token: token.map(|token| LaneToken(token.to_string())),
+    };
+    let update = Some(order(OrderKind::Previous, Some("ghs_x")));
+    let refused = Message::Refused {
+        reason: reason.clone(),
+        update,
+    };
+    round_trip(refused, "refused");
+    let refused = Message::Refused {
+        reason,
+        update: None,
+    };
+    // As a yardd from before the order sends it.
+    let line = r#"{"type":"refused","reason":"wrong token"}"#;
+    assert_eq!(refused.line().trim_end(), line);
+    assert_eq!(serde_json::from_str::<Message>(line).unwrap(), refused);
+    round_trip(
+        Message::Update {
+            id: 9,
+            order: order(OrderKind::Fetch, None),
+        },
+        "update",
+    );
 }
 
 #[test]

@@ -108,6 +108,8 @@ pub struct Shared {
     /// The GitHub tokens, kept across passes and main reads, and the values
     /// `yard gh-token` hands out, so redaction sees them.
     pub tokens: TokenCache,
+    /// What yardd asks of the hosts' update helpers.
+    pub helpers: deploy::Helpers,
     /// Whether the dispatcher reads the disks and memory of each host that
     /// runs in this process. Set by `yardd`; tests set readings themselves.
     read_local_gauges: std::sync::atomic::AtomicBool,
@@ -420,6 +422,7 @@ impl Shared {
             sizes: slot::SlotSizes::default(),
             waits: AtomicUsize::new(0),
             tokens: TokenCache::default(),
+            helpers: deploy::Helpers::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
             push: Arc::default(),
             drops: drops::Drops::default(),

@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::ports::job_runner::live::Order;
 use crate::ports::job_runner::{JobKind, JobOutput, JobState, Usage};
 use crate::types::TicketId;
+use crate::update_helper::{Answer, UpdateOrder};
 
 mod calls;
 pub use calls::{CacheCall, CallError, GitCall, JobGitCall, TestCall};
@@ -224,6 +225,12 @@ pub enum Message {
         /// keeps every hold of a guard it cannot check.
         #[serde(default)]
         guards: Option<Vec<String>>,
+        /// The last answer of the host's update helper, or the worker's word
+        /// that it never answered ([`crate::update_helper::UNANSWERED`]): how
+        /// yardd learns the end of an install, which restarts the worker
+        /// that asked for it. Absent on a host with no helper.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update: Option<Answer>,
         /// Every job dir under the worker's jobs root. Last, so that a line
         /// too long for yardd to read before the token is proven still
         /// carries everything else in its first `MAX_REGISTER` bytes
@@ -279,7 +286,14 @@ pub enum Message {
         split: bool,
     },
     /// yardd: the worker is not accepted, and the connection closes.
-    Refused { reason: String },
+    Refused {
+        reason: String,
+        /// For a lane host's worker of another build, when a deploy put
+        /// yardd on its own: the order that brings the host to that build
+        /// (worker.md section 9a). Only sent once the token is proven.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        update: Option<UpdateOrder>,
+    },
     /// yardd: start the job `order` describes under `key`.
     Launch {
         id: u64,
@@ -365,6 +379,11 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
     },
+    /// yardd: have the host's update helper carry out `order` (worker.md
+    /// section 9a). The reply is the helper's last [`Answer`]; an install
+    /// restarts the worker, so it seldom comes, and the same order asked
+    /// again gives it. The worker answers this itself, not the runner.
+    Update { id: u64, order: UpdateOrder },
     /// yardd: one call on the test half of the split check under `key`.
     Test {
         id: u64,
@@ -547,6 +566,7 @@ impl Message {
             | Message::Retool { id, .. }
             | Message::Events { id, .. }
             | Message::JobGit { id, .. }
+            | Message::Update { id, .. }
             | Message::Remove { id, .. } => Some(*id),
             _ => None,
         }
@@ -577,6 +597,7 @@ impl Message {
             | Message::Retool { id, .. }
             | Message::Events { id, .. }
             | Message::JobGit { id, .. }
+            | Message::Update { id, .. }
             | Message::Remove { id, .. } => *id = to,
             _ => {}
         }
