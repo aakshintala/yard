@@ -2043,21 +2043,30 @@ Each row opens a screen of its own.
 
 ### A role's sheet
 
-Opened from a role under "Roles". It shows everything `GET /api/roles/{name}` returns, and nothing on it is editable: the owner changes a lesson or a commitment only by a note to the role (roles.md, "What the owner sees"). Its parts, in this order (D-584-1):
+Opened from a role under "Roles". It shows what `GET /api/roles/{name}` returns, and nothing on it is editable: the owner changes a lesson or a commitment only by a note to the role (roles.md, "What the owner sees"). A head, Now, "Waiting on" and four tabs, in this order (D-584-1, t-1425):
 
 | Part | What it shows |
 |---|---|
-| Head | The role's mark and name; then "Doing: <doing>" and "since <how long ago>"; then "Waiting on", one line per entry of `waiting` |
-| Threads with you | `GET /api/topics?role=<name>`, newest first, each opening its thread |
-| Today | Today's decision and alert posts, newest first. A decision shows its id, and "ratified by <role>" when ratified |
-| Commitments | Trigger and text; "fired <how long ago>" when fired; for a repeating one its fire count and tokens |
-| Repo decisions | Text, repo and doc, with "lapsed" marked |
-| Lessons (<n> changed this week) | Kind, scopes and text, oldest first; `<n>` is `lessons_changed_7d` |
+| Head | The role's picture or mark, its name, and its state in words. `working`: "Working for <time>" from the earliest `started_at` in `running` ("Working" with none). `idle`: "Idle since <time>" from `idle_since`, or "Idle" when it is null. `stuck`, by `cause`: "Stuck: its last job failed" (`failed`), "Stuck: its last job ran out of time" (`timeout`), "Stuck: a job has waited over 10 minutes" (`waited`), and "Stuck" for any other. No `state`: no words |
+| Now | One line per entry of `running`, its `subject`, the oldest first. With none running, `doing` and "since <how long ago>", or "Nothing running" when the role set no line. Then "<n> queued" when `queued` is over 0 |
+| Waiting on | One line per entry of `waiting`; the part is left out when there is none |
+| Tabs | Today, Threads, To do and Lessons, each with its count; the sheet opens on Today |
+
+| Tab | What it shows | Count | A closed row's mark | With nothing |
+|---|---|---|---|---|
+| Today | Today's decision and alert posts, newest first. Opening a decision adds its id, and "ratified by <role>" when ratified | the posts | the time and "Alert" or "Decision" | "No decisions or alerts today" |
+| Threads | `GET /api/topics?state=any&role=<name>`, newest last post first, each with that post's time and opening its thread. "Show older" reads the next page (`before=next_before`) while there is one | `total` | (a row is its title and time) | "No threads with you" |
+| To do | The commitments, as trigger and text, then the repo decisions. Opening a repeating commitment adds its fire count and tokens, and a repo decision its repo and doc | both together | "fired <how long ago>" for a fired commitment, "lapsed" for a lapsed decision | "Nothing to do" |
+| Lessons | "<n> changed this week" (`lessons_changed_7d`), then the lessons, newest first. Opening one adds its scopes | the lessons | the kind | "No lessons yet" |
 
 | Item | Rule |
 |---|---|
-| An empty part | Keeps its heading and reads "None" |
-| A time | "since" and "fired" read as how long ago, never as a date: "just now" under a minute, then whole minutes, hours and days ("2 hours ago", "1 day ago") (D-584-1). Any other time on the sheet is as "Times" says |
+| A closed row | In Today, To do and Lessons, the first line of its words and its one mark. A press opens the whole text and what the tab adds; a second press closes it |
+| The head's time | One unit, rounded down: "under a minute", "4 min", "2 h", "3 d" (D-1425-1). A screen reader says the words in full ("2 hours") |
+| Idle since | The time of day when it is today, else the day and time |
+| A time | "since" under Now and "fired" read as how long ago, never as a date: "just now" under a minute, then whole minutes, hours and days ("2 hours ago", "1 day ago") (D-584-1). A time of today's post is the time of day; a thread's is as "Times" says |
+| The tabs | On one line at any width, count and text size, scrolling sideways when they do not fit |
+| A read that fails | The sheet: "Could not read it". The threads alone: Threads has no count and reads "Could not read it", and the rest shows. An older page: "Could not read older threads", and "Show older" stays |
 | The foot | "Message <role>" opens the role's Direct conversation |
 
 ## Reports

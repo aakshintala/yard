@@ -909,6 +909,7 @@ fn an_answer_to_a_read_before_the_send_does_not_hide_the_thread_it_started() {
     let sent = Page {
         topics: vec![serde_json::from_value(started(500, "hi", 1_900_000_000_000)).unwrap()],
         next_before: None,
+        total: None,
         standing: None,
         unread: None,
         threads: vec![],
@@ -923,6 +924,7 @@ fn an_answer_to_a_read_before_the_send_does_not_hide_the_thread_it_started() {
             Ok(Page {
                 topics: vec![],
                 next_before: None,
+                total: None,
                 standing: None,
                 unread: None,
                 threads: vec![],
