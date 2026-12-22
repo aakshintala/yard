@@ -72,20 +72,30 @@ pub(super) fn open_park_report(rows: &[EventRow]) -> Option<crate::conductor::Pa
     }
 }
 
-/// Refuse `--recheck` on any park but `job_failed` at the check step: it
-/// says the host, not the change, failed the check, so it answers only a
-/// park the check made (parks.md section 3a).
+/// A host-fit park may be rechecked only while a check failure stands on
+/// the head; a job-failed check park retains its existing behavior.
 fn recheck_refusal(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
-    let reason = match open_park_report(rows) {
-        Some(report)
-            if report.reason == ParkReason::JobFailed
-                && report.step == crate::conductor::Step::Check =>
-        {
+    let report = open_park_report(rows);
+    if let Some(report) = &report
+        && report.step == crate::conductor::Step::Check
+    {
+        if report.reason == ParkReason::JobFailed {
             return Ok(());
         }
+        if report.reason == ParkReason::HostFit {
+            let events = rows
+                .iter()
+                .map(Event::from_row)
+                .collect::<Result<Vec<_>, _>>()?;
+            if crate::conductor::Facts::fold(&events).failed_here(None) {
+                return Ok(());
+            }
+        }
+    }
+    let reason = match report {
         Some(report) => format!(
             "--recheck runs a failed check again, and {ticket} is parked {} at step {}, \
-             not job_failed at step check",
+             not job_failed at step check or host_fit at step check with a failed check on the head",
             text(&report.reason)?,
             text(&report.step)?
         ),
@@ -1170,6 +1180,101 @@ mod tests {
         park(ParkReason::JobFailed, Step::Check);
         let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
         assert!(row.payload.get("recheck").is_none());
+    }
+
+    #[test]
+    fn host_fit_after_failed_check_can_be_rechecked() {
+        use crate::conductor::{ParkReport, Step};
+        use crate::types::{CommitSha, JobId};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let commit = CommitSha("c1".to_string());
+        for event in [
+            Event::Built {
+                job: JobId(1),
+                commit: commit.clone(),
+                node: None,
+            },
+            Event::CheckFailed {
+                job: JobId(2),
+                commit,
+                tests: Vec::new(),
+                running: None,
+                log: "missing target".to_string(),
+            },
+            Event::Parked(ParkReport {
+                step: Step::Check,
+                reason: ParkReason::HostFit,
+                seen: "no model fits".to_string(),
+                logs: Vec::new(),
+            }),
+        ] {
+            let (name, payload) = event.to_row().unwrap();
+            store.append_event(id, &name, &payload).unwrap();
+        }
+        store
+            .unpark_rechecking(id, "flywheel", true, || Ok(()))
+            .unwrap();
+    }
+
+    /// A host-fit park can be rechecked only for a current failed check.
+    #[test]
+    fn host_fit_recheck_requires_a_failed_check_on_the_head() {
+        use crate::conductor::{ParkReport, Step};
+        use crate::types::{CommitSha, JobId};
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        let append = |event: Event| {
+            let (name, payload) = event.to_row().unwrap();
+            store.append_event(id, &name, &payload).unwrap();
+        };
+        let park = |step| {
+            Event::Parked(ParkReport {
+                step,
+                reason: ParkReason::HostFit,
+                seen: "no model".into(),
+                logs: vec![],
+            })
+        };
+        append(Event::Built {
+            job: JobId(1),
+            commit: CommitSha("c1".into()),
+            node: None,
+        });
+        append(park(Step::Check));
+        assert!(
+            store
+                .unpark_rechecking(id, "role", true, || Ok(()))
+                .is_err()
+        );
+        append(Event::CheckFailed {
+            job: JobId(2),
+            commit: CommitSha("old".into()),
+            tests: vec![],
+            running: None,
+            log: "failed".into(),
+        });
+        append(park(Step::Check));
+        assert!(
+            store
+                .unpark_rechecking(id, "role", true, || Ok(()))
+                .is_err()
+        );
+        append(Event::CheckFailed {
+            job: JobId(3),
+            commit: CommitSha("c1".into()),
+            tests: vec![],
+            running: None,
+            log: "failed".into(),
+        });
+        append(park(Step::Build));
+        assert!(
+            store
+                .unpark_rechecking(id, "role", true, || Ok(()))
+                .is_err()
+        );
+        append(park(Step::Check));
+        assert!(store.unpark_rechecking(id, "role", true, || Ok(())).is_ok());
     }
 
     #[test]

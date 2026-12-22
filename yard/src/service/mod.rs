@@ -545,6 +545,15 @@ pub trait Lanes: Send + Sync {
     /// [`run_pass`].
     fn pass(&self, ticket: TicketId, shared: &Shared) -> Result<Report, ConductorError>;
 
+    /// Read a ticket PR's current GitHub state, when this lane has GitHub.
+    fn ticket_pr_state(
+        &self,
+        _repo: &str,
+        _pr: crate::types::PrNumber,
+    ) -> Result<Option<crate::ports::github::PrState>, ConductorError> {
+        Ok(None)
+    }
+
     /// CI on the head of the repo's base branch.
     fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError>;
 

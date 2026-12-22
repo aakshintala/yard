@@ -357,7 +357,7 @@ pub struct Facts {
     /// The failure a plain unpark dropped to rerun the check; the rerun's
     /// failure parks with its log, so a later ruling can start the repair.
     pub rerun_failure: Option<CheckFailed>,
-    /// `yard unpark --recheck` released a check-step `job_failed` park and
+    /// `yard unpark --recheck` released an eligible check-step park and
     /// no check has ended since: the check runs again, and a failure goes to
     /// the repair, as a first failure does (parks.md section 3a).
     pub recheck: bool,
