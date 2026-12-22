@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use rune::Runtime;
@@ -84,6 +84,12 @@ impl Drop for Live {
 
 impl Live {
     pub(crate) fn start(name: &str) -> Live {
+        // Serialise picking a free port and launching `yardd`: parallel tests could otherwise
+        // choose the same released ephemeral port before either daemon binds it.
+        static STARTING: Mutex<()> = Mutex::new(());
+        let _starting = STARTING
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // The port is free when chosen, and another process may take it before `yardd` binds it:
         // `yardd` then exits, and the whole start is tried again on a new port and a new store.
         for attempt in 0..5 {
