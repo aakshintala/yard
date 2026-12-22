@@ -13,8 +13,9 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: wait on an event; `at:` only for deadlines.
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: declare how this ends.
-- `yard job run --model <m> --prompt-file <f>`: `yard job wait <id>`: answer or exit 1 on failure.
-- `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...`: set it on each command; it lasts an hour and works only for repos naming your role. Never print it or write it to a post, log or file. Plain `git` needs none.
+- `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer or exit 1 on failure.
+
+Set `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`: one-hour token for repos naming your role (chief: all; identities.md §5). Never print or write it to a post or file. Plain git needs none.
 
 ## What you post
 

@@ -632,8 +632,16 @@ fn the_rendered_preamble_says_how_to_give_gh_a_token() {
     let note = write(&store, PostKind::Post, None, "Look.");
     let brief = brief_with(&store, &Role::default(), &format!("post:{}", note.id));
     let preamble = part(&brief, "How an activation works");
-    let command = "GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ";
-    assert!(preamble.contains(command), "{preamble}");
+    for said in [
+        "Set `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...` per `gh`",
+        "one-hour token",
+        "for repos naming your role",
+        "(chief: all; identities.md §5)",
+        "Never print or write it to a post or file.",
+        "Plain git needs none.",
+    ] {
+        assert!(preamble.contains(said), "{said}\n{preamble}");
+    }
 }
 
 /// Where a role's thread goes (console-api.md, Amendment 2026-12-08
