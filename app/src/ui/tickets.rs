@@ -770,6 +770,7 @@ fn filter_edit(st: &mut State, uid: u64) -> Option<&mut TextEdit> {
 fn field(t: &Tickets, width: Option<f32>, k: &Kit) -> El {
     let uid = t.uid;
     let input = TextField::new("Filter tickets", &t.edit)
+        .selection_color(crate::ui::theme::selection(k))
         .placeholder("Filter")
         .hide_label()
         .ghost()

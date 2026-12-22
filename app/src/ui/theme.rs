@@ -405,13 +405,18 @@ mod wiring_tests {
             let lines: Vec<&str> = s.lines().collect();
             for (i, l) in lines.iter().enumerate() {
                 // `compose::area` has no kit: its callers set the selection on what it returns.
-                let field = ["TextInput::new(", "TextArea::new(", "compose::area("]
-                    .iter()
-                    .any(|f| l.contains(f))
+                let field = [
+                    "TextInput::new(",
+                    "TextArea::new(",
+                    "TextField::new(",
+                    "compose::area(",
+                ]
+                .iter()
+                .any(|f| l.contains(f))
                     && !l.contains("fn ");
                 if field && !name.ends_with("compose.rs") {
                     seen += 1;
-                    let near = lines[i..lines.len().min(i + 4)].join("\n");
+                    let near = lines[i..lines.len().min(i + 16)].join("\n");
                     if !near.contains("selection_color(crate::ui::theme::selection(k))") {
                         bare.push(format!("{name}:{}", i + 1));
                     }

@@ -1105,6 +1105,7 @@ fn picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
         .gap(8.0)
         .child(
             TextField::new("Search emoji", &st.acts.search)
+                .selection_color(crate::ui::theme::selection(k))
                 .placeholder("Search")
                 .hide_label()
                 .on_edit(|st: &mut State| &mut st.acts.search)
