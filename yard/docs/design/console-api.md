@@ -498,14 +498,14 @@ A role's status sheet. Fixture: `fixtures/roles/*.json`. Unknown role: 404.
 
 The owner changes lessons and commitments only by a note to the role (`docs/design/roles.md`, section 2).
 
-A running job's `subject` (D-1424-1) is what the job has, from these:
+A running job's `subject` (D-1424-1) is what the job has, from these. A thread, post or promise that is on a ticket still reads as itself and links as its own row says; the ticket stands in only when its words are blank:
 
 | The job is about | `subject` | `ticket`, `post` |
 |---|---|---|
-| a ticket, whatever woke it | its id and title, "t-924 Pull down to refresh" | the ticket, null |
+| a ticket: its stop, its event, or the new ticket | its id and title, "t-924 Pull down to refresh" | the ticket, null |
 | a thread | the thread's title | null, its root post |
 | a post | the post's headline line | null, the post |
-| a promise come due | the promise's first line | null, null |
+| a promise come due, a repeating one's fire included | the promise's first line | null, null |
 | a sweep of alerts | "Checking " and what its alerts cover, each once, comma separated: "stopped tickets", "failed jobs", "open findings", "hosts", "GitHub and CI", "token caps". When no alert's cover is known, the first one's headline | when the sweep holds one alert, its ticket and the alert post; else null, null |
 | an improvement run or a status note | "Its improvement work", "Its status note" | null, null |
 | none of these, or blank words | "Its work" | as the row that applied |

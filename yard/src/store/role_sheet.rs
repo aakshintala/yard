@@ -172,12 +172,9 @@ impl Store {
         Ok(total.unwrap_or(0).max(0) as u64)
     }
 
-    /// What `job` is about: its ticket, else its thread, post or promise,
-    /// else what its sweep covers.
+    /// What `job` is about: its thread, post or promise, whichever ticket
+    /// that is on, or what its sweep covers; else its ticket (D-1424-1).
     fn job_words(&self, job: &Activation) -> Result<Words, StoreError> {
-        if let Some(ticket) = job.ticket {
-            return self.ticket_words(ticket);
-        }
         let subject: Subject = job.subject()?;
         let words = match (subject.kind, subject.id, subject.wake) {
             (SubjectKind::Topic, Some(id), _) => {
@@ -189,16 +186,28 @@ impl Store {
                 }
             }
             (SubjectKind::Post, Some(id), _) => self.post_words(id)?,
-            (SubjectKind::Due, Some(id), Some(Wake::Post | Wake::Fire)) => self.post_words(id)?,
+            (SubjectKind::Due, Some(id), Some(Wake::Post)) => self.post_words(id)?,
+            // A repeating promise's fire names its due post, whose headline
+            // is yard's own template: the promise's words stand for it.
+            (SubjectKind::Due, Some(id), Some(Wake::Fire)) => match self.fire_commitment(id)? {
+                Some(promise) => Words::bare(first_line(&promise.text)),
+                None => self.post_words(id)?,
+            },
             (SubjectKind::Due, Some(id), None) => {
                 Words::bare(first_line(&self.commitment(id)?.text))
             }
             (SubjectKind::Alerts, Some(batch), _) => self.sweep_words(batch)?,
-            (SubjectKind::Improve, _, _) => Words::bare("Its improvement work"),
-            (SubjectKind::Status, _, _) => Words::bare("Its status note"),
-            _ => Words::bare(ITS_WORK),
+            (kind, _, _) => match (job.ticket, kind) {
+                (Some(ticket), _) => self.ticket_words(ticket)?,
+                (None, SubjectKind::Improve) => Words::bare("Its improvement work"),
+                (None, SubjectKind::Status) => Words::bare("Its status note"),
+                (None, _) => Words::bare(ITS_WORK),
+            },
         };
         if words.text.trim().is_empty() {
+            if let Some(ticket) = job.ticket {
+                return self.ticket_words(ticket);
+            }
             return Ok(Words {
                 text: ITS_WORK.to_string(),
                 ..words

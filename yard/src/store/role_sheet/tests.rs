@@ -201,8 +201,23 @@ fn a_jobs_subject_reads_as_its_ticket_thread_post_or_promise() {
         })
         .unwrap()
         .id;
+    // Being on a ticket does not make a thread, post or promise its job.
+    for subject in ["post:", "topic:", "due:P-"] {
+        assert_eq!(
+            words(&store, &format!("{subject}{on_ticket}")),
+            said("About it", None, Some(on_ticket)),
+            "{subject}"
+        );
+    }
+    let on_close = store
+        .add_commitment(ROLE, &format!("ticket:{ticket}:closed"), "Tell design", 30)
+        .unwrap();
     assert_eq!(
-        words(&store, &format!("post:{on_ticket}")),
+        words(&store, &format!("due:{}", on_close.id)),
+        said("Tell design", None, None)
+    );
+    assert_eq!(
+        words(&store, &format!("due:{ticket}")),
         said(
             &format!("{ticket} Pull down to refresh"),
             Some(ticket),
@@ -227,6 +242,30 @@ fn a_jobs_subject_reads_as_its_ticket_thread_post_or_promise() {
     let (text, ..) = words(&store, &format!("topic:{long}"));
     assert_eq!(text, fit_headline(&title));
     assert!(text.len() <= 140);
+}
+
+#[test]
+fn a_repeating_promises_fire_reads_as_the_promise() {
+    let (store, _) = store();
+    store
+        .add_repeating_commitment(
+            ROLE,
+            "ticket:*:new",
+            "Size it\nthen say so",
+            30,
+            Some(1_000_000),
+        )
+        .unwrap();
+    // The new ticket fires it, and the due post is on that ticket.
+    store.new_ticket(&new_ticket("One", &[])).unwrap();
+    let queued = store.activations(Some(ROLE), None).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].subject().unwrap().wake, Some(Wake::Fire));
+    assert!(queued[0].ticket.is_some());
+    start(&store, queued[0].id);
+    let running = store.running_jobs(ROLE).unwrap();
+    assert_eq!(running[0].subject, "Size it");
+    assert_eq!((running[0].ticket, running[0].post), (None, None));
 }
 
 fn alert(store: &Store, kind: AlertKind, key: &str) -> i64 {
