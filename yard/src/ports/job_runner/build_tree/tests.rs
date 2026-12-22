@@ -155,6 +155,22 @@ fn two_trees_in_one_target_directory_each_link_their_own_source() {
     assert_eq!(said, "A", "b linked a's build of the crate");
 }
 
+/// Each build of `dep`'s library in `target`, and when it was made.
+fn rlibs(target: &Path) -> Vec<(PathBuf, SystemTime)> {
+    fs::read_dir(target.join("debug/deps"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with("libdep-") && name.ends_with(".rlib")
+        })
+        .map(|path| {
+            let built = fs::metadata(&path).unwrap().modified().unwrap();
+            (path, built)
+        })
+        .collect()
+}
+
 /// The same tree again cleans nothing; a build that did not pass leaves no
 /// record, so the next build cleans; a dependency outside the workspace is
 /// never cleaned.
@@ -165,20 +181,6 @@ fn only_a_new_tree_or_an_unrecorded_build_cleans_and_dependencies_stay_built() {
     dep(&lib);
     tree(&one, "one", Some(&lib));
     assert_eq!(build(&one, &target).0, Prepared::Fresh);
-    let rlibs = |target: &Path| -> Vec<(PathBuf, SystemTime)> {
-        fs::read_dir(target.join("debug/deps"))
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| {
-                let name = path.file_name().unwrap().to_string_lossy();
-                name.starts_with("libdep-") && name.ends_with(".rlib")
-            })
-            .map(|path| {
-                let built = fs::metadata(&path).unwrap().modified().unwrap();
-                (path, built)
-            })
-            .collect()
-    };
     let dep_built = rlibs(&target);
     assert_eq!(dep_built.len(), 1);
     assert_eq!(build(&one, &target).0, Prepared::Same);
@@ -491,4 +493,35 @@ fn two_trees_with_a_differing_shared_crate_each_link_their_own() {
     age(&b.join("src/main.rs"));
     assert_eq!(build(&b, &target).1, "A");
     assert_eq!(run(&b, &nested), "A");
+}
+
+/// t-1438: manifests under a workspace that are not among its members, which
+/// cargo refuses ("believes it's in a workspace when it's not"), hold nothing
+/// the slot's directory can have been built from: each is passed over, the
+/// workspace is still cleaned and its dependency stays built.
+#[test]
+fn a_stray_non_member_manifest_does_not_make_the_build_cold() {
+    let root = scratch("stray-manifest");
+    let (one, lib, target) = (root.join("one"), root.join("dep"), root.join("target"));
+    dep(&lib);
+    tree(&one, "one", Some(&lib));
+    let manifest = fs::read_to_string(one.join("Cargo.toml")).unwrap();
+    fs::write(one.join("Cargo.toml"), format!("{manifest}\n[workspace]\n")).unwrap();
+    assert_eq!(build(&one, &target).0, Prepared::Fresh);
+    let dep_built = rlibs(&target);
+    assert_eq!(dep_built.len(), 1);
+    for name in ["stray", "deeper/probe"] {
+        let stray = one.join("research").join(name);
+        let package = stray.file_name().unwrap().to_string_lossy().into_owned();
+        fs::create_dir_all(stray.join("src")).unwrap();
+        fs::write(
+            stray.join("Cargo.toml"),
+            format!("[package]\nname = \"{package}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"),
+        )
+        .unwrap();
+        fs::write(stray.join("src/lib.rs"), "").unwrap();
+    }
+    let (prepared, _) = build(&one, &target);
+    assert_eq!(prepared, Prepared::Cleaned(vec!["same@0.1.0".to_string()]));
+    assert_eq!(rlibs(&target), dep_built, "the dependency was rebuilt");
 }
