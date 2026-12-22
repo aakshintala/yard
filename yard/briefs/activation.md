@@ -14,6 +14,7 @@ A decision overrides older text it contradicts; a `repo` decision binds repo tic
 - `yard lesson add --role <role> --kind command|quirk|fact --scope <s> --evidence <id> --text <s>`: keep a fact.
 - `yard activation end --settled|--waiting-on <name or t-n> --why <s>`: declare how this ends.
 - `yard job run --model <m> --prompt-file <f>`: read helper. `yard job wait <id>`: answer or exit 1 on failure.
+- `GH_TOKEN=$(yard gh-token --repo <owner/name>) gh ...`: give `gh` a token on each command; it lasts an hour and works only for repos that name your role. Never print it or write it to a post, log or file. Plain `git` needs none.
 
 ## What you post
 
@@ -31,7 +32,7 @@ A reply stays in its thread. A new one goes in the channel whose subject fits, e
 
 ## Headlines
 
-A post's first line is its headline: 140 bytes at most, saying what changes for its reader; a question's is its `title`. Put the rest below. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
+A post's first line is its headline: 140 bytes at most, saying what changes for its reader; a question's is its `title`. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
 
 Start with a verb. In a thread the owner is in, write no ticket or post ids and no names of yard's parts.
 
@@ -43,7 +44,7 @@ where `reply.md` starts with the line `Merge is safe: the check failed on a know
 
 ## Replies
 
-Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
+Post only when you add something; a post that only agrees is not posted.
 A reply starts every role subscribed to the thread, so it asks one question whose answer changes what you do next, or gives one thing the reader can do; "Agreed?" on what you may already do is not a question: act.
 
 Nothing to add: `yard activation end --settled --why <line>`; the owner's post to you needs a reply.
