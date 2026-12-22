@@ -1027,7 +1027,9 @@ fn restart_ends_a_job_whose_stored_handle_is_missing_from_the_runner() {
     );
     assert_eq!(shared.slots("lane-host").in_use(), 0);
     assert!(shared.lock().unstopped.is_empty());
-    assert!(store.jobs(ticket).unwrap()[0].never_started());
+    let ended = store.jobs(ticket).unwrap();
+    assert_eq!(ended[0].log.as_deref(), Some(crate::store::LOST_UNREAD));
+    assert!(ended[0].ended_at.is_some());
     let clock: Arc<dyn crate::ports::clock::Clock> = Arc::new(crate::ports::clock::SystemClock);
     let (_, status) = crate::service::server::status(&config, &clock, &shared).unwrap();
     assert!(!status.contains("stopping:"), "{status}");
