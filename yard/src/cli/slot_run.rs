@@ -1743,9 +1743,10 @@ mod tests {
 
     #[test]
     fn a_freer_stops_when_its_config_is_missing() {
+        let dir = crate::testing::TempDir::new("freer", "missing-config");
         for config in [
             std::path::Path::new(file!()).join("missing.toml"),
-            std::env::temp_dir().join(format!("yard-freer-missing-{}.toml", std::process::id())),
+            dir.join("missing.toml"),
         ] {
             let mut calls = 0;
             let error = freer_retry(
