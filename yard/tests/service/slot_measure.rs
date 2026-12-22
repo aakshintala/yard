@@ -85,7 +85,9 @@ fn a_slot_run_commands_sampled_peak_memory_is_kept_with_its_build() {
     assert!(init.success());
 
     let script = "x=$(head -c 20000000 /dev/zero | tr '\\0' a); sleep 3";
-    let status = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+    let freer_file = world.dir.join("measure-freer.pid");
+    let child = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        .env("YARD_TEST_FREER_PID", &freer_file)
         .current_dir(&lane)
         .env("YARD_URL", &url)
         .env("YARD_TOKEN", &token)
@@ -93,8 +95,25 @@ fn a_slot_run_commands_sampled_peak_memory_is_kept_with_its_build() {
         .args(["slot", "run", "--", "sh", "-c", script])
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
-        .status()
+        .spawn()
         .unwrap();
+    let mut child = freer_support::GuardedChild::new(
+        child,
+        freer_file,
+        world.config().worktrees.join(".guards"),
+        &job,
+    );
+    // Observe while the command runs; the guard removes its file on exit.
+    wait_until("the measured guard is recorded", || {
+        child.observe_guard();
+        world
+            .config()
+            .worktrees
+            .join(".guards")
+            .read_dir()
+            .is_ok_and(|mut entries| entries.next().is_some())
+    });
+    let status = child.wait().unwrap();
     assert!(status.success(), "{status:?}");
 
     let peak = || {

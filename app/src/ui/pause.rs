@@ -104,6 +104,7 @@ fn sheet(
         )
         .child(
             TextInput::new(why)
+                .selection_color(crate::ui::theme::selection(k))
                 .label("Why (optional)")
                 .width(None)
                 .read_only(acting)

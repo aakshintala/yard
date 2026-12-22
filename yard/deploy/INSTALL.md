@@ -3,9 +3,9 @@
 yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for yardd's host (Linux). Run them from the `yard/` directory of a checkout. `owner/name` stands for each repo yard serves; repeat its steps per repo.
 
 The optional helper `yard-update` ([UPDATE.md](UPDATE.md)) fetches a verified CI
-build and installs, confirms or undoes it when root runs it. Nothing starts it by
-itself yet, and the manual steps here work with or without it. Its config for each
-kind of host is under "The update helper's config" below.
+build and installs, confirms or undoes it when a request file asks. The manual
+steps here work with or without it. One command installs it, under "The update
+helper" below.
 
 ## 1. Binaries and briefs
 
@@ -613,7 +613,7 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
    sudo launchctl bootstrap system /Library/LaunchDaemons/dev.yard.worker.plist
    ```
 
-   All three start at boot with nobody logged in. To restart one after a change, `sudo launchctl kickstart -k system/dev.yard.worker` (or `dev.yard.runner` or `dev.yard.fiber-hub`); jobs keep running through a worker or runner restart. After an edit to a plist, `bootout` and `bootstrap` it again. The hub logs to `/var/lib/yard-lane/log/fiber-hub.log`. After a Fiber update, restart this hub through launchd: Fiber's updater manages its own login service, not this daemon. The runner refuses to start while it can read the token or write the lease (`yard runner --confined`); `/var/lib/yard-lane/log/runner.log` names what it found.
+   All three start at boot with nobody logged in. To restart one after a change, `sudo launchctl kickstart -k system/dev.yard.worker` (or `dev.yard.runner` or `dev.yard.fiber-hub`); jobs keep running through a worker or runner restart. After an edit to a plist, `bootout` and `bootstrap` it again. The runner's and the worker's ask the update helper's gate first, when it is installed ("The update helper", above). The hub logs to `/var/lib/yard-lane/log/fiber-hub.log`. After a Fiber update, restart this hub through launchd: Fiber's updater manages its own login service, not this daemon. The runner refuses to start while it can read the token or write the lease (`yard runner --confined`); `/var/lib/yard-lane/log/runner.log` names what it found.
 
 10. Check. Start a job on the Mac first: the script fails while none runs. It checks that both daemons run, as their own users, that every running job runs as `yard-lane`, and that `yard-lane`, with a job's groups (primary group `yard-worker`), cannot list the owner's home, read the owner's login Keychain file, read the worker's token or write the lease. Before any refusal probes, the lane must be able to list its tmp folder and clones; a failed identity switch cannot count as confinement. The clones and worktrees paths come from the selected worker config (the default is `/etc/yard/worker.toml`), defaulting to `/var/lib/yard-lane/clones` and `/var/lib/yard-lane/worktrees`. A protected path that does not exist is a `FAIL`, not a refusal, and so is a home `dscl` does not name. With `--store <dir>`, name yardd's config folder: the lane must not be able to list it or read its `yard.db` (a private parent directory is sufficient). A missing store or database fails; without `--store`, that check is skipped. With `--app`, it also runs `cargo test --locked --lib` in `app/` as `yard-lane`:
 
@@ -696,9 +696,9 @@ sudo -u yard-lane ls /var/lib/yard-review-run/worktrees  # Permission denied
 
 ## 13. Moving a repo's tickets onto yard
 
-A repo whose tickets live as GitHub issues run by older tools moves onto yard in one evening of ordered steps (`docs/design/move.md`, section 7). First the steps are rehearsed against a copy: the repo's real issues read into a scratch store with `--dry-run`. `<owner>/<name>` is the repo, `<role>` the name of the role running a command, and `<ticket>` the ticket the move is worked under.
+A repo whose tickets live as GitHub issues run by older tools moves onto yard in one evening of ordered steps (`docs/design/move.md`, section 7). The import runs once, with yard paused, and the roles correct its tickets before yard resumes. A repo whose import tables have never been read against real issues may be rehearsed first against a copy: its real issues read into a scratch store with `--dry-run`. Fiber's switch skips that (`move.md` section 7). `<owner>/<name>` is the repo, `<role>` the name of the role running a command, and `<ticket>` the ticket the move is worked under.
 
-### Rehearsing the switch
+### Rehearsing the switch (optional)
 
 The rehearsal reads the real repo and writes nothing to it. It makes no other call against the repo, and it uses a scratch store and a scratch config, `deploy/rehearsal.toml`, never the running store or its config. A lane's token reads only its own ticket's repo, so a role runs it, not a lane. The role reads the repo with a read-only rehearsal App, not the agents App: the agents App's key is readable by `yardd` alone (section 5), and a role is never given it.
 
@@ -768,9 +768,9 @@ Another repo's tools have their own.
 | 3 | Drain: park every running lane with its reason, pushing its branch, or let it merge | Scheduler role | The documents listed above for step 3 |
 | 4 | Write one park file per parked ticket, below | Scheduler role | None |
 | 4a | Stop launches and the issue poll, before anything else changes. A paused `yardd` polls no issue, so no ticket is made before the import maps it, and the pause survives the restart of 4b | Coordinator | `yard pause --reason "switch of <owner>/<name>"`, then `yard status` shows launching paused |
-| 4b | Take the fence off the repo, as its own step: in `/etc/yard/yard.toml`, remove `only_label` from `[repos."<owner>/<name>"]`, copy the rehearsed import and export tables into it, and make the table's `labels`, `ci_labels` and `team_logins` equal the rehearsed ones, so the import marks the same authors `outside` and carries the same labels as the dry run you read. Keep the running `check`: the rehearsal's `check = "false"` is a scratch value and is not copied. Then restart | Coordinator | `sudo systemctl restart yardd`, then `sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor` |
-| 5 | The dry run on the running store; the three roles read it and fix labels, park files or tables until it is right | Roles | `yard import github <owner>/<name> --parks <dir> --dry-run` |
-| 6 | The real import | Coordinator | `yard import github <owner>/<name> --parks <dir>` |
+| 4b | Take the fence off the repo, as its own step: in `/etc/yard/yard.toml`, remove `only_label` from `[repos."<owner>/<name>"]`, and check that its import and export tables, `labels`, `ci_labels` and `team_logins` are the reviewed ones. After a rehearsal, copy those from it, but keep the running `check`: the rehearsal's `check = "false"` is a scratch value. Then restart. `yard status` must still show launching paused | Coordinator | `sudo systemctl restart yardd`, then `sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor`, then `yard status` |
+| 5 | The import, once, while yard is paused. Note the newest hourly backup first: it is the way back if the mapping is wrong for the whole repo | Coordinator | `sudo -u yard ls -t /srv/backup/yard \| head -1`, then `yard import github <owner>/<name> --parks <dir>` |
+| 6 | Read the tickets it made and correct the wrong ones in yard. Check the kind, diagnose-first and `outside` first: no command changes them on a ticket, and a second import skips every issue that has one. If they are wrong across the repo, restore the backup of step 5 ("Restore", below), fix the import tables and repeat step 5 in the next GitHub hour. If a few are wrong, replace each ticket, copying over its body, blockers and any ruling | Roles | `yard ticket list`, `yard ticket show <ticket>`; to replace one, `yard ticket new --kind <kind> [--diagnose-first] ...`, then `yard ticket close <old> --into <new>` |
 | 7 | Start the roles on yard: their activations (`[roles.<name>] activations`, default on) and the dispatcher's launches | Coordinator | `yard resume`, then `yard status` and `yard activation list` |
 | 8 | Remove the `yard` trial label and the process labels from every issue | Coordinator | The documents listed above for step 8 |
 
@@ -912,11 +912,22 @@ A stop kills running passes; the next start reruns them. Install the unit file t
 
 When the new build has a migration the old one does not know, `yardd` first writes a copy of the database to `[service] backup_dir`, named `yard-before-<last applied migration>-<UTC time>.db`, then migrates. A store too old for the new build (contracts.md, Migrations: older than its `0000_baseline`) is refused, its schema and records unchanged: open it first with a build from before that squash. The time, `YYYYMMDDTHHMMSSZ`, makes each attempt's copy a new file, so no copy is overwritten. Restore the newest copy. An upgrade that was interrupted and retried leaves a copy of the half-migrated database, which the old binary refuses; if it does, restore the next newest. If the copy cannot be written, `yardd` does not start and the database is untouched. A migrated database is refused by the old binary, so to go back to the old build, restore this copy (below) as well as installing the old binaries. `backup_keep` also keeps only the newest that many of these copies, counted apart from the hourly backups. The `yard` CLI makes the same copy if it is the first to open the database after an upgrade, so start `yardd` before any lane user runs `yard`.
 
-### The update helper's config
+### The update helper
 
-`/etc/yard-update.json`, root's, mode 0600, on each host that has `yard-update` ([UPDATE.md](UPDATE.md) says what each key is). `request_uid` is the number `id -u` prints for `yard` on yardd's host and for `yard-worker` on a lane host. List the services in the order they start.
+Install it once per host, after the host's users, binaries and services, from the `yard/` directory of a checkout:
 
-yardd's host, here one that also runs jobs. Leave out the worker and the runner if it does not:
+```sh
+sudo sh deploy/install-update-helper.sh yardd owner/name   # yardd's host
+sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host, Linux or macOS
+```
+
+On a Mac set up before the helper existed, first install this checkout's runner and worker plists and `bootout` and `bootstrap` both (section 11, step 9): the script refuses plists that do not ask the helper's gate.
+
+It ends with `The helper would accept this host.`, or names what to mend and exits 1. Mend it and run the same command again. A later run also updates the helper and its units from a newer checkout. It never replaces an existing config: it says it kept it and prints what differs. From their next start, yardd, the worker and the runner stay down while an install is neither finished nor undone; their log then names the command that retries it.
+
+The script writes the config, `/etc/yard-update.json`, root's, mode 0600, on each host that has `yard-update` ([UPDATE.md](UPDATE.md) says what each key is). Edit it only where a host differs from these. `request_uid` is the number `id -u` prints for `yard` on yardd's host and for `yard-worker` on a lane host. List the services in the order they start.
+
+yardd's host, here one that also runs jobs. The script leaves out the worker and the runner when their units are not installed:
 
 ```json
 {
@@ -957,8 +968,6 @@ A Mac lane host:
 }
 ```
 
-A lane host set up by hand has no briefs folder; make it first, as root: `install -d -m 755 /usr/local/share/yard /usr/local/share/yard/briefs`.
-
 ## Restore
 
 To put the database back to a backup: the `yard-before-*.db` copy from an upgrade, or one of the hourly `yard-<unix time>.db` files.
@@ -988,6 +997,27 @@ It runs `read`, `ticket show`, `ticket list`, `journal list` and `journal show`,
 The caller's token is found as for any command (`YARD_TOKEN`, `YARD_TOKEN_FILE` or `[client] token_file`) and must be a live role token in the copy itself: a token issued after the copy was taken is refused. The role sees what it sees through `yardd`, its own journal lines and no other's. The copy must be readable by the user running the command: `backup_dir` is `yard`'s own, mode 0700, so a role reads a pushed copy (`daily/` or `weekly/` at a `backup_push` destination) or one copied to it. The rules are in contracts.md (Migrations, "Reading a copy").
 
 ## Uninstall
+
+The update helper goes first, if it is installed. On Linux its drop-ins go with it, because a service that still has one does not start without the helper:
+
+```sh
+sudo systemctl disable --now yard-update.path yard-update-boot.service
+sudo rm /etc/systemd/system/yard-update.path /etc/systemd/system/yard-update.service \
+  /etc/systemd/system/yard-update-boot.service /etc/systemd/system/*.service.d/yard-update.conf
+sudo systemctl daemon-reload
+sudo rm /usr/local/sbin/yard-update /etc/yard-update.json
+sudo rm -r /var/lib/yard-update
+```
+
+On a Mac:
+
+```sh
+sudo launchctl bootout system/dev.yard.update
+sudo rm /Library/LaunchDaemons/dev.yard.update.plist /usr/local/sbin/yard-update /etc/yard-update.json
+sudo rm -r /var/lib/yard-update
+```
+
+The rest, on Linux:
 
 ```sh
 sudo systemctl disable --now yard-worker yard-runner yardd

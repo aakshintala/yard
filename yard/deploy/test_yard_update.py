@@ -139,7 +139,7 @@ class FetchTests(unittest.TestCase):
         result_path = self.root / "result.json"
         original_bytes = result_path.read_bytes()
         calls = list(self.github.calls)
-        helper = update.Helper(self.fd, self.settings, uid=os.getuid())
+        helper = update.Helper(self.fd, {**self.settings, "services": []}, uid=os.getuid())
         helper.run(lambda repo, token: self.github)
         self.assertEqual(result_path.read_bytes(), original_bytes)
         self.assertEqual(self.github.calls, calls)

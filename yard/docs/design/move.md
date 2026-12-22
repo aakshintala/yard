@@ -1,6 +1,6 @@
 # Design: moving a repo's tickets onto yard
 
-Status: proposal, 2026-12-03. Written for the first large repo, Fiber, and worded for any repo whose tickets live as GitHub issues run by older tools. Items marked UNVERIFIED are claims nobody has checked. The section "Open" lists what this document does not settle. Revised 2026-12-16: the order and the roles trial (5a). Revised 2026-12-20: Fiber switches outright, with no trial beside the old tools (owner's choice on aakshintala/chief#11, option A; sections 6 to 8 and 10).
+Status: proposal, 2026-12-03. Written for the first large repo, Fiber, and worded for any repo whose tickets live as GitHub issues run by older tools. Items marked UNVERIFIED are claims nobody has checked. The section "Open" lists what this document does not settle. Revised 2026-12-16: the order and the roles trial (5a). Revised 2026-12-20: Fiber switches outright, with no trial beside the old tools (owner's choice on aakshintala/chief#11, option A; sections 6 to 8 and 10). Amended 2026-12-22: a few Fiber tickets run beside the old tools during the proof run (owner, aakshintala/chief#21; sections 6 and 10).
 
 ## The problem
 
@@ -22,7 +22,7 @@ What yard has today: a ticket with `repo`, `title`, `body`, `state`, `kind`, `ti
 
 1. The roles trial (section 5a): the coordinator runs on activations, not a long session.
 2. Fiber's v1.0.0 ships, and v1.0.1 drains, on the old tools, and yard's own backlog is mostly done.
-3. After Fiber's repo moves (sections 7 and 8; Fiber runs no trial, section 6), each repo has one role, and a chief of staff outside yard holds the machines and the tools (roles.md section 1, Areas). Amended: owner 2026-12-19, one role per repo; it replaces the plan to merge the roles into three.
+3. After Fiber's repo moves (sections 7 and 8; Fiber runs only the few proof-run tickets of section 6 before it), each repo has one role, and a chief of staff outside yard holds the machines and the tools (roles.md section 1, Areas). Amended: owner 2026-12-19, one role per repo; it replaces the plan to merge the roles into three.
 4. Fiber 2 is built in Fiber's existing repo, on yard; yard's own pieces come across where they fit. Fiber's first batch (section 10), the canary run after the switch, is early Fiber 2 work.
 
 ## 1. What comes across
@@ -84,10 +84,10 @@ A flake stays a `task`. A repo may gate a `bug` PR on a failing commit, which a 
 | Rule | Detail |
 |---|---|
 | Idempotent | One ticket per repo and issue number (the store's unique index). A second run changes nothing it already imported, so a stopped import is resumed by running it again |
-| Dry run | Prints, per issue, the ticket it would make: kind, labels, milestone, the blocking sentences it used, edges, holds, the park and its taker, the decisions and note found. Writes no ticket, hold, park, decision or note. The roles read this before the real run. The adapter's own call log (contracts.md, Adapters) still records each request it makes, a dry run's too |
-| The fence | While `[repos."<owner>/<name>"] only_label` is set, the import and the poll of section 5 both take only issues carrying that label, and treat every other issue of the repo as not yard's. A repo's trial (section 6) sets it and its switch removes it; Fiber, which switches with no trial, never sets it. One key governs both, so the poll cannot make a ticket the import would have left alone. The poll keeps the `only_label` its cursor was read under and starts again from the first issue when the key changes or goes, so an issue the fence passed over is read once it no longer does |
+| Dry run | Prints, per issue, the ticket it would make: kind, labels, milestone, the blocking sentences it used, edges, holds, the park and its taker, the decisions and note found. Writes no ticket, hold, park, decision or note. A switch does not need one (section 7). The adapter's own call log (contracts.md, Adapters) still records each request it makes, a dry run's too |
+| The fence | While `[repos."<owner>/<name>"] only_label` is set, the import and the poll of section 5 both take only issues carrying that label, and treat every other issue of the repo as not yard's. A repo's trial (section 6) sets it and its switch removes it; Fiber sets it for its proof-run tickets (section 6) and removes it at the switch too. One key governs both, so the poll cannot make a ticket the import would have left alone. The poll keeps the `only_label` its cursor was read under and starts again from the first issue when the key changes or goes, so an issue the fence passed over is read once it no longer does |
 | `outside` | Set as identities.md section 3 gives it. A ticket is `outside` when its issue's author, or the author of a ruling or the plan comment the import carries, is not in the repo's `team_logins` (`[repos."<owner>/<name>"] team_logins`: the owner's login, the yard Apps' and the roles'). Unset, every author is outside. `yard ticket show` prints it |
-| Calls | Through the `GitHub` adapter, paged, within its rate-limit rules. 143 open issues with comments is a few hundred calls |
+| Calls | Through the `GitHub` adapter, paged, within its rate-limit rules. It reads the comments of closed issues too: Fiber, with 74 open and 2,866 closed, takes about 3,000 calls |
 
 The state at import, from a map in the same config table:
 
@@ -235,11 +235,17 @@ It passes when all of these hold:
 
 If it fails, the coordinator returns to a long session, the misses become tickets, and the trial runs again.
 
-## 6. A trial beside the old tools (not Fiber's path)
+## 6. A trial beside the old tools
 
-Fiber runs no trial. By the owner's choice on aakshintala/chief#11 (2026-12-20, option A), Fiber switches outright in one evening (section 7) once its v1.0.1 release drains on the old tools and the sandbox rerun passes. Its first batch (section 10) is the canary: the first 5 Fiber tickets through yard, with at least one `needs-plan` ticket and one Mac ticket among them. Any ticket sent back for a yard fault stops dispatch for Fiber until the fault is fixed.
+Fiber runs a short form of this trial. The owner chose on 2026-12-20 to switch outright, with no trial (aakshintala/chief#11, option A), and on 2026-12-22 to run a few Fiber tickets during the proof run, the run on yardd's new host before the switch (aakshintala/chief#21). For Fiber:
 
-The fence, the rules and the bars below are unused for Fiber. They stay as the method for a later repo that wants a trial beside its old tools before it switches.
+- After yardd's move, Fiber's table is loaded with `only_label = "yard"`. The fence below holds as written: yard takes only labelled issues, and the old tools refuse them and go on with every other issue.
+- Only an issue no lane has started gets the label. The scheduler role picks 3 to 5, and they cover a Linux ticket, a Mac ticket and a `needs-plan` ticket. This replaces the "What goes in" row and the Mac part of "What stays out". Flake tickets stay out.
+- A ticket sent back for a yard fault stops new Fiber starts on yard until the fault is fixed. "Sending one back" and "When to send back" hold.
+- The bars that end a trial do not apply, the 20 tickets included. The aim is 3 to 5 merged; they are one item of the proof run, whose list is on aakshintala/chief#21.
+- Fiber then switches in one evening (section 7). The switch removes `only_label`, so the poll starts again from the first issue (section 3) and yard takes the rest. A proof-run ticket still open stays the ticket it is.
+
+The whole method, bars included, is for a later repo.
 
 For such a repo the order is a trial beside the old tools, then the switch. Two systems must never work one issue.
 
@@ -273,10 +279,14 @@ One evening. Every step is a command somebody runs; the order matters.
 | 2 | Turn the old tools off for the repo: a marker their start, job and merge commands read and refuse on, the choke points section 6 names for a trial's fence. For the first repo's tools the marker is a label defined in the repo, `yard-off`: the repo is off while the label exists, it is one source every host reads, creating it and deleting it are one action each, and a read that fails for any other reason refuses. It goes first, because a scheduled tick of the old tools fills any slot the drain frees | Tooling role |
 | 3 | Drain. Park every running lane with its reason, or let it merge. A park here pushes the lane's branch in the same act: a commit that exists only in a worktree is lost otherwise. About 30 minutes for parks; 4 to 8 hours to let most merge | Scheduler role |
 | 4 | Write the what-it-waits-on file for every parked ticket, first line `for: <role>` (a role's name or `owner`), second line `round: <n>` when fix rounds were used | Scheduler role |
-| 5 | `yard import github <repo> --parks <dir> --dry-run`; the three roles read it and fix labels or files until it is right | Roles |
-| 6 | The real import | Coordinator |
-| 7 | Start the roles on yard: their activations, the dispatcher's launches | Coordinator |
+| 4a | `yard pause`, for all of yard, before anything below. Nothing launches and the issue poll stops, so no ticket is made before the import maps it. The pause is stored and outlives a restart (settings.md, Pause outlives a restart) | Coordinator |
+| 4b | Remove `only_label` from the repo's table and load the config. `yard status` must still show launching paused before the next step | Coordinator |
+| 5 | The import, once: `yard import github <repo> --parks <dir>`. It runs while yard is paused: the pause holds the poll and launches, not this command. Note the newest hourly backup first; it is the way back if the mapping is wrong for the whole repo | Coordinator |
+| 6 | The roles read the tickets it made, in their own sessions because activations are paused too, and correct the wrong ones in yard. They check `kind`, `diagnose_first` and `outside` first, because no command changes those on a ticket and a second import skips every issue that has one (section 3). Wrong across the repo: restore the backup of step 5, which discards every correction made so far, fix the import tables, and import again in the next GitHub hour. Wrong on a few tickets: file a replacement for each with the right fields, copying over its body, blockers and any ruling, then close the imported ticket into it | Roles |
+| 7 | `yard resume`, once the roles say the tickets are right: the roles' activations and the dispatcher's launches start | Coordinator |
 | 8 | Remove the process labels from every issue, and the `yard` trial label where a trial ran; neither has a meaning after the switch | Coordinator |
+
+There is no full dry run before the import (owner, 2026-12-22): it reads every issue a second time, and with yard paused a wrong ticket is corrected before anything acts on it. `--dry-run` stays in the command, for a repo whose import tables have never been read against real issues. GitHub allows 5,000 requests an hour and Fiber's import makes about 3,000, so a dry run and an import of a repo that size do not fit in one hour.
 
 Preconditions:
 
@@ -290,8 +300,8 @@ Preconditions:
 | Identities enforced, roles from config | identities.md sections 1 to 5 |
 | The three roles' charters for yard | Section 9 |
 | The old tools' off marker, merged | Step 2 |
-| For a repo that runs a trial: the old tools' fence, merged, and the trial's bars. Neither applies to Fiber | Section 6 |
-| For Fiber: v1.0.1 drained on the old tools, and the sandbox rerun passed | Section 6 |
+| For a repo that runs a trial: the old tools' fence, merged, and the trial's bars. For Fiber the fence applies and the bars do not | Section 6 |
+| For Fiber: v1.0.1 drained on the old tools, and the proof run passed | Section 6 |
 | The roles trial passed | Section 5a |
 | The restart test passes | t-934 |
 | The repo's own blockers for running under yard are merged | Named by the scheduler role at the time |
@@ -369,11 +379,11 @@ This section says what is left before the first Fiber ticket runs on yard, and s
 
 ### When
 
-No yard lane on Fiber before the switch (section 7), which waits for v1.0.1 to drain on the old tools and the sandbox rerun to pass. Two pipelines merging in one repo is a risk with no gain: the first batch is the first work dispatched after the switch, once the rows of "What is left" are done. It is early Fiber 2 work, picked by the product role.
+Before the switch, yard works only the 3 to 5 labelled tickets of the proof run (section 6). Amended: owner 2026-12-22; it replaces "no yard lane on Fiber before the switch". For those days two pipelines merge in Fiber, on different issues, each under Fiber's merge rule. The first batch is the first work dispatched after the switch (section 7), which waits for v1.0.1 to drain on the old tools and the proof run to pass, once the rows of "What is left" are done. It is early Fiber 2 work, picked by the product role.
 
 ### The first batch
 
-The first 5 Fiber tickets through yard are the canary. At least one is `needs-plan`, which takes Fiber's planning step first: `plan`, then `plan_verify`, then a `plan_review` park for Fiber's role before `build`, each skipped for a ticket without the label (pipeline.md section 1, t-1260). At least one must run on the Mac. Any ticket sent back for a yard fault stops dispatch for Fiber until the fault is fixed; the fault is filed as a yard bug.
+The first 5 Fiber tickets dispatched after the switch are the canary. Those of the proof run do not count towards the 5, because the old tools still carried the rest of Fiber then. At least one is `needs-plan`, which takes Fiber's planning step first: `plan`, then `plan_verify`, then a `plan_review` park for Fiber's role before `build`, each skipped for a ticket without the label (pipeline.md section 1, t-1260). At least one must run on the Mac. Any ticket sent back for a yard fault stops dispatch for Fiber until the fault is fixed; the fault is filed as a yard bug.
 
 Candidates from Fiber's `v1.1` milestone, all `ready-for-agent`, chosen for a small blast radius when this section was written:
 
@@ -388,24 +398,24 @@ The batch is picked again by the product role at the time, because issues listed
 
 The `needs-plan` and Mac tickets are picked with the rest. #6044, a flaky test that fails only on macOS, needs the Mac host: a Linux host can neither reproduce it nor prove a fix.
 
-Each canary ticket merges under Fiber's unchanged merge rule, with no owner action, no bypass of a rule or guard, no hand repair of a ticket's head, and spend inside the share set for yard below. There is no trial bar to pass: Fiber is already on yard, and the back-out (section 8) is the way off it.
+Each canary ticket merges under Fiber's unchanged merge rule, with no owner action, no bypass of a rule or guard, no hand repair of a ticket's head, and spend inside the share set for yard below. There is no trial bar to pass: Fiber is on yard by then, and the back-out (section 8) is the way off it.
 
 ### Fiber's settings
 
 | Setting | Value |
 |---|---|
-| `only_label` | Unset. Fiber switches with no trial (section 6), so every issue is yard's from the import |
+| `only_label` | `"yard"` for the proof run (section 6). Removed at the switch, so every issue is yard's from the import |
 | `check` | `scripts/check`. Its last line is `scripts/check: PASS` or `scripts/check: FAIL (exit N)` |
 | `failed_test_pattern`, `passed_test_pattern` | cargo-nextest's failure line and its `PASS` line, measured from a real run before the batch starts. How a local check's failed and flaky tests are read, and the `test_report` that reads them from nextest's JUnit file instead, is repos.md section 2's |
 | `required_checks` | `["CI"]` |
 | `main_checks` | `["CI"]`, with `red_main_holds_merges = false` (order.md section 4 (Whether a red main holds merges)). Fiber's workflow says a red post-merge run never holds merges: `main` is fixed forward, and each failure is a red `main` bug that the next ticket choice takes first. So a red `CI` on `main` holds no merge, while a ticket that fails only on main's break waits `main_red` and is not sent to a fix round. |
-| Release run | Fiber's nightly workflow, so a red nightly holds merges until a rerun passes (order.md section 4 (A red release run holds merges)). A ticket marked `fixes_main` merges through the hold, as order.md section 4 gives it, which carries Fiber's rule that the nightly's fix merges |
-| `lanes` | 2 for the batch. The old tools are off by then (section 7, step 2) |
+| Release run | No `release_hold`. Fiber's workflow says a red nightly pauses no merges: its failure is a red `main` bug, which the next ticket choice takes first |
+| `lanes` | 2, for the proof run and the batch. The old tools still run during the first and are off by the second (section 7, step 2) |
 | Docs | `always`: `AGENTS.md`, `docs/workflow.md`, `GLOSSARY.md`. `by_step` build: `docs/code-quality.md`, `docs/code-quality/lints.md`, `docs/testing.md`. `by_label` `area:tui`: `docs/testing/screens.md`, `docs/testing/fakes.md`. `rule`: "When code and a doc disagree, the doc wins." |
 | Models | The builder and its reviewer come from different model families, as Fiber's workflow requires. A model the old tools keep out of review stays out |
 | Pull requests | Opened as drafts, with the `mutants` label, and marked ready when the review rounds are done (below) |
 | Round limit | 4. Rounds 2 and 3 need Fiber's role's grant, which on yard is an unpark with a ruling |
-| Parks | Every park goes to Fiber's role, except host and tool parks, which go to the chief of staff (parks.md section 2; amended: owner 2026-12-19, one role per repo). The workaround that sends yard's own parks to design ends before Fiber is configured |
+| Parks | Every park goes to Fiber's role, except host and tool parks, which go to the chief of staff (parks.md section 2; amended: owner 2026-12-19, one role per repo). The workaround that sends yard's own parks to design ends at the switch; during the proof run design moves a Fiber park it receives to Fiber's role |
 
 ### What is left
 
@@ -413,11 +423,11 @@ Each canary ticket merges under Fiber's unchanged merge rule, with no owner acti
 |---|---|---|
 | F1 | The new box installed, with yard's worker on it | Owner, then the yard coordinator |
 | F2 | Fiber's block in yard's config, as above; `yard doctor` clean for it | Yard coordinator |
-| F3 | Not needed: with no trial there is no `yard` label for the old tools' ready list to skip (section 6) | None |
+| F3 | The `yard` label, created in Fiber and put on the proof run's issues once Fiber's table is ready (section 6) | Scheduler role |
 | F4 | `failed_test_pattern` for cargo-nextest, measured, and the local check's time on yardd's host read from the old tools' gate journals | Yard coordinator |
 | F5 | A second review for named paths (below) | Yard ticket |
 | F6 | The charter for Fiber's role on yard: what it decides and which parks it takes | Fiber's role, ratified as roles.md section 1 (Areas, Ratifying) says |
-| F7 | The old tools' figure for hands per merged ticket, for the batch's kind of ticket. Counted on 2026-12-12 over 7 merged `ready-for-agent` tickets: a median of 1 flywheel ruling and a mean of 2.3, or 2 and 3.3 counting the mark-ready step. `needs-plan` tickets take 6 to 15. With no trial it is a baseline to compare the canary against, not a bar | Done |
+| F7 | The old tools' figure for hands per merged ticket, for the batch's kind of ticket. Counted on 2026-12-12 over 7 merged `ready-for-agent` tickets: a median of 1 flywheel ruling and a mean of 2.3, or 2 and 3.3 counting the mark-ready step. `needs-plan` tickets take 6 to 15. It is a baseline to compare the canary against, not a bar | Done |
 | F8 | t-350's findings that a second repo needs | Yard tickets |
 | F9 | Draft pull requests (below) | Done |
 

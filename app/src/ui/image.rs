@@ -463,6 +463,7 @@ fn travel(d: &Drag, zoomed: bool) -> [f32; 2] {
 pub fn open(st: &mut State, origin: String, file: &File) {
     let (w, h) = file.image().unwrap_or((1, 1));
     want_full(st, &origin, file.id);
+    super::places::cover(st);
     super::push(
         st,
         Screen::Image(Image {

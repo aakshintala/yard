@@ -247,8 +247,13 @@ fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
         .status()
         .unwrap();
     assert!(init.success());
+    let next_freer = std::cell::Cell::new(0);
     let slot_run = |script: &str| {
-        hermetic::command(env!("CARGO_BIN_EXE_yard"))
+        let n = next_freer.get();
+        next_freer.set(n + 1);
+        let freer_file = world.dir.join(format!("freer-{n}.pid"));
+        let child = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+            .env("YARD_TEST_FREER_PID", &freer_file)
             .current_dir(&lane)
             .env("YARD_URL", &url)
             .env("YARD_TOKEN", &token)
@@ -257,7 +262,8 @@ fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .spawn()
-            .unwrap()
+            .unwrap();
+        freer_support::GuardedChild::new(child, freer_file, worktrees.join(".guards"), &job)
     };
     let held = || world.shared.slots(&host).numbers();
 
@@ -267,6 +273,7 @@ fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
     wait_until("the first build's command runs", || {
         pid_in(&first_pid).is_some()
     });
+    first.observe_guard();
     let group = pid_in(&first_pid).unwrap();
     let first_key = held()
         .get(&1)
@@ -298,6 +305,7 @@ fn a_killed_slot_run_caller_frees_its_slot_to_the_next_build() {
     first.wait().unwrap();
 
     wait_until("the second build's command runs", || second_ran.exists());
+    second.observe_guard();
     assert_eq!(
         std::fs::read_to_string(&second_ran).unwrap(),
         "gone\n",

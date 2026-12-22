@@ -398,7 +398,16 @@
       "at": 1796210040000,
       "topic": 10,
       "pinned_by": null,
-      "pinned_at": null
+      "pinned_at": null,
+      "file": {
+        "name": "queue-depth.png",
+        "kind": "png",
+        "size": 3710,
+        "width": 1200,
+        "height": 640,
+        "removed": false,
+        "missing": false
+      }
     },
     {
       "id": 2,
@@ -409,7 +418,16 @@
       "at": 1796210040000,
       "topic": 10,
       "pinned_by": null,
-      "pinned_at": null
+      "pinned_at": null,
+      "file": {
+        "name": "front-door.png",
+        "kind": "png",
+        "size": 3059,
+        "width": 600,
+        "height": 800,
+        "removed": false,
+        "missing": false
+      }
     },
     {
       "id": 3,
@@ -420,7 +438,16 @@
       "at": 1796210040000,
       "topic": 10,
       "pinned_by": null,
-      "pinned_at": null
+      "pinned_at": null,
+      "file": {
+        "name": "rollout-plan.pdf",
+        "kind": "pdf",
+        "size": 182044,
+        "width": null,
+        "height": null,
+        "removed": false,
+        "missing": false
+      }
     },
     {
       "id": 4,
@@ -431,7 +458,16 @@
       "at": 1796210460000,
       "topic": 10,
       "pinned_by": null,
-      "pinned_at": null
+      "pinned_at": null,
+      "file": {
+        "name": "timeline.html",
+        "kind": "html",
+        "size": 6120,
+        "width": null,
+        "height": null,
+        "removed": false,
+        "missing": false
+      }
     }
   ],
   "refs": [],

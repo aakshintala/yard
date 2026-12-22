@@ -1,0 +1,137 @@
+//! Recovery of jobs blocked only by full build slots: a bounded wait, not
+//! an environment park. The per-ticket row survives steps, heads and restarts.
+
+use super::*;
+
+impl Conductor<'_> {
+    /// Recheck the recorded host on each pass. Merely seeing a free slot
+    /// does not reset the consecutive count: a command must claim one.
+    pub(super) fn continue_slot_wait(&self, step: Step, spec: &JobSpec) -> Result<(), Halt> {
+        let Some(wait) = self.store.slot_wait(spec.ticket)? else {
+            return Ok(());
+        };
+        let Some(since) = wait.since_ms else {
+            return Ok(());
+        };
+        let Some(row) = self
+            .store
+            .jobs(spec.ticket)?
+            .into_iter()
+            .find(|row| row.key == wait.job)
+        else {
+            return Ok(());
+        };
+        let Some((_, _, placed)) = self.store.job_placed(row.id)? else {
+            return Ok(());
+        };
+        let host = self.slot_wait_host(&row, placed)?;
+        if wait.count >= 3 {
+            return Err(self.slot_wait_park(
+                step,
+                &host,
+                "three consecutive full build-slot waits",
+                row.log,
+            )?);
+        }
+        let cap = self
+            .store
+            .effective_build_cap(&host)?
+            .or(self.store.caps(&host)?.map(|caps| caps.builds))
+            .or_else(|| {
+                self.settings()
+                    .config()
+                    .hosts
+                    .get(&host)
+                    .map(|host| host.builds)
+            })
+            .unwrap_or(0);
+        let free = self.store.slot_holds(&host)?.len() < cap as usize;
+        if free {
+            self.store.resume_slot_wait(self.held(spec.ticket))?;
+            return Ok(());
+        }
+        if self.store.now().0.saturating_sub(since) >= 2 * 60 * 60 * 1_000 {
+            return Err(self.slot_wait_park(
+                step,
+                &host,
+                "no free build slot for two hours",
+                row.log,
+            )?);
+        }
+        Err(Halt::Wait(step, Wait::BuildSlot(host)))
+    }
+
+    fn slot_wait_host(&self, row: &Job, placed: String) -> Result<String, Halt> {
+        Ok(if self.store.job_to_review_worker(row.id)? {
+            crate::store::REVIEW_WORKER.to_string()
+        } else {
+            placed
+        })
+    }
+
+    fn slot_wait_park(
+        &self,
+        step: Step,
+        host: &str,
+        why: &str,
+        log: Option<String>,
+    ) -> Result<Halt, Halt> {
+        let now = self.store.now().0;
+        let holds = self.store.slot_holds(host)?;
+        let holders: Vec<_> = holds
+            .iter()
+            .map(|hold| {
+                let ticket = hold
+                    .ticket
+                    .map_or_else(|| "no ticket".to_string(), |id| TicketId(id).to_string());
+                let age = hold.started_ms.map_or_else(
+                    || "age unknown (not yet claimed)".to_string(),
+                    |at| format!("age {} s", now.saturating_sub(at).max(0) / 1_000),
+                );
+                format!("slot {}: {ticket}, {}, {age}", hold.slot, hold.key)
+            })
+            .collect();
+        let holders = if holders.is_empty() {
+            "none currently held".to_string()
+        } else {
+            holders.join("; ")
+        };
+        Ok(Halt::Park(ParkReport {
+            step,
+            reason: ParkReason::Environment,
+            seen: format!("{why} on {host}; build slot holders: {holders}"),
+            logs: log.into_iter().collect(),
+        }))
+    }
+
+    /// A matching timeout is evidence yardd recorded, not the job's prose.
+    /// The caller has already queued the job end and its saved work.
+    pub(super) fn blocked_on_slots(
+        &self,
+        step: Step,
+        ticket: TicketId,
+        job: JobId,
+        log: &str,
+    ) -> Result<Option<Halt>, Halt> {
+        let Some(wait) = self.store.slot_wait(ticket)? else {
+            return Ok(None);
+        };
+        let Some((row, _, placed)) = self.store.job_placed(job)? else {
+            return Ok(None);
+        };
+        let host = self.slot_wait_host(&row, placed)?;
+        if wait.job != row.key || wait.cause != "full" {
+            return Ok(None);
+        }
+        self.store.begin_slot_wait(self.held(ticket))?;
+        if wait.count >= 2 {
+            return Ok(Some(self.slot_wait_park(
+                step,
+                &host,
+                "three consecutive full build-slot waits",
+                Some(log.to_string()),
+            )?));
+        }
+        Ok(Some(Halt::Wait(step, Wait::BuildSlot(host))))
+    }
+}
