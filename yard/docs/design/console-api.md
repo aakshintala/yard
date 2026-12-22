@@ -225,7 +225,7 @@ Under `role=<name>` with `state=any` and no `work`, `ticket`, `general`, `needs`
 | `topics[].root_edited` | bool | The root was edited (Posts); `false` where `root_text` is `""`. The app draws its "edited" mark under the root's text (app.md, Editing a post) | posts.revision |
 | `topics[].root_files[]` | array | The root's files, in the shape of `posts[].files[]` and the same order; `[]` for a root with none. A thread's entry draws them under `root_text` as the open thread draws them on the root: an image within the entry's width, a row for any other kind (t-775) | files |
 | `topics[].repliers` | string[] | Up to three configured roles that replied, latest first, each once | posts.sender |
-| `topics[].unread` | bool | The owner is subscribed, and it holds a post that is neither the owner's nor an `event` post newer than the owner's last look; with no `reads` row, any such post makes it unread, and a thread holding only the owner's post is not unread | reads, posts |
+| `topics[].unread` | bool | The owner is subscribed, and it holds a post that is neither the owner's nor an `event` post newer than the owner's last look; with no `reads` row, any such post makes it unread, and a thread holding only the owner's post is not unread. A standing topic's root, `yardd`'s note that is never shown, never makes it unread | reads, posts |
 | `topics[].activity` | array | One entry per role that is working on the thread or has it (The board, Whether anything is being done), `working` first, then the earliest `since`, a tie going to the role the owner's newest post names first; `[]` when no role is in either state | activations, post_pickups |
 | `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
 | `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread runs; else `has_it` | as above |
@@ -1001,7 +1001,7 @@ The owner can take an alert out of Needs you without its cause ending, and a que
 
 ### Unread
 
-The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread. The migration seeds a row for each thread that exists at its newest post. Unread is held by `yardd`, so every device agrees. Unread adds to no count.
+The owner's last look at a thread is its `reads` row (topic, newest post seen, when), written by `POST /api/topics/{id}/seen` and only moved forward. A thread is unread when it holds a post newer than its row, or any post when it has no row, that is neither the owner's nor an `event` post, so a thread holding only the owner's post is never unread. A standing topic's root is never shown, so it does not count either: a new role's Direct page is read, as is an older one that holds only that note, with no `reads` row needed (t-1440). The migration seeds a row for each thread that exists at its newest post. Unread is held by `yardd`, so every device agrees. Unread adds to no count.
 
 ### Channels
 
