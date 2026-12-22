@@ -153,7 +153,7 @@ Alerts and brakes:
 
 - Served by `yardd` on the tailnet, built for the phone first.
 - Shows the questions, alerts and parks waiting on the owner, a status sheet for each role, tickets, lanes, merges and quota.
-- The console is not a chat. A role's sheet shows what the role is doing in one line the role sets, what it waits on, its threads with the owner, and its posts of the day. A ticket's page shows its threads. Events such as merges, parks and CI results come from `yardd`'s record, not from a role.
+- The console is not a chat. A role's sheet shows what the role is doing (its running jobs, or with none the one line the role sets), what it waits on, its threads with the owner, and its posts of the day. A ticket's page shows its threads. Events such as merges, parks and CI results come from `yardd`'s record, not from a role.
 - The owner writes in threads: a post to a role opens one; in a thread the owner posts or answers a question with one of its options. A thread view is its posts in order and one reply box. A question waiting on the owner stays listed until the owner answers it; every thread stays readable.
 - A fixed set of action buttons and nothing free-form: restart a role, restart `yardd`'s workers, pause and resume launching, stop a lane. Each press needs the owner's passkey and is recorded on the board. SSH stays as the fallback when `yardd` is down.
 - No role writes the owner a narrative summary; the console's lists replace it for now.

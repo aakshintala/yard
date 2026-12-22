@@ -17,7 +17,8 @@ use crate::types::{TicketId, Timestamp};
 #[serde(rename_all = "snake_case")]
 pub enum JournalCommand {
     /// Write a line, stamped with your role, activation, session, ticket or
-    /// topic and the time. Runs only from an activation. Prints `J-<n>`.
+    /// topic and the time. Runs only from an activation, or with the chief's
+    /// role token, stamped then with role and time. Prints `J-<n>`.
     Add {
         /// The line: the why, or what you hold open. At most 400 bytes.
         #[arg(long)]
@@ -61,19 +62,18 @@ fn parse_line(text: &str) -> Result<i64, String> {
         .ok_or_else(|| format!("`{text}` is not a journal line (expected J-<n>)"))
 }
 
-/// One line as `list` and `show` print it: id, role, session, age, text,
-/// and the line that closed it.
+/// One line as `list` and `show` print it: id, role, activation and session
+/// when it has them, age, text, and the line that closed it.
 fn line_text(line: &JournalLine, now: Timestamp) -> String {
     let closed = match line.closed_by {
         Some(by) => format!(" (closed by J-{by})"),
         None => String::new(),
     };
     format!(
-        "{} {} A-{} {} {} ago: {}{closed}",
+        "{} {}{} {} ago: {}{closed}",
         line.name(),
         line.role,
-        line.activation,
-        line.session_id,
+        line.source(),
         age_words(now.0 - line.at.0),
         escape(&line.text)
     )

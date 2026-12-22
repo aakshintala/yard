@@ -16,38 +16,35 @@ use rune_kit::{Button, ButtonVariant, Kit, Spinner};
 use super::channel::{self, Place};
 use super::stub::Stub;
 use super::{Device, Screen, State, field, mark, needs, open_about};
-use crate::client::inbox::{self, Unread};
+use crate::client::inbox::Unread;
 use crate::client::nav::{self, Nav};
-use crate::client::needs_you::{self, NeedsYou, Owed};
+use crate::client::needs_you::NeedsYou;
 use crate::client::topics::Channel;
 use crate::profile;
 
-/// The page's schedule: the lists are read again every 10 seconds.
-pub const EVERY: f64 = 10.0;
-/// How soon the timed read looks again when the last one has not landed.
-const RECHECK: f64 = 1.0;
-/// How long a read may be out before it is given up and read again (t-1258): its three requests
-/// at the client's limit each, and some. A given-up read counts as a failed one; its answer, if it
-/// ever lands, is dropped.
-const OUT_LIMIT: f64 = 3.0 * crate::client::LIMIT.as_secs_f64() + 5.0;
-/// Failed reads in a row before Down shows, whether or not one has landed: the first and two
-/// retries.
-const TRIES: u32 = 3;
-/// The wait before the retry after `fails` failed reads in a row: 1, 2, 4, 8 seconds, then the
-/// page's own schedule, [`EVERY`].
-fn backoff(fails: u32) -> f64 {
-    f64::from(1u32 << fails.saturating_sub(1).min(4)).min(EVERY)
-}
+mod reads;
+pub use reads::{EVERY, refresh};
+pub(super) use reads::{
+    foreground, inbox_pulled, pull_inbox_read, pull_read, pulled, tick, tick_nav, title_moved,
+};
+mod rows;
+#[cfg(test)]
+use reads::{OUT_LIMIT, TRIES, backoff, begin_pull};
+use rows::count;
+pub use rows::owed_row;
+pub(super) use rows::{heading, list_row, owed_entry, owed_parts, press_row};
 
 pub struct Home {
     pub origin: String,
     pub read: Read,
     /// The attempt of the read started last, until its answer lands.
     reading: Option<u64>,
-    /// The frame clock when that read started, to give it up after [`OUT_LIMIT`].
+    /// The frame clock when that read started, to give it up after
+    /// [`OUT_LIMIT`](reads::OUT_LIMIT).
     since: f64,
     /// While the window is closed no frame runs, so `since` cannot age: the closed ticks that
-    /// found that read still out, to give it up after [`OUT_LIMIT`] of them.
+    /// found that read still out, to give it up after [`OUT_LIMIT`](reads::OUT_LIMIT) of
+    /// them.
     skipped: u32,
     /// Failed or given-up reads since the last one that landed.
     fails: u32,
@@ -65,9 +62,9 @@ pub struct Home {
     pub(super) busy: bool,
     /// A read requested from Inbox is still out; only Inbox draws its spinner.
     pub(super) inbox_busy: bool,
-    /// The last reads got no answer from `yardd`: set by [`TRIES`] failed reads in a row, at
-    /// launch or after one that landed; cleared by one that lands. It outlives a read that kept
-    /// the last lists, and the Loading of a retry.
+    /// The last reads got no answer from `yardd`: set by [`TRIES`](reads::TRIES) failed reads
+    /// in a row, at launch or after one that landed; cleared by one that lands. It outlives a
+    /// read that kept the last lists, and the Loading of a retry.
     down: bool,
     /// Inbox was asked for before Needs you was read: it opens when that read lands.
     want_inbox: bool,
@@ -280,329 +277,6 @@ pub(super) fn set_owner_picture(st: &mut State, hash: Option<String>) {
     }
 }
 
-/// Home's lists, read again. What is drawn stays until the answer lands, except a failed read,
-/// which shows Loading.
-pub fn refresh(st: &mut State) {
-    let Some(home) = find(st) else {
-        return;
-    };
-    if !matches!(home.read, Read::Ready(_)) {
-        home.read = Read::Loading;
-    }
-    reread(st);
-}
-
-/// Start a pull read immediately, superseding a timed read but not another pull.
-pub(super) fn pull_read(st: &mut State) -> bool {
-    begin_pull(st, false)
-}
-
-/// Start a pull read from Inbox, independently marking its spinner from Home's left list.
-pub(super) fn pull_inbox_read(st: &mut State) -> bool {
-    begin_pull(st, true)
-}
-
-fn begin_pull(st: &mut State, inbox: bool) -> bool {
-    let Some(home) = find(st) else { return false };
-    if home.busy || home.inbox_busy {
-        return false;
-    }
-    home.reading = None;
-    home.busy = !inbox;
-    home.inbox_busy = inbox;
-    // Keep a failed page visible during the pull, just as a ready page is kept.
-    reread(st);
-    true
-}
-
-/// The read on the page's schedule. It waits while the last read has not landed: three reads in
-/// a row can take longer than [`EVERY`], and an answer superseded before it lands is never
-/// drawn. A read out longer than [`OUT_LIMIT`] is given up as failed and read again, so one
-/// answer that never lands does not stop Home's reads (t-1258). Returns whether a read started.
-pub(super) fn tick(st: &mut State) -> bool {
-    if waiting(st, false) {
-        st.due = Some(st.clock + RECHECK);
-        return false;
-    }
-    refresh(st);
-    true
-}
-
-/// Whether Home's last read is out and still within [`OUT_LIMIT`]. One past it is given up here:
-/// counted as failed, and no longer waited on. With the window `closed` the frame clock stands
-/// still, so the limit is counted in the ticks that found the read out, [`EVERY`] apart.
-fn waiting(st: &mut State, closed: bool) -> bool {
-    let (attempt, clock) = (st.attempt, st.clock);
-    let Some(home) = find(st) else {
-        return false;
-    };
-    if home.reading != Some(attempt) && !home.needs_pending && !home.unread_pending {
-        return false;
-    }
-    let age = if closed {
-        home.skipped += 1;
-        f64::from(home.skipped) * EVERY
-    } else {
-        clock - home.since
-    };
-    if age < OUT_LIMIT {
-        return true;
-    }
-    eprintln!("yard-app: a Home read got no answer in {OUT_LIMIT} s, read again");
-    home.reading = None;
-    home.busy = false;
-    home.inbox_busy = false;
-    failed(home);
-    false
-}
-
-/// Counts a failed or given-up read: Down shows after [`TRIES`] in a row, with or without a read
-/// that landed before. Returns how soon to read again.
-fn failed(home: &mut Home) -> f64 {
-    home.fails += 1;
-    if home.fails >= TRIES {
-        home.down = true;
-    }
-    backoff(home.fails)
-}
-
-/// The app came back to the screen or the front: Home reads again at once, whatever its health,
-/// giving up the read that is out (it may hang on a connection from before a network change).
-pub(super) fn foreground(st: &mut State) {
-    refresh(st);
-}
-
-/// The read while the window is closed (D-307-1, point 6): the nav alone, for the Dock count.
-/// Needs you and the inbox are not asked; the tickets count comes with the nav. Like [`tick`], it waits while a read has not landed.
-/// Returns whether a read started.
-pub(super) fn tick_nav(st: &mut State) -> bool {
-    if waiting(st, true) {
-        return false;
-    }
-    let (attempt, clock) = (st.attempt, st.clock);
-    let Some(home) = find(st) else {
-        return false;
-    };
-    let origin = home.origin.clone();
-    home.reading = Some(attempt + 1);
-    home.since = clock;
-    home.skipped = 0;
-    super::read(st, origin, nav::get, |st, origin, answer| {
-        let Some(home) = find(st) else {
-            return;
-        };
-        home.reading = None;
-        match answer {
-            Ok(nav) => {
-                let count = super::mac::count(&nav);
-                let landed = nav.clone();
-                if let Read::Ready(lists) = &mut home.read {
-                    lists.tickets = nav.open_tickets.or(lists.tickets);
-                    lists.nav = nav;
-                }
-                channel::nav_landed(st);
-                super::thread::nav_landed(st, &origin, &landed);
-                super::mac::badge(st, count);
-            }
-            Err(e) => eprintln!("yard-app: the nav failed to read: {e:?}"),
-        }
-    });
-    true
-}
-
-/// Reads the lists again and changes nothing drawn until the answer lands. The nav is the read
-/// that must answer, and gives the tickets count; Needs you keeps what it showed when its read
-/// fails.
-fn reread(st: &mut State) {
-    let (next, clock) = (st.attempt + 1, st.clock);
-    let Some(home) = find(st) else {
-        return;
-    };
-    home.reading = Some(next);
-    home.early = Early::default();
-    home.needs_pending = true;
-    home.unread_pending = true;
-    home.since = clock;
-    home.skipped = 0;
-    let origin = home.origin.clone();
-    st.due = Some(st.clock + EVERY);
-    // The three reads go at once, not one after another, so a cold start waits on the slowest
-    // of them rather than their sum, and the nav draws without waiting for the other two
-    // (t-1189, P-9450).
-    let get = |fetch: &dyn crate::client::Fetch, origin: &str| {
-        let nav = nav::get(fetch, origin)?;
-        Ok(Lists {
-            tickets: nav.open_tickets,
-            nav,
-            needs: None,
-            unread: None,
-        })
-    };
-    super::read(st, origin, get, |st, _, answer| {
-        let Some(home) = find(st) else {
-            return;
-        };
-        home.reading = None;
-        finish_pull(home);
-        if answer.is_ok() {
-            home.down = false;
-            home.fails = 0;
-        } else {
-            let wait = failed(home);
-            st.due = Some(st.clock + wait);
-        }
-        let Some(home) = find(st) else {
-            return;
-        };
-        match answer {
-            Ok(mut lists) => {
-                let origin = home.origin.clone();
-                channel::direct::hold(st, &mut lists.nav);
-                mark::want(st, &origin, &lists.nav);
-                let Some(home) = find(st) else {
-                    return;
-                };
-                // What the other two reads answered before the nav lands now; else the last
-                // list stays until they do.
-                let early = std::mem::take(&mut home.early);
-                let needs_answered = early.needs.is_some();
-                lists.needs = early.needs.flatten();
-                lists.unread = early.unread.flatten();
-                if let Read::Ready(last) = &home.read {
-                    lists.needs = lists.needs.or_else(|| last.needs.clone());
-                    lists.tickets = lists.tickets.or(last.tickets);
-                    lists.unread = lists.unread.or_else(|| last.unread.clone());
-                }
-                let count = super::mac::count(&lists.nav);
-                let landed = lists.nav.clone();
-                let has_needs = lists.needs.is_some();
-                home.read = Read::Ready(lists);
-                if has_needs {
-                    land_needs(st);
-                } else if needs_answered {
-                    home.want_inbox = false;
-                }
-                channel::nav_landed(st);
-                super::thread::nav_landed(st, &origin, &landed);
-                super::mac::badge(st, count);
-            }
-            // A read that fails after one that landed keeps what is drawn, and one before any
-            // keeps Loading until Down shows; either way it is said, and read again after the
-            // backoff (`due` is already set).
-            Err(e) => {
-                eprintln!("yard-app: the nav failed to read, read again: {e:?}");
-                if home.down && !matches!(home.read, Read::Ready(_)) {
-                    home.read = Read::Failed;
-                }
-            }
-        }
-        if let Some(home) = find(st)
-            && home.down
-        {
-            home.want_inbox = false;
-        }
-    });
-    let origin = find(st).map(|h| h.origin.clone()).unwrap_or_default();
-    super::part(
-        st,
-        origin.clone(),
-        |f, o| needs_you::get(f, o),
-        needs_landed,
-    );
-    super::part(
-        st,
-        origin,
-        |f, o| inbox::get(f, o).map(|i| i.unread),
-        unread_landed,
-    );
-}
-
-/// Clear a pull only when every read in its pass has landed or failed.
-fn finish_pull(home: &mut Home) {
-    if home.reading.is_none() && !home.needs_pending && !home.unread_pending {
-        home.busy = false;
-        home.inbox_busy = false;
-    }
-}
-
-/// Needs you's read of this pass landed (`None`: it failed and the last list stays).
-fn needs_landed(st: &mut State, got: Option<NeedsYou>) {
-    let Some(home) = find(st) else { return };
-    home.needs_pending = false;
-    finish_pull(home);
-    let Read::Ready(lists) = &mut home.read else {
-        home.early.needs = Some(got);
-        return;
-    };
-    match got {
-        Some(n) => lists.needs = Some(n),
-        None if lists.needs.is_none() => home.want_inbox = false,
-        None => {}
-    }
-    land_needs(st);
-}
-
-/// Inbox's Unread read of this pass landed.
-fn unread_landed(st: &mut State, got: Option<Vec<Unread>>) {
-    let Some(home) = find(st) else { return };
-    home.unread_pending = false;
-    finish_pull(home);
-    let Read::Ready(lists) = &mut home.read else {
-        home.early.unread = Some(got);
-        return;
-    };
-    if got.is_some() {
-        lists.unread = got;
-    }
-    land_needs(st);
-}
-
-/// Hands Needs you's rows, with the unread threads, to the screens that draw them, and opens
-/// Inbox when it was asked for before they were read.
-fn land_needs(st: &mut State) {
-    let Some(home) = find(st) else { return };
-    let Read::Ready(lists) = &home.read else {
-        return;
-    };
-    let Some(n) = &lists.needs else { return };
-    let (owed, nav, unread, pending) = (
-        n.topics.clone(),
-        lists.nav.clone(),
-        lists.unread.clone(),
-        home.unread_pending,
-    );
-    needs::land(st, &owed, unread.as_deref(), &nav, pending);
-    if find(st).is_some_and(|h| std::mem::take(&mut h.want_inbox)) {
-        open_needs(st);
-    }
-}
-
-/// Whether the large "Yard" has gone under the top, or come back, since the last frame: the pill
-/// shows and hides with it. Whether the view is to be drawn again.
-pub(super) fn title_moved(st: &mut State) -> bool {
-    let Some(home) = find(st) else {
-        return false;
-    };
-    let gone = home.pull.get() > TITLE_GONE;
-    std::mem::replace(&mut home.pill, gone) != gone
-}
-
-/// Whether the list was pulled past the top since the last frame: reads once per pull.
-pub(super) fn pulled(st: &mut State) -> bool {
-    let Some(home) = find(st) else {
-        return false;
-    };
-    super::pull::pulled(home.pull.get(), &mut home.armed)
-}
-
-/// Whether the Mac Home Inbox pane's list was pulled past its top since the last frame.
-pub(super) fn inbox_pulled(st: &mut State) -> bool {
-    let Some(home) = find(st) else {
-        return false;
-    };
-    super::pull::pulled(home.inbox_pull.get(), &mut home.inbox_armed)
-}
-
 /// A role's name as the page writes it.
 pub fn name(role: &str) -> String {
     match role {
@@ -749,51 +423,6 @@ fn header(home: &Home, phone: bool, k: &Kit) -> El {
     col().w_full().px(16.0).pt(pt).pb(8.0).child(top)
 }
 
-/// A row that opens what it names.
-pub(super) fn press_row(key: String, label: String, open: impl Fn(&mut State) + 'static) -> El {
-    list_row(key, label).on_press(open)
-}
-
-/// The shared full-width list row, with its action attached by the caller.
-pub(super) fn list_row(key: String, label: String) -> El {
-    row()
-        .key(key)
-        .w_full()
-        .px(16.0)
-        .py(8.0)
-        .gap(10.0)
-        .center_y()
-        .role("button")
-        .label(label)
-}
-
-fn count(n: u32, k: &Kit) -> El {
-    text(n.to_string())
-        .font(k.ty.small_medium)
-        .color(k.c.text_base)
-}
-
-pub(super) fn heading(words: &str, k: &Kit) -> El {
-    text(words.to_owned())
-        .font(k.ty.small_medium)
-        .color(k.c.text_faint)
-        .px(16.0)
-        .pt(16.0)
-        .pb(4.0)
-}
-
-/// One owed thread: the asker's mark, the title, "<Role> in <channel>" and the time. Opens the
-/// thread.
-pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
-    owed(t, nav, None, false, k)
-}
-
-/// [`owed_row`] as Inbox draws it: the title in full, wrapped and never cut.
-/// `line` goes under the title.
-pub(super) fn owed_entry(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> El {
-    owed(t, nav, line, true, k)
-}
-
 /// What a press on a row of a role's Direct conversation opens: the thread inside it that holds
 /// the post, else the conversation, scrolled to the post `last` when it is a top-level message
 /// (app.md, Inbox rows; t-1169).
@@ -817,142 +446,6 @@ pub(super) fn open_direct(
             }
         }),
     }
-}
-
-fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
-    if t.park() {
-        return park_row(t, k);
-    }
-    let id = t.id;
-    let title = t.title.clone();
-    let open: Box<dyn Fn(&mut State)> = match t.direct() {
-        Some(role) => open_direct(role.to_owned(), t.direct_thread.clone(), t.last_id),
-        None => Box::new(move |st: &mut State| {
-            let Some(origin) = find(st).map(|h| h.origin.clone()) else {
-                return;
-            };
-            super::places::route(st, id, |st| {
-                super::thread::open(st, origin, id, title.clone())
-            })
-        }),
-    };
-    let shown = match t.direct() {
-        Some(role) => t
-            .direct_thread
-            .as_ref()
-            .map_or_else(|| name(role), |d| d.title.clone()),
-        None => t.title.clone(),
-    };
-    let named = t.title.clone();
-    let right = t.title.clone();
-    press_row(format!("owed-{id}"), shown, open)
-        // A long press or a right click opens the thread's ⋯; rows in lists have no swipe
-        // (console-api.md, app.md).
-        .on_long_press(
-            move |st: &mut State, e: rune::PointerEvent, _tx: &mut rune::Tx| {
-                super::thread::menu::open_at(st, id, named.clone(), [e.window_x, e.window_y])
-            },
-        )
-        .on_secondary_press(
-            move |st: &mut State, p: rune::PointerPress, _tx: &mut rune::Tx| {
-                super::thread::menu::open_at(st, id, right.clone(), [p.x, p.y])
-            },
-        )
-        .center_y()
-        .children(owed_parts(t, nav, false, full, line, k))
-}
-
-/// An owed row's parts: the mark, the title over "<Role> in <channel>" and `line` under them,
-/// and the time. A `dim` row draws its title in the secondary colour.
-pub(super) fn owed_parts(
-    t: &Owed,
-    nav: &Nav,
-    dim: bool,
-    full: bool,
-    line: Option<El>,
-    k: &Kit,
-) -> [El; 3] {
-    let title = if dim { k.c.text_muted } else { k.c.text_base };
-    let shown = match t.direct() {
-        Some(role) => t
-            .direct_thread
-            .as_ref()
-            .map_or_else(|| name(role), |d| d.title.clone()),
-        None => t.title.clone(),
-    };
-    let title_text = text(shown).font(k.ty.ui).color(title);
-    let title_text = if full {
-        title_text.wrap()
-    } else {
-        title_text.fit(k)
-    };
-    [
-        mark::view(
-            nav.mark(&t.asked_by),
-            nav.picture(&t.asked_by),
-            &t.asked_by,
-            24.0,
-            false,
-            k,
-        ),
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .gap(2.0)
-            .child(title_text)
-            .child(
-                text(match t.direct() {
-                    Some(_) => format!("{} in Direct", name(&t.asked_by)),
-                    None => format!(
-                        "{} in {}",
-                        name(&t.asked_by),
-                        channel(nav, t.work.as_deref())
-                    ),
-                })
-                .font(k.ty.small)
-                .color(k.c.text_muted)
-                .fit(k),
-            )
-            .children(line),
-        text(super::when(t.last_at))
-            .font(k.ty.small)
-            .color(k.c.text_faint),
-    ]
-}
-
-/// A park the owner takes: no asker, no thread. The title, why it stopped and
-/// when; it opens the ticket's page.
-fn park_row(t: &Owed, k: &Kit) -> El {
-    let ticket = t.ticket.clone().unwrap_or_default();
-    let key = format!("owed-park-{ticket}");
-    let open_ticket = ticket.clone();
-    let open = move |st: &mut State| super::ticket::open(st, open_ticket.clone());
-    let reason = t.reason.clone().unwrap_or_default();
-    press_row(key, t.title.clone(), open)
-        .center_y()
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(t.title.clone())
-                        .font(k.ty.ui)
-                        .color(k.c.text_base)
-                        .fit(k),
-                )
-                .child(
-                    text(format!("{ticket} parked: {reason}"))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted)
-                        .fit(k),
-                ),
-        )
-        .child(
-            text(super::when(t.since.unwrap_or(0)))
-                .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
 }
 
 /// Drops an Inbox tap still waiting on Home's read: the owner chose another tab, and the read

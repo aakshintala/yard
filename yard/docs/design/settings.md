@@ -145,7 +145,7 @@ A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is
 
 ## Pause outlives a restart
 
-`yard pause` is held in memory, so a restarted `yardd` launches again with no one having said so. The pause, its reason, who and since are stored, and a start reads them. This is a fault found by the same read of the source, fixed here because a restart is what this page makes rarer and never impossible.
+`yard pause` is stored: the pause, its reason, who and since are kept in the store, and a start reads them. A restarted `yardd` therefore stays paused until `yard resume`; it does not launch again with no one having said so.
 
 ## A pause for one repo
 
