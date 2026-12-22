@@ -71,6 +71,8 @@ pub use wake::Wake;
 
 mod admits;
 mod backup;
+pub use backup::{BackupRun, BackupRuns};
+pub(crate) use backup::{Made as BackupMade, now as backup_now};
 mod fit;
 mod fix_first;
 mod hand_ci;

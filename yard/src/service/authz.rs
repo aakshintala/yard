@@ -545,6 +545,12 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("clear a repo's build cache"),
         },
+        // A copy of the whole store leaves the host: the chief's role only.
+        Command::Backup { .. } => match who {
+            Admin => Ok(()),
+            Who::Role(role) if config.role(role).chief => Ok(()),
+            _ => refuse("back the store up: only admin and the chief's role do"),
+        },
         // Any role may deploy the tools it uses; no grant.
         Command::Tools { .. } => match who {
             Admin => Ok(()),
@@ -1164,6 +1170,7 @@ pub fn always_applied(command: &Command) -> bool {
             | Command::Owner { .. }
             | Command::Edit(_)
             | Command::Push { .. }
+            | Command::Backup { .. }
             | Command::Job { .. }
             | Command::Tools { .. }
             | Command::Deploy { .. }

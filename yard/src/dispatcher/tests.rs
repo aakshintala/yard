@@ -2,6 +2,7 @@ use std::sync::Mutex;
 
 mod activations;
 mod backup_files;
+mod backup_runs;
 mod bad_events;
 mod builds;
 mod check_sweep;
