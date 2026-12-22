@@ -1,0 +1,16 @@
+# One run of the update helper, as root. yard-update.path starts it.
+[Unit]
+Description=yard update helper: do the waiting request
+Wants=network-online.target
+After=network-online.target yard-update-boot.service
+# The path unit starts it again while a request waits. A start limit would fail
+# the path unit, and no later request would start anything.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/yard-update
+# After a failed run the request may still be there: not again at once.
+ExecStopPost=/bin/sh -c '[ "$SERVICE_RESULT" = success ] || sleep 5'
+# It copies the store, and then waits 15 minutes for keep or undo.
+TimeoutStartSec=infinity
