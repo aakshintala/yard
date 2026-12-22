@@ -605,7 +605,7 @@ fn with_compaction_hooks_off_the_session_age_rule_decides_not_the_window() {
     // under the limit a session resumes, past half the window or not.
     for (context, later, resumed) in [
         (60_000, 0, true),
-        (60_000, 7_200, true),
+        (60_000, 7_200, false),
         (200_000, 0, true),
         (200_000, 7_200, false),
     ] {
@@ -623,6 +623,40 @@ fn with_compaction_hooks_off_the_session_age_rule_decides_not_the_window() {
         h.jobs.hold(true);
         h.tick();
         assert_eq!(h.jobs.resumed().len() == 1, resumed, "{context} {later}");
+    }
+}
+
+/// roles.md section 10: past the cache's lifetime a role's session resumes
+/// under `[jobs] role_resume_max_tokens` (40,000) and starts fresh with a
+/// handoff over it; inside the lifetime it resumes whatever its size.
+#[test]
+fn a_role_session_resumes_under_the_role_limit_past_the_ttl_and_at_any_size_inside_it() {
+    // (context, minutes after the last turn, resumed): the limit is 40,000
+    // tokens and the cache's lifetime is an hour.
+    for (context, minutes, resumed) in [
+        (39_999, 61, true),
+        (40_000, 61, false),
+        (60_000, 59, true),
+        (200_000, 59, true),
+    ] {
+        let h = harness("");
+        h.jobs.resumable();
+        let t1 = ticket(&h.store, "one", &[]).id;
+        h.jobs.use_usage(Usage {
+            last_context: Some(context),
+            ..Usage::default()
+        });
+        h.settled_park(t1);
+        h.jobs.use_usage(Usage::default());
+        h.clock.advance(Duration::from_secs(minutes * 60));
+        h.park(t1);
+        h.jobs.hold(true);
+        h.tick();
+        assert_eq!(
+            h.jobs.resumed().len() == 1,
+            resumed,
+            "{context} tokens, {minutes} minutes"
+        );
     }
 }
 
@@ -692,6 +726,8 @@ fn a_session_past_the_ttl_over_the_limit_starts_fresh_with_the_whole_final_text_
         ..Usage::default()
     });
     h.settled_park(t1);
+    // The activation whose final text the handoff carries.
+    let before = h.rows()[0].id;
     h.jobs.use_usage(Usage::default());
     h.clock.advance(Duration::from_secs(7_200));
     h.park(t1);
@@ -705,6 +741,12 @@ fn a_session_past_the_ttl_over_the_limit_starts_fresh_with_the_whole_final_text_
         "{brief}"
     );
     assert!(brief.contains(&long), "{brief}");
+    // The returning block's 1,500-byte copy of that text is left out.
+    assert!(
+        !brief.contains(&format!("A-{before}'s final text:")),
+        "{brief}"
+    );
+    assert_eq!(brief.matches(&long).count(), 1, "{brief}");
     assert!(
         brief.contains(&format!("- F-{}: the cache is never warmed", ids[0].0)),
         "{brief}"

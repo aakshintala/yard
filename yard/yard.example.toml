@@ -294,6 +294,12 @@ path = "/var/lib/yard/.cargo/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
 # rule"). Default 100000.
 resume_max_tokens = 100000
 
+# Optional: the same limit for a role's session past its harness's cache TTL
+# (docs/design/roles.md, section 10). Over it, the activation starts fresh
+# with a handoff of its earlier final text and the ticket's open findings.
+# Default 40000. Lanes keep resume_max_tokens.
+role_resume_max_tokens = 40000
+
 # The program each model's jobs run in. Every model of every list, the
 # model steps below and the roles' own, is served by exactly one harness:
 # its name, or a prefix of it, is in that harness's models.
@@ -306,7 +312,8 @@ resume_max_tokens = 100000
 # caller's environment. Default true.
 # Optional: cache_ttl_minutes is how long the provider keeps a session's
 # prompt cache warm after its last turn: inside it a session is resumed,
-# past it only under [jobs] resume_max_tokens (docs/design/pipeline.md,
+# past it only under [jobs] resume_max_tokens for a lane or
+# [jobs] role_resume_max_tokens for a role (docs/design/pipeline.md,
 # section 4, "The session-age rule"). Unset, claude is 60, codex 30, and any
 # other harness (pi among them) 5 until measured.
 # The lists below name placeholder models, model-a and model-b, which claude

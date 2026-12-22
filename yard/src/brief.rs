@@ -442,6 +442,27 @@ pub fn build(
     charter: &str,
     triage: &Triage,
 ) -> Result<Brief, BriefError> {
+    build_carrying(
+        store, name, role, subject, preamble, authority, charter, triage, None,
+    )
+}
+
+/// [`build`] for an activation whose session is handed off `carried`'s final
+/// text whole (roles.md section 10): the returning-subject block leaves that
+/// activation's final text out, so it is not sent twice. `None` leaves
+/// nothing out.
+#[allow(clippy::too_many_arguments)] // the fixed texts are read by the caller, fresh each brief
+pub fn build_carrying(
+    store: &Store,
+    name: &str,
+    role: &Role,
+    subject: Subject,
+    preamble: &str,
+    authority: &str,
+    charter: &str,
+    triage: &Triage,
+    carried: Option<i64>,
+) -> Result<Brief, BriefError> {
     if subject.kind.own_brief() {
         return Err(BriefError::Improve);
     }
@@ -480,7 +501,7 @@ pub fn build(
     let subject_part = hold(match &note {
         Some(note) => triage_subject(store, name, role, subject, note, triage)?,
         None => {
-            let (part, shown) = subject_part(store, name, role, subject, &about, true)?;
+            let (part, shown) = subject_part(store, name, role, subject, &about, Some(carried))?;
             shown_event = shown;
             part
         }
@@ -918,7 +939,7 @@ fn cut_entry(entry: &str, max: usize) -> String {
 
 /// The returning-subject block: earlier activations on the subject or its
 /// ticket, and the newest one's final text.
-fn returning(earlier: &[EarlierActivation]) -> String {
+fn returning(earlier: &[EarlierActivation], carried: Option<i64>) -> String {
     if earlier.is_empty() {
         return String::new();
     }
@@ -933,11 +954,14 @@ fn returning(earlier: &[EarlierActivation]) -> String {
         );
     }
     let newest = &earlier[0];
-    text += &format!(
-        "\nA-{}'s final text:\n{}\n\n",
-        newest.id,
-        cut(&plain(&newest.final_text), FINAL_TEXT_MAX)
-    );
+    // The handoff carries this one whole when it is `carried`: not twice.
+    if carried != Some(newest.id) {
+        text += &format!(
+            "\nA-{}'s final text:\n{}\n\n",
+            newest.id,
+            cut(&plain(&newest.final_text), FINAL_TEXT_MAX)
+        );
+    }
     // A resume that failed shows the text of the session it tried to go on.
     if let Some((id, final_text)) = &newest.resumed_text {
         text += &format!(
@@ -989,7 +1013,7 @@ fn subject_part(
     role: &Role,
     subject: Subject,
     about: &About,
-    with_earlier: bool,
+    with_earlier: Option<Option<i64>>,
 ) -> Result<(Part, Option<i64>), BriefError> {
     let budget = role.subject_max_bytes;
     let id = subject.id.unwrap_or_default();
@@ -1000,8 +1024,8 @@ fn subject_part(
     let earlier = store.earlier_activations(name, Some(&subject.to_string()), about.ticket)?;
     // A resumed session holds the earlier activations' final text already.
     let block = match with_earlier {
-        true => returning(&earlier),
-        false => String::new(),
+        Some(carried) => returning(&earlier, carried),
+        None => String::new(),
     };
     let since = earlier.first().map(|activation| activation.ended_at);
     let title = "Subject";
@@ -1386,7 +1410,7 @@ fn triage_subject(
     let each = rest / 8;
     let mut text = head;
     text += &cut_entry(&post_entry(note, since), each);
-    text += &cut_entry(&returning(&earlier), each);
+    text += &cut_entry(&returning(&earlier, None), each);
     text += &instructions;
     let roles = role_entries(&triage.roles, rest / 2)?;
     let groups = triage_lines(store, note)?;

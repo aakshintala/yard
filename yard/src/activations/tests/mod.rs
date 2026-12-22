@@ -323,6 +323,6 @@ impl Harness {
         let row = self.row(id);
         let charter = self.config.role(ROLE).charter.unwrap();
         let subject = Subject::parse(&row.subject).unwrap();
-        brief_of(&self.store, &self.config, ROLE, &charter, subject).unwrap()
+        brief_of(&self.store, &self.config, ROLE, &charter, subject, None).unwrap()
     }
 }
