@@ -86,6 +86,8 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            revision: 1,
+            edited: false,
         })?;
         if let Some(ticket) = post.ticket {
             // The notice is a line on the ticket's Activity too
@@ -515,6 +517,8 @@ impl Store {
                 card: None,
                 card_text: None,
                 card_answer: None,
+                revision: 1,
+                edited: false,
             },
         )?;
         let post = self.file_doc_ticket(post)?;
@@ -746,7 +750,7 @@ impl Store {
 
 /// `body` from its first line that is not blank; the whole of it when every
 /// line is blank.
-fn without_leading_blank_lines(body: &str) -> &str {
+pub(super) fn without_leading_blank_lines(body: &str) -> &str {
     let mut rest = body;
     while let Some((line, after)) = rest.split_once('\n') {
         if !line.trim().is_empty() {

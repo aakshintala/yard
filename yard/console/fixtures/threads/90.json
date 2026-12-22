@@ -34,6 +34,8 @@
     {
       "id": 90,
       "at": 1796214000000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "note",
       "text": "How long until the Touch ID prompt is gone?",
@@ -82,6 +84,8 @@
     {
       "id": 91,
       "at": 1796214180000,
+      "revision": 1,
+      "edited": false,
       "sender": "coordinator",
       "kind": "reply",
       "text": "About two hours.",

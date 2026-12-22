@@ -190,6 +190,7 @@ impl Dispatcher {
                 };
                 if whole
                     && self.ticket_closed(&key)
+                    && !dir.path().join("outputs").exists()
                     && let Err(error) = std::fs::remove_dir_all(dir.path())
                 {
                     eprintln!("yardd: removing the job directory {key}: {error}");
@@ -241,6 +242,69 @@ impl Dispatcher {
             if eof {
                 return Ok(ended);
             }
+        }
+    }
+
+    /// At startup and daily, remove outputs of jobs past the configured age.
+    pub(super) fn delete_old_outputs(&mut self, now: Timestamp) {
+        let day = Duration::from_secs(86_400);
+        let since = self.clock.monotonic();
+        if self
+            .last_output_delete
+            .is_some_and(|last| since < last + day)
+        {
+            return;
+        }
+        let keep_ms = self.config.jobs.output_keep_days.saturating_mul(86_400_000);
+        let before = Timestamp(
+            now.0
+                .saturating_sub(i64::try_from(keep_ms).unwrap_or(i64::MAX)),
+        );
+        let keys = match self.store.jobs_ended_before(before) {
+            Ok(keys) => keys,
+            Err(error) => {
+                eprintln!("yardd: listing old job outputs: {error}");
+                return;
+            }
+        };
+        let mut failed = false;
+        for key in keys {
+            if !crate::ports::job_runner::live::outputs::safe_output_name(&key) {
+                continue;
+            }
+            let job_dir = self.config.jobs.state.join(&key);
+            let local_manifest = job_dir.join(crate::ports::job_runner::live::outputs::MANIFEST);
+            let has_local_outputs = std::fs::symlink_metadata(&local_manifest).is_ok();
+            let mut local_remove_failed = false;
+            for name in [
+                "outputs",
+                "out",
+                crate::ports::job_runner::live::outputs::MANIFEST,
+            ] {
+                if name != "outputs"
+                    && (!has_local_outputs || (name != "out" && local_remove_failed))
+                {
+                    continue;
+                }
+                let path = job_dir.join(name);
+                let result = if name == crate::ports::job_runner::live::outputs::MANIFEST {
+                    std::fs::remove_file(path)
+                } else {
+                    std::fs::remove_dir_all(path)
+                };
+                if let Err(error) = result
+                    && error.kind() != std::io::ErrorKind::NotFound
+                {
+                    eprintln!("yardd: removing outputs of {key}: {error}");
+                    if name == "out" {
+                        local_remove_failed = true;
+                    }
+                    failed = true;
+                }
+            }
+        }
+        if !failed {
+            self.last_output_delete = Some(since);
         }
     }
 

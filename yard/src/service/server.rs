@@ -571,7 +571,7 @@ impl Server {
                 // its `--file` uploads are made as (t-837, D-837-1).
                 .filter(|claimed| {
                     !(name == "admin"
-                        && matches!(command, Command::Post(_))
+                        && matches!(command, Command::Post(_) | Command::Edit(_))
                         && *claimed != crate::store::OWNER)
                 })
                 // A role whose session shares yardd's uid reaches the socket
@@ -774,6 +774,9 @@ impl Server {
             Command::Job {
                 command: JobCommand::Wait { job },
             } => self.job_wait(*job, caller, gone),
+            Command::Job {
+                command: JobCommand::Output { job, file },
+            } => self.job_output(*job, file.as_deref(), caller),
             Command::Job {
                 command: JobCommand::Kill { job },
             } => self.job_kill(*job, caller),
@@ -1097,6 +1100,8 @@ fn peer_closed(stream: &UnixStream) -> bool {
 
 #[cfg(test)]
 mod output_tests;
+#[cfg(test)]
+mod post_edit_tests;
 #[cfg(test)]
 mod reserve_tests;
 #[cfg(test)]

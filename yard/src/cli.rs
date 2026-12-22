@@ -63,6 +63,8 @@ pub use shelf::ShelfCommand;
 mod activation;
 mod args;
 mod board;
+mod post_edits;
+pub use post_edits::PostEditArgs;
 mod credentials;
 mod finding;
 mod live;
@@ -206,7 +208,22 @@ impl Cli {
         I: IntoIterator<Item = T>,
         T: Into<std::ffi::OsString> + Clone,
     {
-        let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+        let mut args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+        // `post edit` is a spelling of the existing edit command, not a post
+        // creation request. Skip only root options, never another command's text.
+        let mut i = 1;
+        while let Some(arg) = args.get(i).and_then(|arg| arg.to_str()) {
+            match arg {
+                "--config" | "--backup" => i += 2,
+                "--json" | "--direct" => i += 1,
+                _ if arg.starts_with("--config=") || arg.starts_with("--backup=") => i += 1,
+                "post" if args.get(i + 1).is_some_and(|arg| arg == "edit") => {
+                    args.remove(i);
+                    break;
+                }
+                _ => break,
+            }
+        }
         on_parser_stack(move || <Self as Parser>::try_parse_from(args))
     }
 
@@ -300,7 +317,10 @@ pub enum Command {
         command: FindingCommand,
     },
     /// Write a post to a name, or to `all`. Prints the post's id.
+    /// Use `yard post edit` to edit an existing post.
     Post(PostArgs),
+    /// Edit your post's text at the revision you read. Keeps its history.
+    Edit(PostEditArgs),
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
     Read(ReadArgs),
@@ -783,7 +803,10 @@ pub(crate) fn reads_only(command: &Command) -> bool {
             matches!(command, FileCommand::Get { .. } | FileCommand::Read { .. })
         }
         Command::Job { command } => {
-            matches!(command, JobCommand::Show { .. } | JobCommand::Wait { .. })
+            matches!(
+                command,
+                JobCommand::Show { .. } | JobCommand::Wait { .. } | JobCommand::Output { .. }
+            )
         }
         Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
         Command::Lesson { command } => matches!(command, LessonCommand::List { .. }),
@@ -1391,6 +1414,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
                 | TicketCommand::Capture(TicketCaptureArgs { body_file, .. }),
         } => Some(body_file),
         Command::Answer(AnswerArgs { text_file, .. })
+        | Command::Edit(PostEditArgs { text_file, .. })
         | Command::Post(PostArgs { text_file, .. }) => Some(text_file),
         Command::Entry {
             command: EntryCommand::Set { file, .. },
@@ -1844,6 +1868,7 @@ pub fn execute_store_on(
                 text,
             )
         }
+        Command::Edit(args) => post_edits::edit(store, args, stdin),
         Command::Post(PostArgs { .. }) => post_command(command, store, config, stdin),
         Command::Read(ReadArgs { .. }) => read_command(command, store),
         Command::React(ReactArgs {

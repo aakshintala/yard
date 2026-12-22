@@ -488,6 +488,8 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            revision: 1,
+            edited: false,
         })?;
         if let Some(tx) = tx {
             tx.commit()?;

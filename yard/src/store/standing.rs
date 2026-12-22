@@ -63,6 +63,8 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            revision: 1,
+            edited: false,
         })?;
         // The topic is between the owner and the role: `yardd` only opened
         // it, and is never subscribed.

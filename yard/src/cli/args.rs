@@ -394,6 +394,14 @@ pub enum JobCommand {
         /// The id `yard job run` printed.
         job: i64,
     },
+    /// List a helper's output manifest, or write one kept file to stdout.
+    Output {
+        /// The id `yard job run` printed.
+        job: i64,
+        /// The kept output name to write.
+        #[arg(long)]
+        file: Option<String>,
+    },
     /// Cancel a helper job you started; admin cancels any. Its waiter gets
     /// `cancelled: by <you>`.
     Kill {

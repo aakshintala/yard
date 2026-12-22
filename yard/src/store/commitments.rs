@@ -1080,6 +1080,8 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            revision: 1,
+            edited: false,
         })?;
         let state = match commitment.repeat {
             true => CommitmentState::Open,
@@ -1505,6 +1507,8 @@ mod tests {
                     card: None,
                     card_text: None,
                     card_answer: None,
+                    revision: 1,
+                    edited: false,
                 })
                 .unwrap()
         };

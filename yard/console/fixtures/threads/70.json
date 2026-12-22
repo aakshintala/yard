@@ -37,6 +37,8 @@
     {
       "id": 70,
       "at": 1796214600000,
+      "revision": 1,
+      "edited": false,
       "sender": "owner",
       "kind": "note",
       "text": "Nothing has merged since noon. What's stuck?",
@@ -69,6 +71,8 @@
     {
       "id": 71,
       "at": 1796215680000,
+      "revision": 1,
+      "edited": false,
       "sender": "flywheel",
       "kind": "reply",
       "text": "A flaky test held main red.",
