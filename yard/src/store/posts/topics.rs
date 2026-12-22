@@ -6,7 +6,7 @@ use rusqlite::OptionalExtension;
 
 impl Store {
     /// Every topic for tests and diagnostics that explicitly need the whole
-    /// board. Request paths use `visit_topics` or metadata-only queries.
+    /// board. Request paths use live sets and keyed metadata pages.
     #[cfg(test)]
     pub fn all_topics(&self) -> Result<Vec<Topic>, StoreError> {
         let mut topics = Vec::new();
@@ -17,15 +17,14 @@ impl Store {
         Ok(topics)
     }
 
-    /// Visit one topic at a time in a read snapshot. The visitor must not
-    /// retain unrelated reply vectors: list reads keep only their page or
-    /// serialize the rows they actually return.
+    /// Visit the full board for test-only reference reads, retaining only
+    /// the visitor's current topic and its selected page.
+    #[cfg(test)]
     pub(crate) fn visit_topics(
         &self,
         mut visit: impl FnMut(Topic) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
-        // A read transaction, or the caller's own: Mark all read reads every
-        // topic inside its write.
+        // A snapshot, or the test reference mark-all-read's write.
         let _snapshot = match self.conn.is_autocommit() {
             true => Some(rusqlite::Transaction::new_unchecked(
                 &self.conn,

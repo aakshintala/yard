@@ -975,6 +975,8 @@ pub use edits::{POST_EDITED, PostEdit, PostVersion};
 mod between;
 mod dm_threads;
 mod nav;
+mod pages;
+pub(crate) use pages::TopicPage;
 mod rows;
 mod topics;
 mod write;
