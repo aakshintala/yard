@@ -2,11 +2,14 @@
 
 yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for yardd's host (Linux). Run them from the `yard/` directory of a checkout. `owner/name` stands for each repo yard serves; repeat its steps per repo.
 
-The optional [checked-build fetch helper](UPDATE.md) stages verified CI artifacts
-without changing these manual installs or restarting services. Its current
-fetch-only slice is not an automatic installer.
+The optional helper `yard-update` ([UPDATE.md](UPDATE.md)) fetches a verified CI
+build and installs, confirms or undoes it when root runs it. Nothing starts it by
+itself yet, and the manual steps here work with or without it. Its config for each
+kind of host is under "The update helper's config" below.
 
 ## 1. Binaries and briefs
+
+Each successful main push of the `yard` workflow keeps `yard-release-linux` (Linux x86-64) and `yard-release-macos` (macOS arm64) for 30 days. Each artifact contains both binaries and their briefs. The Linux binaries are built for `x86_64-unknown-linux-gnu`, the target the test suite uses, on Ubuntu 22.04. CI checks that neither binary needs a glibc symbol version above 2.35, so they run on any host with glibc 2.35 or newer, and the job fails and names the version if one does. The manual install below still builds the picked commit.
 
 Build the commit `yard deploy pick` prints, never main's head as it stands: main's head may hold code no full run has passed (`docs/design/worker.md`, section 9a). Run the steps as one script with `bash -eu`, so a refused pick, a failed checkout or a failed build stops everything after it: nothing is built or installed from a checkout the pick did not name.
 
@@ -908,6 +911,53 @@ An install from before the keys moved has them in `/etc/yard/keys`: move them to
 A stop kills running passes; the next start reruns them. Install the unit file too: a new build may ship unit settings, such as `OOMPolicy=continue`, that an installed copy lacks.
 
 When the new build has a migration the old one does not know, `yardd` first writes a copy of the database to `[service] backup_dir`, named `yard-before-<last applied migration>-<UTC time>.db`, then migrates. A store too old for the new build (contracts.md, Migrations: older than its `0000_baseline`) is refused, its schema and records unchanged: open it first with a build from before that squash. The time, `YYYYMMDDTHHMMSSZ`, makes each attempt's copy a new file, so no copy is overwritten. Restore the newest copy. An upgrade that was interrupted and retried leaves a copy of the half-migrated database, which the old binary refuses; if it does, restore the next newest. If the copy cannot be written, `yardd` does not start and the database is untouched. A migrated database is refused by the old binary, so to go back to the old build, restore this copy (below) as well as installing the old binaries. `backup_keep` also keeps only the newest that many of these copies, counted apart from the hourly backups. The `yard` CLI makes the same copy if it is the first to open the database after an upgrade, so start `yardd` before any lane user runs `yard`.
+
+### The update helper's config
+
+`/etc/yard-update.json`, root's, mode 0600, on each host that has `yard-update` ([UPDATE.md](UPDATE.md) says what each key is). `request_uid` is the number `id -u` prints for `yard` on yardd's host and for `yard-worker` on a lane host. List the services in the order they start.
+
+yardd's host, here one that also runs jobs. Leave out the worker and the runner if it does not:
+
+```json
+{
+  "repo": "owner/name",
+  "request_uid": 123,
+  "platform": "linux",
+  "binaries": "/usr/local/bin",
+  "briefs": "/usr/local/share/yard/briefs",
+  "services": ["yardd.service", "yard-runner.service", "yard-worker.service"],
+  "store": "/var/lib/yard/yard.db",
+  "socket": "/run/yard/yardd.sock"
+}
+```
+
+A Linux lane host:
+
+```json
+{
+  "repo": "owner/name",
+  "request_uid": 123,
+  "platform": "linux",
+  "binaries": "/usr/local/bin",
+  "briefs": "/usr/local/share/yard/briefs",
+  "services": ["yard-runner.service", "yard-worker.service"]
+}
+```
+
+A Mac lane host:
+
+```json
+{
+  "repo": "owner/name",
+  "request_uid": 456,
+  "platform": "macos",
+  "binaries": "/usr/local/bin",
+  "briefs": "/usr/local/share/yard/briefs",
+  "services": ["dev.yard.runner", "dev.yard.worker"]
+}
+```
+
+A lane host set up by hand has no briefs folder; make it first, as root: `install -d -m 755 /usr/local/share/yard /usr/local/share/yard/briefs`.
 
 ## Restore
 

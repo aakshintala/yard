@@ -219,7 +219,7 @@ pub(super) fn configured_build_cap(config: &Config) -> Result<u32, ServiceError>
 #[derive(Debug, Parser)]
 #[command(
     name = "yardd",
-    version,
+    version = env!("YARD_VERSION"),
     about = "The yard service: owns the database, serves the CLI, launches passes"
 )]
 pub(super) struct Args {
@@ -467,7 +467,7 @@ pub fn main() -> Result<(), ServiceError> {
     let keys = load_keys(&config).map_err(ServiceError::Key)?;
     let yard = std::env::current_exe().map_err(ServiceError::Exe)?;
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let store = Store::open_configured(&config, clock.clone())?;
+    let store = Store::open_marking_migration(&config, clock.clone())?;
     quick_check::alert_earlier(&store, &config.database, clock.now())?;
     workers::check_tokens(&config, &store).map_err(ServiceError::WorkerToken)?;
     if store.review_trusted()?
