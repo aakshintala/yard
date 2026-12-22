@@ -58,6 +58,9 @@ pub fn admission(
     // wait with them. The admission lock keeps two admissions from both
     // taking the last lane.
     let _admitting = shared.admission();
+    if let Some(deploy) = store.unconfirmed_deploy()? {
+        return Ok(Err(Refusal::Deploying(deploy)));
+    }
     if let Some(refused) = refused(&shared.lock(), config, shared, None, None, id) {
         return Ok(Err(refused));
     }
@@ -462,6 +465,15 @@ pub(super) fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreErr
     let events = store.events(id)?;
     if stopped(&events).is_some() {
         return Ok(Standing::Parked);
+    }
+    // The job ended and freed its lane while the host's build slots are
+    // full. The persisted wait makes this survive a dispatcher restart,
+    // even before the pass's display row has been written.
+    if store
+        .slot_wait(id)?
+        .is_some_and(|wait| wait.since_ms.is_some())
+    {
+        return Ok(Standing::Waiting);
     }
     let unpark = events
         .iter()

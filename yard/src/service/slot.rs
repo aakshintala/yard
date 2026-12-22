@@ -156,6 +156,9 @@ pub fn take(
         ));
     };
     let host_slots = shared.slots(&host);
+    // Keep the actual pool's cap, including the review worker's, for a
+    // conductor resuming after this call times out on full slots.
+    store.note_build_cap(&host, host_slots.cap())?;
     let fix_now = &mut |asked: &super::gate::Need| {
         asked
             .ticket
@@ -193,6 +196,25 @@ pub fn take(
             format!("waiting for a build slot: {held}"),
         )),
     }
+}
+
+/// Record a slot-run timeout under the same running-own-job check as take.
+/// Helpers have no ticket to wait; their timeout needs no ticket record.
+pub fn waited(store: &Store, holder: Holder, job: &str, cause: &str) -> Result<Output, CliError> {
+    match holder {
+        Holder::Lane(lane) => {
+            running_job_repo(store, lane, job)?;
+            store.record_slot_wait(lane, job, cause)?;
+        }
+        Holder::Helper(own) => {
+            if own != job || store.running_slot_helper(job)?.is_none() {
+                return Err(CliError::Service(format!(
+                    "{job} is not a running own helper job"
+                )));
+            }
+        }
+    }
+    Ok(output(json!({ "recorded": true }), String::new()))
 }
 
 /// How often a take on a host whose holds are not yet restored looks again.
@@ -261,7 +283,7 @@ pub fn caller(
 /// names a key held for it (`docs/design/pipeline.md`, section 2).
 pub fn own_job(name: &str, token_job: Option<&str>, command: &SlotCommand) -> Result<(), CliError> {
     let job = match command {
-        SlotCommand::Take { job, .. } => Some(job.as_str()),
+        SlotCommand::Take { job, .. } | SlotCommand::Waited { job, .. } => Some(job.as_str()),
         SlotCommand::Claim { key, .. } | SlotCommand::Free { key, .. } => {
             key.split_once(MARK).map(|(job, _)| job)
         }
@@ -682,6 +704,22 @@ mod tests {
         (id, job.key)
     }
 
+    #[test]
+    fn a_wait_record_is_only_for_a_running_own_job() {
+        let (store, _) = store();
+        let (id, job) = lane(&store, "host");
+        let (other, _) = lane(&store, "host");
+        waited(&store, Holder::Lane(id), &job, "full").unwrap();
+        assert!(waited(&store, Holder::Lane(other), &job, "full").is_err());
+        assert!(waited(&store, Holder::Lane(id), "missing", "full").is_err());
+        let command = SlotCommand::Waited {
+            job: job.clone(),
+            cause: "full".into(),
+        };
+        assert!(own_job("reviewer", Some(&job), &command).is_ok());
+        assert!(own_job("reviewer", Some("other"), &command).is_err());
+    }
+
     /// Registers a worker connection for `host`, as its register leaves one.
     fn connect(shared: &Shared, host: &str) -> std::net::TcpStream {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -861,6 +899,7 @@ mod tests {
         .unwrap();
         let key = taken.value["key"].as_str().unwrap().to_string();
         assert!(taken.text.ends_with(review), "{}", taken.text);
+        assert_eq!(store.effective_build_cap(review).unwrap(), Some(1));
         assert_eq!(shared.slots(review).in_use(), 1);
         assert_eq!(shared.slots(&host).in_use(), 0);
         free(&config, &store, &shared, id, &key, None).unwrap();

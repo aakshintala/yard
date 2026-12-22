@@ -259,14 +259,113 @@ fn a_ticket_row_opens_the_ticket_as_the_side_card_and_a_file_and_link_go_to_thei
         pinned_at: None,
         state: None,
         lane: None,
+        file: None,
     };
-    assert_eq!(dest("http://box", &item("link", "https://example.com/a")), Some(Dest::Url("https://example.com/a".into())));
+    assert_eq!(dest("http://box", &item("link", "https://example.com/a")), Some(Dest::Link("https://example.com/a".into())));
     assert_eq!(dest("http://box", &item("ticket", "t-9")), Some(Dest::Ticket("t-9".into())));
     assert_eq!(
         dest("http://box", &item("file", "4")),
         Some(Dest::Url(files::viewer("http://box", 4)))
     );
     assert_eq!(dest("http://box", &item("file", "nope")), None);
+}
+
+fn png() -> Vec<u8> {
+    use image::ImageEncoder;
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(&vec![180; 32 * 24 * 4], 32, 24, image::ExtendedColorType::Rgba8).unwrap();
+    bytes
+}
+
+#[test]
+fn diagnosis_shelf_destination_selects_image_open() {
+    let source = include_str!("../shelf.rs");
+    let destination = source.split("pub(super) fn dest(").nth(1).unwrap().split("\n}").next().unwrap();
+    assert!(destination.contains("image::open"), "shelf file destination never opens the in-app image screen");
+}
+
+#[test]
+fn image_and_removed_shelf_items_open_or_stay_in_place() {
+    for (size, drawing) in [(PHONE, "shelf-image-phone"), (WIDE, "shelf-image-mac")] {
+        let fake = Arc::new(Fake::console());
+        super::super::thread::tests::with_files(&fake);
+        fake.file(2, &png());
+        serve_edited(&fake, |s| {
+            s["items"][0]["file"] = json!({"name":"shot.png","kind":"png","size":40,
+                "width":32,"height":24,"removed":false,"missing":false});
+            s["items"][1]["file"] = json!({"name":"gone.txt","kind":"text","size":1,
+                "width":null,"height":null,"removed":true,"missing":false});
+        });
+        let mut rt = shelf(&fake, size);
+        assert!(texts(&rt).contains(&"gone.txt was removed".to_owned()));
+        rt.click("shelf-row-3");
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Shelf(_))));
+        assert!(rt.take_url_requests().is_empty());
+        rt.click("shelf-row-4");
+        until(&mut rt, |st| matches!(st.top(), Screen::Image(i) if super::super::image::full_loaded(&i.origin, i.id)));
+        frames(&mut rt, 30);
+        compare(&mut rt, drawing);
+        assert!(rt.take_url_requests().is_empty());
+        rt.update(|st, _| super::super::back(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Shelf(_)));
+    }
+}
+
+#[test]
+fn a_removed_or_missing_file_says_so_to_assistive_tech_too_and_a_press_does_nothing() {
+    for size in [PHONE, WIDE] {
+        for (removed, says) in [(true, "gone.png was removed"), (false, "gone.png is missing")] {
+            let fake = Arc::new(Fake::console());
+            serve_edited(&fake, |s| {
+                s["items"][0]["file"] = json!({"name":"gone.png","kind":"png","size":40,
+                    "width":32,"height":24,"removed":removed,"missing":!removed});
+            });
+            let mut rt = shelf(&fake, size);
+            assert!(texts(&rt).contains(&says.to_owned()), "{says}: {:?}", texts(&rt));
+            let row = crate::ui_tests::on_screen(&rt)
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("shelf-row-4"));
+            assert_eq!(row.and_then(|e| e.label), Some(format!("{says}, File")));
+            rt.click("shelf-row-4");
+            frames(&mut rt, 2);
+            assert!(read(&mut rt, |st| matches!(st.top(), Screen::Shelf(_))), "{says}");
+            assert!(rt.take_url_requests().is_empty(), "{says}");
+        }
+    }
+}
+
+#[test]
+fn closing_an_image_returns_to_the_shelf_where_it_was_scrolled() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        super::super::thread::tests::with_files(&fake);
+        fake.file(2, &png());
+        serve_edited(&fake, |s| {
+            s["items"][0]["file"] = json!({"name":"shot.png","kind":"png","size":40,
+                "width":32,"height":24,"removed":false,"missing":false});
+            let items = s["items"].as_array_mut().unwrap();
+            for i in 0..30 {
+                items.push(json!({"id": 100 + i, "kind": "link", "ref": "https://example.com/",
+                    "title": format!("Link {i}"), "by": "owner", "at": 0}));
+            }
+        });
+        let mut rt = shelf(&fake, size);
+        let offset = |rt: &Runtime<State>| rt.scroll_offset_f64("shelf-body").expect("the shelf scrolls").1;
+        let [x, y, w, h] = crate::ui_tests::rect(&rt, "shelf-body");
+        rt.wheel(x + w / 2.0, y + h / 2.0, -80.0);
+        frames(&mut rt, 60);
+        let at = offset(&rt);
+        assert!(at > 20.0, "it scrolled: {at}");
+        rt.click("shelf-row-4");
+        until(&mut rt, |st| matches!(st.top(), Screen::Image(_)));
+        frames(&mut rt, 30);
+        rt.update(|st, _| super::super::back(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Shelf(_)));
+        frames(&mut rt, 30);
+        let now = offset(&rt);
+        assert!((now - at).abs() < 1.0, "{size:?}: where it was: {now}, not {at}");
+    }
 }
 
 #[test]
@@ -311,6 +410,16 @@ fn an_older_read_landing_after_a_newer_one_is_dropped() {
         land(st, at, first, Ok(older.clone()));
     });
     assert!(read(&mut rt, |st| sections(st) == Some([vec![9], vec![], vec![]])), "the newer read stands");
+}
+
+#[test]
+fn a_yard_link_opens_in_the_app() {
+    let fake = Arc::new(Fake::console());
+    serve_edited(&fake, |s| s["pinned"][0]["ref"] = json!("yard-ticket:t-44"));
+    let mut rt = shelf(&fake, WIDE);
+    rt.click("shelf-row-7");
+    until(&mut rt, |st| st.open().any(|screen| matches!(screen, Screen::Ticket(t) if t.id == "t-44")));
+    assert!(rt.take_url_requests().is_empty());
 }
 
 #[test]

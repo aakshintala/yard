@@ -14,6 +14,7 @@ mod cost;
 mod declared;
 mod edit;
 mod ends;
+mod failing;
 mod failures;
 mod handoff;
 mod helpers;

@@ -59,7 +59,8 @@ pub(super) fn kit(dark: bool, device: f32, step: u32) -> Kit {
         1.0
     };
     let total = device * step as f32 / 100.0;
-    let mut k = Kit::neutral(dark).with_text_scale(total.min(KIT_RANGE.1));
+    let mut k = super::theme::kit(dark).with_text_scale(total.min(KIT_RANGE.1));
+    super::dialog_surface::apply(&mut k);
     let more = total / total.min(KIT_RANGE.1);
     if more > 1.0 {
         k.ty = Type {
@@ -288,6 +289,9 @@ mod tests {
         for s in STEPS {
             assert!(has(&rt, &format!("text-size-{s}")), "no {s}%");
         }
+        // The tap leaves the pointer over a step, which the sample would show.
+        rt.pointer_move(1.0, 1.0);
+        rt.frame(1.0 / 60.0);
         compare(&mut rt, "text-size-phone");
         let before = rect(&rt, "text-size-sample")[3];
         crate::ui_tests::tap(&mut rt, "text-size-150");

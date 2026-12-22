@@ -1556,3 +1556,38 @@ fn a_fix_form_gives_free_evidence_as_one_text() {
     let keyed = serde_json::json!({"evidence": {"F-5": "ran it"}});
     assert_eq!(form_free_evidence(&keyed), None);
 }
+
+/// `flake = fail` counts a flaky test as failed beside the first run's log,
+/// which says it failed, and not beside the rerun's, on this host or copied
+/// from a worker, which says it passed (t-1386).
+#[test]
+fn a_flaky_test_is_not_failed_beside_the_reruns_log() {
+    for (log, expected) in [
+        ("jobs/t-1-check-1-1/stdout", vec!["b", "a"]),
+        ("jobs/t-1-check-1-1-rerun/stdout", vec!["b"]),
+        ("jobs/t-1-check-1-1/rerun/stdout", vec!["b"]),
+    ] {
+        let mut result = JobResult {
+            log: log.to_string(),
+            tokens: None,
+            usage: Default::default(),
+            output: JobOutput::Check {
+                failed: vec!["b".to_string()],
+                failed_on_base: Vec::new(),
+                exit: "exit 101".to_string(),
+                flaky: vec!["a".to_string()],
+                running: Vec::new(),
+                base_timed_out: false,
+                token_lost: false,
+                test_report: None,
+            },
+            errors: None,
+            cut: false,
+        };
+        super::checks::fail_flaky(&mut result);
+        let JobOutput::Check { failed, .. } = result.output else {
+            panic!("expected a check");
+        };
+        assert_eq!(failed, expected, "{log}");
+    }
+}

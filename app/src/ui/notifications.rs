@@ -191,7 +191,7 @@ fn this_device(out: El, n: &Notifications, k: &Kit) -> El {
                 .pt(12.0)
                 .gap(8.0)
                 .child(
-                    TextInput::new(&n.label)
+                    TextInput::new(&n.label).selection_color(crate::ui::theme::selection(k))
                         .label("This device's name")
                         .width(None)
                         .read_only(n.busy)

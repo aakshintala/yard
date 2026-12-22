@@ -50,7 +50,90 @@ impl SlotHold {
     }
 }
 
+/// A ticket's timeout and consecutive waits, across steps and heads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotWait {
+    pub job: String,
+    pub cause: String,
+    pub count: u32,
+    pub since_ms: Option<i64>,
+}
+
 impl Store {
+    /// The most recently applied build cap, including a worker's ceiling.
+    /// Unlike `caps`, this is the effective cap, not an operator's request.
+    pub fn effective_build_cap(&self, host: &str) -> Result<Option<u32>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT cap FROM build_caps WHERE host = ?1 ORDER BY id DESC LIMIT 1",
+                [host],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// The last timeout, including history retained until a slot is claimed.
+    pub fn slot_wait(
+        &self,
+        ticket: crate::types::TicketId,
+    ) -> Result<Option<SlotWait>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT job, cause, count, since_ms FROM slot_waits WHERE ticket = ?1",
+                [ticket.0],
+                |row| {
+                    Ok(SlotWait {
+                        job: row.get(0)?,
+                        cause: row.get(1)?,
+                        count: row.get(2)?,
+                        since_ms: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?)
+    }
+
+    /// Commit the wait, job end and saved work in one claim-fenced write.
+    /// The waiting row also recovers a pass lost before it reports a park.
+    pub fn begin_slot_wait(&self, held: super::Held<'_>) -> Result<(), StoreError> {
+        self.while_held(held, || {
+            self.conn.execute(
+                "UPDATE slot_waits SET count = count + 1, since_ms = ?2 WHERE ticket = ?1",
+                params![held.ticket.0, self.now().0],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Clear only the wait's start: only a claimed slot resets its count.
+    pub fn resume_slot_wait(&self, held: super::Held<'_>) -> Result<(), StoreError> {
+        self.while_held(held, || {
+            self.conn.execute(
+                "UPDATE slot_waits SET since_ms = NULL WHERE ticket = ?1",
+                [held.ticket.0],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Record the last slot-run timeout without resetting this ticket's
+    /// consecutive wait count, which spans jobs and heads.
+    pub fn record_slot_wait(
+        &self,
+        ticket: crate::types::TicketId,
+        job: &str,
+        cause: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO slot_waits (ticket, job, cause) VALUES (?1, ?2, ?3)
+             ON CONFLICT(ticket) DO UPDATE SET job = excluded.job, cause = excluded.cause",
+            params![ticket.0, job, cause],
+        )?;
+        Ok(())
+    }
+
     /// Keep a hold, as the slot is taken. A key already kept stays as it was.
     pub fn keep_slot_hold(&self, hold: &SlotHold) -> Result<(), StoreError> {
         let kept = self.conn.execute(
@@ -333,6 +416,79 @@ impl Store {
 mod tests {
     use super::*;
     use crate::store::testing::store;
+
+    #[test]
+    fn slot_timeouts_replace_the_cause_without_resetting_the_ticket_count() {
+        let (store, _) = store();
+        let ticket = crate::store::testing::ticket(&store, "slots", &[]).id;
+        store.record_slot_wait(ticket, "first", "full").unwrap();
+        store
+            .conn
+            .execute(
+                "UPDATE slot_waits SET count = 2, since_ms = 10 WHERE ticket = ?1",
+                [ticket.0],
+            )
+            .unwrap();
+        store.record_slot_wait(ticket, "next", "disk").unwrap();
+        let row = store
+            .conn
+            .query_row(
+                "SELECT job, cause, count, since_ms FROM slot_waits WHERE ticket = ?1",
+                [ticket.0],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!(row, ("next".into(), "disk".into(), 2, Some(10)));
+    }
+
+    #[test]
+    fn claiming_a_job_slot_and_unparking_clear_timeout_history() {
+        let (store, _) = store();
+        let ticket = crate::store::testing::ticket(&store, "slots", &[]).id;
+        store.record_slot_wait(ticket, "job", "full").unwrap();
+        let hold = SlotHold {
+            key: "job.slot.1".into(),
+            host: "host".into(),
+            ticket: Some(ticket.0),
+            repo: "example/widgets".into(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: None,
+            claim_by_ms: Some(100),
+            guard_pid: None,
+            started_ms: None,
+        };
+        store.keep_slot_hold(&hold).unwrap();
+        let count = || {
+            store
+                .conn
+                .query_row("SELECT count(*) FROM slot_waits", [], |r| {
+                    r.get::<_, i64>(0)
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            count(),
+            1,
+            "taking an unclaimed slot does not reset history"
+        );
+        store.claim_slot_hold(&hold.key, Some(1)).unwrap();
+        assert_eq!(count(), 0);
+        store.record_slot_wait(ticket, "next", "full").unwrap();
+        store
+            .append_event(ticket, "unparked", &serde_json::json!({"by": "owner"}))
+            .unwrap();
+        assert_eq!(count(), 0);
+    }
 
     #[test]
     fn the_latest_start_outlives_the_hold_of_a_finished_build() {

@@ -19,6 +19,9 @@ pub enum Refusal {
     Paused,
     /// Launching is paused for this repo alone (`yard pause --repo`).
     RepoPaused(String),
+    /// The deploy of this name is not confirmed (`docs/design/worker.md`,
+    /// section 9a).
+    Deploying(String),
     PassRunning(TicketId),
     JobNotStopped(TicketId),
     /// Placed on a host that left `[hosts]`.
@@ -102,6 +105,9 @@ impl fmt::Display for Refusal {
                 f,
                 "launching is paused for {repo}: yard resume --repo {repo} lets passes start"
             ),
+            Refusal::Deploying(deploy) => {
+                write!(f, "{deploy} is not finished: no pass starts until it is")
+            }
             Refusal::PassRunning(id) => write!(f, "a pass over {id} is running"),
             Refusal::JobNotStopped(id) => write!(f, "a job of {id} has not stopped yet"),
             Refusal::NotInHosts { id, host } => f.write_str(&super::not_in_hosts(*id, host)),
@@ -158,7 +164,9 @@ impl Refusal {
     /// stopped, held or blocked, and has no row.
     pub fn reason(&self) -> Option<Reason> {
         match self {
-            Refusal::Paused | Refusal::RepoPaused(_) => Some(Reason::Paused),
+            Refusal::Paused | Refusal::RepoPaused(_) | Refusal::Deploying(_) => {
+                Some(Reason::Paused)
+            }
             Refusal::PassRunning(_) | Refusal::JobNotStopped(_) => Some(Reason::Pass),
             Refusal::NotInHosts { .. }
             | Refusal::Unregistered(_)
@@ -186,6 +194,7 @@ impl Refusal {
         match self {
             Refusal::Paused
             | Refusal::RepoPaused(_)
+            | Refusal::Deploying(_)
             | Refusal::PassRunning(_)
             | Refusal::JobNotStopped(_)
             | Refusal::Stopped { .. }
@@ -604,6 +613,9 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
                 .cause(placed_word(*placed)),
         },
         Wait::HostDown(down) | Wait::Marked(down) => Waiting::new(Reason::Host).on(down.clone()),
+        Wait::BuildSlot(host) => Waiting::new(Reason::BuildSlot)
+            .on(host.clone())
+            .cause("full"),
         Wait::NoTools(on_host) => Waiting::new(Reason::NoTools).on(on_host.clone()),
         Wait::PassRunning | Wait::Fenced => Waiting::new(Reason::Pass),
         Wait::NoModel(why) => Waiting::new(Reason::NoModel).detail(why.clone()),
