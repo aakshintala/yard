@@ -105,9 +105,14 @@ impl Store {
             else {
                 continue;
             };
+            if self.card_has_record(&key, root)? {
+                continue;
+            }
             let open = parks.iter().find(|park| park.topic == topic);
             if let Some(park) = open
-                && self.resolve_why(park, self.post(root)?.at.0)?.is_none()
+                && self
+                    .resolve_why(park, self.post(root)?.at.0, None)?
+                    .is_none()
             {
                 continue;
             }
@@ -159,7 +164,7 @@ impl Store {
     fn resolve_if_ended(&self, key: &str, root: i64, topic: i64) -> Result<(), StoreError> {
         let why = match self.park_at(topic)? {
             None => Some("The park ended.".to_string()),
-            Some(park) => self.resolve_why(&park, self.post(root)?.at.0)?,
+            Some(park) => self.resolve_why(&park, self.post(root)?.at.0, None)?,
         };
         if let Some(why) = why {
             self.resolve_card(key, &why)?;
@@ -169,8 +174,15 @@ impl Store {
 
     /// Why the stale alert sent at `alerted` for the open `park` has ended:
     /// its ticket closed or its taker acted after the alert; `None` while it
-    /// stands.
-    fn resolve_why(&self, park: &Park, alerted: i64) -> Result<Option<String>, StoreError> {
+    /// stands. An alert that went to `backup` first ends by an action of the
+    /// taker or the backup as D-1370-1 counts it ([`Store::acted_on_park`]);
+    /// any other, when the taker's clock restarted.
+    fn resolve_why(
+        &self,
+        park: &Park,
+        alerted: i64,
+        backup: Option<&str>,
+    ) -> Result<Option<String>, StoreError> {
         if self.ticket(park.ticket)?.state == TicketState::Closed {
             return Ok(Some("The ticket closed.".to_string()));
         }
@@ -185,9 +197,23 @@ impl Store {
                 cap(&park.taker)
             )));
         }
-        let declared_wait = self.declared_park_wait(park)?;
-        if self.clock_start(park, &wait, declared_wait.as_ref())? >= alerted {
-            return Ok(Some(format!("{} acted on the park.", cap(&park.taker))));
+        if let Some(backup) = backup {
+            for role in [park.taker.as_str(), backup] {
+                if self.acted_on_park(park.ticket, role, alerted)? {
+                    return Ok(Some(format!("{} acted on the park.", cap(role))));
+                }
+            }
+            // The owner held the move for a while between two passes.
+            if wait.ended.is_some_and(|ended| ended >= alerted) {
+                return Ok(Some(
+                    "A wait on the owner ended, so the park's clock restarted.".to_string(),
+                ));
+            }
+        } else {
+            let declared_wait = self.declared_park_wait(park)?;
+            if self.clock_start(park, &wait, declared_wait.as_ref())? >= alerted {
+                return Ok(Some(format!("{} acted on the park.", cap(&park.taker))));
+            }
         }
         // The clock restarted: the park alerts again after its full limit.
         Ok(self

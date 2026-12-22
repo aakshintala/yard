@@ -414,3 +414,237 @@ fn the_clocks_survive_a_restart() {
     assert_eq!(day.len(), 1, "24 hours after it parked");
     assert!(day[0].body.contains("still parked"), "{}", day[0].body);
 }
+
+/// A post by `role` in the topic `topic` of `id`.
+fn reply(store: &Store, id: TicketId, role: &str, topic: i64) {
+    store
+        .new_post(&NewPost {
+            sender: role.into(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: Some(id),
+            reply_to: Some(topic),
+            body: "looking".into(),
+        })
+        .unwrap();
+}
+
+fn rule(store: &Store, id: TicketId, role: &str) {
+    let text = "Wait for the runner.";
+    store
+        .record_decision(id, DecisionKind::Role, text, None, Some(role), None)
+        .unwrap();
+}
+
+/// Whether the owner's card `card` still asks for the owner.
+fn card_open(store: &Store, card: i64) -> bool {
+    let open = store.open_cards("").unwrap();
+    open.iter().any(|(_, root)| *root == card)
+}
+
+fn alert_ended(store: &Store, post: i64) -> bool {
+    let alert = store.alert_of_post(post).unwrap().unwrap();
+    alert.ended_at.is_some()
+}
+
+#[test]
+fn a_takers_post_or_declared_wait_does_not_close_the_backups_alert() {
+    for declares in [false, true] {
+        let (store, clock) = store();
+        present(&store, &["flywheel", "surveyor"]);
+        let (id, _) = parked(&store);
+        let thread = store
+            .old_park_thread(id, "flywheel", &[], "parked")
+            .unwrap();
+        clock.advance(HOUR * 4);
+        let alert = pass(&store).remove(0);
+        assert_eq!(alert.addressee, "surveyor");
+        clock.advance(MINUTE);
+        match declares {
+            true => declare_wait(&store, id),
+            false => reply(&store, id, "flywheel", thread),
+        }
+        assert!(tick(&store).is_empty());
+        assert!(!alert_ended(&store, alert.id), "declares: {declares}");
+        clock.advance(MINUTE * 59);
+        let written = to_owner(tick(&store));
+        assert_eq!(written.len(), 1, "declares: {declares}");
+        // Nor does it take the owner's card back.
+        clock.advance(MINUTE);
+        match declares {
+            true => declare_wait(&store, id),
+            false => reply(&store, id, "flywheel", thread),
+        }
+        tick(&store);
+        assert!(card_open(&store, written[0].id), "declares: {declares}");
+    }
+}
+
+#[test]
+fn only_an_action_on_the_park_closes_the_backups_alert() {
+    for role in ["surveyor", "flywheel"] {
+        for (name, acts) in [
+            ("placement.moved", false),
+            ("ticket.marked", false),
+            ("note", false),
+            ("findings.settled", true),
+            ("question.answered", true),
+            ("questions.answered", true),
+            ("unparked", true),
+        ] {
+            let (store, clock) = store();
+            let (id, alert) = sent_to_backup(&store, &clock);
+            clock.advance(MINUTE);
+            store.append_event(id, name, &json!({"by": role})).unwrap();
+            pass(&store);
+            assert_eq!(alert_ended(&store, alert.id), acts, "{name} by {role}");
+            clock.advance(HOUR);
+            let written = to_owner(tick(&store));
+            assert_eq!(written.is_empty(), acts, "{name} by {role}");
+        }
+    }
+}
+
+#[test]
+fn a_ruling_by_the_taker_or_a_move_closes_the_backups_alert() {
+    for moves in [false, true] {
+        let (store, clock) = store();
+        let (id, alert) = sent_to_backup(&store, &clock);
+        clock.advance(MINUTE);
+        match moves {
+            true => {
+                store
+                    .move_park(id, "surveyor", "flywheel", None, || Ok(()))
+                    .unwrap();
+            }
+            false => rule(&store, id, "flywheel"),
+        }
+        pass(&store);
+        assert!(alert_ended(&store, alert.id), "moves: {moves}");
+        clock.advance(HOUR);
+        assert!(to_owner(tick(&store)).is_empty(), "moves: {moves}");
+    }
+}
+
+/// A park whose stale card the owner had before 24 hours, now counted as its
+/// 24-hour alert: sent to the owner at once, or by the backup's hand.
+fn counted(store: &Store, clock: &FakeClock, handed: bool) -> (TicketId, i64) {
+    let (id, card) = match handed {
+        true => {
+            let (id, alert) = sent_to_backup(store, clock);
+            let card = store.hand_alert(alert.id, "surveyor", "Yours.").unwrap();
+            (id, card.id)
+        }
+        false => {
+            present(store, &["flywheel"]);
+            let (id, _) = parked(store);
+            clock.advance(HOUR * 4);
+            (id, pass(store).remove(0).id)
+        }
+    };
+    clock.advance(HOUR * 20);
+    assert!(to_owner(tick(store)).is_empty(), "counted");
+    assert!(card_open(store, card));
+    clock.advance(MINUTE);
+    (id, card)
+}
+
+#[test]
+fn a_counted_card_stays_open_after_a_ruling_and_closes_as_a_day_alert() {
+    for handed in [false, true] {
+        for end in ["hold", "question", "move", "unpark"] {
+            let (store, clock) = store();
+            let (id, card) = counted(&store, &clock, handed);
+            rule(&store, id, "flywheel");
+            declare_wait(&store, id);
+            assert!(to_owner(tick(&store)).is_empty());
+            assert!(card_open(&store, card), "a ruling leaves it: {handed}");
+            clock.advance(MINUTE);
+            match end {
+                "hold" => {
+                    store.hold(id, &Hold::Sighting).unwrap();
+                }
+                "question" => {
+                    store
+                        .new_post(&NewPost {
+                            sender: "flywheel".into(),
+                            addressee: Some(OWNER.into()),
+                            kind: PostKind::Question,
+                            ticket: Some(id),
+                            reply_to: None,
+                            body: "Should the table exist at all?".into(),
+                        })
+                        .unwrap();
+                }
+                "move" => {
+                    store
+                        .move_park(id, "surveyor", "flywheel", None, || Ok(()))
+                        .unwrap();
+                }
+                _ => {
+                    store
+                        .append_event(id, "unparked", &json!({"by": "flywheel"}))
+                        .unwrap();
+                }
+            }
+            assert!(to_owner(tick(&store)).is_empty(), "{end}");
+            assert!(!card_open(&store, card), "{end}, handed: {handed}");
+        }
+    }
+}
+
+#[test]
+fn a_hold_closes_a_counted_card_whose_stale_alert_is_open() {
+    let (store, clock) = store();
+    let (id, card) = counted(&store, &clock, true);
+    store.hold(id, &Hold::Sighting).unwrap();
+    tick(&store);
+    assert!(!card_open(&store, card));
+}
+
+#[test]
+fn a_batch_card_stays_open_while_it_counts_for_a_ticket() {
+    let (store, clock) = store();
+    present(&store, &["flywheel", "surveyor"]);
+    let ids: Vec<TicketId> = (0..4).map(|_| parked(&store).0).collect();
+    clock.advance(HOUR * 4);
+    assert_eq!(pass(&store).len(), 4);
+    clock.advance(HOUR);
+    let cards = to_owner(tick(&store));
+    assert_eq!(cards.len(), 1, "one card for four alerts");
+    let card = cards[0].id;
+    clock.advance(HOUR * 19);
+    assert!(to_owner(tick(&store)).is_empty(), "it counts for each");
+    clock.advance(MINUTE);
+    for id in &ids {
+        rule(&store, *id, "flywheel");
+    }
+    assert!(to_owner(tick(&store)).is_empty());
+    assert!(card_open(&store, card), "a ruling on each leaves it");
+    for id in &ids[..3] {
+        store.hold(*id, &Hold::Sighting).unwrap();
+    }
+    tick(&store);
+    assert!(card_open(&store, card), "it counts for the fourth");
+    store.hold(ids[3], &Hold::Sighting).unwrap();
+    tick(&store);
+    assert!(!card_open(&store, card));
+}
+
+#[test]
+fn a_hold_on_every_ticket_closes_a_batch_card_with_its_alerts_open() {
+    let (store, clock) = store();
+    present(&store, &["flywheel", "surveyor"]);
+    let ids: Vec<TicketId> = (0..4).map(|_| parked(&store).0).collect();
+    clock.advance(HOUR * 4);
+    pass(&store);
+    clock.advance(HOUR);
+    let card = to_owner(tick(&store)).remove(0).id;
+    clock.advance(HOUR * 19);
+    tick(&store);
+    for id in &ids {
+        store.hold(*id, &Hold::Sighting).unwrap();
+    }
+    tick(&store);
+    assert!(!card_open(&store, card));
+}

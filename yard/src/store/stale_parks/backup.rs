@@ -13,9 +13,9 @@ use rusqlite::{OptionalExtension, params};
 use super::{OwnerWait, STALE_PARK_PREFIX};
 use crate::store::alerts::{AlertKind, Raise, RoleAlert};
 use crate::store::cards::{Card, cap, duration_words};
-use crate::store::parks::stop_reason;
+use crate::store::parks::{PARK_MOVED, stop_reason};
 use crate::store::posts::{OWNER, PostKind};
-use crate::store::{Park, Post, Store, StoreError};
+use crate::store::{EventRow, Park, Post, Store, StoreError, TicketState};
 use crate::types::TicketId;
 
 /// How long the backup has before the owner gets the card.
@@ -30,6 +30,17 @@ const DAY_KIND: &str = "park_day";
 
 /// The start of the key of a batch card (`alerts/owner_pass.rs`).
 const BATCH_PREFIX: &str = "owner alerts ";
+
+/// The events by which a role acts on a park (D-1370-1): an unpark, an
+/// answer, a move, and a ruling that settles findings. A ruling recorded as a
+/// decision is read from `decisions`.
+const ACTIONS: &[&str] = &[
+    crate::dispatcher::UNPARKED,
+    "question.answered",
+    "questions.answered",
+    "findings.settled",
+    PARK_MOVED,
+];
 
 /// The topic a stale alert's key names.
 fn topic_of(key: &str) -> Option<i64> {
@@ -97,15 +108,9 @@ impl Store {
         let Some(park) = park else {
             return Ok(Some("The park ended.".to_string()));
         };
-        if let Some(why) = self.resolve_why(park, alert.at)? {
-            return Ok(Some(why));
-        }
         // Sent straight to the owner, the backup never had it.
-        if alert.post.is_none() {
-            return Ok(None);
-        }
-        let acted = self.last_record_by(park.ticket, &alert.role, alert.at)?;
-        Ok(acted.map(|_| format!("{} acted on the park.", cap(&alert.role))))
+        let backup = alert.post.map(|_| alert.role.as_str());
+        self.resolve_why(park, alert.at, backup)
     }
 
     /// The park the stale alert keyed `key` is about, while it is open.
@@ -138,8 +143,9 @@ impl Store {
         Ok(())
     }
 
-    /// End `alert`: close the backup's topic, and clear the owner's card as
-    /// a stale card is cleared, or close a batch card that has nothing left.
+    /// End `alert`: close the backup's topic, and clear the owner's card,
+    /// unless it counts as the ticket's 24-hour alert, which
+    /// [`Store::settle_day_alerts`] ends.
     fn end_backup_alert(&self, alert: &RoleAlert, why: &str) -> Result<(), StoreError> {
         self.conn.execute(
             "UPDATE role_alerts SET ended_at = ?2 WHERE id = ?1",
@@ -148,16 +154,43 @@ impl Store {
         if let Some(post) = alert.post {
             self.close_if_open(post, why)?;
         }
-        if self.resolve_card(&alert.key, why)?.is_none()
-            && let Some(card) = self.owner_card_done(alert.owner)?
-            && self
-                .open_cards(BATCH_PREFIX)?
-                .iter()
-                .any(|(_, id)| *id == card)
-        {
+        match alert.owner {
+            Some(card) if !self.counts_as_day_alert(card)? => self.clear_owner_card(card, why),
+            _ => Ok(()),
+        }
+    }
+
+    /// Clear the owner's card `card` when it is open, as a stale card is
+    /// cleared; a batch card closes, once nothing else on it is open.
+    fn clear_owner_card(&self, card: i64, why: &str) -> Result<(), StoreError> {
+        let open = self.open_cards("")?;
+        let Some((key, _)) = open.into_iter().find(|(_, root)| *root == card) else {
+            return Ok(());
+        };
+        if !key.starts_with(BATCH_PREFIX) {
+            self.resolve_card(&key, why)?;
+        } else if self.owner_card_done(Some(card))?.is_some() {
             self.close_if_open(card, why)?;
         }
         Ok(())
+    }
+
+    /// Whether the owner's card `card` is an open 24-hour alert: one sent as
+    /// that, or a stale card that counts as it.
+    fn counts_as_day_alert(&self, card: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM role_alerts
+               WHERE kind = ?1 AND owner = ?2 AND ended_at IS NULL)",
+            params![DAY_KIND, card],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Whether the owner's stale card `card`, keyed `key`, ends by a record
+    /// of its own, not by the taker's clock: its role alert is open, or it
+    /// counts as the 24-hour alert.
+    pub(super) fn card_has_record(&self, key: &str, card: i64) -> Result<bool, StoreError> {
+        Ok(self.open_alert(key)?.is_some() || self.counts_as_day_alert(card)?)
     }
 
     /// The opening of the owner's card of backup alert `alert`, once the
@@ -238,20 +271,46 @@ impl Store {
         }
     }
 
-    /// When `role` last wrote a record on `ticket` at or after `since`: an
+    /// Whether `role` acted on the park of `ticket` at or after `since`, as
+    /// D-1370-1 counts it: one of [`ACTIONS`], or a ruling. Any other record,
+    /// a note, a post or a declared wait does not count.
+    pub(super) fn acted_on_park(
+        &self,
+        ticket: TicketId,
+        role: &str,
+        since: i64,
+    ) -> Result<bool, StoreError> {
+        let acted = |event: &EventRow| ACTIONS.contains(&event.name.as_str());
+        Ok(self.last_by(ticket, role, since, acted)?.is_some())
+    }
+
+    /// When `role` last wrote a record on `ticket` at or after `since`: any
     /// event it wrote (`by`), or a ruling it recorded. A note is a post and
-    /// does not count.
+    /// does not count. It moves the taker's stale clock.
     pub(super) fn last_record_by(
         &self,
         ticket: TicketId,
         role: &str,
         since: i64,
     ) -> Result<Option<i64>, StoreError> {
+        self.last_by(ticket, role, since, |_| true)
+    }
+
+    /// When `role` last wrote an event on `ticket` that `counts`, or a
+    /// ruling, at or after `since`.
+    fn last_by(
+        &self,
+        ticket: TicketId,
+        role: &str,
+        since: i64,
+        counts: impl Fn(&EventRow) -> bool,
+    ) -> Result<Option<i64>, StoreError> {
         let event = self
             .events(ticket)?
             .into_iter()
             .filter(|event| event.at.0 >= since)
             .filter(|event| event.payload.get("by").and_then(|by| by.as_str()) == Some(role))
+            .filter(|event| counts(event))
             .map(|event| event.at.0)
             .max();
         let ruling: Option<i64> = self.conn.query_row(
@@ -306,6 +365,9 @@ impl Store {
         key: &str,
         sent: i64,
     ) -> Result<Option<&'static str>, StoreError> {
+        if self.ticket(ticket)?.state == TicketState::Closed {
+            return Ok(Some("The ticket closed."));
+        }
         let park = match self.open_park(ticket)? {
             Some(root) => self.park_at(root.id)?,
             None => None,
@@ -322,7 +384,7 @@ impl Store {
         let moved = self
             .events(ticket)?
             .iter()
-            .any(|event| event.name == "park.moved" && event.at.0 >= sent);
+            .any(|event| event.name == PARK_MOVED && event.at.0 >= sent);
         Ok(if moved {
             Some("The park moved.")
         } else if self.is_held(ticket)? {
@@ -334,28 +396,48 @@ impl Store {
         })
     }
 
+    /// End each open 24-hour alert that is over, and clear its card. A stale
+    /// card that counted as it goes with the stale alert it was sent for.
     fn settle_day_alerts(&self) -> Result<(), StoreError> {
-        let open: Vec<(i64, String, i64, i64)> = self
+        let open: Vec<(i64, String, i64, i64, i64)> = self
             .conn
             .prepare(
-                "SELECT id, key, ticket, at FROM role_alerts
+                "SELECT id, key, ticket, at, owner FROM role_alerts
                  WHERE kind = ?1 AND ended_at IS NULL ORDER BY id",
             )?
             .query_map([DAY_KIND], |row| {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
             })?
             .collect::<Result<_, _>>()?;
-        for (id, key, ticket, sent) in open {
+        for (id, key, ticket, sent, card) in open {
+            let ticket = TicketId(ticket);
+            if self.day_over(ticket, &key, sent)?.is_none() {
+                continue;
+            }
+            // Decided again under the write lock.
             self.joined(|| {
-                let Some(why) = self.day_over(TicketId(ticket), &key, sent)? else {
+                let Some(why) = self.day_over(ticket, &key, sent)? else {
                     return Ok::<(), StoreError>(());
                 };
                 self.conn.execute(
                     "UPDATE role_alerts SET ended_at = ?2 WHERE id = ?1",
                     params![id, self.now().0],
                 )?;
-                self.resolve_card(&key, why)?;
-                Ok(())
+                for stale in self.open_alert_keys(AlertKind::StalePark)? {
+                    if let Some(alert) = self.open_alert(&stale)?
+                        && alert.ticket == Some(ticket)
+                        && alert.owner == Some(card)
+                    {
+                        self.end_backup_alert(&alert, why)?;
+                    }
+                }
+                self.clear_owner_card(card, why)
             })?;
         }
         Ok(())
@@ -415,7 +497,8 @@ impl Store {
     }
 
     /// Write `park`'s 24-hour alert, or count it: on the failed-twice alert
-    /// about its taker, or on the stale card the owner has open for it.
+    /// about its taker, or on the stale card the owner has open for it, which
+    /// from then on closes only as a 24-hour alert does.
     fn day_alert(&self, park: &Park, key: &str, since: i64) -> Result<Option<Post>, StoreError> {
         if self.failing_alert(&park.taker)?.is_some() {
             self.count_quiet_park(park)?;
@@ -443,14 +526,14 @@ impl Store {
             )),
             key: None,
         };
-        let (owner, post, ended) = match self.open_stale_card(park.ticket)? {
+        let (owner, post) = match self.open_stale_card(park.ticket)? {
             Some((card_key, root)) => {
                 let line = format!(
                     "{} has stood parked for {age}: this card counts as its 24-hour alert.",
                     park.ticket
                 );
                 self.note_card(&card_key, None, &line)?;
-                (root, None, Some(self.now().0))
+                (root, None)
             }
             None => {
                 let post =
@@ -458,12 +541,12 @@ impl Store {
                 let Some(post) = post else {
                     return Ok(None);
                 };
-                (post.id, Some(post), None)
+                (post.id, Some(post))
             }
         };
         self.conn.execute(
-            "INSERT INTO role_alerts (kind, key, role, ticket, card, owner, at, ended_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO role_alerts (kind, key, role, ticket, card, owner, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 DAY_KIND,
                 key,
@@ -471,8 +554,7 @@ impl Store {
                 park.ticket.0,
                 serde_json::to_string(&card)?,
                 owner,
-                self.now().0,
-                ended
+                self.now().0
             ],
         )?;
         Ok(post)
