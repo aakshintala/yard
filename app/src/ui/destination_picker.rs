@@ -180,7 +180,8 @@ pub(super) fn layer(st: &State, k: &Kit, cx: &mut Cx<State>, layer: &mut Vec<El>
                 .h(row_h)
                 .radius(k.radius.sm)
                 .focusable(true)
-                .focus_ring(2.0, 2.0, k.c.border_focus);
+                // Inside the row: the list scrolls, and would cut a ring outside it.
+                .focus_ring(2.0, -2.0, k.c.border_focus);
             if st.destination.marked.as_deref() == Some(c.key.as_str()) {
                 line = line.fill(k.c.pressed).a11y_selected(true);
             }

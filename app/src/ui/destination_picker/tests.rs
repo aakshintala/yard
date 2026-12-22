@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use rune::{ElementInfo, Key, Runtime, TouchPhase};
+use rune::{ElementInfo, Key, KeyEvent, Mods, Runtime, TouchPhase};
 use serde_json::Value;
 
 use super::*;
@@ -557,9 +557,9 @@ fn a_put_on_shelf_row_shows_hover_press_and_keyboard_focus() {
     );
 }
 
-/// The pixels just above and just under the row `key`, where its focus ring is drawn. At the
-/// row's sides the list clips the ring.
-fn ring_of(rt: &mut Runtime<State>, key: &str) -> [Vec<u8>; 2] {
+/// The pixels of the four sides of the row `key`, at the outer edge of where its focus ring is
+/// drawn, just inside the row: top, foot, left and right.
+fn ring_of(rt: &mut Runtime<State>, key: &str) -> [Vec<u8>; 4] {
     frames(rt, 30);
     let (width, _, pixels) = rt
         .capture_subtree_pixels("kit-root")
@@ -568,37 +568,68 @@ fn ring_of(rt: &mut Runtime<State>, key: &str) -> [Vec<u8>; 2] {
         .unwrap();
     let scale = width as f32 / rect(rt, "kit-root")[2];
     let [x, y, w, h] = rect(rt, key);
-    [y - 3.0, y + h + 3.0].map(|line| {
-        let at = ((line * scale) as usize * width as usize + ((x + w / 2.0) * scale) as usize) * 4;
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    [
+        (cx, y + 0.5),
+        (cx, y + h - 0.5),
+        (x + 0.5, cy),
+        (x + w - 0.5, cy),
+    ]
+    .map(|(x, y)| {
+        let at = ((y * scale) as usize * width as usize + (x * scale) as usize) * 4;
         pixels[at..at + 4].to_vec()
     })
 }
 
 #[test]
-fn a_row_with_keyboard_focus_shows_its_ring_in_both_pickers() {
-    let pickers: [(Open, &str); 2] = [
-        (|f| forward_to(f, WIDE, false), "forward-list"),
-        (|f| put_ticket(f, WIDE, false), "shelf-to"),
+fn a_row_with_keyboard_focus_shows_its_whole_ring_in_both_pickers() {
+    type Sized = fn(&Arc<Fake>, (f32, f32)) -> Runtime<State>;
+    // Each with a window so short that its list scrolls.
+    let pickers: [(Sized, &str, f32); 2] = [
+        (|f, size| forward_to(f, size, false), "forward-list", 500.0),
+        (|f, size| put_ticket(f, size, false), "shelf-to", 300.0),
     ];
-    for (open, list) in pickers {
+    for (open, list, short) in pickers {
+        let all: Vec<String> = {
+            let rt = open(&Arc::new(Fake::console()), (1100.0, 1200.0));
+            rows(&rt, list).into_iter().map(|r| r.0).collect()
+        };
         let fake = Arc::new(Fake::console());
-        let mut rt = open(&fake);
-        let row = rows(&rt, list)[1].0.clone();
+        let mut rt = open(&fake, (1100.0, short));
+        let top = rect(&rt, &all[0])[1];
         rt.pointer_move(0.0, 0.0);
-        let idle = ring_of(&mut rt, &row);
+        let idle = ring_of(&mut rt, &all[0]);
         for _ in 0..30 {
-            if focused(&rt).as_ref() == Some(&row) {
+            if focused(&rt).as_ref() == Some(&all[0]) {
                 break;
             }
             press(&mut rt, Key::Tab);
         }
-        assert_eq!(focused(&rt), Some(row.clone()), "Tab reaches the rows");
-        let ringed = ring_of(&mut rt, &row);
-        assert!(
-            idle[0] != ringed[0] && idle[1] != ringed[1],
-            "{list}: {idle:?} {ringed:?}"
-        );
-        assert_eq!(ringed[0], ringed[1], "{list}");
+        let ring = ring_of(&mut rt, &all[0])[0].clone();
+        assert_ne!(idle[0], ring, "{list}");
+        // Down the list and back up it, so each edge of the view is the one scrolled to.
+        for (i, row) in all.iter().enumerate() {
+            if i > 0 {
+                press(&mut rt, Key::Tab);
+            }
+            assert_eq!(focused(&rt).as_ref(), Some(row), "Tab reaches the rows");
+            let got = ring_of(&mut rt, row);
+            assert!(got.iter().all(|p| *p == ring), "{list} {row}: {got:?}");
+        }
+        assert!(rect(&rt, &all[0])[1] < top, "{list} has scrolled");
+        for row in all.iter().rev().skip(1) {
+            rt.key(KeyEvent {
+                key: Key::Tab,
+                mods: Mods {
+                    shift: true,
+                    ..Mods::default()
+                },
+            });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(focused(&rt).as_ref(), Some(row), "Shift-Tab goes back");
+            let got = ring_of(&mut rt, row);
+            assert!(got.iter().all(|p| *p == ring), "{list} {row}: {got:?}");
+        }
     }
 }
 
