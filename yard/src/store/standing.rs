@@ -165,7 +165,8 @@ impl Store {
         }))
     }
 
-    /// The role a standing topic's owner post is for, to tag so the post is
+    /// The role a standing topic's or unchannelled Direct split's owner post
+    /// is for, to tag so the post is
     /// sent to it, not only reaching it as a subscriber: the
     /// addressee of a note `rewritten` into the topic, or the topic's role
     /// for an owner reply (the Direct composer) to a post in it with no tag.
@@ -180,7 +181,10 @@ impl Store {
         }
         match (new.sender == OWNER, new.kind, new.reply_to, tags.is_empty()) {
             (true, PostKind::Post, Some(id), true) => match self.topic_root(id) {
-                Ok(root) => self.standing_role(root.id),
+                Ok(root) => match self.standing_role(root.id)? {
+                    Some(role) => Ok(Some(role)),
+                    None => self.split_direct_role(root.id),
+                },
                 Err(_) => Ok(None),
             },
             _ => Ok(None),
@@ -262,6 +266,59 @@ mod tests {
         assert_eq!(multiple.reply_to, None);
         assert_ne!(multiple.topic, Some(root));
         assert_eq!(store.topic_root(multiple.id).unwrap().id, multiple.id);
+    }
+
+    #[test]
+    fn owner_reply_in_a_direct_split_tags_and_resubscribes_its_role() {
+        let (store, _) = store();
+        let standing = store.open_standing_topic("flywheel").unwrap();
+        let message = NewPost {
+            sender: OWNER.to_string(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(standing),
+            body: "A matter to split".to_string(),
+        };
+        let top = store.new_post(&message).unwrap();
+        store.unsubscribe_topic(standing, "flywheel").unwrap();
+        let split = store.split_dm_thread(top.id, OWNER).unwrap().unwrap();
+        assert_eq!(
+            store.split_direct_role(split).unwrap().as_deref(),
+            Some("flywheel")
+        );
+        assert!(
+            !store
+                .subscriptions(split)
+                .unwrap()
+                .iter()
+                .any(|(name, _)| name == "flywheel")
+        );
+
+        let reply = store
+            .new_post(&NewPost {
+                reply_to: Some(split),
+                body: "Please continue".to_string(),
+                ..message
+            })
+            .unwrap();
+        assert_eq!(reply.addressee, "flywheel");
+        assert_eq!(reply.tags, vec!["flywheel"]);
+        assert!(
+            store
+                .subscriptions(split)
+                .unwrap()
+                .iter()
+                .any(|(name, _)| name == "flywheel")
+        );
+        let recipient: bool = store.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM post_recipients WHERE post = ?1 AND name = 'flywheel')",
+            [reply.id], |row| row.get(0),
+        ).unwrap();
+        assert!(
+            recipient,
+            "the role is recorded as a recipient of the reply"
+        );
     }
 
     #[test]
