@@ -121,6 +121,8 @@ pub struct Shared {
     /// on, so the next tick need not wait out `tick_secs` (pipeline.md,
     /// "Tick cadence").
     pub wake: dispatcher::Wake,
+    /// The store backups and pushes running now.
+    pub backups: dispatcher::BackupRuns,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -424,6 +426,7 @@ impl Shared {
             push: Arc::default(),
             drops: drops::Drops::default(),
             wake: dispatcher::Wake::default(),
+            backups: dispatcher::BackupRuns::default(),
         }
     }
 

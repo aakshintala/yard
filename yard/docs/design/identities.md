@@ -70,6 +70,7 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `job show` | yes | yes | yes | | | |
 | `tools deploy` (worker.md, section 9; no grant) | | yes | yes | | | |
 | `deploy pick` (worker.md, section 9a; read-only) | | yes | yes | | | |
+| `backup now` (contracts.md, Off-host push; `yardd` only) | | yes | the role with `chief = true` only | | | |
 | `host forget` (worker.md) | | yes | yes | | | |
 | `caps` (repos.md) | | yes | yes | | | |
 | `settings` (settings.md) | | yes | yes | | | |

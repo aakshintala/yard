@@ -95,8 +95,8 @@ pub fn sunday(at: Timestamp) -> bool {
 
 /// Push `copy` (a `yard-<ms>.db.gz`) and the post files in `files` to each
 /// of `destinations`, recording one `backup_pushed` per destination, `at`
-/// as its time. A destination that errs or runs past `limits.each` counts
-/// as failed and does not stop the others.
+/// as its time, and return those rows. A destination that errs or runs past
+/// `limits.each` counts as failed and does not stop the others.
 pub fn push(
     store: &Store,
     destinations: &[String],
@@ -104,7 +104,8 @@ pub fn push(
     files: &Path,
     at: Timestamp,
     limits: Limits,
-) {
+) -> Vec<BackupPushed> {
+    let mut rows = Vec::new();
     let file = copy
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -130,7 +131,9 @@ pub fn push(
         if let Err(error) = store.record_backup_pushed(&row) {
             eprintln!("yardd: recording the backup push to {destination}: {error}");
         }
+        rows.push(row);
     }
+    rows
 }
 
 /// One destination, for the length of one push.

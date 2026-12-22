@@ -283,3 +283,183 @@ fn a_backup_whose_name_is_taken_after_a_step_back_is_still_written() {
         ]
     );
 }
+
+const HOUR: Duration = Duration::from_secs(3_600);
+
+/// `yard backup now` inside a destination's 24 hours pushes all the same,
+/// and its push is that destination's push for the day.
+#[test]
+fn backup_now_pushes_inside_the_24_hours_and_counts_as_the_days_push() {
+    let (mut world, away) = pushing("backup-now");
+    world.tick();
+    world.clock.advance(HOUR);
+    let answer = world.ask(&["backup", "now"]);
+    assert_eq!(answer.code, 0);
+    let to = &world.config().service.backup_push[0];
+    assert_eq!(answer.text, format!("yard-4600000.db.gz\n{to}: pushed"));
+    assert_eq!(
+        listed(&away.join("daily")),
+        ["yard-1000000.db.gz", "yard-4600000.db.gz"]
+    );
+    let read = world.store.backup_pushes(std::slice::from_ref(to)).unwrap();
+    assert_eq!(read.iter().map(|p| p.ok).collect::<Vec<_>>(), [true, true]);
+    // 24 hours after the schedule's push, but 23 after this one.
+    for _ in 0..23 {
+        world.clock.advance(HOUR);
+        world.tick();
+    }
+    assert_eq!(listed(&away.join("daily")).len(), 2);
+    world.clock.advance(HOUR);
+    world.tick();
+    assert_eq!(listed(&away.join("daily")).len(), 3);
+    let _ = std::fs::remove_dir_all(&away);
+}
+
+/// The copy and its attachments go out under the names the hourly path gives
+/// them: `yard-<ms>.db.gz`, and each file by its hash in `files/`.
+#[test]
+fn backup_now_pushes_the_copy_and_its_files_under_the_hourly_names() {
+    let away = private_dir("backup-now-names-away");
+    let to = away.to_string_lossy().into_owned();
+    let world = World::with("backup-now-names", |text| {
+        let text = text.replacen(
+            "backup_keep = 6",
+            &format!("backup_keep = 6\nbackup_push = [\"{to}\"]"),
+            1,
+        );
+        text + "\n[[hosts.lane-host.disks]]\npath = \"/\"\nmin_free_gb = 0\n"
+    });
+    let limits = world.config().file_limits();
+    world
+        .store
+        .add_file("a.txt", b"kept", "surveyor", &limits)
+        .unwrap();
+    assert_eq!(world.ask(&["backup", "now"]).code, 0);
+    let local = world.config().service.backup_dir.clone();
+    let hash = yard::service::owner::sha256_hex(b"kept");
+    for dir in [local.join("files"), away.join("files")] {
+        assert_eq!(listed(&dir), [hash.as_str()]);
+    }
+    assert_eq!(listed(&away.join("daily")), ["yard-1000000.db.gz"]);
+    assert!(local.join("yard-1000000.db.gz").is_file());
+    let _ = std::fs::remove_dir_all(&away);
+}
+
+#[test]
+fn backup_now_names_the_destination_that_failed_and_exits_non_zero() {
+    let good = private_dir("backup-now-good");
+    let bad = private_dir("backup-now-bad");
+    // A file where `daily/` goes: the push fails.
+    std::fs::write(bad.join("daily"), "").unwrap();
+    let to = [&bad, &good].map(|dir| dir.to_string_lossy().into_owned());
+    let world = World::with("backup-now-two", |text| {
+        text.replacen(
+            "backup_keep = 6",
+            &format!(
+                "backup_keep = 6\nbackup_push = [\"{}\", \"{}\"]",
+                to[0], to[1]
+            ),
+            1,
+        )
+    });
+    let answer = world.ask(&["backup", "now"]);
+    assert_eq!(answer.code, 1);
+    let lines: Vec<_> = answer.text.lines().collect();
+    assert_eq!(lines.len(), 3, "{}", answer.text);
+    assert_eq!(lines[0], "yard-1000000.db.gz");
+    assert!(
+        lines[1].starts_with(&format!("{}: failed: daily: ", to[0])),
+        "{}",
+        lines[1]
+    );
+    assert_eq!(lines[2], format!("{}: pushed", to[1]));
+    assert_eq!(listed(&good.join("daily")), ["yard-1000000.db.gz"]);
+    let read = world.store.backup_pushes(&to).unwrap();
+    assert_eq!(read.iter().map(|p| p.ok).collect::<Vec<_>>(), [false, true]);
+    for dir in [good, bad] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
+fn backup_now_with_no_destination_makes_the_local_backup() {
+    let world = World::new("backup-now-local");
+    let answer = world.ask(&["backup", "now"]);
+    assert_eq!(answer.code, 0);
+    assert_eq!(
+        answer.text,
+        "yard-1000000.db.gz\nnothing was pushed: no [service] backup_push destination is set"
+    );
+    assert_eq!(
+        listed(&world.config().service.backup_dir),
+        ["yard-1000000.db.gz"]
+    );
+}
+
+#[test]
+fn backup_now_exits_non_zero_when_the_backup_fails() {
+    let world = World::new("backup-now-fails");
+    // A file where the backup's directory goes.
+    std::fs::write(&world.config().service.backup_dir, "").unwrap();
+    let error = tokens::refusal(tokens::ask_as(
+        &world,
+        &["backup", "now"],
+        tokens::own(),
+        None,
+    ));
+    assert!(error.contains("the backup failed"), "{error}");
+}
+
+/// While a backup or push runs, `yard backup now` starts no second one; while
+/// it runs, the schedule's waits.
+#[test]
+fn backup_now_and_the_scheduled_backup_never_run_at_once() {
+    let mut world = World::new("backup-now-busy");
+    let ask = |world: &World| {
+        tokens::refusal(tokens::ask_as(
+            world,
+            &["backup", "now"],
+            tokens::own(),
+            None,
+        ))
+    };
+    let dir = world.config().service.backup_dir.clone();
+    let scheduled = world.shared.backups.scheduled().unwrap();
+    assert!(ask(&world).contains("a backup or push is running"));
+    drop(scheduled);
+
+    let asked = world.shared.backups.asked().unwrap();
+    assert!(ask(&world).contains("a backup or push is running"));
+    world.tick();
+    assert!(listed(&dir).is_empty(), "{:?}", listed(&dir));
+    drop(asked);
+    world.tick();
+    assert_eq!(listed(&dir), ["yard-1000000.db.gz"]);
+}
+
+#[test]
+fn a_role_that_is_not_the_chief_may_not_run_backup_now() {
+    let world = World::new("backup-now-role");
+    let uid = (tokens::own() + 1).to_string();
+    let token = tokens::issued(tokens::ask_as(
+        &world,
+        &[
+            "token",
+            "issue",
+            "--identity",
+            "role:surveyor",
+            "--bind-uid",
+            &uid,
+        ],
+        tokens::own(),
+        None,
+    ));
+    let error = tokens::refusal(tokens::ask_as(
+        &world,
+        &["backup", "now"],
+        tokens::own() + 1,
+        Some(&token),
+    ));
+    assert!(error.contains("only admin and the chief's role"), "{error}");
+    assert!(listed(&world.config().service.backup_dir).is_empty());
+}

@@ -968,6 +968,16 @@ A Mac lane host:
 }
 ```
 
+## Back up now
+
+`yardd` pushes a copy off the host once every 24 hours. When one is wanted sooner, such as after a host move or before a risky step, run it as admin or with the chief's role token, rather than copying the store by hand:
+
+```sh
+yard backup now
+```
+
+What it does and prints is in [contracts.md](../docs/contracts.md) (Off-host push).
+
 ## Restore
 
 To put the database back to a backup: the `yard-before-*.db` copy from an upgrade, or one of the hourly `yard-<unix time>.db` files.
