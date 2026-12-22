@@ -1266,3 +1266,43 @@ fn an_entry_write_as_admin_naming_a_role_is_held_to_that_roles_scope() {
         );
     }
 }
+
+/// t-1436: the chief has no activation, and writes its journal with its role
+/// token; every other role still needs one.
+#[test]
+fn only_the_chiefs_role_token_writes_a_journal_line_outside_an_activation() {
+    let command = |args: &[&str]| {
+        let args = ["yard", "--config", "c", "journal"].iter().chain(args);
+        crate::cli::Cli::try_parse_from(args).unwrap().command
+    };
+    let dir = crate::testing::temp_path("chief-journal");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let text = format!(
+        "{}\n[roles.chief]\nactivations = false\nchief = true\n",
+        crate::config::testing::text("yard.db")
+    );
+    let mut server = quiet_server();
+    server.config = Config::parse(&text, &dir).unwrap().into();
+    let run = |args: &[&str], role: &str| {
+        let caller = actor::Caller {
+            actor: actor::Actor::Identity(format!("role:{role}")),
+            token: actor::Presented::None,
+        };
+        let request = Request {
+            command: command(args),
+            stdin: String::new(),
+            token: None,
+        };
+        server.respond_as(&request, Ok(caller), None, &mut || false)
+    };
+    let added = run(&["add", "--text", "running state"], "chief");
+    assert!(matches!(added, Response::Ok(_)), "{added:?}");
+    let closed = run(&["add", "--text", "done", "--closes", "J-1"], "chief");
+    assert!(matches!(closed, Response::Ok(_)), "{closed:?}");
+    let refused = run(&["add", "--text", "x"], "surveyor");
+    assert!(
+        matches!(&refused, Response::Error(e) if e.contains("runs only from an activation")),
+        "{refused:?}"
+    );
+}

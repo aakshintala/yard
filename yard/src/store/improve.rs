@@ -777,10 +777,9 @@ impl Store {
                     .closed_by
                     .map_or(String::new(), |by| format!(" (closed by J-{by})"));
                 format!(
-                    "- {} A-{} {}, {}{closed}: {}\n",
+                    "- {}{}, {}{closed}: {}\n",
                     line.name(),
-                    line.activation,
-                    line.session_id,
+                    line.source(),
                     when(line.at),
                     one_line(&line.text)
                 )
