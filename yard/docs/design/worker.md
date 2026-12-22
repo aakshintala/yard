@@ -488,13 +488,15 @@ Decided 2026-12-22, not built yet. The chief deploys yard itself, with one comma
 | `yard deploy start [<sha>]` | Starts a deploy of the commit `yard deploy pick` prints, or of the one named, under the same rules. The chief's role and admin only. One deploy at a time |
 | `yard deploy status` | The deploy's step, each host's build, and what it waits on. Every role |
 | `yard deploy stop` | Ends a deploy before any host has changed, and restores the caps. The chief's role and admin only |
-| `yard deploy rollback` | Goes back to the build before this one. The chief's role and admin only |
+| `yard deploy rollback` | Goes back to the build before this one, when no migration has run since. Otherwise it refuses, and names the store's copy and its age: an old build refuses a migrated store, and restoring the copy loses every record made since. Restoring it is then its own ratified decision. The chief's role and admin only |
 
 The steps, each recorded in the store before it starts, so a restarted yardd goes on from the one it was in:
 
 1. Fetch. CI builds `yard` and `yardd` for Linux and macOS on every push to main and keeps them as artifacts of the run. Each host's helper fetches and checks its own. A host that cannot fetch stops the deploy here, with nothing changed.
-2. Drain. No new job starts on any host, checks included: the jobs cap and the build slots both go to 0, because a check counts only under build slots (section 6a). After `deploy_drain_minutes` (default 45), what still runs is left to the restart rules of section 5.
-3. yardd. Its helper stops yardd, copies the store, installs the build and its briefs, and starts yardd. If the new yardd does not answer within two minutes, the helper puts back the old build and the store's copy, and starts that.
+2. Drain. No new job starts on any host, checks included: the jobs cap and the build slots both go to 0, because a check counts only under build slots (section 6a). Role activations go on, or the chief could not run `stop`. After `deploy_drain_minutes` (default 45), what still runs is left to the restart rules of section 5.
+3. yardd. Its helper stops yardd, copies the store, installs the build and its briefs, and starts yardd. If the new yardd does not answer within two minutes, the helper puts back the old build and the store's copy, and starts that. Time spent copying or migrating the store does not count towards the two minutes: it has its own limit, `deploy_migrate_minutes` (default 15).
+   - Until the helper confirms the new yardd, that yardd only answers. It starts no job, activation or pass, and makes no push, merge or other write to GitHub. So a restore can lose only the posts and commands sent in that time.
+   - The helper writes its result to a file outside the store. A starting yardd reads that file before it goes on with a deploy: the restored store still says the deploy is in this step, and without the file the old yardd would install the bad build again. On a restore it ends the deploy as rolled back, restores the caps, and tells the chief, with the time window whose posts and commands were lost so that senders can check.
 4. Workers. As each old worker is refused (section 2), its helper installs the build and restarts the worker and the runner. A host that does not come back on the new build within five minutes takes no jobs, and the chief is told. The other hosts go on.
 5. Caps return to what they were, and yardd posts the result to the chief: the commit, the time the factory was paused, and any host left behind.
 
@@ -504,7 +506,7 @@ The helper, `yard-update`:
 - It does not run all the time. A request file starts it: a systemd path unit on Linux, launchd's `WatchPaths` on macOS. The file is written by `yard` on yardd's host and by `yard-worker` on a lane host. `yard-lane` cannot write it.
 - A request names a commit, or asks for the build before this one, and carries a read-only token for the download. It names no path, command or address.
 - The helper trusts nothing else from the request. It asks GitHub itself whether the commit is among main's last 50 and green as above, and whether the artifact came from the `yard` workflow's push run on main at that commit. It compares the download's digest with the one GitHub gives. Any mismatch changes nothing and is logged.
-- It installs binaries and briefs only. When a commit also changes a unit, a plist, the helper or its config, `yard deploy start` says so and refuses, unless `--units-by-hand` says the hand step is done. On the Mac that step is the owner's.
+- It installs binaries and briefs only. When a unit, a plist, the helper or its config differs between any host's running build and the commit being deployed, `yard deploy start` says so and refuses, unless `--units-by-hand` says the hand step is done. On the Mac that step is the owner's.
 
 So a chief that is wrong or misled can install only code that is already on main and passed CI. Code that is not on main keeps the chief's emergency route in its charter, which this does not provide.
 
