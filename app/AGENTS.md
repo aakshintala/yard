@@ -54,7 +54,7 @@ SCREENSHOTS="$TMPDIR/shots" cargo test
 git diff --name-only "$(git merge-base origin/main HEAD)" -- screens/
 ```
 
-The PNGs that count are those of the drawings the branch changed: one `screens/<name>.txt` changed is `<name>.png`. The pixels come from the Linux rasteriser on a lane, so glyph edges may differ slightly from the Mac. What needs the real device (gestures, system sheets, Rune's paste prompt) stays a check on the installed build after merge (D-782-8). How the PNGs reach the PR is `yard/docs/design/descriptions.md`, section 4b.
+The PNGs that count are those of the drawings the branch changed: one `screens/<name>.txt` changed is `<name>.png`. `screens/phone-layout.txt` is a layout listing of every screen, not a drawing, and has no PNG. The pixels come from the Linux rasteriser on a lane, so glyph edges may differ slightly from the Mac. What needs the real device (gestures, system sheets, Rune's paste prompt) stays a check on the installed build after merge (D-782-8). How the PNGs reach the PR is `yard/docs/design/descriptions.md`, section 4b.
 
 To look at a screen as a picture, render it with no window (debug builds only). `RUNE_PREFS_DIR` keeps the run's settings apart from the app's own:
 
