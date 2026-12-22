@@ -482,6 +482,8 @@ pub enum JobState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JobResult {
     /// Where the job's log or report is.
+    /// For a check, the log that says its `failed` tests failed: its rerun's
+    /// when they are the rerun's (`live::is_rerun_log`, t-1386).
     pub log: String,
     /// Input plus output tokens; `None` when the runner could not tell.
     pub tokens: Option<u64>,

@@ -189,7 +189,15 @@ fn narrow(st: &State, k: &Kit, device: &Device, keyboard: bool) -> El {
     // While iPhone's box is focused, or any field has the keyboard up (app.md, The reply box),
     // the bar is hidden and the stack takes its room; the tree keeps its shape so the box
     // keeps its focus (app.md, The box on iPhone).
-    let bar = needs::phone_bar(st, k).or_else(|| bar::view(st, k));
+    // From 900 points a full-size image has no bottom bar: it takes the height the bar would
+    // keep clear (app.md, Files on a post in the app), and the rule follows the width, so a resize
+    // across 900 adds or removes the bar with the image where it is.
+    let image_wide = device.pane[0] >= WIDE && matches!(st.top(), Screen::Image(_));
+    let bar = if image_wide {
+        None
+    } else {
+        needs::phone_bar(st, k).or_else(|| bar::view(st, k))
+    };
     let hidden = bar.is_some() && (keyboard || phone_box::hides_bar(st));
     match bar {
         // The bar floats: out of flow, pinned to the foot over the stack. The stack keeps the

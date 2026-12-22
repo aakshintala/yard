@@ -1615,16 +1615,18 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
         .children(warning(device, k))
         .child(list(home, body, 3.0 * (k.ty.ui.line_height + 16.0), k))
         .child(
-            col()
+            row()
                 .w_full()
-                .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+                .px(16.0 - (super::icons::TARGET - super::icons::GEAR_SIZE) / 2.0)
                 .child(
-                    press_row(
-                        "side-settings".into(),
-                        "Settings".into(),
-                        super::settings::open,
+                    super::icons::glyph_sized(
+                        &super::icons::GEAR,
+                        "Settings",
+                        super::icons::GEAR_SIZE,
                     )
-                    .child(text("Settings").font(k.ty.ui).color(k.c.text_base)),
+                    .on_press(super::settings::open)
+                    .build(k)
+                    .key("side-settings"),
                 ),
         );
     col()

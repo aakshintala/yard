@@ -385,7 +385,8 @@ fn a_console_name_passes_on_a_clean_exit_and_fails_on_a_fail_line_or_a_bad_exit(
 
 /// A whole rerun that fails names flaky only the first run's failed tests
 /// its log shows passing: one it never reached, because an earlier command
-/// failed first, may still fail.
+/// failed first, may still fail. A test only the rerun names failed is not
+/// added: the check's log does not say it failed (t-1386).
 #[test]
 fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
     let setup = Setup::new("check-rerun-early");
@@ -416,7 +417,7 @@ fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
         panic!("expected a check");
     };
     assert_eq!(flaky, ["widgets::a"]);
-    assert_eq!(failed, ["widgets::b", "widgets::c"]);
+    assert_eq!(failed, ["widgets::b"]);
 }
 
 #[test]

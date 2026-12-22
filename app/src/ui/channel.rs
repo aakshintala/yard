@@ -1101,7 +1101,7 @@ const CHAT: f32 = 860.0;
 
 #[cfg(test)]
 #[path = "channel_files_tests.rs"]
-mod files_tests;
+pub(crate) mod files_tests;
 
 #[cfg(test)]
 #[path = "channel_unread_tests.rs"]
