@@ -508,23 +508,25 @@ impl Store {
         Ok(from.is_some_and(|from| from == id.to_string()))
     }
 
-    /// Open `ticket` again when it has just closed, for any reason, and a
-    /// flake was sighted after that close was asked for (move.md, section
-    /// 4a: a sighting that arrives while the close is running opens the
-    /// ticket once the close has finished). A [`QUIET`] close opens as a
-    /// quiet reopen; any other as [`Store::reopen_sighted`] does, naming the
-    /// last sighting. Returns whether it did.
+    /// Open `ticket` again when it has just closed and a flake was sighted
+    /// after this run's close request or merge, excluding pre-fix sightings.
+    /// A previous reopening also bounds the current run (move.md section 4a).
+    /// A [`QUIET`] close opens as a quiet reopen; any other as
+    /// [`Store::reopen_sighted`] does, naming the last sighting. Returns whether it did.
     pub fn reopen_if_sighted_in_close(&self, ticket: TicketId) -> Result<bool, StoreError> {
         if self.ticket(ticket)?.state != TicketState::Closed {
             return Ok(false);
         }
         let events = self.events(ticket)?;
-        let asked = events
-            .iter()
-            .rposition(|event| event.name == "close.requested");
+        let boundary = events.iter().rposition(|event| {
+            matches!(
+                event.name.as_str(),
+                "close.requested" | "merge.done" | "ticket.reopened"
+            )
+        });
         let sighted = events
             .iter()
-            .skip(asked.map_or(0, |at| at + 1))
+            .skip(boundary.map_or(0, |at| at + 1))
             .rfind(|event| event.name == FLAKE_SIGHTED && event.payload["lacks_fix"] != true);
         let Some(sighted) = sighted else {
             return Ok(false);
