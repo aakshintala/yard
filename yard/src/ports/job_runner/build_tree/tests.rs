@@ -87,22 +87,53 @@ pub(crate) fn env() -> Vec<(String, String)> {
 /// [`env`] with a `cargo` first on its `PATH` that runs the shell `script`,
 /// then, when that did not exit, the real cargo.
 fn shimmed(root: &Path, script: &str) -> Vec<(String, String)> {
-    use std::os::unix::fs::PermissionsExt;
+    shimmed_over(root, script, &crate::testing::find_tool("cargo").unwrap())
+}
+
+/// [`shimmed`] over the cargo at `real`, which runs with the host's own
+/// `PATH`: a host's `cargo` may be a wrapper that runs the next `cargo` it
+/// finds there, which must be the real one and not the shim again, without
+/// end (t-1438).
+fn shimmed_over(root: &Path, script: &str, real: &Path) -> Vec<(String, String)> {
     let bin = root.join("bin");
-    fs::create_dir_all(&bin).unwrap();
-    let real = crate::testing::find_tool("cargo").unwrap();
-    let shim = bin.join("cargo");
-    fs::write(
-        &shim,
-        format!("#!/bin/sh\n{script}exec '{}' \"$@\"\n", real.display()),
-    )
-    .unwrap();
-    fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
+    let host = crate::testing::opt_in("PATH").unwrap();
+    executable(
+        &bin.join("cargo"),
+        &format!("{script}PATH='{host}' exec '{}' \"$@\"\n", real.display()),
+    );
     let path = crate::testing::path_with(&["cargo"]);
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)));
     let mut env = env();
     env.push(("PATH".to_string(), path.unwrap().into_string().unwrap()));
     env
+}
+
+/// The shell `script` as a program at `path`.
+fn executable(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, format!("#!/bin/sh\n{script}")).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// t-1438: on a host whose `cargo` is a wrapper that runs the next `cargo` on
+/// `PATH`, a shimmed cargo reaches the real one. The wrapper here gives up
+/// with 127 when it is run by itself again.
+#[test]
+fn a_shimmed_cargo_runs_a_wrapper_cargo_once() {
+    let root = scratch("wrapper");
+    let (one, target) = (root.join("one"), root.join("target"));
+    tree(&one, "one", None);
+    assert_eq!(build(&one, &target).0, Prepared::Fresh);
+    fs::remove_file(target.join(RECORD)).unwrap();
+    let wrapper = root.join("wrapper/cargo");
+    executable(
+        &wrapper,
+        "[ -z \"$WRAPPED\" ] || exit 127\nWRAPPED=1 exec cargo \"$@\"\n",
+    );
+    let env = shimmed_over(&root, "", &wrapper);
+    let prepared = prepare(&one, &one, &target, &env).unwrap();
+    assert_eq!(prepared, Prepared::Cleaned(vec!["same@0.1.0".to_string()]));
 }
 
 /// `cargo run` in `dir` into `target`, as a slot's build runs it; what the
