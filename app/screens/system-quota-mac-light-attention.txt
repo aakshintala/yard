@@ -80,11 +80,11 @@ system-list "" 300 89 892 703 bg=#e0e0e0 ink=#202020
 - "0.1.0, 4 threads" 416 461 224 12 bg=#e0e0e0 ink=#606060
 - "mac" 764 341 384 20 bg=#e0e0e0 ink=#202020
 - "Lanes" 764 367 64 12 bg=#e0e0e0 ink=#808080
-- "none" 836 367 26 12 bg=#e0e0e0 ink=#808080
+- "Off" 836 367 16 12 bg=#e0e0e0 ink=#808080
 - "Builds" 764 385 64 12 bg=#e0e0e0 ink=#808080
-- "none" 836 385 26 12 bg=#e0e0e0 ink=#808080
+- "Off" 836 385 16 12 bg=#e0e0e0 ink=#808080
 - "Jobs" 764 403 64 12 bg=#e0e0e0 ink=#808080
-- "none" 836 403 26 12 bg=#e0e0e0 ink=#808080
+- "Off" 836 403 16 12 bg=#e0e0e0 ink=#808080
 - "Disk" 764 421 64 12 bg=#e0e0e0 ink=#808080
 - "not known" 836 421 224 12 bg=#e0e0e0 ink=#808080
 - "Memory" 764 439 64 12 bg=#e0e0e0 ink=#808080

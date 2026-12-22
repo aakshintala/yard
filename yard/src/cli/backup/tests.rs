@@ -535,3 +535,41 @@ fn run_in_routes_backup_reads_with_no_yardd() {
     assert!(shown.text.starts_with("backup: "), "{}", shown.text);
     assert!(shown.text.contains("read me"), "{}", shown.text);
 }
+
+#[test]
+fn a_line_the_chief_wrote_outside_an_activation_is_read_from_a_copy() {
+    let live = live("chief");
+    let store = Store::open(&live.dir.join("live.db"), Arc::new(SystemClock)).unwrap();
+    let chief = token(&store, "chief");
+    let line = store
+        .with_chief(Some("chief"))
+        .with_caller("chief")
+        .add_journal("chief's running state", None)
+        .unwrap();
+    let copy = live.copy("yard-1000.db");
+    let scratch = live.scratch();
+    let id = line.name();
+    for args in [&["journal", "list"][..], &["journal", "show", &id]] {
+        let out = over(&copy, Some(&chief), &scratch, args).unwrap();
+        assert!(
+            out.text.contains("chief's running state"),
+            "{args:?}: {}",
+            out.text
+        );
+    }
+    // `--backup` runs no query: the copy is queried as a store of its own.
+    let rows = Store::open(&copy, Arc::new(SystemClock))
+        .unwrap()
+        .with_caller("chief")
+        .query("SELECT activation, session_id, ticket, text FROM journal_own")
+        .unwrap();
+    assert_eq!(
+        rows.rows,
+        vec![vec![
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::Value::Null,
+            serde_json::json!("chief's running state"),
+        ]]
+    );
+}
