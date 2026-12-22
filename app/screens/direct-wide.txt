@@ -46,23 +46,23 @@ channel "" 301 36 890 756 bg=#e0e0e0 ink=#202020
 - "Coordinator" 317 52 96 21 bg=#e0e0e0 ink=#202020
 channel-counts "1 thread" 421 56 41 12 bg=#e0e0e0 ink=#808080
 channel-list "" 301 89 890 550 bg=#e0e0e0 ink=#202020
-- "2 Dec" 731 347 30 12 bg=#e0e0e0 ink=#808080
-- "Reply" 339 389 29 12 bg=#e0e0e0 ink=#c02060
-- "Coordinator" 370 371 74 20 bg=#e0e0e0 ink=#202020
-- "12:21" 452 375 26 12 bg=#e0e0e0 ink=#808080
-- "About two hours. The ticket is ready and ninth in line." 370 395 790 22 bg=#e0e0e0 ink=#202020
-- "Reply" 339 451 29 12 bg=#e0e0e0 ink=#202020
-mark-owner "" 332 434 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 342 442 8 12 bg=#e0e0e0 ink=#202020
-- "You" 370 434 24 20 bg=#e0e0e0 ink=#202020
-- "12:22" 402 438 28 12 bg=#e0e0e0 ink=#808080
-- "Thanks. Tell me when it starts." 370 458 790 22 bg=#e0e0e0 ink=#202020
-- "Reply" 339 522 29 12 bg=#e0e0e0 ink=#e0e0e0
-mark-owner "" 332 496 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 342 504 8 12 bg=#e0e0e0 ink=#202020
-- "You" 370 496 24 20 bg=#e0e0e0 ink=#202020
-- "12:24" 402 500 28 12 bg=#e0e0e0 ink=#808080
-- "Why is the prompt shown twice?" 370 520 790 20 bg=#e0e0e0 ink=#202020
+- "2 Dec" 731 345 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 339 386 29 12 bg=#e0e0e0 ink=#c02060
+- "Coordinator" 370 369 74 20 bg=#e0e0e0 ink=#202020
+- "12:21" 452 373 26 12 bg=#e0e0e0 ink=#808080
+- "About two hours. The ticket is ready and ninth in line." 370 393 790 22 bg=#e0e0e0 ink=#202020
+- "Reply" 339 449 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 332 431 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 342 439 8 12 bg=#e0e0e0 ink=#202020
+- "You" 370 431 24 20 bg=#e0e0e0 ink=#202020
+- "12:22" 402 435 28 12 bg=#e0e0e0 ink=#808080
+- "Thanks. Tell me when it starts." 370 455 790 22 bg=#e0e0e0 ink=#202020
+- "Reply" 339 521 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 332 494 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 342 502 8 12 bg=#e0e0e0 ink=#202020
+- "You" 370 494 24 20 bg=#e0e0e0 ink=#202020
+- "12:24" 402 498 28 12 bg=#e0e0e0 ink=#808080
+- "Why is the prompt shown twice?" 370 518 790 22 bg=#e0e0e0 ink=#202020
 - "2 replies" 382 546 45 12 bg=#e0e0e0 ink=#202020
 - "Last reply 12:50" 455 546 83 12 bg=#e0e0e0 ink=#808080
 - "Reply" 339 593 29 12 bg=#e0e0e0 ink=#c02060
