@@ -769,9 +769,10 @@ impl Console {
             "/api/nav" => {
                 let config = self.config.get();
                 let roles = config.role_names();
+                let jobs = config.job_roles();
                 let paused = self.shared.lock().paused;
                 self.read("/api/nav", |store| {
-                    topics::nav(store, &roles, paused).map(Some)
+                    topics::nav(store, &roles, &jobs, paused).map(Some)
                 })
             }
             _ => {

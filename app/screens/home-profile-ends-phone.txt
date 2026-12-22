@@ -23,9 +23,13 @@ home-settings "" 330 34 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "◇" 16 306 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 306 326 20 bg=#e0e0e0 ink=#202020
 - "Direct" 0 334 390 32 bg=#e0e0e0 ink=#808080
+working-coordinator "" 30 388 11 11 bg=#e0e0e0 ink=#008020
 - "Coordinator" 48 375 326 20 bg=#e0e0e0 ink=#202020
+idle-surveyor "" 30 426 11 11 bg=#e0e0e0 ink=#208040
 - "Surveyor" 48 413 326 20 bg=#e0e0e0 ink=#202020
+working-flywheel "" 30 464 11 11 bg=#e0e0e0 ink=#008020
 - "Flywheel" 48 451 326 20 bg=#e0e0e0 ink=#202020
+stuck-switchyard "" 30 502 11 11 bg=#e0e0e0 ink=#008060
 - "Switchyard" 48 489 326 20 bg=#e0e0e0 ink=#202020
 - "Design" 48 527 326 20 bg=#e0e0e0 ink=#202020
 - "Yard" 0 556 390 32 bg=#e0e0e0 ink=#808080

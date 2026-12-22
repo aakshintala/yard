@@ -1212,6 +1212,9 @@ pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
 #[path = "topics/nav_legacy.rs"]
 mod nav_legacy;
 #[cfg(test)]
+#[path = "topics/nav_state_tests.rs"]
+mod nav_state_tests;
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use std::time::Duration;
@@ -1658,60 +1661,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn nav_gives_a_role_working_before_has_it_over_its_open_direct_threads() {
-        let (store, clock) = store();
-        let row = |store: &Store| {
-            nav(store, &ROLES, false).unwrap()["direct"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["role"] == "flywheel")
-                .unwrap()["activity"]
-                .clone()
-        };
-        assert_eq!(row(&store), Value::Null);
-        let one = post(&store, OWNER, "flywheel", None, &[]).id;
-        let two = post(&store, OWNER, "flywheel", None, &[]).id;
-        store.pick_up("flywheel", &[one]).unwrap();
-        later(&clock);
-        store.pick_up("flywheel", &[two]).unwrap();
-        assert_eq!(row(&store), json!("has_it"));
-        // A job on the older thread outranks the newer pick-up.
-        later(&clock);
-        run(&store, "flywheel", one);
-        assert_eq!(row(&store), json!("working"));
-        // Another role's work in the thread is not the role's own.
-        let other = post(&store, OWNER, "switchyard", None, &[]).id;
-        store.pick_up("switchyard", &[other]).unwrap();
-        let direct = nav(&store, &ROLES, false).unwrap()["direct"].clone();
-        let of = |role: &str| {
-            direct
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["role"] == role)
-                .unwrap()["activity"]
-                .clone()
-        };
-        assert_eq!(
-            (of("flywheel"), of("switchyard")),
-            (json!("working"), json!("has_it"))
-        );
-        // A closed thread has none.
-        store.resolve_topic(other, "yardd", None).unwrap();
-        let after = nav(&store, &ROLES, false).unwrap()["direct"].clone();
-        assert_eq!(
-            after
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["role"] == "switchyard")
-                .unwrap()["activity"],
-            Value::Null
-        );
-    }
-
     /// Each owner post of `root`'s thread with its `picked_up_by_all`.
     fn by_all(store: &Store, root: i64) -> Vec<(i64, bool)> {
         let thread = one(store, &ROLES, root).unwrap().unwrap();
@@ -1768,7 +1717,7 @@ mod tests {
         let root = store.open_standing_topic("flywheel").unwrap();
         clock.advance(Duration::from_secs(1));
         let reply = post(&store, OWNER, "all", Some(root), &["switchyard"]);
-        let nav = nav(&store, &ROLES, false).unwrap();
+        let nav = nav(&store, &ROLES, &ROLES, false).unwrap();
         let direct = nav["direct"]
             .as_array()
             .unwrap()
@@ -1784,7 +1733,10 @@ mod tests {
         let root = store.open_standing_topic("flywheel").unwrap();
         clock.advance(Duration::from_secs(1));
         post(&store, OWNER, "all", Some(root), &[]);
-        assert!(nav(&store, &["switchyard"], false).unwrap()["general"]["last_at"].is_null());
+        assert!(
+            nav(&store, &["switchyard"], &["switchyard"], false).unwrap()["general"]["last_at"]
+                .is_null()
+        );
     }
     #[test]
     fn nav_general_last_excludes_resolved_yardd_notice() {
@@ -1800,11 +1752,11 @@ mod tests {
             })
             .unwrap();
         assert_eq!(
-            nav(&store, &ROLES, false).unwrap()["general"]["last_at"],
+            nav(&store, &ROLES, &ROLES, false).unwrap()["general"]["last_at"],
             alert.at.0
         );
         clock.advance(Duration::from_secs(1));
         store.resolve_topic(alert.id, "yardd", None).unwrap();
-        assert!(nav(&store, &ROLES, false).unwrap()["general"]["last_at"].is_null());
+        assert!(nav(&store, &ROLES, &ROLES, false).unwrap()["general"]["last_at"].is_null());
     }
 }

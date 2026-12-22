@@ -103,9 +103,28 @@ pub struct Direct {
     pub last_at: Option<i64>,
     #[serde(default)]
     pub mark: Option<Mark>,
-    /// `working`, `has_it`, or none.
+    /// What the role's jobs say of it; none for a role not run as jobs.
     #[serde(default)]
-    pub activity: Option<String>,
+    pub state: Option<RoleState>,
+}
+
+/// A role's state under Direct (console-api.md, `direct[].state`).
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoleState {
+    Working,
+    Idle,
+    Stuck,
+}
+
+impl RoleState {
+    pub fn word(self) -> &'static str {
+        match self {
+            RoleState::Working => "working",
+            RoleState::Idle => "idle",
+            RoleState::Stuck => "stuck",
+        }
+    }
 }
 
 /// A role's mark: a glyph and a colour, by name, from the console's `marks.json`.

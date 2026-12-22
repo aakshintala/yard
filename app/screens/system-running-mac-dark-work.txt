@@ -26,9 +26,13 @@ needs-you "" 0 109 300 36 bg=#202020 ink=#e0e0e0 label="Inbox, 4"
 - "≈" 16 365 22 20 bg=#202020 ink=#808080
 - "Flaky tests" 48 365 236 20 bg=#202020 ink=#e0e0e0
 - "Direct" 0 393 300 32 bg=#202020 ink=#808080
+working-coordinator "" 30 447 11 11 bg=#202020 ink=#60c080
 - "Coordinator" 48 434 236 20 bg=#202020 ink=#e0e0e0
+idle-surveyor "" 30 485 11 11 bg=#202020 ink=#a0a0a0
 - "Surveyor" 48 472 236 20 bg=#202020 ink=#e0e0e0
+working-flywheel "" 30 523 11 11 bg=#202020 ink=#e060a0
 - "Flywheel" 48 510 236 20 bg=#202020 ink=#e0e0e0
+stuck-switchyard "" 30 561 11 11 bg=#202020 ink=#e08080
 - "Switchyard" 48 548 236 20 bg=#202020 ink=#e0e0e0
 - "Design" 48 586 236 20 bg=#202020 ink=#e0e0e0
 - "Yard" 0 615 300 32 bg=#202020 ink=#808080

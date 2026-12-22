@@ -1,5 +1,5 @@
 //! Role status: what each role says it is doing and waits on, for the
-//! console's role sheets.
+//! console's role sheets, and whether its jobs run, are stuck or are idle.
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -7,6 +7,19 @@ use serde::Serialize;
 use super::posts::{COLUMNS, row_post};
 use super::{Post, PostKind, Store, StoreError};
 use crate::types::Timestamp;
+
+/// How long a job may stay queued, with none of its role's running, before
+/// the role is stuck.
+const STUCK_QUEUED_MS: i64 = 10 * 60 * 1000;
+
+/// What a role's jobs say of it (console-api.md, `direct[].state`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RoleState {
+    Working,
+    Idle,
+    Stuck,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct RoleStatus {
@@ -20,6 +33,31 @@ pub struct RoleStatus {
 }
 
 impl Store {
+    /// `role`'s state from its activations, each read by index: any running
+    /// is working, else stuck when the newest ended one failed or timed out
+    /// or one has been queued too long, else idle.
+    pub(crate) fn role_state(&self, role: &str) -> Result<RoleState, StoreError> {
+        let (running, failed, queued): (bool, bool, Option<i64>) = self.conn.query_row(
+            "SELECT
+               EXISTS (SELECT 1 FROM activations WHERE role = ?1 AND state = 'running'),
+               COALESCE((SELECT end_reason IN ('failed', 'timeout') FROM activations
+                         INDEXED BY activations_role_ended
+                         WHERE role = ?1 AND state = 'ended'
+                         ORDER BY ended_at DESC, id DESC LIMIT 1), 0),
+               (SELECT MIN(queued_at) FROM activations WHERE role = ?1 AND state = 'queued')",
+            [role],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let waited = |at: i64| self.now().0 - at > STUCK_QUEUED_MS;
+        Ok(if running {
+            RoleState::Working
+        } else if failed || queued.is_some_and(waited) {
+            RoleState::Stuck
+        } else {
+            RoleState::Idle
+        })
+    }
+
     /// Set a role's status and return it. A name not in `roles` and a
     /// blank `doing` are refused.
     pub fn set_role_status(

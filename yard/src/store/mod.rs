@@ -285,7 +285,7 @@ pub use review_trust::{
     may_write_review_record, record_actor,
 };
 pub use reviews::{Cause, Causes, FINDING_DEFERRED, Finding, FindingState, ReviewKind, Verdict};
-pub use roles::RoleStatus;
+pub use roles::{RoleState, RoleStatus};
 pub use rounds::{ParkStat, RoundsReport};
 pub use runs::{Job, LOST_ON_REGISTER, LOST_UNREAD, NOT_STARTED, Run, Spent, TokenSum};
 pub use search::{

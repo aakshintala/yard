@@ -10,8 +10,8 @@ fn metadata_fold_matches_the_payload_reader_through_board_changes() {
     let roles = ["flywheel", "switchyard"];
     let same = || {
         assert_eq!(
-            nav(&store, &roles, false).unwrap(),
-            legacy_nav(&store, &roles, false).unwrap()
+            nav(&store, &roles, &roles, false).unwrap(),
+            legacy_nav(&store, &roles, &roles, false).unwrap()
         )
     };
     let post = |sender: &str, to: &str, kind: PostKind, reply_to, body: &str| {
@@ -143,8 +143,8 @@ fn standing_topic_with_another_subscriber_stays_in_direct() {
             body: "What next?".into(),
         })
         .unwrap();
-    let found = nav(&store, &roles, false).unwrap();
-    assert_eq!(found, legacy_nav(&store, &roles, false).unwrap());
+    let found = nav(&store, &roles, &roles, false).unwrap();
+    assert_eq!(found, legacy_nav(&store, &roles, &roles, false).unwrap());
     assert_eq!(found["general"]["open"], 0);
     assert_eq!(found["direct"][0]["needs_you"], 1);
     assert_eq!(found["direct"][0]["unread"], 1);
@@ -153,7 +153,7 @@ fn standing_topic_with_another_subscriber_stays_in_direct() {
 }
 
 #[test]
-fn metadata_navigation_keeps_legacy_park_activity() {
+fn a_job_on_an_old_park_is_working() {
     use crate::store::{NewPost, Started, testing};
     let (store, _) = testing::store();
     let mut routing = testing::routing();
@@ -203,9 +203,12 @@ fn metadata_navigation_keeps_legacy_park_activity() {
             },
         )
         .unwrap();
-    let current = nav(&store, &["flywheel"], false).unwrap();
-    assert_eq!(current, legacy_nav(&store, &["flywheel"], false).unwrap());
-    assert_eq!(current["direct"][0]["activity"], "working");
+    let current = nav(&store, &["flywheel"], &["flywheel"], false).unwrap();
+    assert_eq!(
+        current,
+        legacy_nav(&store, &["flywheel"], &["flywheel"], false).unwrap()
+    );
+    assert_eq!(current["direct"][0]["state"], "working");
 }
 
 /// The old whole-board read, only for differential tests of navigation.
@@ -226,7 +229,12 @@ fn in_work(thread: &Thread, work: &Work) -> bool {
 
 /// `GET /api/nav`. `paused` is whether launching is paused.
 #[cfg(test)]
-fn legacy_nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreError> {
+fn legacy_nav(
+    store: &Store,
+    roles: &[&str],
+    jobs: &[&str],
+    paused: bool,
+) -> Result<Value, StoreError> {
     let all = threads(store)?;
     let open: Vec<&Thread> = all.iter().filter(|thread| thread.topic.open).collect();
     // A record of the owner's words that waits to be confirmed needs the
@@ -300,18 +308,6 @@ fn legacy_nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, Stor
                 .iter()
                 .filter(|thread| thread.direct_with(role) && thread.unread())
                 .count();
-            // The role's own state over those threads: `working` before
-            // `has_it`, then the newest `since` (D-278-1).
-            let mut activity: Option<(u8, i64)> = None;
-            for thread in open.iter().filter(|thread| thread.direct_with(role)) {
-                for (state, since, who) in activity_entries(store, &thread.topic)? {
-                    if who == *role
-                        && activity.is_none_or(|(held, at)| (state, Reverse(since)) < (held, Reverse(at)))
-                    {
-                        activity = Some((state, since));
-                    }
-                }
-            }
             // The newest post in any Direct thread with the role, open or
             // closed: none, and the role has no thread with the owner.
             let last_at = all
@@ -327,7 +323,7 @@ fn legacy_nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, Stor
                 "reading": false,
                 "unread": unread,
                 "mark": marks[*role].mark,
-                "activity": activity.map(|(state, _)| if state == 0 { "working" } else { "has_it" }),
+                "state": jobs.contains(role).then(|| store.role_state(role)).transpose()?,
             }))
         })
         .collect::<Result<Vec<Value>, StoreError>>()?;

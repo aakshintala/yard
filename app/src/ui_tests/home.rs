@@ -299,60 +299,68 @@ fn under_1100_the_rail_covers_the_main_column() {
     );
 }
 
-/// The nav with `activity` set on two roles.
-fn active(path: &str, body: &mut serde_json::Value) {
-    if path.ends_with("/api/nav") {
-        body["direct"][0]["activity"] = "working".into();
-        body["direct"][1]["activity"] = "has_it".into();
+/// The nav with a role in each state and one not run as jobs.
+fn states(path: &str, body: &mut serde_json::Value) {
+    if !path.ends_with("/api/nav") {
+        return;
     }
-}
-
-/// The opacities of the spinner's dots on screen, `d0` to `d24`.
-/// The pixels of the one spinner on screen, a working role's, rendered now; `None` when none.
-fn spinner(rt: &mut Runtime<State>) -> Option<Vec<u8>> {
-    let all = on_screen(rt);
-    let n = all.iter().filter(|e| e.role == "progressbar").count();
-    assert!(n <= 1, "one spinner");
-    let at = |k: &String| k.starts_with("working-");
-    let key = all.into_iter().find_map(|e| e.key.filter(at))?;
-    let shot = rt.capture_subtree_pixels(&key).expect("renders");
-    (n == 1).then(|| shot.to_rgba().expect("has pixels").2)
+    for row in body["direct"].as_array_mut().expect("direct rows") {
+        row["state"] = match row["role"].as_str() {
+            Some("surveyor") => "working".into(),
+            Some("flywheel") => "idle".into(),
+            Some("switchyard" | "coordinator") => "stuck".into(),
+            _ => serde_json::Value::Null,
+        };
+    }
 }
 
 #[test]
-fn an_active_role_draws_an_indicator_and_no_words() {
-    let mut rt = home_over(&Console::new(active), PHONE);
-    assert!(has(&rt, "working-surveyor") && has(&rt, "has-it-flywheel"));
-    assert!(!has(&rt, "working-flywheel") && !has(&rt, "has-it-surveyor"));
-    assert!(
-        texts(&rt)
-            .iter()
-            .all(|t| !t.contains("working") && !t.contains("has_it") && !t.contains("has it")),
-        "{:?}",
-        texts(&rt)
-    );
-    // It moves for the role that is working.
-    rt.frame(0.1);
-    let before = spinner(&mut rt).expect("a spinner");
-    rt.frame(0.35);
-    assert_ne!(spinner(&mut rt), Some(before), "the spinner moves");
-    // The name the row gives to a reader says the state.
-    let labels: Vec<String> = on_screen(&rt).into_iter().filter_map(|e| e.label).collect();
-    assert!(
-        labels.contains(&"Surveyor is working".to_owned()),
-        "{labels:?}"
-    );
-    assert!(labels.contains(&"Flywheel has it".to_owned()), "{labels:?}");
-    // A role that only holds the post has a still mark and no spinner.
-    fn holding(path: &str, body: &mut serde_json::Value) {
-        if path.ends_with("/api/nav") {
-            body["direct"][1]["activity"] = "has_it".into();
+fn a_role_s_state_is_a_dot_on_its_mark_and_in_its_label() {
+    for (size, on) in [(PHONE, "phone"), (WIDE, "mac")] {
+        for (dark, shade) in [(false, "light"), (true, "dark")] {
+            let mut rt = home_over(&Console::new(states), size);
+            rt.set_system_dark(dark);
+            rt.frame(1.0 / 60.0);
+            for key in [
+                "working-surveyor",
+                "idle-flywheel",
+                "stuck-switchyard",
+                "stuck-coordinator",
+            ] {
+                assert!(has(&rt, key), "{on} {shade}: no {key}");
+            }
+            assert!(
+                ["working-design", "idle-design", "stuck-design"]
+                    .iter()
+                    .all(|k| !has(&rt, k)),
+                "a role not run as jobs has no dot"
+            );
+            // The dot sits past the mark's lower right corner.
+            let [mx, my, mw, mh] = rect(&rt, "mark-surveyor");
+            let [x, y, w, h] = rect(&rt, "working-surveyor");
+            assert!(x + w > mx + mw && y + h > my + mh && x > mx && y > my);
+            let labels: Vec<String> = on_screen(&rt).into_iter().filter_map(|e| e.label).collect();
+            for label in [
+                "Surveyor, working",
+                "Flywheel, idle",
+                "Switchyard, stuck",
+                "Coordinator, stuck",
+                "Design",
+            ] {
+                assert!(labels.contains(&label.to_owned()), "{label}: {labels:?}");
+            }
+            // No spinner, and no words for a state on the screen.
+            assert!(on_screen(&rt).iter().all(|e| e.role != "progressbar"));
+            assert!(
+                texts(&rt)
+                    .iter()
+                    .all(|t| !["working", "idle", "stuck"].contains(&t.as_str())),
+                "{:?}",
+                texts(&rt)
+            );
+            compare(&mut rt, &format!("home-states-{on}-{shade}"));
         }
     }
-    let mut rt = home_over(&Console::new(holding), PHONE);
-    assert!(has(&rt, "has-it-flywheel") && spinner(&mut rt).is_none());
-    rt.frame(0.35);
-    assert!(spinner(&mut rt).is_none());
 }
 
 #[test]

@@ -626,7 +626,10 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         })
         .map(|at| (at, all[at].rect[1] + all[at].rect[3]));
     for (i, e) in all.into_iter().enumerate().filter(|(i, _)| keep[*i]) {
-        let key = e.key.as_deref().filter(|k| KEYS.contains(k) || is_tick(k));
+        let key = e
+            .key
+            .as_deref()
+            .filter(|k| KEYS.contains(k) || is_tick(k) || is_state_dot(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
             continue;
@@ -773,6 +776,13 @@ pub(crate) fn compare_with(rt: &mut Runtime<State>, name: &str, shots: Option<Pa
         );
     }
     crate::access_tests::check(rt, name);
+}
+
+/// The dot of a role's state on its mark or picture under Direct, `<state>-<role>`.
+fn is_state_dot(key: &str) -> bool {
+    ["working-", "idle-", "stuck-"]
+        .iter()
+        .any(|state| key.starts_with(state))
 }
 
 /// Where `now` first differs from `kept`: the line's number and the two lines, or `None` when

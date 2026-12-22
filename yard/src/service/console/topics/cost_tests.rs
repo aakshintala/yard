@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::inbox::inbox;
 use super::{nav, needs_you};
 use crate::store::testing::count_work;
-use crate::store::{NewPost, OWNER, PostKind, Store, YARDD};
+use crate::store::{Ended, Exit, NewPost, OWNER, PostKind, Store, Subject, YARDD};
 
 const ROLES: [&str; 2] = ["flywheel", "switchyard"];
 
@@ -57,7 +57,7 @@ fn store(closed: usize) -> Store {
 fn reads(store: &mut Store) -> Vec<(&'static str, (usize, usize), Value)> {
     type Read = fn(&Store) -> Value;
     let list: [(&'static str, Read); 3] = [
-        ("nav", |store| nav(store, &ROLES, false).unwrap()),
+        ("nav", |store| nav(store, &ROLES, &ROLES, false).unwrap()),
         ("needs-you", |store| needs_you(store).unwrap()),
         ("inbox", |store| inbox(store, &ROLES).unwrap()),
     ];
@@ -278,11 +278,38 @@ fn nav_cost_ignores_resolved_yardd_notice_history() {
             store.resolve_topic(root, YARDD, None).unwrap();
         }
         let counted = count_work(&mut store);
-        let answer = nav(&store, &ROLES, false).unwrap();
+        let answer = nav(&store, &ROLES, &ROLES, false).unwrap();
         assert!(answer["general"]["last_at"].is_number());
         counted.taken()
     }
     let (small, big) = (work(40), work(400));
+    assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
+    assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
+}
+
+#[test]
+fn nav_state_cost_ignores_ended_activations() {
+    fn work(ended: usize) -> (usize, usize) {
+        let (store, _) = crate::store::testing::store();
+        let (mut store, job) = crate::store::testing::as_running_activation(store, "flywheel");
+        store
+            .end_activation(job, Exit::Stopped, &Ended::default())
+            .unwrap();
+        for _ in 0..ended {
+            let job = store
+                .start_activation("flywheel", Subject::parse("improve").unwrap(), OWNER)
+                .unwrap()
+                .id;
+            store
+                .end_activation(job, Exit::Stopped, &Ended::default())
+                .unwrap();
+        }
+        let counted = count_work(&mut store);
+        let answer = nav(&store, &ROLES, &ROLES, false).unwrap();
+        assert_eq!(answer["direct"][0]["state"], "idle");
+        counted.taken()
+    }
+    let (small, big) = (work(40), work(4000));
     assert!(big.0 * 5 <= small.0 * 6, "{small:?} versus {big:?}");
     assert!(big.1 * 5 <= small.1.max(1) * 6, "{small:?} versus {big:?}");
 }
