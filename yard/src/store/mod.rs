@@ -79,7 +79,7 @@ mod migrate;
 #[cfg(test)]
 use migrate::back_up_before_folding;
 pub use migrate::check_backup;
-use migrate::{back_up_before_migrating, copy_name, migration_pending};
+use migrate::{back_up_before_migrating, copy_name};
 mod model_pins;
 pub use merge_holds::{MergeHold, TICKET_MERGE_HOLD};
 pub use model_pins::ModelPin;
@@ -426,15 +426,8 @@ impl Store {
     pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
         #[cfg(test)]
         template::seed(path, clock.now());
-        // Checked read-only before `connect`, which would switch a store in
-        // rollback-journal mode to WAL for good.
-        if path.metadata().is_ok_and(|meta| meta.len() > 0) {
-            let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY;
-            let peek = Connection::open_with_flags(path, flags)?;
-            peek.busy_timeout(wal::BUSY_WAIT)?;
-            if migration_pending(&peek, MIGRATIONS, &baseline::squashes())? {
-                return Err(StoreError::MigrationPending(path.to_path_buf()));
-            }
+        if migrate::pending_at(path)? {
+            return Err(StoreError::MigrationPending(path.to_path_buf()));
         }
         Store::prepare(Store::connect(path)?, clock)
     }
