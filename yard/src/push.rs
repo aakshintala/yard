@@ -36,6 +36,7 @@ use web_push_native::{WebPushBuilder, p256};
 
 use crate::config::Config;
 use crate::ports::clock::Clock;
+use crate::store::alerts::STILL_FAILING;
 use crate::store::{
     OWNER, Post, PostKind, PushDevice, PushSwitches, SessionAnswer, Store, StoreError, YARDD,
     days_from_civil,
@@ -345,7 +346,11 @@ fn cut(text: &str, max: usize) -> &str {
 /// What post `post` sends, by the rules, before the switches; `None` when
 /// it sends nothing.
 pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreError> {
-    if post.sender == OWNER || post.kind == PostKind::Event {
+    // The one `event` that sends: a role still failing after an hour.
+    let reminder = post.kind == PostKind::Event
+        && post.sender == YARDD
+        && post.body.starts_with(STILL_FAILING);
+    if post.sender == OWNER || (post.kind == PostKind::Event && !reminder) {
         return Ok(None);
     }
     let to_owner = post.addressee == OWNER || post.addressee == "all";
@@ -392,7 +397,8 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
         Some(thread) if thread.root.id != post.id => (thread.root.headline(), thread.root.id),
         _ => (topic.title(), root),
     };
-    let why = if post.kind == PostKind::Alert && to_owner {
+    let title = if reminder { post.body.clone() } else { title };
+    let why = if reminder || (post.kind == PostKind::Alert && to_owner) {
         Why::Alert
     } else if topic.needs(OWNER).is_some_and(|needs| needs.id == post.id)
         || (post.tags.iter().any(|tag| tag == OWNER)

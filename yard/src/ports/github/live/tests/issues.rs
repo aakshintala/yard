@@ -292,3 +292,83 @@ fn workflow_runs_and_run_jobs_read_the_runs_of_a_workflow_on_a_branch_and_their_
         ]
     );
 }
+
+#[test]
+fn an_import_does_not_ask_for_comments_once_per_closed_issue() {
+    const CLOSED: usize = 300;
+    let stub = Stub::serve(|line| {
+        if line.ends_with("/installation") {
+            return installation();
+        }
+        if line.ends_with("/access_tokens") {
+            return token(1);
+        }
+        let page: usize = line
+            .rsplit_once("&page=")
+            .or_else(|| line.rsplit_once("?page="))
+            .map_or(1, |(_, page)| {
+                page.split('&').next().unwrap().parse().unwrap()
+            });
+        let comment = |n: usize| {
+            format!(
+                r#"{{"body": "note {n}", "user": {{"login": "member"}},
+                    "issue_url": "https://api.github.com/repos/example/widgets/issues/{n}",
+                    "html_url": "https://github.com/example/widgets/issues/{n}#issuecomment-{n}",
+                    "created_at": "2026-12-01T10:00:00Z", "updated_at": "2026-12-01T10:00:00Z"}}"#
+            )
+        };
+        let paged = |item: &dyn Fn(usize) -> String| {
+            let items: Vec<String> = (1..=CLOSED)
+                .skip((page - 1) * 100)
+                .take(100)
+                .map(item)
+                .collect();
+            format!("[{}]", items.join(","))
+        };
+        let body = if line.contains("/issues?state=open") {
+            "[]".to_string()
+        } else if line.contains("/issues?state=closed") {
+            paged(&|n| {
+                format!(
+                    r#"{{"number": {n}, "title": "Old {n}", "body": "Done.", "labels": [],
+                        "milestone": null, "user": {{"login": "member"}}, "comments": 1,
+                        "state": "closed", "updated_at": "2026-12-01T10:00:00Z"}}"#
+                )
+            })
+        } else if line.contains("/issues/comments?") {
+            paged(&comment)
+        } else if let Some((_, rest)) = line.split_once("/issues/") {
+            let n = rest.split('/').next().unwrap().parse().unwrap();
+            format!("[{}]", comment(n))
+        } else {
+            return reply("", 599, line);
+        };
+        reply("", 200, &body)
+    });
+    let h = harness(&stub, "import-comments");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), Path::new("etc"))
+            .unwrap();
+
+    let plan = crate::import::plan(
+        &h.store,
+        &config,
+        &h.github,
+        REPO,
+        &Default::default(),
+        "surveyor",
+    )
+    .unwrap();
+
+    // Each closed issue's body and its one comment.
+    assert_eq!(plan.archive.iter().map(Vec::len).sum::<usize>(), 2 * CLOSED);
+    let asked = stub
+        .lines()
+        .iter()
+        .filter(|line| line.contains("/comments"))
+        .count();
+    assert!(
+        asked < 10,
+        "{asked} comment requests for {CLOSED} closed issues"
+    );
+}

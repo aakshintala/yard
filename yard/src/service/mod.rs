@@ -16,6 +16,7 @@ pub mod backup_push;
 pub mod console;
 mod daemon;
 pub mod dead_holds;
+pub mod deploy;
 pub mod deploy_pick;
 pub mod drops;
 pub mod gate;

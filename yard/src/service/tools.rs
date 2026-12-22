@@ -79,6 +79,11 @@ impl Deployer {
         let Some(tools) = self.config.get().tools.clone() else {
             return Ok(());
         };
+        // A yardd whose deploy is not confirmed only answers (worker.md,
+        // section 9a); what waits here is sent once it is.
+        if store.unconfirmed_deploy()?.is_some() {
+            return Ok(());
+        }
         if let Err(error) = settle_moves(store, &self.config.get(), &self.workers) {
             eprintln!("yardd: settling a tools move: {error}");
         }
