@@ -178,6 +178,7 @@ pub fn run(
         tool_idle: Duration::from_secs(picked.tool_idle_secs),
         deadline: job_timeout.map(|limit| Instant::now() + limit),
         grace: GRACE,
+        owner_messages: Vec::new(),
         keep_days: order.session_keep_days,
         compact_tokens: order.compact_window_tokens,
         resume_same_level,

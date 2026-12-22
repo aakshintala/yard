@@ -49,7 +49,7 @@ pub(crate) fn attempt(
     let launched = match session {
         Session::Fresh(id) | Session::Resume(id) => id.to_string(),
     };
-    let mut parser = Parser::new(spec.resume.is_some());
+    let mut parser = Parser::new(spec.resume.is_some()).unasked(spec.owner_messages.len());
     let spawned = Command::new(&spec.program)
         .args(claude::argv(&spec.model, spec.effort.as_deref(), session))
         .args(
@@ -92,7 +92,7 @@ pub(crate) fn attempt(
     let stdin: Stdin = Arc::new(Mutex::new(child.stdin.take()));
     {
         let stdin = Arc::clone(&stdin);
-        let prompt = claude::user_line(&spec.prompt);
+        let prompt = claude::prompt_lines(&spec.prompt, &spec.owner_messages);
         // A thread, so a prompt larger than the pipe never holds the
         // watchdog. It holds the pipe while it writes, so no message is
         // written into the middle of the prompt.
