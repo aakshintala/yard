@@ -162,6 +162,11 @@ impl Deliverer {
     /// messages waiting and none on its way.
     pub fn tick(&self) -> Result<(), StoreError> {
         let store = Self::store(&self.config.get(), &self.clock)?;
+        // A message sent to a job now would be sent again by a store restored
+        // from before the deploy (docs/design/worker.md, section 9a).
+        if store.unconfirmed_deploy()?.is_some() {
+            return Ok(());
+        }
         if let Err(error) = store.send_reactions() {
             eprintln!("yardd: sending reaction items: {error}");
         }
@@ -232,6 +237,82 @@ mod tests {
         store.set_job_handle(job.id, &job.key).unwrap();
         store.set_job_briefed(job.id, store.now()).unwrap();
         job
+    }
+
+    /// Lanes that note what is sent to a job.
+    struct Noting(std::sync::mpsc::Sender<String>);
+
+    impl crate::service::Lanes for Noting {
+        fn pass(
+            &self,
+            _: TicketId,
+            _: &crate::service::Shared,
+        ) -> Result<crate::conductor::Report, crate::conductor::ConductorError> {
+            unreachable!("no pass in this test")
+        }
+
+        fn main_ci(
+            &self,
+            _: &str,
+        ) -> Result<crate::ports::github::BaseCi, crate::conductor::ConductorError> {
+            unreachable!("no pass in this test")
+        }
+
+        fn adopt(
+            &self,
+            _: TicketId,
+            _: &str,
+            _: &str,
+            _: bool,
+        ) -> Result<Vec<crate::store::EventRow>, crate::conductor::ConductorError> {
+            unreachable!("no adoption in this test")
+        }
+
+        fn send(
+            &self,
+            _: Option<TicketId>,
+            _: &JobHandle,
+            text: &str,
+        ) -> Result<harness::Sent, crate::ports::PortError> {
+            self.0.send(text.to_string()).unwrap();
+            Ok(harness::Sent::Sent)
+        }
+    }
+
+    /// A message sent in a deploy would be sent again by a restored store
+    /// (docs/design/worker.md, section 9a).
+    #[test]
+    fn a_running_job_is_sent_nothing_until_the_deploy_is_confirmed() {
+        let dir = crate::testing::temp_path("yard-sends-deploy");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::testing::remove_at_exit(&dir);
+        let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+        let clock: Arc<dyn Clock> = Arc::new(crate::ports::clock::SystemClock);
+        let store = Store::open_configured(&config, clock.clone()).unwrap();
+        let ticket = ticket(&store, "Build the widget", &[]).id;
+        running(&store, ticket, JobKind::Build);
+        store.new_post(&note(ticket, "Use the blue one.")).unwrap();
+        let deploy = store.begin_deploy("abc123", &[]).unwrap().unwrap();
+        store
+            .deploy_step(deploy.id, crate::store::DeployStep::Workers)
+            .unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let deliverer = Deliverer {
+            config: config.into(),
+            clock,
+            lanes: Arc::new(Noting(sent)),
+            busy: Default::default(),
+        };
+
+        deliverer.tick().unwrap();
+        let early = received.recv_timeout(Duration::from_millis(300));
+        assert!(early.is_err(), "{early:?}");
+
+        store.confirm_deploy(deploy.id).unwrap();
+        deliverer.tick().unwrap();
+        let text = received.recv_timeout(Duration::from_secs(20)).unwrap();
+        assert!(text.contains("Use the blue one."), "{text}");
     }
 
     fn decision(ticket: TicketId, body: &str) -> NewPost {

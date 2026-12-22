@@ -125,6 +125,20 @@ impl GitHub {
             .collect()
     }
 
+    /// File an issue by hand; its number.
+    pub fn file_issue(&self, title: &str, body: &str) -> i64 {
+        let asked = json!({ "title": title, "body": body });
+        let (_, issue) = issues::file(&mut self.state(), &asked);
+        issue["number"].as_i64().unwrap()
+    }
+
+    /// Whether issue `number` is open.
+    pub fn issue_open(&self, number: i64) -> bool {
+        let state = self.state();
+        let issue = state.issues.iter().find(|i| i["number"] == number);
+        issue.unwrap()["state"] == "open"
+    }
+
     /// The pull requests opened, in order.
     pub fn pulls(&self) -> Vec<Pull> {
         self.state().pulls.clone()

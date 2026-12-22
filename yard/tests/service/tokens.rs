@@ -20,7 +20,7 @@ pub(super) fn issued(response: Response) -> String {
 
 pub(super) fn refusal(response: Response) -> String {
     match response {
-        Response::Error(error) => error,
+        Response::Error(error) => error.text,
         Response::Ok(output) => panic!("{output:?}"),
     }
 }

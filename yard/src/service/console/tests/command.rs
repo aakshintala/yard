@@ -108,7 +108,7 @@ fn by_http(world: &World, argv: &[&str], token: &str) -> Response {
     request.token = Some(token.to_string());
     match crate::service::server::ask_url(&url(world), &request) {
         Ok(output) => Response::Ok(output),
-        Err(CliError::Service(error)) => Response::Error(error),
+        Err(CliError::Service(error)) => Response::Error(error.into()),
         Err(other) => panic!("{argv:?}: {other}"),
     }
 }
@@ -212,8 +212,9 @@ fn compare_to(
 #[test]
 #[should_panic(expected = "[\"status\"] as lane: socket")]
 fn a_command_answered_differently_prints_both_answers_and_fails() {
-    let text =
-        |tail: &str| Response::Error(format!("{}{tail}{}", "a".repeat(100), "z".repeat(100)));
+    let text = |tail: &str| {
+        Response::Error(format!("{}{tail}{}", "a".repeat(100), "z".repeat(100)).into())
+    };
     let (socket, http) = (text("socket"), text("http"));
     let at = "[\"status\"] as lane";
     let report = mismatch(at, &socket, &http).unwrap();
@@ -251,11 +252,8 @@ fn a_command_answered_differently_prints_both_answers_and_fails() {
 #[test]
 fn the_context_around_a_difference_keeps_whole_characters() {
     let text = |tail: &str| {
-        Response::Error(format!(
-            "{}{tail}{}",
-            "é".repeat(60),
-            "x".to_string() + &"ü".repeat(60)
-        ))
+        let ends = ("é".repeat(60), "x".to_string() + &"ü".repeat(60));
+        Response::Error(format!("{}{tail}{}", ends.0, ends.1).into())
     };
     let report = mismatch("x", &text("a"), &text("b")).unwrap();
     assert!(!report.contains('\u{fffd}'), "{report}");
@@ -263,10 +261,10 @@ fn the_context_around_a_difference_keeps_whole_characters() {
 
 #[test]
 fn only_clock_values_are_the_same_with_other_digits() {
-    let refused = |who: &str| Response::Error(format!("lane:{who} may not do that"));
+    let refused = |who: &str| Response::Error(format!("lane:{who} may not do that").into());
     assert!(same(&refused("t-1"), &refused("t-1")));
     assert!(!same(&refused("t-1"), &refused("t-2")));
-    let down = |ms: u64| Response::Error(format!("down since {ms} by lane:t-1"));
+    let down = |ms: u64| Response::Error(format!("down since {ms} by lane:t-1").into());
     assert!(same(&down(1_700_000_000_000), &down(1_800_000_000_000)));
     assert!(!same(&down(1_700_000_000_000), &down(12)));
 }
@@ -694,7 +692,7 @@ fn the_network_api_answers_each_command_body() {
                 // twin takes the same command from the socket, so the stores
                 // go on moving alike.
                 let b = by_http(&http, argv, token);
-                if !matches!(&b, Response::Error(error) if error == "unauthorized") {
+                if !matches!(&b, Response::Error(error) if error.text == "unauthorized") {
                     wrong.push(format!("{at}: over HTTP {b:?}, not unauthorized"));
                 }
                 by_socket(&http, argv, token)

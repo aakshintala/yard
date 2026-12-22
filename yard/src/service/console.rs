@@ -899,7 +899,7 @@ impl Console {
         use super::server::{Request as Command, Response};
         // Every answer is a `Response`, so the client reads one shape.
         let error = |status: u16, message: &str| {
-            let response = Response::Error(message.to_string());
+            let response = Response::Error(message.into());
             Answer::new(
                 status,
                 "application/json",

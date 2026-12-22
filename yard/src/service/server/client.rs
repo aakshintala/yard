@@ -131,7 +131,7 @@ pub(super) fn ask_socket(socket: &Path, request: &Request) -> Result<Output, Cli
     }
     match serde_json::from_str(&line)? {
         Response::Ok(output) => Ok(output),
-        Response::Error(error) => Err(CliError::Service(error)),
+        Response::Error(error) => Err(error.into()),
     }
 }
 
@@ -230,7 +230,7 @@ pub fn ask_url_within(
     };
     match serde_json::from_str(&text) {
         Ok(Response::Ok(output)) => Ok(output),
-        Ok(Response::Error(error)) => Err(CliError::Service(error)),
+        Ok(Response::Error(error)) => Err(error.into()),
         // An empty answer is not `yardd`'s, nor is a gateway's page: it did
         // not answer, as when it restarts behind a proxy.
         Err(_) if gateway || text.trim().is_empty() => Err(CliError::Unreachable(format!(

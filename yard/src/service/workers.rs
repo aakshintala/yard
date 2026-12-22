@@ -432,9 +432,27 @@ impl Listener {
         // it, it has no build slots and no worktrees to forget, and a pass
         // that waits on one of its jobs ends that job when it must.
         let review = host == REVIEW_WORKER;
-        let stop = match review {
-            true => Ok(Vec::new()),
-            false => self.stop_list(&host, &jobs),
+        // While a deploy is not confirmed, no job is stopped, ended or read
+        // and no worktree is removed: a store restored from before it would
+        // not know. The jobs listed are left for the registration after it
+        // (docs/design/worker.md, section 9a).
+        let deferred = match review {
+            true => Ok(false),
+            false => Store::open_configured(&self.config.get(), Arc::new(SystemClock))
+                .and_then(|store| Ok(store.unconfirmed_deploy()?.is_some())),
+        };
+        let deferred = match deferred {
+            Ok(deferred) => deferred,
+            Err(error) => return refuse(format!("yardd could not read its store: {error}")),
+        };
+        if deferred {
+            connection.defer();
+        }
+        // Whether what the host's jobs left behind is settled now.
+        let settle = !review && !deferred;
+        let stop = match settle {
+            true => self.stop_list(&host, &jobs),
+            false => Ok(Vec::new()),
         };
         let stop = match stop {
             Ok(stop) => stop,
@@ -468,9 +486,9 @@ impl Listener {
             at_ms: crate::ports::job_runner::remote::now_ms(),
         });
         // Before the connection is anyone's to call through.
-        let early = match review {
-            true => Ok(Vec::new()),
-            false => self.clean_forgotten(
+        let early = match settle {
+            false => Ok(Vec::new()),
+            true => self.clean_forgotten(
                 &host,
                 &connection,
                 &mut reader,
@@ -489,7 +507,7 @@ impl Listener {
         };
         // Before the connection is anyone's to call through: the job slots of
         // what the worker holds, so no job is admitted beside one it runs.
-        if let Err(error) = self.hold_jobs(&host, &jobs, guards.as_deref()) {
+        if !deferred && let Err(error) = self.hold_jobs(&host, &jobs, guards.as_deref()) {
             eprintln!("yardd: holding {host}'s job slots: {error}");
             return refuse(format!("yardd could not read its store: {error}"));
         }
@@ -524,6 +542,8 @@ impl Listener {
         }
         if !review {
             self.apply_ceiling(&host);
+        }
+        if settle {
             // A hold kept while the guards were unknown is checked each time
             // the worker names them.
             if let Some(named) = &guards {
@@ -2015,6 +2035,15 @@ mod tests {
     /// A worker link to `addr` registered for the lane host with `token`:
     /// the stream, its reader and yardd's answer line.
     fn link(addr: &str, token: &str) -> (TcpStream, BufReader<TcpStream>, String) {
+        link_with(addr, token, Vec::new())
+    }
+
+    /// [`link`], with `jobs` in the worker's job directories.
+    fn link_with(
+        addr: &str,
+        token: &str,
+        jobs: Vec<JobEntry>,
+    ) -> (TcpStream, BufReader<TcpStream>, String) {
         let mut stream = connect(addr);
         let message = Message::Register {
             host: "lane-host".to_string(),
@@ -2024,7 +2053,7 @@ mod tests {
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
             guards: Some(Vec::new()),
-            jobs: Vec::new(),
+            jobs,
             pinned: false,
             tools: None,
             scope: Default::default(),
@@ -2262,6 +2291,70 @@ mod tests {
         assert!(reply(&mut reader, "ack").contains("heartbeat_ack"));
         assert!(connection.has_finished("t-1-check-1-1"));
         assert!(shared.wake.raised());
+    }
+
+    /// A `register` in a deploy orders nothing and ends no job, since a store
+    /// restored from before the deploy would not know of it. Once the deploy
+    /// is confirmed the link is closed, so that the worker registers again
+    /// and its jobs are taken as at any start (docs/design/worker.md, 9a).
+    #[test]
+    fn a_register_in_a_deploy_ends_and_stops_no_job_until_it_is_confirmed() {
+        let (_dir, addr, shared, config) = issued_listener("deploy-register", true);
+        issue(&config, "worker:lane-host", ISSUED, None);
+        let store = store_of(&config);
+        let id = crate::store::testing::ticket(&store, "Build the widget", &[]).id;
+        let run = store.start_run(id, "lane-host").unwrap();
+        let job = store
+            .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+            .unwrap();
+        store.set_job_handle(job.id, &job.key).unwrap();
+        let deploy = store.begin_deploy("abc123", &[]).unwrap().unwrap();
+        store
+            .deploy_step(deploy.id, crate::store::DeployStep::Workers)
+            .unwrap();
+        shared.lock().awaiting.insert("lane-host".to_string());
+        // The job died with its supervisor, and another is of no ticket.
+        let entry = |key: &str, state| JobEntry {
+            key: key.to_string(),
+            state,
+            tools: None,
+        };
+        let jobs = vec![
+            entry(&job.key, JobDirState::Lost),
+            entry("t-99-build-1-1", JobDirState::Running),
+        ];
+        let stop_of = |line: &str| match serde_json::from_str::<Message>(line).unwrap() {
+            Message::Registered { stop, .. } => stop,
+            other => panic!("{other:?}"),
+        };
+        let ended = || store.jobs(id).unwrap()[0].ended_at.is_some();
+
+        let (_stream, mut reader, line) = link_with(&addr, ISSUED, jobs.clone());
+        assert_eq!(stop_of(&line), Vec::<String>::new());
+        held(&shared);
+        // Nothing follows the answer: no cancel, no removal, no ask for a
+        // result.
+        reader
+            .get_ref()
+            .set_read_timeout(Some(Duration::from_millis(500)))
+            .unwrap();
+        let mut more = String::new();
+        assert!(reader.read_line(&mut more).is_err(), "{more}");
+        assert!(!ended());
+        assert!(shared.lock().awaiting.contains("lane-host"));
+
+        store.confirm_deploy(deploy.id).unwrap();
+        shared.workers.close_deferred();
+        gone(&shared);
+        let (_stream, mut reader, line) = link_with(&addr, ISSUED, jobs);
+        assert_eq!(stop_of(&line), ["t-99-build-1-1"]);
+        // The lost job is taken up: what is left of it is stopped first.
+        let mut order = String::new();
+        reader.read_line(&mut order).unwrap();
+        assert!(order.contains(&job.key), "{order}");
+        // A link made after the deploy is not closed again.
+        shared.workers.close_deferred();
+        assert!(shared.workers.get("lane-host").is_some());
     }
 
     /// A connection to a socket pair: yardd's end, for [`Connection`], and the

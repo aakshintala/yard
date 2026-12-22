@@ -14,7 +14,7 @@ use rsa::RsaPrivateKey;
 use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
 use yard::ports::job_runner::{JobKind, JobState};
 use yard::store::{EventRow, Job, NewTicket, TicketKind};
-use yard::types::{TicketId, Tier};
+use yard::types::{IssueNumber, TicketId, Tier};
 
 use super::github::GitHub;
 use super::harness::REPO;
@@ -287,9 +287,14 @@ impl Pass {
 
     /// A new ticket on the repo, for yardd's dispatcher to pick.
     pub fn ticket(&self) -> TicketId {
+        self.ticket_with(None)
+    }
+
+    /// [`Pass::ticket`], imported from `github_issue` when there is one.
+    pub fn ticket_with(&self, github_issue: Option<IssueNumber>) -> TicketId {
         let store = self.rig.yard.store();
         let ticket = store.new_ticket(&NewTicket {
-            github_issue: None,
+            github_issue,
             repo: REPO.to_string(),
             title: "Build the widget".to_string(),
             body: "It should hold three items.".to_string(),

@@ -3,8 +3,9 @@
 
 use crate::cli::{
     ActivationCommand, CliError, Command, CommitmentCommand, DecisionCommand, DiagnoseCommand,
-    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, ParkCommand, RoleCommand,
-    SessionCommand, TicketCommand, TokenCommand, ToolsCommand, TopicCommand, WorkCommand,
+    HostCommand, ImportCommand, JobCommand, LaneCommand, LessonCommand, ParkCommand, PushCommand,
+    RoleCommand, SessionCommand, TicketCommand, TokenCommand, ToolsCommand, TopicCommand,
+    WorkCommand,
 };
 
 use super::*;
@@ -471,8 +472,8 @@ pub(super) fn wakes_dispatcher(command: &Command) -> bool {
 /// deploy is not confirmed (docs/design/worker.md, section 9a): its caller
 /// gets a job or a token, or it writes to GitHub, changes which tokens live,
 /// stops a job, collects a job's result, restarts workers or removes a build
-/// cache. A store restored from before the deploy would not know of any of
-/// it.
+/// cache, or replaces the push key's file. A store restored from before the
+/// deploy would not know of any of it.
 pub(super) fn needs_confirmed(command: &Command) -> bool {
     matches!(
         command,
@@ -508,6 +509,9 @@ pub(super) fn needs_confirmed(command: &Command) -> bool {
             }
             | Command::Lane {
                 command: LaneCommand::Stop { .. }
+            }
+            | Command::Push {
+                command: PushCommand::Rotate
             }
     )
 }
