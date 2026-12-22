@@ -184,16 +184,15 @@ pub(crate) fn item_json(store: &Store, item: &ShelfItem) -> Result<Value, StoreE
         "pinned_by": item.pinned_by,
         "pinned_at": item.pinned_at.map(|at| at.0),
     });
-    if item.kind == ShelfKind::File {
-        if let Ok(id) = item.reference.parse::<i64>() {
-            if let Some(file) = store.file(id)? {
-                let mut file = json!(file);
-                if let Some(fields) = file.as_object_mut() {
-                    fields.remove("id");
-                }
-                value["file"] = file;
-            }
+    if item.kind == ShelfKind::File
+        && let Ok(id) = item.reference.parse::<i64>()
+        && let Some(file) = store.file(id)?
+    {
+        let mut file = json!(file);
+        if let Some(fields) = file.as_object_mut() {
+            fields.remove("id");
         }
+        value["file"] = file;
     }
     if item.kind == ShelfKind::Ticket {
         let (state, lane) = match item.reference.parse::<TicketId>() {
