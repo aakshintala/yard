@@ -26,14 +26,20 @@ fn say(store: &Store, sender: &str, to: &str, reply_to: Option<i64>, body: &str)
     store.new_post(&new).unwrap().id
 }
 
-/// `big` is at most 20% more work than `small`, in statements and, with
-/// `steps`, in SQL steps.
+/// `big` is no more statements than `small` and, with `steps`, at most 20%
+/// more SQL steps.
 fn bounded(name: &str, small: (usize, usize), big: (usize, usize), steps: bool) {
-    assert!(big.0 * 5 <= small.0 * 6, "{name}: {small:?} versus {big:?}");
+    assert!(big.0 <= small.0, "{name}: {small:?} versus {big:?}");
     assert!(
         !steps || big.1 * 5 <= small.1.max(1) * 6,
         "{name}: {small:?} versus {big:?}"
     );
+}
+
+#[test]
+#[should_panic(expected = "one more")]
+fn one_more_statement_is_over_the_bound() {
+    bounded("one more", (100, 1), (101, 1), false);
 }
 
 /// A search for `zebra` over more than a page of current matches, with
@@ -91,31 +97,63 @@ fn search_statements_ignore_closed_history_that_matches() {
 
 #[test]
 fn ticket_threads_cost_ignores_closed_history() {
-    fn work(closed: usize) -> ((usize, usize), usize) {
+    /// Adds the `n`th piece of old history to a store with ticket `id`,
+    /// named in thread `root`.
+    type Old = fn(&Store, TicketId, i64, usize);
+    fn work(closed: usize, old: Old) -> ((usize, usize), usize) {
         let mut store = store(closed);
         let id = ticket(&store, "named", &[]).id;
-        // Tickets whose ids start with this one's.
+        let named = [0, 1, 2].map(|n| {
+            let body = format!("About {id}: {n}.");
+            say(&store, OWNER, "switchyard", None, &body)
+        });
         for n in 0..closed {
-            let body = format!("About {id}{n:03}.");
-            let root = say(&store, OWNER, "switchyard", None, &body);
-            store.resolve_topic(root, YARDD, None).unwrap();
+            old(&store, id, named[0], n);
         }
-        for n in 0..3 {
-            say(
-                &store,
-                OWNER,
-                "switchyard",
-                None,
-                &format!("About {id}: {n}."),
-            );
-        }
+        store.resolve_topic(named[0], YARDD, None).unwrap();
         let counted = count_work(&mut store);
         let threads = crate::service::console::tickets::threads(&store, id).unwrap();
         (counted.taken(), threads.len())
     }
-    let ((small, first), (big, last)) = (work(40), work(400));
-    assert_eq!((first, last), (3, 3));
-    bounded("ticket threads", small, big, true);
+    let histories: [(&str, Old); 4] = [
+        (
+            "tickets whose ids start with this one's",
+            |store, id, _, n| {
+                let body = format!("About {id}{n:03}.");
+                let root = say(store, OWNER, "switchyard", None, &body);
+                store.resolve_topic(root, YARDD, None).unwrap();
+            },
+        ),
+        ("actions naming it", |store, id, _, _| {
+            let body = format!("Stopped {id}");
+            store.action_post(OWNER, None, &body).unwrap();
+        }),
+        (
+            "alerts to a role naming it, in no thread",
+            |store, id, _, _| {
+                let alert = NewPost {
+                    sender: "flywheel".to_string(),
+                    addressee: Some("switchyard".to_string()),
+                    kind: PostKind::Alert,
+                    ticket: None,
+                    reply_to: None,
+                    body: format!("{id} is late"),
+                };
+                store.insert_old_post(&alert).unwrap();
+            },
+        ),
+        (
+            "replies naming it in a listed thread",
+            |store, id, root, n| {
+                say(store, "switchyard", "", Some(root), &format!("{id}: {n}"));
+            },
+        ),
+    ];
+    for (name, old) in histories {
+        let ((small, first), (big, last)) = (work(40, old), work(400, old));
+        assert_eq!((first, last), (3, 3), "{name}");
+        bounded(name, small, big, true);
+    }
 }
 
 fn append(store: &Store, id: TicketId, event: &Event) {

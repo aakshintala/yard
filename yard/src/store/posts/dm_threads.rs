@@ -183,6 +183,9 @@ impl Store {
         }
         self.conn
             .execute("INSERT INTO topic_roots (root) VALUES (?1)", [top])?;
+        for post in thread.replies.iter().chain([&thread.root]) {
+            self.note_names(post.id)?;
+        }
         for (name, since) in self.subscriptions(standing)? {
             self.conn.execute(
                 "INSERT INTO subscriptions (topic, name, since) VALUES (?1, ?2, ?3)",

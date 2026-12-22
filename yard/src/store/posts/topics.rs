@@ -456,41 +456,6 @@ impl Store {
         Ok(event)
     }
 
-    /// The roots of the topics holding a post whose text names `ticket` as
-    /// `t-<n>` (console-api.md, Amendment 22, "Channels are not tied to
-    /// tickets"), oldest first. `t-45` in a post does not name `t-451`.
-    pub fn topics_naming(&self, ticket: TicketId) -> Result<Vec<i64>, StoreError> {
-        let name = ticket.to_string();
-        // `post_names` has `t-45` as the word `yardt45`.
-        let rows: Vec<(i64, String)> = self
-            .conn
-            .prepare(
-                "SELECT p.id, p.body FROM post_names JOIN posts p ON p.id = post_names.rowid
-                 WHERE post_names MATCH ?1",
-            )?
-            .query_map([format!("\"yardt{}\"", ticket.0)], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
-            .collect::<Result<_, _>>()?;
-        let mut roots: Vec<i64> = Vec::new();
-        for (id, body) in rows {
-            if !names_ticket(&body, &name) {
-                continue;
-            }
-            // An action and a standalone report are in no thread.
-            let root = match self.topic_root(id) {
-                Ok(root) => root.id,
-                Err(StoreError::NotInTopic(_)) => continue,
-                Err(error) => return Err(error),
-            };
-            if !roots.contains(&root) {
-                roots.push(root);
-            }
-        }
-        roots.sort_unstable();
-        Ok(roots)
-    }
-
     /// The tickets filed by an activation that a thread started
     /// (console-api.md, `refs[]`, `made_here`), ascending: one whose subject
     /// is a post or topic among `posts`, or a park event of ticket `parked`
@@ -544,6 +509,16 @@ impl Store {
     /// console's reads, the push title, `yard read`) gives the role.
     pub(super) fn read_topic(&self, root: Post) -> Result<Topic, StoreError> {
         let replies = self.topic_replies(root.id)?;
+        self.topic_with(root, replies)
+    }
+
+    /// The topic of root `root` with no replies read, for its title, root
+    /// and subscribers only: it reads as open whatever its replies did.
+    pub(crate) fn topic_head(&self, root: i64) -> Result<Topic, StoreError> {
+        self.topic_with(self.post(root)?, Vec::new())
+    }
+
+    fn topic_with(&self, root: Post, replies: Vec<Post>) -> Result<Topic, StoreError> {
         let subscriptions = self.subscriptions(root.id)?;
         let title = self.conn.query_row(
             "SELECT COALESCE(p.title, s.role) FROM posts p
@@ -1056,17 +1031,6 @@ impl Store {
             false => Ok(()),
         }
     }
-}
-
-/// Whether `body` names the ticket `name` (`t-<n>`) as a word: not as
-/// the start of a longer number, nor inside another word.
-fn names_ticket(body: &str, name: &str) -> bool {
-    body.match_indices(name).any(|(at, _)| {
-        let before = body[..at].chars().next_back();
-        let after = body[at + name.len()..].chars().next();
-        !before.is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_')
-            && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
-    })
 }
 
 /// The refusal of a dismiss that names `id`, which is no alert or question

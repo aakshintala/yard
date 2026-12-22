@@ -15,7 +15,7 @@ use std::sync::Arc;
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior};
 
 use super::{
-    MIGRATIONS, Store, StoreError, baseline, blocks, commitments, gzip_copy,
+    MIGRATIONS, Store, StoreError, baseline, blocks, commitments, gzip_copy, posts,
     pre_migration_copy_time, wal,
 };
 use crate::config::Config;
@@ -354,6 +354,7 @@ pub(super) fn data_step(
             baseline::set_generation(tx, baseline::squashes().len())?;
             blocks::start_record(tx, now)
         }
+        "202612221205_post_names" => posts::index_stored(tx),
         _ => Ok(()),
     }
 }

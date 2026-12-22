@@ -974,6 +974,8 @@ mod edits;
 pub use edits::{POST_EDITED, PostEdit, PostVersion};
 mod between;
 mod dm_threads;
+mod names;
+pub(super) use names::index_stored;
 mod nav;
 mod pages;
 pub(crate) use pages::TopicPage;

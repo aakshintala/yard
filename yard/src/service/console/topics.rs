@@ -66,9 +66,24 @@ fn shown(topics: Vec<Topic>) -> Vec<Topic> {
     topics.into_iter().map(without_events).collect()
 }
 
-/// Where the topic of root `root` is placed (see `Thread::place`).
-pub(super) fn place_of(store: &Store, root: i64) -> Result<String, StoreError> {
-    Ok(Thread::read(store, store.topic(root)?)?.place())
+/// The title and place (see `Thread::place`) of the topic of root `root`,
+/// reading none of its replies.
+pub(super) fn title_and_place(store: &Store, root: i64) -> Result<(String, String), StoreError> {
+    let topic = store.topic_head(root)?;
+    // `Thread::read` also reads its marks and reactions, which cost its
+    // replies and place nothing.
+    let thread = Thread {
+        standing: store.standing_role(root)?,
+        inside: false,
+        work: store.work_of(root)?,
+        key: None,
+        read: None,
+        reacted: None,
+        triage_note: store.is_triage_note(root)?,
+        topic,
+        dm: None,
+    };
+    Ok((thread.topic.title(), thread.place()))
 }
 
 fn without_events(mut topic: Topic) -> Topic {

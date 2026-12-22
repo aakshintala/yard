@@ -95,7 +95,7 @@ Search is the one exception (D-1324-1): its SQL work may grow with the number of
 - `events_close` and `closed_unstamped` (`202612210500`, `202612210502`) give the Done page its order and its tail of closed tickets with no closing event.
 - Alerts are read from the posts since the alert window began, by `posts_kind`.
 - `round_alerts` (migration `202612221204_round_alerts`) holds each open ticket's round alert, written where the ticket's events or labels change and refreshed when `yardd` starts, so needs-you and inbox load no event history.
-- `post_names` (migration `202612221205_post_names`) is a word index of the posts that name a ticket, so a ticket's `threads[]` reads only the posts that name it.
+- `post_names` (migration `202612221205_post_names`) holds a row for each ticket a post in a thread names, under its thread's root. It is written with the post, its edits and a Direct split, by the one Rust parser that decides what names a ticket. A ticket's `threads[]` seeks one root after another in it and reads no replies, so neither more posts naming the ticket in a listed thread nor actions and standalone reports naming it add to the read.
 - Search matches in `board_text`, walks each standing-topic match up `reply_to` to its message thread, and filters, orders and cuts the page in one statement; a message thread's replies are walked by `posts_reply_to`, so the rest of the standing topic is not read.
 
 A new read, or a change to one, adds an index or a maintained table when its filter would scan history, and a case to those tests.
