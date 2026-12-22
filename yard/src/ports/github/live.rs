@@ -266,6 +266,8 @@ struct Attempt {
 struct Answer {
     status: u16,
     body: String,
+    /// The last page a paged listing's `link` header names, if it names one.
+    last_page: Option<usize>,
 }
 
 impl Answer {
