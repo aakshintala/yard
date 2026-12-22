@@ -1,5 +1,6 @@
 //! A yardd started by a deploy does nothing until the updater's result says
-//! its build is kept (worker.md, section 9a).
+//! its build is kept, or that the deploy ended without it (worker.md,
+//! section 9a).
 
 use super::*;
 use crate::config::CiVerdict;
@@ -103,7 +104,7 @@ fn a_yardd_in_a_deploy_starts_nothing_until_the_result_says_installed() {
     let shared = Arc::new(Shared::new(1));
     let mut dispatcher =
         Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone()).unwrap();
-    dispatcher.update_result = dir.join("result.json");
+    dispatcher.update = crate::service::deploy::Watch::new(dir.join("result.json"));
     let result = |id: &str, outcome: &str| {
         let text = format!(
             r#"{{"id":"{id}","action":"keep","commit":null,"outcome":"{outcome}","reason":"","running":"abc123","from":1,"to":2}}"#
@@ -150,4 +151,38 @@ fn a_yardd_in_a_deploy_starts_nothing_until_the_result_says_installed() {
         "everything goes on"
     );
     assert_eq!(states(), [ActivationState::Running]);
+}
+
+#[test]
+fn a_deploy_that_ended_without_its_build_lets_the_same_tick_work() {
+    for outcome in ["restored", "refused"] {
+        let (config, dir) = config(&format!("deploy-{outcome}"));
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
+        let store = Store::open_configured(&config, clock.clone()).unwrap();
+        let ready = ticket(&store, "ready", &[]).id;
+        let host = config.hosts.keys().next().unwrap().clone();
+        let hosts = std::slice::from_ref(&host);
+        let deploy = store.begin_deploy("abc123", hosts).unwrap().unwrap();
+        store.set_job_cap(&host, 0).unwrap();
+        store.deploy_step(deploy.id, DeployStep::Yardd).unwrap();
+        let install = store.deploy_request(deploy.id).unwrap().unwrap();
+
+        let lanes = Arc::new(Noted::default());
+        let shared = Arc::new(Shared::new(1));
+        let mut dispatcher = Dispatcher::new(config, clock.clone(), lanes.clone(), shared).unwrap();
+        dispatcher.update =
+            crate::service::deploy::Watch::new(dir.join("result.json")).of_build("0123456789ab");
+        assert_eq!(dispatcher.tick().unwrap(), Vec::new(), "{outcome}");
+
+        let text = format!(
+            r#"{{"id":"{install}","action":"install","commit":"abc123","outcome":"{outcome}","reason":"no","running":"0123456789abcdef","from":1,"to":2}}"#
+        );
+        std::fs::write(dir.join("result.json"), text).unwrap();
+        clock.advance(Duration::from_secs(120));
+        assert_eq!(dispatcher.tick().unwrap(), vec![ready], "{outcome}");
+        dispatcher.settle();
+        assert!(lanes.all().contains(&"pass"), "{outcome}");
+        assert_eq!(store.deploy().unwrap(), None, "{outcome}");
+        assert_eq!(store.job_cap(&host).unwrap(), None, "{outcome}");
+    }
 }
