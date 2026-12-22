@@ -493,7 +493,7 @@ Decided 2026-12-22, not built yet. The chief deploys yard itself, with one comma
 The steps, each recorded in the store before it starts, so a restarted yardd goes on from the one it was in:
 
 1. Fetch. CI builds `yard` and `yardd` for Linux and macOS on every push to main and keeps them as artifacts of the run. Each host's helper fetches and checks its own. A host that cannot fetch stops the deploy here, with nothing changed.
-2. Drain. No new job starts on any host. After `deploy_drain_minutes` (default 45), what still runs is left to the restart rules of section 5.
+2. Drain. No new job starts on any host, checks included: the jobs cap and the build slots both go to 0, because a check counts only under build slots (section 6a). After `deploy_drain_minutes` (default 45), what still runs is left to the restart rules of section 5.
 3. yardd. Its helper stops yardd, copies the store, installs the build and its briefs, and starts yardd. If the new yardd does not answer within two minutes, the helper puts back the old build and the store's copy, and starts that.
 4. Workers. As each old worker is refused (section 2), its helper installs the build and restarts the worker and the runner. A host that does not come back on the new build within five minutes takes no jobs, and the chief is told. The other hosts go on.
 5. Caps return to what they were, and yardd posts the result to the chief: the commit, the time the factory was paused, and any host left behind.
