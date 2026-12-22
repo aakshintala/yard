@@ -499,7 +499,7 @@ pub fn build_carrying(
     // The subject first: a `tool:` lesson matches the subject as rendered.
     let mut shown_event = None;
     let subject_part = hold(match &note {
-        Some(note) => triage_subject(store, name, role, subject, note, triage)?,
+        Some(note) => triage_subject(store, name, role, subject, note, triage, carried)?,
         None => {
             let (part, shown) = subject_part(store, name, role, subject, &about, Some(carried))?;
             shown_event = shown;
@@ -1394,6 +1394,7 @@ fn triage_subject(
     subject: Subject,
     note: &Post,
     triage: &Triage,
+    carried: Option<i64>,
 ) -> Result<Part, BriefError> {
     let budget = role.subject_max_bytes;
     let earlier = store.earlier_activations(name, Some(&subject.to_string()), None)?;
@@ -1410,7 +1411,7 @@ fn triage_subject(
     let each = rest / 8;
     let mut text = head;
     text += &cut_entry(&post_entry(note, since), each);
-    text += &cut_entry(&returning(&earlier, None), each);
+    text += &cut_entry(&returning(&earlier, carried), each);
     text += &instructions;
     let roles = role_entries(&triage.roles, rest / 2)?;
     let groups = triage_lines(store, note)?;

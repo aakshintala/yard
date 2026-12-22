@@ -2538,3 +2538,67 @@ fn a_decisions_part_keeps_a_set_that_fits_whole_though_a_prefix_footer_would_not
 }
 
 mod due_subjects;
+
+#[test]
+fn a_triage_brief_leaves_out_the_final_text_a_handoff_carries_whole() {
+    use crate::store::{Ended, Exit};
+    let (store, _) = store();
+    let note = store
+        .new_post(&NewPost {
+            sender: "owner".to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "Why is CI slow?".to_string(),
+        })
+        .unwrap();
+    store.mark_triage(note.id).unwrap();
+    let subject = format!("post:{}", note.id);
+    // The earlier activation on the note, whose final text a handoff carries.
+    let dir = crate::testing::TempDir::new("brief-carried", "triage");
+    let log = dir.join("final.txt");
+    std::fs::write(&log, format!("FINAL-TEXT-MARKER {}", "f".repeat(200))).unwrap();
+    let a = crate::store::journal_tests::running(&store, ROLE, &subject, None);
+    store
+        .end_activation(
+            a,
+            Exit::Stopped,
+            &Ended {
+                log: Some(log.display().to_string()),
+                ..Ended::default()
+            },
+        )
+        .unwrap();
+    let triage = Triage {
+        text: include_str!("../../../briefs/triage.md").to_string(),
+        roles: vec![RoleLine {
+            name: "flywheel".to_string(),
+            charter: "Lands tickets.".to_string(),
+            budget: true,
+        }],
+    };
+    let built = |carried: Option<i64>| {
+        let subject = Subject::parse(&subject).unwrap();
+        let built = build_carrying(
+            &store,
+            ROLE,
+            &Role::default(),
+            subject,
+            PREAMBLE,
+            AUTHORITY,
+            CHARTER,
+            &triage,
+            carried,
+        )
+        .unwrap();
+        part(&built, "Subject").to_string()
+    };
+    assert!(
+        built(None).contains("FINAL-TEXT-MARKER"),
+        "the copy is there when nothing carries it"
+    );
+    let carried = built(Some(a));
+    assert!(!carried.contains("FINAL-TEXT-MARKER"), "{carried}");
+    assert!(carried.contains("Why is CI slow?"));
+}
