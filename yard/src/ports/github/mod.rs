@@ -754,7 +754,9 @@ pub trait GitHub {
     /// Every comment on the repo's issues and pull requests, each once with
     /// the number it is on, one issue's oldest first. `None` when GitHub says
     /// the list is more than `instead_of` pages, so that asking for that many
-    /// issues' comments one by one is fewer requests.
+    /// issues' comments one by one is fewer requests, or when so many share
+    /// one second of update that GitHub's page limit hides the rest: the
+    /// caller then asks issue by issue.
     fn repo_comments(
         &self,
         _repo: &str,

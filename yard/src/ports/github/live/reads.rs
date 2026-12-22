@@ -300,7 +300,9 @@ impl LiveGitHub {
     /// page already counted. So each request asks `since` the last time
     /// seen, not for the next page number. Page numbers are used only where
     /// a full page does not reach a later second, and those pages are read
-    /// again until a pass finds nothing new.
+    /// again until a pass finds nothing new. A second that fills every page
+    /// GitHub gives cannot be read past, so the answer is then `None`, and
+    /// the caller asks issue by issue.
     pub(super) fn comments_by_update(
         &self,
         repo: &str,
@@ -355,6 +357,9 @@ impl LiveGitHub {
                 added |= found.insert(url, entry).is_none();
             }
             if full && later.is_none() {
+                if page == LAST_COMMENTS_PAGE {
+                    return Ok(None);
+                }
                 page += 1;
                 continue;
             }

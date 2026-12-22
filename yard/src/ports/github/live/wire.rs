@@ -188,6 +188,10 @@ pub(super) struct Head {
 /// GitHub's page size limit; a shorter page is the last one.
 pub(super) const PAGE: usize = 100;
 
+/// The last page GitHub gives of the repo-wide list of issue comments; it
+/// answers 422 for the next.
+pub(super) const LAST_COMMENTS_PAGE: usize = 300;
+
 #[derive(Deserialize)]
 pub(super) struct CheckRuns {
     pub(super) check_runs: Vec<CheckRun>,

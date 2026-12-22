@@ -152,6 +152,20 @@ fn comments_of_one_second_past_a_page_are_read_again_when_one_moves() {
     assert_eq!(unique, (1..=250).collect::<BTreeSet<_>>());
 }
 
+#[test]
+fn one_second_filling_every_page_github_gives_is_left_to_the_issues() {
+    // `since` cannot move past the second, and page 301 is refused.
+    let stub = listing(held(30_001, |_| 50), |_, _| {});
+    let h = harness(&stub, "comments-one-second-limit");
+
+    let read = h.github.repo_comments(REPO, 1_000).unwrap();
+
+    assert!(read.is_none(), "{:?}", read.map(|read| read.len()));
+    let asked = stub.lines();
+    let last = asked.last().unwrap();
+    assert_eq!(parameter(last, "page").as_deref(), Some("300"), "{last}");
+}
+
 const IMPORT: &str = r#"
 [repos."example/widgets".import]
 skip_labels = ["security"]

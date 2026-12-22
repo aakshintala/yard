@@ -606,7 +606,8 @@ fn current_priority(ticket: &crate::store::Ticket) -> String {
 }
 
 /// The comments of each of `issues`, oldest first: read from the repo-wide
-/// list, or issue by issue when that is fewer requests.
+/// list, or issue by issue when that is fewer requests or the list cannot be
+/// read to its end.
 fn comments_of<'a>(
     github: &dyn GitHub,
     repo: &str,
