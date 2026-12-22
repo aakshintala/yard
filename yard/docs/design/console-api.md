@@ -1111,7 +1111,7 @@ A push that changes a workflow's `permissions:` asks the owner (identities.md se
 
 ### Alerts a role acts on
 
-Five cards describe faults a role repairs. They go to that role, and reach the owner only when the role cannot or does not take them.
+Six cards describe faults a role repairs. They go to that role, and reach the owner only when the role cannot or does not take them. The sixth, a stale park, differs as A stale park (below) says.
 
 | Card | Goes to | Setting, with its default |
 |---|---|---|
@@ -1120,6 +1120,7 @@ Five cards describe faults a role repairs. They go to that role, and reach the o
 | A check has been queued too long | The same | `[alerts] ci_queued = "<chief of staff>"` |
 | A role reached its day's token cap | The role that paces quota across repos, the chief of staff | `[alerts] token_cap = "<chief of staff>"` |
 | An activation ended badly twice | The role that runs the machines | `[alerts] activation_failed = "<chief of staff>"` |
+| A park went stale (parks.md section 4) | The backup of the park's taker | No key of its own |
 
 An activation ends badly when it ends `unsettled`, `timeout`, `failed` or `compacted` (roles.md, How an activation ends). Its text is never read for a status: a non-zero exit or a harness-reported error is `failed`, and one that exits 0 ends by the store, `waiting` after posting to another role or adding a commitment, which counts toward no `activation_failed` alert, and `unsettled` with no write (D-1071-1, t-1074). An `unsettled` end is resumed once into its session; the alert comes from a second bad end in a row. An activation that declared its end with `yard activation end` ends as it declared on a clean exit (roles.md, How an activation ends).
 
@@ -1127,7 +1128,7 @@ A role's own failed-twice alert never goes to that role (t-1156, D-1156-1). When
 
 Each role key takes a role's name or a list of names: the first takes the alert and the rest get a copy. A name that is not a configured role, or an empty list, fails config load. A role listed twice counts once. Yard records each copy when it writes it, so the alert's end closes every copy, whatever the list says by then. A copy written before yard recorded them is found by its text, whoever it went to. A role's close of its copy ends an alert a role may close (an activation that ended badly twice), as its close of the first role's post does, and a long writes list continues in the topic of each copy. A dispatch stop's alert goes to each role `[alerts] host` lists as a plain post, with no copy to close.
 
-The same table routes the condition alerts of parks.md section 1, which are not among the five and get no owner card:
+The same table routes the condition alerts of parks.md section 1, which are not among the six and get no owner card:
 
 | Condition | Key, with its default |
 |---|---|
@@ -1142,7 +1143,7 @@ The same table routes the condition alerts of parks.md section 1, which are not 
 
 The post to the role is the owner's card less the lines written to the owner ("Nothing is needed from you"): the same first line, what it means, and the detail. It is an `alert`, posted once.
 
-One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. parks.md section 1's `host:<name>` condition still holds the tickets that need the host and counts in the rounds report, but it raises no alert of its own. The host's other conditions, `host:<name>:disk`, `:memory` and `:harness`, keep their alerts after `[waits] alert_after_minutes`, and those go to the role `[alerts] host` names. They are not among the five alerts, so they get no owner card, hand-on or time limit. Amended: owner 2026-12-19, one role per repo. The machines' alerts and quota go to the chief of staff; a repo's own conditions go to its role.
+One alert stands for a dead host: worker.md's, raised after `host_alert_secs`. parks.md section 1's `host:<name>` condition still holds the tickets that need the host and counts in the rounds report, but it raises no alert of its own. The host's other conditions, `host:<name>:disk`, `:memory` and `:harness`, keep their alerts after `[waits] alert_after_minutes`, and those go to the role `[alerts] host` names. They are not among the six alerts, so they get no owner card, hand-on or time limit. Amended: owner 2026-12-19, one role per repo. The machines' alerts and quota go to the chief of staff; a repo's own conditions go to its role.
 
 An alert from `yardd` to a role is the root of a thread, with `yardd` and the role subscribed, so its notes stay with the alert. It waits for the fixed-clock `alerts` activation described in roles.md, Alert sweeps, except for the immediate second-review alerts and reminders named there.
 
@@ -1152,7 +1153,7 @@ The owner gets one of these as an `alert`, built by the card table above, whose 
 
 | Way | Rule | The opening line |
 |---|---|---|
-| The role hands it on | `yard alert hand <post> --why <text>`, by the alert's role or any role. `yardd` posts the owner's card and subscribes the role that ran it to that card's thread, so the owner's reply reaches it. Refused on a post that is not one of these five alerts, on one whose cause has ended, and on one the owner already has | "<Role>: <its words>" |
+| The role hands it on | `yard alert hand <post> --why <text>`, by the alert's role or any role. `yardd` posts the owner's card and subscribes the role that ran it to that card's thread, so the owner's reply reaches it. Refused on a post that is not one of these six alerts, on one whose cause has ended, and on one the owner already has | "<Role>: <its words>" |
 | The role is not there | When the alert is due, the role it would go to is the role the card is about (for a failed-twice alert, only when that role has no ratifier and the list no other role), or cannot be reached: it has not been present for `[alerts] present_minutes` (default 20) and no activation can start for it, whatever the cause: it has none configured, it has no token cap and so may not be started, it is past its cap, or it was not restarted after failing twice. The alert goes to `owner` at once and not to the role | "<Role> would have had this and is not running." When the role is the card's subject: "This is about <role>, which would have had it." |
 | The role goes quiet | The cause is still open and `[alerts] owner_after_minutes` (default 60) have passed since the alert or the role's last reply on it, whichever is later. A reply of any kind counts and starts the time again | "<Role> has had this for <duration> and last answered <duration> ago." (or "has not answered") |
 
@@ -1160,11 +1161,23 @@ The owner gets one of these as an `alert`, built by the card table above, whose 
 - A role is present while it has a connected `yard wait` (parks.md section 4), and for `[alerts] present_minutes` after its last `yard wait` ended or its last write (a post, or a record on a ticket: an unpark, answer, move, ruling or note), whichever is later. A role between two waits is present. Writes are read from the store, so a restart does not forget them.
 - When `yardd` starts, every role counts as present for `present_minutes` from the start, since waiters reconnect after a restart. No alert reaches the owner as "not there" inside that window; one still due after it is judged then.
 - When more than three owner cards come due in one pass, `yardd` posts one card instead: "<n> things wait on you", a line per alert with its opening line and a link to its thread, where its controls are. Each alert still counts as sent, so none is sent again.
-- Nothing else `yardd` writes is addressed to the owner: the cards in this table, the stale-park, red-main, failing-check and recorded-answer cards, and a park or question whose taker is the owner.
+- Nothing else `yardd` writes is addressed to the owner: the cards in this table, the 24-hour card of a park, the red-main, failing-check and recorded-answer cards, and a park or question whose taker is the owner.
 - A waiter on the host that is down does not count. For a host's alert, a `yard wait` whose connection comes from that host is not a connected waiter, since a dead machine's connection can stay half open. A role whose only waiter is there, and for which no activation can start, is not there, and the owner gets the card at once. An activation that can start still reaches the role: activations run beside `yardd`, which is up if it is writing the alert. It can start while the local activation host is not held and the role has not failed twice and been left unrestarted. With no worker of the failed host connected since `yardd` started, its address is not known, and a waiter from any address does not count.
 - A host that is down: the role decides whether the machine may return. Forgetting a host loses work that was not pushed, and hardware is the owner's, so the role hands the card on when the machine needs hands or is gone for good.
 - The token cap: the role decides whether the work can wait for the reset, and hands the card on when it cannot, since the number is the owner's (roles.md).
-- The stale-park, red-main, failing-check and recorded-answer cards go to the owner as before, and so does a park or question whose taker is the owner.
+- The red-main, failing-check and recorded-answer cards go to the owner as before, and so does a park or question whose taker is the owner.
+
+#### A stale park
+
+A stale park's alert (parks.md section 4, which holds its rules; t-1370, D-1370-1) differs from the other alerts a role acts on in this:
+
+| What | Difference |
+|---|---|
+| Who gets it | The backup of the park's taker: its ratifier when it has one other than itself, else the first role of `[alerts] activation_failed` that is not it. No role gets a copy |
+| The role goes quiet | The owner gets it 60 minutes after it was sent, whatever `owner_after_minutes` says, and a reply does not start the time again |
+| Ending | An unpark, answer, move or ruling on the ticket by the backup or the taker ends it, as does the park moving or ending |
+| `yard resolve` | Refused without `--text`: closing it needs a reason |
+| A day parked | A second card, to the owner and no role, for a park that has stood 24 hours. Nothing a role does here prevents it |
 
 #### A role that keeps failing
 

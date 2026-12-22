@@ -16,6 +16,11 @@
 //! owner holds the next move: no alert, and an alert already open is
 //! resolved. When it is answered or withdrawn the clock restarts from that
 //! moment (t-1229, D-1229-1).
+//!
+//! The alert goes first to the taker's backup, and a park that stands 24
+//! hours reaches the owner whatever a role says: `backup` (t-1370).
+
+mod backup;
 
 use rusqlite::{OptionalExtension, params};
 
@@ -69,11 +74,12 @@ struct StaleParkStatus {
 }
 
 impl Store {
-    /// Alert the owner of each park whose taker has not acted on it for
-    /// `stale_hours`, or for `absent_minutes` while the taker has no running
-    /// activation and no connected `yard wait`. A park the owner takes is
-    /// skipped: it is already the owner's (D-149-1). One alert per park
-    /// topic, never repeated. Returns the alerts written.
+    /// Alert the taker's backup, or the owner when it has none there, of each
+    /// park whose taker has not acted on it for `stale_hours`, or for
+    /// `absent_minutes` while the taker has no running activation and no
+    /// connected `yard wait`. A park the owner takes is skipped: it is
+    /// already the owner's (D-149-1). One alert per park topic, never
+    /// repeated. Then the 24-hour alerts. Returns the alerts written.
     ///
     /// First it resolves each open alert whose cause has ended: its park
     /// was unparked, moved or settled, its ticket closed, or its taker acted
@@ -88,6 +94,9 @@ impl Store {
         // a scan per park under the write lock starved every other writer
         // once the parks numbered in the thousands (t-942).
         let parks = self.parks()?;
+        // Before the owner's cards: ending a backup's alert also takes its
+        // card.
+        self.settle_backup_alerts(&parks)?;
         for (key, root) in self.open_cards(STALE_PARK_PREFIX)? {
             let Some(topic) = key
                 .strip_prefix(STALE_PARK_PREFIX)
@@ -98,7 +107,7 @@ impl Store {
             };
             let open = parks.iter().find(|park| park.topic == topic);
             if let Some(park) = open
-                && self.resolve_why(park, root)?.is_none()
+                && self.resolve_why(park, self.post(root)?.at.0)?.is_none()
             {
                 continue;
             }
@@ -119,7 +128,7 @@ impl Store {
                     .is_some_and(|detail| detail == line || detail.ends_with(&format!("\n{line}")))
                     || body.contains(&key)
             });
-            if alerted {
+            if alerted || self.backup_alerted(&key)? {
                 continue;
             }
             // A park stale by the scan is decided again and written in one
@@ -136,6 +145,7 @@ impl Store {
                 self.joined(|| self.alert_if_stale(park.topic, stale_hours, absent_minutes))?;
             written.extend(alert);
         }
+        written.extend(self.alert_day_old_parks(&parks)?);
         Ok(written)
     }
 
@@ -149,7 +159,7 @@ impl Store {
     fn resolve_if_ended(&self, key: &str, root: i64, topic: i64) -> Result<(), StoreError> {
         let why = match self.park_at(topic)? {
             None => Some("The park ended.".to_string()),
-            Some(park) => self.resolve_why(&park, root)?,
+            Some(park) => self.resolve_why(&park, self.post(root)?.at.0)?,
         };
         if let Some(why) = why {
             self.resolve_card(key, &why)?;
@@ -157,17 +167,13 @@ impl Store {
         Ok(())
     }
 
-    /// Why the stale alert `root` for the open `park` has ended: its ticket
-    /// closed or its taker acted after the alert; `None` while it stands.
-    fn resolve_why(&self, park: &Park, root: i64) -> Result<Option<String>, StoreError> {
+    /// Why the stale alert sent at `alerted` for the open `park` has ended:
+    /// its ticket closed or its taker acted after the alert; `None` while it
+    /// stands.
+    fn resolve_why(&self, park: &Park, alerted: i64) -> Result<Option<String>, StoreError> {
         if self.ticket(park.ticket)?.state == TicketState::Closed {
             return Ok(Some("The ticket closed.".to_string()));
         }
-        let alerted: i64 =
-            self.conn
-                .query_row("SELECT at FROM posts WHERE id = ?1", [root], |row| {
-                    row.get(0)
-                })?;
         // `>=`: an alert is written only once the taker has been quiet for at
         // least a minute, so any action at the alert's own millisecond came
         // after it, and timestamps do not order two writes inside one
@@ -291,8 +297,8 @@ impl Store {
     }
 
     /// When the taker last acted on `park`: the latest of the topic's
-    /// opening, the taker's last post in it, and the taker's last event on
-    /// the ticket since the topic opened.
+    /// opening, the taker's last post in it, and the taker's last event or
+    /// ruling on the ticket since the topic opened.
     fn last_taker_action(&self, park: &Park) -> Result<i64, StoreError> {
         let (opened, posted): (i64, Option<i64>) = self.conn.query_row(
             "SELECT r.at, (SELECT MAX(c.at) FROM posts c WHERE c.topic = r.id AND c.sender = ?2)
@@ -300,13 +306,7 @@ impl Store {
             params![park.topic, park.taker],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        let acted = self
-            .events(park.ticket)?
-            .into_iter()
-            .filter(|event| event.at.0 >= opened)
-            .filter(|event| event.payload.get("by").and_then(|by| by.as_str()) == Some(&park.taker))
-            .map(|event| event.at.0)
-            .max();
+        let acted = self.last_record_by(park.ticket, &park.taker, opened)?;
         Ok(posted.into_iter().chain(acted).fold(opened, i64::max))
     }
 
@@ -472,7 +472,12 @@ impl Store {
             means,
             act: Vec::new(),
             controls: Vec::new(),
-            evidence: vec![format!("Reason: {}", park.reason)],
+            evidence: vec![format!(
+                "Reason: {}; {} last declared {}.",
+                park.reason,
+                park.taker,
+                self.last_declared(park)?
+            )],
             detail: Some(format!(
                 "Ticket: {} ({})\n\nThe park's topic is post {}. `yard park move {} --to <role> \
                  --why <text>` hands it on; `yard unpark {}` lets it continue.",
@@ -480,13 +485,7 @@ impl Store {
             )),
             key: None,
         };
-        self.card_once(
-            PostKind::Alert,
-            OWNER,
-            Some(park.ticket),
-            &stale_park_round_key(park.topic, ended),
-            card,
-        )
+        self.raise_stale_park(park, stale_park_round_key(park.topic, ended), card)
     }
 }
 
@@ -685,6 +684,8 @@ mod tests {
              VALUES ('flywheel', 'park', ?1, ?2, 'ended', ?3, ?3, ?3, 'waiting', 'waiting', 'switchyard', 'awaiting a decision', ?3, 'yardd')",
             rusqlite::params![store.events(id).unwrap().iter().find(|event| event.name == "parked").unwrap().seq.to_string(), id.0, store.now().0],
         ).unwrap();
+        // The backup is there, so the text is about the taker alone.
+        store.waiter_opened("surveyor", None).unwrap();
         clock.advance(MINUTE * 30);
         let written = alerts(&store);
         assert!(
@@ -727,7 +728,11 @@ mod tests {
         clock.advance(MINUTE * 30);
         let written = alerts(&store);
         assert_eq!(written.len(), 1);
-        assert!(written[0].contains("not running"), "{}", written[0]);
+        assert!(
+            written[0].contains("no activation, no `yard wait`"),
+            "{}",
+            written[0]
+        );
     }
 
     #[test]
@@ -739,7 +744,11 @@ mod tests {
         clock.advance(MINUTE);
         let written = alerts(&store);
         assert_eq!(written.len(), 1);
-        assert!(written[0].contains("not running"), "{}", written[0]);
+        assert!(
+            written[0].contains("no activation, no `yard wait`"),
+            "{}",
+            written[0]
+        );
     }
 
     #[test]
