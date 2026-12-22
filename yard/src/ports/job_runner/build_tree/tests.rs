@@ -219,7 +219,7 @@ fn a_clean_runs_cargo_from_the_workspace_it_cleans() {
     )
     .unwrap();
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    let path = std::env::var_os("PATH").unwrap();
+    let path = crate::testing::path_with(&["cargo"]);
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)));
     let mut env = env();
     env.push(("PATH".to_string(), path.unwrap().into_string().unwrap()));
@@ -260,7 +260,8 @@ fn a_failed_clean_gives_cargos_error_line() {
 #[test]
 fn a_clean_also_runs_under_the_inherited_toolchain() {
     use std::os::unix::fs::PermissionsExt;
-    let Ok(inherited) = std::env::var("RUSTUP_TOOLCHAIN") else {
+    let Some(inherited) = crate::testing::opt_in("RUSTUP_TOOLCHAIN") else {
+        eprintln!("skipped: no RUSTUP_TOOLCHAIN is set, so none is inherited");
         return;
     };
     let root = scratch("inherited");
@@ -282,7 +283,7 @@ fn a_clean_also_runs_under_the_inherited_toolchain() {
     )
     .unwrap();
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).unwrap();
-    let path = std::env::var_os("PATH").unwrap();
+    let path = crate::testing::path_with(&["cargo"]);
     let path = std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)));
     let mut env = env();
     env.push(("PATH".to_string(), path.unwrap().into_string().unwrap()));

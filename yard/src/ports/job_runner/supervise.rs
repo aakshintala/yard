@@ -1083,7 +1083,8 @@ mod tests {
     #[test]
     fn a_checks_clean_keeps_the_toolchain_its_environment_sets() {
         use super::super::build_tree::tests as trees;
-        if std::env::var_os("RUSTUP_TOOLCHAIN").is_none() {
+        if crate::testing::opt_in("RUSTUP_TOOLCHAIN").is_none() {
+            eprintln!("skipped: no RUSTUP_TOOLCHAIN is set, so there is none to keep");
             return;
         }
         let root = crate::testing::TempDir::new("supervise", "clean-toolchain");
