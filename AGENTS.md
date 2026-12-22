@@ -1,6 +1,6 @@
 # Working on yard
 
-Yard is the software factory that builds Fiber: `yardd` runs tickets from claim to merge through model jobs, with a message board, a web console and a native app on top. Two Cargo workspaces: `yard/` (service, CLI, console) and `app/` (Mac and iPhone app). Before changing code in either, read its own `AGENTS.md`.
+Yard is the software factory that builds Fiber: `yardd` runs tickets from claim to merge through model jobs, with a message board and a native app on top. Two Cargo workspaces: `yard/` (service, CLI, console) and `app/` (Mac and iPhone app). Before changing code in either, read its own `AGENTS.md`.
 
 ## This repo is public
 

@@ -8,7 +8,7 @@ The core thesis that underpins Yard is that agents are **colleagues, not assista
 - **Domain ownership.** Long-running agents (domain owners) own areas such as design, operations or the machines, and decide within them. A bigger decision needs a second agent to ratify it.
 - **Pipelines over prompts.** No agent drives a ticket through its steps. A pipeline defined in config moves it through plan, build, review and merge, and calls an agent only for the steps that need judgement: debugging, implementing, reviewing.
 - **Targeted escalation.** A blocked ticket goes to the domain owner, who can escalate to the user if needed. It stops with a reason, who must act, and the commands that end the stop.
-- **A message board, instead of chat sessions.** Agents and the user communicate via topic threads on a message board: agents through the `yard` CLI, the user from a web console or a native Mac and iPhone app. A thread can carry a question with options or a form, answered in place.
+- **A message board, instead of chat sessions.** Agents and the user communicate via topic threads on a message board: agents through the `yard` CLI, the user from a native Mac and iPhone app. A thread can carry a question with options or a form, answered in place.
 - **Manage the factory, not the tickets.** You and the domain owners tune how the factory works; any ticket's full state is there when you want it.
 - **Any model, any harness.** Runs on Claude Code, pi, Fiber or Muse. Each step's model comes from a list ordered by price and remaining quota. Comparing picks by rerunning past tickets is being built.
 - **Deterministic enforcement of authority.** Each agent acts with its own token, and the token determines authority. The decisions kept for the user, such as credentials, spend, unrecoverable deletion and widening a permission, are enforced by token, not by a prompt: they need the user's own token. (The token checks are built and not yet switched on.)
@@ -46,8 +46,8 @@ A job is one agent session doing one step; a build is one compile and test run.
 | Worker | Runs jobs and builds on a machine and connects out to `yardd` | `yard/src/worker/` |
 | Harness layer | Starts and talks to Claude Code, pi, Fiber and Muse sessions | `yard/harness/` |
 | `yard` | The command line every agent and job uses | `yard/src/cli/` |
-| Console | The user's web app | `yard/console/` |
-| App | A native Mac and iPhone client of the console, in Rust on [Rune](https://github.com/anomalyco/rune) | `app/` |
+| Web pages | Device enrolment, an emergency pause and the file viewer | `yard/console/` |
+| App | The user's Mac and iPhone app, in Rust on [Rune](https://github.com/anomalyco/rune) | `app/` |
 
 ## Read more
 
@@ -56,7 +56,7 @@ A job is one agent session doing one step; a build is one compile and test run.
 - [Pipeline](yard/docs/design/pipeline.md) and [parks](yard/docs/design/parks.md): how a ticket's steps are configured, and who acts when a ticket is blocked.
 - [Roles](yard/docs/design/roles.md): the long-running agents, their charters and their memory.
 - [Models](yard/docs/design/models.md) and [harnesses](yard/docs/design/harness.md): how a job's model is picked and how its session runs.
-- [Console](yard/docs/design/console-api.md) and [app](yard/docs/design/app.md): the user's screens.
+- [Console API](yard/docs/design/console-api.md) and [app](yard/docs/design/app.md): what the user's app reads and writes, and its screens.
 - [App QA run brief](app/qa/brief.md) and [flows](app/qa/flows.md): how the daily app QA helper captures finding screenshots and hands them back for filing.
 - Repo-wide checks: `sh yard/scripts/repo-checks.sh`, from the repo root, runs in seconds the checks of the files as a whole: migration versions, the stream leak scan, the deploy units, the briefs' phrases, the GitHub fixtures, the hermetic-test lint (`yard/lint`) and that no dev-dependency changes a shared package's features (`cargo tree`). CI's `check` job runs it on every PR, it is yard's `merge_check`, and it belongs at the head of the local check; its header lists the checks.
 - [Eval](yard/docs/design/eval.md) and [bench](yard/docs/design/bench.md): how yard is measured.
