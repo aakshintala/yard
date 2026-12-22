@@ -9,8 +9,8 @@ use super::inbox::inbox;
 use super::needs_you;
 use crate::conductor::Event;
 use crate::ports::git::Worktree;
-use crate::store::testing::{count_work, ticket};
-use crate::store::{NewPost, OWNER, PostKind, ReviewKind, Store, YARDD};
+use crate::store::testing::{count_work, merge_search_index, ticket};
+use crate::store::{NewPost, OWNER, PostKind, ReviewKind, Store, YARDD, measured_post_reads};
 use crate::types::{CommitSha, FindingId, JobId, PrNumber, ReviewId, TicketId};
 
 /// A post with `body`, by `sender`: a new thread to `to`, or a reply.
@@ -45,8 +45,8 @@ fn one_more_statement_is_over_the_bound() {
 /// A search for `zebra` over more than a page of current matches, with
 /// `closed` of each kind of old history holding `old`: a message with its
 /// reply in a role's standing topic, a resolved thread and a closed ticket.
-/// The reply's work and how many results it shows.
-fn search(closed: usize, old: &str) -> ((usize, usize), Value) {
+/// The reply's work, the posts it loaded and the reply.
+fn search(closed: usize, old: &str) -> ((usize, usize), usize, Value) {
     let mut store = store(closed);
     let standing = store.open_standing_topic("flywheel").unwrap();
     for n in 0..closed {
@@ -71,10 +71,12 @@ fn search(closed: usize, old: &str) -> ((usize, usize), Value) {
     say(&store, "flywheel", "", Some(note), "Seen the zebra.");
     ticket(&store, "zebra ticket", &[]);
     let counted = count_work(&mut store);
-    let reply = super::search::answer(&store, &ROLES, "q=zebra")
-        .unwrap()
-        .unwrap();
-    (counted.taken(), reply)
+    let (reply, loaded) = measured_post_reads(|| {
+        super::search::answer(&store, &ROLES, "q=zebra")
+            .unwrap()
+            .unwrap()
+    });
+    (counted.taken(), loaded, reply)
 }
 
 fn shown(reply: &Value) -> usize {
@@ -83,16 +85,75 @@ fn shown(reply: &Value) -> usize {
 
 #[test]
 fn search_cost_ignores_closed_history_that_does_not_match() {
-    let ((small, first), (big, last)) = (search(40, "quiet"), search(400, "quiet"));
+    let ((small, _, first), (big, _, last)) = (search(40, "quiet"), search(400, "quiet"));
     assert_eq!((shown(&first), shown(&last)), (20, 20));
     bounded("search", small, big, true);
 }
 
 #[test]
-fn search_statements_ignore_closed_history_that_matches() {
-    let ((small, first), (big, last)) = (search(40, "zebra"), search(400, "zebra"));
+fn search_statements_and_loaded_threads_ignore_closed_history_that_matches() {
+    let ((small, few, first), (big, many, last)) = (search(40, "zebra"), search(400, "zebra"));
     assert_eq!((shown(&first), shown(&last)), (20, 20));
     bounded("search", small, big, false);
+    // Loading a thread reads its root twice, once to find the thread, and
+    // the page's one thread with a reply reads that too. Only the page's 20
+    // threads and the one after it may be loaded.
+    assert_eq!(few, many, "posts loaded");
+    assert!(many <= 21 * 2 + 1, "{many} posts loaded for a page of 20");
+}
+
+/// More than a page of matches, then an older match, off the page, whose
+/// own history, or the rest of its standing topic, holds `old` entries
+/// without the word. The exception (D-1324-2, console-api.md): a match in a
+/// standing topic is ranked by walking its own message thread's replies, so
+/// that thread does not grow here.
+#[test]
+fn search_cost_ignores_the_history_of_a_match_off_the_page() {
+    /// Adds the older match and `old` entries of its history.
+    type Old = fn(&Store, usize);
+    fn work(old: usize, add: Old) -> ((usize, usize), Value) {
+        let mut store = store(40);
+        add(&store, old);
+        for n in 0..25 {
+            say(&store, OWNER, "switchyard", None, &format!("zebra {n}"));
+            ticket(&store, &format!("zebra {n}"), &[]);
+        }
+        merge_search_index(&store);
+        let counted = count_work(&mut store);
+        let reply = super::search::answer(&store, &ROLES, "q=zebra")
+            .unwrap()
+            .unwrap();
+        (counted.taken(), reply)
+    }
+    let histories: [(&str, Old); 3] = [
+        ("replies in a thread", |store, old| {
+            let root = say(store, OWNER, "switchyard", None, "An old zebra");
+            for n in 0..old {
+                say(store, "switchyard", "", Some(root), &format!("quiet {n}"));
+            }
+        }),
+        ("other message threads of a standing topic", |store, old| {
+            let standing = store.open_standing_topic("flywheel").unwrap();
+            let note = say(store, OWNER, "", Some(standing), "An old zebra");
+            say(store, "flywheel", "", Some(note), "quiet");
+            for n in 0..old {
+                let other = say(store, OWNER, "", Some(standing), &format!("quiet {n}"));
+                say(store, "flywheel", "", Some(other), &format!("quiet {n}"));
+            }
+        }),
+        ("events on a ticket", |store, old| {
+            let id = ticket(store, "An old zebra", &[]).id;
+            for n in 0..old {
+                let noted = serde_json::json!({ "n": n });
+                store.append_event(id, "history.noted", &noted).unwrap();
+            }
+        }),
+    ];
+    for (name, add) in histories {
+        let ((small, first), (big, last)) = (work(400, add), work(4000, add));
+        assert_eq!((shown(&first), shown(&last)), (20, 20), "{name}");
+        bounded(name, small, big, true);
+    }
 }
 
 #[test]
