@@ -9,6 +9,8 @@ kind of host is under "The update helper's config" below.
 
 ## 1. Binaries and briefs
 
+Each successful main push of the `yard` workflow keeps `yard-release-linux` (Linux x86-64) and `yard-release-macos` (macOS arm64) for 30 days. Each artifact contains both binaries and their briefs. The Linux binaries are built for `x86_64-unknown-linux-gnu`, the target the test suite uses, on Ubuntu 22.04. CI checks that neither binary needs a glibc symbol version above 2.35, so they run on any host with glibc 2.35 or newer, and the job fails and names the version if one does. The manual install below still builds the picked commit.
+
 Build the commit `yard deploy pick` prints, never main's head as it stands: main's head may hold code no full run has passed (`docs/design/worker.md`, section 9a). Run the steps as one script with `bash -eu`, so a refused pick, a failed checkout or a failed build stops everything after it: nothing is built or installed from a checkout the pick did not name.
 
 ```sh
