@@ -140,6 +140,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     shelf::layer(st, &k, &mut layer);
     post_actions::layer(st, &k, cx, &mut layer);
     destination_picker::layer(st, &k, cx, &mut layer);
+    thread::history::layer(st, &k, cx.window_size().1, &mut layer);
     cards::layer(st, &k, &mut layer);
     thread::menu::layer(st, &k, cx, &mut layer);
     thread::bar::moving::layer(st, &k, &mut layer);

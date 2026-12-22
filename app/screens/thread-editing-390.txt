@@ -1,0 +1,53 @@
+thread "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
+thread-place "Design" 124 14 43 20 bg=#e0e0e0 ink=#606060 label="Design"
+thread-more "" 341 12 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 353 14 9 20 bg=#e0e0e0 ink=#202020
+thread-posts "" 0 48 390 598 bg=#e0e0e0 ink=#202020
+thread-top "" 16 373 358 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 151 401 88 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 440 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 429 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 437 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 429 24 20 bg=#e0e0e0 ink=#202020
+- "11:10" 84 433 24 12 bg=#e0e0e0 ink=#808080
+- "The first wording\u{a0}\u{e000}" 54 451 320 22 bg=#e0e0e0 ink=#202020
+tick-10 "" 171 459 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
+- "Reply" 39 496 29 12 bg=#e0e0e0 ink=#202020
+- "Design" 54 485 43 20 bg=#e0e0e0 ink=#202020
+- "11:11" 103 489 21 12 bg=#e0e0e0 ink=#808080
+- "A role's answer" 54 507 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 577 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 542 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 550 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 542 24 20 bg=#e0e0e0 ink=#202020
+- "11:12" 84 546 23 12 bg=#e0e0e0 ink=#808080
+- "The second wording\u{a0}\u{e000}" 54 564 320 22 bg=#e0e0e0 ink=#202020
+edited-12 "" 54 590 44 44 bg=#e0e0e0 ink=#606060 label="Edited, show history"
+- "edited" 54 590 32 12 bg=#e0e0e0 ink=#606060
+editing "" 16 659 358 24 bg=#e0e0e0 ink=#202020
+- "Editing your post" 16 665 283 12 bg=#e0e0e0 ink=#606060
+editing-cancel "" 307 659 67 24 bg=#e0e0e0 ink=#202020 label="Cancel"
+- "Cancel" 319 661 43 20 bg=#e0e0e0 ink=#202020
+edit-problem "This post changed since you opened it" 16 687 358 12 bg=#e0e0e0 ink=#a04040
+edit-current "" 16 703 358 12 bg=#e0e0e0 ink=#606060
+edit-current-text "Changed elsewhere" 16 703 358 12 bg=#e0e0e0 ink=#606060
+phone-shell "" 16 719 358 51 bg=#e0e0e0 ink=#202020
+attach-plus "" 20 723 44 44 bg=#e0e0e0 ink=#808080 label="Attach"
+- "+" 35 734 15 22 bg=#e0e0e0 ink=#808080
+reply "" 68 723 244 44 bg=#e0e0e0 ink=#202020 label="Edit your post, Mine"
+- "Mine" 76 735 30 20 bg=#e0e0e0 ink=#202020
+send "" 316 723 54 44 bg=#e0e0e0 ink=#404040 label="Save"
+- "Save" 328 735 30 20 bg=#e0e0e0 ink=#404040
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 4 need you"
+- "4" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

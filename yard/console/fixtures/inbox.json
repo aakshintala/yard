@@ -36,6 +36,7 @@
       "last_from": "design",
       "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [
         "design",
@@ -82,6 +83,7 @@
       "last_from": "coordinator",
       "root_text": "Create the 22 eval repos now?",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [],
       "unread": true,
@@ -125,6 +127,7 @@
       "last_from": "flywheel",
       "root_text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [
         "flywheel"
@@ -175,6 +178,7 @@
       "last_from": "flywheel",
       "root_text": "Nothing has merged since noon. What's stuck?",
       "root_more": false,
+      "root_edited": false,
       "root_files": [],
       "repliers": [
         "flywheel"
@@ -219,6 +223,7 @@
       "last_from": "coordinator",
       "root_text": "How long until the Touch ID prompt is gone?",
       "root_more": false,
+      "root_edited": false,
       "root_files": [
         {
           "id": 5,

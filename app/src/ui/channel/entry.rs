@@ -87,8 +87,9 @@ pub(super) fn entry(
     origin: &str,
     nav: Option<&Nav>,
     k: &Kit,
+    phone: bool,
 ) -> El {
-    entry_with(r, whole, origin, nav, k, None)
+    entry_with(r, whole, origin, nav, k, phone, None)
 }
 
 /// "Show more" on a cut root reads the thread and draws its whole root, with "Show less" at its
@@ -151,6 +152,7 @@ pub(super) fn entry_with(
     origin: &str,
     nav: Option<&Nav>,
     k: &Kit,
+    phone: bool,
     root: Option<El>,
 ) -> El {
     let from = r.from.clone().unwrap_or_else(|| "owner".into());
@@ -198,13 +200,19 @@ pub(super) fn entry_with(
             super::direct::markdown_text(&excerpt, None, at, nav, k)
         },
     });
-    let root_is_foot = alone && !r.root_more && files.is_none();
+    let root_is_foot = alone && !r.root_more && !r.root_edited && files.is_none();
     let mut body = col()
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
         .child(head)
         .child(if root_is_foot { foot(root) } else { root });
+    if r.root_edited {
+        let mark = crate::ui::thread::history::mark(r.id, r.id, k, phone);
+        // Under the text, so it is the foot of an entry that draws nothing lower.
+        let lowest = alone && !r.root_more && files.is_none();
+        body = body.child(if lowest { foot(mark) } else { mark });
+    }
     if r.root_more {
         let more = Button::new(if opened.is_some() { "Show less" } else { "Show more" })
             .variant(ButtonVariant::Ghost)

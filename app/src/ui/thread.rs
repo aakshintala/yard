@@ -29,6 +29,8 @@ pub(crate) mod tick;
 pub(crate) mod rail;
 mod post_link;
 mod unsure;
+pub(super) mod edit;
+pub(super) mod history;
 
 pub(super) use post_link::fade;
 pub use post_link::open_at;
@@ -118,6 +120,10 @@ pub struct Thread {
     find: Option<Find>,
     /// The post the reply in the box quotes (Command-R): the reply carries it as `reply_to`.
     pub(super) quoting: Option<u64>,
+    /// The post being edited in the box, while the reply's draft is set aside (`edit.rs`).
+    editing: Option<edit::Editing>,
+    /// The post Edit was chosen on before this thread was read, edited when the read lands.
+    edit_next: Option<u64>,
     /// The role list the Mac reply's `@` has open (`mention.rs`).
     mention: Option<mention::Mention>,
     /// The post a `#<n>` opened the thread at, until a read holding it lands, and the one
@@ -139,6 +145,11 @@ pub enum Read {
 impl Thread {
     pub(super) fn uid(&self) -> u64 {
         self.uid
+    }
+
+    /// The box holds an edit of a post.
+    pub(super) fn editing(&self) -> bool {
+        self.editing.is_some()
     }
 
     /// Why the last reply was not sent.
@@ -296,7 +307,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         crate::prefs::get::<Vec<(u64, String)>>(&st.prefs, &notes_key(&origin, id)).unwrap_or_default(),
     );
     st.opened += 1;
-    let thread = Thread {
+    let mut thread = Thread {
         origin,
         id,
         uid: st.opened,
@@ -334,7 +345,10 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         lit: None,
         cards,
         owner: Default::default(),
+        editing: None,
+        edit_next: None,
     };
+    edit::restore(st, &mut thread);
     super::open_thread(st, Screen::Thread(thread));
     refresh(st, id);
 }
@@ -343,6 +357,13 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
 /// The root is no post to answer (console-api.md, The root), so a thread of one post is answered
 /// whole. A post selected by the owner is not offered yet: the app has no selection.
 pub(super) fn quote_last(st: &mut State, tx: &mut Tx) {
+    let Screen::Thread(t) = st.top() else {
+        return;
+    };
+    let id = t.id;
+    if edit::blocked(st, id, tx) {
+        return focus_reply(st, tx);
+    }
     let Screen::Thread(t) = st.top_mut() else {
         return;
     };
@@ -468,6 +489,7 @@ pub fn refresh(st: &mut State, id: u64) {
     if let Some(u) = t.unsure.as_mut().filter(|u| u.check != Check::Missing) {
         u.read = Some(t.seq);
     }
+    edit::reading(t);
     let (uid, seq, origin) = (t.uid, t.seq, t.origin.clone());
     let words = t.find.as_ref().map(|f| f.words.clone()).filter(|w| !w.is_empty());
     let work = move |fetch: &dyn crate::client::Fetch| match words {
@@ -535,6 +557,8 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
             Some(_) => Check::Missing,
         };
     }
+    // A read that failed leaves the old posts on the screen, which say nothing of a Save.
+    let landed_read = answer.is_some();
     let (first, answered) = match answer {
         Some(thread) => {
             let (first, answered) = land(t, thread);
@@ -564,6 +588,31 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
         st.unset(&unsure_key(&origin, id));
     }
     mark_seen(st, id);
+    if landed_read {
+        edit::read_back(st, id, seq);
+    }
+    edit_chosen(st, id, tx);
+}
+
+/// Edit on a channel entry's root or a Direct message, whose thread `id` was just opened: the
+/// edit begins once the thread is read, at once when it is.
+pub(super) fn edit_when_read(st: &mut State, id: u64, post: u64, tx: &mut Tx) {
+    if let Some(t) = find(st, id) {
+        t.edit_next = Some(post);
+    }
+    focus_reply(st, tx);
+    edit_chosen(st, id, tx);
+}
+
+/// Begins the edit chosen on a channel entry or a Direct message, once its thread is read and
+/// still on top.
+fn edit_chosen(st: &mut State, id: u64, tx: &mut Tx) {
+    if !matches!(st.top(), Screen::Thread(t) if t.id == id && matches!(t.read, Read::Ready(_))) {
+        return;
+    }
+    if let Some(post) = find(st, id).and_then(|t| t.edit_next.take()) {
+        edit::begin(st, id, post, tx);
+    }
 }
 
 /// A read that landed: the posts are replaced, and the window and the place kept (D-299-1).
@@ -795,12 +844,18 @@ fn newest(st: &mut State, id: u64, tx: &mut Tx) {
 /// The send is kept, by thread, before the request goes out (D-475-1): whichever screen of the
 /// thread is open when the answer comes, or none, the answer settles it.
 pub fn send(st: &mut State, id: u64) {
+    if edit::active(st, id) {
+        return edit::save(st, id, false);
+    }
     send_as(st, id, false, false);
 }
 
 /// The question card's Send answer: the option picked on it, the card's own note, and the
 /// files attached in the box; the box's draft stays (t-1166). Nothing goes with no option picked.
-pub fn send_answer(st: &mut State, id: u64) {
+pub fn send_answer(st: &mut State, id: u64, tx: &mut Tx) {
+    if edit::blocked(st, id, tx) {
+        return;
+    }
     send_as(st, id, true, false);
 }
 
@@ -813,8 +868,12 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
     let Some(t) = find(st, id) else {
         return;
     };
-    let draft = rich::to_markdown(&t.draft);
-    let tags = rich::tags(&t.draft);
+    // An answer takes the box's files, which wait while the box holds an edit.
+    if answer && t.editing.is_some() {
+        return;
+    }
+    let draft = rich::to_markdown(edit::reply_draft(t));
+    let tags = rich::tags(edit::reply_draft(t));
     let words = draft.trim().to_owned();
     let pick = if answer { t.cards.pick.clone() } else { None };
     if answer && pick.is_none() {
@@ -1019,16 +1078,22 @@ fn send_as(st: &mut State, id: u64, answer: bool, again: bool) {
 pub(super) fn taken(st: &mut State, id: u64, sent: &str, files: &[u64], tx: &mut Tx) {
     if let Some(t) = find(st, id) {
         let origin = t.origin.clone();
-        if rich::to_markdown(&t.draft) == sent {
-            t.draft = TextEdit::default();
-            t.before.clear();
+        let editing = t.editing.is_some();
+        let draft = edit::reply_draft(t);
+        if rich::to_markdown(draft) == sent {
+            *draft = TextEdit::default();
+            if !editing {
+                t.before.clear();
+            }
         }
         t.quoting = None;
+        edit::drop_quote(st, &origin, id);
         attach::sent(st, Target::Reply(id), files);
         newest(st, id, tx);
         refresh(st, id);
         forget(st, &origin, id, sent);
     } else if let Some(origin) = st.kept() {
+        edit::drop_quote(st, &origin, id);
         attach::sent_closed(st, &draft_key(&origin, id), files);
         forget(st, &origin, id, sent);
     }
@@ -1096,6 +1161,9 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
         rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()), at);
     }
     t.before = t.draft.text.clone();
+    if t.editing.is_some() {
+        return edit::keep(st, id);
+    }
     let words = rich::to_markdown(&t.draft);
     let (key, pills) = (draft_key(&t.origin, id), rich::pills(&t.draft));
     mac_box::keep_pills(st, &key, &words, pills);
@@ -1279,7 +1347,7 @@ pub(super) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
 
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
 /// the same writer within five minutes.
-fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
+fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit, phone: bool) -> El {
     let key = format!("post-{}", p.id);
     if p.kind == "event" {
         return col().key(key).w_full().py(4.0).child(
@@ -1327,6 +1395,9 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
         (Read::Ready(thread), Some(q)) => (cards::question(t, thread, p, q, k), false),
         _ => body(t, p, k),
     };
+    if p.edited {
+        said = said.child(history::mark(t.id, p.id, k, phone));
+    }
     if let Some(c) = super::owner_cards::controls(t, p, k) {
         said = said.child(c);
     }
@@ -1358,7 +1429,7 @@ fn at(t: &Thread, p: &Post) -> post_actions::At {
 }
 
 /// The posts in the window, with a line for each day and runs of one writer grouped.
-fn posts(t: &Thread, shown: &[Post], k: &Kit) -> El {
+fn posts(t: &Thread, shown: &[Post], k: &Kit, phone: bool) -> El {
     let mut out = col().w_full().gap(2.0);
     let mut last: Option<&Post> = None;
     // An answer that chose an option shows on its question's card, not as a post.
@@ -1387,7 +1458,7 @@ fn posts(t: &Thread, shown: &[Post], k: &Kit) -> El {
             && last.is_some_and(|l| {
                 l.kind != "event" && l.sender == p.sender && p.at - l.at <= GROUP_MS
             });
-        out = out.child(post(t, p, grouped, k));
+        out = out.child(post(t, p, grouped, k, phone));
         last = Some(p);
     }
     out
@@ -1467,11 +1538,17 @@ fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
 fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     let id = t.id;
     let to = Target::Reply(id);
-    let field = TextArea::new(&t.draft).selection_color(crate::ui::theme::selection(k))
+    let editing = t.editing.is_some();
+    let (placeholder, label) = match editing {
+        true => ("Edit your post".to_owned(), "Edit your post"),
+        false => (bar::placeholder(t, device.phone), "Reply"),
+    };
+    let field = TextArea::new(&t.draft)
+        .selection_color(crate::ui::theme::selection(k))
         .auto_grow(2, 64)
         .width(None)
-        .placeholder(bar::placeholder(t, device.phone))
-        .label("Reply")
+        .placeholder(placeholder)
+        .label(label)
         .return_inserts_newline(cfg!(target_os = "ios"))
         .on_edit(edits(id))
         .on_change(move |st: &mut State, _: &mut Tx| keep_draft(st, id))
@@ -1501,7 +1578,8 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
                 .key("unsaved"),
         );
     }
-    if let Some(line) = t.said() {
+    out = out.children(edit::head(t, k));
+    if !editing && let Some(line) = t.said() {
         out = out.child(
             text(line)
                 .font(k.ty.small)
@@ -1510,29 +1588,42 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
                 .key("send-error"),
         );
     }
-    if let Some(line) = quoted(t, k) {
+    if !editing && let Some(line) = quoted(t, k) {
         out = out.child(line);
     }
     out = out.children(mention::panel(t, k));
-    let chips = attach::chips(&t.files, to, t.sending, k);
+    // The draft's files wait with it while the box holds an edit.
+    let chips = match editing {
+        true => None,
+        false => attach::chips(&t.files, to, t.sending, k),
+    };
     let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
     // Send sends the reply only: a picked option is answered by its card's own Send answer.
-    let ready = !t.sending && !t.checking() && !empty;
+    let ready = match editing {
+        true => edit::ready(t),
+        false => !t.sending && !t.checking() && !empty,
+    };
     if device.phone {
         return out.child(super::phone_box::reply(t, field, chips, ready, device, k));
     }
     out = out.children(chips);
-    let send = super::icons::send("Send")
-        .disabled(!ready)
-        .on_press(move |st: &mut State| send(st, id))
-        .build(k)
-        .key("send");
+    let press = move |st: &mut State| send(st, id);
+    let button = match editing {
+        true => rune_kit::Button::new("Save")
+            .variant(rune_kit::ButtonVariant::Contrast)
+            .disabled(!ready)
+            .on_press(press)
+            .build(k),
+        false => super::icons::send("Send").disabled(!ready).on_press(press).build(k),
+    };
+    let button = button.key("send");
     let parts = mac_box::Parts {
         to,
         edit: &t.draft,
         field,
-        send,
+        send: button,
         sending: t.sending,
+        attach: !editing,
     };
     out.child(mac_box::view(parts, device, k))
 }
@@ -1550,7 +1641,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .child(top(ready, k));
     content = match &t.read {
         Read::Ready(thread) => content
-            .child(posts(t, window(t, &thread.posts), k))
+            .child(posts(t, window(t, &thread.posts), k, device.phone))
             .children(newer(t, k)),
         Read::Loading => content.child(
             text("Loading")

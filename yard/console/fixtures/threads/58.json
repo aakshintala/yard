@@ -74,11 +74,13 @@
   "reading": [],
   "root_text": "Fixed by pinning the time zone.",
   "root_more": false,
+  "root_edited": false,
   "root_files": [],
   "repliers": [],
   "unread": false,
   "reactions": [],
   "activity": [],
   "direct_in": null,
-  "direct_role": null
+  "direct_role": null,
+  "direct_split": false
 }

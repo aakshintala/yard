@@ -96,9 +96,10 @@ fn direct_snapshot(
         .into_iter()
         .map(|row| {
             let root = row.topic.root.id;
-            (
+            Ok((
                 root,
                 Thread {
+                    split_role: store.split_direct_role(root)?,
                     topic: without_events(row.topic),
                     work: None,
                     key: row.key,
@@ -109,9 +110,9 @@ fn direct_snapshot(
                     standing: None,
                     inside: false,
                 },
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<_, StoreError>>()?;
     let topics = roots
         .into_iter()
         .map(|root| {

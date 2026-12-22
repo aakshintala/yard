@@ -167,11 +167,13 @@
   ],
   "root_text": "Create the 22 eval repos now?",
   "root_more": false,
+  "root_edited": false,
   "root_files": [],
   "repliers": [],
   "unread": true,
   "reactions": [],
   "activity": [],
   "direct_in": null,
-  "direct_role": null
+  "direct_role": null,
+  "direct_split": false
 }

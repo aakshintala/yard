@@ -1203,6 +1203,28 @@ mod tests {
         assert_eq!(shared.slots(&host).in_use(), 0);
     }
 
+    /// t-1350: `yard slot run` takes again when a take's answer is lost. The
+    /// slot that answer granted is claimed by no guard, so it is held no
+    /// longer than its claim deadline.
+    #[test]
+    fn a_slot_granted_in_a_lost_answer_goes_to_the_next_take_past_its_claim_deadline() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(1);
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        let zero = Duration::ZERO;
+        let again = || take(&config, &store, &shared, id, &job, zero, &mut never()).unwrap();
+        let lost = again();
+        let lost = lost.value["key"].as_str().unwrap();
+        assert!(again().value["held"].is_string(), "held until the deadline");
+        // The claim deadline falls due.
+        shared.slots(&host).lend(lost, Duration::ZERO);
+        let next = again();
+        assert!(next.value["key"].is_string(), "{:?}", next.value);
+        assert_eq!(shared.slots(&host).in_use(), 1);
+    }
+
     #[test]
     fn a_hold_is_kept_as_taken_and_dropped_as_freed() {
         let config = config(Path::new("/tmp/yard-none"));
