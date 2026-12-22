@@ -475,8 +475,8 @@ fn claude_gets_each_owner_message_as_its_own_user_message() {
     );
 }
 
-/// A further attempt resumes a session that holds the owner's messages, so
-/// it does not give them again.
+/// A further attempt resumes a session that was seen to take the owner's
+/// message, so it does not give it again.
 #[test]
 fn a_retried_attempt_does_not_repeat_the_owner_messages() {
     let _serial = serial();
@@ -484,7 +484,7 @@ fn a_retried_attempt_does_not_repeat_the_owner_messages() {
     script(
         &dir,
         1,
-        "take\nunasked\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"error\",\
+        "m=$prompt\nreplay\nunasked\ntake\nreplay\nprintf '%s\\n' '{\"type\":\"result\",\"subtype\":\"error\",\
          \"is_error\":true,\"api_error_status\":500,\"num_turns\":0,\
          \"result\":\"overloaded\",\"session_id\":\"s-1\"}'\ncat >/dev/null\n",
     );
@@ -504,6 +504,50 @@ fn a_retried_attempt_does_not_repeat_the_owner_messages() {
     assert_eq!(texts(&dir, "2.stdin").len(), 1);
     assert!(!texts(&dir, "2.stdin")[0].contains("Yes, go."));
     assert_eq!(std::fs::read_to_string(dir.join("2.rest")).unwrap(), "");
+}
+
+/// An attempt that ends on a provider error before the session took every
+/// owner message: the next gives those it did not take, and only those, and
+/// again while they stay untaken.
+#[test]
+fn a_retried_attempt_gives_the_owner_messages_the_session_did_not_take() {
+    let _serial = serial();
+    let dir = fake();
+    let error = "printf '%s\\n' '{\"type\":\"result\",\"subtype\":\"error\",\
+         \"is_error\":true,\"api_error_status\":500,\"num_turns\":0,\
+         \"result\":\"overloaded\",\"session_id\":\"s-1\"}'\n";
+    script(
+        &dir,
+        1,
+        &format!("m=$prompt\nreplay\nunasked\ntake\nreplay\n{error}"),
+    );
+    // Its session takes the retry's own text, then fails too.
+    script(&dir, 2, &format!("m=$prompt\nreplay\nunasked\n{error}"));
+    script(
+        &dir,
+        3,
+        "m=$prompt\nreplay\nunasked\ntake\nreplay\nresult 'ok\\n\\nSTATUS: DONE'\n\
+         cat > \"$d/3.rest\"\n",
+    );
+    let spec = Spec {
+        owner_messages: vec!["Yes, go.".into(), "Not on Friday.".into()],
+        ..spec(&dir)
+    };
+    let mut told = Vec::new();
+    let done = harness::run(&spec, &Handle::default(), &mut |e| {
+        if let harness::Event::Told(text) = e {
+            told.push(text.clone());
+        }
+    });
+    assert_eq!(done.retries, 2);
+    assert_eq!(done.status, "DONE");
+    assert_eq!(texts(&dir, "1.read"), ["Yes, go."]);
+    let retry = harness::status::with_instruction(harness::RETRY_PROMPT);
+    assert_eq!(texts(&dir, "3.stdin"), std::slice::from_ref(&retry));
+    assert_eq!(texts(&dir, "3.read"), ["Not on Friday."]);
+    assert_eq!(std::fs::read_to_string(dir.join("3.rest")).unwrap(), "");
+    let again = format!("{retry}\n\nNot on Friday.");
+    assert_eq!(told[1..], [again.clone(), again]);
 }
 
 /// A scratch dir with a stand-in `cursor-agent`. `--version` prints a

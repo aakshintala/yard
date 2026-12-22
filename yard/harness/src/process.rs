@@ -49,7 +49,7 @@ pub(crate) fn attempt(
     let launched = match session {
         Session::Fresh(id) | Session::Resume(id) => id.to_string(),
     };
-    let mut parser = Parser::new(spec.resume.is_some()).unasked(spec.owner_messages.len());
+    let mut parser = Parser::new(spec.resume.is_some()).opening(&spec.prompt, &spec.owner_messages);
     let spawned = Command::new(&spec.program)
         .args(claude::argv(&spec.model, spec.effort.as_deref(), session))
         .args(

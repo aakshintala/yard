@@ -170,6 +170,11 @@ pub struct Parser {
     /// Messages sent without asking the model whose result line is still to
     /// come ([`prompt_lines`]).
     unasked: usize,
+    /// The run's first input, one text per message, that the stream has not
+    /// replayed yet: the session was not seen to take these.
+    unread: Vec<String>,
+    /// How many of the first input's messages are the owner's.
+    owner_messages: usize,
     /// User messages the stream replayed since last taken: the model was
     /// given them.
     given: Vec<String>,
@@ -193,12 +198,27 @@ impl Parser {
         }
     }
 
-    /// Expect `messages` messages sent without asking the model
-    /// ([`prompt_lines`]). Claude Code writes a result line for each, which
-    /// ends no turn.
-    pub fn unasked(mut self, messages: usize) -> Self {
-        self.unasked = messages;
+    /// Expect the run's first input ([`prompt_lines`]). Claude Code replays
+    /// each message as it adds it to the session, and writes a result line
+    /// for each sent without asking the model, which ends no turn.
+    pub fn opening(mut self, prompt: &str, owner_messages: &[String]) -> Self {
+        self.unasked = owner_messages.len();
+        self.owner_messages = owner_messages.len();
+        self.unread = vec![prompt.to_string()];
+        self.unread.extend_from_slice(owner_messages);
         self
+    }
+
+    /// The session took a user message. It takes them in the order they were
+    /// written, so it holds every one before this too. Space at the end is
+    /// not compared: Claude Code can add a newline to a message it joins
+    /// with the next.
+    fn took(&mut self, text: String) {
+        let same = |m: &String| m.trim_end() == text.trim_end();
+        if let Some(at) = self.unread.iter().position(same) {
+            self.unread.drain(..=at);
+        }
+        self.given.push(text);
     }
 
     /// True while a tool call the model made has no result: the tool idle
@@ -328,7 +348,7 @@ impl Parser {
             (Some("user"), _) => {
                 let replay = ev.get("isReplay").and_then(Value::as_bool) == Some(true);
                 if replay && let Some(text) = str_at(&ev, "/message/content") {
-                    self.given.push(text.to_string());
+                    self.took(text.to_string());
                 }
                 for item in ev
                     .pointer("/message/content")
@@ -353,8 +373,7 @@ impl Parser {
                             }
                         }
                         Some("text") if replay => {
-                            self.given
-                                .push(str_at(item, "/text").unwrap_or_default().to_string());
+                            self.took(str_at(item, "/text").unwrap_or_default().to_string());
                         }
                         _ => {}
                     }
@@ -422,6 +441,8 @@ impl Parser {
                 .map(|(_, usage)| *usage)
                 .unwrap_or_default(),
             clean_exit,
+            // The prompt comes first, so what is left past it is the owner's.
+            owner_unread: self.unread.len().min(self.owner_messages),
             ..Outcome::default()
         };
         let Some(r) = self.result else {
@@ -543,16 +564,40 @@ mod tests {
                 r#"{{"type":"result","is_error":false,"num_turns":{turns},"result":"{text}","session_id":"s"}}"#
             )
         };
-        let mut p = Parser::new(false).unasked(1);
+        let mut p = Parser::new(false).opening("yard", &["owner".into()]);
         p.line(&result(0, ""));
         assert!(!p.take_turn_end());
         p.line(&result(0, ""));
         assert!(p.take_turn_end(), "only one was expected");
 
-        let mut p = Parser::new(false).unasked(1);
+        let mut p = Parser::new(false).opening("yard", &["owner".into()]);
         p.line(&result(1, "asked"));
         assert!(p.take_turn_end());
         assert_eq!(p.finish(true, String::new(), None).text, "asked");
+    }
+
+    /// A replayed message was taken, and so was each before it. One Claude
+    /// Code ended with a newline of its own is still known.
+    #[test]
+    fn an_owner_message_not_replayed_is_unread() {
+        let owner = ["Yes.".to_string(), "Yes.".into(), "Not on Friday.".into()];
+        let unread = |replayed: &[&str]| {
+            let mut p = Parser::new(false).opening("yard", &owner);
+            for text in replayed {
+                let content = serde_json::json!([{"type": "text", "text": text}]);
+                let line = serde_json::json!({
+                    "type": "user", "isReplay": true, "message": {"content": content},
+                });
+                p.line(&line.to_string());
+            }
+            p.finish(false, String::new(), None).owner_unread
+        };
+        assert_eq!(unread(&[]), 3);
+        assert_eq!(unread(&["yard"]), 3);
+        assert_eq!(unread(&["yard", "Yes."]), 2);
+        assert_eq!(unread(&["yard", "Yes.", "Yes.\n"]), 1);
+        assert_eq!(unread(&["yard", "a message sent mid-run"]), 3);
+        assert_eq!(unread(&["Not on Friday."]), 0);
     }
 
     #[test]

@@ -164,6 +164,11 @@ pub struct Outcome {
     /// The tail of the harness's stderr.
     pub stderr: String,
     pub ended: Ended,
+    /// How many of [`Spec::owner_messages`], counted from the last, the
+    /// session was not seen to take. A further attempt gives them again.
+    /// Always 0 on a harness that takes one message: a turn that ran had it
+    /// whole.
+    pub owner_unread: usize,
 }
 
 /// The harnesses this crate can drive.
@@ -523,8 +528,10 @@ pub fn run_with_clock(
         reported = reported.zip(out.cost_usd).map(|(a, b)| a + b);
         estimated |= out.cost_estimated;
         session = out.session_id.clone().or(session);
-        // A further attempt resumes a session that holds them already.
-        attempt.owner_messages.clear();
+        // A further attempt resumes a session that holds the owner's
+        // messages it was seen to take: only the others are given again.
+        let read = (attempt.owner_messages.len()).saturating_sub(out.owner_unread);
+        attempt.owner_messages.drain(..read);
         if retries < MAX_RETRIES && !handle.stopping() && retryable(&out, retried_401) {
             retried_401 |= out.api_error_status == Some(401);
             retries += 1;
