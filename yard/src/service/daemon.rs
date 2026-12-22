@@ -219,7 +219,7 @@ pub(super) fn configured_build_cap(config: &Config) -> Result<u32, ServiceError>
 #[derive(Debug, Parser)]
 #[command(
     name = "yardd",
-    version,
+    version = env!("YARD_VERSION"),
     about = "The yard service: owns the database, serves the CLI, launches passes"
 )]
 pub(super) struct Args {
