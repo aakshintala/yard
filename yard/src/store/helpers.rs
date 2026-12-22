@@ -199,6 +199,15 @@ impl Store {
             .ok_or_else(|| StoreError::Activation(format!("no helper job {}", id.0)))
     }
 
+    /// Keys of jobs that ended strictly before the retention cutoff.
+    pub fn jobs_ended_before(&self, before: Timestamp) -> Result<Vec<String>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT key FROM jobs WHERE ended_at < ?1")?;
+        let rows = statement.query_map([before.0], |row| row.get(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// The helper jobs of `activation`, oldest first; only those still
     /// running when `running`.
     pub fn helpers(&self, activation: i64, running: bool) -> Result<Vec<Helper>, StoreError> {

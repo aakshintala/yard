@@ -783,7 +783,10 @@ pub(crate) fn reads_only(command: &Command) -> bool {
             matches!(command, FileCommand::Get { .. } | FileCommand::Read { .. })
         }
         Command::Job { command } => {
-            matches!(command, JobCommand::Show { .. } | JobCommand::Wait { .. })
+            matches!(
+                command,
+                JobCommand::Show { .. } | JobCommand::Wait { .. } | JobCommand::Output { .. }
+            )
         }
         Command::Milestone { command } => matches!(command, MilestoneCommand::List { .. }),
         Command::Lesson { command } => matches!(command, LessonCommand::List { .. }),
