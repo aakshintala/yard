@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, params};
 use serde_json::{Value, json};
 
 use super::{EventRow, Hold, Moved, NewTicket, Store, StoreError, Ticket, TicketState};
-use crate::types::{TicketId, Timestamp};
+use crate::types::{CommitSha, TicketId, Timestamp};
 
 /// The close reason of a ticket whose sighting hold lasted the repo's
 /// `quiet_close` days and base-branch runs.
@@ -23,7 +23,9 @@ pub const TICKET_REOPENED: &str = "ticket.reopened";
 /// finished, opens the ticket again (move.md section 4a). Or, on an open
 /// ticket with no close asked for that `test`'s flake ticket closed into, or
 /// that main's quarantine directory names `test` under, a sighting of `test`,
-/// which files nothing (t-978); a sighting of a test main's quarantine names
+/// which files nothing (t-978). A sighting on a head without the merged fix
+/// carries `commit` and `lacks_fix: true` and does not reopen the ticket.
+/// A sighting of a test main's quarantine names
 /// also carries `quarantine: true` (the failure groups read only that as the
 /// quarantine's ticket). Written by `Store::file_seen_before`,
 /// `Store::file_seen_unless_quarantined` and `Store::reopen_failed_flakes`;
@@ -47,6 +49,59 @@ pub struct SightingHeld {
 }
 
 impl Store {
+    /// The merged fix of this test's current flake-ticket run, if any.
+    pub fn merged_fix(
+        &self,
+        repo: &str,
+        test: &str,
+    ) -> Result<Option<(TicketId, CommitSha)>, StoreError> {
+        let Some(ticket) = self.flake_ticket_in(repo, test)? else {
+            return Ok(None);
+        };
+        if self.filed_as_host(ticket, test)? {
+            return Ok(None);
+        }
+        let events = self.events(ticket)?;
+        let start = events
+            .iter()
+            .rposition(|event| event.name == TICKET_REOPENED)
+            .map_or(0, |i| i + 1);
+        let run = &events[start..];
+        if last_close_reason(run).as_deref() == Some(QUIET) {
+            return Ok(None);
+        }
+        Ok(run
+            .iter()
+            .rev()
+            .find(|event| event.name == "merge.done")
+            .and_then(|event| event.payload.get("commit").and_then(Value::as_str))
+            .map(|commit| (ticket, CommitSha(commit.to_string()))))
+    }
+
+    /// Record a pre-fix sighting once, without reopening or filing a ticket.
+    pub fn note_lacks_fix(
+        &self,
+        ticket: TicketId,
+        test: &str,
+        on: TicketId,
+        commit: &CommitSha,
+    ) -> Result<(), StoreError> {
+        let seen = self.events(ticket)?.iter().any(|event| {
+            event.name == FLAKE_SIGHTED
+                && event.payload["test"] == test
+                && event.payload["on"] == on.to_string()
+                && event.payload["commit"] == commit.0
+                && event.payload["lacks_fix"] == true
+        });
+        if !seen {
+            self.append_event(
+                ticket,
+                FLAKE_SIGHTED,
+                &json!({"test": test, "on": on, "commit": commit, "lacks_fix": true}),
+            )?;
+        }
+        Ok(())
+    }
     /// File `new` as the capture ticket of `parent`, filed by `by`, and in
     /// the same transaction append `capture.filed` and `unparked` to the
     /// parent and put its `sighting` hold. `check` reads the parent's record
@@ -298,6 +353,17 @@ impl Store {
         on: TicketId,
         failed: &[String],
     ) -> Result<Vec<TicketId>, StoreError> {
+        self.reopen_failed_flakes_with_lacks(on, failed, &CommitSha(String::new()), &[])
+    }
+
+    /// As `reopen_failed_flakes`, preserving sightings from heads lacking a fix.
+    pub fn reopen_failed_flakes_with_lacks(
+        &self,
+        on: TicketId,
+        failed: &[String],
+        commit: &CommitSha,
+        lacks: &[String],
+    ) -> Result<Vec<TicketId>, StoreError> {
         self.joined(|| {
             let repo = self.ticket(on)?.repo;
             let mut opened = Vec::new();
@@ -307,6 +373,10 @@ impl Store {
                     continue;
                 };
                 if known == on {
+                    continue;
+                }
+                if lacks.iter().any(|name| name == test) {
+                    self.note_lacks_fix(known, test, on, commit)?;
                     continue;
                 }
                 if self.reopen_sighted(known, test, on)? {
@@ -438,24 +508,27 @@ impl Store {
         Ok(from.is_some_and(|from| from == id.to_string()))
     }
 
-    /// Open `ticket` again when it has just closed, for any reason, and a
-    /// flake was sighted after that close was asked for (move.md, section
-    /// 4a: a sighting that arrives while the close is running opens the
-    /// ticket once the close has finished). A [`QUIET`] close opens as a
-    /// quiet reopen; any other as [`Store::reopen_sighted`] does, naming the
-    /// last sighting. Returns whether it did.
+    /// Open `ticket` again when it has just closed and a flake was sighted
+    /// after this run's close request or merge, excluding pre-fix sightings.
+    /// A previous reopening also bounds the current run (move.md section 4a).
+    /// A [`QUIET`] close opens as a quiet reopen; any other as
+    /// [`Store::reopen_sighted`] does, naming the last sighting. Returns whether it did.
     pub fn reopen_if_sighted_in_close(&self, ticket: TicketId) -> Result<bool, StoreError> {
         if self.ticket(ticket)?.state != TicketState::Closed {
             return Ok(false);
         }
         let events = self.events(ticket)?;
-        let asked = events
+        let run_start = events
             .iter()
-            .rposition(|event| event.name == "close.requested");
+            .rposition(|event| event.name == "ticket.reopened")
+            .map_or(0, |at| at + 1);
+        let boundary = events[run_start..]
+            .iter()
+            .position(|event| matches!(event.name.as_str(), "close.requested" | "merge.done"));
         let sighted = events
             .iter()
-            .skip(asked.map_or(0, |at| at + 1))
-            .rfind(|event| event.name == FLAKE_SIGHTED);
+            .skip(run_start + boundary.map_or(0, |at| at + 1))
+            .rfind(|event| event.name == FLAKE_SIGHTED && event.payload["lacks_fix"] != true);
         let Some(sighted) = sighted else {
             return Ok(false);
         };

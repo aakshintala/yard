@@ -2,7 +2,14 @@
 
 yardd runs as a systemd system unit, so it starts at boot with nobody logged in. These steps are for yardd's host (Linux). Run them from the `yard/` directory of a checkout. `owner/name` stands for each repo yard serves; repeat its steps per repo.
 
+The optional helper `yard-update` ([UPDATE.md](UPDATE.md)) fetches a verified CI
+build and installs, confirms or undoes it when a request file asks. The manual
+steps here work with or without it. One command installs it, under "The update
+helper" below.
+
 ## 1. Binaries and briefs
+
+Each successful main push of the `yard` workflow keeps `yard-release-linux` (Linux x86-64) and `yard-release-macos` (macOS arm64) for 30 days. Each artifact contains both binaries and their briefs. The Linux binaries are built for `x86_64-unknown-linux-gnu`, the target the test suite uses, on Ubuntu 22.04. CI checks that neither binary needs a glibc symbol version above 2.35, so they run on any host with glibc 2.35 or newer, and the job fails and names the version if one does. The manual install below still builds the picked commit.
 
 Build the commit `yard deploy pick` prints, never main's head as it stands: main's head may hold code no full run has passed (`docs/design/worker.md`, section 9a). Run the steps as one script with `bash -eu`, so a refused pick, a failed checkout or a failed build stops everything after it: nothing is built or installed from a checkout the pick did not name.
 
@@ -514,11 +521,12 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
 
 3. Xcode. Install the command-line tools, or Xcode for the iOS target that `host_checks` builds, and accept its licence once for every user: `sudo xcodebuild -license accept`. `yard-lane` needs no membership in `_developer`: no lane debugs or signs.
 
-4. The lane user's toolchain, as `yard-lane`. rustup without its profile edits; `app/` and `yard/` pin their toolchains in `rust-toolchain.toml`, and rustup fetches each, with its targets, on first use:
+4. The lane user's toolchain, as `yard-lane`. Install rustup without its profile edits. The app pin in `app/rust-toolchain.toml` is channel `1.99.1`; rustup installs a pinned toolchain on first use, not its non-host targets. Install this pinned toolchain with the iOS target and the app's components. When that pin moves, run the command again with the new version:
 
    ```sh
    curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/rustup-init.sh
    sudo -u yard-lane -H sh /tmp/rustup-init.sh -y --no-modify-path --profile minimal
+   sudo -u yard-lane -H sh -c '"$HOME/.cargo/bin/rustup" toolchain install 1.99.1 --profile minimal --component clippy,rustfmt --target aarch64-apple-ios'
    sudo -u yard-lane -H tee /var/lib/yard-lane/.zprofile >/dev/null <<'SH'
    export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:/usr/sbin:/usr/bin:/bin"
    SH
@@ -605,7 +613,7 @@ The owner does these steps by hand. They are not the team's (the keep list): sud
    sudo launchctl bootstrap system /Library/LaunchDaemons/dev.yard.worker.plist
    ```
 
-   All three start at boot with nobody logged in. To restart one after a change, `sudo launchctl kickstart -k system/dev.yard.worker` (or `dev.yard.runner` or `dev.yard.fiber-hub`); jobs keep running through a worker or runner restart. After an edit to a plist, `bootout` and `bootstrap` it again. The hub logs to `/var/lib/yard-lane/log/fiber-hub.log`. After a Fiber update, restart this hub through launchd: Fiber's updater manages its own login service, not this daemon. The runner refuses to start while it can read the token or write the lease (`yard runner --confined`); `/var/lib/yard-lane/log/runner.log` names what it found.
+   All three start at boot with nobody logged in. To restart one after a change, `sudo launchctl kickstart -k system/dev.yard.worker` (or `dev.yard.runner` or `dev.yard.fiber-hub`); jobs keep running through a worker or runner restart. After an edit to a plist, `bootout` and `bootstrap` it again. The runner's and the worker's ask the update helper's gate first, when it is installed ("The update helper", above). The hub logs to `/var/lib/yard-lane/log/fiber-hub.log`. After a Fiber update, restart this hub through launchd: Fiber's updater manages its own login service, not this daemon. The runner refuses to start while it can read the token or write the lease (`yard runner --confined`); `/var/lib/yard-lane/log/runner.log` names what it found.
 
 10. Check. Start a job on the Mac first: the script fails while none runs. It checks that both daemons run, as their own users, that every running job runs as `yard-lane`, and that `yard-lane`, with a job's groups (primary group `yard-worker`), cannot list the owner's home, read the owner's login Keychain file, read the worker's token or write the lease. Before any refusal probes, the lane must be able to list its tmp folder and clones; a failed identity switch cannot count as confinement. The clones and worktrees paths come from the selected worker config (the default is `/etc/yard/worker.toml`), defaulting to `/var/lib/yard-lane/clones` and `/var/lib/yard-lane/worktrees`. A protected path that does not exist is a `FAIL`, not a refusal, and so is a home `dscl` does not name. With `--store <dir>`, name yardd's config folder: the lane must not be able to list it or read its `yard.db` (a private parent directory is sufficient). A missing store or database fails; without `--store`, that check is skipped. With `--app`, it also runs `cargo test --locked --lib` in `app/` as `yard-lane`:
 
@@ -904,6 +912,62 @@ A stop kills running passes; the next start reruns them. Install the unit file t
 
 When the new build has a migration the old one does not know, `yardd` first writes a copy of the database to `[service] backup_dir`, named `yard-before-<last applied migration>-<UTC time>.db`, then migrates. A store too old for the new build (contracts.md, Migrations: older than its `0000_baseline`) is refused, its schema and records unchanged: open it first with a build from before that squash. The time, `YYYYMMDDTHHMMSSZ`, makes each attempt's copy a new file, so no copy is overwritten. Restore the newest copy. An upgrade that was interrupted and retried leaves a copy of the half-migrated database, which the old binary refuses; if it does, restore the next newest. If the copy cannot be written, `yardd` does not start and the database is untouched. A migrated database is refused by the old binary, so to go back to the old build, restore this copy (below) as well as installing the old binaries. `backup_keep` also keeps only the newest that many of these copies, counted apart from the hourly backups. The `yard` CLI makes the same copy if it is the first to open the database after an upgrade, so start `yardd` before any lane user runs `yard`.
 
+### The update helper
+
+Install it once per host, after the host's users, binaries and services, from the `yard/` directory of a checkout:
+
+```sh
+sudo sh deploy/install-update-helper.sh yardd owner/name   # yardd's host
+sudo sh deploy/install-update-helper.sh lane owner/name    # a lane host, Linux or macOS
+```
+
+On a Mac set up before the helper existed, first install this checkout's runner and worker plists and `bootout` and `bootstrap` both (section 11, step 9): the script refuses plists that do not ask the helper's gate.
+
+It ends with `The helper would accept this host.`, or names what to mend and exits 1. Mend it and run the same command again. A later run also updates the helper and its units from a newer checkout. It never replaces an existing config: it says it kept it and prints what differs. From their next start, yardd, the worker and the runner stay down while an install is neither finished nor undone; their log then names the command that retries it.
+
+The script writes the config, `/etc/yard-update.json`, root's, mode 0600, on each host that has `yard-update` ([UPDATE.md](UPDATE.md) says what each key is). Edit it only where a host differs from these. `request_uid` is the number `id -u` prints for `yard` on yardd's host and for `yard-worker` on a lane host. List the services in the order they start.
+
+yardd's host, here one that also runs jobs. The script leaves out the worker and the runner when their units are not installed:
+
+```json
+{
+  "repo": "owner/name",
+  "request_uid": 123,
+  "platform": "linux",
+  "binaries": "/usr/local/bin",
+  "briefs": "/usr/local/share/yard/briefs",
+  "services": ["yardd.service", "yard-runner.service", "yard-worker.service"],
+  "store": "/var/lib/yard/yard.db",
+  "socket": "/run/yard/yardd.sock"
+}
+```
+
+A Linux lane host:
+
+```json
+{
+  "repo": "owner/name",
+  "request_uid": 123,
+  "platform": "linux",
+  "binaries": "/usr/local/bin",
+  "briefs": "/usr/local/share/yard/briefs",
+  "services": ["yard-runner.service", "yard-worker.service"]
+}
+```
+
+A Mac lane host:
+
+```json
+{
+  "repo": "owner/name",
+  "request_uid": 456,
+  "platform": "macos",
+  "binaries": "/usr/local/bin",
+  "briefs": "/usr/local/share/yard/briefs",
+  "services": ["dev.yard.runner", "dev.yard.worker"]
+}
+```
+
 ## Restore
 
 To put the database back to a backup: the `yard-before-*.db` copy from an upgrade, or one of the hourly `yard-<unix time>.db` files.
@@ -933,6 +997,27 @@ It runs `read`, `ticket show`, `ticket list`, `journal list` and `journal show`,
 The caller's token is found as for any command (`YARD_TOKEN`, `YARD_TOKEN_FILE` or `[client] token_file`) and must be a live role token in the copy itself: a token issued after the copy was taken is refused. The role sees what it sees through `yardd`, its own journal lines and no other's. The copy must be readable by the user running the command: `backup_dir` is `yard`'s own, mode 0700, so a role reads a pushed copy (`daily/` or `weekly/` at a `backup_push` destination) or one copied to it. The rules are in contracts.md (Migrations, "Reading a copy").
 
 ## Uninstall
+
+The update helper goes first, if it is installed. On Linux its drop-ins go with it, because a service that still has one does not start without the helper:
+
+```sh
+sudo systemctl disable --now yard-update.path yard-update-boot.service
+sudo rm /etc/systemd/system/yard-update.path /etc/systemd/system/yard-update.service \
+  /etc/systemd/system/yard-update-boot.service /etc/systemd/system/*.service.d/yard-update.conf
+sudo systemctl daemon-reload
+sudo rm /usr/local/sbin/yard-update /etc/yard-update.json
+sudo rm -r /var/lib/yard-update
+```
+
+On a Mac:
+
+```sh
+sudo launchctl bootout system/dev.yard.update
+sudo rm /Library/LaunchDaemons/dev.yard.update.plist /usr/local/sbin/yard-update /etc/yard-update.json
+sudo rm -r /var/lib/yard-update
+```
+
+The rest, on Linux:
 
 ```sh
 sudo systemctl disable --now yard-worker yard-runner yardd

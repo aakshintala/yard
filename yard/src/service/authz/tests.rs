@@ -239,6 +239,7 @@ fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
         "example/widgets",
     ];
     let wait = ["job", "wait", "7"];
+    let output = ["job", "output", "7"];
     let kill = ["job", "kill", "7"];
     // A start is a role's here; yardd holds it to an activation or the
     // chief, and `--edit` to the chief (t-1211). A wait or kill is its
@@ -247,8 +248,9 @@ fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
     row(&run, &facts, "--yyy----");
     row(&edit, &facts, "--yyy----");
     row(&wait, &facts, "-yyyy----");
+    row(&output, &facts, "-yyyy----");
     row(&kill, &facts, "-yyyy----");
-    for args in [&run[..], &edit, &wait, &kill] {
+    for args in [&run[..], &edit, &wait, &output, &kill] {
         assert!(always_applied(&command(args)));
     }
 }
@@ -277,6 +279,8 @@ fn the_owner_token_runs_its_jobs_and_reads_and_writes_nothing_else() {
             "cargo test",
         ],
         &["job", "wait", "7"],
+        &["job", "output", "7"],
+        &["job", "output", "7", "--file", "stdout"],
         &["job", "kill", "7"],
         &["token", "rotate"],
         &["ticket", "show", "t-1"],
@@ -961,6 +965,7 @@ fn a_read_only_token_is_contents_read_for_every_actor_that_gets_a_token() {
         Actor::Identity("lane:t-1".to_string()),
         Actor::Identity("worker:mac".to_string()),
         Actor::Identity("worker:review".to_string()),
+        Actor::Identity("role:surveyor".to_string()),
     ] {
         assert_eq!(
             gh_token_permissions(&actor, false, true, config),
@@ -1020,7 +1025,7 @@ fn a_workflows_token_is_for_the_grant_holder_only() {
     row(
         &["gh-token", "--repo", "o/r", "--workflows"],
         &facts,
-        "----y----",
+        "---------",
     );
     let config = config();
     let switchyard = Actor::Identity("role:switchyard".to_string());
@@ -1030,7 +1035,9 @@ fn a_workflows_token_is_for_the_grant_holder_only() {
     assert!(held.get("administration").is_none());
     assert_eq!(
         gh_token_permissions(&switchyard, false, false, config),
-        None
+        Some(
+            serde_json::json!({"contents":"write", "pull_requests":"write", "issues":"write", "actions":"write", "checks":"read", "statuses":"read"})
+        )
     );
     for actor in [
         Actor::Admin,
@@ -1048,6 +1055,109 @@ fn a_workflows_token_is_for_the_grant_holder_only() {
                 .is_none_or(|set| set.get("workflows").is_none())
         );
     }
+}
+
+#[test]
+fn role_github_tokens_are_scoped_to_named_repos_and_the_chief() {
+    let mut config = config().clone();
+    let template = config.repos.values().next().unwrap().clone();
+    config.repos.clear();
+    let mut repo = template.clone();
+    repo.role = Some("surveyor".into());
+    repo.import.triage = Some("flywheel".into());
+    repo.second_review = Some(crate::config::SecondReview {
+        role: "switchyard".into(),
+        paths: vec![],
+        check_paths: vec![],
+    });
+    config.repos.insert("o/named".into(), repo);
+    let mut other = template;
+    other.role = None;
+    other.import.triage = None;
+    other.second_review = None;
+    config.repos.insert("o/other".into(), other);
+    let mut chief = config.role("chief");
+    chief.chief = true;
+    config
+        .roles
+        .get_or_insert_default()
+        .insert("chief".into(), chief);
+    let exact = serde_json::json!({"contents":"write", "pull_requests":"write", "issues":"write", "actions":"write", "checks":"read", "statuses":"read"});
+    for role in ["surveyor", "flywheel", "switchyard"] {
+        let actor = Actor::Identity(format!("role:{role}"));
+        assert_eq!(
+            authorize(
+                &actor,
+                &command(&["gh-token", "--repo", "o/named"]),
+                &holding(),
+                &config
+            ),
+            Ok(())
+        );
+        let error = authorize(
+            &actor,
+            &command(&["gh-token", "--repo", "o/other"]),
+            &holding(),
+            &config,
+        )
+        .unwrap_err();
+        assert!(error.0.contains("o/other"));
+        assert_eq!(
+            gh_token_permissions(&actor, false, false, &config),
+            Some(exact.clone())
+        );
+        assert_eq!(
+            gh_token_permissions(&actor, false, true, &config),
+            Some(serde_json::json!({"contents":"read"}))
+        );
+    }
+    let chief = Actor::Identity("role:chief".into());
+    assert_eq!(
+        authorize(
+            &chief,
+            &command(&["gh-token", "--repo", "o/other"]),
+            &holding(),
+            &config
+        ),
+        Ok(())
+    );
+    assert!(
+        authorize(
+            &chief,
+            &command(&["gh-token", "--repo", "o/missing"]),
+            &holding(),
+            &config
+        )
+        .is_err()
+    );
+    let holder = Actor::Identity("role:switchyard".into());
+    assert_eq!(
+        authorize(
+            &holder,
+            &command(&["gh-token", "--repo", "o/named", "--workflows"]),
+            &holding(),
+            &config
+        ),
+        Ok(())
+    );
+    assert!(
+        authorize(
+            &holder,
+            &command(&["gh-token", "--repo", "o/other", "--workflows"]),
+            &holding(),
+            &config
+        )
+        .is_err()
+    );
+    assert!(
+        authorize(
+            &chief,
+            &command(&["gh-token", "--repo", "o/other", "--workflows"]),
+            &holding(),
+            &config
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -1542,6 +1652,7 @@ fn a_slot_helper_token_runs_builds_and_reads_and_writes_nothing() {
         &["activation", "cost", "--days", "1"][..],
         &["file", "read", "1", "--offset", "0", "--length", "1"][..],
         &["job", "wait", "7"][..],
+        &["job", "output", "7"][..],
         &["owner", "list"][..],
         &["pipeline", "check", "p.toml"][..],
         &["topic", "list", "--between", "roles"][..],
@@ -1607,4 +1718,13 @@ fn an_entry_is_written_by_its_scopes_role_or_the_owner_and_read_by_anyone() {
             assert!(always_applied(&command(&args)), "{args:?}");
         }
     }
+}
+
+#[test]
+fn post_edits_are_author_writes_under_every_enforcement_mode() {
+    let args = [
+        "edit", "1", "--at", "1", "--by", "surveyor", "--text", "changed",
+    ];
+    row(&args, &Fixed::default(), "yyyyy----");
+    assert!(always_applied(&command(&args)));
 }

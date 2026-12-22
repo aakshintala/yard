@@ -165,6 +165,8 @@ pub fn is_annotation(name: &str) -> bool {
         super::REVIEW_PASS_FENCED,
         super::REVIEW_ASKED_AGAIN,
         "findings.cause_set",
+        "pr.observed_closed",
+        "pr.observed_open",
     ]
     .contains(&name)
 }
@@ -1026,6 +1028,8 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            revision: 1,
+            edited: false,
         })?;
         self.fire_on_post(&post)?;
         Ok(post)

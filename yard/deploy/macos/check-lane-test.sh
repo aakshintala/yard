@@ -10,10 +10,23 @@ eval "$helpers"
 # Extract by section, not the old fragile sed line numbers 42,50.
 sudo() { return 1; }
 # Simulate failure in the replacement privilege-drop mechanism too.
-perl() { return 125; }
-output=$(refuse 'lane cannot list protected path' as_lane ls /)
-unset -f perl
-case $output in FAIL*) ;; *) echo "BUG: setup failure counted as confinement"; exit 1 ;; esac
+id() { echo '450 452'; }
+perl() { echo 'cannot become yard-lane: failed; groups wanted: 450 452; found: 450' >&2; return 125; }
+for check in expect refuse; do
+  output=$($check 'lane probe' as_lane ls /)
+  case $output in *'FAIL  lane probe'*'groups wanted: 450 452; found: 450'*) ;; *) echo "BUG: $check hid setup failure: $output"; exit 1 ;; esac
+done
+unset -f perl id
+# Run the comparison inside the actual Perl probe without switching identities.
+probe=$(sed -n "/^  perl -e '/,/^  ' --/{ /^  ' --/q; /^  perl -e '/d; p; }" "$script")
+perl -e "$probe" -- --compare '450 452 12' '12 450 452'
+if perl -e "$probe" -- --compare '450 452' '450 452 12'; then exit 1; fi
+if perl -e "$probe" -- --compare '450 452' '450'; then exit 1; fi
+# Without root, guard the order and saved-ID checks in the actual probe.
+printf '%s\n' "$probe" | perl -0777 -ne '
+  /defined POSIX::setgid\(\$gid\).*?\$\) = join\(" ", \$gid, \@wanted\).*?defined POSIX::setuid\(\$uid\).*?\$> = 0;.*?can regain uid 0.*?defined POSIX::setgid\(0\).*?can regain gid 0/s
+    or die "saved-ID drop and regain checks missing or out of order\n";
+'
 for status in 0 125 126 127; do
   command_status() { return "$status"; }
   output=$(refuse probe command_status)
@@ -34,11 +47,41 @@ done
 as_lane() { return 0; }
 (failed=0; eval "$controls") >/dev/null
 
+# The pinned app toolchain must have its iOS target (use a stand-in rustup).
+target_check=$(sed -n '/^check_ios_target()/,/^}/p' "$script")
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT HUP INT TERM
+mkdir -p "$tmp/home/.cargo/bin"
+printf '%s\n' '[toolchain]' 'channel = "1.99.1"' > "$tmp/rust-toolchain.toml"
+cat > "$tmp/home/.cargo/bin/rustup" <<'RUSTUP'
+#!/bin/sh
+case ${RUSTUP_MODE:-present} in
+  present) printf '%s\n' aarch64-apple-ios ;;
+  other) printf '%s\n' x86_64-apple-darwin ;;
+  fail) exit 1 ;;
+esac
+RUSTUP
+chmod +x "$tmp/home/.cargo/bin/rustup"
+as_lane() { HOME="$tmp/home" "$@"; }
+failed=0
+eval "$target_check"
+check_ios_target "$tmp"
+[ "$failed" = 0 ]
+RUSTUP_MODE=other; export RUSTUP_MODE
+failed=0
+check_ios_target "$tmp" > "$tmp/out"
+[ "$failed" = 1 ]
+grep -F 'missing target aarch64-apple-ios' "$tmp/out" >/dev/null
+RUSTUP_MODE=fail; export RUSTUP_MODE
+failed=0
+check_ios_target "$tmp" > "$tmp/out"
+[ "$failed" = 1 ]
+grep -F 'missing target aarch64-apple-ios' "$tmp/out" >/dev/null
+unset RUSTUP_MODE
+
 # Read configured paths, preserving spaces and ignoring nested table keys.
 parser=$(sed -n '/^worker_path()/,/^clones=/{ /^clones=/!p; }' "$script")
 # Redirect only the config filename to a temporary fixture.
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT HUP INT TERM
 printf '%s\n' 'clones = "/Volumes/Lane Disk/clones" # comment' "worktrees = '/Volumes/Lane Disk/worktrees'" '[other]' 'clones = "wrong"' > "$tmp/worker.toml"
 worker_config=$tmp/worker.toml
 eval "$parser"

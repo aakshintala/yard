@@ -411,9 +411,6 @@ impl Conductor<'_> {
             };
             started.lane.news = Some(lane_news(self.store, ticket, full, session)?);
             started.lane.resume = Some(from.clone());
-            if let Some(window) = node.enter_window_tokens {
-                started.lane.compact_window_tokens = Some(window);
-            }
         }
         Ok(())
     }

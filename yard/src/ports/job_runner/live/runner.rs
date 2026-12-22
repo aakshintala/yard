@@ -344,7 +344,31 @@ impl LiveJobRunner {
             command.arg("--send-socket").arg(sends.join(key));
         }
         command.env("PATH", &self.config.path);
-        self.git_env(&mut command)?;
+        if kind == JobKind::Activation {
+            let mut git = self.git.clone();
+            git.credential_config = None;
+            git.credential_socket = false;
+            for (name, value) in git.env_at(&dir.join("gitconfig"))? {
+                match value {
+                    Some(value) => command.env(name, value),
+                    None => command.env_remove(name),
+                };
+            }
+            // Command-scope entries override even a repo-local helper. Reset
+            // the list before adding the activation's helper.
+            command.env("GIT_CONFIG_COUNT", "3");
+            command.env("GIT_CONFIG_KEY_0", "credential.https://github.com.helper");
+            command.env("GIT_CONFIG_VALUE_0", "");
+            command.env("GIT_CONFIG_KEY_1", "credential.https://github.com.helper");
+            command.env("GIT_CONFIG_VALUE_1", git.credential_helper());
+            command.env(
+                "GIT_CONFIG_KEY_2",
+                "credential.https://github.com.useHttpPath",
+            );
+            command.env("GIT_CONFIG_VALUE_2", "true");
+        } else {
+            self.git_env(&mut command)?;
+        }
         // As `model_job_env` does for the sccache start: a test's job takes
         // its wrapper from its cargo config or its order, not its caller.
         #[cfg(test)]

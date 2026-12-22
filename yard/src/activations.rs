@@ -887,6 +887,10 @@ fn start(
                                 _ => false,
                             }
                             || !store
+                                .edited_session_posts(session.id)
+                                .map_err(|error| error.to_string())?
+                                .is_empty()
+                            || !store
                                 .written_after(last.shown_seq)
                                 .map_err(|error| error.to_string())?
                                 .is_empty());
@@ -971,16 +975,26 @@ fn start(
         (Some(_), Some(hash)) => hash,
         _ => brief.fixed_record(),
     };
-    let (handle, shown, shown_event, one_line) = match resumed {
+    let fresh = resumed.is_none();
+    let (handle, shown, revisions, shown_event, one_line) = match resumed {
         Some((handle, prompt, event, one_line)) => {
             store
                 .set_activation_resumed(row.id)
                 .map_err(|error| error.to_string())?;
-            (handle, crate::brief::shown_posts(&prompt), event, one_line)
+            (
+                handle,
+                crate::brief::shown_posts(&prompt),
+                crate::brief::delivered_post_revisions(store, &prompt)
+                    .map_err(|error| error.to_string())?,
+                event,
+                one_line,
+            )
         }
         None => (
             jobs.start(&key, &spec).map_err(|error| error.to_string())?,
             brief.posts.clone(),
+            crate::brief::delivered_post_revisions(store, &spec.brief)
+                .map_err(|error| error.to_string())?,
             brief.shown_event,
             None,
         ),
@@ -996,6 +1010,9 @@ fn start(
     // Every prompt stores the point it read the store at, the fixed part
     // the session now holds and the conversation it went to.
     if let Some(session) = &session {
+        store
+            .record_post_deliveries(session.id, &revisions, fresh)
+            .map_err(|error| error.to_string())?;
         // A one-line resume showed neither the new writes nor the brief's
         // fixed part: the cursor and hash stay where the session last
         // held them, so the next boundary carries what came since.

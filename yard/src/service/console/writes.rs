@@ -41,6 +41,8 @@ pub enum Target {
     /// `POST /api/topics/{id}/title`: rename the thread.
     Title(String),
     Reply(String),
+    /// `POST /api/posts/{id}/edit`: revision-checked author text edit.
+    Edit(String),
     Answer(String),
     Note(String),
     Unpark(String),
@@ -136,6 +138,7 @@ impl Target {
             ("decisions", "retract") => Some(Target::Retract(id)),
             ("decisions", "confirm") => Some(Target::Confirm(id)),
             ("decisions", "end") => Some(Target::End(id)),
+            ("posts", "edit") => Some(Target::Edit(id)),
             ("posts", "reactions") => Some(Target::React(id)),
             _ => None,
         }
@@ -254,6 +257,27 @@ impl From<StoreError> for Refusal {
     fn from(error: StoreError) -> Refusal {
         let status = match &error {
             StoreError::NoPost(_) | StoreError::NotInTopic(_) | StoreError::NotAQuestion(_) => 404,
+            StoreError::PostRevision {
+                post,
+                revision,
+                text,
+            } => {
+                let mut refusal = Refusal::new(409, "revision");
+                refusal.fields.extend([
+                    ("post".into(), json!(post)),
+                    ("revision".into(), json!(revision)),
+                    ("text".into(), json!(text)),
+                ]);
+                return refusal;
+            }
+            StoreError::PostEdit { code, reason } => {
+                let status = match *code {
+                    "author" | "protected" => 403,
+                    "size" => 413,
+                    _ => 400,
+                };
+                return Refusal::coded(status, code, reason);
+            }
             StoreError::Settled(_) => 409,
             StoreError::NotAParty { .. } => 403,
             StoreError::BlankPost | StoreError::BlankWhy | StoreError::BadSeen(_) => 400,
@@ -702,6 +726,15 @@ pub fn run(
             whole_conversation(store, id)?;
             store.unsubscribe_topic(id, OWNER)?;
             Ok((json!({ "ok": true, "text": "Unsubscribed" }), None))
+        }
+        Target::Edit(id) => {
+            let super::post_edits::Edit { text, at } = parse(body)?;
+            let post = store.edit_post(post_id(id)?, at, OWNER, &text)?;
+            Ok((
+                json!({"ok": true, "post": post.id, "text": post.body,
+                "revision": post.revision, "edited": post.edited}),
+                None,
+            ))
         }
         Target::React(id) => {
             let Reaction { emoji } = parse(body)?;

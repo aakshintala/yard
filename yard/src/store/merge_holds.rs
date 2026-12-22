@@ -94,6 +94,13 @@ impl Store {
     /// pass left running.
     pub fn begin_merge(&self, held: Held<'_>) -> Result<Option<MergeHold>, StoreError> {
         self.while_held(held, || {
+            let by = self.open_blockers(held.ticket)?;
+            if !by.is_empty() {
+                return Err(StoreError::Blocked {
+                    ticket: held.ticket,
+                    by,
+                });
+            }
             if let Some(hold) = self.merge_hold(held.ticket)? {
                 return Ok(Some(hold));
             }
@@ -244,6 +251,28 @@ mod tests {
         store.close_ticket(id).unwrap();
         assert_eq!(store.merge_hold(id).unwrap(), None);
         assert!(store.merge_holds().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_blocker_added_before_the_merge_call_stops_the_call() {
+        let (store, _) = store();
+        let id = ticket(&store, "merging", &[]).id;
+        let blocker = ticket(&store, "blocker", &[]).id;
+        let lease = std::time::Duration::from_secs(60);
+        store.claim(id, "lane-a", lease).unwrap();
+        store.block(id, blocker).unwrap();
+        let held = Held {
+            ticket: id,
+            holder: "lane-a",
+            lease,
+        };
+        assert!(matches!(
+            store.begin_merge(held),
+            Err(StoreError::Blocked { .. })
+        ));
+        store.unblock(id, blocker).unwrap();
+        assert_eq!(store.begin_merge(held).unwrap(), None);
+        store.end_merge(id).unwrap();
     }
 
     #[test]

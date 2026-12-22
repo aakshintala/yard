@@ -302,6 +302,76 @@ fn a_worktree_where_it_was_recorded_is_located_here() {
 }
 
 #[test]
+fn reroot_at_current_main_ignores_a_stale_main_ref() {
+    let sandbox = Sandbox::new();
+    let other = sandbox.checkout("other");
+    sandbox.write(&other, "deep/main-only", "main\n");
+    sandbox.run(&other, &["add", "deep/main-only"]);
+    sandbox.run(&other, &["commit", "--quiet", "-m", "main moves"]);
+    sandbox.run(&other, &["push", "--quiet", "origin", "main"]);
+    sandbox.run(
+        &other,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/yard/t-7"],
+    );
+    let Located::Rerooted { worktree, .. } = sandbox
+        .git
+        .locate(REPO, TICKET, &elsewhere(), None, &Start::Branch)
+        .unwrap()
+    else {
+        panic!("expected reroot");
+    };
+    assert_eq!(
+        sandbox.git.changed_paths(&worktree).unwrap(),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn reroot_keeps_branch_deep_paths_after_refreshing_main() {
+    let sandbox = Sandbox::new();
+    let other = sandbox.checkout("other");
+    sandbox.write(&other, "deep/main-only", "main\n");
+    sandbox.run(&other, &["add", "deep/main-only"]);
+    sandbox.run(&other, &["commit", "--quiet", "-m", "main moves"]);
+    sandbox.run(&other, &["push", "--quiet", "origin", "main"]);
+    sandbox.write(&other, "deep/branch-only", "branch\n");
+    sandbox.run(&other, &["add", "deep/branch-only"]);
+    sandbox.run(&other, &["commit", "--quiet", "-m", "branch work"]);
+    sandbox.run(
+        &other,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/yard/t-7"],
+    );
+    let Located::Rerooted { worktree, .. } = sandbox
+        .git
+        .locate(REPO, TICKET, &elsewhere(), None, &Start::Branch)
+        .unwrap()
+    else {
+        panic!("expected reroot");
+    };
+    assert_eq!(
+        sandbox.git.changed_paths(&worktree).unwrap(),
+        ["deep/branch-only"]
+    );
+}
+
+#[test]
+fn changed_paths_fails_if_main_cannot_be_refreshed() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let missing = sandbox.root.join("missing-remote");
+    sandbox.run(
+        &worktree.path,
+        &["remote", "set-url", "origin", missing.to_str().unwrap()],
+    );
+    let error = sandbox
+        .git
+        .changed_paths(&worktree)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("fetch"), "{error}");
+}
+
+#[test]
 fn a_worktree_recorded_outside_the_roots_is_rerooted_from_its_pushed_branch() {
     let sandbox = Sandbox::new();
     let commit = pushed_and_lost(&sandbox);

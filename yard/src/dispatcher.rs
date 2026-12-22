@@ -201,8 +201,12 @@ pub struct Dispatcher {
     next_backup: Option<Duration>,
     /// When the closed wait spans were last deleted, on the same clock.
     last_span_delete: Option<Duration>,
+    /// When the output retention sweep last succeeded.
+    last_output_delete: Option<Duration>,
     /// When the watch last read, on the same clock (`watch`).
     last_watch: Option<Duration>,
+    /// Last periodic refresh of externally closed and reopened PRs.
+    last_pr_refresh: Option<Duration>,
     /// When each connected host's free-lane count last rose from 0, as the
     /// end of a tick or the watch saw it; no entry while the host is full or
     /// out of `[hosts]` (t-1235).
@@ -262,7 +266,7 @@ impl Dispatcher {
         // seen (worker.md section 6b).
         store.start_yardd_run()?;
         let started_at = clock.now().0;
-        let dispatcher = Dispatcher {
+        let mut dispatcher = Dispatcher {
             live,
             config: crate::settings::in_force(&file, &store)?,
             file,
@@ -278,7 +282,9 @@ impl Dispatcher {
             backup: None,
             next_backup: None,
             last_span_delete: None,
+            last_output_delete: None,
             last_watch: None,
+            last_pr_refresh: None,
             lanes_free_since: HashMap::new(),
             idle_pending: BTreeSet::new(),
             idle_ready: BTreeSet::new(),
@@ -291,6 +297,7 @@ impl Dispatcher {
             check_sweep_failed: BTreeSet::new(),
             started_at,
         };
+        dispatcher.delete_old_outputs(Timestamp(started_at));
         dispatcher.start_releases();
         Ok(dispatcher)
     }
@@ -541,6 +548,7 @@ impl Dispatcher {
         self.group_failures();
         self.read_hosts();
         self.read_serving();
+        self.refresh_ticket_prs();
         self.watch();
         // Idle alerts wait for the claim attempt below.
         // A harness wait on a host whose worker is not connected cannot be
@@ -575,6 +583,7 @@ impl Dispatcher {
             eprintln!("yardd: sending the owner the parks nobody acts on: {error}");
         }
         self.delete_old_saves(now);
+        self.delete_old_outputs(now);
         self.keep_session_log();
         self.delete_old_spans(now);
         self.stop_again();

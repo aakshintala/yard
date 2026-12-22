@@ -123,6 +123,49 @@ impl Conductor<'_> {
         let (job, log) = match done {
             Some(done) => (done.id, done.log.unwrap_or_default()),
             None => {
+                // Never touch a worktree an unfinished or retrying build may
+                // still own. A fresh build refreshes main before its baseline.
+                if build_baseline(&events).is_none()
+                    && self
+                        .store
+                        .unfinished_job(ticket.id, JobKind::Build)?
+                        .is_none()
+                {
+                    // An open overlap wait owns this merge until it ends.
+                    // Check it before touching the worktree or recording
+                    // another preflight head.
+                    if let Some(Position::Wait { step, on }) =
+                        self.overlap_holds(ticket.id, step)?
+                    {
+                        return Err(Halt::Wait(step, on));
+                    }
+                    let before = self.git.current_head(worktree)?;
+                    match self.git.merge_main(worktree)? {
+                        MergeMain::Merged(commit) => {
+                            self.append_new_merge(
+                                ticket.id,
+                                worktree,
+                                &before,
+                                &commit,
+                                |commit| Event::BuildMainRefreshed { commit },
+                            )?;
+                            return Ok(());
+                        }
+                        MergeMain::Conflict { main, paths } => {
+                            self.append(ticket.id, &Event::BuildMainRefreshed { commit: before })?;
+                            self.start_merge_repair(
+                                ticket.id,
+                                step,
+                                worktree,
+                                main,
+                                paths,
+                                Vec::new(),
+                            )?;
+                            return Ok(());
+                        }
+                        MergeMain::UpToDate => {}
+                    }
+                }
                 let (job, result) =
                     self.step_job(at, JobKind::Build, worktree, brief, Vec::new(), None)?;
                 (job, result.log)
@@ -454,7 +497,18 @@ impl Conductor<'_> {
             }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
-        if let Some((before, both)) = ci_repeat::repeated(facts, &failures) {
+        let lacks = self.lacks_fix(ticket, need(&facts.pushed, "a pushed commit")?, &failures)?;
+        if !lacks.is_empty() {
+            self.store.reopen_failed_flakes_with_lacks(
+                ticket.id,
+                &lacks,
+                need(&facts.pushed, "a pushed commit")?,
+                &lacks,
+            )?;
+        }
+        if lacks.is_empty()
+            && let Some((before, both)) = ci_repeat::repeated(facts, &failures)
+        {
             let short = |commit: &CommitSha| commit.0.chars().take(7).collect::<String>();
             let seen = format!(
                 "CI failed again on {} on {}, as on {} before main was merged in; \
@@ -587,7 +641,9 @@ impl Conductor<'_> {
         // A test whose flake ticket is closed has failed again, its rerun
         // included: that ticket opens again, not a new one.
         let failed: Vec<String> = new.iter().chain(&tests).cloned().collect();
-        self.store.reopen_failed_flakes(ticket.id, &failed)?;
+        let lacks = self.lacks_fix(ticket, &commit, &failed)?;
+        self.store
+            .reopen_failed_flakes_with_lacks(ticket.id, &failed, &commit, &lacks)?;
         // No `fix_ci` job to start: the failure is recorded for the failure
         // groups only, and the caller parks or fixes as before.
         if !fixes_ci {

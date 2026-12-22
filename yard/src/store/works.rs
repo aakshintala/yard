@@ -60,8 +60,8 @@ pub struct NewWork {
 }
 
 const COLUMNS: &str = "w.id, w.slug, w.name, w.scope, w.opened_by, w.keeper, w.at, \
-     w.last_at, (SELECT COUNT(*) FROM posts r WHERE r.work = w.id AND r.topic IS NULL \
-       AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})), w.hidden";
+     w.last_at, (SELECT COUNT(*) FROM topic_last l INDEXED BY topic_page_work_open WHERE l.work = w.id \
+       AND l.closed_id IS NULL), w.hidden";
 
 fn columns() -> String {
     COLUMNS.replace("{CLOSES}", CLOSES)
@@ -458,6 +458,8 @@ impl Store {
             card: None,
             card_text: None,
             card_answer: None,
+            revision: 1,
+            edited: false,
         })?;
         if let Some(tx) = tx {
             tx.commit()?;

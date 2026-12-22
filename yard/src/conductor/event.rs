@@ -341,6 +341,10 @@ pub enum Event {
         commit: CommitSha,
         what: String,
     },
+    /// A build's preflight records the clean merge, or its starting head
+    /// before a conflicted merge repair. This is not a build result.
+    #[serde(rename = "build.main_refreshed")]
+    BuildMainRefreshed { commit: CommitSha },
     /// Before the check or the push, the worktree's head was `commit`, not the
     /// head the record gives: someone committed there by hand. Or, at the
     /// merge-main step, a new head that is not a merge of main. The fold takes
@@ -1365,8 +1369,9 @@ pub enum Event {
         /// merge with no CI job proving it.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         waive_proof: bool,
-        /// `yard unpark --recheck` on a `job_failed` park at the check step:
-        /// the host, not the change, failed the check, so it runs again
+        /// `yard unpark --recheck` on a check-step `job_failed` park, or a
+        /// `host_fit` park there with a failed check on the head: the host,
+        /// not the change, failed the check, so it runs again
         /// before any repair. A pass goes on; a failure goes to the repair
         /// (parks.md section 3a).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

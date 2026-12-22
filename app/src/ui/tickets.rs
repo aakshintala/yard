@@ -1218,13 +1218,20 @@ fn body(t: &Tickets, card: f32, now: i64, k: &Kit, device: &Device) -> El {
 fn more_row(t: &Tickets, k: &Kit) -> Option<El> {
     let uid = t.uid;
     t.more_to_read().then(|| {
-        note("Loading", "tickets-more", k).on_visible(
-            move |st: &mut State, on: bool, _: &mut Tx| {
-                if on {
-                    more(st, uid);
-                }
-            },
-        )
+        // A new cursor needs a fresh visibility check after layout: the previous footer may
+        // have become visible while its page was still loading. Keep the note's public key.
+        col()
+            .key(format!(
+                "tickets-more-page-{}",
+                t.next_before.as_deref().unwrap_or("first")
+            ))
+            .child(note("Loading", "tickets-more", k).on_visible(
+                move |st: &mut State, on: bool, _: &mut Tx| {
+                    if on {
+                        more(st, uid);
+                    }
+                },
+            ))
     })
 }
 
