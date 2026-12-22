@@ -510,6 +510,23 @@ The helper, `yard-update`:
 - The helper trusts nothing else from the request. It asks GitHub itself whether the commit is among main's last 50 and green as above, and whether the artifact came from the `yard` workflow's push run on main at that commit. It compares the download's digest with the one GitHub gives. Any mismatch changes nothing and is logged.
 - It installs binaries and briefs only. When a unit, a plist, the helper or its config differs between any host's running build and the commit being deployed, `yard deploy start` says so and refuses, unless `--units-by-hand` says the hand step is done. On the Mac that step is the owner's.
 
+The helper's contract with `yardd` and the worker, all under `/var/lib/yard-update`, which is root's:
+
+| Path | Written by | Holds |
+|---|---|---|
+| `request/request.json` | `yard` on yardd's host, `yard-worker` on a lane host, who owns `request/` (mode 0700) | One request, put there by rename |
+| `builds/<commit>/` | the helper | A fetched and checked build |
+| `state.json` | the helper, mode 0600 | The installed build, the one before it, and the step of an install in progress |
+| `result.json` | the helper, by rename, mode 0644 | The last result |
+
+- A request is `{"id", "action", "commit", "token"}`. `id` is the deploy's id and a counter. An unknown or missing field refuses the request. The helper opens the file without following links, requires a plain file of the expected owner of at most 64 KB, and deletes it once read, since it holds a token. An `id` that `result.json` already names is not run again.
+- `fetch` takes `commit` and `token`, makes every check above, and leaves the build in `builds/<commit>/`. `install` takes `commit` only, and refuses one that this helper did not fetch in the last 24 hours. `previous` takes neither: it installs the build that `state.json` names as the one before. A field an action does not take is refused.
+- A result is `{"id", "action", "commit", "outcome", "reason", "running", "from", "to"}`. `outcome` is `working`, `fetched`, `installed`, `restored` or `refused`. `running` is the build now installed, and `from` and `to` are the times between which the new yardd ran unconfirmed.
+- On yardd's host, a new yardd has answered when it reports, on its local socket, the commit just installed. On a lane host, the worker and the runner must stay up for 60 seconds on the new build; if they do not, the helper puts the old build back. yardd judges by the worker's connection either way.
+- A yardd whose store says the deploy is in the yardd step, and whose `result.json` does not say `installed` or `restored` for that request, is unconfirmed, and only answers. A yardd that finds the file missing or unreadable 20 minutes after its start tells the chief and stays that way until `yard deploy stop`, which here ends the deploy and lets it work.
+- The helper also runs at boot, before yardd, the worker and the runner. An install that `state.json` shows unfinished is undone: the old build goes back, with the store's copy if a new yardd had started on the store. So a power cut leaves one whole build.
+- `yardd` decides whether a rollback is allowed (`yard deploy rollback`, above). The helper does not read the store. An old build put on a migrated store by mistake refuses to start, and the helper then restores the build it replaced.
+
 So a chief that is wrong or misled can install only code that is already on main and passed CI. Code that is not on main keeps the chief's emergency route in its charter, which this does not provide.
 
 `yard.toml` changes are not part of a deploy. A config the new build refuses is found in step 1, by running the new build's `config check`, and stops the deploy.
