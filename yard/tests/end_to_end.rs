@@ -87,6 +87,8 @@ mod ruled_parks;
 mod saved_work;
 #[path = "end_to_end/second_review_carry.rs"]
 mod second_review_carry;
+#[path = "end_to_end/slot_waits.rs"]
+mod slot_waits;
 #[path = "end_to_end/split_receipts.rs"]
 mod split_receipts;
 #[path = "end_to_end/verify_and_close.rs"]

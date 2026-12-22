@@ -106,6 +106,7 @@ mod quarantine;
 mod red_main_brief;
 mod repair;
 mod run_job;
+mod slot_wait;
 mod steps;
 mod strays;
 mod verify_resume;

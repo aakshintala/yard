@@ -162,6 +162,19 @@ fn run_with(
                 let why = answer["why"].as_str().unwrap_or_default().to_string();
                 if left() == Some(Duration::ZERO) {
                     eprintln!("{}", no_slot_line(max_wait, &why));
+                    let record = Command::Build(BuildCommand::Slot {
+                        command: SlotCommand::Waited {
+                            job: job.to_string(),
+                            cause: held.to_string(),
+                        },
+                    });
+                    match ask(record, String::new(), Some(ANSWER_GRACE)) {
+                        Err(error) => eprintln!("yard: could not record slot wait: {error}"),
+                        Ok(answer) if answer.code != 0 => {
+                            eprintln!("yard: could not record slot wait: {}", answer.text)
+                        }
+                        Ok(_) => {}
+                    }
                     return Ok(no_slot(held));
                 }
                 if said.as_ref() != Some(&why) {
@@ -1257,7 +1270,23 @@ mod tests {
         let at = std::cell::Cell::new(Duration::ZERO);
         let clock = || base + at.get();
         let mut waits = Vec::new();
+        let mut recorded = false;
         let mut ask = |command: Command, _: String, _: Option<Duration>| {
+            if let Command::Build(BuildCommand::Slot {
+                command: SlotCommand::Waited { job, cause },
+            }) = &command
+            {
+                assert_eq!(job, "job");
+                assert_eq!(cause, "full");
+                recorded = true;
+                return Ok(Output {
+                    value: serde_json::json!({ "recorded": true }),
+                    text: String::new(),
+                    code: 0,
+                    raw: false,
+                    notes: Vec::new(),
+                });
+            }
             let Command::Build(BuildCommand::Slot {
                 command: SlotCommand::Take { wait_ms, .. },
             }) = command
@@ -1267,7 +1296,7 @@ mod tests {
             waits.push(wait_ms.unwrap());
             at.set(at.get() + Duration::from_millis(wait_ms.unwrap().min(400)));
             Ok(Output {
-                value: serde_json::json!({ "held": "slots", "why": "both slots are held" }),
+                value: serde_json::json!({ "held": "full", "why": "both slots are held" }),
                 text: String::new(),
                 code: 0,
                 raw: false,
@@ -1285,12 +1314,85 @@ mod tests {
         )
         .unwrap();
         assert_eq!(output.code, 75);
-        assert_eq!(output.value["held"], "slots");
+        assert_eq!(output.value["held"], "full");
+        assert!(recorded);
         assert_eq!(waits, [1000, 600, 200]);
         assert_eq!(
             no_slot_line(1, "both slots are held"),
             "yard: no build slot within 1 s; run it again (still waiting: both slots are held)"
         );
+    }
+
+    /// A timeout on full slots must be recorded with yardd for this job,
+    /// rather than being visible only in the CLI's exit status.
+    #[test]
+    fn a_full_slot_timeout_is_reported_to_yardd() {
+        let base = Instant::now();
+        let at = std::cell::Cell::new(Duration::ZERO);
+        let clock = || base + at.get();
+        let mut calls = 0;
+        let mut ask = |command: Command, _: String, _: Option<Duration>| {
+            calls += 1;
+            if calls == 2 {
+                assert!(matches!(command, Command::Build(BuildCommand::Slot {
+                    command: SlotCommand::Waited { job, cause },
+                }) if job == "job" && cause == "full"));
+            }
+            at.set(Duration::from_secs(1));
+            Ok(Output {
+                value: serde_json::json!({ "held": "full", "why": "both slots are held" }),
+                text: String::new(),
+                code: 0,
+                raw: false,
+                notes: Vec::new(),
+            })
+        };
+        run_with(
+            "job",
+            &["true".to_string()],
+            1,
+            None,
+            &mut ask,
+            &clock,
+            &|_| {},
+        )
+        .unwrap();
+        assert!(calls > 1, "the full-slot timeout was not reported to yardd");
+    }
+
+    #[test]
+    fn a_failed_timeout_record_still_exits_75() {
+        for transport_error in [false, true] {
+            let base = Instant::now();
+            let at = std::cell::Cell::new(Duration::ZERO);
+            let mut calls = 0;
+            let mut ask = |_: Command, _: String, _: Option<Duration>| {
+                calls += 1;
+                at.set(Duration::from_secs(1));
+                if calls == 2 && transport_error {
+                    return Err(CliError::Service("record refused".to_string()));
+                }
+                Ok(Output {
+                    value: serde_json::json!({ "held": "full", "why": "both slots are held" }),
+                    text: "record refused".to_string(),
+                    code: if calls == 2 { 1 } else { 0 },
+                    raw: false,
+                    notes: Vec::new(),
+                })
+            };
+            let output = run_with(
+                "job",
+                &["true".to_string()],
+                1,
+                None,
+                &mut ask,
+                &|| base + at.get(),
+                &|_| {},
+            )
+            .unwrap();
+            assert_eq!(output.code, 75);
+            assert_eq!(calls, 2);
+        }
     }
 
     /// A take answered with a slot after the cap is given back, not run:

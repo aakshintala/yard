@@ -31,6 +31,9 @@ The rule for the conductor and for every new failure it learns to see:
 |---|---|
 | Clears with no change to the ticket, its branch or a decision: a GitHub outage, a rate limit, a host whose worker is not connected, CI still running, a red main | A wait. It holds no build slot, is retried on the dispatcher's tick, and does not count toward `pass_failed` |
 | Needs someone to change the ticket, its branch, a document or a decision | A park |
+| A job ends `blocked: environment` after `yard slot run` timed out with yardd's recorded cause `full`, still belonging to that job | A bounded build-slot wait. The job ends and frees its lane; the same step runs again when its recorded host has a free build slot, resuming the lane's session in the same worktree when possible, otherwise starting fresh from the saved work. It spends no `job.retried`, failure limit or unfinished-job retry. The ticket shows the host and `build_slot` / `full` |
+
+Build-slot waits (t-1345) are bounded separately from outages: the third consecutive full-slot ending parks `environment`, and a single wait with no free slot on its host for two hours parks at once. Both parks name the host's current slot holders, their tickets and command ages (an unclaimed hold has no command age yet). The count is per ticket across steps and heads. Only a job command claiming a build slot or an unpark clears it; seeing a free slot does not. A timeout whose last cause is anything else, including `disk`, and an environment failure with no matching timeout record still park immediately. A later timeout replaces the job and cause without resetting the count.
 
 A job that did not finish is retried once before the ticket parks. Three cases share one retry per job kind and commit:
 
@@ -61,7 +64,7 @@ A red main that lasts is work, not waiting. The `main:<repo>` alert is the repo'
 
 Amended: owner 2026-12-19, one role per repo (the alerts' default roles).
 
-Rejected: a park after a wait has lasted too long. It turns one outage into one park per waiting ticket, each needing an unpark, which is the failure this section removes.
+Rejected: a park after an outage wait has lasted too long. Parking an outage turns it into one park per waiting ticket, each needing an unpark, which is the failure this section removes. The bounded build-slot recovery above is the explicit exception, not an outage rule.
 
 ## 2. Every park has one taker
 
