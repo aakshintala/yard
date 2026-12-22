@@ -696,9 +696,9 @@ sudo -u yard-lane ls /var/lib/yard-review-run/worktrees  # Permission denied
 
 ## 13. Moving a repo's tickets onto yard
 
-A repo whose tickets live as GitHub issues run by older tools moves onto yard in one evening of ordered steps (`docs/design/move.md`, section 7). First the steps are rehearsed against a copy: the repo's real issues read into a scratch store with `--dry-run`. `<owner>/<name>` is the repo, `<role>` the name of the role running a command, and `<ticket>` the ticket the move is worked under.
+A repo whose tickets live as GitHub issues run by older tools moves onto yard in one evening of ordered steps (`docs/design/move.md`, section 7). The import runs once, with yard paused, and the roles correct its tickets before yard resumes. A repo whose import tables have never been read against real issues may be rehearsed first against a copy: its real issues read into a scratch store with `--dry-run`. Fiber's switch skips that (`move.md` section 7). `<owner>/<name>` is the repo, `<role>` the name of the role running a command, and `<ticket>` the ticket the move is worked under.
 
-### Rehearsing the switch
+### Rehearsing the switch (optional)
 
 The rehearsal reads the real repo and writes nothing to it. It makes no other call against the repo, and it uses a scratch store and a scratch config, `deploy/rehearsal.toml`, never the running store or its config. A lane's token reads only its own ticket's repo, so a role runs it, not a lane. The role reads the repo with a read-only rehearsal App, not the agents App: the agents App's key is readable by `yardd` alone (section 5), and a role is never given it.
 
@@ -768,9 +768,9 @@ Another repo's tools have their own.
 | 3 | Drain: park every running lane with its reason, pushing its branch, or let it merge | Scheduler role | The documents listed above for step 3 |
 | 4 | Write one park file per parked ticket, below | Scheduler role | None |
 | 4a | Stop launches and the issue poll, before anything else changes. A paused `yardd` polls no issue, so no ticket is made before the import maps it, and the pause survives the restart of 4b | Coordinator | `yard pause --reason "switch of <owner>/<name>"`, then `yard status` shows launching paused |
-| 4b | Take the fence off the repo, as its own step: in `/etc/yard/yard.toml`, remove `only_label` from `[repos."<owner>/<name>"]`, copy the rehearsed import and export tables into it, and make the table's `labels`, `ci_labels` and `team_logins` equal the rehearsed ones, so the import marks the same authors `outside` and carries the same labels as the dry run you read. Keep the running `check`: the rehearsal's `check = "false"` is a scratch value and is not copied. Then restart | Coordinator | `sudo systemctl restart yardd`, then `sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor` |
-| 5 | The dry run on the running store; the three roles read it and fix labels, park files or tables until it is right | Roles | `yard import github <owner>/<name> --parks <dir> --dry-run` |
-| 6 | The real import | Coordinator | `yard import github <owner>/<name> --parks <dir>` |
+| 4b | Take the fence off the repo, as its own step: in `/etc/yard/yard.toml`, remove `only_label` from `[repos."<owner>/<name>"]`, and check that its import and export tables, `labels`, `ci_labels` and `team_logins` are the reviewed ones. After a rehearsal, copy those from it, but keep the running `check`: the rehearsal's `check = "false"` is a scratch value. Then restart. `yard status` must still show launching paused | Coordinator | `sudo systemctl restart yardd`, then `sudo -u yard YARD_CONFIG=/etc/yard/yard.toml yard doctor`, then `yard status` |
+| 5 | The import, once, while yard is paused. Note the newest hourly backup first: it is the way back if the mapping is wrong for the whole repo | Coordinator | `sudo -u yard ls -t /srv/backup/yard \| head -1`, then `yard import github <owner>/<name> --parks <dir>` |
+| 6 | Read the tickets it made and correct the wrong ones in yard. Check the kind, diagnose-first and `outside` first: no command changes them on a ticket, and a second import skips every issue that has one. If they are wrong across the repo, restore the backup of step 5 ("Restore", below), fix the import tables and repeat step 5 in the next GitHub hour. If a few are wrong, replace each ticket, copying over its body, blockers and any ruling | Roles | `yard ticket list`, `yard ticket show <ticket>`; to replace one, `yard ticket new --kind <kind> [--diagnose-first] ...`, then `yard ticket close <old> --into <new>` |
 | 7 | Start the roles on yard: their activations (`[roles.<name>] activations`, default on) and the dispatcher's launches | Coordinator | `yard resume`, then `yard status` and `yard activation list` |
 | 8 | Remove the `yard` trial label and the process labels from every issue | Coordinator | The documents listed above for step 8 |
 
