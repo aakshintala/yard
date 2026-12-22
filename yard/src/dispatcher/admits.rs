@@ -463,6 +463,15 @@ pub(super) fn standing(store: &Store, id: TicketId) -> Result<Standing, StoreErr
     if stopped(&events).is_some() {
         return Ok(Standing::Parked);
     }
+    // The job ended and freed its lane while the host's build slots are
+    // full. The persisted wait makes this survive a dispatcher restart,
+    // even before the pass's display row has been written.
+    if store
+        .slot_wait(id)?
+        .is_some_and(|wait| wait.since_ms.is_some())
+    {
+        return Ok(Standing::Waiting);
+    }
     let unpark = events
         .iter()
         .rposition(|event| STOPS.contains(&event.name.as_str()))
