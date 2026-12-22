@@ -67,6 +67,7 @@ as_lane() {
   # Reserve 125 for setup errors, which must never count as confinement.
   groups=$(id -G yard-lane) || { echo 'cannot become yard-lane: id -G failed; groups wanted: unknown; found: unknown' >&2; return 125; }
   perl -e '
+    use POSIX ();
     sub same_groups {
       my ($wanted, $found) = @_;
       my %wanted = map { $_ => 1 } @$wanted;
@@ -97,11 +98,10 @@ as_lane() {
     my %seen;
     @wanted = grep { !$seen{$_}++ } ($gid, split /\s+/, $groups);
     @wanted <= 16 or abort_drop("more than 16 groups");
-    $! = 0; $( = $gid; $! and abort_drop("real gid: $!");
+    defined POSIX::setgid($gid) or abort_drop("setgid: $!");
     # Perl treats the first value as egid and the rest as supplementary groups.
     $! = 0; $) = join(" ", $gid, @wanted); $! and abort_drop("groups: $!");
-    $! = 0; $< = $uid; $! and abort_drop("real uid: $!");
-    $! = 0; $> = $uid; $! and abort_drop("effective uid: $!");
+    defined POSIX::setuid($uid) or abort_drop("setuid: $!");
     # Darwin getgroups(2): read the kernel credentials, not Perl $).
     my $buffer = "\0" x (16 * 4);
     my $count = syscall(79, 16, $buffer);
@@ -112,6 +112,7 @@ as_lane() {
       or abort_drop("credentials do not match");
     $! = 0; $> = 0;
     $> != 0 or abort_drop("can regain uid 0");
+    defined POSIX::setgid(0) and abort_drop("can regain gid 0");
     $ENV{HOME} = $user[7];
     exec @command; abort_drop("exec failed: $!");
   ' -- "$groups" "$@"

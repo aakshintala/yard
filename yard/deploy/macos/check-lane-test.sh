@@ -22,6 +22,11 @@ probe=$(sed -n "/^  perl -e '/,/^  ' --/{ /^  ' --/q; /^  perl -e '/d; p; }" "$s
 perl -e "$probe" -- --compare '450 452 12' '12 450 452'
 if perl -e "$probe" -- --compare '450 452' '450 452 12'; then exit 1; fi
 if perl -e "$probe" -- --compare '450 452' '450'; then exit 1; fi
+# Without root, guard the order and saved-ID checks in the actual probe.
+printf '%s\n' "$probe" | perl -0777 -ne '
+  /defined POSIX::setgid\(\$gid\).*?\$\) = join\(" ", \$gid, \@wanted\).*?defined POSIX::setuid\(\$uid\).*?\$> = 0;.*?can regain uid 0.*?defined POSIX::setgid\(0\).*?can regain gid 0/s
+    or die "saved-ID drop and regain checks missing or out of order\n";
+'
 for status in 0 125 126 127; do
   command_status() { return "$status"; }
   output=$(refuse probe command_status)
