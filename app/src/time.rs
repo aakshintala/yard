@@ -24,6 +24,20 @@ pub fn ago(at: i64, now: i64) -> String {
     format!("{n} {unit}{} ago", if n == 1 { "" } else { "s" })
 }
 
+/// How long from `at` to `now`, rounded down, in one unit, as ("4 min", "4 minutes"): the
+/// words shown and the words read aloud (D-1425-1).
+pub fn span(at: i64, now: i64) -> (String, String) {
+    let minutes = (now - at).max(0) / 60_000;
+    let (n, short, unit) = match minutes {
+        0 => return ("under a minute".to_owned(), "under a minute".to_owned()),
+        1..=59 => (minutes, "min", "minute"),
+        60..=1439 => (minutes / 60, "h", "hour"),
+        _ => (minutes / 1440, "d", "day"),
+    };
+    let s = if n == 1 { "" } else { "s" };
+    (format!("{n} {short}"), format!("{n} {unit}{s}"))
+}
+
 /// One reading of a clock: "2 Dec 12:10".
 pub fn format_local(t: LocalTime) -> String {
     format!(
@@ -60,6 +74,19 @@ mod tests {
         assert_eq!(at(1439 * min), "23 hours ago");
         assert_eq!(at(1440 * min), "1 day ago");
         assert_eq!(at(3 * 1440 * min), "3 days ago");
+    }
+
+    #[test]
+    fn span_rounds_down_to_one_unit_and_reads_it_in_full() {
+        let min = 60_000;
+        let at = |ms: i64| span(AT, AT + ms);
+        let is = |short: &str, full: &str| (short.to_owned(), full.to_owned());
+        assert_eq!(at(59_999), is("under a minute", "under a minute"));
+        assert_eq!(at(min), is("1 min", "1 minute"));
+        assert_eq!(at(59 * min), is("59 min", "59 minutes"));
+        assert_eq!(at(119 * min), is("1 h", "1 hour"));
+        assert_eq!(at(1439 * min), is("23 h", "23 hours"));
+        assert_eq!(at(3 * 1440 * min + min), is("3 d", "3 days"));
     }
 
     #[test]

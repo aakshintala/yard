@@ -76,7 +76,7 @@ fn a_check_whose_runner_died_runs_once_and_its_success_is_recovered() {
     assert_eq!(runner.start(key, &setup.spec(JobKind::Check)).unwrap(), job);
     second_supervisor_is_refused(&setup, key);
     assert_eq!(runner.wait_for(&job, Duration::ZERO).unwrap(), None);
-    assert!(setup.root.join("tmp").join(key).exists());
+    assert!(temp_dir(&setup.root.join("tmp"), key).exists());
 
     fs::write(&release, "").unwrap();
     let runner = setup.runner();
@@ -84,7 +84,7 @@ fn a_check_whose_runner_died_runs_once_and_its_success_is_recovered() {
     let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
     assert_eq!(exit, "0");
     assert_eq!(fs::read_to_string(&started).unwrap(), "x\n");
-    assert!(!setup.root.join("tmp").join(key).exists());
+    assert!(!temp_dir(&setup.root.join("tmp"), key).exists());
 }
 
 /// Finding 3: with no runner waiting, the supervisor still kills a check
@@ -103,7 +103,7 @@ fn a_check_times_out_and_its_temp_dir_goes_with_no_runner_waiting() {
     let exit = setup.root.join(format!("state/{key}/exit"));
     wait_for_file(&exit);
     assert_eq!(fs::read_to_string(&exit).unwrap(), "timeout");
-    assert!(!setup.root.join("tmp").join(key).exists());
+    assert!(!temp_dir(&setup.root.join("tmp"), key).exists());
     let runner = setup.runner();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Failed);
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
@@ -398,7 +398,7 @@ fn a_check_whose_supervisor_died_is_killed_before_it_is_reported_failed() {
     }
     let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
     assert_eq!(exit, "lost");
-    assert!(!setup.root.join("tmp").join(key).exists());
+    assert!(!temp_dir(&setup.root.join("tmp"), key).exists());
 }
 
 /// Round 4: the supervisor is killed right after it spawns the check, before
@@ -524,7 +524,7 @@ fn stopping_a_running_check_kills_it_and_records_it_stopped() {
         runner.wait_for(&job, Duration::ZERO).unwrap(),
         Some(JobState::Failed)
     );
-    assert!(!setup.root.join("tmp").join(key).exists());
+    assert!(!temp_dir(&setup.root.join("tmp"), key).exists());
     // Stopping again, or a job never started, changes nothing.
     runner.stop(key).unwrap();
     runner.stop("t-3-check-1-2").unwrap();

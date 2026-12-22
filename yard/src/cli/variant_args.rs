@@ -143,9 +143,9 @@ pub struct WaitArgs {
 /// The flags of `yard pause`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
 pub struct PauseArgs {
-    /// Why, in one line of at most 200 bytes. yardd holds it with the
-    /// pause, in memory, until a resume; a resume from the console asks
-    /// the owner to confirm while one is held.
+    /// Why, in one line of at most 200 bytes. yardd stores it with the
+    /// pause, and a restart keeps both, until a resume; a resume from the
+    /// console asks the owner to confirm while one is held.
     #[arg(long)]
     pub reason: Option<String>,
     /// Who paused. Under `enforce = "on"` it must be the caller's own

@@ -123,6 +123,8 @@ pub struct Shared {
     /// on, so the next tick need not wait out `tick_secs` (pipeline.md,
     /// "Tick cadence").
     pub wake: dispatcher::Wake,
+    /// The store backups and pushes running now.
+    pub backups: dispatcher::BackupRuns,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -332,7 +334,7 @@ impl State {
 
     /// Store a pause of `repo` for `by`, holding `reason`, in one
     /// transaction with `post` (`None` for a repeat that changes nothing),
-    /// then hold it in memory. A second pause replaces who and why and keeps
+    /// then update this process's copy of it. A second pause replaces who and why and keeps
     /// the first one's time.
     pub fn pause_repo_stored(
         &mut self,
@@ -427,6 +429,7 @@ impl Shared {
             push: Arc::default(),
             drops: drops::Drops::default(),
             wake: dispatcher::Wake::default(),
+            backups: dispatcher::BackupRuns::default(),
         }
     }
 

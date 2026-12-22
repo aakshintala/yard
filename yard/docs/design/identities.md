@@ -65,11 +65,13 @@ The keep list has these names and no others. `--keep-list` refuses any other nam
 | `unpark --model` (models.md) | | yes | yes | | | |
 | `job cancel` | | yes | yes | | | |
 | `job run` (harness.md, Helper jobs; the owner token too, above) | | | inside its activation; outside one, the role with `chief = true` only; `--edit` the latter only | | | |
+| `journal add` (roles.md section 10) | | | inside its activation; outside one, the role with `chief = true` only | | | |
 | `job wait`, `job kill` and `job output` on a helper job | | yes | the job's activation's role, or the job's caller | | | |
 | `job retool` (worker.md, section 9; `--why` required, a `report` to the chief of staff when another name runs it) | yes | yes | yes | | | |
 | `job show` | yes | yes | yes | | | |
 | `tools deploy` (worker.md, section 9; no grant) | | yes | yes | | | |
 | `deploy pick` (worker.md, section 9a; read-only) | | yes | yes | | | |
+| `backup now` (contracts.md, Off-host push; `yardd` only) | | yes | the role with `chief = true` only | | | |
 | `host forget` (worker.md) | | yes | yes | | | |
 | `caps` (repos.md) | | yes | yes | | | |
 | `settings` (settings.md) | | yes | yes | | | |

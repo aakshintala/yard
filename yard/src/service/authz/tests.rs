@@ -1728,3 +1728,28 @@ fn post_edits_are_author_writes_under_every_enforcement_mode() {
     row(&args, &Fixed::default(), "yyyyy----");
     assert!(always_applied(&command(&args)));
 }
+
+/// identities.md, `backup now`: admin and the chief's role, under every
+/// `enforce` value.
+#[test]
+fn only_admin_and_the_chiefs_role_back_the_store_up() {
+    let mut config = config().clone();
+    let mut chief = config.role("chief");
+    chief.chief = true;
+    config
+        .roles
+        .get_or_insert_default()
+        .insert("chief".into(), chief);
+    let backup = command(&["backup", "now"]);
+    assert!(always_applied(&backup));
+    for actor in [Actor::Admin, Actor::Identity("role:chief".into())] {
+        assert_eq!(authorize(&actor, &backup, &holding(), &config), Ok(()));
+    }
+    for identity in ["role:surveyor", "lane:t-1", "worker:mac"] {
+        let actor = Actor::Identity(identity.into());
+        assert!(
+            authorize(&actor, &backup, &holding(), &config).is_err(),
+            "{identity}"
+        );
+    }
+}

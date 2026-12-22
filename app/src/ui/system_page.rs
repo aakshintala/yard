@@ -388,10 +388,50 @@ fn at_reset(q: &Quota, now: i64) -> f64 {
     }
 }
 
-/// Needs attention's rows: each trouble, each subscription that runs out before its reset, and
-/// each host whose lanes are all taken while tickets wait.
+/// Why no new work starts, when something says so: a deploy draining, else every connected
+/// machine's lane limit, or job limit, at 0.
+fn stopped(sys: &client::System) -> Option<Row> {
+    let (says, line) = if let Some(drain) = &sys.draining {
+        // The hosts' job slots are not the count: a check holds none, and a review worker's jobs
+        // are on no host here.
+        let says = match drain.jobs {
+            0 => "Deploying".to_owned(),
+            n => format!("Deploying: waiting for {} to finish", counted(n, "job")),
+        };
+        (says, String::new())
+    } else {
+        let on: Vec<&Host> = sys.hosts.iter().filter(|h| h.connected).collect();
+        let (what, busy): (_, u32) = if on.is_empty() {
+            return None;
+        } else if on.iter().all(|h| h.lanes == 0) {
+            ("lane", on.iter().map(|h| h.lanes_busy).sum())
+        } else if on.iter().all(|h| h.jobs == Some(0)) {
+            ("job", on.iter().map(|h| h.jobs_busy).sum())
+        } else {
+            return None;
+        };
+        let line = match busy {
+            0 => String::new(),
+            n => format!("{} still finishing", counted(n, what)),
+        };
+        (
+            format!("No new work is starting: every machine's {what} limit is 0"),
+            line,
+        )
+    };
+    Some(Row {
+        mark: Mark::Watch,
+        says,
+        line,
+        opens: Opens::Section("system-machines"),
+    })
+}
+
+/// Needs attention's rows: each trouble, why no new work starts, each subscription that runs out
+/// before its reset, and each host whose lanes are all taken while tickets wait.
 fn attention(sys: &client::System, now: i64) -> Vec<Row> {
     let mut out = trouble(sys, now);
+    out.extend(stopped(sys));
     for q in &sys.quota {
         if let Runway::RunsOut { at, early, .. } = runway(q, now) {
             out.push(Row {
@@ -441,10 +481,12 @@ fn attention(sys: &client::System, now: i64) -> Vec<Row> {
 }
 
 fn tickets(n: u32) -> String {
-    match n {
-        1 => "1 ticket".into(),
-        n => format!("{n} tickets"),
-    }
+    counted(n, "ticket")
+}
+
+/// "1 lane", "7 lanes".
+fn counted(n: u32, what: &str) -> String {
+    format!("{n} {what}{}", if n == 1 { "" } else { "s" })
 }
 
 fn opener(o: Opens) -> impl Fn(&mut State) + 'static {
@@ -659,13 +701,13 @@ fn attention_card(sys: &client::System, now: i64, k: &Kit) -> El {
                                 .wrap()
                                 .w_full(),
                         )
-                        .child(
+                        .children((!r.line.is_empty()).then(|| {
                             text(r.line)
                                 .font(k.ty.small)
                                 .color(k.c.text_muted)
                                 .wrap()
-                                .w_full(),
-                        ),
+                                .w_full()
+                        })),
                 ),
         );
     }
@@ -719,17 +761,15 @@ fn section(
     }
 }
 
-/// A dot per slot, filled when in use and a ring when free; the watch colour while tickets wait.
-fn dots(key: String, used: u32, slots: u32, waiting: u32, what: &str, k: &Kit) -> El {
+/// A filled dot for each slot in use, above the limit too, then a ring for each free one; the
+/// watch colour while tickets wait. "Off" at a limit of 0 with nothing in use.
+fn dots(key: String, used: u32, limit: u32, waiting: u32, what: &str, k: &Kit) -> El {
     let ink = if waiting > 0 {
         k.c.warning.fg
     } else {
         k.c.success.fg
     };
-    let mut say = format!(
-        "{used} of {slots} {what}{} in use",
-        if slots == 1 { "" } else { "s" }
-    );
+    let mut say = format!("{} in use, limit {limit}", counted(used, what));
     if waiting > 0 {
         say += &format!(", {} waiting", tickets(waiting));
     }
@@ -742,7 +782,7 @@ fn dots(key: String, used: u32, slots: u32, waiting: u32, what: &str, k: &Kit) -
         .role("img")
         .help(say.clone())
         .label(say);
-    for i in 0..slots {
+    for i in 0..used.max(limit) {
         let d = el().w(8.0).h(8.0).radius(4.0);
         out = out.child(if i < used {
             d.fill(ink)
@@ -750,8 +790,8 @@ fn dots(key: String, used: u32, slots: u32, waiting: u32, what: &str, k: &Kit) -
             d.border(1.0, k.c.text_faint)
         });
     }
-    if slots == 0 {
-        out = out.child(text("none").font(k.ty.small).color(k.c.text_faint));
+    if used == 0 && limit == 0 {
+        out = out.child(text("Off").font(k.ty.small).color(k.c.text_faint));
     }
     out
 }
@@ -1500,5 +1540,106 @@ mod tests {
             "{says:?}"
         );
         assert!(read(SYSTEM).hosts.iter().all(|h| h.connected));
+    }
+
+    /// The rows that say why no new work starts, as what is wrong and the line under it, over
+    /// SYSTEM with `edit` applied.
+    fn why_stopped(edit: impl FnOnce(&mut client::System)) -> Vec<(String, String)> {
+        let mut sys = read(SYSTEM);
+        edit(&mut sys);
+        attention(&sys, NOW)
+            .into_iter()
+            .filter(|r| r.says.starts_with("No new work") || r.says.starts_with("Deploying"))
+            .map(|r| (r.says, r.line))
+            .collect()
+    }
+
+    /// Every host at a lane limit of 0, with `busy` lanes still in use on each.
+    fn no_lanes(sys: &mut client::System, busy: u32) {
+        for host in &mut sys.hosts {
+            (host.lanes, host.lanes_busy) = (0, busy);
+        }
+    }
+
+    fn row(says: &str, line: &str) -> Vec<(String, String)> {
+        vec![(says.to_owned(), line.to_owned())]
+    }
+
+    const NO_LANES: &str = "No new work is starting: every machine's lane limit is 0";
+    const NO_JOBS: &str = "No new work is starting: every machine's job limit is 0";
+
+    #[test]
+    fn one_machine_at_a_limit_of_0_among_others_stops_nothing() {
+        assert_eq!(why_stopped(|_| ()), []);
+        assert_eq!(why_stopped(|sys| sys.hosts[0].lanes = 0), []);
+        assert_eq!(why_stopped(|sys| sys.hosts[0].jobs = Some(0)), []);
+        // A machine with no job cap takes any number.
+        let uncapped = |sys: &mut client::System| {
+            sys.hosts[0].jobs = Some(0);
+            sys.hosts[1].jobs = None;
+        };
+        assert_eq!(why_stopped(uncapped), []);
+    }
+
+    #[test]
+    fn every_connected_machine_at_0_is_one_row_that_counts_what_is_still_finishing() {
+        assert_eq!(
+            why_stopped(|sys| no_lanes(sys, 0)),
+            row(NO_LANES, ""),
+            "none in use"
+        );
+        assert_eq!(
+            why_stopped(|sys| no_lanes(sys, 4)),
+            row(NO_LANES, "8 lanes still finishing")
+        );
+        // A machine that is not connected takes no work, so neither its limit nor its use counts.
+        let one_gone = |sys: &mut client::System| {
+            no_lanes(sys, 1);
+            sys.hosts[1].lanes = 2;
+            sys.hosts[1].connected = false;
+        };
+        assert_eq!(
+            why_stopped(one_gone),
+            row(NO_LANES, "1 lane still finishing")
+        );
+        let none_connected = |sys: &mut client::System| {
+            no_lanes(sys, 0);
+            sys.hosts.iter_mut().for_each(|h| h.connected = false);
+        };
+        assert_eq!(why_stopped(none_connected), []);
+        let jobs = |sys: &mut client::System| {
+            sys.hosts.iter_mut().for_each(|h| h.jobs = Some(0));
+        };
+        assert_eq!(why_stopped(jobs), row(NO_JOBS, "4 jobs still finishing"));
+        let both = |sys: &mut client::System| {
+            jobs(sys);
+            no_lanes(sys, 0);
+        };
+        assert_eq!(why_stopped(both), row(NO_LANES, ""), "the lanes are named");
+    }
+
+    #[test]
+    fn a_draining_deploy_counts_the_jobs_it_waits_for_in_place_of_the_limits() {
+        // The hosts' own job slots, 4 of them busy, say nothing of the count.
+        let draining = |jobs: u32| {
+            why_stopped(move |sys| {
+                sys.draining = Some(client::Draining { jobs });
+                no_lanes(sys, 2);
+            })
+        };
+        assert_eq!(
+            draining(3),
+            row("Deploying: waiting for 3 jobs to finish", "")
+        );
+        assert_eq!(
+            draining(1),
+            row("Deploying: waiting for 1 job to finish", "")
+        );
+        assert_eq!(draining(0), row("Deploying", ""));
+        // The row shows whatever the limits are.
+        assert_eq!(
+            why_stopped(|sys| sys.draining = Some(client::Draining { jobs: 6 })),
+            row("Deploying: waiting for 6 jobs to finish", "")
+        );
     }
 }
